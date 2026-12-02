@@ -20,6 +20,7 @@ from ._cypher_guard import blank_lexical_tokens
 from ._maintenance import scan_entities, scan_relations
 from ._ops import (
     DECISION_CLEARABLE,
+    OUTPUT_WHOLE_FLOAT_LIMIT,
     PREFERENCE_CLEARABLE,
     _whole_floats_as_ints,
     invalidated_note,
@@ -964,5 +965,9 @@ def dumps(obj: Any) -> str:
     @return (str): the JSON string.
     """
     return json.dumps(
-        _whole_floats_as_ints(to_jsonable(obj)), sort_keys=True, indent=2, ensure_ascii=False, default=str
+        _whole_floats_as_ints(to_jsonable(obj), limit=OUTPUT_WHOLE_FLOAT_LIMIT),
+        sort_keys=True,
+        indent=2,
+        ensure_ascii=False,
+        default=str,
     )

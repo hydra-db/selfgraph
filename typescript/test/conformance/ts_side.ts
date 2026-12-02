@@ -5309,5 +5309,11 @@ export async function determinism(): Promise<object> {
     parameter,
     ids: ["  Éva\u00a0", "E\u0301va", "İΣ", "Straße"].map((name) => ids.entityId("Person", name)),
     json: dumps({ z: [1.0, -0.0, 1e-7, 1.25, NaN, Infinity], "2": true, "10": { "2": 2.0, "10": 10.0 } }),
+    json_whole_floats: dumps({
+      n: [
+        9007199254740991, 9007199254740992, 9007199254740994, 9999999999999998, -9007199254740992, -9999999999999998,
+        1e16, -1e16, 1e20, -1e20,
+      ],
+    }),
   };
 }
