@@ -3870,7 +3870,10 @@ async function searchHits(graph: SelfGraph): Promise<Record<string, unknown>> {
     await g.insert.text("Ann charges every card on Monday.", { source_id: source });
   }
   await g.insert.text("Billing runs chargeCard nightly.", { source_id: "ops" });
+  await g.insert.text("HTTP2Parser handles Ann’s requests.", { source_id: "code" });
   const cases: Record<string, [string, SearchOptions]> = {
+    digit_parts: ["http parser", { kinds: ["passage"], rerank: "lexical" }],
+    possessive: ["Ann’s", { kinds: ["passage"] }],
     words: ["charge card", {}],
     camel: ["chargeCard", { kinds: ["entity"], types: ["function"] }],
     lexical: ["Monday charges", { rerank: "lexical", k: 3 }],
@@ -3879,9 +3882,17 @@ async function searchHits(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   for (const [name, [query, options]] of Object.entries(cases)) {
     const result = await g.search(query, options);
-    const hits = result.hits.map((h) => [h.kind, h.id, h.score, h.matched, h.passage?.source_id ?? null]);
+    const hits = result.hits.map((h) => [
+      h.kind,
+      h.id,
+      Number(h.score.toFixed(9)),
+      h.matched,
+      h.passage?.source_id ?? null,
+    ]);
     out[name] = { hits, tiers: result.tiers };
   }
+  const ranked = await g.retrieve("Ann parser", { rerank: "lexical", numbered: true });
+  out.ranked_context = ranked.evidence!.map((e) => [e.kind, e.id, e.text]);
   out.errors = [
     await errorOf(() => g.search("a", { kinds: ["edge" as "entity"] })),
     await errorOf(() => g.search("a", { types: [] })),

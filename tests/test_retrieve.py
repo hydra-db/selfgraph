@@ -646,3 +646,31 @@ def test_real_tokenizer_keeps_a_negative_newline_delta():
     )
     assert context == expected
     assert count_tokens(context) <= 10
+
+
+def test_passage_bm25_ranks_concise_evidence_above_word_overlap():
+    g = fresh_graph("retrieve")
+    long = "Ann works at Acme. quartz " + "padding " * 40
+    short = "Ann works at Acme. quartz."
+    run(g.insert.text(long, source_id="long-2"))
+    run(g.insert.text(short, source_id="short"))
+    found = run(g.retrieve("Ann quartz", numbered=True))
+    assert found.evidence[0].text == short
+
+
+def test_duplicate_passage_ties_choose_the_lowest_chunk_id():
+    from selfgraph import ids
+
+    g = fresh_graph("retrieve")
+    text = "Ann works at Acme."
+    sources = sorted(
+        ("one", "two"), key=lambda s: ids.chunk_id(ids.source_version_id(s, ids.content_hash(text.encode())), 0)
+    )
+    for source in reversed(sources):
+        run(g.insert.text(text, source_id=source))
+    found = run(g.retrieve("Ann", numbered=True))
+    passages = [e for e in found.evidence if e.kind == "passage"]
+    assert [e.id for e in passages] == [
+        ids.chunk_id(ids.source_version_id(sources[0], ids.content_hash(text.encode())), 0)
+    ]
+    assert run(g.retrieve("Ann", numbered=True)).context == found.context

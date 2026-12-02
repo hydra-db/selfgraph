@@ -105,3 +105,10 @@ def test_cli_rerank_embeddings_points_at_the_sdk(tmp_path, capsys):
     assert kuzu_main(tmp_path, "retrieve", "--rerank", "embeddings", "Ada") == 2
     err = capsys.readouterr().err
     assert "rerank 'embeddings' needs an embedder: which only the SDK can take; use --rerank lexical here" in err
+
+
+def test_lexical_retrieve_ranks_code_parts_above_a_partial_match():
+    g = fresh_graph("rerank")
+    run(g.insert.facts({"entities": [{"type": "Function", "name": n} for n in ("parser", "HTTP2Parser")]}))
+    found = run(g.retrieve("http parser", rerank="lexical", numbered=True))
+    assert found.evidence[0].text == "HTTP2Parser [Function]"

@@ -29,7 +29,7 @@ from ._serde import (
 from ._unicode import WORD_CLASS, casefold
 from .errors import NotFoundError, ValidationError
 from .extraction.chunking import count_tokens
-from .ids import _word_runs, normalize_rel_type, normalize_text, profile_id
+from .ids import _word_runs, content_hash, normalize_rel_type, normalize_text, profile_id
 from .models import (
     AnswerabilityReport,
     ContextEvidence,
@@ -152,8 +152,8 @@ _SEED_ENTRY_UNITS = 256
 _NEIGHBOR_PARTS = 8
 _MAX_PASSAGES = 6
 _PASSAGE_BUDGET_PERCENT = 60
-_BM25_K1 = 2.0
-_BM25_B = 1.0
+_BM25_K1 = 0.5
+_BM25_B = 0.5
 _GREP_WEIGHT = 1.0
 _GREP_MIN_ASCII = 3
 STRATEGIES = ("bfs", "dfs", "ppr")
@@ -164,7 +164,7 @@ _PPR_TOLERANCE = 1e-6
 _EMBED_BATCH = 64
 _EMBED_CACHE = 50_000
 _RRF_K = 60
-_CASE_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_CASE_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[a-z])")
 KINDS = ("entity", "passage")
 HUB_DEGREE = 50
 _MAX_MATCHES = 10
@@ -187,7 +187,11 @@ def _token_list(text: str) -> list[str]:
     @param text (str): the text to tokenize.
     @return (list[str]): the content tokens, repeats kept.
     """
-    return [t for t in _word_runs(_fold(text)) if t not in _STOPWORDS]
+    return [
+        t
+        for t in _word_runs(_CLITIC.sub(lambda m: m[0] if m[0].startswith("n") else "", _fold(text)))
+        if t not in _STOPWORDS
+    ]
 
 
 def _tokens(text: str) -> set[str]:
@@ -214,7 +218,7 @@ def _short_tokens(text: str) -> set[str]:
     @param text (str): the text to tokenize.
     @return (set[str]): the distinct casefolded one-character tokens.
     """
-    return {t for t in _word_runs(_fold(text)) if len(t) == 1}
+    return {t for t in _word_runs(_CLITIC.sub("", _fold(text))) if len(t) == 1}
 
 
 def _code_words(text: str) -> str:
@@ -244,7 +248,7 @@ def _entity_doc(e: Entity) -> tuple[str, list[str]]:
     @return (tuple[str, list[str]]): the folded searchable text and its content tokens, repeats kept.
     """
     folded = _fold(_entity_text(e))
-    return folded, [t for t in _word_runs(folded) if t not in _STOPWORDS]
+    return folded, _token_list(folded)
 
 
 def _keep_seed_candidates(
@@ -409,7 +413,7 @@ def _seed_scores(
     for i, entity in enumerate(entities):
         if docs is None:
             folded = _fold(_entity_text(entity))
-            doc = [t for t in _word_runs(folded) if t not in _STOPWORDS] if query_tokens else []
+            doc = _token_list(folded) if query_tokens else []
         else:
             folded, doc = docs[i]
         bm25 = _bm25(terms, idf, doc, avgdl) if terms else 0.0
@@ -972,11 +976,6 @@ async def _collect_passages(
 ) -> dict[str, str]:
     """Gather the most query-relevant source passages behind the retrieved entities.
 
-    Every usable source version of every entity is scored, so a passage is never cut before it is ranked. Chunk
-    texts are read a batch of versions at a time, and only the best _MAX_PASSAGES distinct ones are kept between
-    batches. A passage ranks by the query tokens it and its section hold, then by the closeness of the nearest entity
-    that cites its version, then by first read. A passage with a section starts with a "[section: ...]" line.
-
     @param graph (SelfGraph): the open graph to read.
     @param ns (str): the namespace to read.
     @param entities (list[Entity]): the collected entities.
@@ -1021,19 +1020,32 @@ async def _collect_passages(
             skip += len(rows)
     sv_dist: dict[str, int] = {sv: rank[o] for sv, (o, _) in sorted(earliest.items(), key=lambda kv: kv[1])}
 
-    best: dict[str, tuple[int, int, int, str]] = {}
-    order = 0
+    stats = None
+    seen_texts: set[str] = set()
+    for batch in _ops._batches(list(sv_dist)):
+        docs = []
+        for texts in (await _chunk_texts(graph, ns, batch)).values():
+            for section, text, _ in texts:
+                passage = f"[section: {section}]\n{text}" if section else text
+                digest = content_hash(passage.encode())
+                if digest not in seen_texts:
+                    docs.append(_token_list(_code_words(f"{section}\n{text}")))
+                    seen_texts.add(digest)
+        stats = _corpus_stats(query_tokens, docs, stats)
+    idf, avgdl = _weights(stats or (0, 0, {}))
+    seen_texts.clear()
+    best: dict[str, tuple[float, int, str]] = {}
     for batch in _ops._batches(list(sv_dist)):
         for sv, texts in (await _chunk_texts(graph, ns, batch)).items():
             for section, text, cid in texts:
-                score = len(terms & _stems(_tokens(f"{section}\n{text}")))
+                score = _bm25(terms, idf, _token_list(_code_words(f"{section}\n{text}")), avgdl)
                 passage = f"[section: {section}]\n{text}" if section else text
-                if score > 0 and passage not in best:
-                    best[passage] = (-score, sv_dist[sv], order, cid)
-                    order += 1
+                key = (-score, sv_dist[sv], cid)
+                if score > 0 and (passage not in best or key < best[passage]):
+                    best[passage] = key
         if len(best) > _MAX_PASSAGES:
             best = dict(heapq.nsmallest(_MAX_PASSAGES, best.items(), key=lambda item: item[1]))
-    return {text: best[text][3] for text in sorted(best, key=best.__getitem__)}
+    return {text: best[text][2] for text in sorted(best, key=best.__getitem__)}
 
 
 async def _collect_preferences(
@@ -1077,8 +1089,8 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
     @return (list[float]): one score per text, higher first.
     """
     if tier == "lexical":
-        query_tokens = _tokens(query)
-        docs = [_token_list(text) for text in texts]
+        query_tokens = _tokens(_code_words(query))
+        docs = [_token_list(_code_words(text)) for text in texts]
         idf, avgdl = _weights(_corpus_stats(query_tokens, docs))
         terms = _stems(query_tokens)
         scores = [_bm25(terms, idf, doc, avgdl) for doc in docs]
@@ -1465,6 +1477,7 @@ async def _passage_hits(
     """
     terms, stats = _stems(query_tokens), None
     found: dict[str, tuple[str, SearchPassage, list[str]]] = {}
+    seen_texts: set[str] = set()
     fetch = partial(graph.store.match_nodes, ns, L_SOURCE_VERSION)
     async for page in _ops._keyset(lambda after, limit: fetch(id_gt=after, limit=limit)):
         versions = {v["id"]: v for v in page if _quotable(v, as_of)}
@@ -1472,7 +1485,9 @@ async def _passage_hits(
         for sv, chunks in (await _chunk_texts(graph, ns, list(versions))).items():
             for section, text, cid in chunks:
                 doc = _token_list(_code_words(f"{section}\n{text}"))
-                docs.append(doc)
+                if text not in seen_texts:
+                    docs.append(doc)
+                    seen_texts.add(text)
                 if (text not in found or cid < found[text][0]) and not terms.isdisjoint(_stems(doc)):
                     passage = SearchPassage(
                         source_id=versions[sv]["source_id"], source_version=sv, section=section, text=text
@@ -1532,9 +1547,8 @@ async def search(
     if "passage" in kinds:
         hits += await _passage_hits(graph, ns, _tokens(_code_words(query)), k, as_of)
     if rerank != "off" and hits:
-        words = _code_words if rerank == "lexical" else str
-        texts = [words(_entity_text(h.entity) if h.entity else h.passage.text) for h in hits]
-        scores = await _rerank_scores(graph, rerank, words(query), texts)
+        texts = [_entity_text(h.entity) if h.entity else h.passage.text for h in hits]
+        scores = await _rerank_scores(graph, rerank, query, texts)
         hits = [h.model_copy(update={"score": float(s)}) for h, s in zip(hits, scores, strict=True)]
     hits.sort(key=lambda h: (-h.score, h.id))
     return SearchResult(query=query, hits=hits[:k], tiers={"seeds": tier, "rerank": rerank})

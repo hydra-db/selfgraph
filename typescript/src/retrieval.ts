@@ -1,7 +1,7 @@
 import { type GraphAccess, rerankTier, seedTier } from "./access.js";
 import { loadTokenizer } from "./chunking.js";
 import { NotFoundError, ValidationError } from "./errors.js";
-import { canonicalEntityId, normalizeRelType, normalizeText, profileId, wordRuns } from "./ids.js";
+import { canonicalEntityId, contentHash, normalizeRelType, normalizeText, profileId, wordRuns } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
 import { loads } from "./internal/json.js";
 import { contextPayload } from "./internal/payload.js";
@@ -72,8 +72,8 @@ const SEED_ENTRY_UNITS = 256;
 const NEIGHBOR_PARTS = 8;
 const MAX_PASSAGES = 6;
 const PASSAGE_BUDGET_PERCENT = 60;
-const BM25_K1 = 2.0;
-const BM25_B = 1.0;
+const BM25_K1 = 0.5;
+const BM25_B = 0.5;
 const GREP_WEIGHT = 1.0;
 const GREP_MIN_ASCII = 3;
 const POOL_FACTOR = 4;
@@ -83,7 +83,7 @@ const PPR_TOLERANCE = 1e-6;
 const EMBED_BATCH = 64;
 const EMBED_CACHE = 50_000;
 const RRF_K = 60;
-const CASE_BREAK = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g;
+const CASE_BREAK = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[a-z])/g;
 export const KINDS = ["entity", "passage"] as const;
 export const HUB_DEGREE = 50;
 const MAX_MATCHES = 10;
@@ -109,7 +109,9 @@ export function fold(text: string): string {
  * @return (string[]): the content tokens, repeats kept.
  */
 export function tokenList(text: string): string[] {
-  return wordRuns(fold(text)).filter((t) => !STOPWORDS.has(t));
+  return wordRuns(fold(text).replace(CLITIC, (ending) => (ending.startsWith("n") ? ending : ""))).filter(
+    (t) => !STOPWORDS.has(t),
+  );
 }
 
 /**
@@ -140,7 +142,7 @@ function stemSet(words: Iterable<string>): Set<string> {
  */
 function shortTokens(text: string): Set<string> {
   const out = new Set<string>();
-  for (const t of wordRuns(fold(text))) if (cpLen(t) === 1) out.add(t);
+  for (const t of wordRuns(fold(text).replace(CLITIC, ""))) if (cpLen(t) === 1) out.add(t);
   return out;
 }
 
@@ -170,7 +172,7 @@ type EntityDoc = [folded: string, tokens: string[]];
  */
 function entityDoc(e: Entity): EntityDoc {
   const folded = fold(entityText(e));
-  return [folded, wordRuns(folded).filter((t) => !STOPWORDS.has(t))];
+  return [folded, tokenList(folded)];
 }
 
 type Kept = [candidates: Array<[Entity, EntityDoc]>, units: number];
@@ -350,7 +352,7 @@ function seedScores(
     let doc: string[];
     if (docs === null) {
       folded = fold(entityText(entity));
-      doc = queryTokens.size ? wordRuns(folded).filter((t) => !STOPWORDS.has(t)) : [];
+      doc = queryTokens.size ? tokenList(folded) : [];
     } else {
       [folded, doc] = docs[i];
     }
@@ -1020,8 +1022,6 @@ async function chunkTexts(
 /**
  * Gather the most query-relevant source passages behind the retrieved entities.
  *
- * Every usable source version of every entity is scored, so a passage is never cut before it is ranked. Chunk texts are read a batch of versions at a time, and only the best MAX_PASSAGES distinct ones are kept between batches. A passage ranks by the query tokens it and its section hold, then by the closeness of the nearest entity that cites its version, then by first read. A passage with a section starts with a "[section: ...]" line.
- *
  * @param store (GraphPrimitives): the open graph store to read.
  * @param ns (string): the namespace to read.
  * @param entities (Entity[]): the collected entities.
@@ -1071,22 +1071,41 @@ export async function collectPassages(
   const svDist = new Map<string, number>();
   for (const [sv, [o]] of [...earliest].sort((a, b) => a[1][0] - b[1][0] || a[1][1] - b[1][1])) svDist.set(sv, rank[o]);
 
-  type Ranked = [string, [number, number, number, string]];
-  const byRank = (a: Ranked, b: Ranked): number => a[1][0] - b[1][0] || a[1][1] - b[1][1] || a[1][2] - b[1][2];
-  let best = new Map<string, [number, number, number, string]>();
-  let order = 0;
+  let stats: CorpusStats | null = null;
+  const seenTexts = new Set<string>();
+  for (const batch of ops.batches([...svDist.keys()])) {
+    const docs: string[][] = [];
+    for (const texts of (await chunkTexts(store, ns, batch)).values()) {
+      for (const [section, text] of texts) {
+        const passage = section ? `[section: ${section}]\n${text}` : text;
+        const digest = contentHash(new TextEncoder().encode(passage));
+        if (!seenTexts.has(digest)) {
+          docs.push(tokenList(codeWords(`${section}\n${text}`)));
+          seenTexts.add(digest);
+        }
+      }
+    }
+    stats = corpusStats(queryTokens, docs, stats);
+  }
+  const [idf, avgdl] = weights(stats ?? { n: 0, total: 0, df: new Map() });
+  seenTexts.clear();
+  type Ranked = [string, [number, number, string]];
+  const byRank = (a: Ranked, b: Ranked): number =>
+    a[1][0] - b[1][0] || a[1][1] - b[1][1] || comparePy(a[1][2], b[1][2]);
+  let best = new Map<string, [number, number, string]>();
   for (const batch of ops.batches([...svDist.keys()])) {
     for (const [sv, texts] of await chunkTexts(store, ns, batch)) {
       for (const [section, text, cid] of texts) {
-        let score = 0;
-        for (const t of stemSet(tokens(`${section}\n${text}`))) if (terms.has(t)) score++;
+        const score = bm25(terms, idf, tokenList(codeWords(`${section}\n${text}`)), avgdl);
         const passage = section ? `[section: ${section}]\n${text}` : text;
-        if (score > 0 && !best.has(passage)) best.set(passage, [-score, svDist.get(sv)!, order++, cid]);
+        const key: [number, number, string] = [-score, svDist.get(sv)!, cid];
+        const prev = best.get(passage);
+        if (score > 0 && (!prev || byRank([passage, key], [passage, prev]) < 0)) best.set(passage, key);
       }
     }
     if (best.size > MAX_PASSAGES) best = new Map([...best].sort(byRank).slice(0, MAX_PASSAGES));
   }
-  return new Map([...best].sort(byRank).map(([text, rank]) => [text, rank[3]]));
+  return new Map([...best].sort(byRank).map(([text, rank]) => [text, rank[2]]));
 }
 
 async function collectPreferences(
@@ -1138,8 +1157,8 @@ type ContextLine = [kind: ContextEvidence["kind"], id: string, header: string, t
 async function rerankScores(graph: GraphAccess, tier: string, query: string, texts: string[]): Promise<number[]> {
   let scores: number[];
   if (tier === "lexical") {
-    const queryTokens = tokens(query);
-    const docs = texts.map(tokenList);
+    const queryTokens = tokens(codeWords(query));
+    const docs = texts.map((text) => tokenList(codeWords(text)));
     const [idf, avgdl] = weights(corpusStats(queryTokens, docs));
     const terms = stemSet(queryTokens);
     scores = docs.map((doc) => bm25(terms, idf, doc, avgdl));
@@ -1640,6 +1659,7 @@ async function passageHits(
   const terms = stemSet(queryTokens);
   let stats: CorpusStats | null = null;
   const found = new Map<string, [string, SearchPassage, string[]]>();
+  const seenTexts = new Set<string>();
   for await (const page of ops.keyset((after, limit) =>
     store.matchNodes(ns, L_SOURCE_VERSION, { id_gt: after, limit }),
   )) {
@@ -1648,7 +1668,10 @@ async function passageHits(
     for (const [sv, chunks] of await chunkTexts(store, ns, [...versions.keys()])) {
       for (const [section, text, cid] of chunks) {
         const doc = tokenList(codeWords(`${section}\n${text}`));
-        docs.push(doc);
+        if (!seenTexts.has(text)) {
+          docs.push(doc);
+          seenTexts.add(text);
+        }
         const kept = found.get(text);
         if ((!kept || comparePy(cid, kept[0]) < 0) && [...stemSet(doc)].some((t) => terms.has(t))) {
           const source = versions.get(sv)!.source_id as string;
@@ -1720,9 +1743,8 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
     }
     if (wanted.includes("passage")) hits.push(...(await passageHits(store, ns, tokens(codeWords(query)), k, asOf)));
     if (rerank !== "off" && hits.length) {
-      const words = rerank === "lexical" ? codeWords : (text: string) => text;
-      const texts = hits.map((h) => words(h.entity ? entityText(h.entity) : h.passage!.text));
-      const scores = await rerankScores(graph, rerank, words(query), texts);
+      const texts = hits.map((h) => (h.entity ? entityText(h.entity) : h.passage!.text));
+      const scores = await rerankScores(graph, rerank, query, texts);
       hits = hits.map((h, i) => ({ ...h, score: scores[i]! }));
     }
     hits.sort((a, b) => b.score - a.score || comparePy(a.id, b.id));

@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from helpers import fresh_graph, json_file, kuzu_main, mcp_session, run
@@ -109,3 +110,44 @@ def test_search_reads_the_graph_as_of_a_time_and_skips_replaced_passages():
 def test_search_validates_its_arguments(kwargs, message):
     with pytest.raises(ValidationError, match=message):
         run(fresh_graph("search").search(**kwargs))
+
+
+def test_possessive_query_ranks_the_name_above_a_contraction_fragment():
+    g = fresh_graph("search")
+    run(g.insert.text("Ann owns the ledger.", source_id="owner"))
+    run(g.insert.text("S S S S.", source_id="noise"))
+    found = run(g.search("Ann's", kinds=["passage"]))
+    assert [h.passage.text for h in found.hits] == ["Ann owns the ledger."]
+    assert found.hits[0].matched == ["ann"]
+    run(g.insert.text("Ca owns the backup.", source_id="negative-noise"))
+    assert run(g.search("can’t", kinds=["passage"])).hits == []
+    run(g.insert.facts({"entities": [{"type": "Letter", "name": "S"}]}))
+    assert "letter:s" not in [h.id for h in run(g.search("Ann’s", kinds=["entity"])).hits]
+
+
+def test_digit_and_acronym_code_parts_rank_the_specific_passage_first():
+    g = fresh_graph("search")
+    for source, text in [("generic", "parser parser."), ("specific", "HTTP2Parser handles requests.")]:
+        run(g.insert.text(text, source_id=source))
+    found = run(g.search("http parser", kinds=["passage"]))
+    assert found.hits[0].passage.source_id == "specific"
+    assert found.hits[0].matched == ["http", "parser"]
+
+
+def test_duplicate_source_copies_do_not_change_passage_scores_or_order():
+    g = fresh_graph("search")
+    run(g.insert.text("quartz routing", source_id="routing"))
+    run(g.insert.text("quartz", source_id="mineral"))
+    before = run(g.search("quartz routing", kinds=["passage"]))
+    for i in range(4):
+        run(g.insert.text("quartz routing", source_id=f"copy-{i}"))
+    after = run(g.search("quartz routing", kinds=["passage"]))
+    assert [(h.passage.text, h.score) for h in after.hits] == [(h.passage.text, h.score) for h in before.hits]
+
+
+def test_tuned_defaults_rank_agent_incidents_above_generic_systems():
+    data = Path(__file__).resolve().parents[1] / "benchmarks" / "agent" / "data"
+    g = fresh_graph("search", schema=json.loads((data / "schema.json").read_text()), contradiction="supersede")
+    run(g.insert.facts(json.loads((data / "facts.json").read_text())))
+    found = run(g.search("List every incident and the system that caused it.", kinds=["entity"], k=2))
+    assert [h.id for h in found.hits] == ["incident:inc-114", "incident:inc-131"]

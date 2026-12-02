@@ -3838,7 +3838,10 @@ async def search_hits(graph):
     for source in ("note", "copy"):
         await g.insert.text("Ann charges every card on Monday.", source_id=source)
     await g.insert.text("Billing runs chargeCard nightly.", source_id="ops")
+    await g.insert.text("HTTP2Parser handles Ann’s requests.", source_id="code")
     cases = {
+        "digit_parts": ("http parser", {"kinds": ["passage"], "rerank": "lexical"}),
+        "possessive": ("Ann’s", {"kinds": ["passage"]}),
         "words": ("charge card", {}),
         "camel": ("chargeCard", {"kinds": ["entity"], "types": ["function"]}),
         "lexical": ("Monday charges", {"rerank": "lexical", "k": 3}),
@@ -3847,8 +3850,10 @@ async def search_hits(graph):
     out = {}
     for name, (query, options) in cases.items():
         result = await g.search(query, **options)
-        hits = [[h.kind, h.id, h.score, h.matched, h.passage and h.passage.source_id] for h in result.hits]
+        hits = [[h.kind, h.id, round(h.score, 9), h.matched, h.passage and h.passage.source_id] for h in result.hits]
         out[name] = {"hits": hits, "tiers": result.tiers}
+    ranked = await g.retrieve("Ann parser", rerank="lexical", numbered=True)
+    out["ranked_context"] = [[e.kind, e.id, e.text] for e in ranked.evidence]
     out["errors"] = [await error_of(g.search("a", kinds=["edge"])), await error_of(g.search("a", types=[]))]
     return out
 
