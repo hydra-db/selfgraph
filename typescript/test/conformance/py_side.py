@@ -3176,6 +3176,16 @@ async def markdown_chunking(graph):
     return to_jsonable(
         {
             "chunks": [[c.index, c.text, c.start_offset, c.end_offset, c.section] for c in chunks],
+            "quality": [
+                [[c.text, c.start_offset, c.end_offset, c.section] for c in chunk_markdown(doc, max_tokens=64)]
+                for doc in [
+                    "---\n# metadata\n---\n# Root\n## Empty\n#### Deep\nbody\n## Peer\nlast",
+                    "# Guide\n" + ("Paragraph rocket \U0001f680. " * 12 + "\n\n") * 4,
+                    "# Code\n" + ("~~~txt\n" + "# sample\n" * 10 + "~~~\n\n") * 4,
+                    "# List\n" + "- item with detail\n" * 200,
+                    "# Table\n" + ("| A | B |\n| --- | --- |\n" + "| row | value |\n" * 10 + "\n") * 4,
+                ]
+            ],
             "stored": await g.store.child_nodes(
                 g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"
             ),

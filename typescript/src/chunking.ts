@@ -148,7 +148,7 @@ export function chunkBy(text: string, chunking: Chunking): Chunk[] {
 }
 
 /**
- * Split markdown on ATX headings outside fenced code, then chunk each section as chunkText does, with code-point offsets.
+ * Split markdown on ATX headings outside front matter and fenced code into bounded section windows, with code-point offsets.
  *
  * @param text (string): the markdown to split.
  * @param options (ChunkSizes): the maximum tokens per chunk and the token overlap within a section, as chunkText takes them.
@@ -160,12 +160,16 @@ export function chunkMarkdown(text: string, options: ChunkSizes = {}): Chunk[] {
   let path: Array<[number, string]> = [];
   let fence = "";
   let offset = 0;
-  for (const line of text.split("\n")) {
+  const rows = text.split("\n");
+  const frontEnd =
+    rows[0]?.replace(/\r$/, "") === "---" ? rows.findIndex((row, i) => i > 0 && /^(---|\.\.\.)\r?$/.test(row)) : 0;
+  for (const [number, line] of rows.entries()) {
     const row = line.endsWith("\r") ? line.slice(0, -1) : line;
     const length = cpLen(line) + 1;
     const heading = HEADING.exec(row);
     const mark = FENCE.exec(row);
-    if (fence) {
+    if (frontEnd > 0 && number <= frontEnd) {
+    } else if (fence) {
       const close = FENCE_END.exec(row);
       if (close?.[1]?.startsWith(fence)) fence = "";
     } else if (mark) {
@@ -185,7 +189,7 @@ export function chunkMarkdown(text: string, options: ChunkSizes = {}): Chunk[] {
     const end = sections[i + 1]?.[0] ?? cps.length;
     if (!pyStrip(cps.slice(body, end).join(""))) return;
     const part = cps.slice(start, end).join("");
-    for (const piece of chunkText(part, { max_tokens: maxTokens, overlap_tokens: overlapTokens })) {
+    for (const piece of markdownWindows(part, maxTokens, overlapTokens)) {
       chunks.push({
         index: chunks.length,
         text: piece.text,
@@ -196,6 +200,87 @@ export function chunkMarkdown(text: string, options: ChunkSizes = {}): Chunk[] {
     }
   });
   return chunks;
+}
+
+/** Pack section blocks into balanced bounded windows. @param text (string): section. @param size (number): limit. @param overlap (number): overlap. @return (Chunk[]): windows. */
+function markdownWindows(text: string, size: number, overlap: number): Chunk[] {
+  const cps = Array.from(text);
+  const bounds = encoder
+    ? charBounds(encoder, encode(encoder, text), cps)
+    : Array.from({ length: cps.length + 1 }, (_, i) => i);
+  const limit = encoder ? size : size * 4;
+  const shared = encoder ? overlap : overlap * 4;
+  const blocks: number[] = [];
+  const lines: number[] = [];
+  let fence = "";
+  let offset = 0;
+  for (const line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+    const row = line.replace(/[\r\n]+$/, "");
+    offset += cpLen(line);
+    if (fence) {
+      const close = FENCE_END.exec(row);
+      if (close?.[1]?.startsWith(fence)) {
+        fence = "";
+        blocks.push(offset);
+      }
+    } else {
+      const mark = FENCE.exec(row);
+      if (mark) fence = mark[1] as string;
+      else if (!pyStrip(row)) blocks.push(offset);
+    }
+    if (!HEADING.test(row)) lines.push(offset);
+  }
+  const chunks: Chunk[] = [];
+  let start = 0;
+  let begin = 0;
+  const n = bounds.length - 1;
+  while (begin < cps.length) {
+    const remaining = n - start;
+    const windows = Math.max(1, Math.ceil((remaining - shared) / (limit - shared)));
+    const target = Math.min(limit, Math.ceil((remaining + (windows - 1) * shared) / windows));
+    let end = Math.max(begin + 1, bounds[Math.min(start + target, n)]!);
+    if (remaining > limit) {
+      const low = bounds[start + Math.max(1, Math.floor(target / 2))]!;
+      let found = false;
+      for (const candidates of [blocks, lines]) {
+        const at = lowerBound(candidates, end + 1) - 1;
+        if (at >= 0 && candidates[at]! >= low) {
+          end = candidates[at]!;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        let cut = end;
+        while (cut > low && !WS_CHAR.test(cps[cut - 1]!)) cut--;
+        if (cut > low) end = cut;
+      }
+    }
+    while (encoder && end > begin + 1 && encode(encoder, cps.slice(begin, end).join("")).length > size) {
+      end = Math.max(begin + 1, bounds[lowerBound(bounds, end) - 1]!);
+    }
+    const piece = cps.slice(begin, end).join("");
+    if (pyStrip(piece)) chunks.push({ index: chunks.length, text: piece, start_offset: begin, end_offset: end });
+    if (end >= cps.length) break;
+    const stop = lowerBound(bounds, end);
+    begin = !shared ? end : Math.max(begin + 1, bounds[Math.min(n, Math.max(start + 1, stop - shared))]!);
+    while (begin < end && begin > 0 && !WS_CHAR.test(cps[begin - 1]!)) begin++;
+    while (begin < cps.length && WS_CHAR.test(cps[begin]!)) begin++;
+    start = lowerBound(bounds, begin);
+  }
+  return chunks;
+}
+
+/** Find the first boundary at or beyond an offset. @param values (number[]): boundaries. @param target (number): offset. @return (number): index. */
+function lowerBound(values: number[], target: number): number {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (values[mid]! < target) low = mid + 1;
+    else high = mid;
+  }
+  return low;
 }
 
 /**
