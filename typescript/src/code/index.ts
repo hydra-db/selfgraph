@@ -6,7 +6,7 @@ import { contentHash, sourceVersionId } from "../ids.js";
 import type { Insert } from "../insert.js";
 import { comparePy, pyRepr, utf8 } from "../internal/py.js";
 import { codeIndexAttributes, traced } from "../internal/tracing.js";
-import { L_ENTITY } from "../labels.js";
+import { L_ENTITY, L_SOURCE_VERSION } from "../labels.js";
 import {
   type CodeFile,
   type CodeIndexResult,
@@ -215,13 +215,29 @@ export class Code {
   private async write(facts: readonly (readonly [FileModel, FileFacts])[]): Promise<[CodeFile[], InsertWarning[]]> {
     const ids = facts.map(([model]) => model.id);
     const stored = await this.graph.read((store, ns) => ops.nodesById(store, ns, L_ENTITY, ids));
+    const rows = await this.graph.read((store, ns) =>
+      ops.nodesWhere(
+        store,
+        ns,
+        L_SOURCE_VERSION,
+        "source_id",
+        facts.map(([model]) => model.source.source_id),
+      ),
+    );
+    const versions = new Map<string, string[]>();
+    rows.sort((a, b) => comparePy(String(a.created_at), String(b.created_at)) || comparePy(String(a.id), String(b.id)));
+    for (const row of rows) {
+      if (row.replaced_by != null) continue;
+      const path = String(row.source_id);
+      versions.set(path, [...(versions.get(path) ?? []), String(row.id)]);
+    }
     const files: CodeFile[] = [];
     const warnings: InsertWarning[] = [];
     for (const [model, fact] of facts) {
       const source = model.source;
       const path = source.source_id;
       const version = sourceVersionId(path, contentHash(utf8(source.text)));
-      const current = await this.graph.read((store, ns) => ops.currentVersions(store, ns, path));
+      const current = versions.get(path) ?? [];
       const counts = { entities: fact.entities.length, relations: fact.relations.length };
       const props = stored.get(model.id);
       const digest = fact.entities[0]!.properties.digest;

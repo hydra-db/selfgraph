@@ -1,0 +1,198 @@
+[
+  {
+    "name": "bound method aliases",
+    "files": {
+      "app.py": "class Worker:\n    def run(self):\n        return 1\n    def use(self):\n        callback = self.run\n        callback()\nclass Shadow(Worker):\n    run = unknown()\n    def use(self):\n        callback = self.run\n        callback()\nclass Descriptor:\n    @property\n    def run(self):\n        return unknown()\n    def use(self):\n        callback = self.run\n        callback()\nclass Mixed(Worker):\n    def use(self, flag):\n        callback = self.run\n        if flag:\n            callback = unknown()\n        callback()\n"
+    },
+    "required": [
+      [
+        "CALLS",
+        "method:app.py:worker.use",
+        "method:app.py:worker.run"
+      ]
+    ],
+    "forbidden": [
+      [
+        "CALLS",
+        "method:app.py:shadow.use",
+        "method:app.py:worker.run"
+      ],
+      [
+        "CALLS",
+        "method:app.py:descriptor.use",
+        "method:app.py:descriptor.run"
+      ],
+      [
+        "CALLS",
+        "method:app.py:mixed.use",
+        "method:app.py:worker.run"
+      ]
+    ]
+  },
+  {
+    "name": "qualified constructor aliases",
+    "files": {
+      "app.py": "class Outer:\n    class Inner:\n        pass\ndef use():\n    build = Outer.Inner\n    build()\nclass Shadow:\n    class Inner:\n        pass\n    Inner = unknown()\ndef blocked():\n    build = Shadow.Inner\n    build()\n"
+    },
+    "required": [
+      [
+        "CONSTRUCTS",
+        "function:app.py:use",
+        "class:app.py:outer.inner"
+      ]
+    ],
+    "forbidden": [
+      [
+        "CONSTRUCTS",
+        "function:app.py:blocked",
+        "class:app.py:shadow.inner"
+      ]
+    ]
+  },
+  {
+    "name": "aliased route handlers",
+    "files": {
+      "app.ts": "class Worker {\n  handle() {}\n  register() {\n    const callback = this.handle;\n    callback();\n    app.get(\"/jobs\", callback);\n  }\n}\nclass Descriptor {\n  get handle() { return unknown(); }\n  register() {\n    const callback = this.handle;\n    callback();\n    app.get(\"/hidden\", callback);\n  }\n}\n"
+    },
+    "required": [
+      [
+        "CALLS",
+        "method:app.ts:worker.register",
+        "method:app.ts:worker.handle"
+      ],
+      [
+        "EXPOSES",
+        "method:app.ts:worker.handle",
+        "endpoint:get-/jobs"
+      ]
+    ],
+    "forbidden": [
+      [
+        "EXPOSES",
+        "method:app.ts:worker.register",
+        "endpoint:get-/jobs"
+      ],
+      [
+        "CALLS",
+        "method:app.ts:descriptor.register",
+        "method:app.ts:descriptor.handle"
+      ],
+      [
+        "EXPOSES",
+        "method:app.ts:descriptor.handle",
+        "endpoint:get-/hidden"
+      ]
+    ]
+  },
+  {
+    "name": "shadowed inherited receivers",
+    "files": {
+      "app.py": "class Engine:\n    def run(self):\n        pass\nclass Base:\n    engine: Engine\nclass Child(Base):\n    engine = unknown()\n    def use(self):\n        self.engine.run()\n"
+    },
+    "required": [
+      [
+        "EXTENDS",
+        "class:app.py:child",
+        "class:app.py:base"
+      ]
+    ],
+    "forbidden": [
+      [
+        "CALLS",
+        "method:app.py:child.use",
+        "method:app.py:engine.run"
+      ]
+    ]
+  },
+  {
+    "name": "shadowed table receivers",
+    "files": {
+      "app.py": "class Account:\n    class Meta:\n        db_table = \"accounts\"\nclass Base:\n    account: Account\nclass Child(Base):\n    account = unknown()\n    def use(self):\n        self.account.save()\n"
+    },
+    "required": [
+      [
+        "MAPS",
+        "class:app.py:account",
+        "table:app.py:account"
+      ]
+    ],
+    "forbidden": [
+      [
+        "WRITES",
+        "method:app.py:child.use",
+        "table:app.py:account"
+      ]
+    ]
+  },
+  {
+    "name": "relative imports beyond root",
+    "files": {
+      "lib.py": "class Base:\n    pass\ndef helper():\n    pass\n",
+      "pkg/app.py": "from ...lib import Base, helper\nclass Child(Base):\n    pass\ndef use():\n    helper()\n    Base()\n"
+    },
+    "required": [],
+    "forbidden": [
+      [
+        "IMPORTS",
+        "file:pkg/app.py",
+        "file:lib.py"
+      ],
+      [
+        "EXTENDS",
+        "class:pkg/app.py:child",
+        "class:lib.py:base"
+      ],
+      [
+        "CALLS",
+        "function:pkg/app.py:use",
+        "function:lib.py:helper"
+      ],
+      [
+        "CONSTRUCTS",
+        "function:pkg/app.py:use",
+        "class:lib.py:base"
+      ]
+    ]
+  },
+  {
+    "name": "ambiguous callable aliases",
+    "files": {
+      "app.py": "def helper():\n    pass\ndef use(flag):\n    callback = helper\n    if flag:\n        callback = unknown()\n    callback()\n",
+      "app.ts": "function helper() {}\nfunction use(flag: boolean) {\n  let callback = helper;\n  if (flag) { callback = unknown(); }\n  callback();\n}\nclass Worker {\n  handle() {}\n  register(flag: boolean) {\n    let callback = this.handle;\n    if (flag) { callback = unknown(); }\n    callback();\n    app.get(\"/uncertain\", callback);\n  }\n}\nfunction stable(flag: boolean) {\n  let callback = helper;\n  if (flag) { callback = helper; }\n  callback();\n}\nfunction useObject(flag: boolean) {\n  let receiver;\n  receiver = new Worker();\n  if (flag) { receiver = unknown(); }\n  receiver.handle();\n}\n"
+    },
+    "required": [
+      [
+        "CALLS",
+        "function:app.ts:stable",
+        "function:app.ts:helper"
+      ]
+    ],
+    "forbidden": [
+      [
+        "CALLS",
+        "function:app.py:use",
+        "function:app.py:helper"
+      ],
+      [
+        "CALLS",
+        "function:app.ts:use",
+        "function:app.ts:helper"
+      ],
+      [
+        "CALLS",
+        "method:app.ts:worker.register",
+        "method:app.ts:worker.handle"
+      ],
+      [
+        "EXPOSES",
+        "method:app.ts:worker.handle",
+        "endpoint:get-/uncertain"
+      ],
+      [
+        "CALLS",
+        "function:app.ts:useobject",
+        "method:app.ts:worker.handle"
+      ]
+    ]
+  }
+]

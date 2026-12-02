@@ -693,7 +693,7 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             if not key.startswith("local.definition") or key == "local.definition.import":
                 continue
             kind = key[len("local.definition.") :] if key != "local.definition" else "var"
-            kind = kind if kind in ("field", "loop", "enter") else "var"
+            kind = kind if kind in ("field", "loop", "enter", "write") else "var"
             declared = one("local.type")
             value = one("local.value")
             desc = clean_type(text.node(declared)) if declared is not None else ""
