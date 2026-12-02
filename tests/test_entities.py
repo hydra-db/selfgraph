@@ -1,9 +1,9 @@
 import re
 
 import pytest
-from helpers import HYDRADB, create_entities, fresh_graph, new_graph, run, utc
+from helpers import HYDRADB, create_entities, fresh_graph, make_store, new_graph, run, unique_ns, utc
 
-from selfgraph import ConflictError, NotFoundError, ValidationError, entity_id
+from selfgraph import ConflictError, NotFoundError, SyncSelfGraph, ValidationError, entity_id
 from selfgraph.resources._common import encode_cursor
 
 
@@ -397,3 +397,41 @@ def test_proto_keys_are_rejected_before_writes(properties):
     assert run(g.entities.list()).items == []
     good = {"constructor": "x", "prototype": "y", "value": "__proto__"}
     assert run(g.entities.create("Ann", "Person", properties=good)).properties == good
+
+
+def test_update_many_updates_each_entity_and_writes_nothing_when_one_fails():
+    g = fresh_graph("update-many")
+    create_entities(g, "Person:Ann", "Person:Bob")
+    updated = run(
+        g.entities.update_many(
+            [{"id": "person:ann", "properties": {"team": "core"}}, {"id": "person:bob", "aliases": ["Bobby"]}]
+        )
+    )
+    assert [(e.id, e.properties) for e in updated] == [("person:ann", {"team": "core"}), ("person:bob", {})]
+    assert "Bobby" in run(g.entities.get("person:bob")).aliases
+    with pytest.raises(NotFoundError):
+        run(g.entities.update_many([{"id": "person:ann", "name": "Anna"}, {"id": "person:nobody", "name": "N"}]))
+    with pytest.raises(ValidationError, match="more than once"):
+        run(g.entities.update_many([{"id": "person:ann", "name": "Anna"}, {"id": "person:ann", "name": "Annie"}]))
+    with pytest.raises(ValidationError):
+        run(g.entities.update_many([{"id": "person:ann", "colour": "red"}]))
+    assert run(g.entities.get("person:ann")).name == "Ann"
+    assert run(g.entities.update_many([])) == []
+
+
+def test_delete_many_removes_each_entity_and_skips_unknown_ids():
+    g = fresh_graph("delete-many")
+    create_entities(g, "Person:Ann", "Person:Bob", "Company:Acme")
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    result = run(g.entities.delete_many(["person:ann", "person:bob", "person:nobody"]))
+    assert (result.deleted_entities, result.deleted_relation_versions) == (2, 1)
+    assert run(g.entities.get("person:ann")) is None
+    assert run(g.entities.get("company:acme")) is not None
+    assert run(g.entities.delete_many([])).deleted_entities == 0
+
+
+def test_the_sync_client_runs_the_batch_methods():
+    with SyncSelfGraph(make_store(), namespace=unique_ns("many-sync")) as g:
+        g.entities.create("Ann", "Person")
+        assert [e.name for e in g.entities.update_many([{"id": "person:ann", "name": "Anna"}])] == ["Anna"]
+        assert g.entities.delete_many(["person:ann"]).deleted_entities == 1

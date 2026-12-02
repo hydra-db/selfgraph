@@ -166,7 +166,7 @@ class Relations(Resource):
         @param evidence (Iterable[EvidenceInput] | None): evidence records to add; existing evidence is kept.
         @return (Relation): the new version, current unless supersede retired it.
         """
-        check_options("relations.update", extra, ("set_properties", "remove_properties", "event_time", "evidence"))
+        check_options("relations.update", extra, _ops._RELATION_UPDATE_FIELDS)
         _ops._validate_own_id("relation", id)
         return await self._c._write(
             _ops.update_relation,
@@ -175,6 +175,33 @@ class Relations(Resource):
             remove_properties=remove_properties,
             event_time=event_time,
             evidence=None if evidence is None else _ops.evidence_from_inputs(evidence),
+            schema_check=self._c._schema_check,
+            contradiction="supersede" if self._c._contradiction in ("supersede", "llm") else "off",
+            caps=self._c._caps(),
+        )
+
+    async def update_many(self, updates: list[Mapping[str, Any]]) -> list[Relation]:
+        """Create a new version of many relations in one write, reading and writing them in batches, as update does.
+
+        Every relation is read and every change checked before anything is written, so a missing relation or an
+        invalid change leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB,
+        Kuzu, FalkorDB) a store failure partway through the writes can leave earlier batches written.
+
+        @param updates (list[Mapping[str, Any]]): each relation's id with the options update takes
+            (set_properties, remove_properties, event_time, evidence).
+        @return (list[Relation]): the new versions, in the order given.
+        """
+        pairs = _ops._split_updates(updates)
+        for rid, change in pairs:
+            check_options("relations.updateMany", change, _ops._RELATION_UPDATE_FIELDS)
+            _ops._validate_own_id("relation", rid)
+            if change.get("evidence") is not None:
+                change["evidence"] = _ops.evidence_from_inputs(change["evidence"])
+        if not pairs:
+            return []
+        return await self._c._write(
+            _ops.update_relations,
+            pairs,
             schema_check=self._c._schema_check,
             contradiction="supersede" if self._c._contradiction in ("supersede", "llm") else "off",
             caps=self._c._caps(),
@@ -245,3 +272,19 @@ class Relations(Resource):
         """
         _ops._validate_own_id("relation", id)
         return DeleteResult(**await self._c._write(_ops.delete_relation, id, self._c._caps()))
+
+    async def delete_many(self, ids: list[str]) -> DeleteResult:
+        """Delete many relations in one write, with what delete removes for each, reading and deleting in batches.
+
+        Ids that are not stored are skipped, so the counts say what was removed. Endpoints are settled once after
+        every delete, so a relation that an earlier delete would restore and a later one deletes is not restored.
+
+        @param ids (list[str]): the relation ids.
+        @return (DeleteResult): counts of relation versions and decisions removed, and relations restored.
+        """
+        _ops._require_list("ids", ids)
+        for rid in ids:
+            _ops._validate_own_id("relation", rid)
+        if not ids:
+            return DeleteResult()
+        return DeleteResult(**await self._c._write(_ops.delete_relations, list(ids), self._c._caps()))
