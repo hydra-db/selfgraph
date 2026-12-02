@@ -190,9 +190,16 @@ export class GraphAccess {
   async read<T>(op: GraphOp<T>): Promise<T> {
     this.requireOpen();
     await this.ready.get();
-    const active = new Map(activeStores.getStore());
-    if (!active.has(this.store)) active.set(this.store, { started: false });
-    return activeStores.run(active, () => op(this.store, this.namespace));
+    const current = activeStores.getStore();
+    const outer = !current?.has(this.store);
+    const active = new Map(current);
+    if (outer) active.set(this.store, { started: false });
+    const box = active.get(this.store)!;
+    try {
+      return await activeStores.run(active, () => op(this.store, this.namespace));
+    } finally {
+      if (outer && box.started) this.store.releaseRead?.();
+    }
   }
 
   /**

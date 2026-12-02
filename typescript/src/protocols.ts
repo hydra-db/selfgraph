@@ -261,5 +261,7 @@ export interface GraphStore extends GraphPrimitives {
    * @return (T): the result of fn.
    */
   transaction<T>(fn: (tx: GraphPrimitives) => Promise<T>): Promise<T>;
+  /** Release the connection lease a read scope took when its first statement pinned the connection. */
+  releaseRead?(): void;
   close?(): Promise<void>;
 }

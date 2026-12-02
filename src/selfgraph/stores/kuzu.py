@@ -425,6 +425,7 @@ class KuzuStore(AutoCommitStore):
             _release_store(key)
             raise
         self._statements = 0
+        self._leases = 0
         self._raw = False
         self._plans: OrderedDict[str, Any] = OrderedDict()
         self._plans_conn = self._conn
@@ -496,6 +497,13 @@ class KuzuStore(AutoCommitStore):
             self._plans.popitem(last=False)
         return prepared
 
+    def _release_read(self) -> None:
+        """Release the connection lease a read scope took when its first statement pinned the connection.
+
+        @return (None): nothing.
+        """
+        self._leases -= 1
+
     async def _execute(self, query: str, params: Mapping[str, Any] | None = None, *, raw: bool = False) -> CypherResult:
         """Execute one statement on the shared connection and normalize its result."""
 
@@ -537,10 +545,8 @@ class KuzuStore(AutoCommitStore):
         try:
             self._require_open()
             self._statements += 1
-            active = (_ACTIVE.get() or {}).get(id(self))
-            pinned = active is not None and active[0]
-            if active is not None:
-                active[0] = True
+            scope = (_ACTIVE.get() or {}).get(id(self))
+            pinned = self._leases > 0
             if self._statements > _RECONNECT_EVERY and not pinned:
                 self._statements = 1
                 old = self._conn
@@ -549,6 +555,9 @@ class KuzuStore(AutoCommitStore):
                     self._raw = False
                     self._plans.clear()
                     self._plans_conn = self._conn
+            if scope is not None and not scope[0]:
+                scope[0] = True
+                self._leases += 1
             self._raw = self._raw or raw
             conn = self._conn
             columns, rows = await self._in_thread(lambda: _exec(conn), conn, token, state)

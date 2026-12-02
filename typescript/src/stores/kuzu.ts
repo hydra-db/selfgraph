@@ -424,7 +424,17 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   private connect!: () => KuzuConnection;
   private readonly pendingWrites = new AsyncLocalStorage<Array<readonly [string, Record<string, unknown>]>>();
   private statements = 0;
+  private leases = 0;
   private raw = false;
+
+  /**
+   * Release the connection lease a read scope took when its first statement pinned the connection.
+   *
+   * @return (void): nothing.
+   */
+  releaseRead(): void {
+    this.leases -= 1;
+  }
 
   /**
    * Share one write queue with every store holding this cache key, since they share one database.
@@ -472,9 +482,8 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
 
   private async exec(query: string, params?: Record<string, unknown> | null, raw = false): Promise<CypherResult> {
     let conn = await this.conn.get();
-    const active = activeStores.getStore()?.get(this);
-    const pinned = active?.started ?? false;
-    if (active) active.started = true;
+    const box = activeStores.getStore()?.get(this);
+    const pinned = this.leases > 0;
     if (++this.statements > RECONNECT_EVERY && !this.closed && !pinned) {
       this.statements = 1;
       if (!(this.raw && (await this.inTransaction(conn))) && !this.closed) {
@@ -484,6 +493,10 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
         this.raw = false;
         await stale.close?.();
       }
+    }
+    if (box && !box.started) {
+      box.started = true;
+      this.leases += 1;
     }
     this.raw ||= raw;
     const res =
