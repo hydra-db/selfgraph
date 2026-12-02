@@ -1,0 +1,57 @@
+name: Bug report
+description: Report incorrect behaviour in SelfGraph
+title: "Bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Search open issues first. One bug per issue. Omit secrets, tokens, and
+        private data. A maintainer approves an issue with `/approved` before a PR
+        can link it; see CONTRIBUTING.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: The wrong behaviour you see, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: >
+        The smallest code or commands that show it. The default test backend is
+        embedded Kuzu with no network; say so if you used another backend.
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: sdk
+    attributes:
+      label: Which SDK
+      description: >
+        The two SDKs are kept in parity, so note where you saw the bug. Pick Both
+        if it reproduces on each, or if you have not checked the other.
+      options:
+        - Python
+        - TypeScript
+        - Both
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The release, or the commit SHA you ran against.
+    validations:
+      required: false
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: >
+        What you already looked at, relevant files one per line, or a guess at
+        the cause. Keep it short and do not invent a root cause.
+    validations:
+      required: false
