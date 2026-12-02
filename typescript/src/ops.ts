@@ -33,6 +33,7 @@ import {
   R_TO,
 } from "./labels.js";
 import {
+  type DateTimeInput,
   DEFAULT_STANCE,
   type DecisionStep,
   type DecisionTrace,
@@ -109,7 +110,7 @@ export const NO_DELETES: Readonly<DeleteResult> = Object.freeze({
 
 const RESERVED_LABELS = new Set(LABELS.map(lower));
 const TYPE_CHAR = new RegExp(`[${ALNUM_CLASS} _.-]`, "u");
-const ENTITY_UPDATE_FIELDS = keysOf<UpdateEntityFields>({
+export const ENTITY_UPDATE_FIELDS = keysOf<UpdateEntityFields>({
   type: true,
   name: true,
   aliases: true,
@@ -1376,10 +1377,11 @@ export interface UpdateEntityFields {
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
- * @param eid (string): the entity id.
+ * @param given (string): the entity id.
  * @param fields (UpdateEntityFields): the fields to change, plus remove_aliases and remove_properties.
- * @param schemaCheck (SchemaCheck | undefined): checks the resulting entity against the schema before the write, given the stored entity too so only violations the update introduces count.
+ * @param schemaCheck (SchemaCheck | undefined): checks the resulting entity against the schema before the write.
  * @param removeExternalIds (readonly string[]): external id keys to drop, used by unmerge.
+ * @param schemaTypes (ReadonlySet<string>): the schema's entity type names, which a case-only type change may adopt.
  * @return (Entity): the updated entity; throws ValidationError when no field is given.
  */
 export async function updateEntity(
@@ -1392,77 +1394,171 @@ export async function updateEntity(
   schemaTypes: ReadonlySet<string> = new Set(),
 ): Promise<Entity> {
   checkOptions("entities.update", fields, ENTITY_UPDATE_FIELDS);
-  requireChanges(fields ?? {});
-  const eid = ids.canonicalEntityId(given);
-  let existing = await getEntity(runner, ns, eid);
-  if (existing === null) throw await missingEntity(runner, ns, eid);
-  for (const key of ["aliases", "remove_aliases", "remove_properties"] as const) {
-    if (fields[key] !== undefined) requireList(key, fields[key]);
-  }
-  if (fields.properties !== undefined) requireJsonMapping("properties", fields.properties);
-  if (fields.external_ids !== undefined) requireStrMapping("external_ids", fields.external_ids);
-  if (fields.type !== undefined) requireStr("entity type", fields.type);
-  if (fields.name !== undefined) requireStr("entity name", fields.name);
-  if (runner.lockRefreshesReads !== false && runner.lockAndGetNode) {
-    const props = await runner.lockAndGetNode(ns, L_ENTITY, eid);
-    existing = props ? decodeEntity(props) : null;
-  } else {
-    await runner.lockNode(ns, L_ENTITY, eid);
-    if (runner.lockRefreshesReads !== false) existing = await getEntity(runner, ns, eid);
-  }
-  if (existing === null) throw new TransientError(`entity ${pyRepr(eid)} was changed concurrently; retry`);
-  let type = fields.type !== undefined ? cleanText(fields.type) : existing.type;
-  if (ids.slug(type) !== ids.slug(existing.type)) {
-    throw new ValidationError(`type is part of the id ${pyRepr(eid)}; create a new entity to change its type`, {
-      code: "immutable_identity",
-      field: "type",
-    });
-  }
-  if (!schemaTypes.has(type)) type = existing.type;
-  const name = fields.name !== undefined ? cleanText(fields.name) : existing.name;
-  validateEntityIdentity(eid, type, name);
-  const removed = new Set((fields.remove_aliases ?? []).map(cleanText));
-  const aliases = aliasList(name, [...existing.aliases, ...(fields.aliases ?? [])]).filter((a) => !removed.has(a));
-  const properties = mergeProps(existing.properties, fields.properties, fields.remove_properties);
-  const externalIds = { ...existing.external_ids, ...fields.external_ids };
-  for (const key of removeExternalIds) delete externalIds[key];
-  await schemaCheck?.(
+  const [updated] = await updateEntities(
     runner,
-    { entities: [{ id: eid, type, name, properties }], relations: [] },
-    {
-      entities: [{ id: eid, type: existing.type, name: existing.name, properties: existing.properties }],
-      relations: [],
-    },
-  );
-  await preserveEntityWrites(runner, ns, [[eid, fields]]);
-  if (
-    type === existing.type &&
-    name === existing.name &&
-    deepEqual(aliases, existing.aliases) &&
-    deepEqual(externalIds, existing.external_ids) &&
-    deepEqual(properties, existing.properties)
-  ) {
-    return existing;
-  }
-  const props = encodeEntityProps({
     ns,
-    id: eid,
-    type,
-    name,
-    aliases,
-    external_ids: externalIds,
-    properties,
-    source_count: existing.source_count,
-    created_at: existing.created_at,
-    updated_at: new Date(),
-    relevance: existing.relevance,
-    relevance_at: existing.relevance_at,
-    placeholder: existing.placeholder,
+    [[given, fields ?? {}]],
+    schemaCheck,
+    removeExternalIds,
+    schemaTypes,
+  );
+  return updated!;
+}
+
+/**
+ * Update many entities' fields, scalars (name, type) replace and collections (aliases, external_ids, properties) merge.
+ *
+ * A type that differs from the stored one only in case or spacing keeps the stored type, unless it is a schema type
+ * name. Every id is read and every field checked before anything is written.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param updates (ReadonlyArray<readonly [string, UpdateEntityFields]>): (entity id, fields) pairs, each id at most once.
+ * @param schemaCheck (SchemaCheck | undefined): checks the resulting entities against the schema before the write, given the stored entities too so only violations the updates introduce count.
+ * @param removeExternalIds (readonly string[]): external id keys to drop from every entity, used by unmerge.
+ * @param schemaTypes (ReadonlySet<string>): the schema's entity type names, which a case-only type change may adopt.
+ * @return (Entity[]): the updated entities in the order given; throws ValidationError when one names no field.
+ */
+export async function updateEntities(
+  runner: Runner,
+  ns: string,
+  updates: ReadonlyArray<readonly [string, UpdateEntityFields]>,
+  schemaCheck?: SchemaCheck,
+  removeExternalIds: readonly string[] = [],
+  schemaTypes: ReadonlySet<string> = new Set(),
+): Promise<Entity[]> {
+  for (const [, fields] of updates) requireChanges(fields);
+  const eids = updates.map(([given]) => ids.canonicalEntityId(given));
+  requireDistinct("entity", eids);
+  let stored = await nodesById(runner, ns, L_ENTITY, eids);
+  for (const eid of eids) if (!stored.has(eid)) throw await missingEntity(runner, ns, eid);
+  for (const [, fields] of updates) {
+    for (const key of ["aliases", "remove_aliases", "remove_properties"] as const) {
+      if (fields[key] !== undefined) requireList(key, fields[key]);
+    }
+    if (fields.properties !== undefined) requireJsonMapping("properties", fields.properties);
+    if (fields.external_ids !== undefined) requireStrMapping("external_ids", fields.external_ids);
+    if (fields.type !== undefined) requireStr("entity type", fields.type);
+    if (fields.name !== undefined) requireStr("entity name", fields.name);
+  }
+  for (const eid of [...eids].sort()) await runner.lockNode(ns, L_ENTITY, eid);
+  if (runner.lockRefreshesReads !== false) {
+    stored = await nodesById(runner, ns, L_ENTITY, eids);
+    for (const eid of eids) {
+      if (!stored.has(eid)) throw new TransientError(`entity ${pyRepr(eid)} was changed concurrently; retry`);
+    }
+  }
+  const existing = new Map(eids.map((eid) => [eid, decodeEntity(stored.get(eid)!)]));
+  const subjects: SchemaSubject["entities"][number][] = [];
+  const befores: SchemaSubject["entities"][number][] = [];
+  const rows: Array<[string, Props, string]> = [];
+  const results: Entity[] = [];
+  for (const [at, eid] of eids.entries()) {
+    const fields = updates[at]![1];
+    const old = existing.get(eid)!;
+    let type = fields.type !== undefined ? cleanText(fields.type) : old.type;
+    if (ids.slug(type) !== ids.slug(old.type)) {
+      throw new ValidationError(`type is part of the id ${pyRepr(eid)}; create a new entity to change its type`, {
+        code: "immutable_identity",
+        field: "type",
+      });
+    }
+    if (!schemaTypes.has(type)) type = old.type;
+    const name = fields.name !== undefined ? cleanText(fields.name) : old.name;
+    validateEntityIdentity(eid, type, name);
+    const removed = new Set((fields.remove_aliases ?? []).map(cleanText));
+    const aliases = aliasList(name, [...old.aliases, ...(fields.aliases ?? [])]).filter((a) => !removed.has(a));
+    const properties = mergeProps(old.properties, fields.properties, fields.remove_properties);
+    const externalIds = { ...old.external_ids, ...fields.external_ids };
+    for (const key of removeExternalIds) delete externalIds[key];
+    subjects.push({ id: eid, type, name, properties });
+    befores.push({ id: eid, type: old.type, name: old.name, properties: old.properties });
+    if (
+      type === old.type &&
+      name === old.name &&
+      deepEqual(aliases, old.aliases) &&
+      deepEqual(externalIds, old.external_ids) &&
+      deepEqual(properties, old.properties)
+    ) {
+      results.push(old);
+      continue;
+    }
+    const props = encodeEntityProps({
+      ns,
+      id: eid,
+      type,
+      name,
+      aliases,
+      external_ids: externalIds,
+      properties,
+      source_count: old.source_count,
+      created_at: old.created_at,
+      updated_at: new Date(),
+      relevance: old.relevance,
+      relevance_at: old.relevance_at,
+      placeholder: old.placeholder,
+    });
+    rows.push([eid, props, type]);
+    results.push(decodeEntity(props));
+  }
+  await schemaCheck?.(runner, { entities: subjects, relations: [] }, { entities: befores, relations: [] });
+  await preserveEntityWrites(
+    runner,
+    ns,
+    eids.map((eid, at) => [eid, updates[at]![1]]),
+  );
+  precheckNodes(
+    runner,
+    ns,
+    L_ENTITY,
+    rows.map(([eid, props]) => [eid, props]),
+  );
+  const byType = new Map<string, NodeRow[]>();
+  for (const [eid, props, type] of rows) {
+    const oldType = existing.get(eid)!.type;
+    if (type !== oldType) await runner.removeNodeLabel(ns, L_ENTITY, eid, oldType);
+    byType.set(type, [...(byType.get(type) ?? []), [eid, props]]);
+  }
+  for (const [type, group] of byType) {
+    for (const batch of batches(group)) await runner.upsertNodes(ns, L_ENTITY, batch, { extra_label: type });
+  }
+  return results;
+}
+
+/**
+ * Split a batch of updates into [id, fields] pairs, copying each update so the caller's objects stay as given.
+ *
+ * @param updates (unknown): the batch, an array of objects that each hold an id.
+ * @return (Array<[unknown, Record<string, unknown>]>): the id and the remaining fields of each update; throws ValidationError when the batch is not an array of objects with an id.
+ */
+export function splitUpdates(updates: unknown): Array<[unknown, Record<string, unknown>]> {
+  if (!Array.isArray(updates)) {
+    throw new ValidationError(`updates must be a list of mappings, got ${typeName(updates)}`, { field: "updates" });
+  }
+  return updates.map((update) => {
+    if (update === null || typeof update !== "object" || Array.isArray(update) || !("id" in update)) {
+      throw new ValidationError("each update must be a mapping with an id", { field: "updates" });
+    }
+    const { id, ...fields } = update as Record<string, unknown>;
+    return [id, fields];
   });
-  precheckNodes(runner, ns, L_ENTITY, [[eid, props]]);
-  if (type !== existing.type) await runner.removeNodeLabel(ns, L_ENTITY, eid, existing.type);
-  await runner.upsertNode(ns, L_ENTITY, eid, props, { extra_label: type });
-  return decodeEntity(props);
+}
+
+/**
+ * Reject a batch that names the same record twice, since the second change would overwrite the first.
+ *
+ * @param kind (string): "entity" or "relation", for the error.
+ * @param given (readonly string[]): the ids in the batch.
+ * @return (void): nothing; throws ValidationError naming the first repeated id.
+ */
+export function requireDistinct(kind: string, given: readonly string[]): void {
+  const seen = new Set<string>();
+  for (const oid of given) {
+    if (seen.has(oid)) {
+      throw new ValidationError(`${kind} ${pyRepr(oid)} appears more than once in the batch`, { field: "id" });
+    }
+    seen.add(oid);
+  }
 }
 
 /**
@@ -1892,7 +1988,11 @@ export function addCounts(total: DeleteResult, counts: DeleteResult): void {
 }
 
 /**
- * Delete many relations with every version, skipping ids that are not stored.
+ * Delete many relations with every version, skipping ids that are not stored, reading and deleting in batches.
+ *
+ * The result matches deleting them one by one, except that the max_count endpoints are settled once after every
+ * delete, so a relation that an earlier delete would restore and a later one deletes is never restored and so is
+ * counted neither as restored nor as a deleted version of that intermediate revision.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -1907,11 +2007,38 @@ export async function deleteRelations(
   caps?: ReadonlyMap<string, RelationCap> | null,
 ): Promise<DeleteResult> {
   const counts = { ...NO_DELETES };
-  for (const rid of rids) {
-    if (!(await relationExists(runner, ns, rid))) continue;
-    addCounts(counts, await deleteRelation(runner, ns, rid, caps));
-  }
+  const versions = await relationVersions(runner, ns, dedupList(rids));
+  if (!versions.size) return counts;
+  const found = [...versions.keys()];
+  counts.deleted_decisions = await deleteTraces(runner, ns, await tracesTouchingRelations(runner, ns, found));
+  for (const rid of found) counts.deleted_relation_versions += await runner.deleteEdges(ns, rid);
+  await deleteNodesWhere(runner, ns, L_EVIDENCE, "target_id", found);
+  const newest = [...versions.values()].map((edges) => newestEdge(edges)!);
+  counts.restored_relations = await resettleEndpoints(runner, ns, newest, caps, new Date());
   return counts;
+}
+
+/**
+ * Read every version of many relations, a batch of ids per query where the store can.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rids (readonly string[]): the relation ids.
+ * @return (Map<string, EdgeRow[]>): the versions of each stored relation by id, in the order the ids were given; ids with no relation are left out.
+ */
+async function relationVersions(runner: Runner, ns: string, rids: readonly string[]): Promise<Map<string, EdgeRow[]>> {
+  const found = new Map<string, EdgeRow[]>();
+  for (const batch of batches(rids, RELATION_ID_BATCH)) {
+    let rows = runner.edgeVersions ? await runner.edgeVersions(ns, L_ENTITY, L_ENTITY, batch) : null;
+    if (rows === null) {
+      rows = [];
+      for (const rid of batch) rows.push(...(await runner.listEdgeVersions(ns, rid)));
+    }
+    for (const edge of rows) {
+      if (isRelationType(edge.type)) found.set(idOf(edge.props), [...(found.get(idOf(edge.props)) ?? []), edge]);
+    }
+  }
+  return new Map(rids.filter((rid) => found.has(rid)).map((rid) => [rid, found.get(rid)!]));
 }
 
 export const isRelationType = (rtype: string): boolean => !EDGE_TYPES.has(rtype);
@@ -2041,36 +2168,37 @@ function requireUnshared(claim: Claim, id: string, kind: "relation" | "preferenc
 }
 
 /**
- * Write a relation version as the current one, retiring the previous current version when there is one.
+ * Write a relation version as the current one.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param ends (RelationEnds): the endpoints and type.
  * @param props (Props): the encoded version.
- * @param retire (Props | null): the changes that flip the existing current version first, or null when there is none.
  * @return (Relation): the written version.
  */
-async function writeRelationVersion(
-  runner: Runner,
-  ns: string,
-  ends: RelationEnds,
-  props: Props,
-  retire: Props | null,
-): Promise<Relation> {
-  if (retire !== null) {
-    precheckEdges(runner, ns, L_ENTITY, L_ENTITY, [[ends.type, ends.from_entity, ends.to_entity, props]]);
-    await runner.updateCurrentEdge(ns, idOf(props), { ...retire, is_current: false });
-  }
+async function writeRelationVersion(runner: Runner, ns: string, ends: RelationEnds, props: Props): Promise<Relation> {
   rejectReservedRelType(ends.type, ends.type);
   if (!(await runner.createEdge(ns, ends.type, L_ENTITY, ends.from_entity, L_ENTITY, ends.to_entity, props))) {
-    const hint = "create the entities first, then reference them by id ('type:name')";
-    await requireEndpoints(runner, ns, ends.from_entity, ends.to_entity, hint);
-    throw new ValidationError(
-      `relation endpoints not found (from=${pyRepr(ends.from_entity)}, to=${pyRepr(ends.to_entity)}); ${hint}`,
-      { code: "unknown_reference" },
-    );
+    await throwMissingEndpoints(runner, ns, ends.from_entity, ends.to_entity);
   }
   return decodeRelation(props, ends);
+}
+
+/**
+ * Throw the error for a relation version whose endpoints are gone.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param fromId (string): the source entity id.
+ * @param toId (string): the destination entity id.
+ * @return (Promise<never>): never; always throws, naming a close id when one endpoint is missing.
+ */
+async function throwMissingEndpoints(runner: Runner, ns: string, fromId: string, toId: string): Promise<never> {
+  const hint = "create the entities first, then reference them by id ('type:name')";
+  await requireEndpoints(runner, ns, fromId, toId, hint);
+  throw new ValidationError(`relation endpoints not found (from=${pyRepr(fromId)}, to=${pyRepr(toId)}); ${hint}`, {
+    code: "unknown_reference",
+  });
 }
 
 const revisionOf = (e: EdgeRow): number => Math.trunc(Number(e.props.revision));
@@ -3565,7 +3693,7 @@ export async function createRelation(
     const held = await upsertPlaceholders(runner, ns, [args.from_entity, args.to_entity], createdAt);
     options.warnings?.push(...held.map(placeholderWarning));
   }
-  const rel = await writeRelationVersion(runner, ns, ends, written, null);
+  const rel = await writeRelationVersion(runner, ns, ends, written);
   if (retired.length) await runner.createEdges(ns, L_ENTITY, L_ENTITY, retired);
   await writeEvidence(runner, ns, records, createdAt);
   if (prior !== null) {
@@ -3588,7 +3716,7 @@ export async function createRelation(
 export interface UpdateRelationArgs {
   set_properties?: JsonObject | null;
   remove_properties: readonly string[];
-  event_time?: Date | null;
+  event_time?: DateTimeInput | null;
   evidence?: Evidence[] | null;
 }
 
@@ -3653,7 +3781,19 @@ async function newestUnretired<T>(
   kind: "relation" | "preference",
   newest: (runner: Runner, ns: string, id: string) => Promise<T | null>,
 ): Promise<T> {
-  const latest = await newest(runner, ns, id);
+  return unretired(await newest(runner, ns, id), ns, id, kind);
+}
+
+/**
+ * Return the newest version of a record with no current one, unless there is none or a contradiction retired it.
+ *
+ * @param latest (T | null): the newest version, or null when the record has none.
+ * @param ns (string): the namespace.
+ * @param id (string): the relation or preference id.
+ * @param kind ("relation" | "preference"): the object kind, for the errors.
+ * @return (T): the newest version; throws NotFoundError without one and ValidationError for a retired one.
+ */
+function unretired<T>(latest: T | null, ns: string, id: string, kind: "relation" | "preference"): T {
   if (latest === null) {
     throw new NotFoundError(kind === "relation" ? "Relation" : "Preference", id, undefined, { namespace: ns });
   }
@@ -3669,16 +3809,13 @@ async function newestUnretired<T>(
 /**
  * Create a new version of a relation, settling its max_count endpoints again under supersede.
  *
- * The mark belongs to the version: a later revision starts uncertified, and the superseded version keeps its open
- * certification, ended at the update in the same write that retires it.
- *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param rid (string): the relation id.
  * @param args (UpdateRelationArgs): the properties to set and remove, a new valid time, and evidence to add.
- * @param schemaCheck (SchemaCheck | undefined): checks the resulting relation against the schema before the write, given the stored version too so only violations the update introduces count.
- * @param options (ContradictionOptions): "supersede" settles the endpoints again when event_time moves or the new revision of a certified relation, which starts uncertified, loses the exemption that kept it current, against the max_count limits; any other mode leaves them as they are, since an update adds no relation.
- * @return (Relation): the new version, current unless supersede retired it; throws ValidationError for a relation a contradiction invalidated.
+ * @param schemaCheck (SchemaCheck | undefined): checks the resulting relation against the schema before the write.
+ * @param options (ContradictionOptions): the endpoint contradiction mode and limits, as updateRelations takes them.
+ * @return (Relation): the new version, current unless supersede retired it.
  */
 export async function updateRelation(
   runner: Runner,
@@ -3688,75 +3825,190 @@ export async function updateRelation(
   schemaCheck?: SchemaCheck,
   options: ContradictionOptions = {},
 ): Promise<Relation> {
-  requireJsonMapping("set_properties", args.set_properties);
-  requireList("remove_properties", args.remove_properties);
-  requireDatetime("event_time", args.event_time);
-  requireChanges({
-    set_properties: args.set_properties ?? undefined,
-    remove_properties: args.remove_properties.length ? args.remove_properties : undefined,
-    event_time: args.event_time ?? undefined,
-    evidence: args.evidence ?? undefined,
+  const [updated] = await updateRelations(runner, ns, [[rid, args]], schemaCheck, options);
+  return updated!;
+}
+
+/**
+ * Create a new version of many relations, settling their max_count endpoints again under supersede.
+ *
+ * The mark belongs to the version: a later revision starts uncertified, and the superseded version keeps its open
+ * certification, ended at the update in the same write that retires it. Every relation is read and every change
+ * checked before anything is written, and the retired and new versions go out together, a batch per statement.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param updates (ReadonlyArray<readonly [string, UpdateRelationArgs]>): (relation id, change) pairs, each id at most once.
+ * @param schemaCheck (SchemaCheck | undefined): checks the resulting relations against the schema before the write, given the stored versions too so only violations the updates introduce count.
+ * @param options (ContradictionOptions): "supersede" settles the endpoints again when event_time moves or the new revision of a certified relation, which starts uncertified, loses the exemption that kept it current, against the max_count limits; any other mode leaves them as they are, since an update adds no relation.
+ * @return (Relation[]): the new versions in the order given, each current unless supersede retired it, including when a later relation's settlement retired an earlier one; throws ValidationError for a relation a contradiction invalidated.
+ */
+export async function updateRelations(
+  runner: Runner,
+  ns: string,
+  updates: ReadonlyArray<readonly [string, UpdateRelationArgs]>,
+  schemaCheck?: SchemaCheck,
+  options: ContradictionOptions = {},
+): Promise<Relation[]> {
+  const rids = updates.map(([rid]) => rid);
+  requireDistinct("relation", rids);
+  const whens: (Date | null)[] = [];
+  for (const [, args] of updates) {
+    requireJsonMapping("set_properties", args.set_properties);
+    requireList("remove_properties", args.remove_properties);
+    requireChanges({
+      set_properties: args.set_properties ?? undefined,
+      remove_properties: args.remove_properties.length ? args.remove_properties : undefined,
+      event_time: args.event_time ?? undefined,
+      evidence: args.evidence ?? undefined,
+    });
+    whens.push(parseTime(args.event_time, "event_time"));
+  }
+  const stored = await lockCurrentRelations(runner, ns, rids);
+  const currents = new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge)]));
+  const merged = updates.map(([rid, args]) =>
+    mergeProps(currents.get(rid)!.properties, args.set_properties, args.remove_properties),
+  );
+  const subjects = updates.map(([rid], at) => {
+    const { from_entity, type, to_entity } = currents.get(rid)!;
+    return { id: rid, from_entity, type, to_entity, properties: merged[at]! };
   });
-  const current = await lockCurrent(runner, ns, rid, "relation", getRelationCurrent, newestRelation, (rel) => [
-    L_ENTITY,
-    rel.from_entity,
-  ]);
-  const newProps = mergeProps(current.properties, args.set_properties, args.remove_properties);
-  const { from_entity, type, to_entity } = current;
   await schemaCheck?.(
     runner,
-    { entities: [], relations: [{ id: rid, from_entity, type, to_entity, properties: newProps }] },
-    { entities: [], relations: [{ id: rid, from_entity, type, to_entity, properties: current.properties }] },
+    { entities: [], relations: subjects },
+    { entities: [], relations: subjects.map((s) => ({ ...s, properties: currents.get(s.id)!.properties })) },
   );
-  const newEventTime = args.event_time ?? current.event_time;
   const createdAt = new Date();
   const [records, counts] = await planEvidence(
     runner,
     ns,
-    (args.evidence ?? []).map((ev) => [rid, ev] as const),
+    updates.flatMap(([rid, args]) => (args.evidence ?? []).map((ev) => [rid, ev] as const)),
     new Set(),
   );
-  const sources = counts.get(rid) ?? current.source_count;
-
-  if (
-    current.is_current &&
-    deepEqual(newProps, current.properties) &&
-    toIso(newEventTime) === toIso(current.event_time)
-  ) {
-    if (sources !== current.source_count) {
-      await runner.updateCurrentEdge(ns, rid, { source_count: sources });
-      current.source_count = sources;
+  const rows: EdgeWrite[] = [];
+  const written: Array<[Relation, Props, Date | null]> = [];
+  const results = new Map<string, Relation>();
+  for (const [at, [rid]] of updates.entries()) {
+    const current = currents.get(rid)!;
+    const properties = merged[at]!;
+    const newEventTime = whens[at] ?? current.event_time;
+    const sources = counts.get(rid) ?? current.source_count;
+    if (
+      current.is_current &&
+      deepEqual(properties, current.properties) &&
+      toIso(newEventTime) === toIso(current.event_time)
+    ) {
+      if (sources !== current.source_count) {
+        await runner.updateCurrentEdge(ns, rid, { source_count: sources });
+        current.source_count = sources;
+      }
+      results.set(rid, current);
+      continue;
     }
-    await writeEvidence(runner, ns, records, createdAt);
-    return current;
+    const version = encodeRelationProps({
+      ns,
+      id: rid,
+      revision: current.revision + 1,
+      properties,
+      event_time: newEventTime,
+      created_at: createdAt,
+      is_current: true,
+      source_count: sources,
+    });
+    const { type, from_entity, to_entity } = current;
+    if (current.is_current) {
+      const retired = { ...stored.get(rid)!.props, ...certifications(current, createdAt), is_current: false };
+      rows.push([type, from_entity, to_entity, retired]);
+    }
+    rows.push([type, from_entity, to_entity, version]);
+    written.push([current, version, newEventTime]);
   }
-
-  const props = encodeRelationProps({
-    ns,
-    id: rid,
-    revision: current.revision + 1,
-    properties: newProps,
-    event_time: newEventTime,
-    created_at: createdAt,
-    is_current: true,
-    source_count: sources,
-  });
-  const retire = current.is_current ? certifications(current, createdAt) : null;
-  const rel = await writeRelationVersion(runner, ns, current, props, retire);
+  if (rows.length) {
+    const present = await nodesById(runner, ns, L_ENTITY, dedupList(rows.flatMap(([, from, to]) => [from, to])));
+    for (const [, from, to] of rows) {
+      if (!present.has(from) || !present.has(to)) await throwMissingEndpoints(runner, ns, from, to);
+    }
+    precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
+    for (const batch of batches(rows)) await runner.createEdges(ns, L_ENTITY, L_ENTITY, batch);
+  }
   await writeEvidence(runner, ns, records, createdAt);
-  const moved = toIso(newEventTime) !== toIso(current.event_time);
-  const lostCertification = current.is_current
-    ? current.certified_at !== null
-    : current.certifications.slice(-1).some((c) => c.until !== null);
-  if (options.contradiction === "supersede" && (moved || lostCertification)) {
-    if (lostCertification) await settleUncertified(runner, ns, rel, options.caps, createdAt);
-    if (moved) {
-      const edge = { type: rel.type, from_id: rel.from_entity, to_id: rel.to_entity, props };
-      await resettleEndpoints(runner, ns, [edge], options.caps, createdAt);
+  let settled = false;
+  for (const [current, version, newEventTime] of written) {
+    const rel = decodeRelation(version, current);
+    const moved = toIso(newEventTime) !== toIso(current.event_time);
+    const lostCertification = current.is_current
+      ? current.certified_at !== null
+      : current.certifications.slice(-1).some((c) => c.until !== null);
+    if (options.contradiction === "supersede" && (moved || lostCertification)) {
+      if (lostCertification) await settleUncertified(runner, ns, rel, options.caps, createdAt);
+      if (moved) {
+        const edge = { type: rel.type, from_id: rel.from_entity, to_id: rel.to_entity, props: version };
+        await resettleEndpoints(runner, ns, [edge], options.caps, createdAt);
+      }
+      settled = true;
     }
-    return (await newestRelation(runner, ns, rid))!;
+    results.set(rel.id, rel);
   }
-  return rel;
+  if (settled) {
+    for (const rid of rids) results.set(rid, (await newestRelation(runner, ns, rid))!);
+  }
+  return rids.map((rid) => results.get(rid)!);
+}
+
+/**
+ * Return the current version of many relations, read again under their locks, as lockCurrent does for one.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rids (readonly string[]): the relation ids, each at most once.
+ * @return (Map<string, EdgeRow>): each relation's current edge row, or its newest one when an interrupted update left none; throws NotFoundError, ValidationError, or TransientError as lockCurrent does.
+ */
+async function lockCurrentRelations(
+  runner: Runner,
+  ns: string,
+  rids: readonly string[],
+): Promise<Map<string, EdgeRow>> {
+  const claims = new Map(rids.map((rid) => [rid, takeClaim(runner, ns, rid)]));
+  const before = await relationStates(runner, ns, rids);
+  for (const node of [...new Set([...before.values()].map((edge) => edge.from_id))].sort()) {
+    await runner.lockNode(ns, L_ENTITY, node);
+  }
+  if (runner.lockRefreshesReads === false) {
+    for (const rid of rids) {
+      if (before.get(rid)!.props.is_current) foundCurrent(claims.get(rid)!);
+      else requireUnshared(claims.get(rid)!, rid, "relation");
+    }
+    return before;
+  }
+  const after = await relationStates(runner, ns, rids);
+  for (const rid of rids) {
+    if (after.get(rid)!.props.is_current) foundCurrent(claims.get(rid)!);
+    else if (before.get(rid)!.props.is_current) {
+      throw new TransientError(`relation ${pyRepr(rid)} was changed concurrently; retry`);
+    } else requireUnshared(claims.get(rid)!, rid, "relation");
+  }
+  return after;
+}
+
+/**
+ * Read the current version of many relations, or the newest unretired one of a relation with no current version.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rids (readonly string[]): the relation ids.
+ * @return (Map<string, EdgeRow>): the edge row by id; throws NotFoundError or ValidationError as newestUnretired does.
+ */
+async function relationStates(runner: Runner, ns: string, rids: readonly string[]): Promise<Map<string, EdgeRow>> {
+  const versions = await relationVersions(runner, ns, rids);
+  const found = new Map<string, EdgeRow>();
+  for (const rid of rids) {
+    const edges = versions.get(rid) ?? [];
+    const latest = newestEdge(edges);
+    const current = edges.find((edge) => Boolean(edge.props.is_current));
+    if (!current) unretired(latest && relationOf(latest), ns, rid, "relation");
+    found.set(rid, current ?? latest!);
+  }
+  return found;
 }
 
 /**

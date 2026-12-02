@@ -241,7 +241,7 @@ def test_an_update_completes_a_relation_an_interrupted_update_left_without_a_cur
     g = fresh_graph("interrupted-update")
     seed(g)
     rel = run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb", properties={"role": "engineer"}))
-    interrupt_write(g, g.relations.update(rel.id, set_properties={"role": "cto"}), monkeypatch)
+    interrupt_write(g, g.relations.update(rel.id, set_properties={"role": "cto"}), monkeypatch, method="create_edges")
     assert run(g.relations.get(rel.id)) is None
     assert [(v.revision, v.is_current) for v in run(g.relations.versions(rel.id))] == [(1, False)]
 
@@ -268,7 +268,9 @@ def test_an_update_waits_for_a_write_still_running_in_its_transaction_and_comple
     rel = run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb", properties={"role": "engineer"}))
     ends = rel.model_dump(include={"from_entity", "type", "to_entity"})
     if by == "recovery":
-        interrupt_write(g, g.relations.update(rel.id, set_properties={"role": "lead"}), monkeypatch)
+        interrupt_write(
+            g, g.relations.update(rel.id, set_properties={"role": "lead"}), monkeypatch, method="create_edges"
+        )
     write = (
         g.insert.facts({"relations": [{**ends, "properties": {"role": "cto"}}]})
         if by == "insert"
@@ -284,9 +286,7 @@ def test_an_update_waits_for_a_write_still_running_in_its_transaction_and_comple
         assert "concurrent write" in str(caught.value.__cause__)
         assert [(v.revision, v.is_current) for v in await g.relations.versions(rel.id)] == [(1, False)]
 
-    interrupt_write(
-        g, write, monkeypatch, method="create_edges" if by == "insert" else "create_edge", while_stuck=concurrent
-    )
+    interrupt_write(g, write, monkeypatch, method="create_edges", while_stuck=concurrent)
     updated = run(g.relations.update(rel.id, set_properties={"team": "core"}))
 
     assert (updated.revision, updated.is_current, updated.properties) == (2, True, {"role": "engineer", "team": "core"})
@@ -298,7 +298,7 @@ def test_the_first_of_two_updates_of_a_relation_left_without_a_current_version_c
     g = fresh_graph("first-recoverer")
     seed(g)
     rel = run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb", properties={"role": "engineer"}))
-    interrupt_write(g, g.relations.update(rel.id, set_properties={"role": "cto"}), monkeypatch)
+    interrupt_write(g, g.relations.update(rel.id, set_properties={"role": "cto"}), monkeypatch, method="create_edges")
     go: list[asyncio.Event] = []
     original = g.store.lock_node
 
@@ -346,7 +346,7 @@ def test_an_insert_completes_a_relation_an_interrupted_update_left_without_a_cur
 ):
     g = employment_graph("interrupted-insert", contradiction=contradiction)
     [rel] = run(g.insert.facts({"relations": [works_at("acme", 2024, properties={"role": "eng"})]})).relations
-    interrupt_write(g, g.relations.update(rel.id, set_properties={"role": "cto"}), monkeypatch)
+    interrupt_write(g, g.relations.update(rel.id, set_properties={"role": "cto"}), monkeypatch, method="create_edges")
 
     [inserted] = run(g.insert.facts({"relations": [works_at("acme", properties=properties)]})).relations
 
@@ -362,7 +362,7 @@ def test_an_update_of_a_certified_relation_left_without_a_current_version_settle
     old = run(g.insert.facts({"relations": [works_at("acme", 2024)]})).relations[0]
     run(g.relations.certify(old.id, by="hr"))
     newer = run(g.insert.facts({"relations": [works_at("globex", 2025)]})).relations[0]
-    interrupt_write(g, g.relations.update(old.id, set_properties={"role": "cto"}), monkeypatch)
+    interrupt_write(g, g.relations.update(old.id, set_properties={"role": "cto"}), monkeypatch, method="create_edges")
     assert run(g.relations.get(old.id)) is None
 
     updated = run(g.relations.update(old.id, set_properties={"role": "cto"}))
@@ -374,3 +374,83 @@ def test_an_update_of_a_certified_relation_left_without_a_current_version_settle
     assert (first.revision, first.is_current, first.certified_at) == (1, False, None)
     assert [(c.by, c.until is not None) for c in first.certifications] == [("hr", True)]
     assert second.properties == {"role": "cto"}
+
+
+def test_update_many_writes_a_new_version_of_each_relation():
+    g = fresh_graph("update-many")
+    create_entities(g, "Person:Ann", "Company:Acme", "Company:Globex")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", properties={"role": "engineer"}))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
+    updated = run(
+        g.relations.update_many(
+            [{"id": acme.id, "set_properties": {"role": "cto"}}, {"id": globex.id, "set_properties": {"team": "core"}}]
+        )
+    )
+    assert [(r.id, r.revision, r.is_current, r.properties) for r in updated] == [
+        (acme.id, 2, True, {"role": "cto"}),
+        (globex.id, 2, True, {"team": "core"}),
+    ]
+    assert [(v.revision, v.is_current) for v in run(g.relations.versions(acme.id))] == [(2, True), (1, False)]
+
+
+def test_update_many_writes_nothing_when_one_relation_fails():
+    g = fresh_graph("update-many-fails")
+    create_entities(g, "Person:Ann", "Company:Acme")
+    rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    with pytest.raises(NotFoundError):
+        run(
+            g.relations.update_many(
+                [{"id": rel.id, "set_properties": {"role": "cto"}}, {"id": "relation:nope", "set_properties": {"x": 1}}]
+            )
+        )
+    with pytest.raises(ValidationError, match="more than once"):
+        run(g.relations.update_many([{"id": rel.id, "event_time": utc(2020)}, {"id": rel.id, "event_time": utc(2021)}]))
+    assert run(g.relations.get(rel.id)).revision == 1
+    assert run(g.relations.update_many([])) == []
+
+
+def test_update_many_result_reflects_a_later_relations_settlement():
+    g = employment_graph("update-many-settle", contradiction="supersede")
+    a = run(g.insert.facts({"relations": [works_at("acme", 2024)]}, contradiction="warn")).relations[0]
+    b = run(g.insert.facts({"relations": [works_at("globex", 2025)]}, contradiction="warn")).relations[0]
+    run(g.relations.certify(b.id, by="hr"))
+    updated = {
+        r.id: r
+        for r in run(
+            g.relations.update_many(
+                [
+                    {"id": a.id, "set_properties": {"role": "x"}},
+                    {"id": b.id, "set_properties": {"role": "y"}},
+                ]
+            )
+        )
+    }
+    assert (updated[a.id].is_current, updated[a.id].invalidated_by) == (False, b.id)
+    assert run(g.relations.get(a.id)) is None
+    assert run(g.relations.get(b.id)).is_current is True
+
+
+def test_update_many_checks_a_repeated_id_before_a_field_and_a_field_in_order():
+    g = fresh_graph("update-many-order")
+    create_entities(g, "Person:Ann", "Company:Acme", "Company:Globex")
+    one = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    two = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
+    with pytest.raises(ValidationError, match="more than once") as repeated:
+        run(g.relations.update_many([{"id": one.id, "set_properties": {"x": 1}}, {"id": one.id, "event_time": "bad"}]))
+    assert repeated.value.field == "id"
+    with pytest.raises(ValidationError, match="set_properties must be a mapping"):
+        run(g.relations.update_many([{"id": one.id, "set_properties": "bad"}, {"id": two.id, "event_time": "bad"}]))
+    assert run(g.relations.get(one.id)).revision == 1
+
+
+def test_delete_many_removes_every_version_and_skips_unknown_ids():
+    g = fresh_graph("delete-many")
+    create_entities(g, "Person:Ann", "Company:Acme", "Company:Globex")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
+    run(g.relations.update(acme.id, set_properties={"role": "cto"}))
+    result = run(g.relations.delete_many([acme.id, globex.id, "relation:nope"]))
+    assert result.deleted_relation_versions == 3
+    assert run(g.relations.get(acme.id)) is None
+    assert run(g.relations.get(globex.id)) is None
+    assert run(g.relations.delete_many([])).deleted_relation_versions == 0
