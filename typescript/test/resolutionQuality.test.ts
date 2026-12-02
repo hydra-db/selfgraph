@@ -66,5 +66,88 @@ function suite(spec: StoreSpec) {
     result = await g.insert.facts({ entities: [incoming] }, { resolver: "default" });
     expect(result.merges.map((m) => [m.survivor_id, m.reason])).toEqual([["person:z", "external_id"]]);
   });
+
+  it("rejects a lone conflicting external id without an agreeing key", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({
+      entities: [
+        { id: "person:a", type: "Person", name: "Augusta King", aliases: ["Ada"], external_ids: { crm: "A1" } },
+      ],
+    });
+    const result = await g.insert.facts(
+      { entities: [{ type: "Person", name: "Ada", external_ids: { crm: "B2" } }] },
+      { resolver: "default" },
+    );
+    expect(result.merges).toEqual([]);
+    expect((await g.entities.get("person:a"))!.external_ids).toEqual({ crm: "A1" });
+    expect((await g.entities.get("person:ada"))!.external_ids).toEqual({ crm: "B2" });
+  });
+
+  it("merges on a missing key but blocks a lone conflict", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({
+      entities: [
+        {
+          id: "person:a",
+          type: "Person",
+          name: "Augusta King",
+          aliases: ["Ada"],
+          external_ids: { crm: "A1", registry: "42" },
+        },
+      ],
+    });
+    const merged = await g.insert.facts(
+      { entities: [{ type: "Person", name: "Ada", external_ids: { handle: "ada" } }] },
+      { resolver: "default" },
+    );
+    expect(merged.merges.map((m) => [m.survivor_id, m.reason])).toEqual([["person:a", "alias"]]);
+    const h = open({ resolver: "exact" });
+    await h.insert.facts({
+      entities: [
+        {
+          id: "person:b",
+          type: "Person",
+          name: "Bertha King",
+          aliases: ["Bo"],
+          external_ids: { crm: "A1", registry: "42" },
+        },
+      ],
+    });
+    const blocked = await h.insert.facts(
+      { entities: [{ type: "Person", name: "Bo", external_ids: { crm: "B2" } }] },
+      { resolver: "default" },
+    );
+    expect(blocked.merges).toEqual([]);
+  });
+
+  it("rejects a same id upsert with conflicting external ids", async () => {
+    const g = open({ resolver: "default" });
+    await g.insert.facts({
+      entities: [{ type: "Person", name: "Robert", external_ids: { crm: "A", registry: "42" } }],
+    });
+    await expect(
+      g.insert.facts({ entities: [{ type: "Person", name: "Robert", external_ids: { crm: "B", registry: "42" } }] }),
+    ).rejects.toMatchObject({ code: "external_id_conflict", field: "entities[0].external_ids.crm" });
+    expect((await g.entities.get("person:robert"))!.external_ids).toEqual({ crm: "A", registry: "42" });
+  });
+
+  it("rejects a batch reuse that carries a conflicting external id", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({
+      entities: [{ id: "person:robert", type: "Person", name: "Robert", aliases: ["Bob"], external_ids: { crm: "A" } }],
+    });
+    await expect(
+      g.insert.facts(
+        {
+          entities: [
+            { type: "Person", name: "Bob" },
+            { type: "Person", name: "Bob", external_ids: { crm: "B" } },
+          ],
+        },
+        { resolver: "default" },
+      ),
+    ).rejects.toMatchObject({ code: "external_id_conflict" });
+    expect((await g.entities.get("person:robert"))!.external_ids).toEqual({ crm: "A" });
+  });
 }
 await forEachStore("resolution quality", suite);

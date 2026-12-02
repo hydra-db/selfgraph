@@ -2652,7 +2652,7 @@ async def write(graph):
         "type": "Person",
         "name": "Bob",
         "aliases": ["Robbie"],
-        "external_ids": {"crm": "C2"},
+        "external_ids": {"ssn": "S2"},
         "properties": {"two": 2},
     }
     for mode, batches in (("one_insert", [[first, later]]), ("across_inserts", [[first], [later]])):

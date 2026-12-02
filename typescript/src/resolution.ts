@@ -355,7 +355,6 @@ export class DefaultResolver implements EntityResolver {
       const ekey = ops.entityTypeKey(ent.type);
       if (cid() === ent.id) return [1, "id"];
       if (
-        Object.entries(ent.external_ids).some(([key, value]) => candidate.external_ids[key] === value) &&
         Object.entries(ent.external_ids).some(
           ([key, value]) => Object.hasOwn(candidate.external_ids, key) && candidate.external_ids[key] !== value,
         )
@@ -935,6 +934,40 @@ function redirect(ent: ParsedEntityInput, target: Entity): ParsedEntityInput {
 }
 
 /**
+ * Find the first external id key the two sides give unequal values for.
+ *
+ * @param incoming (Record<string, string>): the arriving mention's external ids.
+ * @param held (Record<string, string>): the external ids already recorded for the entity.
+ * @return ([string, string, string] | null): the clashing key with its held and incoming values, or null when none clash.
+ */
+function externalIdClash(
+  incoming: Record<string, string>,
+  held: Record<string, string>,
+): [string, string, string] | null {
+  for (const [key, value] of Object.entries(incoming)) {
+    if (Object.hasOwn(held, key) && held[key] !== value) return [key, held[key]!, value];
+  }
+  return null;
+}
+
+/**
+ * Refuse an upsert whose external ids disagree with the entity it would land on.
+ *
+ * @param eid (string): the entity id the conflicting mention derived.
+ * @param index (number): the mention's position in the insert's entity list.
+ * @param clash ([string, string, string]): the clashing key with its held and incoming values.
+ * @return (never): always throws a ValidationError with code external_id_conflict.
+ */
+function rejectExternalIdClash(eid: string, index: number, clash: [string, string, string]): never {
+  const [key, held, incoming] = clash;
+  throw new ValidationError(
+    `entity ${pyRepr(eid)} already has external id ${key}=${pyRepr(held)}; this insert sets ${key}=${pyRepr(incoming)}. ` +
+      "External ids are stable handles, so these are not the same entity.",
+    { code: "external_id_conflict", field: `entities[${index}].external_ids.${key}` },
+  );
+}
+
+/**
  * Resolve each new entity without an explicit id against compatible stored and batch entities, and rewrite refs.
  *
  * A stored placeholder is never a candidate, since its name is read from its id: only an entity with that very id fills it.
@@ -962,6 +995,13 @@ export async function planResolution(
   });
   const found = await ops.nodesById(runner, ns, L_ENTITY, ops.dedupList(keyed.map((k) => k.eid)));
   const stored = new Set(found.keys());
+  keyed.forEach(({ ent, eid }, index) => {
+    const props = found.get(eid);
+    if (props !== undefined) {
+      const clash = externalIdClash(ent.external_ids, decodeEntity(props).external_ids);
+      if (clash !== null) rejectExternalIdClash(eid, index, clash);
+    }
+  });
   const candidateTypes = new Set(keyed.filter((k) => !k.ent.id && !stored.has(k.eid)).map((k) => k.etype));
   if (!candidateTypes.size) return { facts, merges: [], warnings: [] };
   const wanted = new Set<string>();
@@ -1013,6 +1053,8 @@ export async function planResolution(
     const merged = merges.get(eid);
     if (merged !== undefined) {
       const target = pool.get(merged.survivor_id) ?? batch.get(merged.survivor_id)!;
+      const clash = externalIdClash(ent.external_ids, target.external_ids);
+      if (clash !== null) rejectExternalIdClash(eid, i, clash);
       noteAdded(merged, absorbInto(target, ent, ename));
       merged.candidate = foldAbsorbed(merged.candidate, ent);
       entities[i] = redirect(ent, target);
@@ -1021,8 +1063,11 @@ export async function planResolution(
     }
     if (ent.id || stored.has(eid) || batch.has(eid)) {
       const view = pool.get(eid) ?? batch.get(eid);
-      if (view !== undefined) absorbInto(view, ent, ename, false);
-      else if (ent.id && !stored.has(eid)) batch.set(eid, viewOf(ent, eid, etype, ename, createdAt));
+      if (view !== undefined) {
+        const clash = externalIdClash(ent.external_ids, view.external_ids);
+        if (clash !== null) rejectExternalIdClash(eid, i, clash);
+        absorbInto(view, ent, ename, false);
+      } else if (ent.id && !stored.has(eid)) batch.set(eid, viewOf(ent, eid, etype, ename, createdAt));
       continue;
     }
     const fallback = ops.entityTypeKey(etype) === FALLBACK_KEY;

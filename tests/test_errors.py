@@ -234,6 +234,14 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "schema_violation": lambda: g.insert.facts({"entities": [{"name": "Bo", "type": "Robot"}]}, **strict),
         "immutable_identity": lambda: g.entities.update("person:ada", type="Robot"),
         "unknown_reference": lambda: g.relations.create("person:ada", "KNOWS", "person:nobody"),
+        "external_id_conflict": lambda: g.insert.facts(
+            {
+                "entities": [
+                    {"name": "Crm Clash", "type": "Person", "external_ids": {"crm": "A"}},
+                    {"name": "Crm Clash", "type": "Person", "external_ids": {"crm": "B"}},
+                ]
+            }
+        ),
         "relation_invalidated": lambda: gs.relations.certify(retired, by="test"),
         "merge_reverted": lambda: g.entities.unmerge(merge_id),
         "invalid_cursor": lambda: g.entities.list(cursor="bogus"),

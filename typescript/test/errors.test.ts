@@ -169,6 +169,13 @@ describe("error codes", () => {
       schema_violation: () => g.insert.facts({ entities: [{ name: "Bo", type: "Robot" }] }, strict),
       immutable_identity: () => g.entities.update("person:ada", { type: "Robot" }),
       unknown_reference: () => g.relations.create("person:ada", "KNOWS", "person:nobody"),
+      external_id_conflict: () =>
+        g.insert.facts({
+          entities: [
+            { name: "Crm Clash", type: "Person", external_ids: { crm: "A" } },
+            { name: "Crm Clash", type: "Person", external_ids: { crm: "B" } },
+          ],
+        }),
       relation_invalidated: () => gs.relations.certify(retired, { by: "test" }),
       merge_reverted: () => g.entities.unmerge(mergeId),
       invalid_cursor: () => g.entities.list({ cursor: "bogus" }),

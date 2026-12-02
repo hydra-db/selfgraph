@@ -3074,7 +3074,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     type: "Person",
     name: "Bob",
     aliases: ["Robbie"],
-    external_ids: { crm: "C2" },
+    external_ids: { ssn: "S2" },
     properties: { two: 2 },
   };
   for (const [mode, batches] of [
