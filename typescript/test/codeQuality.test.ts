@@ -6,22 +6,22 @@ import { assignIds } from "../src/code/facts.js";
 import type { ResolvedEdge } from "../src/code/model.js";
 import { parseFile } from "../src/code/parse.js";
 import { resolve } from "../src/code/resolve.js";
+import { PY } from "./conformance/helpers.js";
 
 const cases: { name: string; files: Record<string, string>; required: string[][]; forbidden: string[][] }[] =
   JSON.parse(readFileSync(new URL("../../tests/_quality_cases.json", import.meta.url), "utf8"));
-const python = spawnSync(
-  process.env.SELFGRAPH_PY ?? "../.venv/bin/python",
-  ["../tests/test_code_quality.py", "--emit"],
-  {
+let paired: Record<string, ResolvedEdge[]> = {};
+if (PY) {
+  const python = spawnSync(PY, ["../tests/test_code_quality.py", "--emit"], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
     encoding: "utf8",
-  },
-);
-if (python.status !== 0) throw new Error(python.stderr);
-const paired: Record<string, ResolvedEdge[]> = JSON.parse(python.stdout);
+  });
+  if (python.status !== 0) throw new Error(python.stderr);
+  paired = JSON.parse(python.stdout);
+}
 
 for (const fixture of cases) {
-  it(fixture.name, async () => {
+  it.skipIf(!PY)(fixture.name, async () => {
     const files = await Promise.all(
       Object.entries(fixture.files).map(([path, text]) =>
         parseFile({ root: 0, path, source_id: path, language: path.endsWith(".ts") ? "typescript" : "python", text }),
