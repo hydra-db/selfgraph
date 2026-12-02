@@ -246,7 +246,7 @@ export const ANN_AT_ACME = {
  * @param g (SelfGraph): the graph on an auto-commit store.
  * @param write (() => Promise<unknown>): the write to interrupt.
  * @param options ({ method?: "createEdge" | "createEdges"; whileStuck?: () => Promise<void> }): the store method that
- *   blocks, where createEdges writes the first row, and what runs in the write's outer transaction while it is cut off.
+ *   blocks, where createEdges writes the retirements, and what runs in the write's outer transaction while it is cut off.
  * @return (Promise<void>): resolves once the write has failed.
  */
 export async function interruptWrite(
@@ -267,7 +267,13 @@ export async function interruptWrite(
   });
   const spy = vi.spyOn(store, method).mockImplementation(async (...args: unknown[]) => {
     if (spy.mock.calls.length > 1) return original(...args);
-    if (method === "createEdges") await original(...args.slice(0, -1), (args.at(-1) as unknown[]).slice(0, 1));
+    if (method === "createEdges") {
+      const rows = args.at(-1) as Array<readonly [string, string, string, Record<string, unknown>]>;
+      await original(
+        ...args.slice(0, -1),
+        rows.filter((row) => row[3].is_current === false),
+      );
+    }
     reached();
     return failed;
   });

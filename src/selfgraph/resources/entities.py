@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from functools import partial
 from typing import Any
 
 from .. import _ops, resolution
+from .. import ids as _ids
 from ..errors import ValidationError
 from ..models import (
     DeleteResult,
@@ -238,16 +239,46 @@ class Entities(Resource):
         @param fields (Any): name, type, aliases, external_ids, properties, remove_aliases, remove_properties.
         @return (Entity): the updated entity.
         """
+        self._canonical_type(fields)
+        return await self._c._write(_ops.update_entity, id, **self._update_options(), **fields)
+
+    async def update_many(self, updates: list[Mapping[str, Any]]) -> list[Entity]:
+        """Update many entities in one write, reading and writing them in batches, as update does for one.
+
+        Every id is read and every field checked before anything is written, so a missing entity or an invalid
+        field leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu,
+        FalkorDB) a store failure partway through the writes can leave earlier batches written.
+
+        @param updates (list[Mapping[str, Any]]): each entity's id with the fields update takes (name, type,
+            aliases, external_ids, properties, remove_aliases, remove_properties).
+        @return (list[Entity]): the updated entities, in the order given.
+        """
+        pairs = _ops._split_updates(updates)
+        for _, fields in pairs:
+            check_options("entities.updateMany", fields, _ops._ENTITY_UPDATE_FIELDS)
+            self._canonical_type(fields)
+        if not pairs:
+            return []
+        return await self._c._write(_ops.update_entities, pairs, **self._update_options())
+
+    def _canonical_type(self, fields: dict[str, Any]) -> None:
+        """Rewrite a type naming a schema type or alias in update fields to the schema's type name, in place.
+
+        @param fields (dict[str, Any]): the update fields.
+        @return (None): nothing.
+        """
         schema = self._c.schema
         if schema is not None and isinstance(fields.get("type"), str):
             fields["type"] = canonical_entity_type(_ops._clean_text(fields["type"]), schema)
-        return await self._c._write(
-            _ops.update_entity,
-            id,
-            schema_check=self._c._schema_check,
-            schema_types=frozenset(t.name for t in schema.entities) if schema is not None else (),
-            **fields,
-        )
+
+    def _update_options(self) -> dict[str, Any]:
+        """The schema check and schema type names an entity update runs with.
+
+        @return (dict[str, Any]): schema_check and schema_types, as update_entity and update_entities take them.
+        """
+        schema = self._c.schema
+        types = frozenset(t.name for t in schema.entities) if schema is not None else ()
+        return {"schema_check": self._c._schema_check, "schema_types": types}
 
     async def delete(self, id: str) -> DeleteResult:
         """Delete an entity, its relations, and any decision trace that references it.
@@ -256,3 +287,17 @@ class Entities(Resource):
         @return (DeleteResult): counts of entities, relation versions, and decisions removed.
         """
         return DeleteResult(**await self._c._write(_ops.delete_entity, id, self._c._caps()))
+
+    async def delete_many(self, ids: list[str]) -> DeleteResult:
+        """Delete many entities in one write, with what delete removes for each, reading and deleting in batches.
+
+        Ids that are not stored are skipped, so the counts say what was removed.
+
+        @param ids (list[str]): the entity ids.
+        @return (DeleteResult): counts of entities, relation versions, and decisions removed, summed over the batch.
+        """
+        _ops._require_list("ids", ids)
+        eids = [_ids.canonical_entity_id(eid) for eid in ids]
+        if not eids:
+            return DeleteResult()
+        return DeleteResult(**await self._c._write(_ops.delete_entities, eids, self._c._caps()))

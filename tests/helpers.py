@@ -174,7 +174,7 @@ def interrupt_write(
     @param g (SelfGraph): the graph on an auto-commit store.
     @param write (Any): the write coroutine to interrupt.
     @param monkeypatch (Any): the pytest monkeypatch fixture.
-    @param method (str): the store method that blocks, "create_edge", or "create_edges", which writes the first row.
+    @param method (str): the store method that blocks, "create_edge", or "create_edges", which writes the retirements.
     @param while_stuck (Callable[[], Awaitable[None]] | None): runs while the write is cut off, in its outer transaction.
     @return (None): nothing.
     """
@@ -188,7 +188,7 @@ def interrupt_write(
                 return await original(ns, *args)
             if method == "create_edges":
                 *ends, rows = args
-                await original(ns, *ends, rows[:1])
+                await original(ns, *ends, [row for row in rows if row[-1].get("is_current") is False])
             reached.set()
             await asyncio.Event().wait()
 

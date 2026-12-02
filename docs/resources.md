@@ -14,6 +14,22 @@ Rules shared by all four:
 
 Property keys and values follow the [property value rules](inserting.md#property-values).
 
+`graph.entities` and `graph.relations` also offer `update_many` and
+`delete_many` (TypeScript `updateMany` and `deleteMany`), which do what `update`
+and `delete` do for many records in one write, reading and writing in batches:
+
+```python
+await graph.entities.update_many([{"id": "company:acme", "name": "Acme Inc"}, {"id": "person:jane", "aliases": ["JD"]}])
+await graph.relations.update_many([{"id": r.id, "set_properties": {"title": "Chair"}}])
+await graph.relations.delete_many([r.id, other.id])   # one DeleteResult for the batch
+```
+
+`update_many` reads every id and checks every update before it writes, so a
+missing record or a bad field writes nothing, and each id may appear once.
+`delete_many` skips ids that are not stored. On the auto-commit backends
+(HydraDB, Kuzu, FalkorDB) a store failure partway through can leave earlier
+batches written.
+
 The id helpers compute the id an insert derives:
 
 | Python | TypeScript |
