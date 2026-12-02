@@ -167,7 +167,8 @@ backends.
   in TypeScript, which Python matches except for `INTERVAL` and `BLOB` keys.
 - The Kuzu store reopens its connection every 500 statements to free the memory
   Kuzu keeps per statement, so a `CALL` setting or `USE` may not last until a
-  later statement. It does not reopen while a raw transaction is open.
+  later statement. It does not reopen between statements of a typed read or
+  while a raw transaction is open.
 
 Every SelfGraph node carries a kind label: `Entity`, `Profile`, `DecisionTrace`,
 `DecisionStep`, `Source`, `SourceVersion`, `Chunk`, `Evidence`, `EntityMerge`, or

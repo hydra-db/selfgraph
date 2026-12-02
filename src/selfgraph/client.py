@@ -11,6 +11,7 @@ from typing import Any
 from . import _ops, tiers
 from ._cypher_guard import check_cypher_limits
 from ._diff import about_entity, decode_diff_cursor, graph_diff, page
+from ._execution import _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import inspect, scan_entities, scan_relations
 from ._serde import L_EVIDENCE, L_TRACE, aware, decode_evidence, now
@@ -400,6 +401,7 @@ class SelfGraph:
         return await self.store.run_cypher(query, params)
 
     @traced_method("selfgraph.retrieve", retrieve_attributes)
+    @_store_call
     async def retrieve(
         self,
         query: str | None = None,
@@ -617,6 +619,7 @@ class SelfGraph:
         return report
 
     @traced_method("selfgraph.neighbors", neighbors_attributes)
+    @_store_call
     async def neighbors(
         self,
         entity_id: str,
@@ -653,6 +656,7 @@ class SelfGraph:
         return await _neighbors(self, entity_id, depth=depth, direction=direction, types=follow, limit=limit, as_of=at)
 
     @traced_method("selfgraph.find_path", path_attributes)
+    @_store_call
     async def find_path(
         self,
         from_id: str,
@@ -684,6 +688,7 @@ class SelfGraph:
         await self._ensure_ready()
         return await _find_path(self, from_id, to_id, max_depth=max_depth, direction=direction, types=follow, as_of=at)
 
+    @_store_call
     async def diff(
         self,
         since: datetime | str,
