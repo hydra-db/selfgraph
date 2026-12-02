@@ -88,6 +88,7 @@ import {
   parseOrThrow,
   RelationInput,
 } from "../../src/models.js";
+import { dumps } from "../../src/output.js";
 import { tokens } from "../../src/retrieval.js";
 import {
   buildLlm,
@@ -5251,5 +5252,62 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     reasserted_earlier,
     reasserted_earlier_valid,
     certified_history,
+  };
+}
+
+/** Exercise scalar revisions, nested rendering, numeric errors, and JSON key order. @return (Promise<object>): the observable results. */
+export async function determinism(): Promise<object> {
+  await using graph = new SelfGraph(new KuzuStore(""), { level: "light" });
+  await graph.initialize();
+  await graph.entities.create("Ada", "Person");
+  await graph.entities.create("Engine", "Machine");
+  await graph.entities.create("Props", "Thing", { properties: { "2": "two", "10": "ten" } });
+  const properties = { nested: { "2": [true, 1.0, -0.0], "10": { z: 1e-7, a: 1.25 } }, flag: true };
+  const relation = await graph.relations.create("person:ada", "WORKED_ON", "machine:engine", { properties });
+  const context = (await graph.retrieve("Ada")).context;
+  const revisions = [relation.revision];
+  for (const flag of [1, 1.0, false, 0, 0.0]) {
+    const changed = await graph.relations.update(relation.id, { set_properties: { flag } });
+    revisions.push(changed.revision);
+  }
+  const errors = [];
+  for (const value of [2 ** 53, 2 ** 53, -(2 ** 53), 1e20, 1e20, 1e21, 1e21, NaN, Infinity, -Infinity]) {
+    errors.push(await errorOf(() => graph.entities.create("Bad", "Thing", { properties: { n: value } })));
+  }
+  errors.push(
+    await errorOf(() => graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 2 ** 53 })),
+  );
+  const parameter = await errorOf(() => graph.store.runCypher("RETURN $x AS x", { x: { 𐀀: [], "\ue000": {} } }));
+  const embedding_texts: string[] = [];
+  const embedder = {
+    async embed(texts: string[]) {
+      embedding_texts.push(...texts);
+      return texts.map((text) => (text === "query" ? [1, 1, 1] : [1e16, 1, -1e16]));
+    },
+  };
+  const embedded = new SelfGraph(graph.store, { level: "light", embedder });
+  const scores = (await embedded.retrieve("query", { seeds: "embeddings" })).seeds;
+  const passages = new SelfGraph(graph.store, {
+    namespace: "logs",
+    extractor: { extract: async () => ({ entities: [] }) },
+  });
+  for (const [source_id, text] of [
+    ["note", "Ann charges every card on Monday."],
+    ["copy", "Ann charges every card on Monday."],
+    ["ops", "Billing runs chargeCard nightly."],
+  ] as const) {
+    await passages.insert.text(text, { source_id });
+  }
+  const passage_scores = (await passages.search("chargeCard", { kinds: ["passage"] })).hits.map((hit) => hit.score);
+  return {
+    context,
+    embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
+    embedding_texts,
+    passage_scores,
+    revisions,
+    errors,
+    parameter,
+    ids: ["  Éva\u00a0", "E\u0301va", "İΣ", "Straße"].map((name) => ids.entityId("Person", name)),
+    json: dumps({ z: [1.0, -0.0, 1e-7, 1.25, NaN, Infinity], "2": true, "10": { "2": 2.0, "10": 10.0 } }),
   };
 }

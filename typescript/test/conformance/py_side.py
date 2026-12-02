@@ -81,6 +81,7 @@ from selfgraph.runtime import (
     _llm_concurrency,
     _llm_timeout,
     _read_only,
+    dumps,
     namespace_listing,
     parse_json,
     scan_folder,
@@ -4997,8 +4998,84 @@ async def cut_decision_deletes():
     return out
 
 
+async def determinism():
+    """Exercise scalar revisions, nested property rendering, numeric errors, and serialized key order.
+
+    @return (dict): the observable context, revisions, errors, ids, and JSON text.
+    """
+
+    class Embedder:
+        def __init__(self):
+            self.texts = []
+
+        async def embed(self, texts):
+            self.texts.extend(texts)
+            return [[1.0, 1.0, 1.0] if text == "query" else [1e16, 1.0, -1e16] for text in texts]
+
+    class Extractor:
+        async def extract(self, document):
+            return Extraction.model_validate({"entities": []})
+
+    async with SelfGraph(store=KuzuStore(""), level="light") as graph:
+        await graph.entities.create("Ada", "Person")
+        await graph.entities.create("Engine", "Machine")
+        await graph.entities.create("Props", "Thing", properties={"2": "two", "10": "ten"})
+        props = {"nested": {"2": [True, 1.0, -0.0], "10": {"z": 1e-7, "a": 1.25}}, "flag": True}
+        relation = await graph.relations.create("person:ada", "WORKED_ON", "machine:engine", properties=props)
+        context = (await graph.retrieve("Ada")).context
+        revisions = [relation.revision]
+        for flag in [1, 1.0, False, 0, 0.0]:
+            changed = await graph.relations.update(relation.id, set_properties={"flag": flag})
+            revisions.append(changed.revision)
+        errors = []
+        for value in [
+            2**53,
+            float(2**53),
+            float(-(2**53)),
+            10**20,
+            1e20,
+            10**21,
+            1e21,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+        ]:
+            errors.append(await error_of(graph.entities.create("Bad", "Thing", properties={"n": value})))
+        errors.append(
+            await error_of(graph.preferences.create("person:ada", "choice", "machine:engine", strength=float(2**53)))
+        )
+        parameter = await error_of(graph.store.run_cypher("RETURN $x AS x", {"x": {"𐀀": [], "\ue000": {}}}))
+        embedder = Embedder()
+        embedded = SelfGraph(store=graph.store, level="light", embedder=embedder)
+        scores = (await embedded.retrieve("query", seeds="embeddings")).seeds
+        passages = SelfGraph(store=graph.store, namespace="logs", extractor=Extractor())
+        for source, text in [
+            ("note", "Ann charges every card on Monday."),
+            ("copy", "Ann charges every card on Monday."),
+            ("ops", "Billing runs chargeCard nightly."),
+        ]:
+            await passages.insert.text(text, source_id=source)
+        passage_scores = [hit.score for hit in (await passages.search("chargeCard", kinds=["passage"])).hits]
+        return {
+            "context": context,
+            "embedding_seeds": [[seed.id, seed.score] for seed in scores],
+            "embedding_texts": embedder.texts,
+            "passage_scores": passage_scores,
+            "revisions": revisions,
+            "errors": errors,
+            "parameter": parameter,
+            "ids": [ids.entity_id("Person", name) for name in ["  Éva\u00a0", "E\u0301va", "İΣ", "Straße"]],
+            "json": dumps(
+                {"z": [1.0, -0.0, 1e-7, 1.25, float("nan"), float("inf")], "2": True, "10": {"2": 2.0, "10": 10.0}}
+            ),
+        }
+
+
 async def main():
     cmd = sys.argv[1]
+    if cmd == "determinism":
+        json.dump(await determinism(), sys.stdout, ensure_ascii=False)
+        return
     if cmd == "kuzu_cut_update":
         json.dump(await cut_decision_updates(), sys.stdout)
         return

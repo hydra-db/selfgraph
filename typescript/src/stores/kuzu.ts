@@ -161,7 +161,7 @@ function emptyContainer(value: unknown, path: string): [string, string] | null {
       if (found) return found;
     }
   } else if (value && typeof value === "object" && !(value instanceof Date)) {
-    const keys = Object.keys(value as Record<string, unknown>).sort();
+    const keys = Object.keys(value as Record<string, unknown>).sort(comparePy);
     if (!keys.length) return ["map", path];
     for (const key of keys) {
       const found = emptyContainer((value as Record<string, unknown>)[key], `${path}.${key}`);

@@ -233,7 +233,7 @@ def _entity_text(e: Entity) -> str:
     @return (str): the concatenated searchable text.
     """
     parts = [e.name, e.type, *e.aliases]
-    parts.extend(str(v) for v in e.properties.values() if isinstance(v, str))
+    parts.extend(str(v) for _, v in sorted(e.properties.items()) if isinstance(v, str))
     return " ".join(parts)
 
 
@@ -326,7 +326,11 @@ def _format_props(props: dict) -> str:
     """
     if not props:
         return ""
-    return "{" + ", ".join(f"{k}={v}" for k, v in sorted(props.items())) + "}"
+    return (
+        "{"
+        + ", ".join(f"{k}={v}" for k, v in sorted(_ops._canon_props(_ops._whole_floats_as_ints(props)).items()))
+        + "}"
+    )
 
 
 def _term_counts(query: set[str], doc: list[str]) -> dict[str, int]:
@@ -364,6 +368,20 @@ def _corpus_stats(
     return n, total, df
 
 
+def _score_log(value: float) -> float:
+    """Compute matching logs. @param value (float): a weight >= 1. @return (float): the natural logarithm."""
+    exponent = 0
+    while value >= 2:
+        value /= 2
+        exponent += 1
+    ratio = (value - 1) / (value + 1)
+    term, total = ratio, 0.0
+    for denominator in range(1, 40, 2):
+        total += term / denominator
+        term *= ratio * ratio
+    return exponent * 0.6931471805599453 + 2 * total
+
+
 def _weights(stats: tuple[int, int, dict[str, int]]) -> tuple[dict[str, float], float]:
     """The BM25 weight of each query stem and the average document length, from corpus statistics.
 
@@ -371,7 +389,15 @@ def _weights(stats: tuple[int, int, dict[str, int]]) -> tuple[dict[str, float], 
     @return (tuple[dict[str, float], float]): each query stem's inverse document frequency, and the average length.
     """
     n, total, df = stats
-    return {t: math.log(1 + (n - d + 0.5) / (d + 0.5)) for t, d in df.items()}, (total / n if n else 0) or 1.0
+    return {t: _score_log(1 + (n - d + 0.5) / (d + 0.5)) for t, d in df.items()}, (total / n if n else 0) or 1.0
+
+
+def _sum(values: Iterable[float]) -> float:
+    """Sum in input order. @param values (Iterable[float]): the summands. @return (float): the sequential sum."""
+    total = 0.0
+    for value in values:
+        total += value
+    return total
 
 
 def _bm25(terms: set[str], idf: dict[str, float], doc: list[str], avgdl: float) -> float:
@@ -384,7 +410,7 @@ def _bm25(terms: set[str], idf: dict[str, float], doc: list[str], avgdl: float) 
     @return (float): the score.
     """
     norm = _BM25_K1 * (1 - _BM25_B + _BM25_B * len(doc) / avgdl)
-    return sum(idf[t] * f * (_BM25_K1 + 1) / (f + norm) for t, f in _term_counts(terms, doc).items())
+    return _sum(idf[t] * f * (_BM25_K1 + 1) / (f + norm) for t, f in _term_counts(terms, doc).items())
 
 
 def _seed_scores(
@@ -417,7 +443,7 @@ def _seed_scores(
             _grep_score(query_tokens, folded) + (bool(exact) and _fold(entity.name) in exact)
         )
         if score > 0:
-            scored.append((entity, score / math.log(math.e + entity.source_count)))
+            scored.append((entity, score / _score_log(math.e + entity.source_count)))
     return scored
 
 
@@ -543,8 +569,8 @@ def _cosine(a: list[float], b: list[float]) -> float:
     """
     if len(a) != len(b):
         raise ValidationError("embedding vectors must have the same dimensions")
-    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
-    return sum(x * y for x, y in zip(a, b, strict=False)) / norm if norm else 0.0
+    norm = math.sqrt(_sum(x * x for x in a)) * math.sqrt(_sum(y * y for y in b))
+    return _sum(x * y for x, y in zip(a, b, strict=False)) / norm if norm else 0.0
 
 
 async def _embed(embedder, texts: list[str]) -> list[list[float]]:
@@ -863,7 +889,7 @@ def _ppr_rank(
     """
     order = list(dict.fromkeys(nodes))
     nodes = set(order)
-    total = sum(score for e, score in seeds if e.id in nodes)
+    total = _sum(score for e, score in seeds if e.id in nodes)
     if not nodes or total <= 0:
         return {n: i for i, n in enumerate(sorted(nodes))}
     teleport = {e.id: score / total for e, score in seeds if e.id in nodes}
@@ -879,13 +905,13 @@ def _ppr_rank(
         for n, m in mass.items():
             out = {} if n in blocked else edges[n]
             if out:
-                norm = _PPR_DAMPING * m / sum(out.values())
+                norm = _PPR_DAMPING * m / _sum(out.values())
                 for other, weight in out.items():
                     nxt[other] += norm * weight
             else:
                 for s, w in teleport.items():
                     nxt[s] += _PPR_DAMPING * m * w
-        delta = sum(abs(nxt[n] - mass[n]) for n in order)
+        delta = _sum(abs(nxt[n] - mass[n]) for n in order)
         mass = nxt
         if delta < _PPR_TOLERANCE:
             break

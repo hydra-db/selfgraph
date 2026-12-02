@@ -5,7 +5,7 @@ import { canonicalEntityId, normalizeRelType, normalizeText, profileId, wordRuns
 import { casefold } from "./internal/casefold.js";
 import { loads } from "./internal/json.js";
 import { contextPayload } from "./internal/payload.js";
-import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStr, pyStrip } from "./internal/py.js";
+import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso } from "./internal/time.js";
 import { WORD_CLASS } from "./internal/unicode.js";
 import {
@@ -157,7 +157,9 @@ function codeWords(text: string): string {
 
 function entityText(e: Entity): string {
   const parts = [e.name, e.type, ...e.aliases];
-  for (const v of Object.values(e.properties)) if (typeof v === "string") parts.push(v);
+  for (const [, v] of Object.entries(e.properties).sort(([a], [b]) => comparePy(a, b))) {
+    if (typeof v === "string") parts.push(v);
+  }
   return parts.join(" ");
 }
 
@@ -253,7 +255,7 @@ function seedCorpus(
 export function formatProps(props: JsonObject): string {
   const entries = Object.entries(props).sort(([a], [b]) => comparePy(a, b));
   if (!entries.length) return "";
-  return `{${entries.map(([k, v]) => `${k}=${pyStr(v)}`).join(", ")}}`;
+  return `{${entries.map(([k, v]) => `${k}=${typeof v === "string" ? v : pyRepr(v, true)}`).join(", ")}}`;
 }
 
 /**
@@ -297,6 +299,23 @@ function corpusStats(query: Set<string>, docs: Iterable<string[]>, stats: Corpus
   return out;
 }
 
+/** Compute matching logs. @param value (number): a weight >= 1. @return (number): the natural logarithm. */
+function naturalLog(value: number): number {
+  let exponent = 0;
+  while (value >= 2) {
+    value /= 2;
+    exponent += 1;
+  }
+  const ratio = (value - 1) / (value + 1);
+  let term = ratio;
+  let total = 0;
+  for (let denominator = 1; denominator < 40; denominator += 2) {
+    total += term / denominator;
+    term *= ratio * ratio;
+  }
+  return exponent * Math.LN2 + 2 * total;
+}
+
 /**
  * The BM25 weight of each query stem and the average document length, from corpus statistics.
  *
@@ -305,7 +324,7 @@ function corpusStats(query: Set<string>, docs: Iterable<string[]>, stats: Corpus
  */
 function weights(stats: CorpusStats): [Map<string, number>, number] {
   const { n, total, df } = stats;
-  const idf = new Map([...df].map(([t, d]) => [t, Math.log(1 + (n - d + 0.5) / (d + 0.5))]));
+  const idf = new Map([...df].map(([t, d]) => [t, naturalLog(1 + (n - d + 0.5) / (d + 0.5))]));
   return [idf, (n ? total / n : 0) || 1.0];
 }
 
@@ -358,7 +377,7 @@ function seedScores(
     const lexical = terms.size ? bm25(terms, idf, doc, avgdl) : 0;
     const named = exact.size > 0 && exact.has(fold(entity.name)) ? 1 : 0;
     const score = lexical + GREP_WEIGHT * (grepScore(queryTokens, folded) + named);
-    if (score > 0) scored.push([entity, score / Math.log(Math.E + entity.source_count)]);
+    if (score > 0) scored.push([entity, score / naturalLog(Math.E + entity.source_count)]);
   }
   return scored;
 }

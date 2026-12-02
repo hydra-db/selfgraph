@@ -140,7 +140,9 @@ def _require_clean_json(name: str, value: object, depth: int = 0, *, safe_ints: 
         if not math.isfinite(value):
             raise ValidationError(f"{name} cannot hold NaN or Infinity; use a finite number or a string")
         if safe_ints and value.is_integer() and abs(value) > MAX_SAFE_INTEGER:
-            raise ValidationError(f"{name} integer {value} is outside the safe range; store it as a string", field=name)
+            raise ValidationError(
+                f"{name} integer {int(value)} is outside the safe range; store it as a string", field=name
+            )
     elif isinstance(value, date):
         raise ValidationError(f"{name} cannot hold {type_name(value)} values; use an ISO 8601 string")
     elif isinstance(value, Mapping):
@@ -158,7 +160,7 @@ def _require_clean_json(name: str, value: object, depth: int = 0, *, safe_ints: 
 
 
 def number_text(value: int | float) -> str:
-    """Render a number the way the TypeScript port does in a message: a whole number in the safe range has no fraction.
+    """Render a number the way the TypeScript port does in a message: whole numbers below 1e16 have no fraction.
 
     @param value (int | float): the number.
     @return (str): the text, such as 0, 2.5, or 1e+16.
@@ -167,7 +169,7 @@ def number_text(value: int | float) -> str:
         number = float(value)
     except OverflowError:
         return "inf" if value > 0 else "-inf"
-    if number.is_integer() and abs(number) <= MAX_SAFE_INTEGER and str(number) != "-0.0":
+    if number.is_integer() and abs(number) < 1e16 and str(number) != "-0.0":
         return str(int(number))
     return repr(number)
 

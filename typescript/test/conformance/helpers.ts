@@ -12,6 +12,7 @@ export const KUZU = tempKuzu("selfgraph-conf-");
 
 export function py(
   cmd:
+    | "determinism"
     | "write"
     | "dump"
     | "schema"

@@ -174,20 +174,21 @@ function reprString(s: string): string {
  * Debug-render a JSON-like value: single-quoted strings, True/False/None, and bracketed lists and maps.
  *
  * @param value (unknown): the value to render.
+ * @param sortKeys (boolean): sort nested object keys by code point.
  * @return (string): the rendered text.
  */
-export function pyRepr(value: unknown): string {
+export function pyRepr(value: unknown, sortKeys = false): string {
   if (value === null || value === undefined) return "None";
   if (typeof value === "string") return reprString(value);
   if (typeof value === "boolean") return value ? "True" : "False";
   if (typeof value === "number") return pyNumber(value);
   if (typeof value === "bigint") return value.toString();
   if (value instanceof Date) return `datetime(${pyStrDate(value)})`;
-  if (Array.isArray(value)) return `[${value.map(pyRepr).join(", ")}]`;
+  if (Array.isArray(value)) return `[${value.map((item) => pyRepr(item, sortKeys)).join(", ")}]`;
   if (typeof value === "object") {
-    const parts = Object.entries(value as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .map(([k, v]) => `${reprString(k)}: ${pyRepr(v)}`);
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined);
+    if (sortKeys) entries.sort(([a], [b]) => comparePy(a, b));
+    const parts = entries.map(([k, v]) => `${reprString(k)}: ${pyRepr(v, sortKeys)}`);
     return `{${parts.join(", ")}}`;
   }
   return String(value);
