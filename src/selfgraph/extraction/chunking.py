@@ -252,7 +252,7 @@ def _markdown_windows(text: str, *, size: int, overlap: int) -> list[Chunk]:
         begin = end if not shared else max(begin + 1, bounds[min(n, max(start + 1, stop - shared))])
         while begin < end and begin > 0 and not text[begin - 1].isspace():
             begin += 1
-        while begin < len(text) and text[begin].isspace():
+        while begin < end and text[begin].isspace():
             begin += 1
         start = bisect_left(bounds, begin)
     return chunks

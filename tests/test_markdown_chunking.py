@@ -164,6 +164,18 @@ def test_markdown_balances_tiny_tails_and_bounds_long_sections(monkeypatch, fall
             )
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_markdown_zero_overlap_preserves_every_character(monkeypatch, fallback):
+    from selfgraph.extraction import chunking
+
+    if fallback:
+        monkeypatch.setattr(chunking, "_encoder", lambda: None)
+    doc = "```python\ndef f():\n" + "    print(1)\n" * 25 + "```\n"
+    chunks = chunk_markdown(doc, max_tokens=32, overlap_tokens=0)
+    assert "".join(c.text for c in chunks) == doc
+    assert all(doc[c.start_offset : c.end_offset] == c.text for c in chunks)
+
+
 def test_markdown_front_matter_does_not_pollute_nested_breadcrumbs():
     text = "---\r\n# metadata\r\ntitle: Guide\r\n---\r\nIntro\r\n# Root\n## Empty\n#### Deep\nbody\n## Peer\nlast"
     chunks = chunk_markdown(text)

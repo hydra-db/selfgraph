@@ -224,6 +224,19 @@ it.each([false, true])("markdown balances tiny tails and bounds long sections wi
   }
 });
 
+it.each([false, true])("markdown zero overlap preserves every character with fallback %s", (fallback) => {
+  if (fallback) setTokenizer(null);
+  try {
+    const doc = "```python\ndef f():\n" + "    print(1)\n".repeat(25) + "```\n";
+    const chunks = chunkMarkdown(doc, { max_tokens: 32, overlap_tokens: 0 });
+    expect(chunks.map((c) => c.text).join("")).toBe(doc);
+    const cps = Array.from(doc);
+    for (const c of chunks) expect(cps.slice(c.start_offset, c.end_offset).join("")).toBe(c.text);
+  } finally {
+    setTokenizer(getEncoding("cl100k_base"));
+  }
+});
+
 it("markdown front matter does not pollute nested breadcrumbs", () => {
   const text = "---\r\n# metadata\r\ntitle: Guide\r\n---\r\nIntro\r\n# Root\n## Empty\n#### Deep\nbody\n## Peer\nlast";
   const chunks = chunkMarkdown(text);

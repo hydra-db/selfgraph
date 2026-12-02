@@ -265,7 +265,7 @@ function markdownWindows(text: string, size: number, overlap: number): Chunk[] {
     const stop = lowerBound(bounds, end);
     begin = !shared ? end : Math.max(begin + 1, bounds[Math.min(n, Math.max(start + 1, stop - shared))]!);
     while (begin < end && begin > 0 && !WS_CHAR.test(cps[begin - 1]!)) begin++;
-    while (begin < cps.length && WS_CHAR.test(cps[begin]!)) begin++;
+    while (begin < end && WS_CHAR.test(cps[begin]!)) begin++;
     start = lowerBound(bounds, begin);
   }
   return chunks;
