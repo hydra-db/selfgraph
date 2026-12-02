@@ -13,7 +13,7 @@ import type {
 } from "../models.js";
 import * as ops from "../ops.js";
 import { type ContradictionMode, canonicalRelationType, warnSchema } from "../schema.js";
-import { checkOptions, keysOf, parseTime, requireBool } from "../validate.js";
+import { checkOptions, keysOf, parseTime, requireBool, requireList } from "../validate.js";
 import { PAGE_KEYS, type PageOptions, paginate, parseEvidence, Resource, VERSIONS_KEYS } from "./common.js";
 
 export interface RelationCreateOptions {
@@ -181,23 +181,33 @@ export class Relations extends Resource {
   async update(id: string, options: RelationUpdateOptions = {}): Promise<Relation> {
     checkOptions("relations.update", options, UPDATE_KEYS);
     ops.validateOwnId("relation", id);
-    const eventTime = parseTime(options.event_time, "event_time");
-    const evidence = options.evidence == null ? null : parseEvidence(options.evidence);
-    const conflicts = this.graph.contradictionFor(null, this.graph.schema);
+    const args = updateArgs(options);
+    const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
     return this.graph.write((tx, ns) =>
-      ops.updateRelation(
-        tx,
-        ns,
-        id,
-        {
-          set_properties: options.set_properties ?? null,
-          remove_properties: options.remove_properties === undefined ? [] : options.remove_properties,
-          event_time: eventTime,
-          evidence,
-        },
-        this.graph.schemaCheck,
-        { contradiction: conflicts.contradiction, caps: conflicts.caps },
-      ),
+      ops.updateRelation(tx, ns, id, args, this.graph.schemaCheck, { contradiction, caps }),
+    );
+  }
+
+  /**
+   * Create a new version of many relations in one write, reading and writing them in batches, as update does.
+   *
+   * Every relation is read and every change checked before anything is written, so a missing relation or an invalid
+   * change leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, FalkorDB)
+   * a store failure partway through the writes can leave earlier batches written.
+   *
+   * @param updates (ReadonlyArray<RelationUpdateOptions & { id: string }>): each relation's id with the options update takes.
+   * @return (Relation[]): the new versions, in the order given.
+   */
+  async updateMany(updates: ReadonlyArray<RelationUpdateOptions & { id: string }>): Promise<Relation[]> {
+    const pairs = ops.splitUpdates(updates).map(([id, options]) => {
+      checkOptions("relations.updateMany", options, UPDATE_KEYS);
+      ops.validateOwnId("relation", id);
+      return [id as string, updateArgs(options as RelationUpdateOptions)] as const;
+    });
+    if (!pairs.length) return [];
+    const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
+    return this.graph.write((tx, ns) =>
+      ops.updateRelations(tx, ns, pairs, this.graph.schemaCheck, { contradiction, caps }),
     );
   }
 
@@ -271,4 +281,35 @@ export class Relations extends Resource {
     ops.validateOwnId("relation", id);
     return this.graph.write((tx, ns) => ops.deleteRelation(tx, ns, id, this.graph.caps()));
   }
+
+  /**
+   * Delete many relations in one write, with what delete removes for each, reading and deleting in batches.
+   *
+   * Ids that are not stored are skipped, so the counts say what was removed. Endpoints are settled once after every
+   * delete, so a relation that an earlier delete would restore and a later one deletes is not restored.
+   *
+   * @param ids (readonly string[]): the relation ids.
+   * @return (DeleteResult): counts of what was removed, and relations restored.
+   */
+  async deleteMany(ids: readonly string[]): Promise<DeleteResult> {
+    requireList("ids", ids);
+    for (const rid of ids) ops.validateOwnId("relation", rid);
+    if (!ids.length) return { ...ops.NO_DELETES };
+    return this.graph.write((tx, ns) => ops.deleteRelations(tx, ns, ids, this.graph.caps()));
+  }
+}
+
+/**
+ * Convert relation update options to the change updateRelations writes.
+ *
+ * @param options (RelationUpdateOptions): properties to set and remove, a new valid time, and evidence records to add.
+ * @return (ops.UpdateRelationArgs): the parsed change.
+ */
+function updateArgs(options: RelationUpdateOptions): ops.UpdateRelationArgs {
+  return {
+    set_properties: options.set_properties ?? null,
+    remove_properties: options.remove_properties === undefined ? [] : options.remove_properties,
+    event_time: options.event_time ?? null,
+    evidence: options.evidence == null ? null : parseEvidence(options.evidence),
+  };
 }
