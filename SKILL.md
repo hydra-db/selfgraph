@@ -147,7 +147,9 @@ await graph.entities.get("company:acme")  # None when missing
 await graph.entities.list(type="Company", name=None, limit=50, cursor=None)  # Page: items, next_cursor
 await graph.entities.find("acme inc", type="Company", fuzzy=False, limit=10)  # [{entity, score, matched}]
 await graph.entities.update("company:acme", properties={"stage": "series-a"})
+await graph.entities.update_many([{"id": "company:acme", "name": "Acme Inc"}])  # one write for many
 await graph.entities.delete("company:acme")
+await graph.entities.delete_many(["company:acme", "person:jane"])  # skips unknown ids
 ```
 
 `create` takes `name` then `type` and raises `ConflictError` for an existing id. `update` merges properties, aliases, and external ids (`remove_properties`, `remove_aliases` drop entries); it cannot change the type, which is part of the id. `find` returns the entities a name or alias could mean, ignoring case, by the rules resolution merges with; `fuzzy` adds names at 0.92 similarity or above; `find(external_id={"crm": "42"})` matches one external id exactly instead. Use it to get an id from a name or another system's id. CLI: `selfgraph entity find NAME`; MCP: `find_entities`. `delete` cascades to the entity's relations, preferences, evidence, and the decision traces that reference it; a decision that only lists it as an alternative drops that alternative.
@@ -159,8 +161,10 @@ r = await graph.relations.create("person:jane", "WORKS_AT", "company:acme", prop
 await graph.relations.get(r.id)
 await graph.relations.list(from_entity="person:jane", type=None, to_entity=None)
 await graph.relations.update(r.id, set_properties={"title": "Chair"})
+await graph.relations.update_many([{"id": r.id, "set_properties": {"title": "Chair"}}])  # one write for many
 await graph.relations.versions(r.id)  # newest first
 await graph.relations.delete(r.id)
+await graph.relations.delete_many([r.id])  # skips unknown ids
 ```
 
 `update` makes a new revision. Endpoints and type are immutable; create a new relation to change them.

@@ -1,4 +1,5 @@
 import { ValidationError } from "../errors.js";
+import { canonicalEntityId } from "../ids.js";
 import type {
   DeleteResult,
   Entity,
@@ -18,6 +19,7 @@ import {
   keysOf,
   requireBool,
   requireInt,
+  requireList,
   requireOptionalText,
   requireStr,
   requireStrMapping,
@@ -218,13 +220,51 @@ export class Entities extends Resource {
    * @return (Entity): the updated entity.
    */
   async update(id: string, fields: EntityUpdateFields): Promise<Entity> {
-    const schema = this.graph.schema;
-    const given =
-      schema !== null && typeof fields?.type === "string"
-        ? { ...fields, type: canonicalEntityType(ops.cleanText(fields.type), schema) }
-        : fields;
-    const types = new Set(schema?.entities.map((t) => t.name) ?? []);
+    const given = this.canonicalType(fields);
+    const types = this.schemaTypes();
     return this.graph.write((tx, ns) => ops.updateEntity(tx, ns, id, given, this.graph.schemaCheck, [], types));
+  }
+
+  /**
+   * Update many entities in one write, reading and writing them in batches, as update does for one.
+   *
+   * Every id is read and every field checked before anything is written, so a missing entity or an invalid field
+   * leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, FalkorDB) a
+   * store failure partway through the writes can leave earlier batches written.
+   *
+   * @param updates (ReadonlyArray<EntityUpdateFields & { id: string }>): each entity's id with the fields update takes.
+   * @return (Entity[]): the updated entities, in the order given.
+   */
+  async updateMany(updates: ReadonlyArray<EntityUpdateFields & { id: string }>): Promise<Entity[]> {
+    const pairs = ops.splitUpdates(updates).map(([id, fields]) => {
+      checkOptions("entities.updateMany", fields, ops.ENTITY_UPDATE_FIELDS);
+      return [id as string, this.canonicalType(fields as EntityUpdateFields)] as const;
+    });
+    if (!pairs.length) return [];
+    const types = this.schemaTypes();
+    return this.graph.write((tx, ns) => ops.updateEntities(tx, ns, pairs, this.graph.schemaCheck, [], types));
+  }
+
+  /**
+   * Rewrite a type naming a schema type or alias in update fields to the schema's type name.
+   *
+   * @param fields (EntityUpdateFields): the update fields.
+   * @return (EntityUpdateFields): the fields, with the schema's type name when they name one.
+   */
+  private canonicalType(fields: EntityUpdateFields): EntityUpdateFields {
+    const schema = this.graph.schema;
+    return schema !== null && typeof fields?.type === "string"
+      ? { ...fields, type: canonicalEntityType(ops.cleanText(fields.type), schema) }
+      : fields;
+  }
+
+  /**
+   * The schema's entity type names, which a case-only type change may adopt.
+   *
+   * @return (Set<string>): the names, empty without a schema.
+   */
+  private schemaTypes(): Set<string> {
+    return new Set(this.graph.schema?.entities.map((t) => t.name) ?? []);
   }
 
   /**
@@ -235,5 +275,20 @@ export class Entities extends Resource {
    */
   async delete(id: string): Promise<DeleteResult> {
     return this.graph.write((tx, ns) => ops.deleteEntity(tx, ns, id, this.graph.caps()));
+  }
+
+  /**
+   * Delete many entities in one write, with what delete removes for each, reading and deleting in batches.
+   *
+   * Ids that are not stored are skipped, so the counts say what was removed.
+   *
+   * @param ids (readonly string[]): the entity ids.
+   * @return (DeleteResult): counts of what was removed, summed over the batch.
+   */
+  async deleteMany(ids: readonly string[]): Promise<DeleteResult> {
+    requireList("ids", ids);
+    const eids = ids.map((eid) => canonicalEntityId(eid));
+    if (!eids.length) return { ...ops.NO_DELETES };
+    return this.graph.write((tx, ns) => ops.deleteEntities(tx, ns, eids, this.graph.caps()));
   }
 }
