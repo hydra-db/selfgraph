@@ -1,5 +1,8 @@
+(method_definition "get" name: (property_identifier) @local.definition.field)
+
 (variable_declarator name: (identifier) @local.definition value: (_) @local.value)
 (variable_declarator name: (identifier) @local.definition value: (await_expression (_) @local.value))
+(assignment_expression left: (identifier) @local.definition.write right: (_) @local.value)
 (assignment_expression
   left: (member_expression object: (this) property: (property_identifier) @local.definition.field)
   right: (_) @local.value)

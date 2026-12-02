@@ -583,7 +583,7 @@ def test_merge_keeps_survivor_values_and_unmerge_restores_both_exactly():
         "type": "Person",
         "name": "Absorbed",
         "aliases": ["Abby"],
-        "external_ids": {"hr": "B2", "crm": "C3"},
+        "external_ids": {"crm": "C3"},
         "properties": {"team": "blue", "level": 2},
     }
     [merge] = run(g.insert.facts({"entities": [absorbed]})).merges
@@ -594,7 +594,7 @@ def test_merge_keeps_survivor_values_and_unmerge_restores_both_exactly():
     out = run(g.entities.unmerge(merge.id))
     survivor = (out.survivor.aliases, out.survivor.external_ids, out.survivor.properties)
     assert survivor == (before.aliases, before.external_ids, before.properties)
-    assert (out.entity.aliases, out.entity.external_ids) == (["Abby"], {"hr": "B2", "crm": "C3"})
+    assert (out.entity.aliases, out.entity.external_ids) == (["Abby"], {"crm": "C3"})
 
 
 def test_reinserting_the_same_merge_is_idempotent_and_counts_every_source():
@@ -643,7 +643,7 @@ BOB_LATER = {
     "type": "Person",
     "name": "Bob",
     "aliases": ["Robbie"],
-    "external_ids": {"crm": "C2", "hr": "B2"},
+    "external_ids": {"ssn": "S2"},
     "properties": {"one": 3, "two": 2},
 }
 
@@ -659,10 +659,13 @@ def test_a_repeated_merge_restores_every_absorbed_field_on_unmerge(together):
     assert merges[-1].absorbed == merges[-2].absorbed
     merged = run(g.entities.get(ROBERT_ID))
     assert merged.aliases == ["Bob", "Bobby", "Robbie"]
-    assert (merged.external_ids, merged.properties) == ({"hr": "R1", "crm": "C1"}, {"team": "red", "one": 1, "two": 2})
+    assert (merged.external_ids, merged.properties) == (
+        {"hr": "R1", "crm": "C1", "ssn": "S2"},
+        {"team": "red", "one": 1, "two": 2},
+    )
     out = run(g.entities.unmerge(merges[-1].id))
     restored = (out.entity.aliases, out.entity.external_ids, out.entity.properties)
-    assert restored == (["Bobby", "Robbie"], {"crm": "C2", "hr": "B2"}, {"one": 3, "team": "blue", "two": 2})
+    assert restored == (["Bobby", "Robbie"], {"crm": "C1", "ssn": "S2"}, {"one": 3, "team": "blue", "two": 2})
     survivor = (out.survivor.aliases, out.survivor.external_ids, out.survivor.properties)
     assert survivor == (before.aliases, before.external_ids, before.properties)
 

@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache, partial
-from typing import Any, Literal, Protocol, get_args, runtime_checkable
+from typing import Any, Literal, NoReturn, Protocol, get_args, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -238,14 +238,15 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD) -> boo
 
 
 @lru_cache(maxsize=1 << 16)
-def _folded_forms(name: str, aliases: tuple[str, ...]) -> frozenset[str]:
+def _folded_forms(name: str, aliases: tuple[str, ...], collapse: bool = True) -> frozenset[str]:
     """The folded name and aliases of an entity, cached since resolution compares each one against many.
 
     @param name (str): the name.
     @param aliases (tuple[str, ...]): the aliases.
+    @param collapse (bool): collapse internal whitespace for resolution, or preserve it for lookups.
     @return (frozenset[str]): the stripped, folded forms.
     """
-    return frozenset(_fold(f.strip()) for f in (name, *aliases))
+    return frozenset(_fold(" ".join(f.split()) if collapse else f.strip()) for f in (name, *aliases))
 
 
 def _forms(ent: EntityInput | Entity) -> frozenset[str]:
@@ -267,7 +268,7 @@ def match_keys(name: str, aliases: Sequence[str], external_ids: Mapping[str, str
     @param external_ids (Mapping[str, str]): the external ids.
     @return (frozenset[str]): the keys.
     """
-    forms = (f"form:{f}" for f in _folded_forms(name, tuple(aliases)))
+    forms = (f"form:{f}" for f in (_folded_forms(name, tuple(aliases)) | _folded_forms(name, tuple(aliases), False)))
     return frozenset((*forms, *(f"xid:{_dumps([k, v])}" for k, v in external_ids.items())))
 
 
@@ -334,10 +335,15 @@ class DefaultResolver:
 
         def score(ent: Entity) -> tuple[float, str] | None:
             ekey = _ops.entity_type_key(ent.type)
-            if ckey == _FALLBACK_KEY and ekey != ckey:
-                return (_ALIAS_CONFIDENCE, "alias") if not forms.isdisjoint(_forms(ent)) else None
             if cid() == ent.id:
                 return 1.0, "id"
+            if any(
+                key in candidate.external_ids and candidate.external_ids[key] != value
+                for key, value in ent.external_ids.items()
+            ):
+                return None
+            if ckey == _FALLBACK_KEY and ekey != ckey:
+                return (_ALIAS_CONFIDENCE, "alias") if not forms.isdisjoint(_forms(ent)) else None
             if any(candidate.external_ids.get(key) == value for key, value in ent.external_ids.items()):
                 return 1.0, "external_id"
             if not forms.isdisjoint(_forms(ent)):
@@ -380,7 +386,7 @@ def _lookup_score(name: str, form: str, ent: Entity, fuzzy: bool) -> tuple[float
     """
     if _fold(ent.name.strip()) == form:
         return 1.0, "name"
-    if form in _forms(ent):
+    if form in _folded_forms(ent.name, tuple(ent.aliases), False):
         return 1.0, "alias"
     if fuzzy and not distinct_names(name, ent.name):
         similarity = name_similarity(name, ent.name)
@@ -821,6 +827,36 @@ def _fold_absorbed(base: EntityInput, ent: EntityInput) -> EntityInput:
     )
 
 
+def _external_id_clash(incoming: Mapping[str, str], held: Mapping[str, str]) -> tuple[str, str, str] | None:
+    """Find the first external id key the two sides give unequal values for.
+
+    @param incoming (Mapping[str, str]): the arriving mention's external ids.
+    @param held (Mapping[str, str]): the external ids already recorded for the entity.
+    @return (tuple[str, str, str] | None): the clashing key with its held and incoming values, or None when none clash.
+    """
+    for key, value in incoming.items():
+        if key in held and held[key] != value:
+            return key, held[key], value
+    return None
+
+
+def _reject_external_id_clash(eid: str, index: int, clash: tuple[str, str, str]) -> NoReturn:
+    """Refuse an upsert whose external ids disagree with the entity it would land on.
+
+    @param eid (str): the entity id the conflicting mention derived.
+    @param index (int): the mention's position in the insert's entity list.
+    @param clash (tuple[str, str, str]): the clashing key with its held and incoming values.
+    @raises ValidationError: always, with code external_id_conflict.
+    """
+    key, held, incoming = clash
+    raise ValidationError(
+        f"entity {eid!r} already has external id {key}={held!r}; this insert sets {key}={incoming!r}. "
+        "External ids are stable handles, so these are not the same entity.",
+        code="external_id_conflict",
+        field=f"entities[{index}].external_ids.{key}",
+    )
+
+
 async def plan_resolution(
     runner: Any, ns: str, facts: Extraction, resolver: EntityResolver, schema: Schema | None, created_at: datetime
 ) -> Resolution:
@@ -843,6 +879,11 @@ async def plan_resolution(
         keyed.append((ent, ent.id or _ids.entity_id(etype, ename), etype, ename))
     found = await _ops._nodes_by_id(runner, ns, L_ENTITY, _ops._dedup_list(eid for _, eid, _, _ in keyed))
     stored = set(found)
+    for index, (ent, eid, _, _) in enumerate(keyed):
+        if eid in found:
+            clash = _external_id_clash(ent.external_ids, decode_entity(found[eid]).external_ids)
+            if clash is not None:
+                _reject_external_id_clash(eid, index, clash)
     candidate_types = {etype for ent, eid, etype, _ in keyed if ent.id is None and eid not in stored}
     if not candidate_types:
         return Resolution(facts)
@@ -890,6 +931,9 @@ async def plan_resolution(
         if eid in mapping:
             merge = merges[eid]
             target = pool.get(merge.survivor_id) or batch[merge.survivor_id]
+            clash = _external_id_clash(ent.external_ids, target.external_ids)
+            if clash is not None:
+                _reject_external_id_clash(eid, i, clash)
             merge.note(_absorb_into(target, ent, ename))
             merge.candidate = _fold_absorbed(merge.candidate, ent)
             entities[i] = _redirect(ent, target)
@@ -898,6 +942,9 @@ async def plan_resolution(
         if ent.id is not None or eid in stored or eid in batch:
             view = pool.get(eid) or batch.get(eid)
             if view is not None:
+                clash = _external_id_clash(ent.external_ids, view.external_ids)
+                if clash is not None:
+                    _reject_external_id_clash(eid, i, clash)
                 _absorb_into(view, ent, ename, merge=False)
             elif ent.id is not None and eid not in stored:
                 batch[eid] = _view(ent, eid, etype, ename, created_at)

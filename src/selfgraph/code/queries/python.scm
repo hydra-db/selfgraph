@@ -1,3 +1,6 @@
+(class_definition body: (block
+  (decorated_definition definition: (function_definition name: (identifier) @local.definition.field))))
+
 [(module) (function_definition) (class_definition) (lambda)] @local.scope
 
 (parameters (identifier) @local.definition)

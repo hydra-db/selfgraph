@@ -28,5 +28,5 @@ export function toJsonable(obj: unknown): unknown {
  * @return (string): the JSON text.
  */
 export function dumps(obj: unknown): string {
-  return pyJsonDumps(toJsonable(obj), { indent: 2, ensureAscii: false, default: pyStr });
+  return pyJsonDumps(toJsonable(obj), { sortKeys: true, indent: 2, ensureAscii: false, default: pyStr });
 }

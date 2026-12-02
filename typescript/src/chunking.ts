@@ -27,6 +27,7 @@ const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/s;
 const CLOSING = /(?:^|[ \t]+)#+$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const FENCE_END = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const LIST = /^( {0,3})(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/;
 
 let encoder: Encoder | null | undefined;
 let loading: Promise<void> | null = null;
@@ -148,7 +149,7 @@ export function chunkBy(text: string, chunking: Chunking): Chunk[] {
 }
 
 /**
- * Split markdown on ATX headings outside fenced code, then chunk each section as chunkText does, with code-point offsets.
+ * Split markdown on ATX headings outside front matter and fenced code into bounded section windows, with code-point offsets.
  *
  * @param text (string): the markdown to split.
  * @param options (ChunkSizes): the maximum tokens per chunk and the token overlap within a section, as chunkText takes them.
@@ -160,12 +161,16 @@ export function chunkMarkdown(text: string, options: ChunkSizes = {}): Chunk[] {
   let path: Array<[number, string]> = [];
   let fence = "";
   let offset = 0;
-  for (const line of text.split("\n")) {
+  const rows = text.split("\n");
+  const frontEnd =
+    rows[0]?.replace(/\r$/, "") === "---" ? rows.findIndex((row, i) => i > 0 && /^(---|\.\.\.)\r?$/.test(row)) : 0;
+  for (const [number, line] of rows.entries()) {
     const row = line.endsWith("\r") ? line.slice(0, -1) : line;
     const length = cpLen(line) + 1;
     const heading = HEADING.exec(row);
     const mark = FENCE.exec(row);
-    if (fence) {
+    if (frontEnd > 0 && number <= frontEnd) {
+    } else if (fence) {
       const close = FENCE_END.exec(row);
       if (close?.[1]?.startsWith(fence)) fence = "";
     } else if (mark) {
@@ -185,7 +190,7 @@ export function chunkMarkdown(text: string, options: ChunkSizes = {}): Chunk[] {
     const end = sections[i + 1]?.[0] ?? cps.length;
     if (!pyStrip(cps.slice(body, end).join(""))) return;
     const part = cps.slice(start, end).join("");
-    for (const piece of chunkText(part, { max_tokens: maxTokens, overlap_tokens: overlapTokens })) {
+    for (const piece of markdownWindows(part, maxTokens, overlapTokens)) {
       chunks.push({
         index: chunks.length,
         text: piece.text,
@@ -196,6 +201,202 @@ export function chunkMarkdown(text: string, options: ChunkSizes = {}): Chunk[] {
     }
   });
   return chunks;
+}
+
+/** Pack section blocks into balanced bounded windows. @param text (string): section. @param size (number): limit. @param overlap (number): overlap. @return (Chunk[]): windows. */
+interface MarkdownMarks {
+  blocks: number[];
+  lines: number[];
+  items: number[];
+  ranges: [number, number][];
+}
+
+/**
+ * Scan markdown lines for the offsets that bound a clean chunk cut.
+ *
+ * @param text (string): the section text.
+ * @return (MarkdownMarks): block edges (fence closes and blank lines), every non-heading line end, list-item closes, and the protected (open, close) ranges of fenced blocks and list items sorted by open.
+ */
+function markdownMarks(text: string): MarkdownMarks {
+  const blocks: number[] = [];
+  const lines: number[] = [];
+  const items: number[] = [];
+  const ranges: [number, number][] = [];
+  let fence = "";
+  let fenceOpen = 0;
+  let itemOpen: number | null = null;
+  let itemIndent = 0;
+  let itemEnd = 0;
+  let offset = 0;
+  const closeItem = (): void => {
+    if (itemOpen !== null) {
+      items.push(itemEnd);
+      ranges.push([itemOpen, itemEnd]);
+      itemOpen = null;
+    }
+  };
+  for (const line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+    const row = line.replace(/[\r\n]+$/, "");
+    const start = offset;
+    offset += cpLen(line);
+    if (fence) {
+      const close = FENCE_END.exec(row);
+      if (close?.[1]?.startsWith(fence)) {
+        fence = "";
+        blocks.push(offset);
+        ranges.push([fenceOpen, offset]);
+      }
+    } else {
+      const mark = FENCE.exec(row);
+      if (mark) {
+        closeItem();
+        fence = mark[1] as string;
+        fenceOpen = start;
+      } else if (!pyStrip(row)) {
+        blocks.push(offset);
+        closeItem();
+      } else if (itemOpen !== null && row.length - row.replace(/^ +/, "").length > itemIndent) {
+        itemEnd = offset;
+      } else {
+        const marker = LIST.exec(row);
+        if (marker) {
+          closeItem();
+          itemOpen = start;
+          itemIndent = marker[1]!.length;
+          itemEnd = offset;
+        } else {
+          closeItem();
+        }
+      }
+    }
+    if (!HEADING.test(row)) lines.push(offset);
+  }
+  closeItem();
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  return { blocks, lines, items, ranges };
+}
+
+/** Return whichever of best and value sits closer to the target, preferring the smaller on a tie. @param best (number | null): the current best, or null. @param value (number): a candidate. @param target (number): the balanced target. @return (number): the nearer offset. */
+function nearer(best: number | null, value: number, target: number): number {
+  if (best === null) return value;
+  const dv = Math.abs(value - target);
+  const db = Math.abs(best - target);
+  return dv < db || (dv === db && value < best) ? value : best;
+}
+
+/**
+ * Choose a chunk end on a clean markdown edge within the budget, before falling back to an interior cut.
+ *
+ * A block edge at or below the balanced target wins; otherwise the nearest fenced-block or list-item edge in the whole budget wins, so a protected edge beyond the balanced target is taken rather than a cut inside the block.
+ *
+ * @param cps (string[]): the section code points.
+ * @param blocks (number[]): fence-close and blank-line edges.
+ * @param items (number[]): list-item close edges.
+ * @param lines (number[]): every non-heading line end.
+ * @param low (number): the earliest acceptable end.
+ * @param end (number): the balanced target end.
+ * @param cap (number): the hard budget end.
+ * @return (number): the chosen end offset.
+ */
+function chooseBoundary(
+  cps: string[],
+  blocks: number[],
+  items: number[],
+  lines: number[],
+  low: number,
+  end: number,
+  cap: number,
+): number {
+  const block = lowerBound(blocks, end + 1) - 1;
+  if (block >= 0 && blocks[block]! >= low) return blocks[block]!;
+  let best: number | null = null;
+  for (const cands of [blocks, items]) {
+    const below = lowerBound(cands, end + 1) - 1;
+    if (below >= 0 && cands[below]! >= low) best = nearer(best, cands[below]!, end);
+    const above = lowerBound(cands, end + 1);
+    if (above < cands.length && cands[above]! <= cap) best = nearer(best, cands[above]!, end);
+  }
+  if (best !== null) return best;
+  const line = lowerBound(lines, end + 1) - 1;
+  if (line >= 0 && lines[line]! >= low) return lines[line]!;
+  let cut = end;
+  while (cut > low && !WS_CHAR.test(cps[cut - 1]!)) cut--;
+  return cut > low ? cut : end;
+}
+
+/** Advance an overlap start out of any protected range it lands inside, while it keeps progress toward the end. @param begin (number): the proposed start. @param end (number): the chunk end. @param ranges ([number, number][]): protected pairs sorted by open. @param opens (number[]): the open offsets. @return (number): the adjusted start. */
+function overlapBegin(begin: number, end: number, ranges: [number, number][], opens: number[]): number {
+  for (;;) {
+    const at = upperBound(opens, begin) - 1;
+    if (at >= 0 && ranges[at]![0] < begin && begin < ranges[at]![1] && ranges[at]![1] < end) {
+      begin = ranges[at]![1];
+    } else {
+      return begin;
+    }
+  }
+}
+
+function markdownWindows(text: string, size: number, overlap: number): Chunk[] {
+  const cps = Array.from(text);
+  const bounds = encoder
+    ? charBounds(encoder, encode(encoder, text), cps)
+    : Array.from({ length: cps.length + 1 }, (_, i) => i);
+  const limit = encoder ? size : size * 4;
+  const shared = encoder ? overlap : overlap * 4;
+  const { blocks, lines, items, ranges } = markdownMarks(text);
+  const opens = ranges.map((r) => r[0]);
+  const chunks: Chunk[] = [];
+  let start = 0;
+  let begin = 0;
+  const n = bounds.length - 1;
+  while (begin < cps.length) {
+    const remaining = n - start;
+    const windows = Math.max(1, Math.ceil((remaining - shared) / (limit - shared)));
+    const target = Math.min(limit, Math.ceil((remaining + (windows - 1) * shared) / windows));
+    let end = Math.max(begin + 1, bounds[Math.min(start + target, n)]!);
+    if (remaining > limit) {
+      const low = bounds[start + Math.max(1, Math.floor(target / 2))]!;
+      const cap = bounds[Math.min(start + limit, n)]!;
+      end = chooseBoundary(cps, blocks, items, lines, low, end, cap);
+    }
+    while (encoder && end > begin + 1 && encode(encoder, cps.slice(begin, end).join("")).length > size) {
+      end = Math.max(begin + 1, bounds[lowerBound(bounds, end) - 1]!);
+    }
+    const piece = cps.slice(begin, end).join("");
+    if (pyStrip(piece)) chunks.push({ index: chunks.length, text: piece, start_offset: begin, end_offset: end });
+    if (end >= cps.length) break;
+    const stop = lowerBound(bounds, end);
+    begin = !shared ? end : Math.max(begin + 1, bounds[Math.min(n, Math.max(start + 1, stop - shared))]!);
+    if (shared && ranges.length) begin = overlapBegin(begin, end, ranges, opens);
+    while (begin < end && begin > 0 && !WS_CHAR.test(cps[begin - 1]!)) begin++;
+    while (begin < end && WS_CHAR.test(cps[begin]!)) begin++;
+    start = lowerBound(bounds, begin);
+  }
+  return chunks;
+}
+
+/** Find the first boundary at or beyond an offset. @param values (number[]): boundaries. @param target (number): offset. @return (number): index. */
+function lowerBound(values: number[], target: number): number {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (values[mid]! < target) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+/** Find the first boundary strictly beyond an offset. @param values (number[]): boundaries. @param target (number): offset. @return (number): index. */
+function upperBound(values: number[], target: number): number {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (values[mid]! <= target) low = mid + 1;
+    else high = mid;
+  }
+  return low;
 }
 
 /**

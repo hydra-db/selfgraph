@@ -264,9 +264,12 @@ class _Resolver:
             while scope.parent is not None and scope.start >= decl.span.start and scope.end <= decl.span.end:
                 scope = scope.parent
             scope.names.setdefault(sym.name, []).append(("sym", sym))
-        for b in f.model.bindings:
+        for b in sorted(f.model.bindings, key=lambda b: b.kind == "write"):
             scope = self._scope_at(f, b.span.start)
-            if b.kind in ("var", "loop", "enter"):
+            if b.kind == "write":
+                while scope.parent is not None and b.name not in scope.names:
+                    scope = scope.parent
+            if b.kind in ("var", "loop", "enter", "write"):
                 scope.names.setdefault(b.name, []).append(("var", b))
             elif b.kind == "import":
                 scope.names.setdefault(self._local(f, b), []).append(("import", b))
@@ -545,7 +548,10 @@ class _Resolver:
         if m.get("relative") == "dots" and text.startswith("."):
             dots = len(text) - len(text.lstrip("."))
             parts = f.dir.split("/") if f.dir else []
-            bases = [(f.root, "/".join(parts[: max(0, len(parts) - dots + 1)]))]
+            if dots > len(parts) + 1:
+                self.cache[key] = []
+                return []
+            bases = [(f.root, "/".join(parts[: len(parts) - dots + 1]))]
             path = text[dots:].replace(sep, "/")
         elif relative or text.startswith(("./", "../")):
             bases = [(f.root, f.dir)]
@@ -751,11 +757,13 @@ class _Resolver:
         """
         return [b[0] for b in self._bases(cls) if cls.kind == "interface" or b[0].kind != "interface"]
 
-    def _find(self, cls: _Sym, name: str) -> _Sym | None:
+    def _find(self, cls: _Sym, name: str, static: bool | None = None) -> _Sym | None:
         """Find a member of a type, through its bases when it does not declare it.
 
         @param cls (_Sym): the type.
         @param name (str): the member name.
+        @param static (bool | None): keep only static members when True, only instance members when False, either when
+            None.
         @return (_Sym | None): the member, or None.
         """
         seen: list[_Sym] = []
@@ -765,8 +773,9 @@ class _Resolver:
             if current in seen:
                 continue
             seen.append(current)
-            if name in current.members:
-                return current.members[name]
+            member = current.members.get(name)
+            if member is not None and (static is None or member.decl.signature.startswith("static ") == static):
+                return member
             pending.extend(base[0] for base in self._bases(current))
         return None
 
@@ -806,8 +815,8 @@ class _Resolver:
             seen.append(current)
             held = current.fields.get(name, [])
             found = self._agree([self._eval(f, b.span.start, b.value, depth + 1) for f, b in held])
-            if found is not None and found[0] in ("obj", "elems"):
-                return found
+            if held:
+                return found if found is not None and found[0] in ("obj", "elems") else None
             pending.extend(base[0] for base in self._bases(current))
         return None
 
@@ -847,6 +856,13 @@ class _Resolver:
                 found = self._returns(method, depth + 1) if method is not None else None
             outcomes.append(found)
         result = self._agree(outcomes)
+        if result is not None and (result[0] == "sym" or any(b.kind == "write" for b in held)):
+            known = {b.span.start for b, outcome in zip(held, outcomes, strict=True) if outcome is not None}
+            if any(
+                outcome is None and b.span.start not in known and b.value != "copy:" + b.name
+                for b, outcome in zip(held, outcomes, strict=True)
+            ):
+                result = None
         self.active.discard(key)
         self.cache[key] = result
         return result
@@ -887,8 +903,18 @@ class _Resolver:
             return self._var(*found[1], depth + 1) if found[0] == "var" else (found[0], found[1])
         receiver = self._receiver(f, offset, segs[:-1], depth + 1)
         if receiver is not None and receiver[0] == "obj":
-            return self._field(receiver[1], segs[-1], depth + 1)
-        return self._member(receiver, segs[-1]) if receiver is not None else None
+            if self._assigned(receiver[1], segs[-1]):
+                return self._field(receiver[1], segs[-1], depth + 1)
+            found = self._find(receiver[1], segs[-1])
+            return ("sym", found) if found is not None else None
+        if receiver is not None and receiver[0] == "type":
+            if self._assigned(receiver[1], segs[-1]):
+                return None
+            if f.r.get("static"):
+                found = self._find(receiver[1], segs[-1], static=True)
+                return ("sym", found) if found is not None else None
+            receiver = ("sym", receiver[1])
+        return self._step(receiver, segs[-1]) if receiver is not None else None
 
     def _returns(self, sym: _Sym, depth: int) -> tuple[str, Any] | None:
         """What a function returns: its declared return type, or the one type its return statements agree on.
@@ -1021,6 +1047,9 @@ class _Resolver:
             return None
         if kind == "type" and member in f.r.get("constructors", []):
             return value, how
+        if kind == "type" and f.r.get("static"):
+            found = self._find(value, member, static=True)
+            return (found, how) if found is not None else None
         step = self._step(("sym" if kind == "type" else kind, value), member)
         return (step[1], how) if step is not None and step[0] == "sym" else None
 

@@ -88,6 +88,7 @@ import {
   parseOrThrow,
   RelationInput,
 } from "../../src/models.js";
+import { dumps } from "../../src/output.js";
 import { tokens } from "../../src/retrieval.js";
 import {
   buildLlm,
@@ -848,6 +849,7 @@ export function schemaWarnings(): {
   shared_synonym_term_forms: unknown;
   shared_terms: string[][];
   greek_tokens: string[][];
+  error_hints: Record<string, string>;
   datetime_errors: string[];
   falkor_credentials: unknown[];
   llm_prefix_errors: unknown[];
@@ -1087,6 +1089,7 @@ export function schemaWarnings(): {
     deep_property_errors: deepPropertyErrors(),
     llm_setting_errors: llmSettingErrors(),
     mcp_read_only: mcpReadOnly(),
+    error_hints: HINTS,
     datetime_errors: ["0001-01-01T00:00:00+01:00", "9999-12-31T23:00:00-02:00"].map((text) => {
       try {
         parseTime(text, "event_time");
@@ -3074,7 +3077,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     type: "Person",
     name: "Bob",
     aliases: ["Robbie"],
-    external_ids: { crm: "C2" },
+    external_ids: { ssn: "S2" },
     properties: { two: 2 },
   };
   for (const [mode, batches] of [
@@ -3652,6 +3655,15 @@ async function markdownChunking(graph: SelfGraph): Promise<unknown> {
   const numbered = await g.retrieve("Ann widget install", { numbered: true });
   return toJsonable({
     chunks: chunks.map((c) => [c.index, c.text, c.start_offset, c.end_offset, c.section]),
+    quality: [
+      "---\n# metadata\n---\n# Root\n## Empty\n#### Deep\nbody\n## Peer\nlast",
+      "# Guide\n" + ("Paragraph rocket \u{1f680}. ".repeat(12) + "\n\n").repeat(4),
+      "# Code\n" + ("~~~txt\n" + "# sample\n".repeat(10) + "~~~\n\n").repeat(4),
+      "# List\n" + "- item with detail\n".repeat(200),
+      "# Table\n" + ("| A | B |\n| --- | --- |\n" + "| row | value |\n".repeat(10) + "\n").repeat(4),
+    ].map((doc) =>
+      chunkMarkdown(doc, { max_tokens: 64 }).map((c) => [c.text, c.start_offset, c.end_offset, c.section]),
+    ),
     stored: stored.sort((a, b) => Number(a.index) - Number(b.index)),
     context: (await g.retrieve("Ann widget install")).context,
     numbered: [numbered.context, numbered.evidence],
@@ -4299,7 +4311,13 @@ async function renamedTypes(graph: SelfGraph): Promise<unknown> {
 
 async function duplicateGroups(graph: SelfGraph): Promise<unknown> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_dupes`, resolver: "exact" });
-  const entities = [
+  const entities: Array<{
+    id?: string;
+    type: string;
+    name: string;
+    aliases?: string[];
+    external_ids?: Record<string, string>;
+  }> = [
     { type: "Person", name: "Ada Lovelace", external_ids: { crm: "1" } },
     { type: "Person", name: "Augusta King", external_ids: { crm: "1" } },
     { type: "Person", name: "Jonathan Smithers" },
@@ -4313,6 +4331,14 @@ async function duplicateGroups(graph: SelfGraph): Promise<unknown> {
     { type: "Project", name: "Project 12" },
     { type: "Project", name: "Project 13" },
   ];
+  entities.push(
+    { id: "contact:a", type: "Contact", name: "Augusta King", aliases: ["ADA\u00a0\u2003Lovelace"] },
+    { id: "contact:b", type: "Contact", name: "Ada Lovelace" },
+    { id: "contact:c", type: "Contact", name: "AdaLovelace" },
+    { id: "contact:d", type: "Contact", name: "Ada Lovelace II" },
+    { id: "contact:e", type: "Contact", name: "Robert", aliases: ["Bob"], external_ids: { crm: "A1", registry: "42" } },
+    { id: "contact:f", type: "Contact", name: "Bob", external_ids: { crm: "a1", registry: "42" } },
+  );
   const visit = { from_entity: "person:ada-lovelace", type: "VISITED", to_entity: "place:nyc" };
   await g.insert.facts({ entities, relations: [visit] }, { placeholders: true });
   const schema = {
@@ -5273,5 +5299,68 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     reasserted_earlier,
     reasserted_earlier_valid,
     certified_history,
+  };
+}
+
+/** Exercise scalar revisions, nested rendering, numeric errors, and JSON key order. @return (Promise<object>): the observable results. */
+export async function determinism(): Promise<object> {
+  await using graph = new SelfGraph(new KuzuStore(""), { level: "light" });
+  await graph.initialize();
+  await graph.entities.create("Ada", "Person");
+  await graph.entities.create("Engine", "Machine");
+  await graph.entities.create("Props", "Thing", { properties: { "2": "two", "10": "ten" } });
+  const properties = { nested: { "2": [true, 1.0, -0.0], "10": { z: 1e-7, a: 1.25 } }, flag: true };
+  const relation = await graph.relations.create("person:ada", "WORKED_ON", "machine:engine", { properties });
+  const context = (await graph.retrieve("Ada")).context;
+  const revisions = [relation.revision];
+  for (const flag of [1, 1.0, false, 0, 0.0]) {
+    const changed = await graph.relations.update(relation.id, { set_properties: { flag } });
+    revisions.push(changed.revision);
+  }
+  const errors = [];
+  for (const value of [2 ** 53, 2 ** 53, -(2 ** 53), 1e20, 1e20, 1e21, 1e21, NaN, Infinity, -Infinity]) {
+    errors.push(await errorOf(() => graph.entities.create("Bad", "Thing", { properties: { n: value } })));
+  }
+  errors.push(
+    await errorOf(() => graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 2 ** 53 })),
+  );
+  const parameter = await errorOf(() => graph.store.runCypher("RETURN $x AS x", { x: { 𐀀: [], "\ue000": {} } }));
+  const embedding_texts: string[] = [];
+  const embedder = {
+    async embed(texts: string[]) {
+      embedding_texts.push(...texts);
+      return texts.map((text) => (text === "query" ? [1, 1, 1] : [1e16, 1, -1e16]));
+    },
+  };
+  const embedded = new SelfGraph(graph.store, { level: "light", embedder });
+  const scores = (await embedded.retrieve("query", { seeds: "embeddings" })).seeds;
+  const passages = new SelfGraph(graph.store, {
+    namespace: "logs",
+    extractor: { extract: async () => ({ entities: [] }) },
+  });
+  for (const [source_id, text] of [
+    ["note", "Ann charges every card on Monday."],
+    ["copy", "Ann charges every card on Monday."],
+    ["ops", "Billing runs chargeCard nightly."],
+  ] as const) {
+    await passages.insert.text(text, { source_id });
+  }
+  const passage_scores = (await passages.search("chargeCard", { kinds: ["passage"] })).hits.map((hit) => hit.score);
+  return {
+    context,
+    embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
+    embedding_texts,
+    passage_scores,
+    revisions,
+    errors,
+    parameter,
+    ids: ["  Éva\u00a0", "E\u0301va", "İΣ", "Straße"].map((name) => ids.entityId("Person", name)),
+    json: dumps({ z: [1.0, -0.0, 1e-7, 1.25, NaN, Infinity], "2": true, "10": { "2": 2.0, "10": 10.0 } }),
+    json_whole_floats: dumps({
+      n: [
+        9007199254740991, 9007199254740992, 9007199254740994, 9999999999999998, -9007199254740992, -9999999999999998,
+        1e16, -1e16, 1e20, -1e20,
+      ],
+    }),
   };
 }

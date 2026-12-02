@@ -7,6 +7,7 @@ import {
   codeIgnore,
   codeParse,
   codeWalk,
+  determinism,
   exitCodes,
   kuzuOpenErrors,
   kuzuParamErrors,
@@ -24,6 +25,12 @@ import {
 import { tempKuzu, uniqueNs } from "./helpers.js";
 
 describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
+  it.skipIf(!live.get("kuzu"))("keeps scalar and rendering determinism identical in both SDKs", async () => {
+    const result = await determinism();
+    expect(result).toEqual(py("determinism", "-", "-"));
+    expect(result).toMatchObject({ revisions: [1, 2, 2, 3, 4, 4], embedding_seeds: [] });
+  });
+
   it("renders code hook blocks and merges them into hook scripts the same way in both languages", () => {
     const result = codeHooks();
     expect(result.merged[0]![3]).toBeNull();

@@ -298,7 +298,7 @@ const BOB_LATER = {
   type: "Person",
   name: "Bob",
   aliases: ["Robbie"],
-  external_ids: { crm: "C2", hr: "B2" },
+  external_ids: { ssn: "S2" },
   properties: { one: 3, two: 2 },
 };
 
@@ -1650,7 +1650,7 @@ function suite(spec: StoreSpec) {
           type: "Person",
           name: "Absorbed",
           aliases: ["Abby"],
-          external_ids: { hr: "B2", crm: "C3" },
+          external_ids: { crm: "C3" },
           properties: { team: "blue", level: 2 },
         },
       ],
@@ -1670,7 +1670,7 @@ function suite(spec: StoreSpec) {
       before.external_ids,
       before.properties,
     ]);
-    expect([out.entity.aliases, out.entity.external_ids]).toEqual([["Abby"], { hr: "B2", crm: "C3" }]);
+    expect([out.entity.aliases, out.entity.external_ids]).toEqual([["Abby"], { crm: "C3" }]);
   });
 
   it("keeps one record across repeated inserts of the same merge and restores every merged source", async () => {
@@ -1728,13 +1728,13 @@ function suite(spec: StoreSpec) {
       const merged = (await g.entities.get(ROBERT))!;
       expect(merged.aliases).toEqual(["Bob", "Bobby", "Robbie"]);
       expect([merged.external_ids, merged.properties]).toEqual([
-        { hr: "R1", crm: "C1" },
+        { hr: "R1", crm: "C1", ssn: "S2" },
         { team: "red", one: 1, two: 2 },
       ]);
       const out = await g.entities.unmerge(merges.at(-1)!.id);
       expect([out.entity.aliases, out.entity.external_ids, out.entity.properties]).toEqual([
         ["Bobby", "Robbie"],
-        { crm: "C2", hr: "B2" },
+        { crm: "C1", ssn: "S2" },
         { one: 3, team: "blue", two: 2 },
       ]);
       expect([out.survivor!.aliases, out.survivor!.external_ids, out.survivor!.properties]).toEqual([

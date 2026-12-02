@@ -1,7 +1,7 @@
 import { ValidationError } from "./errors.js";
 import { dumps } from "./internal/json.js";
 import { FORMAT_CLASS } from "./internal/marks.js";
-import { comparePy, cpLen, isPlainObject, pyNum, pyRepr, pyStrip } from "./internal/py.js";
+import { comparePy, cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
 import { parseIso, toIso } from "./internal/time.js";
 
 const FORMAT = new RegExp(`[${FORMAT_CLASS}]`, "gu");
@@ -132,7 +132,7 @@ export function requireCleanJson(name: string, value: unknown, depth = 0, safeIn
       throw new ValidationError(`${name} cannot hold NaN or Infinity; use a finite number or a string`);
     }
     if (safeInts && Number.isInteger(value) && !Number.isSafeInteger(value)) {
-      throw new ValidationError(`${name} integer ${pyNum(value)} is outside the safe range; store it as a string`, {
+      throw new ValidationError(`${name} integer ${BigInt(value)} is outside the safe range; store it as a string`, {
         field: name,
       });
     }

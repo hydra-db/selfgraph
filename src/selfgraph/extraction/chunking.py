@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+from math import ceil
 from typing import Any, Literal
 
 from .._ops import _require_int
@@ -22,6 +24,7 @@ _HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*", re.S)
 _CLOSING = re.compile(r"(?:^|[ \t]+)#+$")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 _FENCE_END = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
+_LIST = re.compile(r"( {0,3})(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)")
 
 
 def _encoder():
@@ -151,7 +154,7 @@ def chunk_by(text: str, chunking: Chunking) -> list[Chunk]:
 
 
 def chunk_markdown(text: str, *, max_tokens: int = 512, overlap_tokens: int | None = None) -> list[Chunk]:
-    """Split markdown on ATX headings outside fenced code, then chunk each section as chunk_text does.
+    """Split markdown on ATX headings outside front matter and fenced code into bounded section windows.
 
     @param text (str): the markdown to split.
     @param max_tokens (int): the maximum tokens per chunk, at least 1.
@@ -164,9 +167,17 @@ def chunk_markdown(text: str, *, max_tokens: int = 512, overlap_tokens: int | No
     path: list[tuple[int, str]] = []
     fence = ""
     offset = 0
-    for line in text.split("\n"):
+    rows = text.split("\n")
+    front_end = (
+        next((i for i, row in enumerate(rows[1:], 1) if row.removesuffix("\r") in ("---", "...")), 0)
+        if rows[0].removesuffix("\r") == "---"
+        else 0
+    )
+    for number, line in enumerate(rows):
         row = line.removesuffix("\r")
-        if fence:
+        if number <= front_end and front_end:
+            pass
+        elif fence:
             close = _FENCE_END.fullmatch(row)
             fence = "" if close and close.group(1).startswith(fence) else fence
         elif mark := _FENCE.match(row):
@@ -181,9 +192,181 @@ def chunk_markdown(text: str, *, max_tokens: int = 512, overlap_tokens: int | No
     for (start, body, section), (end, *_) in zip(sections, [*sections[1:], (len(text),)], strict=True):
         if not text[body:end].strip():
             continue
-        for piece in chunk_text(text[start:end], max_tokens=size, overlap_tokens=overlap):
+        for piece in _markdown_windows(text[start:end], size=size, overlap=overlap):
             shift = {"start_offset": start + piece.start_offset, "end_offset": start + piece.end_offset}
             chunks.append(Chunk(index=len(chunks), text=piece.text, section=section, **shift))
+    return chunks
+
+
+def _markdown_marks(text: str) -> tuple[list[int], list[int], list[int], list[tuple[int, int]]]:
+    """Scan markdown lines for the offsets that bound a clean chunk cut.
+
+    @param text (str): the section text.
+    @return (tuple[list[int], list[int], list[int], list[tuple[int, int]]]): block edges (fence closes and blank
+        lines), every non-heading line end, list-item closes, and the protected (open, close) ranges of fenced blocks
+        and list items sorted by open.
+    """
+    blocks: list[int] = []
+    lines: list[int] = []
+    items: list[int] = []
+    ranges: list[tuple[int, int]] = []
+    fence = ""
+    fence_open = 0
+    item_open: int | None = None
+    item_indent = 0
+    item_end = 0
+    offset = 0
+
+    def close_item() -> None:
+        nonlocal item_open
+        if item_open is not None:
+            items.append(item_end)
+            ranges.append((item_open, item_end))
+            item_open = None
+
+    for line in re.findall(r"[^\n]*\n|[^\n]+$", text):
+        row = line.rstrip("\r\n")
+        start = offset
+        offset += len(line)
+        if fence:
+            close = _FENCE_END.fullmatch(row)
+            if close and close.group(1).startswith(fence):
+                fence = ""
+                blocks.append(offset)
+                ranges.append((fence_open, offset))
+        elif mark := _FENCE.match(row):
+            close_item()
+            fence = mark.group(1)
+            fence_open = start
+        elif not row.strip():
+            blocks.append(offset)
+            close_item()
+        elif item_open is not None and len(row) - len(row.lstrip(" ")) > item_indent:
+            item_end = offset
+        elif marker := _LIST.match(row):
+            close_item()
+            item_open = start
+            item_indent = len(marker.group(1))
+            item_end = offset
+        else:
+            close_item()
+        if not _HEADING.fullmatch(row):
+            lines.append(offset)
+    close_item()
+    ranges.sort()
+    return blocks, lines, items, ranges
+
+
+def _nearer(best: int | None, value: int, target: int) -> int:
+    """Return whichever of best and value sits closer to the balanced target, preferring the smaller on a tie.
+
+    @param best (int | None): the current best offset, or None.
+    @param value (int): a candidate offset.
+    @param target (int): the balanced target offset.
+    @return (int): the nearer offset.
+    """
+    if best is None:
+        return value
+    return value if (abs(value - target), value) < (abs(best - target), best) else best
+
+
+def _choose_boundary(
+    text: str, blocks: list[int], items: list[int], lines: list[int], low: int, end: int, cap: int
+) -> int:
+    """Choose a chunk end on a clean markdown edge within the budget, before falling back to an interior cut.
+
+    A block edge at or below the balanced target wins; otherwise the nearest fenced-block or list-item edge in the
+    whole budget wins, so a protected edge beyond the balanced target is taken rather than a cut inside the block.
+
+    @param text (str): the section text.
+    @param blocks (list[int]): fence-close and blank-line edges.
+    @param items (list[int]): list-item close edges.
+    @param lines (list[int]): every non-heading line end.
+    @param low (int): the earliest acceptable end.
+    @param end (int): the balanced target end.
+    @param cap (int): the hard budget end.
+    @return (int): the chosen end offset.
+    """
+    at = bisect_left(blocks, end + 1) - 1
+    if at >= 0 and blocks[at] >= low:
+        return blocks[at]
+    best: int | None = None
+    for cands in (blocks, items):
+        below = bisect_left(cands, end + 1) - 1
+        if below >= 0 and cands[below] >= low:
+            best = _nearer(best, cands[below], end)
+        above = bisect_left(cands, end + 1)
+        if above < len(cands) and cands[above] <= cap:
+            best = _nearer(best, cands[above], end)
+    if best is not None:
+        return best
+    at = bisect_left(lines, end + 1) - 1
+    if at >= 0 and lines[at] >= low:
+        return lines[at]
+    cut = end
+    while cut > low and not text[cut - 1].isspace():
+        cut -= 1
+    return cut if cut > low else end
+
+
+def _overlap_begin(begin: int, end: int, ranges: list[tuple[int, int]], opens: list[int]) -> int:
+    """Advance an overlap start out of any protected range it lands inside, while it keeps progress toward the end.
+
+    @param begin (int): the proposed overlap start.
+    @param end (int): the current chunk end.
+    @param ranges (list[tuple[int, int]]): protected (open, close) pairs sorted by open.
+    @param opens (list[int]): the open offsets of ranges.
+    @return (int): the adjusted overlap start.
+    """
+    while True:
+        at = bisect_right(opens, begin) - 1
+        if at >= 0 and ranges[at][0] < begin < ranges[at][1] < end:
+            begin = ranges[at][1]
+        else:
+            return begin
+
+
+def _markdown_windows(text: str, *, size: int, overlap: int) -> list[Chunk]:
+    """Pack section text into overlapping windows that begin and end on clean markdown edges within the budget.
+
+    @param text (str): the section text.
+    @param size (int): the token budget per window.
+    @param overlap (int): the token overlap between windows.
+    @return (list[Chunk]): the windows, in order.
+    """
+    enc = _encoder()
+    bounds = _char_bounds(enc, _encode(enc, text), text) if enc else list(range(len(text) + 1))
+    limit, shared = (size, overlap) if enc else (size * 4, overlap * 4)
+    blocks, lines, items, ranges = _markdown_marks(text)
+    opens = [open_ for open_, _ in ranges]
+    chunks: list[Chunk] = []
+    start = 0
+    begin = 0
+    n = len(bounds) - 1
+    while begin < len(text):
+        remaining = n - start
+        windows = max(1, ceil((remaining - shared) / (limit - shared)))
+        target = min(limit, ceil((remaining + (windows - 1) * shared) / windows))
+        end = max(begin + 1, bounds[min(start + target, n)])
+        if remaining > limit:
+            low = bounds[start + max(1, target // 2)]
+            cap = bounds[min(start + limit, n)]
+            end = _choose_boundary(text, blocks, items, lines, low, end, cap)
+        while enc and end > begin + 1 and len(_encode(enc, text[begin:end])) > size:
+            end = max(begin + 1, bounds[bisect_left(bounds, end) - 1])
+        if text[begin:end].strip():
+            chunks.append(Chunk(len(chunks), text[begin:end], begin, end))
+        if end >= len(text):
+            break
+        stop = bisect_left(bounds, end)
+        begin = end if not shared else max(begin + 1, bounds[min(n, max(start + 1, stop - shared))])
+        if shared and ranges:
+            begin = _overlap_begin(begin, end, ranges, opens)
+        while begin < end and begin > 0 and not text[begin - 1].isspace():
+            begin += 1
+        while begin < end and text[begin].isspace():
+            begin += 1
+        start = bisect_left(bounds, begin)
     return chunks
 
 

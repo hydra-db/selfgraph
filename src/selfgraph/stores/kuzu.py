@@ -10,11 +10,13 @@ import time
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from concurrent.futures import Future
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from decimal import InvalidOperation
 from functools import partial
 from typing import Any
 
+from .._execution import _ACTIVE
 from .._ops import _batches
 from .._serde import L_ENTITY, decode_entity
 from ..errors import SelfGraphError, StoreError, ValidationError, escape_controls, mask_uri, split_scheme
@@ -332,6 +334,9 @@ def _where_doc_any_of(ns: str, any_of: dict | None, where: list[str], params: di
             params[f"in{i}"] = [_jv(v) for v in values]
 
 
+_WRITES = (_UPSERT_NODES, _UPSERT_NEW_NODES, _MERGE_KEYS, _EDGE_ROWS + _MERGE_EDGES, _EDGE_ROWS + _CREATE_EDGES)
+
+
 _SCHEME_STORES = {
     "bolt": "Neo4jStore",
     "neo4j": "Neo4jStore",
@@ -420,6 +425,7 @@ class KuzuStore(AutoCommitStore):
             _release_store(key)
             raise
         self._statements = 0
+        self._leases = 0
         self._raw = False
         self._plans: OrderedDict[str, Any] = OrderedDict()
         self._plans_conn = self._conn
@@ -491,7 +497,16 @@ class KuzuStore(AutoCommitStore):
             self._plans.popitem(last=False)
         return prepared
 
-    async def _run(self, query: str, params: Mapping[str, Any] | None = None, *, raw: bool = False) -> CypherResult:
+    def _release_read(self) -> None:
+        """Release the connection lease a read scope took when its first statement pinned the connection.
+
+        @return (None): nothing.
+        """
+        self._leases -= 1
+
+    async def _execute(self, query: str, params: Mapping[str, Any] | None = None, *, raw: bool = False) -> CypherResult:
+        """Execute one statement on the shared connection and normalize its result."""
+
         def _exec(conn: Any) -> tuple[list[str], list[dict]]:
             if raw:
                 _bump_schema_gen(self._cache_key)
@@ -530,7 +545,9 @@ class KuzuStore(AutoCommitStore):
         try:
             self._require_open()
             self._statements += 1
-            if self._statements > _RECONNECT_EVERY:
+            scope = (_ACTIVE.get() or {}).get(id(self))
+            pinned = self._leases > 0
+            if self._statements > _RECONNECT_EVERY and not pinned:
                 self._statements = 1
                 old = self._conn
                 if not (self._raw and await self._in_thread(lambda: self._in_transaction(old), old, token, state)):
@@ -538,6 +555,9 @@ class KuzuStore(AutoCommitStore):
                     self._raw = False
                     self._plans.clear()
                     self._plans_conn = self._conn
+            if scope is not None and not scope[0]:
+                scope[0] = True
+                self._leases += 1
             self._raw = self._raw or raw
             conn = self._conn
             columns, rows = await self._in_thread(lambda: _exec(conn), conn, token, state)
@@ -549,6 +569,50 @@ class KuzuStore(AutoCommitStore):
         finally:
             if not state["deferred"]:
                 token.set_result(None)
+
+    @asynccontextmanager
+    async def transaction(self):
+        """Coalesce adjacent writes while retaining read barriers and write serialization."""
+        async with super().transaction():
+            if getattr(self, "_pending_writes", None) is None:
+                self._pending_writes = ContextVar("selfgraph_kuzu_writes", default=None)
+            if self._pending_writes.get() is not None:
+                yield self
+                return
+            token = self._pending_writes.set([])
+            try:
+                yield self
+            finally:
+                try:
+                    await self._flush_writes()
+                finally:
+                    self._pending_writes.reset(token)
+
+    async def _flush_writes(self) -> None:
+        """Drain the current write group as ordered clauses separated by aggregate barriers."""
+        pending = self._pending_writes.get() if hasattr(self, "_pending_writes") else None
+        if not pending:
+            return
+        writes = pending[:]
+        pending.clear()
+        parts = []
+        params = {}
+        for i, (query, values) in enumerate(writes):
+            parts.append(re.sub(r"\$(\w+)", lambda match, i=i: f"$w{i}_{match[1]}", query))
+            params.update((f"w{i}_{key}", value) for key, value in values.items())
+        await self._execute(" WITH count(*) AS barrier ".join(parts), params)
+
+    async def _run(self, query: str, params: Mapping[str, Any] | None = None, *, raw: bool = False) -> CypherResult:
+        """Queue bounded internal writes and flush them before any result-bearing statement."""
+        pending = self._pending_writes.get() if hasattr(self, "_pending_writes") else None
+        if pending is not None and not raw and query in _WRITES:
+            self._require_open()
+            pending.append((query, dict(params or {})))
+            if len(pending) >= 16 or sum(len(_jv(values).encode("utf-8")) for _, values in pending) >= 65536:
+                await self._flush_writes()
+            return CypherResult(columns=[], rows=[])
+        await self._flush_writes()
+        return await self._execute(query, params, raw=raw)
 
     def _in_transaction(self, conn: Any) -> bool:
         """Report whether a raw statement left a transaction open, as two current_timestamp() reads a tick apart match.
@@ -795,6 +859,44 @@ class KuzuStore(AutoCommitStore):
     async def remove_node_label(self, ns: str, label: str, id: str, drop_label: str) -> None:
         return None
 
+    async def _seek_rows(
+        self,
+        pattern: str,
+        keys: list[str],
+        where: list[str],
+        projection: str,
+        order: list[str],
+        params: dict,
+        skip: int,
+        limit: int,
+    ) -> list[dict]:
+        """Merge bounded primary-key seeks before applying global ordering and pagination."""
+        rows = []
+        keys = list(dict.fromkeys(keys))
+        single = len(keys) == 1
+        anchor = re.search(r"\((\w+):N \{pk:\$seek\}", pattern)[1]
+        where = [clause for clause in where if not clause.startswith(f"{anchor}.pk IN $")]
+        columns = [f"sort{i}" for i in range(len(order))]
+        if not single:
+            projection += ", " + ", ".join(f"{value} AS {column}" for value, column in zip(order, columns, strict=True))
+        for batch in _batches(keys, 32):
+            values = dict(params)
+            parts = []
+            for i, key in enumerate(batch):
+                values[f"seek{i}"] = key
+                parts.append(
+                    f"{pattern.replace('$seek', f'$seek{i}')} WHERE {' AND '.join(where)} RETURN {projection} "
+                    f"ORDER BY {', '.join(order if single else columns)} "
+                    f"SKIP {int(skip) if single else 0} LIMIT {int(limit) if single else int(skip + limit)}"
+                )
+            query = " UNION ALL ".join(parts)
+            used = set(re.findall(r"\$(\w+)", query))
+            rows.extend((await self._run(query, {key: value for key, value in values.items() if key in used})).rows)
+        if single:
+            return rows
+        rows.sort(key=lambda row: tuple((row[column] is None, row[column]) for column in columns))
+        return rows[skip : skip + limit]
+
     async def match_nodes(
         self,
         ns: str,
@@ -815,8 +917,25 @@ class KuzuStore(AutoCommitStore):
         _where_doc_any_of(ns, any_of, where, params)
         where_after("n.id", id_gt, where, params)
         ob = "n.id" if order_by == "id" else f"json_extract(n.doc, '{require_identifier(order_by, 'order_by')}')"
+        match = "MATCH (n:N)"
+        ids = (any_of or {}).get("id")
+        if order_by == "id" and ids and len(ids) <= 32 and len(any_of) == 1:
+            rows = await self._seek_rows(
+                "MATCH (n:N {pk:$seek})",
+                [_pk(ns, id) for id in ids],
+                where,
+                "n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+                ["n.id"],
+                params,
+                skip,
+                limit,
+            )
+            return docs(rows)
+        if isinstance((equals or {}).get("id"), str):
+            params["seek"] = _pk(ns, equals["id"])
+            match = "MATCH (n:N {pk:$seek})"
         res = await self._run(
-            f"MATCH (n:N) WHERE {' AND '.join(where)} "
+            f"{match} WHERE {' AND '.join(where)} "
             f"RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns"
             f" ORDER BY {ob} SKIP {int(skip)} LIMIT {int(limit)}",
             params,
@@ -995,8 +1114,32 @@ class KuzuStore(AutoCommitStore):
             ob = "r.revision"
         else:
             ob = f"json_extract(r.doc, '{require_identifier(order_by, 'order_by')}')"
+        match = "MATCH (a:N)-[r:R]->(b:N)"
+        if from_id is not None:
+            match = "MATCH (a:N {pk:$fpk})-[r:R]->(b:N)"
+        elif to_id is not None:
+            match = "MATCH (a:N)-[r:R]->(b:N {pk:$tpk})"
+        elif (
+            (from_in or to_in)
+            and len(from_in or to_in) <= 32
+            and (from_in is None or to_in is None)
+            and order_by in ("id", "revision")
+        ):
+            outgoing = bool(from_in)
+            pattern = "MATCH (a:N {pk:$seek})-[r:R]->(b:N)" if outgoing else "MATCH (a:N)-[r:R]->(b:N {pk:$seek})"
+            rows = await self._seek_rows(
+                pattern,
+                params["fpks" if outgoing else "tpks"],
+                where,
+                "r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, a.id AS fa, b.id AS tb, r.etype AS et",
+                [*(["r.sid", "r.revision"] if order_by == "id" else ["r.revision"]), "a.id", "b.id", "r.etype"],
+                params,
+                skip,
+                limit,
+            )
+            return [edge_row(r) for r in rows]
         res = await self._run(
-            f"MATCH (a:N)-[r:R]->(b:N) WHERE {' AND '.join(where)} "
+            f"{match} WHERE {' AND '.join(where)} "
             f"RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, a.id AS fa, b.id AS tb, r.etype AS et "
             f"ORDER BY {ob}, a.id, b.id, r.etype SKIP {int(skip)} LIMIT {int(limit)}",
             params,

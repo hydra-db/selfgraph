@@ -110,3 +110,113 @@ def test_mcp_sync_folder_takes_chunking(tmp_path, monkeypatch):
         sv = run(srv.sync_folder("notes", chunking="markdown"))["sources"][0]["source_version"]
         sections = [c["section"] for c in stored_chunks(run(srv._graph_handle()), sv)]
         assert sections == ["", "Guide", "Guide > Install", "Guide > Install > Deep", "Other"]
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize(
+    "block",
+    [
+        "Paragraph words. " * 12 + "\n\n",
+        "```txt\n" + "sample line\n" * 10 + "```\n\n",
+        "- first item with detail\n  continuation\n" * 6 + "\n",
+        "| Name | Value |\n| --- | --- |\n" + "| row | value |\n" * 10 + "\n",
+    ],
+)
+def test_markdown_keeps_fitting_blocks_whole(monkeypatch, fallback, block):
+    from selfgraph.extraction import chunking
+
+    if fallback:
+        monkeypatch.setattr(chunking, "_encoder", lambda: None)
+    text = "# Guide\n" + block * 4
+    size = chunking.count_tokens(block) * 2
+    chunks = chunk_markdown(text, max_tokens=size, overlap_tokens=0)
+    boundaries = {len("# Guide\n") + len(block) * i for i in range(1, 5)}
+    assert len(chunks) > 1
+    assert all(c.end_offset in boundaries for c in chunks)
+    assert all(chunking.count_tokens(c.text) <= size for c in chunks)
+    assert "".join(c.text for c in chunks).split() == text.split()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_markdown_balances_tiny_tails_and_bounds_long_sections(monkeypatch, fallback):
+    from selfgraph.extraction import chunking
+
+    if fallback:
+        monkeypatch.setattr(chunking, "_encoder", lambda: None)
+    text = "# Guide\n" + "word " * 130
+    chunks = chunk_markdown(text, max_tokens=128, overlap_tokens=0)
+    assert len(chunks) == 2
+    assert all(40 <= chunking.count_tokens(c.text) <= 128 for c in chunks)
+    assert "".join(c.text for c in chunks).split() == text.split()
+    long = "# Guide\n" + "- item with detail\n" * 200
+    chunks = chunk_markdown(long, max_tokens=64, overlap_tokens=0)
+    assert all(c.text.endswith("\n") for c in chunks)
+    assert all(chunking.count_tokens(c.text) <= 64 for c in chunks)
+    assert "".join(c.text for c in chunks).split() == long.split()
+    for unit in ("rocket \U0001f680 ", "漢字。", "x" * 100, "| row | value |\n"):
+        text = "# Guide\n" + unit * 20
+        for size in (1, 4, 16):
+            chunks = chunk_markdown(text, max_tokens=size)
+            assert all(text[c.start_offset : c.end_offset] == c.text for c in chunks)
+            assert all(chunking.count_tokens(c.text) <= size or len(c.text) == 1 for c in chunks)
+            assert all(
+                char.isspace() or any(c.start_offset <= i < c.end_offset for c in chunks) for i, char in enumerate(text)
+            )
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_markdown_zero_overlap_preserves_every_character(monkeypatch, fallback):
+    from selfgraph.extraction import chunking
+
+    if fallback:
+        monkeypatch.setattr(chunking, "_encoder", lambda: None)
+    doc = "```python\ndef f():\n" + "    print(1)\n" * 25 + "```\n"
+    chunks = chunk_markdown(doc, max_tokens=32, overlap_tokens=0)
+    assert "".join(c.text for c in chunks) == doc
+    assert all(doc[c.start_offset : c.end_offset] == c.text for c in chunks)
+
+
+def test_markdown_keeps_a_fenced_block_whole_when_its_edge_fits_the_budget(monkeypatch):
+    from selfgraph.extraction import chunking
+
+    monkeypatch.setattr(chunking, "_encoder", lambda: None)
+    doc = "```txt\n" + "sample line\n" * 15 + "```\n\n" + "word " * 20
+    block = "```txt\n" + "sample line\n" * 15 + "```\n"
+    chunks = chunk_markdown(doc, max_tokens=64, overlap_tokens=0)
+    assert len(chunks) > 1
+    assert any(block in c.text for c in chunks)
+    assert not any(c.start_offset < doc.index(block) + len(block) < c.end_offset for c in chunks)
+    assert "".join(c.text for c in chunks) == doc
+
+
+def test_markdown_keeps_a_list_item_whole_when_its_edge_fits_the_budget(monkeypatch):
+    from selfgraph.extraction import chunking
+
+    monkeypatch.setattr(chunking, "_encoder", lambda: None)
+    doc = "- item\n" + "  detail\n" * 21 + "- two\n" + "  tail line\n" * 9
+    item = "- item\n" + "  detail\n" * 21
+    chunks = chunk_markdown(doc, max_tokens=64, overlap_tokens=0)
+    assert len(chunks) > 1
+    assert any(item in c.text for c in chunks)
+    assert not any(c.start_offset < len(item) < c.end_offset for c in chunks)
+    assert "".join(c.text for c in chunks) == doc
+
+
+def test_markdown_overlap_starts_never_land_inside_a_fenced_block(monkeypatch):
+    from selfgraph.extraction import chunking
+
+    monkeypatch.setattr(chunking, "_encoder", lambda: None)
+    doc = ("```txt\n" + "sample line\n" * 10 + "```\n\n") * 4
+    chunks = chunk_markdown(doc, max_tokens=64)
+    assert len(chunks) > 1
+    assert all(c.text.startswith("```txt") for c in chunks)
+    assert all(doc[c.start_offset : c.end_offset] == c.text for c in chunks)
+
+
+def test_markdown_front_matter_does_not_pollute_nested_breadcrumbs():
+    text = "---\r\n# metadata\r\ntitle: Guide\r\n---\r\nIntro\r\n# Root\n## Empty\n#### Deep\nbody\n## Peer\nlast"
+    chunks = chunk_markdown(text)
+    assert [c.section for c in chunks] == ["", "Root > Empty > Deep", "Root > Peer"]
+    assert chunks[0].text.startswith("---\r\n# metadata")
+    assert chunks[1].text == "#### Deep\nbody\n"
+    assert all(text[c.start_offset : c.end_offset] == c.text for c in chunks)

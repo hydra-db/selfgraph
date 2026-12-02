@@ -170,7 +170,7 @@ def test_property_values_and_keys_are_checked_and_null_clears_a_key():
         run(g.entities.update("person:ann", properties={"deep": [-(2**60)]}))
     with pytest.raises(ValidationError, match="outside the safe range"):
         run(g.insert.text("Ann met Bob.", source_id="s", metadata={"n": 2**64}))
-    with pytest.raises(ValidationError, match=r"properties integer 1e\+21 is outside the safe range"):
+    with pytest.raises(ValidationError, match=r"properties integer 1000000000000000000000 is outside the safe range"):
         run(g.entities.create("Huge", "Person", properties={"p": 1e21}))
     with pytest.raises(ValidationError, match="outside the safe range"):
         run(g.entities.create("HugeNeg", "Person", properties={"p": -1e20}))

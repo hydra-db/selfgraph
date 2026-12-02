@@ -848,7 +848,7 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     for (const [key, nodes] of caps) {
       if (!key.startsWith("local.definition") || key === "local.definition.import") continue;
       const suffix = key === "local.definition" ? "var" : key.slice("local.definition.".length);
-      const kind = ["field", "loop", "enter"].includes(suffix) ? suffix : "var";
+      const kind = ["field", "loop", "enter", "write"].includes(suffix) ? suffix : "var";
       const declared = one("local.type");
       const value = one("local.value");
       let desc = declared !== null ? cleanType(text.node(declared)) : "";

@@ -51,6 +51,7 @@ from selfgraph.code._languages import LANGUAGES, language_for, tables
 from selfgraph.code._model import ProjectModel, ResolvedEdge, SourceFile
 from selfgraph.code._parse import available, parse_file
 from selfgraph.errors import (
+    HINTS,
     SelfGraphError,
     connection_reason,
     internal_error,
@@ -81,6 +82,7 @@ from selfgraph.runtime import (
     _llm_concurrency,
     _llm_timeout,
     _read_only,
+    dumps,
     namespace_listing,
     parse_json,
     scan_folder,
@@ -949,6 +951,7 @@ def schema_warnings():
             for terms in [Schema.model_validate(TERMS_SPEC)]
             for q in TERM_QUESTIONS
         ],
+        "error_hints": HINTS,
         "datetime_errors": datetime_errors(),
         "falkor_credentials": falkor_credentials(),
         "llm_prefix_errors": llm_prefix_errors(),
@@ -2652,7 +2655,7 @@ async def write(graph):
         "type": "Person",
         "name": "Bob",
         "aliases": ["Robbie"],
-        "external_ids": {"crm": "C2"},
+        "external_ids": {"ssn": "S2"},
         "properties": {"two": 2},
     }
     for mode, batches in (("one_insert", [[first, later]]), ("across_inserts", [[first], [later]])):
@@ -3176,6 +3179,16 @@ async def markdown_chunking(graph):
     return to_jsonable(
         {
             "chunks": [[c.index, c.text, c.start_offset, c.end_offset, c.section] for c in chunks],
+            "quality": [
+                [[c.text, c.start_offset, c.end_offset, c.section] for c in chunk_markdown(doc, max_tokens=64)]
+                for doc in [
+                    "---\n# metadata\n---\n# Root\n## Empty\n#### Deep\nbody\n## Peer\nlast",
+                    "# Guide\n" + ("Paragraph rocket \U0001f680. " * 12 + "\n\n") * 4,
+                    "# Code\n" + ("~~~txt\n" + "# sample\n" * 10 + "~~~\n\n") * 4,
+                    "# List\n" + "- item with detail\n" * 200,
+                    "# Table\n" + ("| A | B |\n| --- | --- |\n" + "| row | value |\n" * 10 + "\n") * 4,
+                ]
+            ],
             "stored": await g.store.child_nodes(
                 g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"
             ),
@@ -4132,6 +4145,22 @@ async def duplicate_groups(graph):
         {"type": "Project", "name": "Project 12"},
         {"type": "Project", "name": "Project 13"},
     ]
+    entities.extend(
+        [
+            {"id": "contact:a", "type": "Contact", "name": "Augusta King", "aliases": ["ADA\u00a0\u2003Lovelace"]},
+            {"id": "contact:b", "type": "Contact", "name": "Ada Lovelace"},
+            {"id": "contact:c", "type": "Contact", "name": "AdaLovelace"},
+            {"id": "contact:d", "type": "Contact", "name": "Ada Lovelace II"},
+            {
+                "id": "contact:e",
+                "type": "Contact",
+                "name": "Robert",
+                "aliases": ["Bob"],
+                "external_ids": {"crm": "A1", "registry": "42"},
+            },
+            {"id": "contact:f", "type": "Contact", "name": "Bob", "external_ids": {"crm": "a1", "registry": "42"}},
+        ]
+    )
     visit = {"from_entity": "person:ada-lovelace", "type": "VISITED", "to_entity": "place:nyc"}
     await g.insert.facts({"entities": entities, "relations": [visit]}, placeholders=True)
     schema = {"entities": [{"name": "Org", "aliases": ["Firm"]}, {"name": "Company", "parent": "Org"}]}
@@ -5021,8 +5050,100 @@ async def cut_decision_deletes():
     return out
 
 
+async def determinism():
+    """Exercise scalar revisions, nested property rendering, numeric errors, and serialized key order.
+
+    @return (dict): the observable context, revisions, errors, ids, and JSON text.
+    """
+
+    class Embedder:
+        def __init__(self):
+            self.texts = []
+
+        async def embed(self, texts):
+            self.texts.extend(texts)
+            return [[1.0, 1.0, 1.0] if text == "query" else [1e16, 1.0, -1e16] for text in texts]
+
+    class Extractor:
+        async def extract(self, document):
+            return Extraction.model_validate({"entities": []})
+
+    async with SelfGraph(store=KuzuStore(""), level="light") as graph:
+        await graph.entities.create("Ada", "Person")
+        await graph.entities.create("Engine", "Machine")
+        await graph.entities.create("Props", "Thing", properties={"2": "two", "10": "ten"})
+        props = {"nested": {"2": [True, 1.0, -0.0], "10": {"z": 1e-7, "a": 1.25}}, "flag": True}
+        relation = await graph.relations.create("person:ada", "WORKED_ON", "machine:engine", properties=props)
+        context = (await graph.retrieve("Ada")).context
+        revisions = [relation.revision]
+        for flag in [1, 1.0, False, 0, 0.0]:
+            changed = await graph.relations.update(relation.id, set_properties={"flag": flag})
+            revisions.append(changed.revision)
+        errors = []
+        for value in [
+            2**53,
+            float(2**53),
+            float(-(2**53)),
+            10**20,
+            1e20,
+            10**21,
+            1e21,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+        ]:
+            errors.append(await error_of(graph.entities.create("Bad", "Thing", properties={"n": value})))
+        errors.append(
+            await error_of(graph.preferences.create("person:ada", "choice", "machine:engine", strength=float(2**53)))
+        )
+        parameter = await error_of(graph.store.run_cypher("RETURN $x AS x", {"x": {"𐀀": [], "\ue000": {}}}))
+        embedder = Embedder()
+        embedded = SelfGraph(store=graph.store, level="light", embedder=embedder)
+        scores = (await embedded.retrieve("query", seeds="embeddings")).seeds
+        passages = SelfGraph(store=graph.store, namespace="logs", extractor=Extractor())
+        for source, text in [
+            ("note", "Ann charges every card on Monday."),
+            ("copy", "Ann charges every card on Monday."),
+            ("ops", "Billing runs chargeCard nightly."),
+        ]:
+            await passages.insert.text(text, source_id=source)
+        passage_scores = [hit.score for hit in (await passages.search("chargeCard", kinds=["passage"])).hits]
+        return {
+            "context": context,
+            "embedding_seeds": [[seed.id, seed.score] for seed in scores],
+            "embedding_texts": embedder.texts,
+            "passage_scores": passage_scores,
+            "revisions": revisions,
+            "errors": errors,
+            "parameter": parameter,
+            "ids": [ids.entity_id("Person", name) for name in ["  Éva\u00a0", "E\u0301va", "İΣ", "Straße"]],
+            "json": dumps(
+                {"z": [1.0, -0.0, 1e-7, 1.25, float("nan"), float("inf")], "2": True, "10": {"2": 2.0, "10": 10.0}}
+            ),
+            "json_whole_floats": dumps(
+                {
+                    "n": [
+                        9007199254740991.0,
+                        9007199254740992.0,
+                        9007199254740994.0,
+                        9999999999999998.0,
+                        -9007199254740992.0,
+                        -9999999999999998.0,
+                        1e16,
+                        -1e16,
+                        1e20,
+                        -1e20,
+                    ]
+                }
+            ),
+        }
+
+
 async def main():
     cmd = sys.argv[1]
+    if cmd == "determinism":
+        json.dump(await determinism(), sys.stdout, ensure_ascii=False)
+        return
     if cmd == "kuzu_cut_update":
         json.dump(await cut_decision_updates(), sys.stdout)
         return

@@ -70,6 +70,13 @@ const HERITAGE =
   "class Disk extends Base implements Store {\n  open(): void {\n    super.open();\n  }\n\n" +
   "  close(): void {\n    super.close();\n  }\n}\n\nclass Memory implements Store {\n  constructor() {\n" +
   "    super();\n  }\n\n  open(): void {}\n\n  close(): void {}\n}\n";
+const STATIC_MEMBER =
+  'class Base {\n  static run(): string {\n    return "base";\n  }\n}\n\n' +
+  'class Worker extends Base {\n  run(): string {\n    return "worker";\n  }\n}\n\n' +
+  "export function use(): string {\n  const callback = Worker.run;\n  return callback();\n}\n";
+const SELF_COPY =
+  "function helper(): void {}\n\n" +
+  "export function use(): void {\n  let callback = helper;\n  callback = callback;\n  callback();\n}\n";
 const LANGUAGES = [
   ["CALLS", "function:ts/app.ts:main", "method:ts/lib/widget.ts:widget.render", "member"],
   ["CALLS", "method:py/inherit/dog.py:dog.__init__", "method:py/inherit/base.py:animal.__init__", "member"],
@@ -168,6 +175,8 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
   const flow = tempDir("sg-code-flow-");
   const single = tempDir("sg-code-one-");
   const configs = tempDir("sg-code-configs-");
+  const statics = tempDir("sg-code-static-");
+  const selfcopy = tempDir("sg-code-self-copy-");
 
   it.skipIf(!ONE_DEFINITION.every(([language]) => available(language)))(
     "resolves a top-level name across its root only when one file defines it",
@@ -260,6 +269,23 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     expect(calls.map((r) => [r.from_entity, r.to_entity, r.properties.resolution])).toEqual([
       ["function:m.py:alias", "function:m.py:pick", "scope"],
     ]);
+  });
+
+  it("resolves a static member access to the static definition, not a subclass instance", async () => {
+    writeFileSync(join(statics, "m.ts"), STATIC_MEMBER);
+    const g = open();
+    await g.code.index(statics);
+    expect((await resolved(g)).sort()).toEqual([
+      "CALLS function:m.ts:use method:m.ts:base.run scope",
+      "EXTENDS class:m.ts:worker class:m.ts:base scope",
+    ]);
+  });
+
+  it("preserves a variable's known binding across a self-copy", async () => {
+    writeFileSync(join(selfcopy, "m.ts"), SELF_COPY);
+    const g = open();
+    await g.code.index(selfcopy);
+    expect(await resolved(g)).toEqual(["CALLS function:m.ts:use function:m.ts:helper scope"]);
   });
 
   it("follows class bases for super calls and never the interfaces a class implements", async () => {

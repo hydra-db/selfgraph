@@ -73,6 +73,15 @@ HERITAGE = (
     "  close(): void {\n    super.close();\n  }\n}\n\nclass Memory implements Store {\n  constructor() {\n"
     "    super();\n  }\n\n  open(): void {}\n\n  close(): void {}\n}\n"
 )
+STATIC_MEMBER = (
+    'class Base {\n  static run(): string {\n    return "base";\n  }\n}\n\n'
+    'class Worker extends Base {\n  run(): string {\n    return "worker";\n  }\n}\n\n'
+    "export function use(): string {\n  const callback = Worker.run;\n  return callback();\n}\n"
+)
+SELF_COPY = (
+    "function helper(): void {}\n\n"
+    "export function use(): void {\n  let callback = helper;\n  callback = callback;\n  callback();\n}\n"
+)
 LANGUAGES = [
     ("CALLS", "function:ts/app.ts:main", "method:ts/lib/widget.ts:widget.render", "member"),
     ("CALLS", "method:py/inherit/dog.py:dog.__init__", "method:py/inherit/base.py:animal.__init__", "member"),
@@ -240,6 +249,23 @@ def test_a_variable_whose_bindings_disagree_stays_a_call_site(tmp_path):
     run(g.code.index(str(tmp_path)))
     calls = {(r.from_entity, r.to_entity, r.properties["resolution"]) for r in relations(g) if r.type == "CALLS"}
     assert calls == {("function:m.py:alias", "function:m.py:pick", "scope")}
+
+
+def test_a_static_member_access_resolves_to_the_static_definition_not_a_subclass_instance(tmp_path):
+    (tmp_path / "m.ts").write_text(STATIC_MEMBER, encoding="utf-8")
+    g = fresh_graph("code-static-member")
+    run(g.code.index(str(tmp_path)))
+    assert resolved(g) == {
+        "CALLS function:m.ts:use method:m.ts:base.run scope",
+        "EXTENDS class:m.ts:worker class:m.ts:base scope",
+    }
+
+
+def test_a_self_copy_preserves_a_variables_known_binding(tmp_path):
+    (tmp_path / "m.ts").write_text(SELF_COPY, encoding="utf-8")
+    g = fresh_graph("code-self-copy")
+    run(g.code.index(str(tmp_path)))
+    assert resolved(g) == {"CALLS function:m.ts:use function:m.ts:helper scope"}
 
 
 def test_super_calls_follow_class_bases_and_never_the_interfaces_a_class_implements(tmp_path):

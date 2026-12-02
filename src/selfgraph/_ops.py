@@ -404,23 +404,27 @@ def _require_mapping(name: str, value: Any, *, safe_ints: bool = True) -> None:
     _ids._require_clean_json(name, value, safe_ints=safe_ints)
 
 
-def _whole_floats_as_ints(value: Any) -> Any:
-    """Turn each whole float within the safe integer range, other than -0.0, into an int, as TypeScript stores it.
+OUTPUT_WHOLE_FLOAT_LIMIT = 1e16
+
+
+def _whole_floats_as_ints(value: Any, *, limit: float = _ids.MAX_SAFE_INTEGER + 1) -> Any:
+    """Turn each whole float under limit in magnitude, other than -0.0, into an int, as TypeScript renders it.
+
+    The default limit keeps the safe-integer bound storage round-trips at. Output serialisation passes
+    OUTPUT_WHOLE_FLOAT_LIMIT instead, so a whole double prints without a fraction exactly when the
+    TypeScript serializer does (pyNum: abs(x) < 1e16).
 
     @param value (Any): a JSON-like value, searched through mappings, lists, and tuples.
+    @param limit (float): the exclusive magnitude bound below which a whole float becomes an int.
     @return (Any): the value with those floats as ints.
     """
     if isinstance(value, float):
-        whole = (
-            value.is_integer()
-            and abs(value) <= _ids.MAX_SAFE_INTEGER
-            and not (value == 0 and math.copysign(1, value) < 0)
-        )
+        whole = value.is_integer() and abs(value) < limit and not (value == 0 and math.copysign(1, value) < 0)
         return int(value) if whole else value
     if isinstance(value, Mapping):
-        return {k: _whole_floats_as_ints(v) for k, v in value.items()}
+        return {k: _whole_floats_as_ints(v, limit=limit) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [_whole_floats_as_ints(v) for v in value]
+        return [_whole_floats_as_ints(v, limit=limit) for v in value]
     return value
 
 

@@ -10,7 +10,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from .. import _ops
-from .._serde import L_ENTITY, decode_entity, now
+from .._serde import L_ENTITY, L_SOURCE_VERSION, decode_entity, now
 from .._tracing import code_index_attributes, traced_method
 from ..errors import ValidationError
 from ..ids import canonical_entity_id, content_hash, source_version_id, type_name
@@ -276,13 +276,20 @@ class Code:
         reader = await self._c._reader()
         ns = self._c.namespace
         stored = await _ops._nodes_by_id(reader, ns, L_ENTITY, [model.id for model, _ in facts])
+        versions: dict[str, list[str]] = {}
+        rows = await _ops._nodes_where(
+            reader, ns, L_SOURCE_VERSION, "source_id", [model.source.source_id for model, _ in facts]
+        )
+        for row in sorted(rows, key=lambda row: (row["created_at"], row["id"])):
+            if row.get("replaced_by") is None:
+                versions.setdefault(row["source_id"], []).append(row["id"])
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
         for model, fact in facts:
             source = model.source
             path = source.source_id
             version = source_version_id(path, content_hash(source.text.encode("utf-8")))
-            current = await _ops.current_versions(reader, ns, path)
+            current = versions.get(path, [])
             counts = {"entities": len(fact["entities"]), "relations": len(fact["relations"])}
             props = stored.get(model.id)
             digest = fact["entities"][0]["properties"]["digest"]

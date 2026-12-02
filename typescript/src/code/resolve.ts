@@ -415,9 +415,12 @@ class Resolver {
       }
       add(scope, sym.name, ["sym", sym]);
     }
-    for (const b of f.model.bindings) {
-      const scope = this.scopeAt(f, b.span.start);
-      if (b.kind === "var" || b.kind === "loop" || b.kind === "enter") add(scope, b.name, ["var", b]);
+    for (const b of [...f.model.bindings].sort((a, b) => Number(a.kind === "write") - Number(b.kind === "write"))) {
+      let scope = this.scopeAt(f, b.span.start);
+      if (b.kind === "write") {
+        while (scope.parent !== null && !scope.names.has(b.name)) scope = scope.parent;
+      }
+      if (["var", "loop", "enter", "write"].includes(b.kind)) add(scope, b.name, ["var", b]);
       else if (b.kind === "import") add(scope, this.local(f, b), ["import", b]);
       else if (b.kind === "star") scope.stars.push(b);
       else if (b.kind === "return" && b.owner !== null) f.syms[b.owner]!.returns = b.value;
@@ -709,7 +712,11 @@ class Resolver {
     if (m.relative === "dots" && text.startsWith(".")) {
       const dots = text.length - text.replace(/^\.+/, "").length;
       const parts = f.dir ? f.dir.split("/") : [];
-      bases = [[f.root, parts.slice(0, Math.max(0, parts.length - dots + 1)).join("/")]];
+      if (dots > parts.length + 1) {
+        this.cache.set(key, []);
+        return [];
+      }
+      bases = [[f.root, parts.slice(0, parts.length - dots + 1).join("/")]];
       path = text.slice(dots).split(sep).join("/");
     } else if (relative || text.startsWith("./") || text.startsWith("../")) {
       bases = [[f.root, f.dir]];
@@ -953,9 +960,11 @@ class Resolver {
    *
    * @param cls (Sym): the type.
    * @param name (string): the member name.
+   * @param wantStatic (boolean | null): keep only static members when true, only instance members when false, either
+   *   when null.
    * @return (Sym | null): the member, or null.
    */
-  find(cls: Sym, name: string): Sym | null {
+  find(cls: Sym, name: string, wantStatic: boolean | null = null): Sym | null {
     const seen: Sym[] = [];
     const pending = [cls];
     while (pending.length && seen.length < 64) {
@@ -963,7 +972,8 @@ class Resolver {
       if (seen.includes(current)) continue;
       seen.push(current);
       const member = current.members.get(name);
-      if (member !== undefined) return member;
+      if (member !== undefined && (wantStatic === null || member.decl.signature.startsWith("static ") === wantStatic))
+        return member;
       pending.push(...this.basesOf(current).map((base) => base[0]));
     }
     return null;
@@ -1006,7 +1016,7 @@ class Resolver {
       seen.push(current);
       const held = current.fields.get(name) ?? [];
       const found = this.agree(held.map(([f, b]) => this.evaluate(f, b.span.start, b.value, depth + 1)));
-      if (found !== null && (found[0] === "obj" || found[0] === "elems")) return found;
+      if (held.length) return found !== null && (found[0] === "obj" || found[0] === "elems") ? found : null;
       pending.push(...this.basesOf(current).map((base) => base[0]));
     }
     return null;
@@ -1047,7 +1057,17 @@ class Resolver {
       }
       outcomes.push(found);
     }
-    const result = this.agree(outcomes);
+    let result = this.agree(outcomes);
+    if (result !== null && (result[0] === "sym" || held.some((b) => b.kind === "write"))) {
+      const known = new Set(held.filter((_, i) => outcomes[i] !== null).map((b) => b.span.start));
+      if (
+        outcomes.some(
+          (outcome, i) =>
+            outcome === null && !known.has(held[i]!.span.start) && held[i]!.value !== `copy:${held[i]!.name}`,
+        )
+      )
+        result = null;
+    }
     this.active.delete(key);
     this.cache.set(key, result);
     return result;
@@ -1087,8 +1107,22 @@ class Resolver {
       return found[0] === "var" ? this.variable(found[1][0], found[1][1], depth + 1) : ([found[0], found[1]] as Value);
     }
     const receiver = this.receiver(f, offset, segs.slice(0, -1), depth + 1);
-    if (receiver !== null && receiver[0] === "obj") return this.field(receiver[1], segs[segs.length - 1]!, depth + 1);
-    return receiver !== null ? this.member(receiver, segs[segs.length - 1]!) : null;
+    if (receiver !== null && receiver[0] === "obj") {
+      if (this.assigned(receiver[1], segs[segs.length - 1]!))
+        return this.field(receiver[1], segs[segs.length - 1]!, depth + 1);
+      const found = this.find(receiver[1], segs[segs.length - 1]!);
+      return found !== null ? ["sym", found] : null;
+    }
+    if (receiver !== null && receiver[0] === "type") {
+      if (this.assigned(receiver[1], segs[segs.length - 1]!)) return null;
+      if (f.r.static) {
+        const found = this.find(receiver[1], segs[segs.length - 1]!, true);
+        return found !== null ? ["sym", found] : null;
+      }
+    }
+    return receiver !== null
+      ? this.step(receiver[0] === "type" ? ["sym", receiver[1]] : receiver, segs[segs.length - 1]!)
+      : null;
   }
 
   /**
@@ -1236,6 +1270,10 @@ class Resolver {
       return null;
     }
     if (kind === "type" && (f.r.constructors ?? []).includes(member)) return [value, how];
+    if (kind === "type" && f.r.static) {
+      const found = this.find(value, member, true);
+      return found !== null ? [found, how] : null;
+    }
     const step = this.step([kind === "type" ? "sym" : kind, value] as Value, member);
     return step !== null && step[0] === "sym" ? [step[1], how] : null;
   }

@@ -5,7 +5,7 @@ import { FALLBACK_TYPE } from "./extraction/extractor.js";
 import * as ids from "./ids.js";
 import { dumps, loads } from "./internal/json.js";
 import { contextPayload } from "./internal/payload.js";
-import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
+import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { fromIso, jsonIso, toIso } from "./internal/time.js";
 import { traced } from "./internal/tracing.js";
 import { DECIMAL_CLASS } from "./internal/unicode.js";
@@ -248,14 +248,15 @@ const formsCache = new Map<string, ReadonlySet<string>>();
  *
  * @param name (string): the name.
  * @param aliases (readonly string[]): the aliases.
+ * @param collapse (boolean): collapse internal whitespace for resolution, or preserve it for lookups.
  * @return (ReadonlySet<string>): the stripped, folded forms.
  */
-function formsOf(name: string, aliases: readonly string[]): ReadonlySet<string> {
-  const key = [name, ...aliases].join("\u0000");
+function formsOf(name: string, aliases: readonly string[], collapse = true): ReadonlySet<string> {
+  const key = [String(collapse), name, ...aliases].join("\u0000");
   let forms = formsCache.get(key);
   if (forms === undefined) {
     if (formsCache.size >= FORMS_CACHE_LIMIT) formsCache.clear();
-    forms = new Set([name, ...aliases].map(folded));
+    forms = new Set([name, ...aliases].map((f) => (collapse ? fold(pySplit(f).join(" ")) : folded(f))));
     formsCache.set(key, forms);
   }
   return forms;
@@ -272,7 +273,7 @@ const overlaps = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => [.
  * @return (Set<string>): the keys.
  */
 export function matchKeys(name: string, aliases: readonly string[], externalIds: Record<string, string>): Set<string> {
-  const forms = [...formsOf(name, aliases)].map((f) => `form:${f}`);
+  const forms = [...new Set([...formsOf(name, aliases), ...formsOf(name, aliases, false)])].map((f) => `form:${f}`);
   return new Set([...forms, ...Object.entries(externalIds).map(([k, v]) => `xid:${dumps([k, v])}`)]);
 }
 
@@ -352,10 +353,16 @@ export class DefaultResolver implements EntityResolver {
     };
     return (ent) => {
       const ekey = ops.entityTypeKey(ent.type);
+      if (cid() === ent.id) return [1, "id"];
+      if (
+        Object.entries(ent.external_ids).some(
+          ([key, value]) => Object.hasOwn(candidate.external_ids, key) && candidate.external_ids[key] !== value,
+        )
+      )
+        return null;
       if (ckey === FALLBACK_KEY && ekey !== ckey) {
         return overlaps(forms, formsOf(ent.name, ent.aliases)) ? [ALIAS_CONFIDENCE, "alias"] : null;
       }
-      if (cid() === ent.id) return [1, "id"];
       if (Object.entries(ent.external_ids).some(([key, value]) => candidate.external_ids[key] === value)) {
         return [1, "external_id"];
       }
@@ -424,7 +431,7 @@ function question(candidate: ParsedEntityInput, ent: Entity): string {
  */
 function lookupMatch(name: string, form: string, ent: Entity, fuzzy: boolean): EntityMatch | null {
   if (folded(ent.name) === form) return { entity: ent, score: 1, matched: "name" };
-  if (formsOf(ent.name, ent.aliases).has(form)) return { entity: ent, score: 1, matched: "alias" };
+  if (formsOf(ent.name, ent.aliases, false).has(form)) return { entity: ent, score: 1, matched: "alias" };
   if (fuzzy && !distinctNames(name, ent.name)) {
     const score = nameSimilarity(name, ent.name);
     if (score >= DEFAULT_THRESHOLD) return { entity: ent, score, matched: "similarity" };
@@ -927,6 +934,40 @@ function redirect(ent: ParsedEntityInput, target: Entity): ParsedEntityInput {
 }
 
 /**
+ * Find the first external id key the two sides give unequal values for.
+ *
+ * @param incoming (Record<string, string>): the arriving mention's external ids.
+ * @param held (Record<string, string>): the external ids already recorded for the entity.
+ * @return ([string, string, string] | null): the clashing key with its held and incoming values, or null when none clash.
+ */
+function externalIdClash(
+  incoming: Record<string, string>,
+  held: Record<string, string>,
+): [string, string, string] | null {
+  for (const [key, value] of Object.entries(incoming)) {
+    if (Object.hasOwn(held, key) && held[key] !== value) return [key, held[key]!, value];
+  }
+  return null;
+}
+
+/**
+ * Refuse an upsert whose external ids disagree with the entity it would land on.
+ *
+ * @param eid (string): the entity id the conflicting mention derived.
+ * @param index (number): the mention's position in the insert's entity list.
+ * @param clash ([string, string, string]): the clashing key with its held and incoming values.
+ * @return (never): always throws a ValidationError with code external_id_conflict.
+ */
+function rejectExternalIdClash(eid: string, index: number, clash: [string, string, string]): never {
+  const [key, held, incoming] = clash;
+  throw new ValidationError(
+    `entity ${pyRepr(eid)} already has external id ${key}=${pyRepr(held)}; this insert sets ${key}=${pyRepr(incoming)}. ` +
+      "External ids are stable handles, so these are not the same entity.",
+    { code: "external_id_conflict", field: `entities[${index}].external_ids.${key}` },
+  );
+}
+
+/**
  * Resolve each new entity without an explicit id against compatible stored and batch entities, and rewrite refs.
  *
  * A stored placeholder is never a candidate, since its name is read from its id: only an entity with that very id fills it.
@@ -954,6 +995,13 @@ export async function planResolution(
   });
   const found = await ops.nodesById(runner, ns, L_ENTITY, ops.dedupList(keyed.map((k) => k.eid)));
   const stored = new Set(found.keys());
+  keyed.forEach(({ ent, eid }, index) => {
+    const props = found.get(eid);
+    if (props !== undefined) {
+      const clash = externalIdClash(ent.external_ids, decodeEntity(props).external_ids);
+      if (clash !== null) rejectExternalIdClash(eid, index, clash);
+    }
+  });
   const candidateTypes = new Set(keyed.filter((k) => !k.ent.id && !stored.has(k.eid)).map((k) => k.etype));
   if (!candidateTypes.size) return { facts, merges: [], warnings: [] };
   const wanted = new Set<string>();
@@ -1005,6 +1053,8 @@ export async function planResolution(
     const merged = merges.get(eid);
     if (merged !== undefined) {
       const target = pool.get(merged.survivor_id) ?? batch.get(merged.survivor_id)!;
+      const clash = externalIdClash(ent.external_ids, target.external_ids);
+      if (clash !== null) rejectExternalIdClash(eid, i, clash);
       noteAdded(merged, absorbInto(target, ent, ename));
       merged.candidate = foldAbsorbed(merged.candidate, ent);
       entities[i] = redirect(ent, target);
@@ -1013,8 +1063,11 @@ export async function planResolution(
     }
     if (ent.id || stored.has(eid) || batch.has(eid)) {
       const view = pool.get(eid) ?? batch.get(eid);
-      if (view !== undefined) absorbInto(view, ent, ename, false);
-      else if (ent.id && !stored.has(eid)) batch.set(eid, viewOf(ent, eid, etype, ename, createdAt));
+      if (view !== undefined) {
+        const clash = externalIdClash(ent.external_ids, view.external_ids);
+        if (clash !== null) rejectExternalIdClash(eid, i, clash);
+        absorbInto(view, ent, ename, false);
+      } else if (ent.id && !stored.has(eid)) batch.set(eid, viewOf(ent, eid, etype, ename, createdAt));
       continue;
     }
     const fallback = ops.entityTypeKey(etype) === FALLBACK_KEY;

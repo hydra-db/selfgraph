@@ -6,6 +6,7 @@ import {
   TransientError,
   ValidationError,
 } from "./errors.js";
+import { activeStores } from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
 import { sleep } from "./internal/time.js";
 import { type RelationCap, type SchemaCheck, withClaims } from "./ops.js";
@@ -189,7 +190,16 @@ export class GraphAccess {
   async read<T>(op: GraphOp<T>): Promise<T> {
     this.requireOpen();
     await this.ready.get();
-    return op(this.store, this.namespace);
+    const current = activeStores.getStore();
+    const outer = !current?.has(this.store);
+    const active = new Map(current);
+    if (outer) active.set(this.store, { started: false });
+    const box = active.get(this.store)!;
+    try {
+      return await activeStores.run(active, () => op(this.store, this.namespace));
+    } finally {
+      if (outer && box.started) this.store.releaseRead?.();
+    }
   }
 
   /**

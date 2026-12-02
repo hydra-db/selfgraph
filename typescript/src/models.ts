@@ -960,7 +960,7 @@ function errorPath(path: readonly PropertyKey[]): string {
  * @return (string): the choices.
  */
 function choices(values: readonly unknown[]): string {
-  const shown = values.map(pyRepr);
+  const shown = values.map((value) => pyRepr(value));
   return shown.length < 2 ? (shown[0] ?? "") : `${shown.slice(0, -1).join(", ")} or ${shown.at(-1)}`;
 }
 

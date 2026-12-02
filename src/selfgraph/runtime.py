@@ -18,7 +18,15 @@ from pydantic import BaseModel
 
 from ._cypher_guard import blank_lexical_tokens
 from ._maintenance import scan_entities, scan_relations
-from ._ops import DECISION_CLEARABLE, PREFERENCE_CLEARABLE, invalidated_note, parse_time, require_changes
+from ._ops import (
+    DECISION_CLEARABLE,
+    OUTPUT_WHOLE_FLOAT_LIMIT,
+    PREFERENCE_CLEARABLE,
+    _whole_floats_as_ints,
+    invalidated_note,
+    parse_time,
+    require_changes,
+)
 from ._serde import EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES
 from ._unicode import casefold
 from .client import SelfGraph
@@ -956,4 +964,10 @@ def dumps(obj: Any) -> str:
     @param obj (Any): the SDK return value to serialise.
     @return (str): the JSON string.
     """
-    return json.dumps(to_jsonable(obj), indent=2, ensure_ascii=False, default=str)
+    return json.dumps(
+        _whole_floats_as_ints(to_jsonable(obj), limit=OUTPUT_WHOLE_FLOAT_LIMIT),
+        sort_keys=True,
+        indent=2,
+        ensure_ascii=False,
+        default=str,
+    )

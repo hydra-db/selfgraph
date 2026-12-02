@@ -11,6 +11,7 @@ from typing import Any
 from . import _ops, tiers
 from ._cypher_guard import check_cypher_limits
 from ._diff import about_entity, decode_diff_cursor, graph_diff, page
+from ._execution import _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import inspect, scan_entities, scan_relations
 from ._serde import L_EVIDENCE, L_TRACE, aware, decode_evidence, now
@@ -377,6 +378,7 @@ class SelfGraph:
         """Close the store on exit from an async with block."""
         await self.close()
 
+    @_store_call
     async def run_cypher(self, query: str, params: Mapping[str, JsonValue] | None = None) -> CypherResult:
         """Run one raw Cypher statement directly against the store, subject to size and nesting limits.
 
@@ -400,6 +402,7 @@ class SelfGraph:
         return await self.store.run_cypher(query, params)
 
     @traced_method("selfgraph.retrieve", retrieve_attributes)
+    @_store_call
     async def retrieve(
         self,
         query: str | None = None,
@@ -515,6 +518,7 @@ class SelfGraph:
         return check_citations(answer, evidence)
 
     @traced_method("selfgraph.search", search_attributes)
+    @_store_call
     async def search(
         self,
         query: str,
@@ -570,6 +574,7 @@ class SelfGraph:
             as_of=at,
         )
 
+    @_store_call
     async def check_answerable(
         self,
         question: str,
@@ -617,6 +622,7 @@ class SelfGraph:
         return report
 
     @traced_method("selfgraph.neighbors", neighbors_attributes)
+    @_store_call
     async def neighbors(
         self,
         entity_id: str,
@@ -653,6 +659,7 @@ class SelfGraph:
         return await _neighbors(self, entity_id, depth=depth, direction=direction, types=follow, limit=limit, as_of=at)
 
     @traced_method("selfgraph.find_path", path_attributes)
+    @_store_call
     async def find_path(
         self,
         from_id: str,
@@ -684,6 +691,7 @@ class SelfGraph:
         await self._ensure_ready()
         return await _find_path(self, from_id, to_id, max_depth=max_depth, direction=direction, types=follow, as_of=at)
 
+    @_store_call
     async def diff(
         self,
         since: datetime | str,
@@ -724,6 +732,7 @@ class SelfGraph:
             return result
         return page(result, eid, None if after is None else after[2], size)
 
+    @_store_call
     async def readiness(self) -> Readiness:
         """Report whether the graph can answer: the store is reachable and the namespace holds entities, with counts
         and lint (orphan entities, relations without evidence, decisions with a retired step, off-schema types,
@@ -745,6 +754,7 @@ class SelfGraph:
             return Readiness(ready=False, reachable=False, error=str(exc), **fields)
         return Readiness(ready=counts["entities"] > 0, reachable=True, counts=counts, lint=issues, **fields)
 
+    @_store_call
     async def suggest_schema(self, *, extend: bool = False, min_count: int = 1) -> Schema:
         """Suggest a schema from what the namespace stores, reading every entity and current relation a page at a time.
 
@@ -768,6 +778,7 @@ class SelfGraph:
         relations = await scan_relations(reader, self.namespace)
         return suggest_from_graph(entities, relations, self._schema, extend=extend, min_count=int(min_count))
 
+    @_store_call
     async def namespaces(self) -> list[NamespaceInfo]:
         """List every namespace in the store that holds entities, sources, or decisions, not only this graph's.
 
@@ -778,6 +789,7 @@ class SelfGraph:
         """
         return await _ops.list_namespaces(await self._reader())
 
+    @_store_call
     async def export_obsidian(self) -> dict[str, str]:
         """Render the namespace as an Obsidian vault: a note per entity with its links, and a note per decision.
 
@@ -796,6 +808,7 @@ class SelfGraph:
         decisions = await _ops._paged(partial(_ops.list_traces, reader, ns, actor_entity=None, status=None))
         return obsidian_vault(entities, relations, preferences, decisions)
 
+    @_store_call
     async def export_facts(self) -> dict[str, Any]:
         """Export the namespace's current state as facts that insert.facts reads back, each list ordered by id.
 
