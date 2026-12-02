@@ -308,3 +308,68 @@ describe("error codes", () => {
     expect(() => checkSettings(settingsFromEnv(overrides, {}))).toThrow(expect.objectContaining({ code, field }));
   });
 });
+it("gives actionable repair guidance for common coded errors", () => {
+  for (const [code, hint] of [
+    [
+      "invalid_argument",
+      "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range; for times, use an ISO 8601 value such as `2024-01-02T03:04:05Z` within years 1 to 9999.",
+    ],
+    [
+      "unknown_key",
+      "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
+    ],
+    [
+      "invalid_setting",
+      "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.",
+    ],
+    [
+      "schema_violation",
+      "The write contains facts that do not match the strict schema. Correct the types, properties, endpoints, or relation counts identified in the message and retry the write. Ask the user before changing the schema or its mode.",
+    ],
+    [
+      "unknown_reference",
+      "An entity or relation id in the input does not exist in the active namespace. Correct the referenced id or namespace, or create the referenced object first when supported by the facts.",
+    ],
+    [
+      "invalid_cursor",
+      "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
+    ],
+    [
+      "not_found",
+      "The requested object id was not found in the active namespace. Check the id and namespace in the message; use the `did you mean` id when present, or list objects in that namespace to find the correct id. Do not create a placeholder to bypass the error.",
+    ],
+    [
+      "graph_closed",
+      "This graph instance has been closed and cannot be reused. Create a new store and graph instance before making another call.",
+    ],
+    [
+      "store_closed",
+      "This store instance has been closed, possibly by closing its graph. Create a new store for the new graph; do not reuse the closed store.",
+    ],
+    [
+      "store_unreachable",
+      "The connection to the backend failed. Check the host, port, and reason in the message, verify the server is running and reachable from this process, and correct the address or network access before retrying.",
+    ],
+    [
+      "store_locked",
+      "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
+    ],
+    [
+      "store_auth_failed",
+      "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
+    ],
+    [
+      "database_not_found",
+      "The database named in the connection settings does not exist on the server. Correct the database name, or ask the user to create that database, then reconnect.",
+    ],
+    [
+      "wrong_engine",
+      "The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.",
+    ],
+  ] as const) {
+    const exc = new SelfGraphError("invalid input", { code });
+    expect(exc.hint).toBe(hint);
+    expect(exc.toJSON().hint).toBe(hint);
+    expect(hint).not.toContain("\n");
+  }
+});

@@ -848,6 +848,7 @@ export function schemaWarnings(): {
   shared_synonym_term_forms: unknown;
   shared_terms: string[][];
   greek_tokens: string[][];
+  error_hints: Record<string, string>;
   datetime_errors: string[];
   falkor_credentials: unknown[];
   llm_prefix_errors: unknown[];
@@ -1087,6 +1088,7 @@ export function schemaWarnings(): {
     deep_property_errors: deepPropertyErrors(),
     llm_setting_errors: llmSettingErrors(),
     mcp_read_only: mcpReadOnly(),
+    error_hints: HINTS,
     datetime_errors: ["0001-01-01T00:00:00+01:00", "9999-12-31T23:00:00-02:00"].map((text) => {
       try {
         parseTime(text, "event_time");

@@ -51,6 +51,7 @@ from selfgraph.code._languages import LANGUAGES, language_for, tables
 from selfgraph.code._model import ProjectModel, ResolvedEdge, SourceFile
 from selfgraph.code._parse import available, parse_file
 from selfgraph.errors import (
+    HINTS,
     SelfGraphError,
     connection_reason,
     internal_error,
@@ -949,6 +950,7 @@ def schema_warnings():
             for terms in [Schema.model_validate(TERMS_SPEC)]
             for q in TERM_QUESTIONS
         ],
+        "error_hints": HINTS,
         "datetime_errors": datetime_errors(),
         "falkor_credentials": falkor_credentials(),
         "llm_prefix_errors": llm_prefix_errors(),

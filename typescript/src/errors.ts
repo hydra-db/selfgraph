@@ -3,11 +3,11 @@ import { pyRepr } from "./internal/py.js";
 
 export const HINTS = {
   invalid_argument:
-    "An argument, input field, or option value is wrong. The message and `field` name it and what it expected. Fix the value and call again.",
+    "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range; for times, use an ISO 8601 value such as `2024-01-02T03:04:05Z` within years 1 to 9999.",
   unknown_key:
-    "A key or option name is not one the call accepts. Use the name the message suggests after `did you mean`. Do not drop the value to make the call pass.",
+    "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
   invalid_setting:
-    "A graph setting is missing or wrong: `uri`, `store`, `llm_provider`, `llm_model`, `llm_timeout`, `llm_concurrency`, `read_only`, or the provider in the LLM config. Fix the setting, flag, or `SELFGRAPH_*` variable the message names.",
+    "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.",
   llm_required:
     "The call needs an LLM and none is configured. Configure one: the `llm` option, or `--llm-provider` and `--llm-model` in the CLI and MCP server. Do not lower `level` or turn the feature off to avoid the LLM unless the user asks.",
   embedder_required:
@@ -15,17 +15,18 @@ export const HINTS = {
   schema_required:
     "Strict schema mode, exporting the schema, or suggesting what it lacks needs a schema. Pass one: the `schema` option, or `--schema`. Do not switch to schema mode `warn` unless the user asks.",
   schema_violation:
-    "A write breaks the schema in strict mode. Fix the facts so they match the schema. Do not change the schema or the schema mode to let the write through; that is the user's decision.",
+    "The write contains facts that do not match the strict schema. Correct the types, properties, endpoints, or relation counts identified in the message and retry the write. Ask the user before changing the schema or its mode.",
   immutable_identity:
     "The change touches a field that is part of the object's id: an entity's type, a relation's endpoints and type, or a preference's subject, stance, key, and value. Create a new object instead of updating this one.",
   unknown_reference:
-    "The input references an entity or relation that does not exist. Fix the id, or create the object first when the facts say it exists.",
+    "An entity or relation id in the input does not exist in the active namespace. Correct the referenced id or namespace, or create the referenced object first when supported by the facts.",
   relation_certified:
     "A certified relation blocks the change. Certification is a person's sign-off, so ask the user before uncertifying it. Do not uncertify it yourself to make the call pass.",
   relation_invalidated:
     "The relation was invalidated (superseded or retired). Act on its current version. Create it again only when the facts say it holds again.",
   merge_reverted: "The merge was already reverted. There is nothing left to undo.",
-  invalid_cursor: "The cursor did not come from this listing. Start the listing again without a cursor.",
+  invalid_cursor:
+    "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
   invalid_resolver_decision:
     "A custom entity resolver returned a bad decision. Return a `ResolutionDecision` whose target is one of the offered entities, with a confidence and a reason.",
   read_only_query:
@@ -33,7 +34,7 @@ export const HINTS = {
   cypher_query_limit: "Shorten the Cypher statement or reduce its delimiter nesting before trying again.",
   missing_package: "An optional package is not installed. Run the install command in the message, or ask the user to.",
   not_found:
-    "The object does not exist in the namespace the message names. Check the id and the namespace, and use the `did you mean` suggestion when there is one. Do not create a placeholder object just to make the call pass.",
+    "The requested object id was not found in the active namespace. Check the id and namespace in the message; use the `did you mean` id when present, or list objects in that namespace to find the correct id. Do not create a placeholder to bypass the error.",
   already_exists: "An object with this id already exists. Update it, or insert it, which upserts.",
   extraction_failed:
     "LLM extraction failed. The message carries the first failure. Check the LLM settings and the provider, then run the insert again.",
@@ -50,17 +51,20 @@ export const HINTS = {
     "The Kuzu driver cannot return a result value exactly. Cast the column in the query to a type it returns exactly, such as `cast(x AS STRING)` for an integer beyond 2^53 or a wide DECIMAL, or `cast(x AS DOUBLE)` for a negative DECIMAL between -0.1 and 0. Do not drop the column to make the call pass.",
   invalid_stored_data:
     "A stored node or edge is malformed. Repair the document identified by the message in its namespace before reading it again.",
-  graph_closed: "The SelfGraph was closed. Create a new SelfGraph.",
-  store_closed: "The store was closed, and closing a graph closes its store. Create a new store for each SelfGraph.",
+  graph_closed:
+    "This graph instance has been closed and cannot be reused. Create a new store and graph instance before making another call.",
+  store_closed:
+    "This store instance has been closed, possibly by closing its graph. Create a new store for the new graph; do not reuse the closed store.",
   store_unreachable:
-    "The SDK could not connect to the backend. Check that the server is running and that the address is right. Running the call again unchanged does not help until the server is up.",
+    "The connection to the backend failed. Check the host, port, and reason in the message, verify the server is running and reachable from this process, and correct the address or network access before retrying.",
   store_locked:
-    "Another process (an MCP server or a script) has the embedded Kuzu database open, and Kuzu allows one process at a time. Close it, or point this one at another path. Do not delete the database's files to free it.",
+    "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
   store_auth_failed:
-    "The backend rejected the credentials, or HydraDB got no token. Pass the right `auth` (CLI and MCP: `--auth`, or `SELFGRAPH_AUTH`).",
+    "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
   database_not_found:
-    "The database named in the settings does not exist on the server. Fix the name, or ask the user to create the database.",
-  wrong_engine: "The server at the address is another engine. Pass the store that matches it, such as `neo4j`.",
+    "The database named in the connection settings does not exist on the server. Correct the database name, or ask the user to create that database, then reconnect.",
+  wrong_engine:
+    "The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.",
   write_too_large:
     "A single node or edge row is larger than HydraDB accepts in one message. Split large property values or text. Do not cut data without asking the user.",
   write_conflict:
