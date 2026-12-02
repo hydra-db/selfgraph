@@ -409,6 +409,40 @@ def test_update_many_writes_nothing_when_one_relation_fails():
     assert run(g.relations.update_many([])) == []
 
 
+def test_update_many_result_reflects_a_later_relations_settlement():
+    g = employment_graph("update-many-settle", contradiction="supersede")
+    a = run(g.insert.facts({"relations": [works_at("acme", 2024)]}, contradiction="warn")).relations[0]
+    b = run(g.insert.facts({"relations": [works_at("globex", 2025)]}, contradiction="warn")).relations[0]
+    run(g.relations.certify(b.id, by="hr"))
+    updated = {
+        r.id: r
+        for r in run(
+            g.relations.update_many(
+                [
+                    {"id": a.id, "set_properties": {"role": "x"}},
+                    {"id": b.id, "set_properties": {"role": "y"}},
+                ]
+            )
+        )
+    }
+    assert (updated[a.id].is_current, updated[a.id].invalidated_by) == (False, b.id)
+    assert run(g.relations.get(a.id)) is None
+    assert run(g.relations.get(b.id)).is_current is True
+
+
+def test_update_many_checks_a_repeated_id_before_a_field_and_a_field_in_order():
+    g = fresh_graph("update-many-order")
+    create_entities(g, "Person:Ann", "Company:Acme", "Company:Globex")
+    one = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    two = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
+    with pytest.raises(ValidationError, match="more than once") as repeated:
+        run(g.relations.update_many([{"id": one.id, "set_properties": {"x": 1}}, {"id": one.id, "event_time": "bad"}]))
+    assert repeated.value.field == "id"
+    with pytest.raises(ValidationError, match="set_properties must be a mapping"):
+        run(g.relations.update_many([{"id": one.id, "set_properties": "bad"}, {"id": two.id, "event_time": "bad"}]))
+    assert run(g.relations.get(one.id)).revision == 1
+
+
 def test_delete_many_removes_every_version_and_skips_unknown_ids():
     g = fresh_graph("delete-many")
     create_entities(g, "Person:Ann", "Company:Acme", "Company:Globex")

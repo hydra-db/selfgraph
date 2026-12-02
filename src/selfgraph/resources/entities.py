@@ -255,7 +255,7 @@ class Entities(Resource):
         """
         pairs = _ops._split_updates(updates)
         for _, fields in pairs:
-            check_options("entities.update_many", fields, _ops._ENTITY_UPDATE_FIELDS)
+            check_options("entities.updateMany", fields, _ops._ENTITY_UPDATE_FIELDS)
             self._canonical_type(fields)
         if not pairs:
             return []

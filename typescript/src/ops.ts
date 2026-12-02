@@ -33,6 +33,7 @@ import {
   R_TO,
 } from "./labels.js";
 import {
+  type DateTimeInput,
   DEFAULT_STANCE,
   type DecisionStep,
   type DecisionTrace,
@@ -1990,7 +1991,8 @@ export function addCounts(total: DeleteResult, counts: DeleteResult): void {
  * Delete many relations with every version, skipping ids that are not stored, reading and deleting in batches.
  *
  * The result matches deleting them one by one, except that the max_count endpoints are settled once after every
- * delete, so a relation that an earlier delete would restore and a later one deletes is not counted as restored.
+ * delete, so a relation that an earlier delete would restore and a later one deletes is never restored and so is
+ * counted neither as restored nor as a deleted version of that intermediate revision.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -3714,7 +3716,7 @@ export async function createRelation(
 export interface UpdateRelationArgs {
   set_properties?: JsonObject | null;
   remove_properties: readonly string[];
-  event_time?: Date | null;
+  event_time?: DateTimeInput | null;
   evidence?: Evidence[] | null;
 }
 
@@ -3839,7 +3841,7 @@ export async function updateRelation(
  * @param updates (ReadonlyArray<readonly [string, UpdateRelationArgs]>): (relation id, change) pairs, each id at most once.
  * @param schemaCheck (SchemaCheck | undefined): checks the resulting relations against the schema before the write, given the stored versions too so only violations the updates introduce count.
  * @param options (ContradictionOptions): "supersede" settles the endpoints again when event_time moves or the new revision of a certified relation, which starts uncertified, loses the exemption that kept it current, against the max_count limits; any other mode leaves them as they are, since an update adds no relation.
- * @return (Relation[]): the new versions in the order given, each current unless supersede retired it; throws ValidationError for a relation a contradiction invalidated.
+ * @return (Relation[]): the new versions in the order given, each current unless supersede retired it, including when a later relation's settlement retired an earlier one; throws ValidationError for a relation a contradiction invalidated.
  */
 export async function updateRelations(
   runner: Runner,
@@ -3850,16 +3852,17 @@ export async function updateRelations(
 ): Promise<Relation[]> {
   const rids = updates.map(([rid]) => rid);
   requireDistinct("relation", rids);
+  const whens: (Date | null)[] = [];
   for (const [, args] of updates) {
     requireJsonMapping("set_properties", args.set_properties);
     requireList("remove_properties", args.remove_properties);
-    requireDatetime("event_time", args.event_time);
     requireChanges({
       set_properties: args.set_properties ?? undefined,
       remove_properties: args.remove_properties.length ? args.remove_properties : undefined,
       event_time: args.event_time ?? undefined,
       evidence: args.evidence ?? undefined,
     });
+    whens.push(parseTime(args.event_time, "event_time"));
   }
   const stored = await lockCurrentRelations(runner, ns, rids);
   const currents = new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge)]));
@@ -3885,10 +3888,10 @@ export async function updateRelations(
   const rows: EdgeWrite[] = [];
   const written: Array<[Relation, Props, Date | null]> = [];
   const results = new Map<string, Relation>();
-  for (const [at, [rid, args]] of updates.entries()) {
+  for (const [at, [rid]] of updates.entries()) {
     const current = currents.get(rid)!;
     const properties = merged[at]!;
-    const newEventTime = args.event_time ?? current.event_time;
+    const newEventTime = whens[at] ?? current.event_time;
     const sources = counts.get(rid) ?? current.source_count;
     if (
       current.is_current &&
@@ -3929,8 +3932,9 @@ export async function updateRelations(
     for (const batch of batches(rows)) await runner.createEdges(ns, L_ENTITY, L_ENTITY, batch);
   }
   await writeEvidence(runner, ns, records, createdAt);
+  let settled = false;
   for (const [current, version, newEventTime] of written) {
-    let rel = decodeRelation(version, current);
+    const rel = decodeRelation(version, current);
     const moved = toIso(newEventTime) !== toIso(current.event_time);
     const lostCertification = current.is_current
       ? current.certified_at !== null
@@ -3941,9 +3945,12 @@ export async function updateRelations(
         const edge = { type: rel.type, from_id: rel.from_entity, to_id: rel.to_entity, props: version };
         await resettleEndpoints(runner, ns, [edge], options.caps, createdAt);
       }
-      rel = (await newestRelation(runner, ns, rel.id))!;
+      settled = true;
     }
     results.set(rel.id, rel);
+  }
+  if (settled) {
+    for (const rid of rids) results.set(rid, (await newestRelation(runner, ns, rid))!);
   }
   return rids.map((rid) => results.get(rid)!);
 }

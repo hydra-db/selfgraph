@@ -309,7 +309,7 @@ function updateArgs(options: RelationUpdateOptions): ops.UpdateRelationArgs {
   return {
     set_properties: options.set_properties ?? null,
     remove_properties: options.remove_properties === undefined ? [] : options.remove_properties,
-    event_time: parseTime(options.event_time, "event_time"),
+    event_time: options.event_time ?? null,
     evidence: options.evidence == null ? null : parseEvidence(options.evidence),
   };
 }

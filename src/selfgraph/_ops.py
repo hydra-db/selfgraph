@@ -2001,7 +2001,8 @@ async def delete_relations(
     """Delete many relations with every version, skipping ids that are not stored, reading and deleting in batches.
 
     The result matches deleting them one by one, except that the max_count endpoints are settled once after every
-    delete, so a relation that an earlier delete would restore and a later one deletes is not counted as restored.
+    delete, so a relation that an earlier delete would restore and a later one deletes is never restored and so is
+    counted neither as restored nor as a deleted version of that intermediate revision.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -3645,8 +3646,9 @@ async def update_relations(
         a certified relation, which starts uncertified, loses the exemption that kept it current; any other mode
         leaves them as they are, since an update adds no relation.
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
-    @return (list[Relation]): the new versions in the order given, each current unless supersede retired it; raises
-        ValidationError for a relation a contradiction invalidated.
+    @return (list[Relation]): the new versions in the order given, each current unless supersede retired it, including
+        when a later relation's settlement retired an earlier one; raises ValidationError for a relation a
+        contradiction invalidated.
     """
     rids = [rid for rid, _ in updates]
     _require_distinct("relation", rids)
@@ -3722,6 +3724,7 @@ async def update_relations(
         for batch in _batches(rows):
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, batch)
     await _write_evidence(runner, ns, records, created_at)
+    settled = False
     for current, version, new_event_time in written:
         rel = decode_relation(version, from_entity=current.from_entity, to_entity=current.to_entity, type=current.type)
         moved = to_iso(new_event_time) != to_iso(current.event_time)
@@ -3736,8 +3739,11 @@ async def update_relations(
             if moved:
                 edge = {"type": rel.type, "from_id": rel.from_entity, "to_id": rel.to_entity, "props": version}
                 await resettle_endpoints(runner, ns, [edge], caps, created_at)
-            rel = _relation_of(await _newest_edge(runner, ns, rel.id, _is_relation_type))
+            settled = True
         results[rel.id] = rel
+    if settled:
+        for rid in rids:
+            results[rid] = _relation_of(await _newest_edge(runner, ns, rid, _is_relation_type))
     return [results[rid] for rid in rids]
 
 

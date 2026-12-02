@@ -651,6 +651,98 @@ function suite(spec: StoreSpec) {
     expect(await graph.relations.deleteMany([])).toEqual(NO_DELETES);
   });
 
+  it("updateMany reflects a later relation's settlement in the returned result", async () => {
+    const g = fresh({
+      schema: {
+        entities: [{ name: "Person" }, { name: "Company" }],
+        relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
+      },
+      contradiction: "supersede",
+    });
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Company", name: "Acme" },
+        { type: "Company", name: "Globex" },
+      ],
+    });
+    const a = (
+      await g.insert.facts(
+        {
+          relations: [
+            {
+              from_entity: "person:ann",
+              type: "WORKS_AT",
+              to_entity: "company:acme",
+              event_time: "2024-01-01T00:00:00+00:00",
+            },
+          ],
+        },
+        { contradiction: "warn" },
+      )
+    ).relations[0]!;
+    const b = (
+      await g.insert.facts(
+        {
+          relations: [
+            {
+              from_entity: "person:ann",
+              type: "WORKS_AT",
+              to_entity: "company:globex",
+              event_time: "2025-01-01T00:00:00+00:00",
+            },
+          ],
+        },
+        { contradiction: "warn" },
+      )
+    ).relations[0]!;
+    await g.relations.certify(b.id, { by: "hr" });
+    const updated = await g.relations.updateMany([
+      { id: a.id, set_properties: { role: "x" } },
+      { id: b.id, set_properties: { role: "y" } },
+    ]);
+    const retA = updated.find((r) => r.id === a.id)!;
+    expect([retA.is_current, retA.invalidated_by]).toEqual([false, b.id]);
+    expect(await g.relations.get(a.id)).toBeNull();
+    expect((await g.relations.get(b.id))!.is_current).toBe(true);
+  });
+
+  it("updateMany checks a repeated id before a field and reports fields in order", async () => {
+    const g = fresh();
+    for (const [name, type] of [
+      ["Order Ann", "Person"],
+      ["Order Acme", "Company"],
+      ["Order Globex", "Company"],
+    ] as const) {
+      await g.entities.create(name, type);
+    }
+    const one = await g.relations.create("person:order-ann", "WORKS_AT", "company:order-acme");
+    const two = await g.relations.create("person:order-ann", "WORKS_AT", "company:order-globex");
+    let repeated: ValidationError | undefined;
+    try {
+      await g.relations.updateMany([
+        { id: one.id, set_properties: { x: 1 } },
+        { id: one.id, event_time: "bad" },
+      ]);
+    } catch (caught) {
+      repeated = caught as ValidationError;
+    }
+    expect(repeated).toBeInstanceOf(ValidationError);
+    expect(repeated!.field).toBe("id");
+    expect(repeated!.message).toContain("more than once");
+    let badProps: ValidationError | undefined;
+    try {
+      await g.relations.updateMany([
+        { id: one.id, set_properties: "bad" as never },
+        { id: two.id, event_time: "bad" },
+      ]);
+    } catch (caught) {
+      badProps = caught as ValidationError;
+    }
+    expect(badProps!.message).toContain("set_properties must be a mapping");
+    expect((await g.relations.get(one.id))!.revision).toBe(1);
+  });
+
   it("versions relations, merging properties and skipping no-op updates", async () => {
     await graph.entities.create("Alan Turing", "Person");
     await graph.entities.create("Bletchley Park", "Place");

@@ -193,7 +193,7 @@ class Relations(Resource):
         """
         pairs = _ops._split_updates(updates)
         for rid, change in pairs:
-            check_options("relations.update_many", change, _ops._RELATION_UPDATE_FIELDS)
+            check_options("relations.updateMany", change, _ops._RELATION_UPDATE_FIELDS)
             _ops._validate_own_id("relation", rid)
             if change.get("evidence") is not None:
                 change["evidence"] = _ops.evidence_from_inputs(change["evidence"])
