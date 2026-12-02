@@ -330,8 +330,9 @@ entity's changed properties read as they are now.
 1. **Seed.** The query is split into Unicode words, NFC-normalized and
    casefolded, with stopwords and possessive or contraction endings dropped.
    Every entity is scored with BM25 plus a grep boost: a term that is a substring of the entity's text adds to its score.
-   BM25 uses `k1=0.5` and `b=0.5` and ignores a plain plural ending, the same
-   way `check_answerable` does, so
+   BM25 uses `k1=0.5` and `b=0.65`, rounds every score to nine decimal places so
+   Python and TypeScript select and report identical values, and ignores a plain
+   plural ending, the same way `check_answerable` does, so
    `engineers` seeds an `Engineer` and `payments` seeds `Payment API`. A final
    `s` always reads as a plural, so `Hans` also matches `Han`. ASCII
    terms need three or more characters for the boost; other scripts count at any
@@ -351,7 +352,8 @@ entity's changed properties read as they are now.
    source behind the collected entities: a chunk ranks by BM25 over its text
    and section, ignoring a plain plural ending and splitting code words, then
    by the nearest entity that cites its
-   source and the chunk id. Duplicate passages count once in the corpus.
+   source and the chunk id. Passages that share the same section and text count
+   once in the corpus; the same text under a different section counts separately.
    The best six distinct chunks are kept, and take at most 60% of the budget.
    The context never exceeds `budget_tokens`.
    The first relation, preference, decision, or entity line that does not fit

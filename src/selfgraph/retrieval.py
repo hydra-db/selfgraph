@@ -153,7 +153,8 @@ _NEIGHBOR_PARTS = 8
 _MAX_PASSAGES = 6
 _PASSAGE_BUDGET_PERCENT = 60
 _BM25_K1 = 0.5
-_BM25_B = 0.5
+_BM25_B = 0.65
+_SCORE_DIGITS = 9
 _GREP_WEIGHT = 1.0
 _GREP_MIN_ASCII = 3
 STRATEGIES = ("bfs", "dfs", "ppr")
@@ -388,7 +389,10 @@ def _bm25(terms: set[str], idf: dict[str, float], doc: list[str], avgdl: float) 
     @return (float): the score.
     """
     norm = _BM25_K1 * (1 - _BM25_B + _BM25_B * len(doc) / avgdl)
-    return sum(idf[t] * f * (_BM25_K1 + 1) / (f + norm) for t, f in _term_counts(terms, doc).items())
+    score = 0.0
+    for t, f in _term_counts(terms, doc).items():
+        score += idf[t] * f * (_BM25_K1 + 1) / (f + norm)
+    return round(score, _SCORE_DIGITS)
 
 
 def _seed_scores(
@@ -1485,9 +1489,10 @@ async def _passage_hits(
         for sv, chunks in (await _chunk_texts(graph, ns, list(versions))).items():
             for section, text, cid in chunks:
                 doc = _token_list(_code_words(f"{section}\n{text}"))
-                if text not in seen_texts:
+                identity = f"{section}\n{text}"
+                if identity not in seen_texts:
                     docs.append(doc)
-                    seen_texts.add(text)
+                    seen_texts.add(identity)
                 if (text not in found or cid < found[text][0]) and not terms.isdisjoint(_stems(doc)):
                     passage = SearchPassage(
                         source_id=versions[sv]["source_id"], source_version=sv, section=section, text=text

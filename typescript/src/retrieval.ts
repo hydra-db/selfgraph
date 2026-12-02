@@ -73,7 +73,8 @@ const NEIGHBOR_PARTS = 8;
 const MAX_PASSAGES = 6;
 const PASSAGE_BUDGET_PERCENT = 60;
 const BM25_K1 = 0.5;
-const BM25_B = 0.5;
+const BM25_B = 0.65;
+const SCORE_DIGITS = 9;
 const GREP_WEIGHT = 1.0;
 const GREP_MIN_ASCII = 3;
 const POOL_FACTOR = 4;
@@ -312,6 +313,16 @@ function weights(stats: CorpusStats): [Map<string, number>, number] {
 }
 
 /**
+ * Round a score to the shared precision so Python and TypeScript select and report identical values.
+ *
+ * @param score (number): the raw score.
+ * @return (number): the score rounded to SCORE_DIGITS decimal places, matching Python's round.
+ */
+function roundScore(score: number): number {
+  return Number(score.toFixed(SCORE_DIGITS));
+}
+
+/**
  * Score one document's tokens by Okapi BM25 for the query stems.
  *
  * @param terms (Set<string>): the query stems.
@@ -324,7 +335,7 @@ function bm25(terms: Set<string>, idf: Map<string, number>, doc: string[], avgdl
   const norm = BM25_K1 * (1 - BM25_B + (BM25_B * doc.length) / avgdl);
   let score = 0;
   for (const [t, f] of termCounts(terms, doc)) score += ((idf.get(t) ?? 0) * f * (BM25_K1 + 1)) / (f + norm);
-  return score;
+  return roundScore(score);
 }
 
 /**
@@ -1668,9 +1679,10 @@ async function passageHits(
     for (const [sv, chunks] of await chunkTexts(store, ns, [...versions.keys()])) {
       for (const [section, text, cid] of chunks) {
         const doc = tokenList(codeWords(`${section}\n${text}`));
-        if (!seenTexts.has(text)) {
+        const identity = `${section}\n${text}`;
+        if (!seenTexts.has(identity)) {
           docs.push(doc);
-          seenTexts.add(text);
+          seenTexts.add(identity);
         }
         const kept = found.get(text);
         if ((!kept || comparePy(cid, kept[0]) < 0) && [...stemSet(doc)].some((t) => terms.has(t))) {

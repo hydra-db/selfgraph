@@ -53,14 +53,52 @@ function suite(spec: StoreSpec): void {
     return g;
   };
 
-  it("tuned defaults rank agent incidents above generic systems", async () => {
+  const agentGraph = async (): Promise<SelfGraph> => {
     const data = new URL("../../benchmarks/agent/data/", import.meta.url);
     const schema = JSON.parse(readFileSync(new URL("schema.json", data), "utf8")) as Schema;
     const facts = JSON.parse(readFileSync(new URL("facts.json", data), "utf8")) as Extraction;
     const g = open({ schema, contradiction: "supersede" });
     await g.insert.facts(facts);
-    const found = await g.search("List every incident and the system that caused it.", { kinds: ["entity"], k: 2 });
-    expect(found.hits.map((h) => h.id)).toEqual(["incident:inc-114", "incident:inc-131"]);
+    return g;
+  };
+
+  it("tuned defaults rank the causing incident above generic systems", async () => {
+    const g = await agentGraph();
+    const found = await g.search("List every incident and the system that caused it.", { kinds: ["entity"], k: 8 });
+    const systems = found.hits.filter((h) => h.id.startsWith("system:")).map((h) => h.score);
+    expect(found.hits[0].id).toBe("incident:inc-114");
+    expect(systems.every((s) => found.hits[0].score > s)).toBe(true);
+  });
+
+  it("tuned defaults keep the q19 dependency chain at budget", async () => {
+    const g = await agentGraph();
+    const res = await g.retrieve("If Keyring is unavailable, which systems are affected, directly or indirectly?", {
+      numbered: true,
+      budget_tokens: 110,
+    });
+    expect(res.context).toContain("Dockside -[DEPENDS_ON]-> Atlas Gateway");
+  });
+
+  it("corpus statistics count each section identity", async () => {
+    const same = "# Keyring\n## Export pipeline\nnightly invoice job runs.";
+    const other = "# Atlas\n## Export pipeline\nnightly invoice job runs.";
+    const query = "keyring atlas export pipeline invoice";
+    const score = async (docs: [string, string][]): Promise<number[]> => {
+      const g = open();
+      for (const [body, source] of docs) await g.insert.text(body, { source_id: source, chunking: "markdown" });
+      return (await g.search(query, { kinds: ["passage"] })).hits.map((h) => h.score);
+    };
+    expect(
+      await score([
+        [same, "a"],
+        [same, "b"],
+      ]),
+    ).not.toEqual(
+      await score([
+        [same, "a"],
+        [other, "b"],
+      ]),
+    );
   });
 
   it("possessive query ranks the name above a contraction fragment", async () => {

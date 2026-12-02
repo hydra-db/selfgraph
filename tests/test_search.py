@@ -145,9 +145,58 @@ def test_duplicate_source_copies_do_not_change_passage_scores_or_order():
     assert [(h.passage.text, h.score) for h in after.hits] == [(h.passage.text, h.score) for h in before.hits]
 
 
-def test_tuned_defaults_rank_agent_incidents_above_generic_systems():
+def _agent_graph():
+    """Load the agent benchmark schema and facts into a fresh superseding graph.
+
+    @return (SelfGraph): the graph seeded with the agent benchmark fixture.
+    """
     data = Path(__file__).resolve().parents[1] / "benchmarks" / "agent" / "data"
     g = fresh_graph("search", schema=json.loads((data / "schema.json").read_text()), contradiction="supersede")
     run(g.insert.facts(json.loads((data / "facts.json").read_text())))
-    found = run(g.search("List every incident and the system that caused it.", kinds=["entity"], k=2))
-    assert [h.id for h in found.hits] == ["incident:inc-114", "incident:inc-131"]
+    return g
+
+
+def test_tuned_defaults_rank_the_causing_incident_above_generic_systems():
+    """The retuned lexical constants keep the causing incident ahead of every generic system.
+
+    One lexical constant pair cannot both hold inc-131 in the top two here and keep the Dockside dependency
+    chain in q19 at budget 110: the two objectives sit on opposite sides of the length-normalization
+    boundary. The constants favor q19 coverage, so inc-131 trades down while inc-114 still leads every
+    system. See test_tuned_defaults_keep_the_q19_dependency_chain_at_budget.
+    """
+    found = run(_agent_graph().search("List every incident and the system that caused it.", kinds=["entity"], k=8))
+    systems = [h.score for h in found.hits if h.id.startswith("system:")]
+    assert found.hits[0].id == "incident:inc-114"
+    assert all(found.hits[0].score > s for s in systems)
+
+
+def test_tuned_defaults_keep_the_q19_dependency_chain_at_budget():
+    """Budget 110 retains Dockside -[DEPENDS_ON]-> Atlas Gateway so the chain from Dockside to Keyring holds."""
+    res = run(
+        _agent_graph().retrieve(
+            "If Keyring is unavailable, which systems are affected, directly or indirectly?",
+            numbered=True,
+            budget_tokens=110,
+        )
+    )
+    assert "Dockside -[DEPENDS_ON]-> Atlas Gateway" in res.context
+
+
+def test_corpus_statistics_count_each_section_identity():
+    """Passages that share body text under different headings count as distinct corpus documents.
+
+    Document frequency is keyed by the scored identity, section and text together. Two bodies that are
+    identical under different headings therefore contribute two documents, where two true duplicates
+    contribute one, so the matched passage's score differs between the two arrangements.
+    """
+    same = "# Keyring\n## Export pipeline\nnightly invoice job runs."
+    other = "# Atlas\n## Export pipeline\nnightly invoice job runs."
+    query = "keyring atlas export pipeline invoice"
+
+    def score(docs):
+        g = fresh_graph("search")
+        for body, source in docs:
+            run(g.insert.text(body, source_id=source, chunking="markdown"))
+        return [h.score for h in run(g.search(query, kinds=["passage"])).hits]
+
+    assert score([(same, "a"), (same, "b")]) != score([(same, "a"), (other, "b")])
