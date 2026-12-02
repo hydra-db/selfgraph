@@ -238,14 +238,15 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD) -> boo
 
 
 @lru_cache(maxsize=1 << 16)
-def _folded_forms(name: str, aliases: tuple[str, ...]) -> frozenset[str]:
+def _folded_forms(name: str, aliases: tuple[str, ...], collapse: bool = True) -> frozenset[str]:
     """The folded name and aliases of an entity, cached since resolution compares each one against many.
 
     @param name (str): the name.
     @param aliases (tuple[str, ...]): the aliases.
+    @param collapse (bool): collapse internal whitespace for resolution, or preserve it for lookups.
     @return (frozenset[str]): the stripped, folded forms.
     """
-    return frozenset(_fold(f.strip()) for f in (name, *aliases))
+    return frozenset(_fold(" ".join(f.split()) if collapse else f.strip()) for f in (name, *aliases))
 
 
 def _forms(ent: EntityInput | Entity) -> frozenset[str]:
@@ -267,7 +268,7 @@ def match_keys(name: str, aliases: Sequence[str], external_ids: Mapping[str, str
     @param external_ids (Mapping[str, str]): the external ids.
     @return (frozenset[str]): the keys.
     """
-    forms = (f"form:{f}" for f in _folded_forms(name, tuple(aliases)))
+    forms = (f"form:{f}" for f in (_folded_forms(name, tuple(aliases)) | _folded_forms(name, tuple(aliases), False)))
     return frozenset((*forms, *(f"xid:{_dumps([k, v])}" for k, v in external_ids.items())))
 
 
@@ -334,10 +335,15 @@ class DefaultResolver:
 
         def score(ent: Entity) -> tuple[float, str] | None:
             ekey = _ops.entity_type_key(ent.type)
-            if ckey == _FALLBACK_KEY and ekey != ckey:
-                return (_ALIAS_CONFIDENCE, "alias") if not forms.isdisjoint(_forms(ent)) else None
             if cid() == ent.id:
                 return 1.0, "id"
+            if any(candidate.external_ids.get(key) == value for key, value in ent.external_ids.items()) and any(
+                key in candidate.external_ids and candidate.external_ids[key] != value
+                for key, value in ent.external_ids.items()
+            ):
+                return None
+            if ckey == _FALLBACK_KEY and ekey != ckey:
+                return (_ALIAS_CONFIDENCE, "alias") if not forms.isdisjoint(_forms(ent)) else None
             if any(candidate.external_ids.get(key) == value for key, value in ent.external_ids.items()):
                 return 1.0, "external_id"
             if not forms.isdisjoint(_forms(ent)):
@@ -380,7 +386,7 @@ def _lookup_score(name: str, form: str, ent: Entity, fuzzy: bool) -> tuple[float
     """
     if _fold(ent.name.strip()) == form:
         return 1.0, "name"
-    if form in _forms(ent):
+    if form in _folded_forms(ent.name, tuple(ent.aliases), False):
         return 1.0, "alias"
     if fuzzy and not distinct_names(name, ent.name):
         similarity = name_similarity(name, ent.name)

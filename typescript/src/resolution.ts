@@ -5,7 +5,7 @@ import { FALLBACK_TYPE } from "./extraction/extractor.js";
 import * as ids from "./ids.js";
 import { dumps, loads } from "./internal/json.js";
 import { contextPayload } from "./internal/payload.js";
-import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
+import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { fromIso, jsonIso, toIso } from "./internal/time.js";
 import { traced } from "./internal/tracing.js";
 import { DECIMAL_CLASS } from "./internal/unicode.js";
@@ -248,14 +248,15 @@ const formsCache = new Map<string, ReadonlySet<string>>();
  *
  * @param name (string): the name.
  * @param aliases (readonly string[]): the aliases.
+ * @param collapse (boolean): collapse internal whitespace for resolution, or preserve it for lookups.
  * @return (ReadonlySet<string>): the stripped, folded forms.
  */
-function formsOf(name: string, aliases: readonly string[]): ReadonlySet<string> {
-  const key = [name, ...aliases].join("\u0000");
+function formsOf(name: string, aliases: readonly string[], collapse = true): ReadonlySet<string> {
+  const key = [String(collapse), name, ...aliases].join("\u0000");
   let forms = formsCache.get(key);
   if (forms === undefined) {
     if (formsCache.size >= FORMS_CACHE_LIMIT) formsCache.clear();
-    forms = new Set([name, ...aliases].map(folded));
+    forms = new Set([name, ...aliases].map((f) => (collapse ? fold(pySplit(f).join(" ")) : folded(f))));
     formsCache.set(key, forms);
   }
   return forms;
@@ -272,7 +273,7 @@ const overlaps = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => [.
  * @return (Set<string>): the keys.
  */
 export function matchKeys(name: string, aliases: readonly string[], externalIds: Record<string, string>): Set<string> {
-  const forms = [...formsOf(name, aliases)].map((f) => `form:${f}`);
+  const forms = [...new Set([...formsOf(name, aliases), ...formsOf(name, aliases, false)])].map((f) => `form:${f}`);
   return new Set([...forms, ...Object.entries(externalIds).map(([k, v]) => `xid:${dumps([k, v])}`)]);
 }
 
@@ -352,10 +353,17 @@ export class DefaultResolver implements EntityResolver {
     };
     return (ent) => {
       const ekey = ops.entityTypeKey(ent.type);
+      if (cid() === ent.id) return [1, "id"];
+      if (
+        Object.entries(ent.external_ids).some(([key, value]) => candidate.external_ids[key] === value) &&
+        Object.entries(ent.external_ids).some(
+          ([key, value]) => Object.hasOwn(candidate.external_ids, key) && candidate.external_ids[key] !== value,
+        )
+      )
+        return null;
       if (ckey === FALLBACK_KEY && ekey !== ckey) {
         return overlaps(forms, formsOf(ent.name, ent.aliases)) ? [ALIAS_CONFIDENCE, "alias"] : null;
       }
-      if (cid() === ent.id) return [1, "id"];
       if (Object.entries(ent.external_ids).some(([key, value]) => candidate.external_ids[key] === value)) {
         return [1, "external_id"];
       }
@@ -424,7 +432,7 @@ function question(candidate: ParsedEntityInput, ent: Entity): string {
  */
 function lookupMatch(name: string, form: string, ent: Entity, fuzzy: boolean): EntityMatch | null {
   if (folded(ent.name) === form) return { entity: ent, score: 1, matched: "name" };
-  if (formsOf(ent.name, ent.aliases).has(form)) return { entity: ent, score: 1, matched: "alias" };
+  if (formsOf(ent.name, ent.aliases, false).has(form)) return { entity: ent, score: 1, matched: "alias" };
   if (fuzzy && !distinctNames(name, ent.name)) {
     const score = nameSimilarity(name, ent.name);
     if (score >= DEFAULT_THRESHOLD) return { entity: ent, score, matched: "similarity" };

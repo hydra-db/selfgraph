@@ -4108,6 +4108,22 @@ async def duplicate_groups(graph):
         {"type": "Project", "name": "Project 12"},
         {"type": "Project", "name": "Project 13"},
     ]
+    entities.extend(
+        [
+            {"id": "contact:a", "type": "Contact", "name": "Augusta King", "aliases": ["ADA\u00a0\u2003Lovelace"]},
+            {"id": "contact:b", "type": "Contact", "name": "Ada Lovelace"},
+            {"id": "contact:c", "type": "Contact", "name": "AdaLovelace"},
+            {"id": "contact:d", "type": "Contact", "name": "Ada Lovelace II"},
+            {
+                "id": "contact:e",
+                "type": "Contact",
+                "name": "Robert",
+                "aliases": ["Bob"],
+                "external_ids": {"crm": "A1", "registry": "42"},
+            },
+            {"id": "contact:f", "type": "Contact", "name": "Bob", "external_ids": {"crm": "a1", "registry": "42"}},
+        ]
+    )
     visit = {"from_entity": "person:ada-lovelace", "type": "VISITED", "to_entity": "place:nyc"}
     await g.insert.facts({"entities": entities, "relations": [visit]}, placeholders=True)
     schema = {"entities": [{"name": "Org", "aliases": ["Firm"]}, {"name": "Company", "parent": "Org"}]}
