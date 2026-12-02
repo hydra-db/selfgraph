@@ -30,7 +30,7 @@
       "name": "TypeScript",
       "extensions": [".ts", ".mts", ".cts"],
       "grammar": {"pypi": "tree-sitter-typescript", "module": "tree_sitter_typescript", "function": "language_typescript", "npm": "tree-sitter-typescript", "wasm": "tree-sitter-typescript.wasm", "version": "0.23.2"},
-      "resolve": {"queries": ["typescript/locals.scm", "javascript/locals.scm", "ecmascript", "typescript"], "self": ["this"], "super": ["super"], "split": "\\?\\.|\\.", "private_class_scope": true, "modules": {"separator": "/", "suffixes": ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.mts", "/index.cts", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs"], "compiled": "\\.[cm]?jsx?$", "configs": ["tsconfig", "package.json"]}},
+      "resolve": {"queries": ["typescript/locals.scm", "javascript/locals.scm", "ecmascript", "typescript"], "self": ["this"], "super": ["super"], "split": "\\?\\.|\\.", "private_class_scope": true, "static": true, "modules": {"separator": "/", "suffixes": ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.mts", "/index.cts", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs"], "compiled": "\\.[cm]?jsx?$", "configs": ["tsconfig", "package.json"]}},
       "declarations": {
         "function_declaration": "function",
         "generator_function_declaration": "function",
@@ -66,7 +66,7 @@
       "name": "JavaScript",
       "extensions": [".js", ".jsx", ".mjs", ".cjs"],
       "grammar": {"pypi": "tree-sitter-javascript", "module": "tree_sitter_javascript", "function": "language", "npm": "tree-sitter-javascript", "wasm": "tree-sitter-javascript.wasm", "version": "0.25.0"},
-      "resolve": {"queries": ["javascript/locals.scm", "ecmascript", "javascript"], "self": ["this"], "super": ["super"], "split": "\\?\\.|\\.", "private_class_scope": true, "modules": {"separator": "/", "suffixes": ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.mts", "/index.cts", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs"], "compiled": "\\.[cm]?jsx?$", "configs": ["tsconfig", "package.json"]}},
+      "resolve": {"queries": ["javascript/locals.scm", "ecmascript", "javascript"], "self": ["this"], "super": ["super"], "split": "\\?\\.|\\.", "private_class_scope": true, "static": true, "modules": {"separator": "/", "suffixes": ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.mts", "/index.cts", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs"], "compiled": "\\.[cm]?jsx?$", "configs": ["tsconfig", "package.json"]}},
       "declarations": {
         "function_declaration": "function",
         "generator_function_declaration": "function",

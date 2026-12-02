@@ -960,9 +960,11 @@ class Resolver {
    *
    * @param cls (Sym): the type.
    * @param name (string): the member name.
+   * @param wantStatic (boolean | null): keep only static members when true, only instance members when false, either
+   *   when null.
    * @return (Sym | null): the member, or null.
    */
-  find(cls: Sym, name: string): Sym | null {
+  find(cls: Sym, name: string, wantStatic: boolean | null = null): Sym | null {
     const seen: Sym[] = [];
     const pending = [cls];
     while (pending.length && seen.length < 64) {
@@ -970,7 +972,8 @@ class Resolver {
       if (seen.includes(current)) continue;
       seen.push(current);
       const member = current.members.get(name);
-      if (member !== undefined) return member;
+      if (member !== undefined && (wantStatic === null || member.decl.signature.startsWith("static ") === wantStatic))
+        return member;
       pending.push(...this.basesOf(current).map((base) => base[0]));
     }
     return null;
@@ -1057,7 +1060,13 @@ class Resolver {
     let result = this.agree(outcomes);
     if (result !== null && (result[0] === "sym" || held.some((b) => b.kind === "write"))) {
       const known = new Set(held.filter((_, i) => outcomes[i] !== null).map((b) => b.span.start));
-      if (outcomes.some((outcome, i) => outcome === null && !known.has(held[i]!.span.start))) result = null;
+      if (
+        outcomes.some(
+          (outcome, i) =>
+            outcome === null && !known.has(held[i]!.span.start) && held[i]!.value !== `copy:${held[i]!.name}`,
+        )
+      )
+        result = null;
     }
     this.active.delete(key);
     this.cache.set(key, result);
@@ -1104,7 +1113,13 @@ class Resolver {
       const found = this.find(receiver[1], segs[segs.length - 1]!);
       return found !== null ? ["sym", found] : null;
     }
-    if (receiver !== null && receiver[0] === "type" && this.assigned(receiver[1], segs[segs.length - 1]!)) return null;
+    if (receiver !== null && receiver[0] === "type") {
+      if (this.assigned(receiver[1], segs[segs.length - 1]!)) return null;
+      if (f.r.static) {
+        const found = this.find(receiver[1], segs[segs.length - 1]!, true);
+        return found !== null ? ["sym", found] : null;
+      }
+    }
     return receiver !== null
       ? this.step(receiver[0] === "type" ? ["sym", receiver[1]] : receiver, segs[segs.length - 1]!)
       : null;
@@ -1255,6 +1270,10 @@ class Resolver {
       return null;
     }
     if (kind === "type" && (f.r.constructors ?? []).includes(member)) return [value, how];
+    if (kind === "type" && f.r.static) {
+      const found = this.find(value, member, true);
+      return found !== null ? [found, how] : null;
+    }
     const step = this.step([kind === "type" ? "sym" : kind, value] as Value, member);
     return step !== null && step[0] === "sym" ? [step[1], how] : null;
   }

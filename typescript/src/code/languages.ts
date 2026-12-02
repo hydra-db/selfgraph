@@ -77,6 +77,7 @@ export interface ResolveSpec {
   split?: string;
   implicit?: boolean;
   private_class_scope?: boolean;
+  static?: boolean;
   package?: string;
   constructors?: string[];
   field_prefix?: string;
