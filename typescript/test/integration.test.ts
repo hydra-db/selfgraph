@@ -567,6 +567,90 @@ function suite(spec: StoreSpec) {
     await expect(graph.entities.delete(e.id)).rejects.toBeInstanceOf(NotFoundError);
   });
 
+  it("updates and deletes many entities in one write", async () => {
+    for (const name of ["Bulk Ann", "Bulk Bob"]) await graph.entities.create(name, "Person");
+    const updated = await graph.entities.updateMany([
+      { id: "person:bulk-ann", properties: { team: "core" } },
+      { id: "person:bulk-bob", aliases: ["Bobby"] },
+    ]);
+    expect(updated.map((e) => [e.id, e.properties])).toEqual([
+      ["person:bulk-ann", { team: "core" }],
+      ["person:bulk-bob", {}],
+    ]);
+    expect((await graph.entities.get("person:bulk-bob"))!.aliases).toContain("Bobby");
+    await expect(
+      graph.entities.updateMany([
+        { id: "person:bulk-ann", name: "Anna" },
+        { id: "person:bulk-nobody", name: "N" },
+      ]),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      graph.entities.updateMany([
+        { id: "person:bulk-ann", name: "Anna" },
+        { id: "person:bulk-ann", name: "Annie" },
+      ]),
+    ).rejects.toThrow("more than once");
+    await expect(graph.entities.updateMany([{ id: "person:bulk-ann", colour: "red" } as never])).rejects.toBeInstanceOf(
+      ValidationError,
+    );
+    expect((await graph.entities.get("person:bulk-ann"))!.name).toBe("Bulk Ann");
+    expect(await graph.entities.updateMany([])).toEqual([]);
+
+    await graph.entities.create("Bulk Acme", "Company");
+    await graph.relations.create("person:bulk-ann", "WORKS_AT", "company:bulk-acme");
+    const deleted = await graph.entities.deleteMany(["person:bulk-ann", "person:bulk-bob", "person:bulk-nobody"]);
+    expect([deleted.deleted_entities, deleted.deleted_relation_versions]).toEqual([2, 1]);
+    expect(await graph.entities.get("person:bulk-ann")).toBeNull();
+    expect(await graph.entities.get("company:bulk-acme")).not.toBeNull();
+    expect(await graph.entities.deleteMany([])).toEqual(NO_DELETES);
+  });
+
+  it("updates and deletes many relations in one write", async () => {
+    for (const [name, type] of [
+      ["Many Ann", "Person"],
+      ["Many Acme", "Company"],
+      ["Many Globex", "Company"],
+    ] as const) {
+      await graph.entities.create(name, type);
+    }
+    const acme = await graph.relations.create("person:many-ann", "WORKS_AT", "company:many-acme", {
+      properties: { role: "engineer" },
+    });
+    const globex = await graph.relations.create("person:many-ann", "WORKS_AT", "company:many-globex");
+    const updated = await graph.relations.updateMany([
+      { id: acme.id, set_properties: { role: "cto" } },
+      { id: globex.id, set_properties: { team: "core" } },
+    ]);
+    expect(updated.map((r) => [r.id, r.revision, r.is_current, r.properties])).toEqual([
+      [acme.id, 2, true, { role: "cto" }],
+      [globex.id, 2, true, { team: "core" }],
+    ]);
+    expect((await graph.relations.versions(acme.id)).map((v) => [v.revision, v.is_current])).toEqual([
+      [2, true],
+      [1, false],
+    ]);
+    await expect(
+      graph.relations.updateMany([
+        { id: acme.id, set_properties: { role: "ceo" } },
+        { id: "relation:nope", set_properties: { x: 1 } },
+      ]),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      graph.relations.updateMany([
+        { id: acme.id, event_time: "2020-01-01T00:00:00Z" },
+        { id: acme.id, event_time: "2021-01-01T00:00:00Z" },
+      ]),
+    ).rejects.toThrow("more than once");
+    expect((await graph.relations.get(acme.id))!.revision).toBe(2);
+    expect(await graph.relations.updateMany([])).toEqual([]);
+
+    const deleted = await graph.relations.deleteMany([acme.id, globex.id, "relation:nope"]);
+    expect(deleted.deleted_relation_versions).toBe(4);
+    expect(await graph.relations.get(acme.id)).toBeNull();
+    expect(await graph.relations.get(globex.id)).toBeNull();
+    expect(await graph.relations.deleteMany([])).toEqual(NO_DELETES);
+  });
+
   it("versions relations, merging properties and skipping no-op updates", async () => {
     await graph.entities.create("Alan Turing", "Person");
     await graph.entities.create("Bletchley Park", "Place");
@@ -696,7 +780,9 @@ function suite(spec: StoreSpec) {
       const g = fresh();
       await g.insert.facts({ entities: ANN_AT_ACME.entities });
       const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme", { properties: { role: "eng" } });
-      await interruptWrite(g, () => g.relations.update(rel.id, { set_properties: { role: "cto" } }));
+      await interruptWrite(g, () => g.relations.update(rel.id, { set_properties: { role: "cto" } }), {
+        method: "createEdges",
+      });
       expect(await g.relations.get(rel.id)).toBeNull();
       expect(await revisions(g.relations.versions(rel.id))).toEqual([[1, false]]);
 
@@ -765,14 +851,16 @@ function suite(spec: StoreSpec) {
       const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme", { properties: { role: "eng" } });
       const ends = { from_entity: rel.from_entity, type: rel.type, to_entity: rel.to_entity };
       if (by === "recovery") {
-        await interruptWrite(g, () => g.relations.update(rel.id, { set_properties: { role: "lead" } }));
+        await interruptWrite(g, () => g.relations.update(rel.id, { set_properties: { role: "lead" } }), {
+          method: "createEdges",
+        });
       }
       const write =
         by === "insert"
           ? () => g.insert.facts({ relations: [{ ...ends, properties: { role: "cto" } }] })
           : () => g.relations.update(rel.id, { set_properties: { role: "cto" } });
       await interruptWrite(g, write, {
-        method: by === "insert" ? "createEdges" : "createEdge",
+        method: "createEdges",
         whileStuck: async () => {
           await expect(g.relations.update(rel.id, { set_properties: { team: "core" } })).rejects.toSatisfy(
             concurrentWrite,
@@ -833,7 +921,9 @@ function suite(spec: StoreSpec) {
     const g = fresh();
     await g.insert.facts({ entities: ANN_AT_ACME.entities });
     const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme", { properties: { role: "eng" } });
-    await interruptWrite(g, () => g.relations.update(rel.id, { set_properties: { role: "cto" } }));
+    await interruptWrite(g, () => g.relations.update(rel.id, { set_properties: { role: "cto" } }), {
+      method: "createEdges",
+    });
     const go: (() => void)[] = [];
     const original = g.store.lockNode.bind(g.store);
     const spy = vi.spyOn(g.store, "lockNode").mockImplementation(async (...args) => {
