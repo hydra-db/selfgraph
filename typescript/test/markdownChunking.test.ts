@@ -237,6 +237,51 @@ it.each([false, true])("markdown zero overlap preserves every character with fal
   }
 });
 
+it("markdown keeps a fenced block whole when its edge fits the budget", () => {
+  setTokenizer(null);
+  try {
+    const doc = "```txt\n" + "sample line\n".repeat(15) + "```\n\n" + "word ".repeat(20);
+    const block = "```txt\n" + "sample line\n".repeat(15) + "```\n";
+    const chunks = chunkMarkdown(doc, { max_tokens: 64, overlap_tokens: 0 });
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.some((c) => c.text.includes(block))).toBe(true);
+    const close = doc.indexOf(block) + block.length;
+    expect(chunks.some((c) => c.start_offset < close && close < c.end_offset)).toBe(false);
+    expect(chunks.map((c) => c.text).join("")).toBe(doc);
+  } finally {
+    setTokenizer(getEncoding("cl100k_base"));
+  }
+});
+
+it("markdown keeps a list item whole when its edge fits the budget", () => {
+  setTokenizer(null);
+  try {
+    const doc = "- item\n" + "  detail\n".repeat(21) + "- two\n" + "  tail line\n".repeat(9);
+    const item = "- item\n" + "  detail\n".repeat(21);
+    const chunks = chunkMarkdown(doc, { max_tokens: 64, overlap_tokens: 0 });
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.some((c) => c.text.includes(item))).toBe(true);
+    expect(chunks.some((c) => c.start_offset < item.length && item.length < c.end_offset)).toBe(false);
+    expect(chunks.map((c) => c.text).join("")).toBe(doc);
+  } finally {
+    setTokenizer(getEncoding("cl100k_base"));
+  }
+});
+
+it("markdown overlap starts never land inside a fenced block", () => {
+  setTokenizer(null);
+  try {
+    const doc = ("```txt\n" + "sample line\n".repeat(10) + "```\n\n").repeat(4);
+    const chunks = chunkMarkdown(doc, { max_tokens: 64 });
+    const cps = Array.from(doc);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((c) => c.text.startsWith("```txt"))).toBe(true);
+    for (const c of chunks) expect(cps.slice(c.start_offset, c.end_offset).join("")).toBe(c.text);
+  } finally {
+    setTokenizer(getEncoding("cl100k_base"));
+  }
+});
+
 it("markdown front matter does not pollute nested breadcrumbs", () => {
   const text = "---\r\n# metadata\r\ntitle: Guide\r\n---\r\nIntro\r\n# Root\n## Empty\n#### Deep\nbody\n## Peer\nlast";
   const chunks = chunkMarkdown(text);
