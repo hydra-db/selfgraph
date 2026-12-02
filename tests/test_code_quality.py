@@ -3,8 +3,6 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-import pytest
-
 from selfgraph.code._facts import assign_ids
 from selfgraph.code._model import ProjectModel, SourceFile
 from selfgraph.code._parse import parse_file
@@ -24,6 +22,15 @@ def _edges(case):
     return [asdict(edge) for edge in resolve(project)]
 
 
+if __name__ == "__main__" and "--emit" in sys.argv:
+    print(json.dumps({case["name"]: _edges(case) for case in _CASES}, sort_keys=True))
+    raise SystemExit(0)
+
+
+import pytest  # noqa: E402
+from helpers import KUZU  # noqa: E402
+
+
 @pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
 def test_resolution_quality(case):
     """Check required and forbidden edges. @param case (dict): fixture. @return (None): nothing."""
@@ -32,10 +39,7 @@ def test_resolution_quality(case):
     assert not set(map(tuple, case["forbidden"])) & actual
 
 
-if __name__ == "__main__" and "--emit" in sys.argv:
-    print(json.dumps({case["name"]: _edges(case) for case in _CASES}, sort_keys=True))
-
-
+@pytest.mark.skipif(not KUZU, reason="builds a KuzuStore")
 def test_noop_batches_versions_without_evidence_churn(tmp_path, monkeypatch):
     """Check no-op work. @param tmp_path (Path): scratch. @param monkeypatch (Any): patcher. @return (None): nothing."""
     import asyncio
