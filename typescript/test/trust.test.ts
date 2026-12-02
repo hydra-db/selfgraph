@@ -310,7 +310,9 @@ function suite(spec: StoreSpec): void {
     const old = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] })).relations[0]!;
     await g.relations.certify(old.id, { by: "hr" });
     const newer = (await g.insert.facts({ relations: [worksAt("person:ann", "company:globex", 2025)] })).relations[0]!;
-    await interruptWrite(g, () => g.relations.update(old.id, { set_properties: { role: "cto" } }));
+    await interruptWrite(g, () => g.relations.update(old.id, { set_properties: { role: "cto" } }), {
+      method: "createEdges",
+    });
     expect(await g.relations.get(old.id)).toBeNull();
 
     const updated = await g.relations.update(old.id, { set_properties: { role: "cto" } });
@@ -333,7 +335,9 @@ function suite(spec: StoreSpec): void {
       const g = await employment({ contradiction });
       const acme = worksAt("person:ann", "company:acme", 2024, { role: "eng" });
       const rel = (await g.insert.facts({ relations: [acme] })).relations[0]!;
-      await interruptWrite(g, () => g.relations.update(rel.id, { set_properties: { role: "cto" } }));
+      await interruptWrite(g, () => g.relations.update(rel.id, { set_properties: { role: "cto" } }), {
+        method: "createEdges",
+      });
 
       const again = worksAt("person:ann", "company:acme", undefined, properties);
       const inserted = (await g.insert.facts({ relations: [again] })).relations[0]!;

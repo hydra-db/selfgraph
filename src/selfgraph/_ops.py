@@ -88,6 +88,7 @@ _NO_DELETES = {
     "restored_relations": 0,
 }
 _ENTITY_UPDATE_FIELDS = ("type", "name", "aliases", "external_ids", "properties", "remove_aliases", "remove_properties")
+_RELATION_UPDATE_FIELDS = ("set_properties", "remove_properties", "event_time", "evidence")
 _DECISION_UPDATE_FIELDS = (
     "title",
     "steps",
@@ -1513,99 +1514,174 @@ async def update_entity(
 ) -> Entity:
     """Update an entity's fields, replacing scalars and merging collections.
 
-    Scalar fields (name, type) replace the stored value; collection fields
-    (aliases, external_ids, properties) merge into what is already stored, so a
-    partial update never silently drops keys. This matches insert, which merges.
-    A type that differs from the stored one only in case or spacing keeps the stored
-    type, unless it is a schema type name.
-
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param eid (str): entity id.
-    @param schema_check (SchemaCheck | None): checks the resulting entity against the schema before the write, given
-        the stored entity too so only violations the update introduces count.
+    @param schema_check (SchemaCheck | None): checks the resulting entity against the schema before the write.
     @param remove_external_ids (Iterable[str]): external id keys to drop, used by unmerge.
     @param schema_types (Collection[str]): the schema's entity type names, which a case-only type change may adopt.
     @param fields (Any): fields to change (name, type, aliases, external_ids, properties).
     @return (Entity): the updated entity; raises ValidationError when no field is given.
     """
     check_options("entities.update", fields, _ENTITY_UPDATE_FIELDS)
-    require_changes(fields)
-    eid = _ids.canonical_entity_id(eid)
-    existing = await get_entity(runner, ns, eid)
-    if existing is None:
-        raise await missing_entity(runner, ns, eid)
-    for key in ("aliases", "remove_aliases", "remove_properties"):
-        if key in fields:
-            _require_list(key, fields[key])
-    if "properties" in fields:
-        fields["properties"] = _require_json_mapping("properties", fields["properties"])
-    if "external_ids" in fields:
-        _require_str_mapping("external_ids", fields["external_ids"])
-    if "type" in fields:
-        _require_text("entity type", fields["type"])
-    if "name" in fields:
-        _require_text("entity name", fields["name"])
-    lock_and_get = getattr(runner, "lock_and_get_node", None)
-    if getattr(runner, "lock_refreshes_reads", True) and callable(lock_and_get):
-        props = await lock_and_get(ns, L_ENTITY, eid)
-        existing = decode_entity(props) if props else None
-    else:
-        await runner.lock_node(ns, L_ENTITY, eid)
-        if getattr(runner, "lock_refreshes_reads", True):
-            existing = await get_entity(runner, ns, eid)
-    if existing is None:
-        raise TransientError(f"entity {eid!r} was changed concurrently; retry")
-    new_type = _clean_text(fields["type"]) if "type" in fields else existing.type
-    if _ids.slug(new_type) != _ids.slug(existing.type):
-        raise ValidationError(
-            f"type is part of the id {eid!r}; create a new entity to change its type",
-            code="immutable_identity",
-            field="type",
-        )
-    if new_type not in schema_types:
-        new_type = existing.type
-    new_name = _clean_text(fields["name"]) if "name" in fields else existing.name
-    _validate_entity_identity(eid, new_type, new_name)
-    removed = {_clean_text(a) for a in fields.get("remove_aliases", ())}
-    aliases = [a for a in _alias_list(new_name, [*existing.aliases, *fields.get("aliases", ())]) if a not in removed]
-    properties = _merge_props(existing.properties, fields.get("properties"), fields.get("remove_properties", ()))
-    external_ids = {**existing.external_ids, **fields.get("external_ids", {})}
-    for key in remove_external_ids:
-        external_ids.pop(key, None)
-    if schema_check is not None:
-        subject = EntityInput(id=eid, type=new_type, name=new_name, properties=properties)
-        stored = EntityInput(id=eid, type=existing.type, name=existing.name, properties=existing.properties)
-        await schema_check(runner, Extraction(entities=[subject]), Extraction(entities=[stored]))
-    await preserve_entity_writes(runner, ns, [(eid, fields)])
-    if (
-        new_type == existing.type
-        and new_name == existing.name
-        and aliases == existing.aliases
-        and external_ids == existing.external_ids
-        and _json_equal(properties, existing.properties)
-    ):
-        return existing
-    props = encode_entity_props(
-        ns=ns,
-        id=eid,
-        type=new_type,
-        name=new_name,
-        aliases=aliases,
-        external_ids=external_ids,
-        properties=properties,
-        source_count=existing.source_count,
-        created_at=existing.created_at,
-        updated_at=now(),
-        relevance=existing.relevance,
-        relevance_at=existing.relevance_at,
-        placeholder=existing.placeholder,
+    updated = await update_entities(
+        runner,
+        ns,
+        [(eid, fields)],
+        schema_check=schema_check,
+        schema_types=schema_types,
+        remove_external_ids=remove_external_ids,
     )
-    await _precheck_nodes(runner, ns, L_ENTITY, [(eid, props)])
-    if new_type != existing.type:
-        await runner.remove_node_label(ns, L_ENTITY, eid, existing.type)
-    await runner.upsert_node(ns, L_ENTITY, eid, props, extra_label=new_type)
-    return decode_entity(props)
+    return updated[0]
+
+
+async def update_entities(
+    runner: Any,
+    ns: str,
+    updates: list[tuple[str, dict[str, Any]]],
+    *,
+    schema_check: SchemaCheck | None = None,
+    schema_types: Collection[str] = (),
+    remove_external_ids: Iterable[str] = (),
+) -> list[Entity]:
+    """Update many entities' fields, replacing scalars and merging collections, reading and writing in batches.
+
+    Scalar fields (name, type) replace the stored value; collection fields (aliases, external_ids, properties) merge
+    into what is already stored, so a partial update never silently drops keys. This matches insert, which merges.
+    A type that differs from the stored one only in case or spacing keeps the stored type, unless it is a schema type
+    name. Every id is read and every field checked before anything is written.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param updates (list[tuple[str, dict[str, Any]]]): (entity id, fields) pairs, each id at most once; the fields
+        dicts are normalized in place.
+    @param schema_check (SchemaCheck | None): checks the resulting entities against the schema before the write,
+        given the stored entities too so only violations the updates introduce count.
+    @param schema_types (Collection[str]): the schema's entity type names, which a case-only type change may adopt.
+    @param remove_external_ids (Iterable[str]): external id keys to drop from every entity, used by unmerge.
+    @return (list[Entity]): the updated entities in the order given; raises ValidationError when one names no field.
+    """
+    for _, fields in updates:
+        require_changes(fields)
+    eids = [_ids.canonical_entity_id(eid) for eid, _ in updates]
+    _require_distinct("entity", eids)
+    stored = await _nodes_by_id(runner, ns, L_ENTITY, eids)
+    for eid in eids:
+        if eid not in stored:
+            raise await missing_entity(runner, ns, eid)
+    for _, fields in updates:
+        for key in ("aliases", "remove_aliases", "remove_properties"):
+            if key in fields:
+                _require_list(key, fields[key])
+        if "properties" in fields:
+            fields["properties"] = _require_json_mapping("properties", fields["properties"])
+        if "external_ids" in fields:
+            _require_str_mapping("external_ids", fields["external_ids"])
+        if "type" in fields:
+            _require_text("entity type", fields["type"])
+        if "name" in fields:
+            _require_text("entity name", fields["name"])
+    for eid in sorted(eids):
+        await runner.lock_node(ns, L_ENTITY, eid)
+    if getattr(runner, "lock_refreshes_reads", True):
+        stored = await _nodes_by_id(runner, ns, L_ENTITY, eids)
+        for eid in eids:
+            if eid not in stored:
+                raise TransientError(f"entity {eid!r} was changed concurrently; retry")
+    existing = {eid: decode_entity(stored[eid]) for eid in eids}
+    subjects, befores, rows, results = [], [], [], []
+    for eid, (_, fields) in zip(eids, updates, strict=True):
+        old = existing[eid]
+        new_type = _clean_text(fields["type"]) if "type" in fields else old.type
+        if _ids.slug(new_type) != _ids.slug(old.type):
+            raise ValidationError(
+                f"type is part of the id {eid!r}; create a new entity to change its type",
+                code="immutable_identity",
+                field="type",
+            )
+        if new_type not in schema_types:
+            new_type = old.type
+        new_name = _clean_text(fields["name"]) if "name" in fields else old.name
+        _validate_entity_identity(eid, new_type, new_name)
+        removed = {_clean_text(a) for a in fields.get("remove_aliases", ())}
+        aliases = [a for a in _alias_list(new_name, [*old.aliases, *fields.get("aliases", ())]) if a not in removed]
+        properties = _merge_props(old.properties, fields.get("properties"), fields.get("remove_properties", ()))
+        external_ids = {**old.external_ids, **fields.get("external_ids", {})}
+        for key in remove_external_ids:
+            external_ids.pop(key, None)
+        subjects.append(EntityInput(id=eid, type=new_type, name=new_name, properties=properties))
+        befores.append(EntityInput(id=eid, type=old.type, name=old.name, properties=old.properties))
+        if (
+            new_type == old.type
+            and new_name == old.name
+            and aliases == old.aliases
+            and external_ids == old.external_ids
+            and _json_equal(properties, old.properties)
+        ):
+            results.append(old)
+            continue
+        props = encode_entity_props(
+            ns=ns,
+            id=eid,
+            type=new_type,
+            name=new_name,
+            aliases=aliases,
+            external_ids=external_ids,
+            properties=properties,
+            source_count=old.source_count,
+            created_at=old.created_at,
+            updated_at=now(),
+            relevance=old.relevance,
+            relevance_at=old.relevance_at,
+            placeholder=old.placeholder,
+        )
+        rows.append((eid, props, new_type))
+        results.append(decode_entity(props))
+    if schema_check is not None:
+        await schema_check(runner, Extraction(entities=subjects), Extraction(entities=befores))
+    await preserve_entity_writes(runner, ns, [(eid, fields) for eid, (_, fields) in zip(eids, updates, strict=True)])
+    await _precheck_nodes(runner, ns, L_ENTITY, [(eid, props) for eid, props, _ in rows])
+    by_type: dict[str, list[tuple[str, dict]]] = {}
+    for eid, props, new_type in rows:
+        if new_type != existing[eid].type:
+            await runner.remove_node_label(ns, L_ENTITY, eid, existing[eid].type)
+        by_type.setdefault(new_type, []).append((eid, props))
+    for etype, group in by_type.items():
+        for batch in _batches(group):
+            await runner.upsert_nodes(ns, L_ENTITY, batch, extra_label=etype)
+    return results
+
+
+def _split_updates(updates: Any) -> list[tuple[Any, dict[str, Any]]]:
+    """Split a batch of updates into (id, fields) pairs, copying each update so the caller's mappings stay as given.
+
+    @param updates (Any): the batch, a list of mappings that each hold an id.
+    @return (list[tuple[Any, dict[str, Any]]]): the id and the remaining fields of each update; raises
+        ValidationError when the batch is not a list of mappings with an id.
+    """
+    if not isinstance(updates, list | tuple):
+        raise ValidationError(f"updates must be a list of mappings, got {type_name(updates)}", field="updates")
+    pairs = []
+    for update in updates:
+        if not isinstance(update, Mapping) or "id" not in update:
+            raise ValidationError("each update must be a mapping with an id", field="updates")
+        fields = dict(update)
+        pairs.append((fields.pop("id"), fields))
+    return pairs
+
+
+def _require_distinct(kind: str, ids: list[str]) -> None:
+    """Reject a batch that names the same record twice, since the second change would overwrite the first.
+
+    @param kind (str): "entity" or "relation", for the error.
+    @param ids (list[str]): the ids in the batch.
+    @return (None): nothing; raises ValidationError naming the first repeated id.
+    """
+    seen: set[str] = set()
+    for oid in ids:
+        if oid in seen:
+            raise ValidationError(f"{kind} {oid!r} appears more than once in the batch", field="id")
+        seen.add(oid)
 
 
 async def list_entities(
@@ -1922,7 +1998,11 @@ async def delete_entities(
 async def delete_relations(
     runner: Any, ns: str, rids: list[str], caps: Mapping[str, RelationCap] | None = None
 ) -> dict[str, int]:
-    """Delete many relations with every version, skipping ids that are not stored.
+    """Delete many relations with every version, skipping ids that are not stored, reading and deleting in batches.
+
+    The result matches deleting them one by one, except that the max_count endpoints are settled once after every
+    delete, so a relation that an earlier delete would restore and a later one deletes is never restored and so is
+    counted neither as restored nor as a deleted version of that intermediate revision.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -1931,11 +2011,38 @@ async def delete_relations(
     @return (dict[str, int]): counts of what was removed and restored.
     """
     counts = dict(_NO_DELETES)
-    for rid in rids:
-        if await relation_exists(runner, ns, rid):
-            for key, value in (await delete_relation(runner, ns, rid, caps)).items():
-                counts[key] += value
+    versions = await _relation_versions(runner, ns, _dedup_list(rids))
+    if not versions:
+        return counts
+    found = list(versions)
+    counts["deleted_decisions"] = await _delete_traces(runner, ns, await _traces_touching_relations(runner, ns, found))
+    for rid in found:
+        counts["deleted_relation_versions"] += await runner.delete_edges(ns, rid)
+    await _delete_nodes_where(runner, ns, L_EVIDENCE, "target_id", found)
+    newest = [max(versions[rid], key=_revision) for rid in found]
+    counts["restored_relations"] = await resettle_endpoints(runner, ns, newest, caps, now())
     return counts
+
+
+async def _relation_versions(runner: Any, ns: str, rids: list[str]) -> dict[str, list[dict]]:
+    """Read every version of many relations, a batch of ids per query where the store can.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param rids (list[str]): relation ids.
+    @return (dict[str, list[dict]]): the versions of each stored relation by id, in the order the ids were given;
+        ids with no relation are left out.
+    """
+    by_id = getattr(runner, "edge_versions", None)
+    found: dict[str, list[dict]] = {}
+    for batch in _batches(rids, _RELATION_ID_BATCH):
+        rows = None if by_id is None else await by_id(ns, L_ENTITY, L_ENTITY, batch)
+        if rows is None:
+            rows = [edge for rid in batch for edge in await runner.list_edge_versions(ns, rid)]
+        for edge in rows:
+            if _is_relation_type(edge["type"]):
+                found.setdefault(edge["props"]["id"], []).append(edge)
+    return {rid: found[rid] for rid in rids if rid in found}
 
 
 def _is_relation_type(rtype: str) -> bool:
@@ -2090,10 +2197,8 @@ def _require_unshared(claim: _Claim, oid: str, kind: str) -> None:
         raise TransientError(f"{kind} {oid!r} has no current version right now (concurrent write); retry")
 
 
-async def _write_relation_version(
-    runner: Any, ns: str, from_id: str, rtype: str, to_id: str, props: dict, *, retire: dict | None
-) -> Relation:
-    """Write a relation version as the current one, retiring the previous current version when there is one.
+async def _write_relation_version(runner: Any, ns: str, from_id: str, rtype: str, to_id: str, props: dict) -> Relation:
+    """Write a relation version as the current one.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -2101,20 +2206,28 @@ async def _write_relation_version(
     @param rtype (str): relation type.
     @param to_id (str): destination entity id.
     @param props (dict): the encoded version.
-    @param retire (dict | None): the changes that flip the existing current version first, or None when there is none.
     @return (Relation): the written version.
     """
-    if retire is not None:
-        await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, [(rtype, from_id, to_id, props)])
-        await runner.update_current_edge(ns, props["id"], {**retire, "is_current": False})
     _reject_reserved_rel_type(rtype, rtype)
     if not await runner.create_edge(ns, rtype, L_ENTITY, from_id, L_ENTITY, to_id, props):
-        hint = "create the entities first, then reference them by id ('type:name')"
-        await _require_endpoints(runner, ns, from_id, to_id, hint)
-        raise ValidationError(
-            f"relation endpoints not found (from={from_id!r}, to={to_id!r}); {hint}", code="unknown_reference"
-        )
+        await _raise_missing_endpoints(runner, ns, from_id, to_id)
     return decode_relation(props, from_entity=from_id, to_entity=to_id, type=rtype)
+
+
+async def _raise_missing_endpoints(runner: Any, ns: str, from_id: str, to_id: str) -> None:
+    """Raise the error for a relation version whose endpoints are gone.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param from_id (str): source entity id.
+    @param to_id (str): destination entity id.
+    @return (None): nothing; always raises, naming a close id when one endpoint is missing.
+    """
+    hint = "create the entities first, then reference them by id ('type:name')"
+    await _require_endpoints(runner, ns, from_id, to_id, hint)
+    raise ValidationError(
+        f"relation endpoints not found (from={from_id!r}, to={to_id!r}); {hint}", code="unknown_reference"
+    )
 
 
 def _revision(edge: dict) -> int:
@@ -2220,14 +2333,26 @@ async def _newest_unretired(
     @param keep (Callable[[str], bool]): predicate selecting the edge type for this object kind.
     @return (Relation | Preference): the newest version.
     """
-    latest = await _newest_edge(runner, ns, oid, keep)
+    latest = _unretired(await _newest_edge(runner, ns, oid, keep), ns, oid, kind)
+    return (_relation_of if kind == "relation" else _preference_of)(latest)
+
+
+def _unretired(latest: dict | None, ns: str, oid: str, kind: str) -> dict:
+    """Return the newest version of a record with no current one, unless there is none or a contradiction retired it.
+
+    @param latest (dict | None): the newest edge version, or None when the record has none.
+    @param ns (str): namespace.
+    @param oid (str): the relation or preference id.
+    @param kind (str): "relation" or "preference", for the errors.
+    @return (dict): the newest version; raises NotFoundError without one and ValidationError for a retired one.
+    """
     if latest is None:
         raise NotFoundError(kind.capitalize(), oid, namespace=ns)
     if latest["props"].get("invalidated_at"):
         raise ValidationError(
             f"{invalidated_note(_relation_of(latest))}; create it again to reassert it", code="relation_invalidated"
         )
-    return (_relation_of if kind == "relation" else _preference_of)(latest)
+    return latest
 
 
 async def _precheck_nodes(runner: Any, ns: str, label: str, rows: list[tuple[str, dict]]) -> None:
@@ -3438,7 +3563,7 @@ async def create_relation(
         held = await upsert_placeholders(runner, ns, [from_entity, to_entity], created_at)
         if warnings is not None:
             warnings.extend(map(placeholder_warning, held))
-    rel = await _write_relation_version(runner, ns, from_entity, rtype, to_entity, props, retire=None)
+    rel = await _write_relation_version(runner, ns, from_entity, rtype, to_entity, props)
     if retired:
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, retired)
     await _write_evidence(runner, ns, records, created_at)
@@ -3472,9 +3597,6 @@ async def update_relation(
 ) -> Relation:
     """Create a new version of a relation, settling its max_count endpoints again under supersede.
 
-    The mark belongs to the version: a later revision starts uncertified, and the superseded version keeps its open
-    certification, ended at the update in the same write that retires it.
-
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param rid (str): relation id.
@@ -3482,89 +3604,195 @@ async def update_relation(
     @param remove_properties (list[str]): property keys to drop.
     @param event_time (datetime | None): new valid time.
     @param evidence (list[Evidence] | None): evidence to merge.
-    @param schema_check (SchemaCheck | None): checks the resulting relation against the schema before the write, given
-        the stored version too so only violations the update introduces count.
+    @param schema_check (SchemaCheck | None): checks the resulting relation against the schema before the write.
+    @param contradiction (str): the endpoint contradiction mode, as update_relations takes it.
+    @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
+    @return (Relation): the new version, current unless supersede retired it.
+    """
+    change = {
+        "set_properties": set_properties,
+        "remove_properties": remove_properties,
+        "event_time": event_time,
+        "evidence": evidence,
+    }
+    updated = await update_relations(
+        runner, ns, [(rid, change)], schema_check=schema_check, contradiction=contradiction, caps=caps
+    )
+    return updated[0]
+
+
+async def update_relations(
+    runner: Any,
+    ns: str,
+    updates: list[tuple[str, Mapping[str, Any]]],
+    *,
+    schema_check: SchemaCheck | None = None,
+    contradiction: str = "off",
+    caps: Mapping[str, RelationCap] | None = None,
+) -> list[Relation]:
+    """Create a new version of many relations, settling their max_count endpoints again under supersede.
+
+    The mark belongs to the version: a later revision starts uncertified, and the superseded version keeps its open
+    certification, ended at the update in the same write that retires it. Every relation is read and every change
+    checked before anything is written, and the retired and new versions go out together, a batch per statement.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param updates (list[tuple[str, Mapping[str, Any]]]): (relation id, change) pairs, each id at most once; a change
+        holds set_properties, remove_properties, event_time, and evidence.
+    @param schema_check (SchemaCheck | None): checks the resulting relations against the schema before the write,
+        given the stored versions too so only violations the updates introduce count.
     @param contradiction (str): "supersede" settles the endpoints again when event_time moves or the new revision of
         a certified relation, which starts uncertified, loses the exemption that kept it current; any other mode
         leaves them as they are, since an update adds no relation.
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
-    @return (Relation): the new version, current unless supersede retired it; raises ValidationError for a relation a
+    @return (list[Relation]): the new versions in the order given, each current unless supersede retired it, including
+        when a later relation's settlement retired an earlier one; raises ValidationError for a relation a
         contradiction invalidated.
     """
-    set_properties = _require_json_mapping("set_properties", set_properties)
-    _require_list("remove_properties", remove_properties)
-    given = {
-        "set_properties": set_properties,
-        "remove_properties": remove_properties or None,
-        "event_time": event_time,
-        "evidence": evidence,
-    }
-    require_changes({k: v for k, v in given.items() if v is not None})
-    event_time = parse_time(event_time, "event_time")
-    current = await _lock_current(
-        runner, ns, rid, "relation", get_relation_current, _is_relation_type, lambda rel: (L_ENTITY, rel.from_entity)
-    )
-    new_props = _merge_props(current.properties, set_properties, remove_properties)
+    rids = [rid for rid, _ in updates]
+    _require_distinct("relation", rids)
+    changes = []
+    for _, change in updates:
+        set_properties = _require_json_mapping("set_properties", change.get("set_properties"))
+        remove = change.get("remove_properties", ())
+        _require_list("remove_properties", remove)
+        evidence = change.get("evidence")
+        given = {
+            "set_properties": set_properties,
+            "remove_properties": remove or None,
+            "event_time": change.get("event_time"),
+            "evidence": evidence,
+        }
+        require_changes({k: v for k, v in given.items() if v is not None})
+        changes.append((set_properties, remove, parse_time(change.get("event_time"), "event_time"), evidence))
+    stored = await _lock_current_relations(runner, ns, rids)
+    currents = {rid: _relation_of(edge) for rid, edge in stored.items()}
+    merged = [
+        _merge_props(currents[rid].properties, set_properties, remove)
+        for rid, (set_properties, remove, _, _) in zip(rids, changes, strict=True)
+    ]
     if schema_check is not None:
-        subject = RelationInput(
-            id=rid,
-            from_entity=current.from_entity,
-            type=current.type,
-            to_entity=current.to_entity,
-            properties=new_props,
-        )
-        stored = subject.model_copy(update={"properties": current.properties})
-        await schema_check(runner, Extraction(relations=[subject]), Extraction(relations=[stored]))
-    new_event_time = event_time if event_time is not None else current.event_time
+        subjects = [
+            RelationInput(id=rid, from_entity=c.from_entity, type=c.type, to_entity=c.to_entity, properties=props)
+            for rid, props in zip(rids, merged, strict=True)
+            for c in (currents[rid],)
+        ]
+        before = [s.model_copy(update={"properties": currents[s.id].properties}) for s in subjects]
+        await schema_check(runner, Extraction(relations=subjects), Extraction(relations=before))
     created_at = now()
-    records, counts = await _plan_evidence(runner, ns, [(rid, ev) for ev in evidence or []], new_targets=set())
-    sources = counts.get(rid, current.source_count)
-
-    if (
-        current.is_current
-        and _json_equal(new_props, current.properties)
-        and to_iso(new_event_time) == to_iso(current.event_time)
-    ):
-        if sources != current.source_count:
-            await runner.update_current_edge(ns, rid, {"source_count": sources})
-            current.source_count = sources
-        await _write_evidence(runner, ns, records, created_at)
-        return current
-
-    props = encode_relation_props(
-        ns=ns,
-        id=rid,
-        revision=current.revision + 1,
-        properties=new_props,
-        event_time=new_event_time,
-        created_at=created_at,
-        is_current=True,
-        source_count=sources,
-    )
-    rel = await _write_relation_version(
-        runner,
-        ns,
-        current.from_entity,
-        current.type,
-        current.to_entity,
-        props,
-        retire=_certifications(current, created_at) if current.is_current else None,
-    )
+    cited = [(rid, ev) for rid, (*_, evidence) in zip(rids, changes, strict=True) for ev in evidence or []]
+    records, counts = await _plan_evidence(runner, ns, cited, new_targets=set())
+    rows: list[tuple[str, str, str, dict]] = []
+    written: list[tuple[Relation, dict, datetime | None]] = []
+    results: dict[str, Relation] = {}
+    for rid, props, (_, _, when, _) in zip(rids, merged, changes, strict=True):
+        current = currents[rid]
+        new_event_time = when if when is not None else current.event_time
+        sources = counts.get(rid, current.source_count)
+        if (
+            current.is_current
+            and _json_equal(props, current.properties)
+            and to_iso(new_event_time) == to_iso(current.event_time)
+        ):
+            if sources != current.source_count:
+                await runner.update_current_edge(ns, rid, {"source_count": sources})
+                current.source_count = sources
+            results[rid] = current
+            continue
+        version = encode_relation_props(
+            ns=ns,
+            id=rid,
+            revision=current.revision + 1,
+            properties=props,
+            event_time=new_event_time,
+            created_at=created_at,
+            is_current=True,
+            source_count=sources,
+        )
+        ends = (current.type, current.from_entity, current.to_entity)
+        if current.is_current:
+            rows.append((*ends, {**stored[rid]["props"], **_certifications(current, created_at), "is_current": False}))
+        rows.append((*ends, version))
+        written.append((current, version, new_event_time))
+    if rows:
+        present = await _nodes_by_id(runner, ns, L_ENTITY, _dedup_list(e for _, f, t, _ in rows for e in (f, t)))
+        for _, from_id, to_id, _ in rows:
+            if from_id not in present or to_id not in present:
+                await _raise_missing_endpoints(runner, ns, from_id, to_id)
+        await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
+        for batch in _batches(rows):
+            await runner.create_edges(ns, L_ENTITY, L_ENTITY, batch)
     await _write_evidence(runner, ns, records, created_at)
-    moved = to_iso(new_event_time) != to_iso(current.event_time)
-    lost_certification = (
-        current.certified_at is not None
-        if current.is_current
-        else any(c.until is not None for c in current.certifications[-1:])
-    )
-    if contradiction == "supersede" and (moved or lost_certification):
-        if lost_certification:
-            await _settle_uncertified(runner, ns, rel, caps, created_at)
-        if moved:
-            edge = {"type": rel.type, "from_id": rel.from_entity, "to_id": rel.to_entity, "props": props}
-            await resettle_endpoints(runner, ns, [edge], caps, created_at)
-        rel = _relation_of(await _newest_edge(runner, ns, rid, _is_relation_type))
-    return rel
+    settled = False
+    for current, version, new_event_time in written:
+        rel = decode_relation(version, from_entity=current.from_entity, to_entity=current.to_entity, type=current.type)
+        moved = to_iso(new_event_time) != to_iso(current.event_time)
+        lost_certification = (
+            current.certified_at is not None
+            if current.is_current
+            else any(c.until is not None for c in current.certifications[-1:])
+        )
+        if contradiction == "supersede" and (moved or lost_certification):
+            if lost_certification:
+                await _settle_uncertified(runner, ns, rel, caps, created_at)
+            if moved:
+                edge = {"type": rel.type, "from_id": rel.from_entity, "to_id": rel.to_entity, "props": version}
+                await resettle_endpoints(runner, ns, [edge], caps, created_at)
+            settled = True
+        results[rel.id] = rel
+    if settled:
+        for rid in rids:
+            results[rid] = _relation_of(await _newest_edge(runner, ns, rid, _is_relation_type))
+    return [results[rid] for rid in rids]
+
+
+async def _lock_current_relations(runner: Any, ns: str, rids: list[str]) -> dict[str, dict]:
+    """Return the current version of many relations, read again under their locks, as _lock_current does for one.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param rids (list[str]): relation ids, each at most once.
+    @return (dict[str, dict]): each relation's current edge row, or its newest one when an interrupted update left
+        none; raises NotFoundError, ValidationError, or TransientError as _lock_current does.
+    """
+    claims = {rid: _take_claim(runner, ns, rid) for rid in rids}
+    before = await _relation_states(runner, ns, rids)
+    for node in sorted({edge["from_id"] for edge in before.values()}):
+        await runner.lock_node(ns, L_ENTITY, node)
+    if getattr(runner, "lock_refreshes_reads", True) is False:
+        for rid in rids:
+            if before[rid]["props"]["is_current"]:
+                _found_current(claims[rid])
+            else:
+                _require_unshared(claims[rid], rid, "relation")
+        return before
+    after = await _relation_states(runner, ns, rids)
+    for rid in rids:
+        if after[rid]["props"]["is_current"]:
+            _found_current(claims[rid])
+        elif before[rid]["props"]["is_current"]:
+            raise TransientError(f"relation {rid!r} was changed concurrently; retry")
+        else:
+            _require_unshared(claims[rid], rid, "relation")
+    return after
+
+
+async def _relation_states(runner: Any, ns: str, rids: list[str]) -> dict[str, dict]:
+    """Read the current version of many relations, or the newest unretired one of a relation with no current version.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param rids (list[str]): relation ids.
+    @return (dict[str, dict]): the edge row by id; raises NotFoundError or ValidationError as _newest_unretired does.
+    """
+    versions = await _relation_versions(runner, ns, rids)
+    found: dict[str, dict] = {}
+    for rid in rids:
+        edges = versions.get(rid, [])
+        current = next((edge for edge in edges if edge["props"]["is_current"]), None)
+        found[rid] = current or _unretired(max(edges, key=_revision, default=None), ns, rid, "relation")
+    return found
 
 
 async def _settle_uncertified(
