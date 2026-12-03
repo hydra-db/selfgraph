@@ -1851,7 +1851,7 @@ export function allEdges(
 /**
  * Read the current preferences whose about_entity is one of some entities.
  *
- * One entity is matched by property; several read every current preference once and filter here.
+ * One entity is matched by property; several read current preferences anchored at the namespace profiles.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -1859,9 +1859,16 @@ export function allEdges(
  * @return (EdgeRow[]): the current preference edge rows.
  */
 export async function preferencesAbout(runner: Runner, ns: string, eids: ReadonlySet<string>): Promise<EdgeRow[]> {
-  const equals = eids.size === 1 ? { about_entity: [...eids][0]! } : null;
-  const rows = await allEdges(runner, ns, { from_label: L_PROFILE, current_only: true, equals });
-  return equals ? rows : rows.filter((e) => eids.has(e.props.about_entity as string));
+  if (eids.size === 1) {
+    return allEdges(runner, ns, {
+      from_label: L_PROFILE,
+      current_only: true,
+      equals: { about_entity: [...eids][0]! },
+    });
+  }
+  const profiles = (await scan(nodeListing(runner, ns, L_PROFILE, {}), Infinity, BATCH)).map(idOf);
+  const current = await edgesAt(runner, ns, { from_label: L_PROFILE, current_only: true }, "from_in", profiles);
+  return current.filter((e) => eids.has(e.props.about_entity as string));
 }
 
 /**
@@ -1895,6 +1902,33 @@ function authoredVersions(edges: readonly EdgeRow[]): number {
 }
 
 /**
+ * Run independent reads in bounded groups, waiting for the whole group before raising a failure.
+ *
+ * @param runner (Runner): graph runner, sequential unless it supports parallelReads.
+ * @param tasks (Array<() => Promise<unknown>>): deferred independent reads.
+ * @return (Promise<T>): their results, in order.
+ */
+async function independentReads<T extends unknown[]>(
+  runner: Runner,
+  ...tasks: { [K in keyof T]: () => Promise<T[K]> }
+): Promise<T> {
+  const width = Math.max(1, runner.parallelReads ?? 1);
+  const out: unknown[] = [];
+  for (let start = 0; start < tasks.length; start += width) {
+    if (width === 1) {
+      out.push(await tasks[start]!());
+      continue;
+    }
+    const results = await Promise.allSettled(tasks.slice(start, start + width).map((task) => task()));
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+      out.push(result.value);
+    }
+  }
+  return out as T;
+}
+
+/**
  * Delete many entities and everything attached to them, reading and deleting in batches.
  *
  * The result matches deleting them one by one: their relations with every version and the relations' evidence,
@@ -1923,33 +1957,48 @@ export async function deleteEntities(
   const eids = [...(await nodesById(runner, ns, L_ENTITY, dedupList(given))).keys()];
   if (!eids.length) return counts;
   const doomed = new Set(eids);
+  const [outgoing, incoming, traces, considered, foundProfiles, about, valued, survived, absorbed] =
+    await independentReads(
+      runner,
+      () => edgesAt(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY }, "from_in", eids),
+      () => edgesAt(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY }, "to_in", eids),
+      () => tracesTouchingEntities(runner, ns, eids),
+      () => tracesWithAlternatives(runner, ns, eids),
+      () => nodesById(runner, ns, L_PROFILE, eids.map(ids.profileId)),
+      () => preferencesAbout(runner, ns, doomed),
+      () => edgesAt(runner, ns, { from_label: L_PROFILE, to_label: L_ENTITY }, "to_in", eids),
+      () => nodesWhere(runner, ns, L_MERGE, "survivor_id", eids),
+      () => nodesWhere(runner, ns, L_MERGE, "absorbed_id", eids),
+    );
   const seen = new Map<string, string>();
   const newest = new Map<string, EdgeRow>();
-  for (const side of ["from_in", "to_in"] as const) {
-    for (const edge of await edgesAt(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY }, side, eids)) {
-      if (!isRelationType(edge.type)) continue;
-      seen.set(JSON.stringify([idOf(edge.props), revisionOf(edge)]), idOf(edge.props));
-      keepNewest(newest, edge);
-    }
+  for (const edge of [...outgoing, ...incoming]) {
+    if (!isRelationType(edge.type)) continue;
+    seen.set(JSON.stringify([idOf(edge.props), revisionOf(edge)]), idOf(edge.props));
+    keepNewest(newest, edge);
   }
   const rids = dedupList([...seen.values()]);
   counts.deleted_relation_versions = seen.size;
-  const traces = await tracesTouchingEntities(runner, ns, eids);
-  for (const [tid, steps] of await tracesTouchingRelations(runner, ns, rids)) {
+  const profiles = [...foundProfiles.keys()];
+  const goneProfiles = new Set(profiles);
+  const merges = dedupList([...survived, ...absorbed].map(idOf));
+  const [stepped, authored, evidence, entries] = await independentReads(
+    runner,
+    () => tracesTouchingRelations(runner, ns, rids),
+    () => edgesAt(runner, ns, { from_label: L_PROFILE }, "from_in", profiles),
+    () => nodesWhere(runner, ns, L_EVIDENCE, "target_id", [...rids, ...eids]),
+    () => nodesWhere(runner, ns, L_MERGE_ENTRY, "merge_id", merges),
+  );
+  for (const [tid, steps] of stepped) {
     traces.set(tid, new Set([...(traces.get(tid) ?? []), ...steps]));
   }
   counts.deleted_decisions = await deleteTraces(runner, ns, traces);
-  const alternatives = [...(await tracesWithAlternatives(runner, ns, eids))].sort(([a], [b]) => comparePy(a, b));
+  const alternatives = [...considered].sort(([a], [b]) => comparePy(a, b));
   for (const [tid, alts] of alternatives) {
     if (!traces.has(tid)) await pruneTraceAlternatives(runner, ns, tid, alts);
   }
-
-  const profiles = [...(await nodesById(runner, ns, L_PROFILE, eids.map(ids.profileId))).keys()];
-  const goneProfiles = new Set(profiles);
-  counts.deleted_preference_versions = authoredVersions(
-    await edgesAt(runner, ns, { from_label: L_PROFILE }, "from_in", profiles),
-  );
-  for (const pref of await preferencesAbout(runner, ns, doomed)) {
+  counts.deleted_preference_versions = authoredVersions(authored);
+  for (const pref of about) {
     if (!doomed.has(pref.to_id) && !goneProfiles.has(pref.from_id)) {
       await updatePreference(
         runner,
@@ -1960,18 +2009,14 @@ export async function deleteEntities(
       );
     }
   }
-  const valued = await edgesAt(runner, ns, { from_label: L_PROFILE, to_label: L_ENTITY }, "to_in", eids);
   counts.deleted_preference_versions += authoredVersions(
     valued.filter((edge) => PREFERENCE_EDGE_TYPES.includes(edge.type) && !goneProfiles.has(edge.from_id)),
   );
   for (const batch of batches(profiles)) await runner.deleteNodes(ns, L_PROFILE, batch);
-  await deleteNodesWhere(runner, ns, L_EVIDENCE, "target_id", [...rids, ...eids]);
+  for (const batch of batches(evidence.map(idOf))) await runner.deleteNodes(ns, L_EVIDENCE, batch);
   for (const batch of batches(eids)) await runner.deleteNodes(ns, L_ENTITY, batch);
-  for (const side of ["survivor_id", "absorbed_id"]) {
-    const merges = (await nodesWhere(runner, ns, L_MERGE, side, eids)).map(idOf);
-    await deleteNodesWhere(runner, ns, L_MERGE_ENTRY, "merge_id", merges);
-    for (const batch of batches(merges)) await runner.deleteNodes(ns, L_MERGE, batch);
-  }
+  for (const batch of batches(entries.map(idOf))) await runner.deleteNodes(ns, L_MERGE_ENTRY, batch);
+  for (const batch of batches(merges)) await runner.deleteNodes(ns, L_MERGE, batch);
   counts.deleted_entities = eids.length;
   counts.restored_relations = await resettleEndpoints(runner, ns, newest.values(), caps, new Date());
   return counts;
@@ -2011,7 +2056,14 @@ export async function deleteRelations(
   if (!versions.size) return counts;
   const found = [...versions.keys()];
   counts.deleted_decisions = await deleteTraces(runner, ns, await tracesTouchingRelations(runner, ns, found));
-  for (const rid of found) counts.deleted_relation_versions += await runner.deleteEdges(ns, rid);
+  for (const batch of batches(found, RELATION_ID_BATCH)) {
+    if (runner.deleteEdgesFrom) {
+      const sources = batch.flatMap((rid) => versions.get(rid)!.map((e) => e.from_id));
+      counts.deleted_relation_versions += await runner.deleteEdgesFrom(ns, batch, sources);
+    } else {
+      for (const rid of batch) counts.deleted_relation_versions += await runner.deleteEdges(ns, rid);
+    }
+  }
   await deleteNodesWhere(runner, ns, L_EVIDENCE, "target_id", found);
   const newest = [...versions.values()].map((edges) => newestEdge(edges)!);
   counts.restored_relations = await resettleEndpoints(runner, ns, newest, caps, new Date());
@@ -4597,18 +4649,9 @@ export async function deleteRelation(
   caps?: ReadonlyMap<string, RelationCap> | null,
 ): Promise<DeleteResult> {
   requireStr("relation id", rid);
-  const newest = newestEdge(await typedEdgeVersions(runner, ns, rid, isRelationType));
-  if (newest === null) throw new NotFoundError("Relation", rid, undefined, { namespace: ns });
-  const deletedDecisions = await deleteTraces(runner, ns, await tracesTouchingRelations(runner, ns, [rid]));
-  const deletedVersions = await runner.deleteEdges(ns, rid);
-  await deleteEvidence(runner, ns, rid);
-  const restored = await resettleEndpoints(runner, ns, [newest], caps, new Date());
-  return {
-    ...NO_DELETES,
-    deleted_relation_versions: deletedVersions,
-    deleted_decisions: deletedDecisions,
-    restored_relations: restored,
-  };
+  const counts = await deleteRelations(runner, ns, [rid], caps);
+  if (!counts.deleted_relation_versions) throw new NotFoundError("Relation", rid, undefined, { namespace: ns });
+  return counts;
 }
 
 /**

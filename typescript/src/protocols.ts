@@ -91,6 +91,7 @@ export interface Reranker {
 }
 
 export interface GraphPrimitives {
+  readonly parallelReads?: number;
   runCypher(query: string, params?: Record<string, JsonValue> | null): Promise<CypherResult>;
   getNode(ns: string, label: string, id: string): Promise<Props | null>;
   nodeExists(ns: string, label: string, id: string): Promise<boolean>;
@@ -172,6 +173,7 @@ export interface GraphPrimitives {
   listEdgeVersions(ns: string, id: string): Promise<EdgeRow[]>;
   updateCurrentEdge(ns: string, id: string, props: Props): Promise<void>;
   deleteEdges(ns: string, id: string): Promise<number>;
+  deleteEdgesFrom?(ns: string, ids: readonly string[], sources: readonly string[]): Promise<number>;
   matchEdges(ns: string, options: MatchEdgesOptions): Promise<EdgeRow[]>;
   /**
    * Count the edges between two node labels in each namespace.

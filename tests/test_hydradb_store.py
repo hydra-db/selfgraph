@@ -130,6 +130,46 @@ def test_json_blobs_use_the_full_hydradb_row_budget(operation):
     run(go())
 
 
+def test_batched_edge_delete_removes_every_version_from_each_source():
+    store = make_store()
+    ns = unique_ns("batched_delete")
+    sid = "relation:moved"
+    nodes = ("x:a", "x:b", "x:c", "x:d")
+    edges = [(sid, 1, "x:a", "x:b"), (sid, 2, "x:a", "x:b"), (sid, 3, "x:c", "x:d"), ("relation:kept", 1, "x:a", "x:b")]
+
+    async def go():
+        try:
+            await store.initialize()
+            for node in nodes:
+                await store.upsert_node(
+                    ns,
+                    "Entity",
+                    node,
+                    {
+                        **_props(ns, node),
+                        "type": "X",
+                        "aliases": [],
+                        "external_ids_json": "{}",
+                        "properties_json": "{}",
+                        "source_count": 0,
+                        "created_at": "2026-01-01T00:00:00+00:00",
+                        "updated_at": "2026-01-01T00:00:00+00:00",
+                    },
+                )
+            for rid, revision, source, target in edges:
+                props = {"id": rid, "ns": ns, "revision": revision, "is_current": revision != 1 or rid != sid}
+                assert await store.create_edge(ns, "LINK", "Entity", source, "Entity", target, props)
+            assert await store.delete_edges_from(ns, [sid, "relation:missing"], ["x:a", "x:c", "x:a"]) == 3
+            assert await store.list_edge_versions(ns, sid) == []
+            assert len(await store.list_edge_versions(ns, "relation:kept")) == 1
+        finally:
+            for node in nodes:
+                await store.delete_node(ns, "Entity", node)
+            await store.close()
+
+    run(go())
+
+
 def test_relation_point_reads_keep_parallel_versions_and_namespace_isolation():
     store = make_store()
     namespaces = [unique_ns("point"), unique_ns("point_other")]

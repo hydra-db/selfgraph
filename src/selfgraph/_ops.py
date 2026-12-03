@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
@@ -1770,6 +1771,27 @@ async def _delete_trace_quietly(runner: Any, ns: str, tid: str, found: Collectio
     return existed or bool(found)
 
 
+async def _reads(runner: Any, *reads: Callable[[], Awaitable[Any]]) -> list[Any]:
+    """Run independent reads in bounded groups, waiting for the whole group before raising a failure.
+
+    @param runner (Any): graph runner, sequential unless it supports parallel_reads.
+    @param reads (Callable[[], Awaitable[Any]]): deferred independent reads.
+    @return (list[Any]): their results, in order.
+    """
+    width = max(1, getattr(runner, "parallel_reads", 1))
+    out: list[Any] = []
+    for start in range(0, len(reads), width):
+        if width == 1:
+            out.append(await reads[start]())
+            continue
+        results = await asyncio.gather(*(read() for read in reads[start : start + width]), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        out.extend(results)
+    return out
+
+
 async def _delete_traces(runner: Any, ns: str, traces: Mapping[str, Collection[str]]) -> int:
     """Delete decision traces in id order, each with the ids of its steps a lookup found.
 
@@ -1872,7 +1894,7 @@ async def _edges_into(
 async def _preferences_about(runner: Any, ns: str, eids: set[str]) -> list[dict]:
     """Read the current preferences whose about_entity is one of some entities.
 
-    One entity is matched by property; several read every current preference once and filter here.
+    One entity is matched by property; several read the current preferences of every profile once and filter here.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -1882,7 +1904,9 @@ async def _preferences_about(runner: Any, ns: str, eids: set[str]) -> list[dict]
     fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, current_only=True)
     if len(eids) == 1:
         return await _paged(partial(fetch, equals={"about_entity": next(iter(eids))}), page=_BATCH)
-    return [e for e in await _paged(fetch, page=_BATCH) if e["props"].get("about_entity") in eids]
+    profiles = [n["id"] for n in await _paged(partial(runner.match_nodes, ns, L_PROFILE), page=_BATCH)]
+    current = await _edges_into(runner, ns, L_PROFILE, None, "from_in", profiles, current_only=True)
+    return [e for e in current if e["props"].get("about_entity") in eids]
 
 
 def _authored_versions(edges: Iterable[dict]) -> int:
@@ -1935,21 +1959,37 @@ async def delete_entities(
     if not eids:
         return counts
     doomed = set(eids)
-    versions = [
-        e
-        for side in ("from_in", "to_in")
-        for e in await _edges_into(runner, ns, L_ENTITY, L_ENTITY, side, eids)
-        if _is_relation_type(e["type"])
-    ]
+    outgoing, incoming, traces, considered_edges, found_profiles, about, valued, survived, absorbed = await _reads(
+        runner,
+        lambda: _edges_into(runner, ns, L_ENTITY, L_ENTITY, "from_in", eids),
+        lambda: _edges_into(runner, ns, L_ENTITY, L_ENTITY, "to_in", eids),
+        lambda: _traces_touching_entities(runner, ns, eids),
+        lambda: _edges_into(runner, ns, L_TRACE, L_ENTITY, "to_in", eids, type=R_CONSIDERED),
+        lambda: _nodes_by_id(runner, ns, L_PROFILE, [_ids.profile_id(eid) for eid in eids]),
+        lambda: _preferences_about(runner, ns, doomed),
+        lambda: _edges_into(runner, ns, L_PROFILE, L_ENTITY, "to_in", eids),
+        lambda: _nodes_where(runner, ns, L_MERGE, "survivor_id", eids),
+        lambda: _nodes_where(runner, ns, L_MERGE, "absorbed_id", eids),
+    )
+    versions = [e for e in (*outgoing, *incoming) if _is_relation_type(e["type"])]
     seen = {(edge["props"]["id"], _revision(edge)) for edge in versions}
     rids = _dedup_list(rid for rid, _ in seen)
     counts["deleted_relation_versions"] = len(seen)
-    traces = await _traces_touching_entities(runner, ns, eids)
-    for tid, steps in (await _traces_touching_relations(runner, ns, rids)).items():
+    profiles = list(found_profiles)
+    gone_profiles = set(profiles)
+    merges = _dedup_list(n["id"] for n in (*survived, *absorbed))
+    stepped, authored, evidence, entries = await _reads(
+        runner,
+        lambda: _traces_touching_relations(runner, ns, rids),
+        lambda: _edges_into(runner, ns, L_PROFILE, None, "from_in", profiles),
+        lambda: _nodes_where(runner, ns, L_EVIDENCE, "target_id", [*rids, *eids]),
+        lambda: _nodes_where(runner, ns, L_MERGE_ENTRY, "merge_id", merges),
+    )
+    for tid, steps in stepped.items():
         traces.setdefault(tid, set()).update(steps)
     counts["deleted_decisions"] = await _delete_traces(runner, ns, traces)
     considered: dict[str, set[str]] = {}
-    for edge in await _edges_into(runner, ns, L_TRACE, L_ENTITY, "to_in", eids, type=R_CONSIDERED):
+    for edge in considered_edges:
         considered.setdefault(edge["from_id"], set()).add(edge["to_id"])
     for tid, alternatives in sorted(considered.items()):
         trace = None if tid in traces else await get_trace(runner, ns, tid)
@@ -1958,12 +1998,8 @@ async def delete_entities(
             if remaining != list(trace.alternative_entities):
                 await update_trace(runner, ns, tid, alternative_entities=remaining)
 
-    profiles = list(await _nodes_by_id(runner, ns, L_PROFILE, [_ids.profile_id(eid) for eid in eids]))
-    gone_profiles = set(profiles)
-    counts["deleted_preference_versions"] = _authored_versions(
-        await _edges_into(runner, ns, L_PROFILE, None, "from_in", profiles)
-    )
-    for pref in await _preferences_about(runner, ns, doomed):
+    counts["deleted_preference_versions"] = _authored_versions(authored)
+    for pref in about:
         if pref["to_id"] not in doomed and pref["from_id"] not in gone_profiles:
             await update_preference(
                 runner,
@@ -1977,20 +2013,18 @@ async def delete_entities(
                 about_dropped=True,
             )
     counts["deleted_preference_versions"] += _authored_versions(
-        e
-        for e in await _edges_into(runner, ns, L_PROFILE, L_ENTITY, "to_in", eids)
-        if e["type"] in PREFERENCE_EDGE_TYPES and e["from_id"] not in gone_profiles
+        e for e in valued if e["type"] in PREFERENCE_EDGE_TYPES and e["from_id"] not in gone_profiles
     )
     for batch in _batches(profiles):
         await runner.delete_nodes(ns, L_PROFILE, batch)
-    await _delete_nodes_where(runner, ns, L_EVIDENCE, "target_id", [*rids, *eids])
+    for batch in _batches([n["id"] for n in evidence]):
+        await runner.delete_nodes(ns, L_EVIDENCE, batch)
     for batch in _batches(eids):
         await runner.delete_nodes(ns, L_ENTITY, batch)
-    for side in ("survivor_id", "absorbed_id"):
-        merges = [n["id"] for n in await _nodes_where(runner, ns, L_MERGE, side, eids)]
-        await _delete_nodes_where(runner, ns, L_MERGE_ENTRY, "merge_id", merges)
-        for batch in _batches(merges):
-            await runner.delete_nodes(ns, L_MERGE, batch)
+    for batch in _batches([n["id"] for n in entries]):
+        await runner.delete_nodes(ns, L_MERGE_ENTRY, batch)
+    for batch in _batches(merges):
+        await runner.delete_nodes(ns, L_MERGE, batch)
     counts["deleted_entities"] = len(eids)
     newest: dict[str, dict] = {}
     for edge in versions:
@@ -2020,8 +2054,14 @@ async def delete_relations(
         return counts
     found = list(versions)
     counts["deleted_decisions"] = await _delete_traces(runner, ns, await _traces_touching_relations(runner, ns, found))
-    for rid in found:
-        counts["deleted_relation_versions"] += await runner.delete_edges(ns, rid)
+    delete_from = getattr(runner, "delete_edges_from", None)
+    for batch in _batches(found, _RELATION_ID_BATCH):
+        if delete_from is None:
+            for rid in batch:
+                counts["deleted_relation_versions"] += await runner.delete_edges(ns, rid)
+        else:
+            sources = [e["from_id"] for rid in batch for e in versions[rid]]
+            counts["deleted_relation_versions"] += await delete_from(ns, batch, sources)
     await _delete_nodes_where(runner, ns, L_EVIDENCE, "target_id", found)
     newest = [max(versions[rid], key=_revision) for rid in found]
     counts["restored_relations"] = await resettle_endpoints(runner, ns, newest, caps, now())
@@ -4058,19 +4098,10 @@ async def delete_relation(
     @return (dict[str, int]): counts of what was removed and restored.
     """
     _ids._require_str("relation id", rid)
-    newest = await _newest_edge(runner, ns, rid, _is_relation_type)
-    if newest is None:
+    counts = await delete_relations(runner, ns, [rid], caps)
+    if not counts["deleted_relation_versions"]:
         raise NotFoundError("Relation", rid, namespace=ns)
-    deleted_decisions = await _delete_traces(runner, ns, await _traces_touching_relations(runner, ns, [rid]))
-    n = await runner.delete_edges(ns, rid)
-    await _delete_evidence(runner, ns, rid)
-    restored = await resettle_endpoints(runner, ns, [newest], caps, now())
-    return {
-        **_NO_DELETES,
-        "deleted_relation_versions": n,
-        "deleted_decisions": deleted_decisions,
-        "restored_relations": restored,
-    }
+    return counts
 
 
 def _certifications(rel: Relation, at: datetime, by: str | None = None) -> dict:

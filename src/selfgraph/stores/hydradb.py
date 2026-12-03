@@ -305,6 +305,8 @@ def _engine_label(label: str | None) -> str | None:
 
 
 class HydraDBStore(AutoCommitStore):
+    parallel_reads = 4
+
     def __init__(
         self,
         uri: str,
@@ -974,6 +976,21 @@ class HydraDBStore(AutoCommitStore):
             f"MATCH (a)-[r:{_EDGE} {{sid: $sid}}]->() WHERE a.id IN $sources AND {_same('r', 'ns', 'ns')} "
             "DELETE r RETURN count(r) AS n",
             await self._sid_sources(ns, id),
+        )
+        return count_of(res.rows)
+
+    async def delete_edges_from(self, ns: str, ids: list[str], sources: list[str]) -> int:
+        """Delete every version of many edges in one statement, seeking them from their source vertices.
+
+        @param ns (str): namespace.
+        @param ids (list[str]): the edge ids.
+        @param sources (list[str]): the source node ids of every version of those edges.
+        @return (int): the number deleted.
+        """
+        res = await self._run(
+            f"MATCH (a)-[r:{_EDGE}]->() WHERE a.id IN $sources AND {_same('r', 'ns', 'ns')} "
+            "AND NOT (NOT r.sid IN $sids) DELETE r RETURN count(r) AS n",
+            {"ns": ns, "sids": ids, "sources": [_sk(ns, s) for s in dict.fromkeys(sources)]},
         )
         return count_of(res.rows)
 

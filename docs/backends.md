@@ -48,6 +48,12 @@ node or edge row goes in one Bolt message, which HydraDB caps at 2 MiB, so a row
 may take at most 2 MiB minus 64 KiB. A larger row raises `StoreError` before
 it is written. Batches are split to stay under the cap.
 
+For HydraDB 0.5.0, setting `GRAPH_WAL_FLUSH_INTERVAL_MS=1` in the server's
+container environment reduces the wait for a durable write. The default is
+10 ms and the minimum is 1 ms. The server still waits for its WAL flush before
+acknowledging writes. More frequent flushes can increase object-storage requests.
+Batch operations share this cost across records.
+
 **`FalkorDBStore`** passes extra keyword arguments to the FalkorDB client and
 rejects unknown ones. The TypeScript store accepts a
 [fixed option set](typescript.md#differences). It omits `readonly`, a

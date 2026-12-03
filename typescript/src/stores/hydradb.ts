@@ -403,6 +403,7 @@ const overlap = (a: ReadonlySet<bigint>, b: ReadonlySet<bigint>): boolean => [..
 export type HydraDBStoreOptions = BoltStoreOptions;
 
 export class HydraDBStore extends AutoCommitStore implements GraphStore {
+  readonly parallelReads = 4;
   private readonly driver: Driver;
   private readonly uri: string;
   private readonly database: string;
@@ -1225,6 +1226,22 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     const res = await this._run(
       `MATCH (a)-[r:${EDGE} {sid: $sid}]->() WHERE a.id IN $sources AND ${same("r", "ns", "ns")} DELETE r RETURN count(r) AS n`,
       await this.sidSources(ns, id),
+    );
+    return toCount(res.rows);
+  }
+
+  /**
+   * Delete all versions of the given edges by seeking from their source vertices.
+   *
+   * @param ns (string): the namespace.
+   * @param ids (readonly string[]): edge ids.
+   * @param sources (readonly string[]): source ids from every version.
+   * @return (number): the number of deleted versions.
+   */
+  async deleteEdgesFrom(ns: string, ids: readonly string[], sources: readonly string[]): Promise<number> {
+    const res = await this._run(
+      `MATCH (a)-[r:${EDGE}]->() WHERE a.id IN $sources AND ${same("r", "ns", "ns")} AND NOT (NOT r.sid IN $sids) DELETE r RETURN count(r) AS n`,
+      { ns, sids: [...ids], sources: [...new Set(sources)].map((s) => surrogateKey(ns, s)) },
     );
     return toCount(res.rows);
   }

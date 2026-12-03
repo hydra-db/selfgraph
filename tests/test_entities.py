@@ -1,9 +1,11 @@
+import asyncio
 import re
+from types import SimpleNamespace
 
 import pytest
 from helpers import HYDRADB, create_entities, fresh_graph, make_store, new_graph, run, unique_ns, utc
 
-from selfgraph import ConflictError, NotFoundError, SyncSelfGraph, ValidationError, entity_id
+from selfgraph import ConflictError, NotFoundError, StoreError, SyncSelfGraph, ValidationError, _ops, entity_id
 from selfgraph.resources._common import encode_cursor
 
 
@@ -435,3 +437,33 @@ def test_the_sync_client_runs_the_batch_methods():
         g.entities.create("Ann", "Person")
         assert [e.name for e in g.entities.update_many([{"id": "person:ann", "name": "Anna"}])] == ["Anna"]
         assert g.entities.delete_many(["person:ann"]).deleted_entities == 1
+
+
+def test_parallel_delete_reads_finish_before_an_error_leaves_the_transaction():
+    async def go():
+        started = asyncio.Event()
+        completed = False
+        calls = 0
+
+        async def nodes(ns, label, **kwargs):
+            return [{"id": "t:a"}] if label == "Entity" else []
+
+        async def edges(ns, **kwargs):
+            nonlocal calls, completed
+            calls += 1
+            if calls == 1:
+                await asyncio.wait_for(started.wait(), 1)
+                raise StoreError("read failed")
+            if calls == 2:
+                started.set()
+                await asyncio.sleep(0)
+                completed = True
+            return []
+
+        runner = SimpleNamespace(parallel_reads=4, match_nodes=nodes, match_edges=edges)
+        with pytest.raises(StoreError, match="read failed"):
+            await _ops.delete_entities(runner, "failure", ["t:a"])
+        assert completed
+        assert calls == 3
+
+    run(go())

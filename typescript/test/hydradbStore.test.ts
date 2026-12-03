@@ -1,11 +1,51 @@
 import { describe, expect, it } from "vitest";
 
 import { type GraphStore, HydraDBStore, SelfGraph, StoreError } from "../src/index.js";
+import { deleteEntities } from "../src/ops.js";
+import type { GraphPrimitives } from "../src/protocols.js";
 import { forEachStore, type StoreSpec, uniqueNs } from "./helpers.js";
 
 const props = (ns: string, id: string) => ({ id, ns, name: id });
 
 function suite(spec: StoreSpec) {
+  it.runIf(spec.name === "hydradb")("deletes every version of a batch of edges from each source", async () => {
+    const store = spec.make() as HydraDBStore;
+    const ns = uniqueNs("batched_delete");
+    const sid = "relation:moved";
+    const nodes = ["x:a", "x:b", "x:c", "x:d"];
+    const edges = [
+      [sid, 1, "x:a", "x:b"],
+      [sid, 2, "x:a", "x:b"],
+      [sid, 3, "x:c", "x:d"],
+      ["relation:kept", 1, "x:a", "x:b"],
+    ] as const;
+    try {
+      await store.initialize();
+      for (const node of nodes) {
+        await store.upsertNode(ns, "Entity", node, {
+          ...props(ns, node),
+          type: "X",
+          aliases: [],
+          external_ids_json: "{}",
+          properties_json: "{}",
+          source_count: 0,
+          created_at: "2026-01-01T00:00:00+00:00",
+          updated_at: "2026-01-01T00:00:00+00:00",
+        });
+      }
+      for (const [id, revision, source, target] of edges) {
+        const edge = { id, ns, revision, is_current: revision !== 1 || id !== sid };
+        expect(await store.createEdge(ns, "LINK", "Entity", source, "Entity", target, edge)).toBe(true);
+      }
+      expect(await store.deleteEdgesFrom(ns, [sid, "relation:missing"], ["x:a", "x:c", "x:a"])).toBe(3);
+      expect(await store.listEdgeVersions(ns, sid)).toEqual([]);
+      expect(await store.listEdgeVersions(ns, "relation:kept")).toHaveLength(1);
+    } finally {
+      for (const node of nodes) await store.deleteNode(ns, "Entity", node);
+      await store.close();
+    }
+  });
+
   it.runIf(spec.name === "hydradb")("keeps parallel versions and namespace isolation in point reads", async () => {
     const store = spec.make();
     const namespaces = [uniqueNs("point"), uniqueNs("point_other")];
@@ -249,6 +289,40 @@ it("filters version reads after selecting sources", async () => {
   expect(versions).not.toContain("r.`sid`");
   expect(batch).toContain("r.sid IN $sids");
   expect(batch).toContain("RETURN a.id AS source");
+});
+
+describe("parallel delete reads", () => {
+  it("finishes parallel delete reads before returning a failure", async () => {
+    let start!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    let completed = false;
+    let calls = 0;
+    const runner = {
+      parallelReads: 4,
+      matchNodes: async (_ns: string, label: string) => (label === "Entity" ? [{ id: "t:a" }] : []),
+      matchEdges: async () => {
+        calls++;
+        if (calls === 1) {
+          await Promise.race([
+            started,
+            new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), 1000)),
+          ]);
+          throw new StoreError("read failed");
+        }
+        if (calls === 2) {
+          start();
+          await Promise.resolve();
+          completed = true;
+        }
+        return [];
+      },
+    } as unknown as GraphPrimitives;
+    await expect(deleteEntities(runner, "failure", ["t:a"])).rejects.toThrow("read failed");
+    expect(completed).toBe(true);
+    expect(calls).toBe(3);
+  });
 });
 
 describe("HydraDB write queue failure", () => {
