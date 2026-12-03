@@ -91,6 +91,13 @@ def test_656_from_tables_rejects_an_ambiguous_short_reference():
         assert Schema.from_tables(tables).relations[0].to.types == ["SalesOrder"]
     assert Schema.from_tables([sales, items]).relations[0].to.types == ["Order"]
     assert Schema.from_tables([{"name": "orders"}, sales, items]).relations[0].to.types == ["Order"]
+    assert Schema.from_tables([sales, {"name": "orders"}, items]).relations[0].to.types == ["Order"]
+    with pytest.raises(ValidationError) as exc:
+        Schema.from_tables([sales, sales, archive, items])
+    assert (exc.value.code, exc.value.field) == ("invalid_argument", None)
+    assert str(exc.value) == (
+        "tables[3].columns[0].references: ambiguous table 'orders': matches 'sales.orders', 'archive.orders'"
+    )
     with pytest.raises(ValidationError) as exc:
         Schema.from_tables([{"name": "orders", "columns": [{"name": "customer_id", "references": "customers"}]}])
     assert str(exc.value) == "tables[0].columns[0].references: unknown table 'customers'"

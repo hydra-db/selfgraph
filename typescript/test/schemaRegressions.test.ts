@@ -108,6 +108,17 @@ it("656 rejects an ambiguous short reference", () => {
   }
   expect(fromTables([sales, items]).relations[0]!.to.types).toEqual(["Order"]);
   expect(fromTables([{ name: "orders" }, sales, items]).relations[0]!.to.types).toEqual(["Order"]);
+  expect(fromTables([sales, { name: "orders" }, items]).relations[0]!.to.types).toEqual(["Order"]);
+  let dupErr: ValidationError | undefined;
+  try {
+    fromTables([sales, sales, archive, items]);
+  } catch (exc) {
+    dupErr = exc as ValidationError;
+  }
+  expect(dupErr).toBeInstanceOf(ValidationError);
+  expect(dupErr?.message).toBe(
+    "tables[3].columns[0].references: ambiguous table 'orders': matches 'sales.orders', 'archive.orders'",
+  );
   let err: ValidationError | undefined;
   try {
     fromTables([{ name: "orders", columns: [{ name: "customer_id", references: "customers" }] }]);
