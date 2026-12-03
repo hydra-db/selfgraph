@@ -628,7 +628,7 @@ def json_constants():
 
 
 def tables_reference_errors():
-    """Draft a schema with each invalid column reference and non-list columns value and return the error messages.
+    """Draft a schema with each invalid column reference, non-list columns value, and ambiguous short reference.
 
     @return (list[str]): one message per case, including unhashable references.
     """
@@ -641,6 +641,16 @@ def tables_reference_errors():
     for columns in (5, True, "abc"):
         try:
             Schema.from_tables([{"name": "orders", "columns": columns}])
+        except ValidationError as exc:
+            messages.append(str(exc))
+    ambiguous = [
+        {"name": "sales.orders"},
+        {"name": "archive.orders"},
+        {"name": "reporting.line_items", "columns": [{"name": "order_id", "references": "orders"}]},
+    ]
+    for draft in (ambiguous, [ambiguous[1], ambiguous[0], ambiguous[2]]):
+        try:
+            Schema.from_tables(draft)
         except ValidationError as exc:
             messages.append(str(exc))
     return messages

@@ -87,4 +87,5 @@ schema = Schema.from_tables(
 | A column with `references` | A relation type `HAS_<COLUMN>` to the referenced table's type, with `from.max_count` 1. The `id` word is dropped from the name. |
 
 Nothing in a draft is certified. Review it, then set `certified` on what is
-right. A `references` to a table not in the list raises `ValidationError`.
+right. A `references` to a table not in the list raises `ValidationError`, as
+does an unqualified name that matches more than one table.

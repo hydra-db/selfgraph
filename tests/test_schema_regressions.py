@@ -72,3 +72,25 @@ def test_309_from_tables_distinguishes_schema_qualified_names():
             assert len((await graph.relations.list()).items) == 1
 
     asyncio.run(check())
+
+
+def test_656_from_tables_rejects_an_ambiguous_short_reference():
+    sales = {"name": "sales.orders"}
+    archive = {"name": "archive.orders"}
+    items = {"name": "reporting.line_items", "columns": [{"name": "order_id", "references": "orders"}]}
+    for tables, matches in [
+        ([sales, archive, items], "'sales.orders', 'archive.orders'"),
+        ([archive, sales, items], "'archive.orders', 'sales.orders'"),
+    ]:
+        with pytest.raises(ValidationError) as exc:
+            Schema.from_tables(tables)
+        assert (exc.value.code, exc.value.field) == ("invalid_argument", None)
+        assert str(exc.value) == f"tables[2].columns[0].references: ambiguous table 'orders': matches {matches}"
+    qualified = {"name": "reporting.line_items", "columns": [{"name": "order_id", "references": "sales.orders"}]}
+    for tables in ([sales, archive, qualified], [archive, sales, qualified]):
+        assert Schema.from_tables(tables).relations[0].to.types == ["SalesOrder"]
+    assert Schema.from_tables([sales, items]).relations[0].to.types == ["Order"]
+    assert Schema.from_tables([{"name": "orders"}, sales, items]).relations[0].to.types == ["Order"]
+    with pytest.raises(ValidationError) as exc:
+        Schema.from_tables([{"name": "orders", "columns": [{"name": "customer_id", "references": "customers"}]}])
+    assert str(exc.value) == "tables[0].columns[0].references: unknown table 'customers'"

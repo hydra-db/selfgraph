@@ -84,12 +84,18 @@ export function fromTables(tables: readonly object[], options: FromTablesOptions
     throw new ValidationError(`tables must be a list of table mappings, got ${typeName(tables)}`);
   }
   const names = new Map<string, string>();
+  const shortNames = new Map<string, string[]>();
   for (const [i, table] of tables.entries()) {
     if (!isPlainObject(table) || typeof table.name !== "string") {
       throw new ValidationError(`tables[${i}]: each table needs a name`);
     }
     names.set(table.name, typeNameOf(table.name));
+    const bare = table.name.slice(table.name.lastIndexOf(".") + 1);
+    const group = shortNames.get(bare) ?? [];
+    if (!group.includes(table.name)) group.push(table.name);
+    shortNames.set(bare, group);
   }
+  const fullNames = new Set(names.keys());
   const typeNames = [...names.values()];
   for (const [tableName, etype] of names) {
     if (tableName.includes(".") && typeNames.filter((name) => name === etype).length > 1) {
@@ -118,6 +124,14 @@ export function fromTables(tables: readonly object[], options: FromTablesOptions
       }
       const target = column.references;
       if (target != null) {
+        if (typeof target === "string" && !fullNames.has(target)) {
+          const matches = shortNames.get(target) ?? [];
+          if (matches.length > 1) {
+            throw new ValidationError(
+              `tables[${i}].columns[${j}].references: ambiguous table ${pyRepr(target)}: matches ${matches.map((match) => pyRepr(match)).join(", ")}`,
+            );
+          }
+        }
         const referenced = typeof target === "string" ? names.get(target) : undefined;
         if (referenced === undefined) {
           throw new ValidationError(`tables[${i}].columns[${j}].references: unknown table ${pyRepr(target)}`);

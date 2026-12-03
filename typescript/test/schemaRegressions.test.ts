@@ -81,3 +81,39 @@ it("309 distinguishes schema-qualified table names", async () => {
   expect((await graph.entities.list()).items).toHaveLength(2);
   expect((await graph.relations.list()).items).toHaveLength(1);
 });
+it("656 rejects an ambiguous short reference", () => {
+  const sales = { name: "sales.orders" };
+  const archive = { name: "archive.orders" };
+  const items = { name: "reporting.line_items", columns: [{ name: "order_id", references: "orders" }] };
+  for (const [tables, matches] of [
+    [[sales, archive, items], "'sales.orders', 'archive.orders'"],
+    [[archive, sales, items], "'archive.orders', 'sales.orders'"],
+  ] as const) {
+    let err: ValidationError | undefined;
+    try {
+      fromTables(tables);
+    } catch (exc) {
+      err = exc as ValidationError;
+    }
+    expect(err).toBeInstanceOf(ValidationError);
+    expect([err?.code, err?.field]).toEqual(["invalid_argument", undefined]);
+    expect(err?.message).toBe(`tables[2].columns[0].references: ambiguous table 'orders': matches ${matches}`);
+  }
+  const qualified = { name: "reporting.line_items", columns: [{ name: "order_id", references: "sales.orders" }] };
+  for (const tables of [
+    [sales, archive, qualified],
+    [archive, sales, qualified],
+  ]) {
+    expect(fromTables(tables).relations[0]!.to.types).toEqual(["SalesOrder"]);
+  }
+  expect(fromTables([sales, items]).relations[0]!.to.types).toEqual(["Order"]);
+  expect(fromTables([{ name: "orders" }, sales, items]).relations[0]!.to.types).toEqual(["Order"]);
+  let err: ValidationError | undefined;
+  try {
+    fromTables([{ name: "orders", columns: [{ name: "customer_id", references: "customers" }] }]);
+  } catch (exc) {
+    err = exc as ValidationError;
+  }
+  expect(err).toBeInstanceOf(ValidationError);
+  expect(err?.message).toBe("tables[0].columns[0].references: unknown table 'customers'");
+});

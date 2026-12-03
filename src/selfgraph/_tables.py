@@ -67,10 +67,15 @@ def from_tables(tables: Sequence[Mapping[str, Any]], name: str | None = None) ->
     if isinstance(tables, str | Mapping) or not isinstance(tables, Sequence):
         raise ValidationError(f"tables must be a list of table mappings, got {type_name(tables)}")
     names: dict[str, str] = {}
+    short_names: dict[str, list[str]] = {}
     for i, table in enumerate(tables):
         if not isinstance(table, Mapping) or not isinstance(table.get("name"), str):
             raise ValidationError(f"tables[{i}]: each table needs a name")
         names[table["name"]] = _type_name(table["name"])
+        group = short_names.setdefault(table["name"].rsplit(".", 1)[-1], [])
+        if table["name"] not in group:
+            group.append(table["name"])
+    full_names = set(names)
     type_names = list(names.values())
     for table_name, etype in list(names.items()):
         if "." in table_name and type_names.count(etype) > 1:
@@ -93,6 +98,13 @@ def from_tables(tables: Sequence[Mapping[str, Any]], name: str | None = None) ->
                 raise ValidationError(f"tables[{i}].columns[{j}]: each column needs a name")
             target = column.get("references")
             if target is not None:
+                if isinstance(target, str) and target not in full_names:
+                    matches = short_names.get(target, [])
+                    if len(matches) > 1:
+                        raise ValidationError(
+                            f"tables[{i}].columns[{j}].references: ambiguous table {target!r}: "
+                            f"matches {', '.join(repr(match) for match in matches)}"
+                        )
                 if not isinstance(target, str) or target not in names:
                     raise ValidationError(f"tables[{i}].columns[{j}].references: unknown table {target!r}")
                 own = [w for w in _words(column["name"]) if w != "id"] or _words(target)

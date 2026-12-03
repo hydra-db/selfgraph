@@ -694,6 +694,20 @@ function tablesReferenceErrors(): string[] {
       messages.push(exc.message);
     }
   }
+  const ambiguous = [
+    { name: "sales.orders" },
+    { name: "archive.orders" },
+    { name: "reporting.line_items", columns: [{ name: "order_id", references: "orders" }] },
+  ];
+  for (const tables of [ambiguous, [ambiguous[1]!, ambiguous[0]!, ambiguous[2]!]]) {
+    try {
+      fromTables(tables);
+      messages.push("accepted");
+    } catch (exc) {
+      if (!(exc instanceof ValidationError)) throw exc;
+      messages.push(exc.message);
+    }
+  }
   return messages;
 }
 
