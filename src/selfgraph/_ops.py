@@ -1906,6 +1906,7 @@ async def _preferences_about(runner: Any, ns: str, eids: set[str]) -> list[dict]
         return await _paged(partial(fetch, equals={"about_entity": next(iter(eids))}), page=_BATCH)
     profiles = [n["id"] for n in await _paged(partial(runner.match_nodes, ns, L_PROFILE), page=_BATCH)]
     current = await _edges_into(runner, ns, L_PROFILE, None, "from_in", profiles, current_only=True)
+    current.sort(key=lambda e: e["props"]["id"])
     return [e for e in current if e["props"].get("about_entity") in eids]
 
 

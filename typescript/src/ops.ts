@@ -1868,6 +1868,7 @@ export async function preferencesAbout(runner: Runner, ns: string, eids: Readonl
   }
   const profiles = (await scan(nodeListing(runner, ns, L_PROFILE, {}), Infinity, BATCH)).map(idOf);
   const current = await edgesAt(runner, ns, { from_label: L_PROFILE, current_only: true }, "from_in", profiles);
+  current.sort((a, b) => comparePy(idOf(a.props), idOf(b.props)));
   return current.filter((e) => eids.has(e.props.about_entity as string));
 }
 
@@ -1908,7 +1909,7 @@ function authoredVersions(edges: readonly EdgeRow[]): number {
  * @param tasks (Array<() => Promise<unknown>>): deferred independent reads.
  * @return (Promise<T>): their results, in order.
  */
-async function independentReads<T extends unknown[]>(
+export async function independentReads<T extends unknown[]>(
   runner: Runner,
   ...tasks: { [K in keyof T]: () => Promise<T[K]> }
 ): Promise<T> {

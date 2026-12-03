@@ -439,31 +439,56 @@ def test_the_sync_client_runs_the_batch_methods():
         assert g.entities.delete_many(["person:ann"]).deleted_entities == 1
 
 
-def test_parallel_delete_reads_finish_before_an_error_leaves_the_transaction():
+def test_parallel_reads_wait_for_the_whole_group_before_raising_a_failure():
     async def go():
-        started = asyncio.Event()
-        completed = False
-        calls = 0
+        release = asyncio.Event()
+        slow_done = False
 
+        async def fail():
+            raise StoreError("read failed")
+
+        async def slow():
+            nonlocal slow_done
+            await release.wait()
+            slow_done = True
+            return "ok"
+
+        runner = SimpleNamespace(parallel_reads=4)
+        task = asyncio.ensure_future(_ops._reads(runner, fail, slow))
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        assert not slow_done
+        release.set()
+        with pytest.raises(StoreError, match="read failed"):
+            await task
+        assert slow_done
+
+    run(go())
+
+
+def test_preferences_about_returns_current_edges_in_id_order():
+    async def go():
         async def nodes(ns, label, **kwargs):
-            return [{"id": "t:a"}] if label == "Entity" else []
+            return [{"id": "profile:p1"}]
 
         async def edges(ns, **kwargs):
-            nonlocal calls, completed
-            calls += 1
-            if calls == 1:
-                await asyncio.wait_for(started.wait(), 1)
-                raise StoreError("read failed")
-            if calls == 2:
-                started.set()
-                await asyncio.sleep(0)
-                completed = True
-            return []
+            return [
+                {
+                    "from_id": "profile:p1",
+                    "to_id": "person:x",
+                    "type": "VALUES",
+                    "props": {"id": "preference:z", "about_entity": "person:x"},
+                },
+                {
+                    "from_id": "profile:p1",
+                    "to_id": "person:x",
+                    "type": "VALUES",
+                    "props": {"id": "preference:a", "about_entity": "person:x"},
+                },
+            ]
 
-        runner = SimpleNamespace(parallel_reads=4, match_nodes=nodes, match_edges=edges)
-        with pytest.raises(StoreError, match="read failed"):
-            await _ops.delete_entities(runner, "failure", ["t:a"])
-        assert completed
-        assert calls == 3
+        runner = SimpleNamespace(match_nodes=nodes, match_edges=edges)
+        got = await _ops._preferences_about(runner, "ns", {"person:x", "person:y"})
+        assert [e["props"]["id"] for e in got] == ["preference:a", "preference:z"]
 
     run(go())

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { type GraphStore, HydraDBStore, SelfGraph, StoreError } from "../src/index.js";
-import { deleteEntities } from "../src/ops.js";
+import { independentReads, preferencesAbout } from "../src/ops.js";
 import type { GraphPrimitives } from "../src/protocols.js";
 import { forEachStore, type StoreSpec, uniqueNs } from "./helpers.js";
 
@@ -291,37 +291,60 @@ it("filters version reads after selecting sources", async () => {
   expect(batch).toContain("RETURN a.id AS source");
 });
 
-describe("parallel delete reads", () => {
-  it("finishes parallel delete reads before returning a failure", async () => {
-    let start!: () => void;
-    const started = new Promise<void>((resolve) => {
-      start = resolve;
+describe("parallel reads", () => {
+  it("waits for the whole group before raising a failure", async () => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
     });
-    let completed = false;
-    let calls = 0;
-    const runner = {
-      parallelReads: 4,
-      matchNodes: async (_ns: string, label: string) => (label === "Entity" ? [{ id: "t:a" }] : []),
-      matchEdges: async () => {
-        calls++;
-        if (calls === 1) {
-          await Promise.race([
-            started,
-            new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), 1000)),
-          ]);
-          throw new StoreError("read failed");
-        }
-        if (calls === 2) {
-          start();
-          await Promise.resolve();
-          completed = true;
-        }
-        return [];
+    let slowDone = false;
+    const runner = { parallelReads: 4 } as unknown as GraphPrimitives;
+    const task = independentReads(
+      runner,
+      async () => {
+        throw new StoreError("read failed");
       },
+      async () => {
+        await released;
+        slowDone = true;
+        return "ok";
+      },
+    );
+    const pending = Symbol("pending");
+    const raced = await Promise.race([
+      task.then(
+        () => "settled",
+        () => "settled",
+      ),
+      new Promise((resolve) => setTimeout(() => resolve(pending), 50)),
+    ]);
+    expect(raced).toBe(pending);
+    expect(slowDone).toBe(false);
+    release();
+    await expect(task).rejects.toThrow("read failed");
+    expect(slowDone).toBe(true);
+  });
+
+  it("returns current preference edges in id order", async () => {
+    const runner = {
+      matchNodes: async () => [{ id: "profile:p1" }],
+      matchEdges: async () => [
+        {
+          from_id: "profile:p1",
+          to_id: "person:x",
+          type: "VALUES",
+          props: { id: "preference:z", about_entity: "person:x" },
+        },
+        {
+          from_id: "profile:p1",
+          to_id: "person:x",
+          type: "VALUES",
+          props: { id: "preference:a", about_entity: "person:x" },
+        },
+      ],
     } as unknown as GraphPrimitives;
-    await expect(deleteEntities(runner, "failure", ["t:a"])).rejects.toThrow("read failed");
-    expect(completed).toBe(true);
-    expect(calls).toBe(3);
+    const got = await preferencesAbout(runner, "ns", new Set(["person:x", "person:y"]));
+    expect(got.map((e) => e.props.id)).toEqual(["preference:a", "preference:z"]);
   });
 });
 
