@@ -921,10 +921,7 @@ async def update_decision(
     event_time: str | None = _UNSET,
     clear: list[Literal[DECISION_CLEARABLE]] | None = None,  # type: ignore[valid-type]
 ) -> dict[str, Any]:
-    """Update fields of a decision trace in place; it keeps no version history. An omitted field keeps its
-    value; an explicit null clears actor_entity, summary, rationale, outcome_entity, or event_time (ISO 8601 or relative
-    such as 7d), and steps [] empties the steps. clear lists fields to clear the same way, alternative_entities and
-    steps to []."""
+    """Update a decision; None keeps fields. @param clear (list[str]): fields to clear. @return (dict): trace."""
     g = await _graph_handle()
     nullable = {
         "actor_entity": actor_entity,

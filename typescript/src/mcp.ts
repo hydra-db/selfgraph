@@ -808,7 +808,7 @@ export const TOOLS: Tool[] = [
     name: "update_decision",
     description:
       "Update fields of a decision trace in place; it keeps no version history. An omitted field keeps its " +
-      "value; an explicit null clears actor_entity, summary, rationale, outcome_entity, or event_time (ISO 8601 or relative such as 7d), " +
+      "value; null also keeps it. Use clear for actor_entity, summary, rationale, outcome_entity, or event_time (ISO 8601 or relative such as 7d), " +
       "and steps [] empties the steps. clear lists fields to clear the same way, alternative_entities and steps " +
       "to [].",
     input: {

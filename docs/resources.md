@@ -263,11 +263,13 @@ await graph.preferences.update("pref-id", clear=["strength", "about_entity"])
 
 ### Clearing fields
 
-| Method | `None` | `clear` accepts |
-|--------|--------|-----------------|
-| `preferences.update` | Keeps the field. | `strength`, `about_entity`, `event_time` |
-| `relations.update` | Keeps the field. | No `clear`. Remove properties with `remove_properties`. |
-| `decisions.update` | Clears the field. | `actor_entity`, `summary`, `rationale`, `outcome_entity`, `event_time` (set to `None`); `alternative_entities`, `steps` (set to an empty list) |
+On preferences, relations, and decisions, `None` (`null` in TypeScript) leaves a
+field unchanged. Use `clear=[...]` to remove values. Preferences accept
+`strength`, `about_entity`, and `event_time`. Decisions accept `actor_entity`,
+`summary`, `rationale`, `outcome_entity`, and `event_time`, plus
+`alternative_entities` and `steps` to empty those lists. Relations accept property
+keys; `remove_properties` remains a back-compatible alias for `clear`, and keys
+from both options are removed. Relation `update_many` accepts the same alias.
 
 Clearing a field that is not clearable, or setting and clearing one field, raises
 `ValidationError`.

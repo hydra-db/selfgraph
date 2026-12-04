@@ -5523,7 +5523,7 @@ export interface UpdateTraceFields {
 }
 
 /**
- * Update a decision trace in place, rewriting its structure; omitted fields keep their value and null clears one.
+ * Update a decision trace in place, rewriting its structure; omitted fields and null keep their values.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -5538,6 +5538,7 @@ export async function updateTrace(
   fields: UpdateTraceFields,
 ): Promise<DecisionTrace> {
   checkOptions("decisions.update", fields, DECISION_UPDATE_FIELDS);
+  fields = Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null));
   const cleared = requireClear("decisions.update", fields.clear ?? [], DECISION_CLEARABLE, { ...fields });
   requireChanges({ ...fields, clear: cleared.size ? cleared : undefined });
   await runner.lockNode(ns, L_TRACE, tid);

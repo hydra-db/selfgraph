@@ -5338,6 +5338,18 @@ export async function determinism(): Promise<object> {
   errors.push(
     await errorOf(() => graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 2 ** 53 })),
   );
+  const pref = await graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 0.5 });
+  const decision = await graph.decisions.create("Pick", { summary: "kept" });
+  const kept = [
+    (await graph.preferences.update(pref.id, { strength: null, properties: { x: 1 } })).strength,
+    (await graph.relations.update(relation.id, { event_time: null, set_properties: { x: 1 } })).properties.x,
+    (await graph.decisions.update(decision.id, { summary: null, title: "Picked" })).summary,
+  ];
+  const cleared = [
+    (await graph.preferences.update(pref.id, { clear: ["strength"] })).strength,
+    (await graph.relations.update(relation.id, { clear: ["x"] })).properties.x ?? null,
+    (await graph.decisions.update(decision.id, { clear: ["summary"] })).summary,
+  ];
   const parameter = await errorOf(() => graph.store.runCypher("RETURN $x AS x", { x: { 𐀀: [], "\ue000": {} } }));
   const embedding_texts: string[] = [];
   const embedder = {
@@ -5361,6 +5373,7 @@ export async function determinism(): Promise<object> {
   }
   const passage_scores = (await passages.search("chargeCard", { kinds: ["passage"] })).hits.map((hit) => hit.score);
   return {
+    resource_verbs: [kept, cleared],
     context,
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,

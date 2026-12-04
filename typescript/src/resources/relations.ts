@@ -37,6 +37,7 @@ export interface RelationListOptions {
 export interface RelationUpdateOptions {
   set_properties?: JsonObject | null;
   remove_properties?: readonly string[];
+  clear?: readonly string[];
   event_time?: DateTimeInput | null;
   evidence?: readonly EvidenceInput[] | null;
 }
@@ -60,6 +61,7 @@ const LIST_KEYS = keysOf<RelationListOptions>({
 const UPDATE_KEYS = keysOf<RelationUpdateOptions>({
   set_properties: true,
   remove_properties: true,
+  clear: true,
   event_time: true,
   evidence: true,
 });
@@ -306,9 +308,11 @@ export class Relations extends Resource {
  * @return (ops.UpdateRelationArgs): the parsed change.
  */
 function updateArgs(options: RelationUpdateOptions): ops.UpdateRelationArgs {
+  requireList("clear", options.clear === undefined ? [] : options.clear);
+  requireList("remove_properties", options.remove_properties === undefined ? [] : options.remove_properties);
   return {
     set_properties: options.set_properties ?? null,
-    remove_properties: options.remove_properties === undefined ? [] : options.remove_properties,
+    remove_properties: [...(options.remove_properties ?? []), ...(options.clear ?? [])],
     event_time: options.event_time ?? null,
     evidence: options.evidence == null ? null : parseEvidence(options.evidence),
   };

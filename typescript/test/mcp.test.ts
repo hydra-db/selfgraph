@@ -363,9 +363,14 @@ describe("MCP tools over Kuzu", () => {
     const decArgs = { title: "Join Acme", steps: [rel.id], summary: "s", rationale: "r", event_time: "2020-06-01" };
     const dec = await mcpOk("create_decision", decArgs);
     expect(dec.event_time).toMatch(/^2020-06-01/);
-    const kept = await mcpOk("update_decision", { id: dec.id, title: "Join Acme Inc" });
+    const kept = await mcpOk("update_decision", {
+      id: dec.id,
+      title: "Join Acme Inc",
+      summary: null,
+      event_time: null,
+    });
     expect([kept.summary, kept.rationale, kept.event_time.slice(0, 10)]).toEqual(["s", "r", "2020-06-01"]);
-    const cleared = await mcpOk("update_decision", { id: dec.id, summary: null, event_time: null });
+    const cleared = await mcpOk("update_decision", { id: dec.id, clear: ["summary", "event_time"] });
     expect([cleared.summary, cleared.rationale, cleared.event_time]).toEqual([null, "r", null]);
     expect((await mcpOk<{ steps: unknown[] }>("update_decision", { id: dec.id, steps: [] })).steps).toEqual([]);
     await mcpOk("update_decision", { id: dec.id, steps: [rel.id], rationale: "r2" });

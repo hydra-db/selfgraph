@@ -1067,7 +1067,7 @@ function suite(spec: StoreSpec) {
     const dec = (await graph.decisions.list({ actor_entity: "person:jane-doe" })).items[0]!;
     expect(dec.title).toBe("Pick HydraDB");
     const updated = await graph.decisions.update(dec.id, { status: "active", rationale: null });
-    expect(updated.rationale).toBeNull();
+    expect(updated.rationale).toBe(dec.rationale);
     expect(updated.created_at.getTime()).toBe(dec.created_at.getTime());
     const noop = await graph.decisions.update(dec.id, { status: "active" });
     expect(noop.updated_at.getTime()).toBe(updated.updated_at.getTime());
@@ -2908,7 +2908,7 @@ describe("property values", () => {
       rationale: null,
       event_time: "2024-03-01T00:00:00Z",
     });
-    expect([out.summary, out.rationale, out.title]).toEqual([null, null, "Join"]);
+    expect([out.summary, out.rationale, out.title]).toEqual([null, "r", "Join"]);
     await expect(g.decisions.update(dec.id, { clear: ["title"] })).rejects.toThrow(/cannot clear 'title'/);
     await expect(g.decisions.update(dec.id, { summary: "x", clear: ["summary"] })).rejects.toThrow(
       /cannot both set and clear 'summary'/,

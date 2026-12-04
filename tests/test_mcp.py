@@ -281,9 +281,9 @@ def test_event_time_and_metadata_reach_the_sdk_and_empty_updates_fail():
             )
         )
         assert dec["event_time"].startswith("2020-06-01")
-        kept = run(srv.update_decision(dec["id"], title="Join Acme Inc"))
+        kept = run(srv.update_decision(dec["id"], title="Join Acme Inc", summary=None, event_time=None))
         assert (kept["summary"], kept["rationale"], kept["event_time"][:10]) == ("s", "r", "2020-06-01")
-        cleared = run(srv.update_decision(dec["id"], summary=None, event_time=None))
+        cleared = run(srv.update_decision(dec["id"], clear=["summary", "event_time"]))
         assert (cleared["summary"], cleared["rationale"], cleared["event_time"]) == (None, "r", None)
         with pytest.raises(ValidationError, match="event_time"):
             run(srv.create_relation("person:jane", "KNOWS", "company:acme", event_time="not a date"))
@@ -350,8 +350,9 @@ def test_call_tool_arguments_results_and_errors(server):
         return await srv.get_decision(dec["id"])
 
     assert run(update({"title": "Pick it"}))["summary"] == "s"
-    got = run(update({"summary": None}))
-    assert (got["summary"], got["rationale"]) == (None, "r")
+    got = run(update({"title": "Pick again", "summary": None}))
+    assert (got["summary"], got["rationale"]) == ("s", "r")
+    assert run(update({"clear": ["summary"]}))["summary"] is None
     for tool, missing in (
         ("get_entity", "x:missing"),
         ("get_relation", "relation:missing"),

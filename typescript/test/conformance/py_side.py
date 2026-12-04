@@ -5106,6 +5106,18 @@ async def determinism():
         errors.append(
             await error_of(graph.preferences.create("person:ada", "choice", "machine:engine", strength=float(2**53)))
         )
+        pref = await graph.preferences.create("person:ada", "choice", "machine:engine", strength=0.5)
+        decision = await graph.decisions.create("Pick", summary="kept")
+        kept = [
+            (await graph.preferences.update(pref.id, strength=None, properties={"x": 1})).strength,
+            (await graph.relations.update(relation.id, event_time=None, set_properties={"x": 1})).properties["x"],
+            (await graph.decisions.update(decision.id, summary=None, title="Picked")).summary,
+        ]
+        cleared = [
+            (await graph.preferences.update(pref.id, clear=["strength"])).strength,
+            (await graph.relations.update(relation.id, clear=["x"])).properties.get("x"),
+            (await graph.decisions.update(decision.id, clear=["summary"])).summary,
+        ]
         parameter = await error_of(graph.store.run_cypher("RETURN $x AS x", {"x": {"𐀀": [], "\ue000": {}}}))
         embedder = Embedder()
         embedded = SelfGraph(store=graph.store, level="light", embedder=embedder)
@@ -5119,6 +5131,7 @@ async def determinism():
             await passages.insert.text(text, source_id=source)
         passage_scores = [hit.score for hit in (await passages.search("chargeCard", kinds=["passage"])).hits]
         return {
+            "resource_verbs": [kept, cleared],
             "context": context,
             "embedding_seeds": [[seed.id, seed.score] for seed in scores],
             "embedding_texts": embedder.texts,
