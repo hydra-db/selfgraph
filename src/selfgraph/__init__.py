@@ -18,7 +18,8 @@ from .errors import (
 )
 from .extraction import DEFAULT_PROMPTS, LLMExtractor, NERExtractor
 from .ids import decision_id, entity_id, normalize_rel_type, preference_id, profile_id, relation_id
-from .llm import build_llm_client
+from .llm import build_embedder, build_llm_client
+from .llm.tasks import EmbeddingTask, LLMTask, LLMTasks
 from .models import (
     AnswerabilityReport,
     Certification,
@@ -222,7 +223,11 @@ __all__ = [
     "LLMExtractor",
     "NERExtractor",
     "DEFAULT_PROMPTS",
+    "build_embedder",
     "build_llm_client",
+    "EmbeddingTask",
+    "LLMTask",
+    "LLMTasks",
     "entity_id",
     "relation_id",
     "preference_id",

@@ -79,6 +79,7 @@ import {
   syncAttributes,
 } from "../../src/internal/tracing.js";
 import { ALNUM_CLASS, DECIMAL_CLASS, LETTER_CLASS, lower, upper } from "../../src/internal/unicode.js";
+import { modelShorthand } from "../../src/llm/index.js";
 import { callTool, httpOptions, httpRefusal, isBlockedQuery, servedTools } from "../../src/mcp.js";
 import {
   EntityInput,
@@ -92,6 +93,7 @@ import { dumps } from "../../src/output.js";
 import { tokens } from "../../src/retrieval.js";
 import {
   buildLlm,
+  checkSettings,
   DEFAULT_SETTINGS,
   falkorCredentials,
   globPattern,
@@ -557,6 +559,20 @@ const LLM_SETTING_VALUES: Record<"timeout" | "concurrency", string[]> = {
   ],
 };
 
+function llmTaskSettings(): unknown[] {
+  return [
+    modelShorthand("provider/group/model"),
+    ...['{"entities":{"enabled":false}}', '{"seeds":{"enabled":"false"}}', '{"unknown":{}}'].map((value) => {
+      try {
+        return checkSettings({ ...DEFAULT_SETTINGS, store: "kuzu", llm_tasks: value }).llm_tasks;
+      } catch (exc) {
+        if (!(exc instanceof ValidationError)) throw exc;
+        return [exc.code, exc.field, exc.message];
+      }
+    }),
+  ];
+}
+
 /**
  * Parse the LLM timeout and concurrency settings from text.
  *
@@ -871,6 +887,7 @@ export function schemaWarnings(): {
   llm_prefix_errors: unknown[];
   deep_property_errors: unknown[];
   llm_setting_errors: unknown[];
+  llm_task_settings: unknown[];
   mcp_read_only: { settings: unknown[]; tools: string[] };
   iso_times: string[];
   relative_times: string[];
@@ -1107,6 +1124,7 @@ export function schemaWarnings(): {
     llm_prefix_errors: llmPrefixErrors(),
     deep_property_errors: deepPropertyErrors(),
     llm_setting_errors: llmSettingErrors(),
+    llm_task_settings: llmTaskSettings(),
     mcp_read_only: mcpReadOnly(),
     error_hints: HINTS,
     datetime_errors: ["0001-01-01T00:00:00+01:00", "9999-12-31T23:00:00-02:00"].map((text) => {

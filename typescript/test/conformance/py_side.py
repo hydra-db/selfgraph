@@ -70,6 +70,7 @@ from selfgraph.extraction.extractor import (
     _RelOut,
     _StepOut,
 )
+from selfgraph.llm.base import model_shorthand
 from selfgraph.mcp import server as mcp_server
 from selfgraph.models import PreferenceInput, RelationInput, validation_error
 from selfgraph.resources._common import encode_cursor
@@ -82,6 +83,7 @@ from selfgraph.runtime import (
     _llm_concurrency,
     _llm_timeout,
     _read_only,
+    check_settings,
     dumps,
     namespace_listing,
     parse_json,
@@ -493,6 +495,16 @@ LLM_SETTING_CASES = [
         "  ",
     ]
 ]
+
+
+def llm_task_settings():
+    result = [model_shorthand("provider/group/model").model_dump(include={"provider", "model"})]
+    for value in ('{"entities":{"enabled":false}}', '{"seeds":{"enabled":"false"}}', '{"unknown":{}}'):
+        try:
+            result.append(check_settings(GraphSettings(store="kuzu", llm_tasks=value)).llm_tasks)
+        except ValidationError as exc:
+            result.append([exc.code, exc.field, str(exc)])
+    return result
 
 
 def llm_setting_errors():
@@ -971,6 +983,7 @@ def schema_warnings():
         "llm_prefix_errors": llm_prefix_errors(),
         "deep_property_errors": deep_property_errors(),
         "llm_setting_errors": llm_setting_errors(),
+        "llm_task_settings": llm_task_settings(),
         "mcp_read_only": mcp_read_only(),
         "iso_times": iso_times(),
         "relative_times": relative_times(),
