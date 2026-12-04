@@ -231,6 +231,7 @@ class SelfGraph:
         self.decisions = Decisions(self)
         self.maintenance = Maintenance(self)
         self.insert = Insert(self)
+        self.content = self.insert
         self.code = Code(self)
 
     @property

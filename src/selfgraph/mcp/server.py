@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
+from types import FunctionType
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from weakref import WeakKeyDictionary
@@ -395,7 +396,8 @@ async def insert_text(
     replace_source: StrictBool = False,
     chunking: Chunking = "tokens",
 ) -> dict[str, Any]:
-    """Extract facts from text and merge them into the graph. Uses the configured LLM, or with none
+    """Extract and upsert facts from text; insert_text is a compatibility alias of upsert_text. Uses the
+    configured LLM, or with none
     configured falls back to a built-in LLM-free extractor (coarser). event_time (ISO 8601 or relative such as 7d) is
     the default valid time for what is extracted; metadata is stored on the source.
 
@@ -440,7 +442,7 @@ async def insert_facts(
     schema_mode: SchemaMode | None = None,
     placeholders: StrictBool = False,
 ) -> dict[str, Any]:
-    """Merge ready facts (entities/relations/preferences/decisions) in one call.
+    """Idempotently upsert ready facts; insert_facts is a compatibility alias of upsert_facts.
 
     Every write is an idempotent upsert keyed by deterministic id, so re-sending the
     same facts never duplicates data. Entity ids are 'type:name' (e.g. 'person:jane');
@@ -684,7 +686,8 @@ async def create_relation(
     contradiction: ContradictionMode | None = None,
     evidence: list[dict] | None = None,
 ) -> dict[str, Any]:
-    """Create a directed, versioned relationship between two entities. from_entity and
+    """Create a relation; fail if its current id exists, except a retired relation is reasserted. Use
+    upsert_facts for idempotent upserts. from_entity and
     to_entity are existing entity ids ('type:name'); create the entities first. The type
     normalizes to UPPER_SNAKE, so 'works at' and 'WORKS_AT' are the same relation.
     event_time (ISO 8601 or relative such as 7d) is when the fact became true. Creating a relation a contradiction
@@ -803,7 +806,8 @@ async def create_preference(
     properties: dict | None = None,
     event_time: str | None = None,
 ) -> dict[str, Any]:
-    """Record that an entity prefers or avoids a value (stance: preference|disinterest).
+    """Create a preference; fail if its id exists. Use upsert_facts for idempotent upserts. Stance:
+    preference|disinterest.
     Omit id to derive one; a manual id must start with 'preference:'. event_time (ISO 8601 or relative such as 7d)
     is when the preference became true."""
     g = await _graph_handle()
@@ -888,7 +892,8 @@ async def create_decision(
     status: Status = "completed",
     event_time: str | None = None,
 ) -> dict[str, Any]:
-    """Record a decision trace. steps (optional, default empty) are ids of relations that already exist (relation:...,
+    """Create a decision trace; fail if its id exists. Use upsert_facts for idempotent upserts. steps (optional,
+    default empty) are ids of relations that already exist (relation:...,
     from create_relation or list_relations), in order; they are the path that led to the outcome.
     event_time (ISO 8601 or relative such as 7d) is when the decision was made."""
     g = await _graph_handle()
@@ -1234,6 +1239,17 @@ async def graph_diff(
     return to_jsonable(timeline_view(result) if timeline else result)
 
 
+def _upsert_alias(original, name):
+    """Alias a tool. @param original (Callable): tool. @param name (str): name. @return (Callable): alias."""
+    alias = FunctionType(original.__code__, original.__globals__, name, original.__defaults__)
+    alias.__annotations__ = original.__annotations__
+    alias.__doc__ = original.__doc__
+    return alias
+
+
+upsert_text = _upsert_alias(insert_text, "upsert_text")
+upsert_facts = _upsert_alias(insert_facts, "upsert_facts")
+
 TOOLS = [
     check_readiness,
     check_answerable,
@@ -1292,6 +1308,8 @@ TOOLS = [
 ]
 
 
+TOOLS.extend([upsert_text, upsert_facts])
+
 _READ_ONLY = frozenset(
     {
         "graph_diff",
@@ -1319,6 +1337,7 @@ _DESTRUCTIVE = frozenset(
 _IDEMPOTENT = frozenset(
     {
         "insert_facts",
+        "upsert_facts",
         "index_code",
         "sync_folder",
         "maintenance_prune",

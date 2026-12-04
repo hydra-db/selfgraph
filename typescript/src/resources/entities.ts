@@ -56,7 +56,7 @@ const FIND_KEYS = keysOf<EntityFindOptions>({ external_id: true, type: true, fuz
 
 export class Entities extends Resource {
   /**
-   * Create one entity, deriving its id as type:name unless options.id is given.
+   * Create one entity; fail if its id exists, except a placeholder is filled. Use content.upsert_facts for idempotent upserts.
    *
    * A placeholder with the same id becomes this entity, keeping its relations.
    *

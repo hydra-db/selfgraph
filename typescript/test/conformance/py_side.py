@@ -1848,7 +1848,7 @@ async def kuzu_read_only():
     root = tempfile.mkdtemp(prefix="sg-conf-ro-")
     path = os.path.join(root, "g.kuzu")
     async with SelfGraph(store=KuzuStore(path)) as graph:
-        await graph.insert.facts(
+        await graph.content.upsert_facts(
             {
                 "entities": [
                     {"id": "person:ann", "type": "Person", "name": "Ann"},

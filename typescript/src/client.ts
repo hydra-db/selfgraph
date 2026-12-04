@@ -175,6 +175,7 @@ export class SelfGraph {
   readonly decisions: Decisions;
   readonly maintenance: Maintenance;
   readonly insert: Insert;
+  readonly content: Insert;
   readonly code: Code;
   readonly schema: ParsedSchema | null;
   private readonly graph: GraphAccess;
@@ -261,6 +262,7 @@ export class SelfGraph {
       prompts,
       extractor,
     });
+    this.content = this.insert;
     this.code = new Code(this.graph, this.insert);
   }
 

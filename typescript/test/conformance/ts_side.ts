@@ -2472,7 +2472,7 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
     ),
     mcp_http_refusals: HTTP_REQUESTS.map(([headers, loopback, token]) => httpRefusal(headers, loopback, token)),
     proto_value_type: await errorOf(() =>
-      graph.insert.facts({
+      graph.content.upsert_facts({
         entities: [{ type: "Person", name: "Proto", external_ids: JSON.parse('{"__proto__":1}') }],
       }),
     ),

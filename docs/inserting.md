@@ -458,3 +458,14 @@ closest valid key (see [Errors](errors.md#messages)):
 ```text
 unknown key 'nmae' in facts.entities[0]; did you mean 'name'?
 ```
+
+Use `graph.content.upsert_text(text)` to extract and upsert text and
+`graph.content.upsert_facts(facts)` for idempotent ready-fact upserts in either SDK.
+`graph.insert.text` and `graph.insert.facts` remain compatibility aliases.
+The CLI uses `selfgraph upsert text` and `selfgraph upsert facts`, with `insert`
+as a compatibility alias. MCP exposes `upsert_text` and `upsert_facts`, keeping
+`insert_text` and `insert_facts` as compatibility aliases.
+
+`create` fails when the id exists. Entity creation fills a placeholder, and
+relation creation reasserts a retired relation as a new version. Use the facts
+upsert path for retryable writes with deterministic ids.

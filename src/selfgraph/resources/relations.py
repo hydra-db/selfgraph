@@ -29,7 +29,8 @@ class Relations(Resource):
         placeholders: bool = False,
         **options: Any,
     ) -> Relation:
-        """Create a relation, or reassert one a contradiction invalidated, as a new current version.
+        """Create a relation; fail if its current id exists, except a retired relation is reasserted. Use
+        content.upsert_facts for idempotent upserts.
 
         A reassertion carries exactly the given properties and logs a "relation_reasserted" warning naming the
         retired revision. With placeholders, an endpoint the graph does not hold is stored as a placeholder entity
