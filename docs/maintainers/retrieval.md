@@ -1,0 +1,58 @@
+# Retrieval internals
+
+Scoring, ordering, and cost details for maintaining retrieval across the SDKs.
+See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
+
+## Scoring and assembly
+
+1. **Seed.** The query is split into Unicode words, NFC-normalized and
+   casefolded, with stopwords and possessive or contraction endings dropped.
+   Every entity is scored with BM25 plus a grep boost: a term that is a substring of the entity's text adds to its score.
+   BM25 uses `k1=0.5` and `b=0.65`, rounds every score to nine decimal places so
+   Python and TypeScript select and report identical values, and ignores a plain
+   plural ending, the same way `check_answerable` does, so
+   `engineers` seeds an `Engineer` and `payments` seeds `Payment API`. A final
+   `s` always reads as a plural, so `Hans` also matches `Han`. ASCII
+   terms need three or more characters for the boost; other scripts count at any
+   length. The score is divided by the log of the entity's distinct sources, so a
+   generic entity does not crowd out a specific one. Ties go to the higher
+   [decay](../maintenance.md#decay) `relevance`, then the lower id. A one-character
+   word, stopwords included, also seeds an entity whose whole name equals it,
+   ignoring case. The top `k` entities become seeds.
+2. **Traverse.** Current relations are walked in BFS or DFS order up to `depth`
+   hops. This collects up to `max_nodes` entities and the relations among them.
+   With `ppr`, BFS collects up to four times `max_nodes` candidates (at most
+   5000). Personalized PageRank then ranks them, restarting at the seeds in
+   proportion to their scores and weighting edges by their sources. The top
+   `max_nodes` are kept.
+3. **Assemble.** Passages, relations, preferences, decisions, and entities are
+   written nearest or highest-ranked first. Passages are scored across every
+   source behind the collected entities: a chunk ranks by BM25 over its text
+   and section, ignoring a plain plural ending and splitting code words, then
+   by the nearest entity that cites its
+   source and the chunk id. Passages that share the same section and text count
+   once in the corpus; the same text under a different section counts separately.
+   The best six distinct chunks are kept, and take at most 60% of the budget.
+   The context never exceeds `budget_tokens`.
+   The first relation, preference, decision, or entity line that does not fit
+   ends the context, so a farther line never takes the place of a nearer one.
+   When even the first line does not fit, it is cut to the longest prefix that
+   fits. The budget trims only the context. The subgraph is bounded by
+   `max_nodes`. Among relations equally close to the query, certified ones come
+   first.
+
+**Cost.** Seeding scores every entity, with no cap. It reads entities in
+id-ordered pages twice per query, once for the BM25 corpus statistics and once to
+score, and keeps only the best `k` in memory. Cost grows linearly with the graph.
+Passages read the chunks of every source behind the collected entities twice,
+a batch of source versions per query, once for corpus statistics and once to
+score. They retain one digest per distinct passage for the statistics and only
+the best six passage texts when scoring. That cost
+grows linearly with the number of those sources.
+
+**Seeding limits.**
+
+- It does not fold diacritics: `Zoe` misses `Zoë`.
+- A query of only stopwords finds no seeds.
+- Any query word of three or more letters that is a substring of a name seeds it:
+  `Dan works` seeds `Carol Danvers`.

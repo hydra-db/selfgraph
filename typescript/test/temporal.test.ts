@@ -786,7 +786,8 @@ function suite(spec: StoreSpec): void {
 
     expect((await g.retrieve("Orchid", { k: 1 })).seeds[0]!.id).toBe("project:orchid-west");
     const replay = await g.retrieve("Orchid", { known_at: cutoff, k: 1 });
-    expect(replay.seeds).toEqual(before.seeds);
+    expect(replay.seeds.map((s) => [s.id, s.score])).toEqual(before.seeds.map((s) => [s.id, s.score]));
+    expect(replay.seeds.map((s) => s.entity!.source_count)).toEqual([1]);
     expect(Object.fromEntries(replay.subgraph.entities.map((e) => [e.id, e.source_count]))).toEqual({
       "project:orchid-east": 1,
       "project:orchid-west": 1,
@@ -1251,8 +1252,10 @@ function suite(spec: StoreSpec): void {
       await insert(g, [annAt("globex", 2022)]);
       const learned = await instant();
       const moved = await backdate(g, GLOBEX, annAt("globex", 2019));
-      if (!("warnings" in moved))
+      if ("id" in moved) {
         expect([moved.id, moved.is_current, moved.invalidated_by]).toEqual([GLOBEX, false, ACME]);
+        expect(moved.warnings).toEqual([]);
+      }
       const [acme, old] = await g.relations.versions(ACME);
       const [globex] = await g.relations.versions(GLOBEX);
       expect([acme!.is_current, acme!.revision, acme!.event_time, acme!.invalidated_by]).toEqual([

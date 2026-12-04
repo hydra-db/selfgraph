@@ -983,7 +983,7 @@ describe("LLM extraction through the AI SDK", () => {
 
   it("rejects an unknown provider, config key, or llm shape when built, and checks a client's output", async () => {
     for (const [config, error] of [
-      [{ provider: "nonesuch", model: "x" }, /^unknown LLM provider 'nonesuch': use one of anthropic, /],
+      [{ provider: "nonesuch", model: "x" }, /^unknown LLM provider 'nonesuch': use a supported provider/],
       [{ provider: "opnai", model: "x" }, /; did you mean 'openai'\?$/],
       [{ provider: "nope", model: "x" }, /^(?!.*did you mean).*$/s],
       [{ provider: "openai", model: "m", concurrency: 0 }, ValidationError],

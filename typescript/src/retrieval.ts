@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type GraphAccess, rerankTier, seedTier } from "./access.js";
 import { loadTokenizer } from "./chunking.js";
 import {
@@ -19,7 +20,9 @@ import {
   L_ENTITY,
   L_EVIDENCE,
   L_PROFILE,
+  L_SOURCE,
   L_SOURCE_VERSION,
+  L_TRACE,
   preferenceEdgeType,
   R_HAS_CHUNK,
 } from "./labels.js";
@@ -51,6 +54,39 @@ import { decodeEntity } from "./serde.js";
 import { definitionIndex, expandTokens, groundedTerms, schemaForms, stem } from "./terms.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
 import { checkOptions, keysOf, requireBool, requireInt, requireList, typeName } from "./validate.js";
+
+const PARTIAL = new AsyncLocalStorage<boolean[]>();
+
+/**
+ * Record that a store cut an edge read short, so the retrieve, neighbors, impact, or findPath running it says so.
+ *
+ * @return (void): nothing.
+ */
+export function markPartial(): void {
+  PARTIAL.getStore()?.push(true);
+}
+
+/**
+ * Run a read with a fresh partial flag, and set truncated on its result when a store marked one of its reads partial.
+ *
+ * @param read (() => Promise<T>): the read, returning a result with a truncated field.
+ * @return (Promise<T>): the result.
+ */
+async function flagsPartial<T extends { truncated?: boolean }>(read: () => Promise<T>): Promise<T> {
+  const flags: boolean[] = [];
+  const result = await PARTIAL.run(flags, read);
+  if (flags.length) result.truncated = true;
+  return result;
+}
+
+/** Explain an empty read. @param store (GraphPrimitives): reader. @param ns (string): namespace. @param fallback (string): populated reason. @return (Promise<string>): reason. */
+async function emptyReason(store: GraphPrimitives, ns: string, fallback: string): Promise<string> {
+  if (store.seedCandidates) return fallback;
+  const counts = await Promise.all(
+    [L_ENTITY, L_SOURCE, L_TRACE].map((label) => store.matchNodes(ns, label, { limit: 1 })),
+  );
+  return counts.some((rows) => rows.length > 0) ? fallback : "empty_graph";
+}
 
 export const STOPWORDS = new Set(
   (
@@ -468,7 +504,8 @@ async function scanSeeds(
   let firstDocs: EntityDoc[] | null = null;
   let pagesRead = 0;
   let queryStems: Set<string> = new Set();
-  for await (const page of entityPages(store, ns, asOf, valid, keep)) {
+  const terms = new Set([...queryTokens, ...exact]);
+  for await (const page of entityPages(store, ns, asOf, valid, keep, terms)) {
     let docs: EntityDoc[] | null;
     [stats, docs] = seedCorpus(page, queryTokens, stats, kept !== null);
     pagesRead += 1;
@@ -485,7 +522,8 @@ async function scanSeeds(
   const retained = kept;
   async function* scored(): AsyncGenerator<[Entity[], EntityDoc[] | null]> {
     if (pagesRead === 1) yield [first, firstDocs];
-    else if (retained === null) for await (const page of entityPages(store, ns, asOf, valid, keep)) yield [page, null];
+    else if (retained === null)
+      for await (const page of entityPages(store, ns, asOf, valid, keep, terms)) yield [page, null];
     else if (retained[0].length) yield [retained[0].map(([entity]) => entity), retained[0].map(([, doc]) => doc)];
   }
   let best: Array<[Entity, number]> = [];
@@ -499,11 +537,14 @@ async function scanSeeds(
 /**
  * Stream every entity in id-ordered pages, keeping only those visible at asOf when it is set.
  *
+ * A store with a seedCandidates(ns, terms) read gives the one page of entities whose names hold a query word.
+ *
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace to read.
  * @param asOf (AsOf | null): keep only the entities visible at this time, or null for all.
  * @param valid (Preference[] | null): the preference versions valid at asOf.
  * @param keep (((e: Entity) => boolean) | null): keep only the entities it accepts, or null for all.
+ * @param terms (Set<string> | null): the query words, for a store that reads seed candidates by name.
  * @return (AsyncGenerator<Entity[]>): the pages.
  */
 async function* entityPages(
@@ -512,11 +553,16 @@ async function* entityPages(
   asOf: ops.AsOf | null,
   valid: Preference[] | null,
   keep: ((e: Entity) => boolean) | null = null,
+  terms: Set<string> | null = null,
 ): AsyncGenerator<Entity[]> {
-  for await (let page of ops.keyset(
-    (after, limit) => ops.listEntities(store, ns, { skip: 0, limit, after }),
-    SEED_PAGE,
-  )) {
+  const pages = store.seedCandidates
+    ? onePage(
+        (await store.seedCandidates(ns, [...(terms ?? [])].sort(comparePy)))
+          .map(decodeEntity)
+          .sort((a, b) => comparePy(a.id, b.id)),
+      )
+    : ops.keyset((after, limit) => ops.listEntities(store, ns, { skip: 0, limit, after }), SEED_PAGE);
+  for await (let page of pages) {
     if (keep !== null) page = page.filter(keep);
     if (asOf === null || valid === null) {
       yield page;
@@ -525,6 +571,16 @@ async function* entityPages(
     const visible = await visibleAt(store, ns, page, asOf, valid);
     yield page.filter((e) => visible.has(e.id));
   }
+}
+
+/**
+ * Yield one page when it holds anything.
+ *
+ * @param page (Entity[]): the page.
+ * @return (AsyncGenerator<Entity[]>): the page, or nothing.
+ */
+async function* onePage(page: Entity[]): AsyncGenerator<Entity[]> {
+  if (page.length) yield page;
 }
 
 /**
@@ -591,7 +647,8 @@ async function embeddingSeeds(
   const [target] = await embed(embedder, [query]);
   const key = (eid: string): string => JSON.stringify([ns, eid]);
   let best: Array<[Entity, number]> = [];
-  for await (const page of entityPages(store, ns, asOf, valid, keep)) {
+  const terms = new Set([...tokens(query), ...shortTokens(query)]);
+  for await (const page of entityPages(store, ns, asOf, valid, keep, terms)) {
     const texts = new Map(page.map((e) => [e.id, entityText(e)]));
     const found = new Map<string, number[]>();
     for (const e of page) {
@@ -1477,7 +1534,7 @@ export async function retrieve(
   const opts = { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, numbered, rerank };
   const { context_format: format = "prompt" } = options;
   validateContextFormat(format);
-  const result = await graph.read((store, ns) => run(graph, store, ns, query, opts));
+  const result = await flagsPartial(() => graph.read((store, ns) => run(graph, store, ns, query, opts)));
   result.context = renderContext(
     format,
     { subgraph: result.subgraph, records: result.context_records },
@@ -1641,10 +1698,16 @@ async function run(
   );
   const evidence = records.flatMap(({ n, kind, id, text }) => (n === null ? [] : [{ n, kind, id, text }]));
 
+  const reason = context
+    ? null
+    : !seedsScored.length
+      ? await emptyReason(store, ns, "no_seeds_matched")
+      : "no_visible_context";
   return {
+    reason,
     query: query ?? "",
     strategy,
-    seeds: seedsScored.map(([e, score]) => ({ id: e.id, score })),
+    seeds: seedsScored.map(([e, score]) => ({ id: e.id, score, entity: e })),
     subgraph,
     context,
     tiers: { seeds: seeded, traversal: strategy, rerank },
@@ -1799,7 +1862,12 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
       hits = hits.map((h, i) => ({ ...h, score: scores[i]! }));
     }
     hits.sort((a, b) => b.score - a.score || comparePy(a.id, b.id));
-    return { query, hits: hits.slice(0, k), tiers: { seeds: tier, rerank } };
+    return {
+      query,
+      hits: hits.slice(0, k),
+      tiers: { seeds: tier, rerank },
+      reason: hits.length ? null : await emptyReason(store, ns, "no_matches"),
+    };
   });
 }
 
@@ -2035,17 +2103,19 @@ export async function listNeighbors(
   requireInt("limit", limit);
   if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
   const asOf = ops.parseAsOf(options.as_of, options.known_at);
-  return graph.read(async (store, ns) => {
-    const start = await endpoint(store, ns, eid);
-    const { entities, dist, walked, truncated } = await walk(store, ns, start, depth, direction, types, limit, asOf);
-    const [first, ...rest] = entities;
-    return {
-      start: first!,
-      neighbors: rest.map((entity) => ({ entity, distance: dist.get(entity.id)! })),
-      relations: within(walked.values(), dist).sort((a, b) => comparePy(a.id, b.id)),
-      truncated,
-    };
-  });
+  return flagsPartial(() =>
+    graph.read(async (store, ns) => {
+      const start = await endpoint(store, ns, eid);
+      const { entities, dist, walked, truncated } = await walk(store, ns, start, depth, direction, types, limit, asOf);
+      const [first, ...rest] = entities;
+      return {
+        start: first!,
+        neighbors: rest.map((entity) => ({ entity, distance: dist.get(entity.id)! })),
+        relations: within(walked.values(), dist).sort((a, b) => comparePy(a.id, b.id)),
+        truncated,
+      };
+    }),
+  );
 }
 
 export const IMPACT_TYPES = ["CALLS", "CONSTRUCTS"] as const;
@@ -2099,24 +2169,28 @@ export async function codeImpact(
   requireInt("limit", limit);
   if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
   const asOf = ops.parseAsOf(options.as_of, options.known_at);
-  return graph.read(async (store, ns) => {
-    const start = await endpoint(store, ns, eid);
-    const { entities, dist, via, truncated } = await walk(store, ns, start, maxDepth, direction, types, limit, asOf);
-    const [first, ...rest] = entities;
-    return {
-      start: first!,
-      reached: rest.map((entity) => ({ entity, distance: dist.get(entity.id)!, via: via.get(entity.id)! })),
-      truncated,
-    };
-  });
+  return flagsPartial(() =>
+    graph.read(async (store, ns) => {
+      const start = await endpoint(store, ns, eid);
+      const { entities, dist, via, truncated } = await walk(store, ns, start, maxDepth, direction, types, limit, asOf);
+      const [first, ...rest] = entities;
+      return {
+        start: first!,
+        reached: rest.map((entity) => ({ entity, distance: dist.get(entity.id)!, via: via.get(entity.id)! })),
+        truncated,
+      };
+    }),
+  );
 }
 
 /**
  * Pick the shortest path two meeting searches found, taking the lowest entity id, then relation id, at each step.
  *
+ * The path runs through the entities both searches reached with the least total distance, so it holds even when a
+ * store cut one side's read short and the two searches met before their last levels.
+ *
  * @param source (string): the start entity id.
  * @param reached ([Map<string, number>, Map<string, number>]): each entity's distance from the start and from the end.
- * @param hops ([number, number]): how many levels the search from each end walked.
  * @param relations (Map<string, Relation>): every relation the searches followed, by id.
  * @param direction (Direction): the way the path travels: "out", "in", or "both".
  * @return (Step[]): each step's relation, "out" or "in", and the entity it reaches.
@@ -2124,13 +2198,15 @@ export async function codeImpact(
 function trace(
   source: string,
   reached: [Map<string, number>, Map<string, number>],
-  hops: [number, number],
   relations: Map<string, Relation>,
   direction: Direction,
 ): Step[] {
   const [forward, backward] = reached;
-  const middle = hops[0];
-  const length = hops[0] + hops[1];
+  let [length, middle] = [Number.POSITIVE_INFINITY, 0];
+  for (const [n, d] of forward) {
+    const total = d + (backward.get(n) ?? Number.POSITIVE_INFINITY);
+    if (total < length || (total === length && d > middle)) [length, middle] = [total, d];
+  }
   const travel = new Map<string, Array<[string, Relation, "out" | "in"]>>();
   const add = (from: string, to: string, rel: Relation, way: "out" | "in") => {
     const list = travel.get(from) ?? [];
@@ -2142,7 +2218,7 @@ function trace(
     if (direction !== "out") add(rel.to_entity, rel.from_entity, rel, "in");
   }
   const atLevel = (d: number) => [...forward].filter(([, x]) => x === d).map(([n]) => n);
-  const onPath = new Map([[middle, new Set(atLevel(middle).filter((n) => backward.get(n) === hops[1]))]]);
+  const onPath = new Map([[middle, new Set(atLevel(middle).filter((n) => backward.get(n) === length - middle))]]);
   for (let i = middle - 1; i >= 0; i--) {
     const after = onPath.get(i + 1) ?? new Set<string>();
     onPath.set(i, new Set(atLevel(i).filter((n) => (travel.get(n) ?? []).some(([o]) => after.has(o)))));
@@ -2211,7 +2287,7 @@ async function shortest(
       }
     }
     frontier[side] = following;
-    if (following.some((n) => other.has(n))) return trace(source, reached, hops, relations, direction);
+    if (following.some((n) => other.has(n))) return trace(source, reached, relations, direction);
   }
   return null;
 }
@@ -2239,30 +2315,32 @@ export async function findPath(
   const direction = options.direction ?? PATH_DEFAULTS.direction;
   const types = followed(direction, options.types ?? null, graph.schema);
   const asOf = ops.parseAsOf(options.as_of, options.known_at);
-  return graph.read(async (store, ns) => {
-    const start = await endpoint(store, ns, source);
-    const end = await endpoint(store, ns, target);
-    const path = await shortest(store, ns, start.id, end.id, maxDepth, direction, types, asOf);
-    const known = new Map([
-      [start.id, start],
-      [end.id, end],
-    ]);
-    await load(
-      store,
-      ns,
-      known,
-      (path ?? []).map(([, , eid]) => eid),
-    );
-    let entities = [...known.values()];
-    if (asOf?.known) entities = await ops.withKnownSources(store, ns, entities, asOf.known);
-    const found = new Map(entities.map((e) => [e.id, e]));
-    return {
-      start: found.get(start.id)!,
-      end: found.get(end.id)!,
-      found: path !== null,
-      steps: (path ?? []).map(([relation, way, eid]) => ({ relation, direction: way, entity: found.get(eid)! })),
-    };
-  });
+  return flagsPartial<PathResult>(() =>
+    graph.read(async (store, ns) => {
+      const start = await endpoint(store, ns, source);
+      const end = await endpoint(store, ns, target);
+      const path = await shortest(store, ns, start.id, end.id, maxDepth, direction, types, asOf);
+      const known = new Map([
+        [start.id, start],
+        [end.id, end],
+      ]);
+      await load(
+        store,
+        ns,
+        known,
+        (path ?? []).map(([, , eid]) => eid),
+      );
+      let entities = [...known.values()];
+      if (asOf?.known) entities = await ops.withKnownSources(store, ns, entities, asOf.known);
+      const found = new Map(entities.map((e) => [e.id, e]));
+      return {
+        start: found.get(start.id)!,
+        end: found.get(end.id)!,
+        found: path !== null,
+        steps: (path ?? []).map(([relation, way, eid]) => ({ relation, direction: way, entity: found.get(eid)! })),
+      };
+    }),
+  );
 }
 
 /**

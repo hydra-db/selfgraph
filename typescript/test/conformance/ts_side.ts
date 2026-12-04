@@ -27,14 +27,25 @@ import { resolve } from "../../src/code/resolve.js";
 import { diffTimeline } from "../../src/diff.js";
 import {
   connectionReason,
+  graphUnavailable,
   HINTS,
   internalError,
   maskUri,
+  readOnlyStore,
   redactUri,
   redactUris,
   surfaceHint,
+  unsupportedRead,
 } from "../../src/errors.js";
-import { assembleExtraction, lenientTime, type RawPreference } from "../../src/extraction/extractor.js";
+import {
+  assembleExtraction,
+  DecisionOut,
+  lenientTime,
+  PreferenceOut,
+  type RawPreference,
+  RelationOut,
+  StepOut,
+} from "../../src/extraction/extractor.js";
 import type {
   DuplicateEntitiesOptions,
   EntityMatch,
@@ -59,6 +70,7 @@ import {
   NotFoundError,
   neighborsDot,
   neighborsMermaid,
+  PgHydraDBStore,
   SelfGraph,
   SelfGraphError,
   toJsonable,
@@ -66,7 +78,7 @@ import {
   toOssie,
   ValidationError,
 } from "../../src/index.js";
-import { hookBlock, mergeHook } from "../../src/install.js";
+import { applyChanges, hookBlock, mergeHook, planInstall } from "../../src/install.js";
 import { casefold } from "../../src/internal/casefold.js";
 import { setLogger } from "../../src/internal/log.js";
 import { comparePy } from "../../src/internal/py.js";
@@ -84,6 +96,7 @@ import {
   EntityInput,
   Extraction,
   type InsertWarning,
+  LLMConfig,
   PreferenceInput,
   parseOrThrow,
   RelationInput,
@@ -92,6 +105,7 @@ import { dumps } from "../../src/output.js";
 import { tokens } from "../../src/retrieval.js";
 import {
   buildLlm,
+  checkSettings,
   DEFAULT_SETTINGS,
   falkorCredentials,
   globPattern,
@@ -102,6 +116,7 @@ import {
   readOnlySetting,
   SYNC_GLOBS,
   scanFolder,
+  settingsFromEnv,
   syncFiles,
 } from "../../src/runtime.js";
 import { Schema, validateAgainstSchema } from "../../src/schema.js";
@@ -459,6 +474,42 @@ const LLM_PREFIX_CASES: Array<[string, string]> = [
   ["anthropic", "gemini/x"],
   ["gemini", "google/x"],
 ];
+
+/** Validate provider fields at config construction. @return (unknown[]): error codes and fields. */
+function llmConfigErrors(): unknown[] {
+  return ["nonesuch", "NONEsuch"].map((provider) => {
+    try {
+      LLMConfig.parse({ provider, model: "m" });
+      return null;
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      return [error.code, error.field];
+    }
+  });
+}
+
+/** Parse canonical and legacy client endpoint fields. @return (unknown[]): resolved endpoint values. */
+function llmEndpointAliases(): unknown[] {
+  return [false, true].map((legacy) => {
+    const link = legacy ? { from_name: "Ann", to_name: "Acme" } : { from_entity: "Ann", to_entity: "Acme" };
+    const pref = legacy ? { subject_name: "Ann", value_name: "Tea" } : { subject_entity: "Ann", value_entity: "Tea" };
+    const dec = legacy ? { actor_name: "Ann", outcome_name: "Tea" } : { actor_entity: "Ann", outcome_entity: "Tea" };
+    const relation = RelationOut.parse({ type: "WORKS_AT", ...link });
+    const step = StepOut.parse({ type: "WORKS_AT", ...link });
+    const preference = PreferenceOut.parse({ key: "drink", ...pref });
+    const decision = DecisionOut.parse({ title: "Choose tea", ...dec });
+    return [
+      relation.from_entity,
+      relation.to_entity,
+      step.from_entity,
+      step.to_entity,
+      preference.subject_entity,
+      preference.value_entity,
+      decision.actor_entity,
+      decision.outcome_entity,
+    ];
+  });
+}
 
 /**
  * Build the LLM from provider and model settings whose prefixes conflict or match.
@@ -858,6 +909,7 @@ export function schemaWarnings(): {
   endpoint_types: unknown[];
   tables: unknown;
   tables_errors: string[];
+  entity_type_from_id: unknown;
   qualified_tables: unknown;
   term_forms: unknown;
   terms: unknown[];
@@ -869,6 +921,8 @@ export function schemaWarnings(): {
   datetime_errors: string[];
   falkor_credentials: unknown[];
   llm_prefix_errors: unknown[];
+  llm_config_errors: unknown[];
+  llm_endpoint_aliases: unknown[];
   deep_property_errors: unknown[];
   llm_setting_errors: unknown[];
   mcp_read_only: { settings: unknown[]; tools: string[] };
@@ -1080,6 +1134,7 @@ export function schemaWarnings(): {
     ),
     tables: toJsonable(fromTables(TABLES, { name: "sales" })),
     tables_errors: tablesReferenceErrors(),
+    entity_type_from_id: toJsonable(Extraction.parse({ entities: [{ id: "Person:Jane Doe", name: "Jane Doe" }] })),
     qualified_tables: toJsonable(fromTables([{ name: "sales.users" }, { name: "support.users" }])),
     neo4j_dropped: neo4jExportWarnings(),
     ossie: ossieExport(),
@@ -1105,6 +1160,8 @@ export function schemaWarnings(): {
     terms: TERM_QUESTIONS.map((q) => [...expandTokens(tokens(q), terms, tokens)].sort(comparePy)),
     falkor_credentials: falkorCredentialCases(),
     llm_prefix_errors: llmPrefixErrors(),
+    llm_config_errors: llmConfigErrors(),
+    llm_endpoint_aliases: llmEndpointAliases(),
     deep_property_errors: deepPropertyErrors(),
     llm_setting_errors: llmSettingErrors(),
     mcp_read_only: mcpReadOnly(),
@@ -1216,7 +1273,12 @@ const HOOK_TEXTS = [null, "", "#!/bin/sh\necho mine", "#!/bin/bash\n\necho one\n
  *
  * @return ({ blocks: string[]; merged: Array<Array<string | null>> }): the blocks per argument set, and each script merged with a block, a new block, and none.
  */
-export function codeHooks(): { blocks: string[]; merged: Array<Array<string | null>> } {
+export function codeHooks(): {
+  blocks: string[];
+  merged: Array<Array<string | null>>;
+  skill: Record<string, string> | undefined;
+  install: unknown;
+} {
   const blocks = [
     hookBlock(["selfgraph"], {}, [], ""),
     hookBlock(["npx", "--no", "@hydradb/selfgraph"], HOOK_SETTINGS, ["src", "a b", "-x", "caf\u00e9"], "app/sub"),
@@ -1227,7 +1289,60 @@ export function codeHooks(): { blocks: string[]; merged: Array<Array<string | nu
     const second = mergeHook(first, blocks[1]!);
     return [first, second, mergeHook(second, blocks[1]!), mergeHook(second, null), mergeHook(text, null)];
   });
-  return { blocks, merged };
+  const temp = mkdtempSync(join(tmpdir(), "sg-conf-install-"));
+  try {
+    const skillChanges = planInstall(["claude"], {
+      user: false,
+      remove: false,
+      command: "selfgraph",
+      args: ["mcp"],
+      settings: {},
+      cwd: temp,
+      home: temp,
+    });
+    const skill = skillChanges[1]!.files;
+    const path = join(temp, ".cursor/mcp.json");
+    mkdirSync(dirname(path));
+    writeFileSync(path, '{"mcpServers":{"selfgraph":{"env":{"SELFGRAPH_STORE":"kuzu","SELFGRAPH_URI":"graph.kuzu"}}}}');
+    const changes = planInstall(["cursor"], {
+      user: false,
+      remove: false,
+      command: "selfgraph",
+      args: ["mcp"],
+      settings: { namespace: "second", llm_api_key_env: "MY_KEY" },
+      cwd: temp,
+      home: temp,
+    });
+    const install = {
+      config: JSON.parse(changes[0]!.text!),
+      preview: applyChanges(changes, true),
+      credential_preview: [] as string[],
+    };
+    const existingConfig = {
+      mcpServers: {
+        selfgraph: {
+          env: { SELFGRAPH_LLM_API_KEY: "private-key", SELFGRAPH_URI: 'bolt://user:private-"password@host:7687' },
+        },
+      },
+    };
+    writeFileSync(
+      path,
+      JSON.stringify(existingConfig).replaceAll("@", "\\u0040").replaceAll("API_KEY", "\\u0041PI_KEY"),
+    );
+    const secretChanges = planInstall(["cursor"], {
+      user: false,
+      remove: false,
+      command: "selfgraph",
+      args: ["mcp"],
+      settings: { namespace: "second", llm_api_key_env: "MY_KEY" },
+      cwd: temp,
+      home: temp,
+    });
+    install.credential_preview = applyChanges(secretChanges, true);
+    return { blocks, merged, skill, install };
+  } finally {
+    rmSync(temp, { recursive: true });
+  }
 }
 
 /**
@@ -2408,6 +2523,8 @@ const USES_SPEC = {
 
 class Opaque {}
 
+const DEAD_PG = "postgresql://reader:secret@127.0.0.1:1/app";
+
 /**
  * Run a call that should fail and return its error as the wire fields both SDKs report.
  *
@@ -2477,7 +2594,7 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
     ),
     mcp_http_refusals: HTTP_REQUESTS.map(([headers, loopback, token]) => httpRefusal(headers, loopback, token)),
     proto_value_type: await errorOf(() =>
-      graph.insert.facts({
+      graph.content.upsert_facts({
         entities: [{ type: "Person", name: "Proto", external_ids: JSON.parse('{"__proto__":1}') }],
       }),
     ),
@@ -2549,6 +2666,23 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
     rel_create_dangling: await errorOf(() => graph.relations.create("person:jane-doe", "KNOWS", "person:ghost")),
     list_bad_cursor: await errorOf(() => graph.entities.list({ cursor: "nope" })),
     store_refused: await errorOf(() => new SelfGraph(new Neo4jStore("bolt://127.0.0.1:1")).entities.list()),
+    read_only_store: await errorOf(async () => {
+      throw readOnlyStore("upsert_node");
+    }),
+    unsupported_read: await errorOf(async () => {
+      throw unsupportedRead("list every entity");
+    }),
+    graph_unavailable: await errorOf(async () => {
+      throw graphUnavailable("it's", "is not registered");
+    }),
+    postgres_write: await errorOf(() =>
+      new PgHydraDBStore(DEAD_PG, { graph: "work" }).upsertNode("n", "Entity", "x", {}),
+    ),
+    postgres_scan: await errorOf(() => new PgHydraDBStore(DEAD_PG, { graph: "work" }).countNodesByNs()),
+    postgres_uri: await errorOf(async () =>
+      checkSettings(settingsFromEnv({ store: "postgres", uri: "bolt://u:p@h/db", database: "g" }, {})),
+    ),
+    postgres_graph: await errorOf(async () => checkSettings(settingsFromEnv({ store: "postgres", uri: DEAD_PG }, {}))),
     list_limit_zero: await errorOf(() => graph.entities.list({ limit: 0 })),
     list_limit_text: await errorOf(() => graph.entities.list({ limit: "5" } as never)),
     list_limit_float_non_integer: await errorOf(() => graph.entities.list({ limit: 5.5 })),
@@ -5332,6 +5466,34 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
 
 /** Exercise scalar revisions, nested rendering, numeric errors, and JSON key order. @return (Promise<object>): the observable results. */
 export async function determinism(): Promise<object> {
+  await using feedbackGraph = new SelfGraph(new KuzuStore(""), {
+    extraction: "spacy",
+    schema: {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"] }, to: { types: ["Company"] } }],
+    },
+  });
+  await feedbackGraph.initialize();
+  const empty = (await feedbackGraph.retrieve("unmatched")).reason;
+  const person = await feedbackGraph.entities.create("Ada", "Person");
+  const company = await feedbackGraph.entities.create("Acme", "Company");
+  const reversedRelation = await feedbackGraph.relations.create(company.id, "WORKS_AT", person.id);
+  const preference = await feedbackGraph.preferences.create(person.id, "employer", company.id);
+  const decision = await feedbackGraph.decisions.create("Pick");
+  const removed = await feedbackGraph.decisions.delete(decision.id);
+  const bare = new SelfGraph(feedbackGraph.store, { namespace: "bare", extraction: "spacy" });
+  const feedback = {
+    empty,
+    unmatched: (await feedbackGraph.retrieve("unmatched")).reason,
+    search: (await feedbackGraph.search("unmatched")).reason,
+    matched: (await feedbackGraph.retrieve("Ada")).reason,
+    warnings: reversedRelation.warnings,
+    read_warnings: (await feedbackGraph.relations.get(reversedRelation.id))!.warnings,
+    clean_warnings: [person.warnings, preference.warnings, decision.warnings, removed.warnings],
+    tiers: bare.tiers,
+    insert_tiers: (await bare.insert.text("Ada builds Engines.")).tiers,
+  };
+
   await using graph = new SelfGraph(new KuzuStore(""), { level: "light" });
   await graph.initialize();
   await graph.entities.create("Ada", "Person");
@@ -5339,7 +5501,17 @@ export async function determinism(): Promise<object> {
   await graph.entities.create("Props", "Thing", { properties: { "2": "two", "10": "ten" } });
   const properties = { nested: { "2": [true, 1.0, -0.0], "10": { z: 1e-7, a: 1.25 } }, flag: true };
   const relation = await graph.relations.create("person:ada", "WORKED_ON", "machine:engine", { properties });
-  const context = (await graph.retrieve("Ada")).context;
+  const retrieved = await graph.retrieve("Ada");
+  const context = retrieved.context;
+  const seed = retrieved.seeds[0]!;
+  const entity = seed.entity!;
+  const items = [
+    seed,
+    { kind: "entity", id: entity.id, score: 1, entity },
+    { entity, distance: 1 },
+    { entity, score: 1, matched: "name" },
+    { entity, relation, direction: "in" },
+  ];
   const revisions = [relation.revision];
   for (const flag of [1, 1.0, false, 0, 0.0]) {
     const changed = await graph.relations.update(relation.id, { set_properties: { flag } });
@@ -5352,6 +5524,18 @@ export async function determinism(): Promise<object> {
   errors.push(
     await errorOf(() => graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 2 ** 53 })),
   );
+  const pref = await graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 0.5 });
+  const verbDecision = await graph.decisions.create("Pick", { summary: "kept" });
+  const kept = [
+    (await graph.preferences.update(pref.id, { strength: null, properties: { x: 1 } })).strength,
+    (await graph.relations.update(relation.id, { event_time: null, set_properties: { x: 1 } })).properties.x,
+    (await graph.decisions.update(verbDecision.id, { summary: null, title: "Picked" })).summary,
+  ];
+  const cleared = [
+    (await graph.preferences.update(pref.id, { clear: ["strength"] })).strength,
+    (await graph.relations.update(relation.id, { clear: ["x"] })).properties.x ?? null,
+    (await graph.decisions.update(verbDecision.id, { clear: ["summary"] })).summary,
+  ];
   const parameter = await errorOf(() => graph.store.runCypher("RETURN $x AS x", { x: { 𐀀: [], "\ue000": {} } }));
   const embedding_texts: string[] = [];
   const embedder = {
@@ -5375,6 +5559,9 @@ export async function determinism(): Promise<object> {
   }
   const passage_scores = (await passages.search("chargeCard", { kinds: ["passage"] })).hits.map((hit) => hit.score);
   return {
+    resource_verbs: [kept, cleared],
+    write_feedback: feedback,
+    result_entities: items.map((item) => item.entity!.id),
     context,
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,

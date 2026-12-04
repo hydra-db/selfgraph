@@ -9,6 +9,7 @@ from pydantic import ValidationError as PydanticValidationError
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from . import _ops
+from ._execution import _WRITE_WARNINGS
 from ._serde import L_ENTITY, decode_entity
 from ._unicode import casefold
 from .errors import ValidationError
@@ -971,10 +972,10 @@ async def drop_off_schema(
 
 
 def log_schema_warnings(warnings: list[InsertWarning]) -> None:
-    """Log schema warnings for a write that has no result to carry them, on the selfgraph logger.
-
-    @param warnings (list[InsertWarning]): the warnings.
-    """
+    """Log and collect write warnings. @param warnings (list[InsertWarning]): warnings. @return (None): nothing."""
+    pending = _WRITE_WARNINGS.get()
+    if pending is not None:
+        pending.extend(warnings)
     for w in warnings:
         _log.warning("schema warning [%s]: %s", w.code, w.message)
 

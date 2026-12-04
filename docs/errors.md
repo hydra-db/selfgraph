@@ -20,7 +20,8 @@ except SelfGraphError as exc:
 | `ValidationError` | `invalid_argument` | An argument, setting, or input fails validation. |
 | `NotFoundError` | `not_found` | A required record does not exist. |
 | `ConflictError` | `already_exists` | A write conflicts with the current state, such as `create` with an existing id. |
-| `ExtractionError` | `extraction_failed` | Text extraction fails (a missing or rejected API key, an unknown model, a call that failed with nothing extracted), or an LLM dependency is missing. |
+| `SetupError` | `missing_package` | An LLM dependency is missing when constructing the client or graph. |
+| `ExtractionError` | `extraction_failed` | Text extraction fails (a missing or rejected API key, an unknown model, or a call that failed with nothing extracted). |
 | `PromptTemplateError` | `invalid_prompt_template` | An extraction prompt template is malformed. |
 | `StoreError` | `query_failed` | The backend rejects a query, a connection fails, or the graph or store is closed. |
 | `TransientError` | `write_conflict` | A `StoreError` from a concurrent write conflict that still failed after the SDK's retries, or a busy server. Retry it. |
@@ -47,7 +48,7 @@ breaking change.
   package, readable without a network:
   `site-packages/selfgraph/errors.md#<code>` for Python,
   `node_modules/@hydradb/selfgraph/errors.md#<code>` for TypeScript. The
-  package also installs `SKILL.md` beside it, with the rules for agents.
+  package also installs `skill/SKILL.md` with task-specific references and examples.
 - `to_dict()` (TypeScript `toJSON()`): the fields above with the message and
   class name, as the MCP server returns them. `field` is left out when there
   is none.
@@ -83,6 +84,10 @@ also raises `invalid_argument` with `field="roots"`, before any fetch.
 
 The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.
 
+#### `credential_in_project`
+
+Keep raw credentials out of project files. Reference the LLM key with --llm-api-key-env NAME, or use --global for a private user config.
+
 #### `invalid_setting`
 
 A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.
@@ -116,6 +121,9 @@ retires the older relation instead of failing.
 
 An optional package is not installed. Run the install command in the message, or
 ask the user to.
+
+LLM dependency checks raise `SetupError` at client or graph construction, before
+any extraction runs. Catch it separately from runtime `ExtractionError`.
 
 #### `read_only_query`
 
@@ -282,6 +290,18 @@ The database named in the connection settings does not exist on the server. Corr
 #### `wrong_engine`
 
 The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.
+
+#### `read_only_store`
+
+This store reads tables that the application owns, so it refuses every write. Change the rows through the application; the next read sees them.
+
+#### `unsupported_read`
+
+This store reads rows only by id, by a name match, or by a walk from known rows. Use retrieve, entities.get, neighbors, or find_path instead of a call that lists every row or runs Cypher.
+
+#### `graph_unavailable`
+
+The pg_hydradb graph is not registered, is paused, or this login cannot read its tables. Do what the message says, or ask the database owner to register the graph, refresh it, or grant SELECT.
 
 #### `write_too_large`
 

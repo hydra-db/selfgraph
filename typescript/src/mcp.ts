@@ -310,7 +310,7 @@ export const TOOLS: Tool[] = [
   tool({
     name: "insert_text",
     description:
-      "Extract facts from text and merge them into the graph. Uses the configured LLM, or with none " +
+      "Extract and upsert facts from text; insert_text is a compatibility alias of upsert_text. Uses the configured LLM, or with none " +
       "configured falls back to a built-in LLM-free extractor (coarser). event_time (ISO 8601 or relative such as 7d) is the default " +
       "valid time for what is extracted; metadata is stored on the source. Idempotent: ids are derived " +
       "deterministically from content, so re-inserting the same text converges on the same graph instead of " +
@@ -357,7 +357,7 @@ export const TOOLS: Tool[] = [
   tool({
     name: "insert_facts",
     description:
-      "Merge ready facts (entities/relations/preferences/decisions) in one call. Every write is an " +
+      "Idempotently upsert ready facts; insert_facts is a compatibility alias of upsert_facts. Every write is an " +
       "idempotent upsert keyed by deterministic id, so re-sending the same facts never duplicates data. " +
       "Entity ids are 'type:name' (e.g. 'person:jane'); omit an id to have it derived. Prefer this over the " +
       "create_* tools for bulk writes and for anything you may retry. References are validated before any " +
@@ -596,7 +596,7 @@ export const TOOLS: Tool[] = [
   tool({
     name: "create_relation",
     description:
-      "Create a directed, versioned relationship between two entities. from_entity and to_entity are existing " +
+      "Create a relation; fail if its current id exists, except a retired relation is reasserted. Use upsert_facts for idempotent upserts. from_entity and to_entity are existing " +
       "entity ids ('type:name'); create the entities first. The type normalizes to UPPER_SNAKE, so 'works at' " +
       "and 'WORKS_AT' are the same relation. event_time (ISO 8601 or relative such as 7d) is when the fact became true. Creating a " +
       "relation a contradiction invalidated reasserts it. contradiction (off, warn, supersede, llm) overrides how a " +
@@ -706,7 +706,7 @@ export const TOOLS: Tool[] = [
   tool({
     name: "create_preference",
     description:
-      "Record that an entity prefers or avoids a value (stance: preference|disinterest). Omit id to derive one; " +
+      "Create a preference; fail if its id exists. Use upsert_facts for idempotent upserts. Stance: preference|disinterest. Omit id to derive one; " +
       "a manual id must start with 'preference:'. event_time (ISO 8601 or relative such as 7d) is when the preference became true.",
     input: {
       subject_entity: str,
@@ -786,7 +786,7 @@ export const TOOLS: Tool[] = [
   tool({
     name: "create_decision",
     description:
-      "Record a decision trace. steps (optional, default empty) are ids of relations that already exist (relation:..., " +
+      "Create a decision trace; fail if its id exists. Use upsert_facts for idempotent upserts. steps (optional, default empty) are ids of relations that already exist (relation:..., " +
       "from create_relation or list_relations), in order; they are the path that led to the outcome. event_time " +
       "(ISO 8601 or relative such as 7d) is when the decision was made.",
     input: {
@@ -818,7 +818,7 @@ export const TOOLS: Tool[] = [
     name: "update_decision",
     description:
       "Update fields of a decision trace in place; it keeps no version history. An omitted field keeps its " +
-      "value; an explicit null clears actor_entity, summary, rationale, outcome_entity, or event_time (ISO 8601 or relative such as 7d), " +
+      "value; null also keeps it. Use clear for actor_entity, summary, rationale, outcome_entity, or event_time (ISO 8601 or relative such as 7d), " +
       "and steps [] empties the steps. clear lists fields to clear the same way, alternative_entities and steps " +
       "to [].",
     input: {
@@ -1137,6 +1137,14 @@ export const TOOLS: Tool[] = [
   }),
 ];
 
+for (const [original, name] of [
+  ["insert_text", "upsert_text"],
+  ["insert_facts", "upsert_facts"],
+]) {
+  const entry = TOOLS.find((t) => t.name === original);
+  if (entry) TOOLS.push({ ...entry, name });
+}
+
 let settings: GraphSettings | null = null;
 const sessionEvidence: ContextEvidence[] = [];
 let serverEvidence = new WeakMap<Set<string>, ContextEvidence[]>();
@@ -1289,6 +1297,7 @@ const DESTRUCTIVE = [
 const NULLABLE = ["get_schema", "get_entity", "get_relation", "get_preference", "get_decision"];
 const IDEMPOTENT = [
   "insert_facts",
+  "upsert_facts",
   "index_code",
   "sync_folder",
   "maintenance_prune",

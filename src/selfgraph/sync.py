@@ -80,6 +80,7 @@ class SyncSelfGraph:
         self.decisions = _SyncProxy(graph.decisions, self._run)
         self.maintenance = _SyncProxy(graph.maintenance, self._run)
         self.insert = _SyncProxy(graph.insert, self._run)
+        self.content = self.insert
         self.code = _SyncProxy(graph.code, self._run)
 
     @property
