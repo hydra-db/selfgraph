@@ -17,9 +17,9 @@ from ..errors import (
 )
 from ..ids import type_name
 from ..models import LLMConfig, as_input, did_you_mean, suggest_key
-from ..protocols import LLMClient
+from ..protocols import Embedder, LLMClient, Provider, Reranker
 
-__all__ = ["build_llm_client", "resolve_llm", "summarize_error"]
+__all__ = ["build_llm_client", "build_provider", "resolve_llm", "summarize_error"]
 
 T = TypeVar("T")
 
@@ -227,6 +227,27 @@ def build_llm_client(config: LLMConfig) -> LLMClient:
     @return (LLMClient): the client.
     """
     return _UnifiedLLMClient(config)
+
+
+class _ProviderAdapter:
+    def __init__(self, llm: LLMClient, embedder: Embedder, reranker: Reranker) -> None:
+        self.generate = llm.generate
+        self.embed = embedder.embed
+        self.rerank = reranker.score
+        self.base_url = getattr(llm, "base_url", None)
+        self.concurrency = getattr(llm, "concurrency", None)
+
+
+def build_provider(llm: LLMConfig | LLMClient, embedder: Embedder, reranker: Reranker) -> Provider:
+    """Adapt a configured generation client and existing retrieval clients into one provider.
+
+    @param llm (LLMConfig | LLMClient): the generation settings or client.
+    @param embedder (Embedder): the embedding client.
+    @param reranker (Reranker): the relevance scorer.
+    @return (Provider): the provider that delegates each capability.
+    """
+    client = build_llm_client(llm) if isinstance(llm, LLMConfig) else llm
+    return _ProviderAdapter(client, embedder, reranker)
 
 
 def resolve_llm(llm: LLMConfig | Mapping | LLMClient | None) -> LLMClient | None:

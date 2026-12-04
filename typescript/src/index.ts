@@ -40,7 +40,7 @@ export * as ids from "./ids.js";
 export { decisionId, entityId, normalizeRelType, preferenceId, profileId, relationId } from "./ids.js";
 export type { InsertFactsOptions, InsertTextOptions } from "./insert.js";
 export { type Logger, type LogLevel, setLogger } from "./internal/log.js";
-export { buildLlmClient, type LLMArg } from "./llm/index.js";
+export { buildLlmClient, buildProvider, type LLMArg } from "./llm/index.js";
 export {
   type AnswerabilityReport,
   type Certification,
@@ -133,6 +133,7 @@ export type {
   EdgeRow,
   EdgeWrite,
   Embedder,
+  EmbeddingVectors,
   Extractor,
   GraphPrimitives,
   GraphStore,
@@ -141,7 +142,9 @@ export type {
   MatchNodesOptions,
   NodeRow,
   Props,
+  Provider,
   Reranker,
+  RerankScores,
   UpsertNodeOptions,
 } from "./protocols.js";
 export {

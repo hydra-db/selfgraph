@@ -44,6 +44,7 @@ import type {
   NeighborsResult,
   Page,
   PathResult,
+  Provider,
   Relation,
   RetrievalResult,
   SearchOptions,
@@ -5321,6 +5322,34 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
   };
 }
 
+async function providerCapabilities(store: GraphStore) {
+  const provider: Provider = {
+    async generate({ output }) {
+      return output.parse({
+        entities: ["Amber", "Birch"].map((name) => ({ type: "Thing", name })),
+        relations: [],
+        preferences: [],
+        decisions: [],
+      });
+    },
+    async embed(texts) {
+      return texts.map(() => [1]);
+    },
+    async rerank(_query, texts) {
+      return texts.map((text) => Number(text.includes("Birch")));
+    },
+  };
+  const graph = new SelfGraph(store, { namespace: "provider", provider, seeds: "embeddings" });
+  const inserted = await graph.insert.text("A note about two items.");
+  const result = await graph.retrieve("signal", { numbered: true });
+  return {
+    extraction: inserted.tiers.extraction,
+    tiers: result.tiers,
+    seeds: result.seeds.map((seed) => seed.id),
+    evidence: result.evidence?.map((item) => item.id),
+  };
+}
+
 /** Exercise scalar revisions, nested rendering, numeric errors, and JSON key order. @return (Promise<object>): the observable results. */
 export async function determinism(): Promise<object> {
   await using graph = new SelfGraph(new KuzuStore(""), { level: "light" });
@@ -5369,6 +5398,7 @@ export async function determinism(): Promise<object> {
     context,
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,
+    provider: await providerCapabilities(graph.store),
     passage_scores,
     revisions,
     errors,

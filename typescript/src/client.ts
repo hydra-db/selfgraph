@@ -42,7 +42,7 @@ import {
   type SearchResult,
 } from "./models.js";
 import * as ops from "./ops.js";
-import type { Embedder, Extractor, GraphStore, Reranker } from "./protocols.js";
+import type { Embedder, Extractor, GraphStore, Provider, Reranker } from "./protocols.js";
 import { type EntityResolver, type ResolverMode, resolverFor } from "./resolution.js";
 import { pageLimit } from "./resources/common.js";
 import { Decisions, Entities, Maintenance, Preferences, Relations } from "./resources/index.js";
@@ -141,6 +141,7 @@ export interface SelfGraphOptions {
   embedder?: Embedder | null;
   rerank?: RerankTier | null;
   reranker?: Reranker | null;
+  provider?: Provider | null;
 }
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({
@@ -160,6 +161,7 @@ const OPTION_KEYS = keysOf<SelfGraphOptions>({
   embedder: true,
   rerank: true,
   reranker: true,
+  provider: true,
 });
 
 const asyncDispose: typeof Symbol.asyncDispose =
@@ -198,9 +200,16 @@ export class SelfGraph {
     const maxTier = options.max_tier ?? "max";
     requireLevel("level", level);
     requireLevel("max_tier", maxTier);
-    const llm = resolveLlm(options.llm);
+    const provider = options.provider ?? null;
+    if (
+      provider !== null &&
+      ![provider.generate, provider.embed, provider.rerank].every((method) => typeof method === "function")
+    ) {
+      throw new ValidationError("provider must have generate, embed, and rerank methods", { field: "provider" });
+    }
+    const llm = resolveLlm(options.llm ?? provider);
     if (level === "max" && maxTier === "max" && llm === null) throw needsLlm("level 'max'");
-    const embedder = options.embedder ?? null;
+    const embedder = options.embedder ?? provider;
     if (embedder !== null && typeof (embedder as { embed?: unknown }).embed !== "function") {
       throw new ValidationError(`embedder must have an embed method, got ${typeName(embedder)}`);
     }
@@ -219,7 +228,7 @@ export class SelfGraph {
     const seeds = options.seeds ?? (embedder !== null || preset.seeds !== "embeddings" ? preset.seeds : "synonyms");
     const seeding = seedTier(seeds, embedder, maxTier);
     const rerank =
-      options.rerank == null && reranker !== null
+      options.rerank == null && (reranker !== null || (provider !== null && maxTier === "max"))
         ? "custom"
         : rerankTier(
             options.rerank ?? (embedder !== null || preset.rerank !== "embeddings" ? preset.rerank : "lexical"),
@@ -245,7 +254,7 @@ export class SelfGraph {
       embedder,
       embeddings: new Map(),
       rerank,
-      reranker,
+      reranker: reranker ?? (provider === null ? null : { score: provider.rerank.bind(provider) }),
     });
     this.entities = new Entities(this.graph);
     this.relations = new Relations(this.graph);

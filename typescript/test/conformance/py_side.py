@@ -5064,6 +5064,29 @@ async def cut_decision_deletes():
     return out
 
 
+async def provider_capabilities(store):
+    class Provider:
+        async def generate(self, *, system, user, output):
+            fields = {"entities": [{"type": "Thing", "name": name} for name in ("Amber", "Birch")]}
+            return output.model_validate({name: fields.get(name, []) for name in output.model_fields})
+
+        async def embed(self, texts):
+            return [[1.0] for _ in texts]
+
+        async def rerank(self, query, texts):
+            return [1.0 if "Birch" in text else 0.0 for text in texts]
+
+    graph = SelfGraph(store, namespace="provider", provider=Provider(), seeds="embeddings")
+    inserted = await graph.insert.text("A note about two items.")
+    result = await graph.retrieve("signal", numbered=True)
+    return {
+        "extraction": inserted.tiers["extraction"],
+        "tiers": result.tiers,
+        "seeds": [seed.id for seed in result.seeds],
+        "evidence": [item.id for item in result.evidence],
+    }
+
+
 async def determinism():
     """Exercise scalar revisions, nested property rendering, numeric errors, and serialized key order.
 
@@ -5126,6 +5149,7 @@ async def determinism():
             "context": context,
             "embedding_seeds": [[seed.id, seed.score] for seed in scores],
             "embedding_texts": embedder.texts,
+            "provider": await provider_capabilities(graph.store),
             "passage_scores": passage_scores,
             "revisions": revisions,
             "errors": errors,

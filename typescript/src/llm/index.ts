@@ -14,7 +14,7 @@ import { Lazy } from "../internal/lazy.js";
 import { loadOptional } from "../internal/optional.js";
 import { comparePy, cpLen, pyRepr } from "../internal/py.js";
 import { LLM_DEFAULTS, LLMConfig, type ParsedLLMConfig, parseOrThrow, requireMatchingPrefix } from "../models.js";
-import type { LLMClient } from "../protocols.js";
+import type { Embedder, LLMClient, Provider, Reranker } from "../protocols.js";
 import { didYouMean, suggestKey, typeName } from "../validate.js";
 
 type Factory = (settings: Record<string, unknown>) => (modelId: string) => unknown;
@@ -389,6 +389,27 @@ export function buildLlmClient(config: LLMConfig): LLMClient {
     parsed.timeout,
     parsed.concurrency,
   );
+}
+
+/**
+ * Adapt a configured generation client and existing retrieval clients into one provider.
+ *
+ * @param llm (LLMConfig | LLMClient): the generation settings or client.
+ * @param embedder (Embedder): the embedding client.
+ * @param reranker (Reranker): the relevance scorer.
+ * @return (Provider): the provider that delegates each capability.
+ */
+export function buildProvider(llm: LLMConfig | LLMClient, embedder: Embedder, reranker: Reranker): Provider {
+  const client = isLlmClient(llm) ? llm : buildLlmClient(llm);
+  const { base_url, concurrency } = client as LLMClient & { base_url?: string | null; concurrency?: number };
+  const provider = {
+    base_url,
+    concurrency,
+    generate: client.generate.bind(client),
+    embed: embedder.embed.bind(embedder),
+    rerank: reranker.score.bind(reranker),
+  };
+  return provider;
 }
 
 export type LLMArg = LLMConfig | LLMClient | object | null | undefined;
