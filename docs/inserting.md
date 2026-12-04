@@ -212,6 +212,111 @@ disinterest) keyed by that entity's type.
 - A reply that does not match `output` raises `ExtractionError` naming the pass
   and the missing field.
 
+#### Client protocol models
+
+Import `LLMClient` and the response models from `selfgraph` in Python or the
+package root in TypeScript. Python calls
+`await client.generate(system=system, user=user, output=Model)`; TypeScript calls
+`await client.generate({ system, user, output: Model })`. Both prompts are strings.
+Python's `output` is a model class with `model_json_schema()` and
+`model_validate(data)`; TypeScript's is a schema with `parse(data)`.
+Return the requested model's value. Each extraction reply must contain the
+pass's array, even when it is empty. Calls for different passes and chunks can
+run concurrently, so dispatch by `output`, not call order.
+
+| Pass | Output model | Array item model and fields |
+|------|--------------|-----------------------------|
+| Entities | `EntitiesOut` (`entities`) | `EntityOut`: `type`, `name`, optional nullable `aliases`. |
+| Relations | `RelationsOut` (`relations`) | `RelationOut`: `from_entity`, `type`, `to_entity`, optional `properties` and nullable `event_time`. |
+| Preferences | `PreferencesOut` (`preferences`) | `PreferenceOut`: `subject_entity`, `key`, `value_entity`; optional `stance` (default `preference`), nullable `about_entity` and `strength`. |
+| Decisions | `DecisionsOut` (`decisions`) | `DecisionOut`: `title`; optional nullable `actor_entity`, `summary`, `rationale`, `outcome_entity`, `status`, and arrays `alternative_entities` and `steps` (default empty). |
+| Decision steps | Nested in `DecisionOut.steps` | `StepOut`: `from_entity`, `type`, `to_entity`. |
+| Entity resolution (`resolver="llm"`) | `SameEntity` | `same`: a boolean. |
+| Contradiction judging (`contradiction="llm"`) | `Verdict` | `retired`: integer positions in the offered older facts, starting at 1; default empty. |
+
+In extraction outputs, endpoint values are **names** that extraction resolves to
+ids. They use the same field names as fact inputs, where values are ids.
+Legacy `from_name`/`to_name`, `subject_name`/`value_name`/`about_name`, and
+`actor_name`/`outcome_name`/`alternative_names` remain accepted input aliases.
+If both spellings occur, the canonical field wins. Python also keeps the old
+attributes and underscored imports as compatibility aliases. New clients can
+use only public imports and canonical fields.
+
+This complete local example extracts a fixed sentence without a network call:
+
+```python
+import asyncio
+from typing import TypeVar
+from pydantic import BaseModel
+from selfgraph import (
+    EntitiesOut, RelationsOut, PreferencesOut, DecisionsOut,
+    LLMExtractor, ParsedDocument,
+)
+
+T = TypeVar("T", bound=BaseModel)
+
+class Client:
+    async def generate(self, *, system: str, user: str, output: type[T]) -> T:
+        replies = {
+            EntitiesOut: {"entities": [
+                {"type": "Person", "name": "Ann"},
+                {"type": "Company", "name": "Acme"},
+            ]},
+            RelationsOut: {"relations": [
+                {"from_entity": "Ann", "type": "WORKS_AT", "to_entity": "Acme"},
+            ]},
+            PreferencesOut: {"preferences": []},
+            DecisionsOut: {"decisions": []},
+        }
+        return output.model_validate(replies[output])
+
+async def main():
+    facts = await LLMExtractor(Client()).extract(
+        ParsedDocument(text="Ann works at Acme.", media_type="text/plain")
+    )
+    print(facts.relations[0].from_entity)
+
+asyncio.run(main())
+```
+
+The same local example in TypeScript uses the generic client signature:
+
+```ts
+import type { z } from "zod";
+import {
+  EntitiesOut, RelationsOut, PreferencesOut, DecisionsOut, LLMExtractor,
+  type LLMClient,
+} from "@hydradb/selfgraph";
+
+const replies = new Map<z.ZodType, unknown>([
+  [EntitiesOut, { entities: [
+    { type: "Person", name: "Ann" }, { type: "Company", name: "Acme" },
+  ] }],
+  [RelationsOut, { relations: [
+    { from_entity: "Ann", type: "WORKS_AT", to_entity: "Acme" },
+  ] }],
+  [PreferencesOut, { preferences: [] }],
+  [DecisionsOut, { decisions: [] }],
+]);
+const client: LLMClient = {
+  async generate<T>({ system, user, output }: {
+    system: string; user: string; output: z.ZodType<T>;
+  }): Promise<T> {
+    return output.parse(replies.get(output));
+  },
+};
+const facts = await new LLMExtractor(client).extract({
+  text: "Ann works at Acme.", media_type: "text/plain", metadata: {},
+});
+console.log(facts.relations[0]?.from_entity);
+```
+
+Use the public schemas in the table to dispatch scripted replies, or pass the
+requested schema to your own structured-output transport. `ParsedDocument` is
+the input model for an `Extractor.extract(document)` implementation;
+`Extraction` is its output model. `LLMClient.generate` receives prompts instead
+of a `ParsedDocument`.
+
 To replace LLM, spaCy, and regex extraction entirely, pass `extractor=`. It is
 any object with an async `extract(document)` that returns an `Extraction`. It is
 called once per `insert.text` with a `ParsedDocument`:

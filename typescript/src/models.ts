@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { ValidationError } from "./errors.js";
-import { normalizeRelType } from "./ids.js";
+import { canonicalEntityId, normalizeRelType } from "./ids.js";
 import { comparePy, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
 import { parseIso, toIso } from "./internal/time.js";
 import { STANCES } from "./labels.js";
@@ -123,6 +123,7 @@ export const EvidenceSchema = z.object({
 });
 
 export interface Entity {
+  warnings: InsertWarning[];
   id: string;
   type: string;
   name: string;
@@ -144,6 +145,7 @@ export interface Certification {
 }
 
 export interface Relation {
+  warnings: InsertWarning[];
   id: string;
   revision: number;
   from_entity: string;
@@ -165,6 +167,7 @@ export interface Relation {
 }
 
 export interface Preference {
+  warnings: InsertWarning[];
   id: string;
   revision: number;
   profile_id: string;
@@ -188,6 +191,7 @@ export interface DecisionStep {
 }
 
 export interface DecisionTrace {
+  warnings: InsertWarning[];
   id: string;
   actor_entity: string | null;
   title: string;
@@ -400,6 +404,7 @@ export interface Page<T> {
 }
 
 export interface DeleteResult {
+  warnings: InsertWarning[];
   deleted_entities: number;
   deleted_relation_versions: number;
   deleted_decisions: number;
@@ -485,7 +490,7 @@ export interface CypherResult {
   warnings: string[];
 }
 
-export const EntityInput = z.strictObject({
+const EntityInputObject = z.strictObject({
   id: optString,
   type: entityText,
   name: entityText,
@@ -493,6 +498,16 @@ export const EntityInput = z.strictObject({
   external_ids: props("entity property and external id", z.string()),
   properties: props("entity property and external id"),
 });
+export const EntityInput = z.preprocess(
+  (value: Omit<z.input<typeof EntityInputObject>, "type"> & { type?: string }) => {
+    if (isPlainObject(value) && value.type === undefined && typeof value.id === "string") {
+      const id = canonicalEntityId(value.id);
+      return { ...value, type: id.slice(0, id.indexOf(":")) };
+    }
+    return value;
+  },
+  EntityInputObject,
+);
 export type EntityInput = DeepReadonly<z.input<typeof EntityInput>>;
 export type ParsedEntityInput = z.output<typeof EntityInput>;
 
@@ -694,6 +709,7 @@ export interface ParsedDocument {
 export interface RetrievalSeed {
   id: string;
   score: number;
+  entity: Entity | null;
 }
 
 export interface Subgraph {
@@ -711,6 +727,7 @@ export interface ContextEvidence {
 }
 
 export interface RetrievalResult {
+  reason: string | null;
   query: string;
   strategy: string;
   seeds: RetrievalSeed[];
@@ -751,6 +768,7 @@ export interface SearchHit {
 }
 
 export interface SearchResult {
+  reason: string | null;
   query: string;
   hits: SearchHit[];
   tiers: Record<string, string>;
@@ -859,9 +877,15 @@ export interface NamespaceInfo {
 function unwrapSchema(schema: z.core.$ZodType): z.core.$ZodType {
   let current = schema;
   for (;;) {
-    const def = current._zod.def as { type: string; innerType?: z.core.$ZodType; in?: z.core.$ZodType };
+    const def = current._zod.def as {
+      type: string;
+      innerType?: z.core.$ZodType;
+      in?: z.core.$ZodType;
+      out?: z.core.$ZodType;
+    };
     if (def.innerType) current = def.innerType;
-    else if (def.type === "pipe" && def.in) current = def.in;
+    else if (def.type === "pipe" && def.in)
+      current = def.in._zod.def.type === "transform" && def.out ? def.out : def.in;
     else return current;
   }
 }

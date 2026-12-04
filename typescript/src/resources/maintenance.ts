@@ -253,7 +253,7 @@ export class Maintenance extends Resource {
         .map((row) => row.id as string),
     };
     if (dryRun) return { ...plan, note };
-    const deleted = { ...ops.NO_DELETES };
+    const deleted = { ...ops.NO_DELETES, warnings: [] };
     const removed: string[] = [];
     const taken = new Set<string>();
     const merged = new Set<string>();
@@ -335,7 +335,7 @@ export class Maintenance extends Resource {
       });
     }
     if (dryRun) return { dry_run: dryRun, groups: plan, certified: held, note: plan.length ? SURVIVOR_RULE : null };
-    const deleted = { ...ops.NO_DELETES };
+    const deleted = { ...ops.NO_DELETES, warnings: [] };
     const merged: DedupeGroup[] = [];
     for (const group of plan) {
       const ends = [group.from_entity, group.type, group.to_entity] as const;

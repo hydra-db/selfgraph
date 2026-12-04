@@ -19,6 +19,7 @@ export {
   type SuggestSchemaOptions,
 } from "./client.js";
 export type { Code, CodeIndexOptions } from "./code/index.js";
+export { Verdict } from "./contradiction.js";
 export { neighborsDot, neighborsMermaid } from "./diagram.js";
 export { diffTimeline } from "./diff.js";
 export {
@@ -34,7 +35,19 @@ export {
 } from "./errors.js";
 export { obsidianVault, toOssie } from "./export.js";
 export { NERExtractor } from "./extraction/basic.js";
-export { LLMExtractor, type LLMExtractorOptions } from "./extraction/extractor.js";
+export {
+  DecisionOut,
+  DecisionsOut,
+  EntitiesOut,
+  EntityOut,
+  LLMExtractor,
+  type LLMExtractorOptions,
+  PreferenceOut,
+  PreferencesOut,
+  RelationOut,
+  RelationsOut,
+  StepOut,
+} from "./extraction/extractor.js";
 export { DEFAULT_PROMPTS } from "./extraction/prompts.js";
 export * as ids from "./ids.js";
 export { decisionId, entityId, normalizeRelType, preferenceId, profileId, relationId } from "./ids.js";
@@ -152,6 +165,7 @@ export {
   type LLMResolverOptions,
   type ResolutionDecision,
   type ResolverMode,
+  SameEntity,
 } from "./resolution.js";
 export type {
   DecayOptions,

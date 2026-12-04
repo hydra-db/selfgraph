@@ -15,7 +15,7 @@ from .errors import ExtractionError
 from .models import InsertWarning, Relation
 from .protocols import LLMClient
 
-__all__ = ["judge_contradictions"]
+__all__ = ["Verdict", "judge_contradictions"]
 
 _MAX_RIVALS = 20
 _SYSTEM = (
@@ -26,8 +26,11 @@ _SYSTEM = (
 )
 
 
-class _Verdict(BaseModel):
+class Verdict(BaseModel):
     retired: list[StrictInt] = Field(default_factory=list)
+
+
+_Verdict = Verdict
 
 
 def _line(edge_type: str, source: str, target: str, properties: Mapping[str, Any]) -> str:
@@ -99,9 +102,9 @@ async def judge_contradictions(
             verdict = await traced(
                 "selfgraph.llm",
                 {"selfgraph.llm.task": "contradiction"},
-                llm.generate(system=_SYSTEM, user=user, output=_Verdict),
+                llm.generate(system=_SYSTEM, user=user, output=Verdict),
             )
-            verdict = _Verdict.model_validate(verdict)
+            verdict = Verdict.model_validate(verdict)
         except PydanticValidationError as exc:
             raise ExtractionError(
                 "LLM client returned an invalid contradiction verdict",

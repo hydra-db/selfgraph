@@ -127,7 +127,7 @@ export class Decisions extends Resource {
   }
 
   /**
-   * Update a decision trace, rewriting its structure; omitted fields keep their value and null clears an optional one.
+   * Update a decision trace, rewriting its structure; omitted fields and null keep their values.
    *
    * @param id (string): the trace id.
    * @param fields (DecisionUpdateFields): the fields to change, and clear: fields to clear (actor_entity, summary, rationale, outcome_entity, event_time to null; alternative_entities, steps to []).

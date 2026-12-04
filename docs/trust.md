@@ -42,6 +42,14 @@ report = await graph.readiness()
 `readiness` reads every item in the namespace and writes nothing. Act on what it
 finds with [prune](maintenance.md#prune) or the typed deletes.
 
+## Which one do I want: check_answerable or search?
+
+Use `graph.check_answerable` (`graph.checkAnswerable` in TypeScript) before
+answering to check lexical term coverage and connectivity. It reports missing
+terms and a verdict, not ranked hits or a guarantee that a claim is true. Use
+[`graph.search`](retrieval.md#search) to find entities and passages ranked by
+relevance. A high-scoring hit alone does not establish answerability.
+
 ## check_answerable
 
 ```python

@@ -34,7 +34,15 @@ import {
   redactUris,
   surfaceHint,
 } from "../../src/errors.js";
-import { assembleExtraction, lenientTime, type RawPreference } from "../../src/extraction/extractor.js";
+import {
+  assembleExtraction,
+  DecisionOut,
+  lenientTime,
+  PreferenceOut,
+  type RawPreference,
+  RelationOut,
+  StepOut,
+} from "../../src/extraction/extractor.js";
 import type {
   DuplicateEntitiesOptions,
   EntityMatch,
@@ -423,7 +431,8 @@ const UNKNOWN_KEY_CASES: Array<["facts" | "schema", unknown]> = [
   ["schema", { relations: [{ type: "X", to: { min_count: -1e20 } }] }],
   ["schema", { relations: [{ type: "X", from: { min_count: 2 ** 53, max_count: 5 } }] }],
   ["schema", { relations: [{ type: "X", from: { max_count: 2 ** 53, min_count: 1.5 } }] }],
-  ["schema", { relations: [{ type: "X", from_: { types: ["A"], max_count: 1 } }] }],
+  ["schema", { relations: [{ type: "X", from_: { type: ["A"] } }] }],
+  ["schema", { relations: [{ type: "X", from_: { max_count: -(2 ** 53) } }] }],
   ["schema", { relations: [{ type: "X", from: { types: ["A"] }, from_: { types: ["B"] } }] }],
 ];
 
@@ -458,6 +467,29 @@ const LLM_PREFIX_CASES: Array<[string, string]> = [
   ["anthropic", "gemini/x"],
   ["gemini", "google/x"],
 ];
+
+/** Parse canonical and legacy client endpoint fields. @return (unknown[]): resolved endpoint values. */
+function llmEndpointAliases(): unknown[] {
+  return [false, true].map((legacy) => {
+    const link = legacy ? { from_name: "Ann", to_name: "Acme" } : { from_entity: "Ann", to_entity: "Acme" };
+    const pref = legacy ? { subject_name: "Ann", value_name: "Tea" } : { subject_entity: "Ann", value_entity: "Tea" };
+    const dec = legacy ? { actor_name: "Ann", outcome_name: "Tea" } : { actor_entity: "Ann", outcome_entity: "Tea" };
+    const relation = RelationOut.parse({ type: "WORKS_AT", ...link });
+    const step = StepOut.parse({ type: "WORKS_AT", ...link });
+    const preference = PreferenceOut.parse({ key: "drink", ...pref });
+    const decision = DecisionOut.parse({ title: "Choose tea", ...dec });
+    return [
+      relation.from_entity,
+      relation.to_entity,
+      step.from_entity,
+      step.to_entity,
+      preference.subject_entity,
+      preference.value_entity,
+      decision.actor_entity,
+      decision.outcome_entity,
+    ];
+  });
+}
 
 /**
  * Build the LLM from provider and model settings whose prefixes conflict or match.
@@ -845,6 +877,7 @@ export function schemaWarnings(): {
   warnings: Array<Array<{ code: string; message: string }>>;
   integer_properties: Array<Array<{ code: string; message: string }>>;
   unknown_keys: string[];
+  schema_dump_roundtrip: unknown;
   schema_types: string[];
   alias_errors: string[];
   consistency_errors: Array<{ code: string; field: string | null; message: string }>;
@@ -856,6 +889,7 @@ export function schemaWarnings(): {
   endpoint_types: unknown[];
   tables: unknown;
   tables_errors: string[];
+  entity_type_from_id: unknown;
   qualified_tables: unknown;
   term_forms: unknown;
   terms: unknown[];
@@ -867,6 +901,7 @@ export function schemaWarnings(): {
   datetime_errors: string[];
   falkor_credentials: unknown[];
   llm_prefix_errors: unknown[];
+  llm_endpoint_aliases: unknown[];
   deep_property_errors: unknown[];
   llm_setting_errors: unknown[];
   mcp_read_only: { settings: unknown[]; tools: string[] };
@@ -1066,6 +1101,9 @@ export function schemaWarnings(): {
       }
     }),
     unknown_keys: UNKNOWN_KEY_CASES.map(([kind, value]) => unknownKeyError(kind, value)),
+    schema_dump_roundtrip: toJsonable(
+      parseOrThrow(Schema, { relations: [{ type: "X", from_: { types: ["A"], max_count: 1 } }] }, "schema"),
+    ),
     schema_types: ["false", 0, 1].flatMap((value) =>
       [
         { entities: [{ name: "T", certified: value }] },
@@ -1075,6 +1113,7 @@ export function schemaWarnings(): {
     ),
     tables: toJsonable(fromTables(TABLES, { name: "sales" })),
     tables_errors: tablesReferenceErrors(),
+    entity_type_from_id: toJsonable(Extraction.parse({ entities: [{ id: "Person:Jane Doe", name: "Jane Doe" }] })),
     qualified_tables: toJsonable(fromTables([{ name: "sales.users" }, { name: "support.users" }])),
     neo4j_dropped: neo4jExportWarnings(),
     ossie: ossieExport(),
@@ -1100,6 +1139,7 @@ export function schemaWarnings(): {
     terms: TERM_QUESTIONS.map((q) => [...expandTokens(tokens(q), terms, tokens)].sort(comparePy)),
     falkor_credentials: falkorCredentialCases(),
     llm_prefix_errors: llmPrefixErrors(),
+    llm_endpoint_aliases: llmEndpointAliases(),
     deep_property_errors: deepPropertyErrors(),
     llm_setting_errors: llmSettingErrors(),
     mcp_read_only: mcpReadOnly(),
@@ -5318,6 +5358,34 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
 
 /** Exercise scalar revisions, nested rendering, numeric errors, and JSON key order. @return (Promise<object>): the observable results. */
 export async function determinism(): Promise<object> {
+  await using feedbackGraph = new SelfGraph(new KuzuStore(""), {
+    extraction: "spacy",
+    schema: {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"] }, to: { types: ["Company"] } }],
+    },
+  });
+  await feedbackGraph.initialize();
+  const empty = (await feedbackGraph.retrieve("unmatched")).reason;
+  const person = await feedbackGraph.entities.create("Ada", "Person");
+  const company = await feedbackGraph.entities.create("Acme", "Company");
+  const reversedRelation = await feedbackGraph.relations.create(company.id, "WORKS_AT", person.id);
+  const preference = await feedbackGraph.preferences.create(person.id, "employer", company.id);
+  const decision = await feedbackGraph.decisions.create("Pick");
+  const removed = await feedbackGraph.decisions.delete(decision.id);
+  const bare = new SelfGraph(feedbackGraph.store, { namespace: "bare", extraction: "spacy" });
+  const feedback = {
+    empty,
+    unmatched: (await feedbackGraph.retrieve("unmatched")).reason,
+    search: (await feedbackGraph.search("unmatched")).reason,
+    matched: (await feedbackGraph.retrieve("Ada")).reason,
+    warnings: reversedRelation.warnings,
+    read_warnings: (await feedbackGraph.relations.get(reversedRelation.id))!.warnings,
+    clean_warnings: [person.warnings, preference.warnings, decision.warnings, removed.warnings],
+    tiers: bare.tiers,
+    insert_tiers: (await bare.insert.text("Ada builds Engines.")).tiers,
+  };
+
   await using graph = new SelfGraph(new KuzuStore(""), { level: "light" });
   await graph.initialize();
   await graph.entities.create("Ada", "Person");
@@ -5325,7 +5393,17 @@ export async function determinism(): Promise<object> {
   await graph.entities.create("Props", "Thing", { properties: { "2": "two", "10": "ten" } });
   const properties = { nested: { "2": [true, 1.0, -0.0], "10": { z: 1e-7, a: 1.25 } }, flag: true };
   const relation = await graph.relations.create("person:ada", "WORKED_ON", "machine:engine", { properties });
-  const context = (await graph.retrieve("Ada")).context;
+  const retrieved = await graph.retrieve("Ada");
+  const context = retrieved.context;
+  const seed = retrieved.seeds[0]!;
+  const entity = seed.entity!;
+  const items = [
+    seed,
+    { kind: "entity", id: entity.id, score: 1, entity },
+    { entity, distance: 1 },
+    { entity, score: 1, matched: "name" },
+    { entity, relation, direction: "in" },
+  ];
   const revisions = [relation.revision];
   for (const flag of [1, 1.0, false, 0, 0.0]) {
     const changed = await graph.relations.update(relation.id, { set_properties: { flag } });
@@ -5338,6 +5416,18 @@ export async function determinism(): Promise<object> {
   errors.push(
     await errorOf(() => graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 2 ** 53 })),
   );
+  const pref = await graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 0.5 });
+  const verbDecision = await graph.decisions.create("Pick", { summary: "kept" });
+  const kept = [
+    (await graph.preferences.update(pref.id, { strength: null, properties: { x: 1 } })).strength,
+    (await graph.relations.update(relation.id, { event_time: null, set_properties: { x: 1 } })).properties.x,
+    (await graph.decisions.update(verbDecision.id, { summary: null, title: "Picked" })).summary,
+  ];
+  const cleared = [
+    (await graph.preferences.update(pref.id, { clear: ["strength"] })).strength,
+    (await graph.relations.update(relation.id, { clear: ["x"] })).properties.x ?? null,
+    (await graph.decisions.update(verbDecision.id, { clear: ["summary"] })).summary,
+  ];
   const parameter = await errorOf(() => graph.store.runCypher("RETURN $x AS x", { x: { 𐀀: [], "\ue000": {} } }));
   const embedding_texts: string[] = [];
   const embedder = {
@@ -5361,6 +5451,9 @@ export async function determinism(): Promise<object> {
   }
   const passage_scores = (await passages.search("chargeCard", { kinds: ["passage"] })).hits.map((hit) => hit.score);
   return {
+    resource_verbs: [kept, cleared],
+    write_feedback: feedback,
+    result_entities: items.map((item) => item.entity!.id),
     context,
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,
