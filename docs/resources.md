@@ -43,12 +43,15 @@ The id helpers compute the id an insert derives:
 
 ## Entities
 
+Start with `{"type": "Person", "name": "Jane Doe"}` in `insert.facts`.
+SelfGraph derives the id `person:jane-doe` from those fields.
+
 ```python
 from selfgraph import entity_id
 
 entity_id("Company", "Acme, Inc.")              # 'company:acme'
 
-acme = await graph.entities.create("Acme", "Company", id="company:acme")
+acme = await graph.entities.create("Acme", "Company")
 jane = await graph.entities.create("Jane Doe", "Person", aliases=["Jane"], properties={"role": "CEO"})
 await graph.entities.get("company:acme")
 await graph.entities.evidence("company:acme", limit=50)   # Page of Evidence
@@ -71,7 +74,14 @@ placeholder's id fills the placeholder in instead of raising `ConflictError`.
 
 ### Ids
 
-A derived id is `type:name`, both slugged:
+An entity id is a semantic `type:slug` identifier. Its prefix must agree with
+`type`. Relation ids are content hashes, such as `relation:a4b698967fceb2c72cc81f83`.
+
+When setting an id by hand, `{"id": "person:jane", "name": "Jane"}` derives
+`type="person"` from its prefix. If you also supply `type`, the agreement check
+still applies. An id without a non-empty prefix and slug is rejected.
+
+A derived entity id slugs both the type and name:
 
 - lowercased and stripped, then NFC-normalized, since lowercasing `İ` gives
   `i` and a combining dot that can land out of order;

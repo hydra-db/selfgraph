@@ -27,6 +27,7 @@ from .ids import (
     _require_json_depth,
     _require_no_control,
     _require_unit,
+    canonical_entity_id,
     normalize_rel_type,
     type_name,
 )
@@ -814,6 +815,15 @@ class EntityInput(InputModel):
     aliases: list[str] = Field(default_factory=list)
     external_ids: dict[str, str] = Field(default_factory=dict)
     properties: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _derive_type(cls, data: Any) -> Any:
+        """Fill type from id. @param data (Any): raw input. @return (Any): input with type."""
+        if isinstance(data, Mapping) and "type" not in data and isinstance(data.get("id"), str):
+            cls._reject_unknown_keys(data)
+            return {**data, "type": canonical_entity_id(data["id"]).split(":", 1)[0]}
+        return data
 
     @field_validator("type", "name")
     @classmethod

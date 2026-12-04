@@ -939,6 +939,9 @@ def schema_warnings():
         ],
         "tables": to_jsonable(Schema.from_tables(TABLES, name="sales")),
         "tables_errors": tables_reference_errors(),
+        "entity_type_from_id": to_jsonable(
+            Extraction.model_validate({"entities": [{"id": "Person:Jane Doe", "name": "Jane Doe"}]})
+        ),
         "qualified_tables": to_jsonable(Schema.from_tables([{"name": "sales.users"}, {"name": "support.users"}])),
         "term_forms": to_jsonable(schema_forms(Schema.model_validate(TERMS_SPEC))),
         "shared_term_forms": to_jsonable(schema_forms(Schema.model_validate(SHARED_DEFINITION_SPEC))),

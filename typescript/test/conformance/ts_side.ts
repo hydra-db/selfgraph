@@ -856,6 +856,7 @@ export function schemaWarnings(): {
   endpoint_types: unknown[];
   tables: unknown;
   tables_errors: string[];
+  entity_type_from_id: unknown;
   qualified_tables: unknown;
   term_forms: unknown;
   terms: unknown[];
@@ -1075,6 +1076,7 @@ export function schemaWarnings(): {
     ),
     tables: toJsonable(fromTables(TABLES, { name: "sales" })),
     tables_errors: tablesReferenceErrors(),
+    entity_type_from_id: toJsonable(Extraction.parse({ entities: [{ id: "Person:Jane Doe", name: "Jane Doe" }] })),
     qualified_tables: toJsonable(fromTables([{ name: "sales.users" }, { name: "support.users" }])),
     neo4j_dropped: neo4jExportWarnings(),
     ossie: ossieExport(),
