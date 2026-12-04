@@ -85,6 +85,18 @@ export const RelationEndpoint = z.strictObject({
   max_count: optInt,
 });
 
+/**
+ * Read the source endpoint, including when schema consistency runs after a count error.
+ * @param relation (object): the relation with either spelling of its source endpoint.
+ * @return (ParsedEndpoint): the source endpoint or an unconstrained one.
+ */
+function sourceEndpoint(relation: {
+  from?: ParsedEndpoint | undefined;
+  from_?: ParsedEndpoint | undefined;
+}): ParsedEndpoint {
+  return relation.from ?? relation.from_ ?? { types: [], min_count: null, max_count: null };
+}
+
 export const RelationType = z.strictObject({
   type: schemaName,
   description: optString,
@@ -96,11 +108,27 @@ export const RelationType = z.strictObject({
   properties: z.array(PropertySpec).default([]),
 });
 
+const SchemaRelationType = RelationType.extend({
+  from: RelationEndpoint.optional(),
+  from_: RelationEndpoint.optional(),
+})
+  .superRefine(({ from, from_ }, ctx) => {
+    if (from !== undefined && from_ !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["from_"], message: "extra inputs are not permitted" });
+    }
+  })
+  .transform(({ from, from_, to, properties, ...relation }) => ({
+    ...relation,
+    from: sourceEndpoint({ from, from_ }),
+    to,
+    properties,
+  }));
+
 const SchemaObject = z.strictObject({
   name: optString,
   version: optString,
   entities: z.array(EntityType).default([]),
-  relations: z.array(RelationType).default([]),
+  relations: z.array(SchemaRelationType).default([]),
 });
 
 export const Schema = SchemaObject.superRefine((schema, ctx) => {
@@ -295,18 +323,19 @@ function schemaProblem(schema: z.output<typeof SchemaObject>): [Array<string | n
     }
     types.set(rtype, i);
     for (const side of ["from", "to"] as const) {
+      const endpoint = side === "from" ? sourceEndpoint(relation) : relation.to;
       if (schema.entities.length) {
         const resolvedTypes: string[] = [];
-        for (const [j, name] of relation[side].types.entries()) {
+        for (const [j, name] of endpoint.types.entries()) {
           const resolved = canonicalEntityType(name, schema);
           if (!names.has(casefold(resolved))) {
             return [["relations", i, side, "types", j], `unknown type ${pyRepr(name)}`];
           }
           if (!resolvedTypes.includes(resolved)) resolvedTypes.push(resolved);
         }
-        relation[side].types = resolvedTypes;
+        endpoint.types = resolvedTypes;
       }
-      const { min_count: min, max_count: max } = relation[side];
+      const { min_count: min, max_count: max } = endpoint;
       if (max != null && max < 1) return [["relations", i, side, "max_count"], "must be >= 1"];
       if (min != null && min < 0) return [["relations", i, side, "min_count"], "must be >= 0"];
       if (min != null && max != null && min > max) {

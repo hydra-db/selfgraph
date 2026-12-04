@@ -62,6 +62,7 @@ from .retrieval import _fold, _tokens
 from .schema import Schema, _entity_index, _lineage, _require_mode, canonical_entity_type
 
 __all__ = [
+    "SameEntity",
     "EntityResolver",
     "ResolutionDecision",
     "DefaultResolver",
@@ -103,8 +104,11 @@ class EntityResolver(Protocol):
     async def resolve(self, candidate: EntityInput, existing: Sequence[Entity]) -> ResolutionDecision: ...
 
 
-class _SameEntity(BaseModel):
+class SameEntity(BaseModel):
     same: bool
+
+
+_SameEntity = SameEntity
 
 
 def jaro_winkler(a: str, b: str) -> float:
@@ -600,7 +604,7 @@ class LLMResolver:
             answer = await traced(
                 "selfgraph.llm",
                 {"selfgraph.llm.task": "resolution"},
-                self._llm.generate(system=_LLM_SYSTEM, user=_question(candidate, ent), output=_SameEntity),
+                self._llm.generate(system=_LLM_SYSTEM, user=_question(candidate, ent), output=SameEntity),
             )
             same = answer.get("same") if isinstance(answer, Mapping) else getattr(answer, "same", None)
             if type(same) is not bool:

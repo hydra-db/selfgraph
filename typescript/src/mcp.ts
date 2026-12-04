@@ -58,6 +58,7 @@ import {
   version,
 } from "./runtime.js";
 import { CONTRADICTION_MODES, SCHEMA_MODES, type Schema } from "./schema.js";
+import { fromTables } from "./tables.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
 import { checkOptions, parseTime, rejectProtoKeys, requireNamespace } from "./validate.js";
 
@@ -116,6 +117,7 @@ export interface Tool {
   description: string;
   input: Shape;
   run(graph: SelfGraph, args: Record<string, unknown>): Promise<unknown>;
+  standalone?(args: Record<string, unknown>): Promise<unknown>;
 }
 
 interface ToolSpec<S extends Shape> {
@@ -247,6 +249,13 @@ export const TOOLS: Tool[] = [
       return a.format === "neo4j" ? toNeo4jOntology(g.schema) : toOssie(g.schema);
     },
   }),
+  {
+    name: "draft_schema_from_tables",
+    description: "Draft a schema from table metadata; read no rows and open no connection.",
+    input: { tables: z.array(z.record(z.string(), z.any())), name: optStr },
+    standalone: async (args) => fromTables(args.tables as object[], { name: args.name as string | null }),
+    run: async (_graph, args) => fromTables(args.tables as object[], { name: args.name as string | null }),
+  },
   tool({
     name: "suggest_schema",
     description:
@@ -1229,7 +1238,10 @@ export async function callTool(
     const parsed = z.object(t.input).safeParse(args);
     if (!parsed.success) throw validationError("invalid arguments", parsed.error, args);
     return {
-      result: withWarningHints(toJsonable(await t.run(await graph.get(), parsed.data)), hinted),
+      result: withWarningHints(
+        toJsonable(await (t.standalone ? t.standalone(parsed.data) : t.run(await graph.get(), parsed.data))),
+        hinted,
+      ),
       isError: false,
     };
   } catch (exc) {
@@ -1246,6 +1258,7 @@ type ToolAnnotations = { readOnlyHint: true } | { destructiveHint: boolean; idem
 
 const READ_ONLY = [
   "get_schema",
+  "draft_schema_from_tables",
   "suggest_schema",
   "graph_diff",
   "retrieve",

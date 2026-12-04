@@ -39,23 +39,49 @@ import {
 } from "../validate.js";
 import { checkPrompts, effectiveInstruction, effectivePrompt, type ObjectType, render } from "./prompts.js";
 
-const EntitiesOut = z.object({
-  entities: z.array(
-    z.object({ type: z.string(), name: z.string(), aliases: z.array(z.string()).nullable().default(null) }),
-  ),
-});
+/** Accept canonical endpoint fields and their legacy name aliases. @param value (unknown): the raw item. @return (unknown): the item with canonical fields. */
+function endpointAliases(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const result = { ...value } as Record<string, unknown>;
+  for (const [legacy, canonical] of Object.entries(ENDPOINT_ALIASES)) {
+    if (!(canonical in result) && legacy in result) result[canonical] = result[legacy];
+  }
+  return result;
+}
 
-const RelationsOut = z.object({
-  relations: z.array(
-    z.object({
-      from_name: z.string(),
-      type: z.string(),
-      to_name: z.string(),
-      event_time: z.string().nullable().default(null),
-      properties: z.record(z.string(), z.unknown()).optional(),
-    }),
-  ),
+const ENDPOINT_ALIASES = {
+  from_name: "from_entity",
+  to_name: "to_entity",
+  subject_name: "subject_entity",
+  value_name: "value_entity",
+  about_name: "about_entity",
+  actor_name: "actor_entity",
+  outcome_name: "outcome_entity",
+  alternative_names: "alternative_entities",
+};
+
+export const EntityOut = z.object({
+  type: z.string(),
+  name: z.string(),
+  aliases: z.array(z.string()).nullable().default(null),
 });
+export type EntityOut = z.output<typeof EntityOut>;
+export const EntitiesOut = z.object({ entities: z.array(EntityOut) });
+export type EntitiesOut = z.output<typeof EntitiesOut>;
+
+export const RelationOut = z.preprocess(
+  endpointAliases,
+  z.object({
+    from_entity: z.string(),
+    type: z.string(),
+    to_entity: z.string(),
+    event_time: z.string().nullable().default(null),
+    properties: z.record(z.string(), z.unknown()).optional(),
+  }),
+);
+export type RelationOut = z.output<typeof RelationOut>;
+export const RelationsOut = z.object({ relations: z.array(RelationOut) });
+export type RelationsOut = z.output<typeof RelationsOut>;
 
 /**
  * Coerce extracted strength like Python's lax float output field.
@@ -74,47 +100,57 @@ function coerceStrength(value: unknown): unknown {
   return value;
 }
 
-const PreferencesOut = z.object({
-  preferences: z.array(
-    z.object({
-      subject_name: z.string(),
-      stance: Stance.default("preference"),
-      key: z.string(),
-      value_name: z.string(),
-      about_name: z.string().nullable().default(null),
-      strength: z.union([z.number(), z.boolean(), z.string()]).nullable().default(null),
-    }),
-  ),
+const PreferenceFields = z.object({
+  subject_entity: z.string(),
+  stance: Stance.default("preference"),
+  key: z.string(),
+  value_entity: z.string(),
+  about_entity: z.string().nullable().default(null),
+  strength: z.union([z.number(), z.boolean(), z.string()]).nullable().default(null),
 });
+export const PreferenceOut = z.preprocess(endpointAliases, PreferenceFields);
+export type PreferenceOut = z.output<typeof PreferenceOut>;
+export const PreferencesOut = z.object({ preferences: z.array(PreferenceOut) });
+export type PreferencesOut = z.output<typeof PreferencesOut>;
 
 const CheckedPreferencesOut = PreferencesOut.extend({
   preferences: z.array(
-    PreferencesOut.shape.preferences.element.extend({
-      strength: z.preprocess(
-        coerceStrength,
-        z
-          .union([z.number(), z.nan(), z.literal(Infinity), z.literal(-Infinity)])
-          .nullable()
-          .default(null),
-      ),
-    }),
+    z.preprocess(
+      endpointAliases,
+      PreferenceFields.extend({
+        strength: z.preprocess(
+          coerceStrength,
+          z
+            .union([z.number(), z.nan(), z.literal(Infinity), z.literal(-Infinity)])
+            .nullable()
+            .default(null),
+        ),
+      }),
+    ),
   ),
 });
 
-const DecisionsOut = z.object({
-  decisions: z.array(
-    z.object({
-      title: z.string(),
-      actor_name: z.string().nullable().default(null),
-      summary: z.string().nullable().default(null),
-      rationale: z.string().nullable().default(null),
-      outcome_name: z.string().nullable().default(null),
-      alternative_names: z.array(z.string()).default([]),
-      status: Status.nullable().default(null),
-      steps: z.array(z.object({ from_name: z.string(), type: z.string(), to_name: z.string() })).default([]),
-    }),
-  ),
-});
+export const StepOut = z.preprocess(
+  endpointAliases,
+  z.object({ from_entity: z.string(), type: z.string(), to_entity: z.string() }),
+);
+export type StepOut = z.output<typeof StepOut>;
+export const DecisionOut = z.preprocess(
+  endpointAliases,
+  z.object({
+    title: z.string(),
+    actor_entity: z.string().nullable().default(null),
+    summary: z.string().nullable().default(null),
+    rationale: z.string().nullable().default(null),
+    outcome_entity: z.string().nullable().default(null),
+    alternative_entities: z.array(z.string()).default([]),
+    status: Status.nullable().default(null),
+    steps: z.array(StepOut).default([]),
+  }),
+);
+export type DecisionOut = z.output<typeof DecisionOut>;
+export const DecisionsOut = z.object({ decisions: z.array(DecisionOut) });
+export type DecisionsOut = z.output<typeof DecisionsOut>;
 
 export interface RawEntity {
   type: string;
@@ -630,14 +666,39 @@ export class LLMExtractor extends WarningSink implements Extractor {
         rawRelations.push(
           ...r.relations.map((x, i) => ({
             ...x,
-            properties: (raw as z.input<typeof RelationsOut>).relations[i]!.properties ?? x.properties,
+            from_name: x.from_entity,
+            to_name: x.to_entity,
+            properties:
+              (raw as { relations: Pick<RawRelation, "properties">[] }).relations[i]!.properties ?? x.properties,
             evidence,
           })),
         ),
       ),
-      step("preferences", PreferencesOut, (r) => rawPreferences.push(...r.preferences), CheckedPreferencesOut),
+      step(
+        "preferences",
+        PreferencesOut,
+        (r) =>
+          rawPreferences.push(
+            ...r.preferences.map((x) => ({
+              ...x,
+              subject_name: x.subject_entity,
+              value_name: x.value_entity,
+              about_name: x.about_entity,
+            })),
+          ),
+        CheckedPreferencesOut,
+      ),
       step("decisions", DecisionsOut, (r, evidence) =>
-        rawDecisions.push(...r.decisions.map((x) => ({ ...x, evidence }))),
+        rawDecisions.push(
+          ...r.decisions.map((x) => ({
+            ...x,
+            evidence,
+            actor_name: x.actor_entity,
+            outcome_name: x.outcome_entity,
+            alternative_names: x.alternative_entities,
+            steps: x.steps.map((step) => ({ from_name: step.from_entity, type: step.type, to_name: step.to_entity })),
+          })),
+        ),
       ),
     ];
 
