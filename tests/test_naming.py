@@ -3,7 +3,9 @@ import json
 import re
 from pathlib import Path
 
-from selfgraph import KuzuStore, Schema, SelfGraph
+from helpers import fresh_graph, run
+
+from selfgraph import Schema
 from selfgraph.extraction.extractor import LLMExtractor
 from selfgraph.ids import relation_id
 from selfgraph.models import ParsedDocument
@@ -61,19 +63,18 @@ def test_documented_names_match_schema_facts_and_tiers():
     assert relation.keys() <= wire["relations"][0].keys()
     assert Schema.model_validate(schema_model.model_dump()).model_dump(by_alias=True) == wire
 
-    async def check_graph():
-        async with SelfGraph(KuzuStore(":memory:")) as graph:
-            await graph.insert.facts(facts)
-            stored = await graph.entities.get(entity["id"])
-            assert stored is not None
-            assert {key: stored.model_dump()[key] for key in entity_keys} == {key: entity[key] for key in entity_keys}
-            edge_id = relation_id(*(edge[key] for key in edge_keys))
-            stored_edge = await graph.relations.get(edge_id)
-            assert stored_edge is not None
-            assert {key: stored_edge.model_dump()[key] for key in edge_keys} == {key: edge[key] for key in edge_keys}
-            assert graph.tiers["resolution"] == PRESETS[graph.tiers["level"]]["resolution"]
+    async def check_graph(graph):
+        await graph.insert.facts(facts)
+        stored = await graph.entities.get(entity["id"])
+        assert stored is not None
+        assert {key: stored.model_dump()[key] for key in entity_keys} == {key: entity[key] for key in entity_keys}
+        edge_id = relation_id(*(edge[key] for key in edge_keys))
+        stored_edge = await graph.relations.get(edge_id)
+        assert stored_edge is not None
+        assert {key: stored_edge.model_dump()[key] for key in edge_keys} == {key: edge[key] for key in edge_keys}
+        assert graph.tiers["resolution"] == PRESETS[graph.tiers["level"]]["resolution"]
 
-    asyncio.run(check_graph())
+    run(check_graph(fresh_graph("naming")))
 
     doc = read("docs/tiers.md")
     ladders, presets = doc.split("## What each level picks", 1)
