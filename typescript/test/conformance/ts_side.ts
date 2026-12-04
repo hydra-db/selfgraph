@@ -424,6 +424,7 @@ const UNKNOWN_KEY_CASES: Array<["facts" | "schema", unknown]> = [
   ["schema", { relations: [{ type: "X", from: { min_count: 2 ** 53, max_count: 5 } }] }],
   ["schema", { relations: [{ type: "X", from: { max_count: 2 ** 53, min_count: 1.5 } }] }],
   ["schema", { relations: [{ type: "X", from_: { type: ["A"] } }] }],
+  ["schema", { relations: [{ type: "X", from_: { max_count: -(2 ** 53) } }] }],
   ["schema", { relations: [{ type: "X", from: { types: ["A"] }, from_: { types: ["B"] } }] }],
 ];
 
