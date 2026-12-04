@@ -18,6 +18,9 @@ class LLMClient(Protocol):
         each with a different output model, so the reply must match the model it is given; a mismatch raises
         ExtractionError naming the pass.
 
+        See also the public EntitiesOut, RelationsOut, PreferencesOut, and DecisionsOut extraction models,
+        SameEntity for entity resolution, and Verdict for contradiction judging.
+
         @param system (str): the system prompt.
         @param user (str): the user prompt.
         @param output (type[T]): the pydantic model the reply must validate against, such as one with a

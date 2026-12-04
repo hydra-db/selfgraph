@@ -34,7 +34,15 @@ import {
   redactUris,
   surfaceHint,
 } from "../../src/errors.js";
-import { assembleExtraction, lenientTime, type RawPreference } from "../../src/extraction/extractor.js";
+import {
+  assembleExtraction,
+  DecisionOut,
+  lenientTime,
+  PreferenceOut,
+  type RawPreference,
+  RelationOut,
+  StepOut,
+} from "../../src/extraction/extractor.js";
 import type {
   DuplicateEntitiesOptions,
   EntityMatch,
@@ -459,6 +467,29 @@ const LLM_PREFIX_CASES: Array<[string, string]> = [
   ["gemini", "google/x"],
 ];
 
+/** Parse canonical and legacy client endpoint fields. @return (unknown[]): resolved endpoint values. */
+function llmEndpointAliases(): unknown[] {
+  return [false, true].map((legacy) => {
+    const link = legacy ? { from_name: "Ann", to_name: "Acme" } : { from_entity: "Ann", to_entity: "Acme" };
+    const pref = legacy ? { subject_name: "Ann", value_name: "Tea" } : { subject_entity: "Ann", value_entity: "Tea" };
+    const dec = legacy ? { actor_name: "Ann", outcome_name: "Tea" } : { actor_entity: "Ann", outcome_entity: "Tea" };
+    const relation = RelationOut.parse({ type: "WORKS_AT", ...link });
+    const step = StepOut.parse({ type: "WORKS_AT", ...link });
+    const preference = PreferenceOut.parse({ key: "drink", ...pref });
+    const decision = DecisionOut.parse({ title: "Choose tea", ...dec });
+    return [
+      relation.from_entity,
+      relation.to_entity,
+      step.from_entity,
+      step.to_entity,
+      preference.subject_entity,
+      preference.value_entity,
+      decision.actor_entity,
+      decision.outcome_entity,
+    ];
+  });
+}
+
 /**
  * Build the LLM from provider and model settings whose prefixes conflict or match.
  *
@@ -867,6 +898,7 @@ export function schemaWarnings(): {
   datetime_errors: string[];
   falkor_credentials: unknown[];
   llm_prefix_errors: unknown[];
+  llm_endpoint_aliases: unknown[];
   deep_property_errors: unknown[];
   llm_setting_errors: unknown[];
   mcp_read_only: { settings: unknown[]; tools: string[] };
@@ -1100,6 +1132,7 @@ export function schemaWarnings(): {
     terms: TERM_QUESTIONS.map((q) => [...expandTokens(tokens(q), terms, tokens)].sort(comparePy)),
     falkor_credentials: falkorCredentialCases(),
     llm_prefix_errors: llmPrefixErrors(),
+    llm_endpoint_aliases: llmEndpointAliases(),
     deep_property_errors: deepPropertyErrors(),
     llm_setting_errors: llmSettingErrors(),
     mcp_read_only: mcpReadOnly(),

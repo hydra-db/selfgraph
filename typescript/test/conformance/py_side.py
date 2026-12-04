@@ -401,6 +401,38 @@ def falkor_credentials():
 LLM_PREFIX_CASES = [["openai", "anthropic/claude"], ["anthropic", "gemini/x"], ["gemini", "google/x"]]
 
 
+def llm_endpoint_aliases():
+    """Parse canonical and legacy client endpoint fields. @return (list): resolved endpoint values."""
+    from selfgraph import DecisionOut, PreferenceOut, RelationOut, StepOut
+
+    out = []
+    for legacy in (False, True):
+        link = {"from_name": "Ann", "to_name": "Acme"} if legacy else {"from_entity": "Ann", "to_entity": "Acme"}
+        pref = (
+            {"subject_name": "Ann", "value_name": "Tea"} if legacy else {"subject_entity": "Ann", "value_entity": "Tea"}
+        )
+        dec = (
+            {"actor_name": "Ann", "outcome_name": "Tea"} if legacy else {"actor_entity": "Ann", "outcome_entity": "Tea"}
+        )
+        relation = RelationOut(type="WORKS_AT", **link)
+        step = StepOut(type="WORKS_AT", **link)
+        preference = PreferenceOut(key="drink", **pref)
+        decision = DecisionOut(title="Choose tea", **dec)
+        out.append(
+            [
+                relation.from_entity,
+                relation.to_entity,
+                step.from_entity,
+                step.to_entity,
+                preference.subject_entity,
+                preference.value_entity,
+                decision.actor_entity,
+                decision.outcome_entity,
+            ]
+        )
+    return out
+
+
 def llm_prefix_errors():
     """Build the LLM from provider and model settings whose prefixes conflict or match.
 
@@ -965,6 +997,7 @@ def schema_warnings():
         "datetime_errors": datetime_errors(),
         "falkor_credentials": falkor_credentials(),
         "llm_prefix_errors": llm_prefix_errors(),
+        "llm_endpoint_aliases": llm_endpoint_aliases(),
         "deep_property_errors": deep_property_errors(),
         "llm_setting_errors": llm_setting_errors(),
         "mcp_read_only": mcp_read_only(),
