@@ -83,6 +83,10 @@ also raises `invalid_argument` with `field="roots"`, before any fetch.
 
 The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.
 
+#### `credential_in_project`
+
+Keep raw credentials out of project files. Reference the LLM key with --llm-api-key-env NAME, or use --global for a private user config.
+
 #### `invalid_setting`
 
 A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.

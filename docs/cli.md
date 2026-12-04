@@ -508,3 +508,9 @@ follow, a last line `Next cursor: CURSOR`; pass it as `--cursor` with the same
 `--cursor` prints `since`, `until`, `events`, `limitations`, and `next_cursor`.
 Deletes and entity edits are not visible. JSON includes this note in `limitations`.
 See [diff semantics and limits](retrieval.md#changes-between-known-times).
+
+
+`selfgraph llm enable provider/model [AGENT...] --api-key-env MY_KEY` installs the
+extraction extra and merges LLM settings into existing server entries. Add `--dry-run`
+to print the diff without installing or writing, or `--global` for user entries.
+`selfgraph install --llm-api-key-env MY_KEY` also accepts a named key reference.

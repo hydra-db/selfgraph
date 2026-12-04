@@ -23,6 +23,8 @@ import {
   applyChanges,
   applyHooks,
   HOOK_COMMAND,
+  installLlm,
+  llmServerArgs,
   planHooks,
   planInstall,
   SERVER_ARGS,
@@ -97,6 +99,7 @@ const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
 const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_argument",
   "unknown_key",
+  "credential_in_project",
   "invalid_setting",
   "llm_required",
   "embedder_required",
@@ -158,6 +161,7 @@ type GlobalOptions = {
   llmProvider?: string;
   llmModel?: string;
   llmApiKey?: string;
+  llmApiKeyEnv?: string;
   llmBaseUrl?: string;
   llmTimeout?: string;
   llmConcurrency?: string;
@@ -1170,6 +1174,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--llm-provider <provider>", "an AI SDK provider, e.g. anthropic, openai, google, ollama")
     .option("--llm-model <model>", "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider")
     .option("--llm-api-key <key>")
+    .option("--llm-api-key-env <name>", "environment variable holding the LLM key")
     .option("--llm-base-url <url>")
     .option("--llm-timeout <seconds>", "seconds to wait for each LLM call (default 120)")
     .option("--llm-concurrency <n>", "chunks to extract at once, each running four LLM calls (default 4)")
@@ -1257,6 +1262,47 @@ export function buildParser(): Command<[], GlobalOptions> {
         home: homedir(),
       });
       await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
+    });
+  program
+    .command("llm")
+    .description("configure LLM extraction")
+    .command("enable <model> [AGENT...]")
+    .description("install the LLM extra and merge settings into existing agent entries")
+    .option("--api-key-env <name>", "environment variable holding the key", "SELFGRAPH_LLM_KEY")
+    .option("--global", "write the user-level config")
+    .option("--dry-run", "print what would change and write nothing")
+    .action(async (model, agents: string[], o, cmd) => {
+      const separator = model.indexOf("/");
+      if (separator < 1 || separator === model.length - 1)
+        throw new ValidationError("model must be provider/model", { field: "model" });
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(o.apiKeyEnv))
+        throw new ValidationError("api_key_env must be an environment variable name", { field: "api_key_env" });
+      const settings = {
+        ...givenSettings(cmd),
+        llm_provider: model.slice(0, separator),
+        llm_model: model.slice(separator + 1),
+        llm_api_key_env: o.apiKeyEnv,
+      };
+      const changes = planInstall(agents, {
+        user: o.global === true,
+        remove: false,
+        command: SERVER_COMMAND,
+        args: llmServerArgs(settingsFromEnv(settings)),
+        settings,
+        cwd: process.cwd(),
+        home: homedir(),
+        existingOnly: true,
+      });
+      if (!changes.length)
+        throw new ValidationError("no existing selfgraph entry; run selfgraph install AGENT first", {
+          field: "agents",
+        });
+      const preview = applyChanges(changes, true);
+      await writeOut(`${(o.dryRun ? preview : preview.slice(0, -1)).join("\n")}\n`);
+      if (!o.dryRun) {
+        installLlm(settingsFromEnv(settings));
+        await writeOut(`${applyChanges(changes, false).join("\n")}\n`);
+      }
     });
   const schema = program
     .command("schema")

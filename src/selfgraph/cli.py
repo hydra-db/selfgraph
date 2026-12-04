@@ -16,7 +16,7 @@ from typing import Any, NoReturn, get_args
 from . import _ops
 from ._diagram import DIAGRAM_FORMATS, neighbors_dot, neighbors_mermaid
 from ._diff import timeline_view
-from ._install import AGENTS, apply_changes, apply_hooks, plan_hooks, plan_install, server_command
+from ._install import AGENTS, apply_changes, apply_hooks, install_llm, plan_hooks, plan_install, server_command
 from .citations import check_citations
 from .code._files import SKIPPED_NAMES
 from .code._remote import remote_name
@@ -96,6 +96,7 @@ _USAGE_CODES = frozenset(
     {
         "invalid_argument",
         "unknown_key",
+        "credential_in_project",
         "invalid_setting",
         "llm_required",
         "embedder_required",
@@ -776,6 +777,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--llm-provider", {"help": "any litellm provider, e.g. anthropic, openai, ollama"}),
         ("--llm-model", {"help": "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider"}),
         ("--llm-api-key", {}),
+        ("--llm-api-key-env", {"help": "environment variable holding the LLM key"}),
         ("--llm-base-url", {}),
         ("--llm-timeout", {"help": "seconds to wait for each LLM call (default 120)"}),
         ("--llm-concurrency", {"help": "chunks to extract at once, each running four LLM calls (default 4)"}),
@@ -847,6 +849,14 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--remove", action="store_true", help="remove the selfgraph server, and the Claude Code skill")
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
+    llm = sub.add_parser("llm", help="configure LLM extraction").add_subparsers(dest="llm_action", required=True)
+    enable = llm.add_parser("enable", help="install the LLM extra and merge settings into existing agent entries")
+    enable.add_argument("model", help="provider/model")
+    enable.add_argument("agents", nargs="*", metavar="AGENT")
+    enable.add_argument("--api-key-env", default="SELFGRAPH_LLM_KEY", help="environment variable holding the key")
+    enable.add_argument("--global", dest="user", action="store_true")
+    enable.add_argument("--dry-run", action="store_true")
+    enable.set_defaults(func=None)
     sc = sub.add_parser(
         "schema",
         help="print the active schema, or import or export a Neo4j graph schema",
@@ -1606,6 +1616,36 @@ def _install(args: argparse.Namespace, settings: dict[str, str]) -> int:
     return 0
 
 
+def _enable_llm(args: argparse.Namespace, settings: dict[str, str]) -> int:
+    """Enable extraction. @param args (Namespace): flags. @param settings (dict): overrides. @return (int): status."""
+    provider, separator, model = args.model.partition("/")
+    if not provider or not separator or not model:
+        raise ValidationError("model must be provider/model", field="model")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.api_key_env):
+        raise ValidationError("api_key_env must be an environment variable name", field="api_key_env")
+    settings = {**settings, "llm_provider": provider, "llm_model": model, "llm_api_key_env": args.api_key_env}
+    command, server_args = server_command()
+    changes = plan_install(
+        args.agents,
+        user=args.user,
+        remove=False,
+        command=command,
+        args=server_args,
+        settings=settings,
+        cwd=Path.cwd(),
+        home=Path.home(),
+        existing_only=True,
+    )
+    if not changes:
+        raise ValidationError("no existing selfgraph entry; run selfgraph install AGENT first", field="agents")
+    preview = apply_changes(changes, dry_run=True)
+    print("\n".join(preview if args.dry_run else preview[:-1]), flush=True)
+    if not args.dry_run:
+        install_llm()
+        print("\n".join(apply_changes(changes, dry_run=False)), flush=True)
+    return 0
+
+
 def _code_hook(args: argparse.Namespace, settings: dict[str, str]) -> int:
     """Add or remove the git hooks that index code on commit, merge, and checkout, and print one line per hook.
 
@@ -1685,6 +1725,8 @@ def main(argv: list[str] | None = None) -> int:
                 run_stdio(settings)
             return 0
         given = {key: v for key, v in flags.items() if v is not None and key not in ignored}
+        if args.command == "llm":
+            return _enable_llm(args, given)
         if args.command == "install":
             return _install(args, given)
         if args.command == "code" and args.action == "hook":

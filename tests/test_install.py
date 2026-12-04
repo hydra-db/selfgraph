@@ -7,10 +7,115 @@ import pytest
 
 from selfgraph import _install
 from selfgraph.cli import main
+from selfgraph.errors import ValidationError
 from selfgraph.runtime import SETTING_KEYS
 
 SKILL = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
 CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n'
+
+
+@pytest.mark.parametrize("agent,rel", [("cursor", ".cursor/mcp.json"), ("codex", ".codex/config.toml")])
+def test_install_merges_settings_and_shows_a_real_diff(capsys, dirs, agent, rel):
+    project, _ = dirs
+    assert install(capsys, agent, "--store", "kuzu", "--uri", "graph.kuzu", "--namespace", "first")[0] == 0
+    path = project / rel
+    before = path.read_text()
+    code, out, _ = install(capsys, agent, "--namespace", "second", "--dry-run")
+    assert code == 0 and path.read_text() == before
+    assert f"--- a/{rel}" in out and f"+++ b/{rel}" in out
+    assert any(line.startswith("+") and "second" in line for line in out)
+    assert install(capsys, agent, "--namespace", "second")[0] == 0
+    text = path.read_text()
+    assert "SELFGRAPH_STORE" in text and "graph.kuzu" in text and "second" in text
+    assert install(capsys, agent, "--namespace", "second")[1][0].startswith(f"{agent}: unchanged")
+
+
+def test_llm_enable_installs_merges_and_references_the_key(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    assert install(capsys, "cursor", "--store", "kuzu", "--uri", "graph.kuzu")[0] == 0
+    calls = []
+    monkeypatch.setattr("selfgraph.cli.install_llm", lambda: calls.append(True))
+    monkeypatch.setenv("MY_KEY", "private-key")
+    argv = [
+        "llm",
+        "enable",
+        "local/model",
+        "cursor",
+        "--api-key-env",
+        "MY_KEY",
+        "--llm-base-url",
+        "http://127.0.0.1:8000",
+    ]
+    before = snapshot(project)
+    assert main([*argv, "--dry-run"]) == 0
+    assert "+" in capsys.readouterr().out and calls == [] and snapshot(project) == before
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "+++ b/.cursor/mcp.json" in out and "private-key" not in out and calls == [True]
+    env = json.loads((project / ".cursor/mcp.json").read_text())["mcpServers"]["selfgraph"]["env"]
+    assert env == {
+        "SELFGRAPH_STORE": "kuzu",
+        "SELFGRAPH_URI": "graph.kuzu",
+        "SELFGRAPH_LLM_PROVIDER": "local",
+        "SELFGRAPH_LLM_MODEL": "model",
+        "SELFGRAPH_LLM_API_KEY_ENV": "MY_KEY",
+        "SELFGRAPH_LLM_BASE_URL": "http://127.0.0.1:8000",
+    }
+    assert install(capsys, "cursor")[0] == 0
+    assert json.loads((project / ".cursor/mcp.json").read_text())["mcpServers"]["selfgraph"]["env"] == env
+
+
+def test_dry_run_masks_existing_credentials(capsys, dirs):
+    project, _ = dirs
+    folder = project / ".cursor"
+    folder.mkdir()
+    path = folder / "mcp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "selfgraph": {
+                        "env": {
+                            "SELFGRAPH_LLM_API_KEY": "private-key",
+                            "SELFGRAPH_URI": 'bolt://user:private-"password@host:7687',
+                        }
+                    }
+                }
+            }
+        )
+    )
+    path.write_text(path.read_text().replace("@", r"\u0040").replace("API_KEY", r"\u0041PI_KEY"))
+    code, out, _ = install(capsys, "cursor", "--namespace", "second", "--dry-run")
+    assert code == 0
+    assert "+++ b/.cursor/mcp.json" in out
+    assert "private-" not in "\n".join(out)
+    assert any(line.startswith("-") and "host:7687" in line for line in out)
+
+
+def test_llm_key_reference_resolves_at_runtime(monkeypatch):
+    from selfgraph.runtime import GraphSettings, _build_llm
+
+    monkeypatch.setenv("MY_KEY", "private-key")
+    config = _build_llm(GraphSettings(llm_provider="local", llm_model="model", llm_api_key_env="MY_KEY"))
+    assert config.api_key == "private-key"
+    with pytest.raises(ValidationError, match="environment variable name"):
+        _build_llm(GraphSettings(llm_api_key_env="bad name"))
+
+
+def test_llm_extra_targets_the_running_interpreter(monkeypatch):
+    calls = []
+    monkeypatch.setattr(_install.shutil, "which", lambda _: "uv")
+    monkeypatch.setattr(_install.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    _install.install_llm()
+    assert calls == [["uv", "pip", "install", "--python", sys.executable, "selfgraph[llm]"]]
+
+
+def test_dry_run_reports_a_missing_final_newline(capsys, dirs):
+    project, _ = dirs
+    install(capsys, "cursor")
+    path = project / ".cursor/mcp.json"
+    path.write_text(path.read_text().rstrip("\n"))
+    assert "\\ No newline at end of file" in install(capsys, "cursor", "--dry-run")[1]
 
 
 @pytest.fixture
@@ -137,7 +242,8 @@ def test_dry_run_writes_nothing(capsys, dirs):
     (project / ".gemini").mkdir()
     code, out, _ = install(capsys, "--dry-run", "claude", "gemini")
     assert code == 0
-    assert out == [
+    assert "+++ b/.mcp.json" in out
+    assert [line for line in out if ": would " in line or line.startswith("Dry run:")] == [
         "claude: would write .mcp.json",
         "claude: would write .claude/skills/selfgraph/SKILL.md",
         "gemini: would write .gemini/settings.json",
@@ -156,8 +262,10 @@ def test_detects_agents_by_config_folder(capsys, dirs):
     )
     for folder in (project / ".vscode", project / ".claude", home / ".codeium/windsurf", home / ".gemini"):
         folder.mkdir(parents=True)
-    assert [line.split(":")[0] for line in install(capsys, "--dry-run")[1][:-1]] == ["claude", "claude", "vscode"]
-    assert install(capsys, "--dry-run", "--global")[1][:-1] == [
+    out = install(capsys, "--dry-run")[1]
+    assert "+++ b/.vscode/mcp.json" in out
+    assert [line.split(":")[0] for line in out if ": would " in line] == ["claude", "claude", "vscode"]
+    assert [line for line in install(capsys, "--dry-run", "--global")[1] if ": would " in line] == [
         "gemini: would write ~/.gemini/settings.json",
         "windsurf: would write ~/.codeium/windsurf/mcp_config.json",
     ]
@@ -191,8 +299,8 @@ def test_credentials_stay_out_of_project_files(capsys, dirs, argv):
     key = flag[2:].replace("-", "_")
     assert code == 2
     assert err[0] == (
-        f"error[invalid_argument]: {flag} holds a credential and .mcp.json may be committed; pass --global to write "
-        f"the user config, or add SELFGRAPH_{key.upper()} to the entry's env by hand"
+        f"error[credential_in_project]: {flag} holds a credential and .mcp.json may be committed; pass --global to write "
+        "the user config, or keep the credential in the agent's environment"
     )
     assert f"field: {key}" in err
     assert "secret" not in "\n".join(err)
@@ -266,7 +374,7 @@ def test_toml_merge_keeps_the_rest_of_the_file():
     merged = _install._merge_toml(text, entry, "c.toml")
     assert merged == (
         '# top\r\nnote = """\n[mcp_servers.selfgraph]\n"""\n\n[mcp_servers.selfgraph]\ncommand = "selfgraph"\n'
-        'args = ["mcp"]\n\n[mcp_servers.selfgraph.env]\nSELFGRAPH_URI = "a \\"b\\"\\\\c"\n\n# next\n'
+        'args = ["mcp"]\n\n[mcp_servers.selfgraph.env]\nX = "1"\nSELFGRAPH_URI = "a \\"b\\"\\\\c"\n\n# next\n'
         '[profiles.fast]\nmodel = "o4"\n'
     )
     assert _install._merge_toml(merged, entry, "c.toml") == merged

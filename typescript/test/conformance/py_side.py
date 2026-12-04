@@ -31,7 +31,7 @@ from selfgraph import (
     neighbors_dot,
     neighbors_mermaid,
 )
-from selfgraph._install import hook_block, merge_hook
+from selfgraph._install import apply_changes, hook_block, merge_hook, plan_install
 from selfgraph._ops import parse_time
 from selfgraph._serde import json_iso
 from selfgraph._tracing import (
@@ -1071,7 +1071,48 @@ def code_hooks():
         first = merge_hook(text, blocks[0])
         second = merge_hook(first, blocks[1])
         merged.append([first, second, merge_hook(second, blocks[1]), merge_hook(second, None), merge_hook(text, None)])
-    return {"blocks": blocks, "merged": merged}
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / ".cursor/mcp.json"
+        path.parent.mkdir()
+        path.write_text('{"mcpServers":{"selfgraph":{"env":{"SELFGRAPH_STORE":"kuzu","SELFGRAPH_URI":"graph.kuzu"}}}}')
+        changes = plan_install(
+            ["cursor"],
+            user=False,
+            remove=False,
+            command="selfgraph",
+            args=["mcp"],
+            settings={"namespace": "second", "llm_api_key_env": "MY_KEY"},
+            cwd=Path(temp),
+            home=Path(temp),
+        )
+        install = {"config": json.loads(changes[0].text), "preview": apply_changes(changes, dry_run=True)}
+        secret = {
+            "mcpServers": {
+                "selfgraph": {
+                    "env": {
+                        "SELFGRAPH_LLM_API_KEY": "private-key",
+                        "SELFGRAPH_URI": 'bolt://user:private-"password@host:7687',
+                    }
+                }
+            }
+        }
+        path.write_text(
+            json.dumps(secret, separators=(",", ":")).replace("@", r"\u0040").replace("API_KEY", r"\u0041PI_KEY")
+        )
+        changes = plan_install(
+            ["cursor"],
+            user=False,
+            remove=False,
+            command="selfgraph",
+            args=["mcp"],
+            settings={"namespace": "second", "llm_api_key_env": "MY_KEY"},
+            cwd=Path(temp),
+            home=Path(temp),
+        )
+        install["credential_preview"] = apply_changes(changes, dry_run=True)
+    return {"blocks": blocks, "merged": merged, "install": install}
 
 
 def code_ignore():

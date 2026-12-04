@@ -74,6 +74,7 @@ export interface GraphSettings {
   llm_provider: string | null;
   llm_model: string | null;
   llm_api_key: string | null;
+  llm_api_key_env: string | null;
   llm_base_url: string | null;
   llm_timeout: number | string | null;
   llm_concurrency: number | string | null;
@@ -97,6 +98,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   llm_provider: null,
   llm_model: null,
   llm_api_key: null,
+  llm_api_key_env: null,
   llm_base_url: null,
   llm_timeout: null,
   llm_concurrency: null,
@@ -797,6 +799,14 @@ export function llmConcurrency(value: number | string | null): number {
  * @return (LLMConfig | null): the LLM configuration.
  */
 export function buildLlm(settings: GraphSettings): LLMConfig | null {
+  if (
+    settings.llm_api_key_env != null &&
+    (typeof settings.llm_api_key_env !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(settings.llm_api_key_env))
+  )
+    throw new ValidationError("llm_api_key_env must be an environment variable name", {
+      code: "invalid_setting",
+      field: "llm_api_key_env",
+    });
   if (!settings.llm_provider && !settings.llm_model) return null;
   const provider =
     settings.llm_provider || (settings.llm_model?.includes("/") ? settings.llm_model.split("/")[0] : null);
@@ -824,7 +834,7 @@ export function buildLlm(settings: GraphSettings): LLMConfig | null {
   return {
     provider,
     model: settings.llm_model,
-    api_key: settings.llm_api_key,
+    api_key: settings.llm_api_key_env ? (process.env[settings.llm_api_key_env] ?? null) : settings.llm_api_key,
     base_url: settings.llm_base_url,
     timeout: llmTimeout(settings.llm_timeout),
     concurrency: llmConcurrency(settings.llm_concurrency),

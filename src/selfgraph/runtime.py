@@ -119,6 +119,7 @@ class GraphSettings:
     llm_provider: str | None = None
     llm_model: str | None = None
     llm_api_key: str | None = None
+    llm_api_key_env: str | None = None
     llm_base_url: str | None = None
     llm_timeout: float | str | None = None
     llm_concurrency: int | str | None = None
@@ -606,6 +607,13 @@ def _read_only(value: bool | str | None) -> bool:
 
 
 def _build_llm(settings: GraphSettings) -> LLMConfig | None:
+    if settings.llm_api_key_env is not None and (
+        not isinstance(settings.llm_api_key_env, str)
+        or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", settings.llm_api_key_env)
+    ):
+        raise ValidationError(
+            "llm_api_key_env must be an environment variable name", code="invalid_setting", field="llm_api_key_env"
+        )
     if not settings.llm_provider and not settings.llm_model:
         return None
     provider = settings.llm_provider
@@ -635,7 +643,7 @@ def _build_llm(settings: GraphSettings) -> LLMConfig | None:
     return LLMConfig(
         provider=provider,
         model=settings.llm_model,
-        api_key=settings.llm_api_key,
+        api_key=os.environ.get(settings.llm_api_key_env) if settings.llm_api_key_env else settings.llm_api_key,
         base_url=settings.llm_base_url,
         timeout=_llm_timeout(settings.llm_timeout),
         concurrency=_llm_concurrency(settings.llm_concurrency),

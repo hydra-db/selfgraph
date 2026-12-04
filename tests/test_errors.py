@@ -23,6 +23,7 @@ from selfgraph import (
     StoreError,
     TransientError,
 )
+from selfgraph._install import plan_install
 from selfgraph._serde import decode_entity
 from selfgraph.errors import (
     HINTS,
@@ -225,6 +226,16 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     llm = LLMConfig(provider="openai", model="gpt-4o-mini")
     strict = {"schema": {"entities": [{"name": "Person"}]}, "schema_mode": "strict"}
     triggers = {
+        "credential_in_project": lambda: plan_install(
+            ["cursor"],
+            user=False,
+            remove=False,
+            command="selfgraph",
+            args=["mcp"],
+            settings={"llm_api_key": "private-key"},
+            cwd=tmp_path,
+            home=tmp_path,
+        ),
         "invalid_argument": lambda: g.entities.list(limit=0),
         "unknown_key": lambda: Extraction(entities=[{"name": "A", "type": "Person", "bogus": 1}]),
         "invalid_setting": lambda: check_settings(GraphSettings(store="bogus")),

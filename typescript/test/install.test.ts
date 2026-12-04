@@ -13,11 +13,144 @@ import { fileURLToPath } from "node:url";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { mergeToml, SERVER_ARGS, SERVER_COMMAND } from "../src/install.js";
-import { SETTING_KEYS } from "../src/runtime.js";
+import { installLlm, llmServerArgs, mergeToml, SERVER_ARGS, SERVER_COMMAND } from "../src/install.js";
+import { buildLlm, DEFAULT_SETTINGS, SETTING_KEYS } from "../src/runtime.js";
 import { buildCli, runCli, tempDir } from "./helpers.js";
 
 const SKILL = readFileSync(fileURLToPath(new URL("../../SKILL.md", import.meta.url)), "utf8");
+
+for (const [agent, rel] of [
+  ["cursor", ".cursor/mcp.json"],
+  ["codex", ".codex/config.toml"],
+]) {
+  it(`merges settings and prints a real diff for ${agent}`, () => {
+    const where = dirs();
+    expect(install(where, [agent!, "--store", "kuzu", "--uri", "graph.kuzu", "--namespace", "first"]).code).toBe(0);
+    const path = join(where.project, rel!);
+    const before = readFileSync(path, "utf8");
+    const preview = install(where, [agent!, "--namespace", "second", "--dry-run"]);
+    expect(preview.code).toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(preview.out).toContain(`+++ b/${rel}`);
+    expect(preview.out.some((line) => line.startsWith("+") && line.includes("second"))).toBe(true);
+    expect(install(where, [agent!, "--namespace", "second"]).code).toBe(0);
+    const text = readFileSync(path, "utf8");
+    for (const value of ["SELFGRAPH_STORE", "graph.kuzu", "second"]) expect(text).toContain(value);
+    expect(install(where, [agent!, "--namespace", "second"]).out[0]).toMatch(/unchanged/);
+  });
+}
+
+it("enables the LLM with a key reference and preserves it on rerun", () => {
+  const where = dirs();
+  install(where, ["cursor", "--store", "kuzu", "--uri", "graph.kuzu"]);
+  const argv = [
+    "llm",
+    "enable",
+    "local/model",
+    "cursor",
+    "--api-key-env",
+    "MY_KEY",
+    "--llm-base-url",
+    "http://127.0.0.1:8000",
+  ];
+  const before = snapshot(where.project);
+  const preview = runCli([...argv, "--dry-run"], { cwd: where.project, env: { ...NO_SETTINGS, HOME: where.home } });
+  expect(preview.code).toBe(0);
+  expect(preview.out).toContain("+++ b/.cursor/mcp.json");
+  expect(snapshot(where.project)).toEqual(before);
+  const bin = join(where.project, "bin");
+  mkdirSync(bin);
+  const marker = join(where.project, "extra-installed");
+  writeFileSync(join(bin, "npx"), `#!/bin/sh\nprintf '%s\n' "$@" > '${marker}'\n`, { mode: 0o755 });
+  const result = runCli(argv, {
+    cwd: where.project,
+    env: { ...NO_SETTINGS, HOME: where.home, PATH: `${bin}:${process.env.PATH}`, MY_KEY: "private-key" },
+  });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("+++ b/.cursor/mcp.json");
+  expect(result.out).not.toContain("private-key");
+  expect(readFileSync(marker, "utf8")).toContain("ai");
+  const saved = JSON.parse(readFileSync(join(where.project, ".cursor/mcp.json"), "utf8")).mcpServers.selfgraph;
+  expect(saved.env).toEqual({
+    SELFGRAPH_STORE: "kuzu",
+    SELFGRAPH_URI: "graph.kuzu",
+    SELFGRAPH_LLM_PROVIDER: "local",
+    SELFGRAPH_LLM_MODEL: "model",
+    SELFGRAPH_LLM_API_KEY_ENV: "MY_KEY",
+    SELFGRAPH_LLM_BASE_URL: "http://127.0.0.1:8000",
+  });
+  expect(saved.args).toContain("ai");
+  expect(install(where, ["cursor"]).code).toBe(0);
+  expect(JSON.parse(readFileSync(join(where.project, ".cursor/mcp.json"), "utf8")).mcpServers.selfgraph).toEqual(saved);
+});
+
+it("masks credentials in a dry-run diff", () => {
+  const where = dirs();
+  mkdirSync(join(where.project, ".cursor"));
+  writeFileSync(
+    join(where.project, ".cursor/mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        selfgraph: {
+          env: { SELFGRAPH_LLM_API_KEY: "private-key", SELFGRAPH_URI: 'bolt://user:private-"password@host:7687' },
+        },
+      },
+    }),
+  );
+  const path = join(where.project, ".cursor/mcp.json");
+  writeFileSync(path, readFileSync(path, "utf8").replaceAll("@", "\\u0040").replaceAll("API_KEY", "\\u0041PI_KEY"));
+  const result = install(where, ["cursor", "--namespace", "second", "--dry-run"]);
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("+++ b/.cursor/mcp.json");
+  expect(result.out.join("\n")).not.toMatch(/private-/);
+  expect(result.out.some((line) => line.startsWith("-") && line.includes("host:7687"))).toBe(true);
+});
+
+it("resolves a named key at runtime and installs the capability launch packages", () => {
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    llm_provider: "local",
+    llm_model: "model",
+    llm_base_url: "http://127.0.0.1:8000",
+    llm_api_key_env: "MY_KEY",
+  };
+  process.env.MY_KEY = "private-key";
+  try {
+    expect(buildLlm(settings)?.api_key).toBe("private-key");
+  } finally {
+    delete process.env.MY_KEY;
+  }
+  expect(() => buildLlm({ ...DEFAULT_SETTINGS, llm_api_key_env: "bad name" })).toThrow(/environment variable name/);
+  const runs: string[][] = [];
+  installLlm(settings, (command, args) => runs.push([command, ...args]));
+  expect(runs[0]?.[0]).toBe(SERVER_COMMAND);
+  expect(runs[0]).toContain("ai");
+  expect(llmServerArgs(settings)).toContain("ai");
+});
+
+it("reports a missing final newline and preserves capability arguments in a table config", () => {
+  const where = dirs();
+  install(where, ["cursor"]);
+  const path = join(where.project, ".cursor/mcp.json");
+  writeFileSync(path, readFileSync(path, "utf8").trimEnd());
+  expect(install(where, ["cursor", "--dry-run"]).out).toContain("\\ No newline at end of file");
+  const args = llmServerArgs({
+    ...DEFAULT_SETTINGS,
+    llm_provider: "local",
+    llm_model: "model",
+    llm_base_url: "http://127.0.0.1:8000",
+  });
+  const first = mergeToml(null, { command: SERVER_COMMAND, args, env: { SELFGRAPH_STORE: "kuzu" } }, "config.toml");
+  const merged = mergeToml(
+    first,
+    { command: SERVER_COMMAND, args: SERVER_ARGS, env: { SELFGRAPH_NAMESPACE: "second" } },
+    "config.toml",
+  );
+  expect(merged).toContain('"ai"');
+  expect(merged).toContain('SELFGRAPH_STORE = "kuzu"');
+  expect(merged).toContain('SELFGRAPH_NAMESPACE = "second"');
+});
+
 const CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n';
 const TOML = `[mcp_servers.selfgraph]\ncommand = "npx"\nargs = [${SERVER_ARGS.map((a) => JSON.stringify(a)).join(", ")}]\n`;
 const base = tempDir("sg-install-");
@@ -165,7 +298,9 @@ describe("selfgraph install", () => {
   it("writes nothing on --dry-run", () => {
     const where = dirs();
     mkdirSync(join(where.project, ".gemini"));
-    expect(install(where, ["--dry-run", "claude", "gemini"]).out).toEqual([
+    const preview = install(where, ["--dry-run", "claude", "gemini"]).out;
+    expect(preview).toContain("+++ b/.mcp.json");
+    expect(preview.filter((line) => line.includes(": would ") || line.startsWith("Dry run:"))).toEqual([
       "claude: would write .mcp.json",
       "claude: would write .claude/skills/selfgraph/SKILL.md",
       "gemini: would write .gemini/settings.json",
@@ -188,12 +323,14 @@ describe("selfgraph install", () => {
       join(where.home, ".gemini"),
     ])
       mkdirSync(folder, { recursive: true });
-    expect(
-      install(where, ["--dry-run"])
-        .out.slice(0, -1)
-        .map((line) => line.split(":")[0]),
-    ).toEqual(["claude", "claude", "vscode"]);
-    expect(install(where, ["--dry-run", "--global"]).out.slice(0, -1)).toEqual([
+    const preview = install(where, ["--dry-run"]).out;
+    expect(preview).toContain("+++ b/.vscode/mcp.json");
+    expect(preview.filter((line) => line.includes(": would ")).map((line) => line.split(":")[0])).toEqual([
+      "claude",
+      "claude",
+      "vscode",
+    ]);
+    expect(install(where, ["--dry-run", "--global"]).out.filter((line) => line.includes(": would "))).toEqual([
       "gemini: would write ~/.gemini/settings.json",
       "windsurf: would write ~/.codeium/windsurf/mcp_config.json",
     ]);
@@ -226,7 +363,7 @@ describe("selfgraph install", () => {
       const res = install(where, ["claude", ...args]);
       expect([res.code, res.err[0]]).toEqual([
         2,
-        `error[invalid_argument]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write the user config, or add SELFGRAPH_${key.toUpperCase()} to the entry's env by hand`,
+        `error[credential_in_project]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write the user config, or keep the credential in the agent's environment`,
       ]);
       expect(res.err).toContain(`field: ${key}`);
       expect(res.err.join("\n")).not.toContain("secret");
@@ -268,7 +405,7 @@ describe("selfgraph install", () => {
     const merged = mergeToml(text, value, "c.toml");
     expect(merged).toBe(
       '# top\r\nnote = """\n[mcp_servers.selfgraph]\n"""\n\n[mcp_servers.selfgraph]\ncommand = "selfgraph"\n' +
-        'args = ["mcp"]\n\n[mcp_servers.selfgraph.env]\nSELFGRAPH_URI = "a \\"b\\"\\\\c"\n\n# next\n' +
+        'args = ["mcp"]\n\n[mcp_servers.selfgraph.env]\nX = "1"\nSELFGRAPH_URI = "a \\"b\\"\\\\c"\n\n# next\n' +
         '[profiles.fast]\nmodel = "o4"\n',
     );
     expect(mergeToml(merged, value, "c.toml")).toBe(merged);

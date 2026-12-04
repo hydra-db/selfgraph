@@ -66,7 +66,7 @@ import {
   toOssie,
   ValidationError,
 } from "../../src/index.js";
-import { hookBlock, mergeHook } from "../../src/install.js";
+import { applyChanges, hookBlock, mergeHook, planInstall } from "../../src/install.js";
 import { casefold } from "../../src/internal/casefold.js";
 import { setLogger } from "../../src/internal/log.js";
 import { comparePy } from "../../src/internal/py.js";
@@ -1211,7 +1211,7 @@ const HOOK_TEXTS = [null, "", "#!/bin/sh\necho mine", "#!/bin/bash\n\necho one\n
  *
  * @return ({ blocks: string[]; merged: Array<Array<string | null>> }): the blocks per argument set, and each script merged with a block, a new block, and none.
  */
-export function codeHooks(): { blocks: string[]; merged: Array<Array<string | null>> } {
+export function codeHooks(): { blocks: string[]; merged: Array<Array<string | null>>; install: unknown } {
   const blocks = [
     hookBlock(["selfgraph"], {}, [], ""),
     hookBlock(["npx", "--no", "@hydradb/selfgraph"], HOOK_SETTINGS, ["src", "a b", "-x", "caf\u00e9"], "app/sub"),
@@ -1222,7 +1222,47 @@ export function codeHooks(): { blocks: string[]; merged: Array<Array<string | nu
     const second = mergeHook(first, blocks[1]!);
     return [first, second, mergeHook(second, blocks[1]!), mergeHook(second, null), mergeHook(text, null)];
   });
-  return { blocks, merged };
+  const temp = mkdtempSync(join(tmpdir(), "sg-conf-install-"));
+  try {
+    const path = join(temp, ".cursor/mcp.json");
+    mkdirSync(dirname(path));
+    writeFileSync(path, '{"mcpServers":{"selfgraph":{"env":{"SELFGRAPH_STORE":"kuzu","SELFGRAPH_URI":"graph.kuzu"}}}}');
+    const changes = planInstall(["cursor"], {
+      user: false,
+      remove: false,
+      command: "selfgraph",
+      args: ["mcp"],
+      settings: { namespace: "second", llm_api_key_env: "MY_KEY" },
+      cwd: temp,
+      home: temp,
+    });
+    const install = {
+      config: JSON.parse(changes[0]!.text!),
+      preview: applyChanges(changes, true),
+      credential_preview: [] as string[],
+    };
+    const secret = {
+      mcpServers: {
+        selfgraph: {
+          env: { SELFGRAPH_LLM_API_KEY: "private-key", SELFGRAPH_URI: 'bolt://user:private-"password@host:7687' },
+        },
+      },
+    };
+    writeFileSync(path, JSON.stringify(secret).replaceAll("@", "\\u0040").replaceAll("API_KEY", "\\u0041PI_KEY"));
+    const secretChanges = planInstall(["cursor"], {
+      user: false,
+      remove: false,
+      command: "selfgraph",
+      args: ["mcp"],
+      settings: { namespace: "second", llm_api_key_env: "MY_KEY" },
+      cwd: temp,
+      home: temp,
+    });
+    install.credential_preview = applyChanges(secretChanges, true);
+    return { blocks, merged, install };
+  } finally {
+    rmSync(temp, { recursive: true });
+  }
 }
 
 /**

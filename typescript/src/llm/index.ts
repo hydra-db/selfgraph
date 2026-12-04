@@ -417,3 +417,8 @@ export function resolveLlm(llm: LLMArg): LLMClient | null {
       `LLMClient with a generate({ system, user, output }) function; got ${typeName(llm)}`,
   );
 }
+
+/** List LLM dependencies. @param config (LLMConfig): settings. @return (string[]): packages to install. */
+export function llmPackages(config: LLMConfig): string[] {
+  return ["ai", providerEntry(checkLlmConfig(config))[0]];
+}
