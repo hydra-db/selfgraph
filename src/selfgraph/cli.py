@@ -90,6 +90,7 @@ _NEO4J_KEYS = ("node_types", "relationship_types", "patterns", "constraints", "n
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction")
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE), or null
 schema import [--from neo4j] FILE: convert a Neo4j graph schema
+schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection
 schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology
 schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types"""
 _USAGE_CODES = frozenset(
@@ -409,6 +410,10 @@ def _inserted(result: Any) -> Any:
         if w.code not in _LOGGED_WARNINGS:
             logging.getLogger("selfgraph").warning("%s: %s", w.code, w.message)
     return result
+
+
+async def _schema_from_tables(graph, args):
+    return Schema.from_tables(read_json(args.path, "path"))
 
 
 async def _schema_import(graph, args):
@@ -865,6 +870,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sc.set_defaults(func=_schema)
     sca = sc.add_subparsers(dest="schema_action")
+    st = sca.add_parser("from-tables", help="draft a schema from table metadata JSON, or '-' for stdin")
+    st.add_argument("path")
+    st.set_defaults(func=_schema_from_tables)
     si = sca.add_parser("import", help="convert a Neo4j graph schema JSON file, or '-' for stdin, and print it")
     si.add_argument("path")
     si.add_argument("--from", dest="source", choices=["neo4j"], default="neo4j", help="the source format (neo4j)")
@@ -1074,8 +1082,10 @@ def build_parser() -> argparse.ArgumentParser:
         func=lambda g, a: g.maintenance.duplicate_entities(type=a.type, threshold=a.threshold, limit=a.limit)
     )
 
-    ins = sub.add_parser("insert", help="insert text or facts").add_subparsers(dest="what", required=True)
-    it = ins.add_parser("text", help="extract facts from text (LLM if configured, else NER or regex)")
+    ins = sub.add_parser(
+        "upsert", aliases=["insert"], help="upsert text or facts; insert is a compatibility alias"
+    ).add_subparsers(dest="what", required=True)
+    it = ins.add_parser("text", help="extract and upsert facts from text (LLM if configured, else NER or regex)")
     it.add_argument("text", help="the text, or '-' for stdin")
     it.add_argument("--source-id")
     it.add_argument("--event-time", type=_time("event_time"), help=f"when the text's facts became true ({_ISO})")
@@ -1109,7 +1119,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     it.set_defaults(func=insert_text)
 
-    io = ins.add_parser("facts", help="insert ready facts (JSON file or '-' for stdin)")
+    io = ins.add_parser("facts", help="idempotently upsert ready facts (JSON file or '-' for stdin)")
     io.add_argument("path", help="the facts JSON file, or '-' to read it from stdin")
     io.add_argument("--source-id")
     io.add_argument(
@@ -1231,7 +1241,7 @@ def build_parser() -> argparse.ArgumentParser:
     ent = sub.add_parser(
         "entity", help="create/get/list/find/evidence/merges/merge/unmerge/update/delete entities"
     ).add_subparsers(dest="action", required=True)
-    ec = ent.add_parser("create", help="create an entity")
+    ec = ent.add_parser("create", help="create an entity; fail if its id exists, except a placeholder is filled")
     ec.add_argument("--name", required=True)
     ec.add_argument("--type", required=True)
     ec.add_argument("--id")
@@ -1309,7 +1319,9 @@ def build_parser() -> argparse.ArgumentParser:
     rel = sub.add_parser(
         "relation", help="create/get/list/versions/evidence/update/certify/delete relations"
     ).add_subparsers(dest="action", required=True)
-    rc = rel.add_parser("create", help="create a relation between two entities")
+    rc = rel.add_parser(
+        "create", help="create a relation; fail if its current id exists, except a retired relation is reasserted"
+    )
     rc.add_argument("from_entity", metavar="FROM")
     rc.add_argument("type", metavar="TYPE")
     rc.add_argument("to_entity", metavar="TO")
@@ -1388,7 +1400,7 @@ def build_parser() -> argparse.ArgumentParser:
     pref = sub.add_parser("preference", help="create/get/list/versions/update/delete preferences").add_subparsers(
         dest="action", required=True
     )
-    pc = pref.add_parser("create", help="create a preference of a subject for a value entity")
+    pc = pref.add_parser("create", help="create a preference; fail if its id exists")
     pc.add_argument("subject", help="subject entity id")
     pc.add_argument("key")
     pc.add_argument("value", help="value entity id (an existing entity, e.g. tool:hydradb)")
@@ -1453,7 +1465,7 @@ def build_parser() -> argparse.ArgumentParser:
     dec = sub.add_parser("decision", help="create/get/list/update/delete decision traces").add_subparsers(
         dest="action", required=True
     )
-    dc = dec.add_parser("create", help="record a decision trace over ordered relation steps")
+    dc = dec.add_parser("create", help="create a decision trace; fail if its id exists")
     dc.add_argument("title")
     dc.add_argument("--step", action="append", help="relation id, in order (repeatable; default no steps)")
     dc.add_argument("--id")
@@ -1673,7 +1685,7 @@ async def _run_with_diagnostics(args: argparse.Namespace, settings: GraphSetting
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
     try:
-        if args.command in ("version", "check-citations"):
+        if args.command in ("version", "check-citations") or args.func is _schema_from_tables:
             return await dispatch(None, args)
         graph = build_graph(settings)
         try:

@@ -84,7 +84,10 @@ tiers. A custom `extractor=`, resolver, or `reranker=` object is yours and is no
 
 ## Which tier ran
 
-`graph.tiers` holds the level, the cap, and each capability's default tier.
+`graph.tiers` holds the level, the cap, and each capability's effective default
+tier, including fallbacks. Extraction reports `regex` when the requested engine
+is unavailable. Seeding reports `bm25` without a schema, and caller-supplied
+extractors report `custom` in both the graph and insert result.
 Every result names the tiers that produced it:
 
 ```python

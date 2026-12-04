@@ -10,7 +10,8 @@ from selfgraph.cli import main
 from selfgraph.errors import ValidationError
 from selfgraph.runtime import SETTING_KEYS
 
-SKILL = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = (ROOT / ("skill/SKILL.md" if (ROOT / "skill/SKILL.md").is_file() else "SKILL.md")).read_text(encoding="utf-8")
 CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n'
 
 
@@ -96,7 +97,14 @@ def test_llm_key_reference_resolves_at_runtime(monkeypatch):
     from selfgraph.runtime import GraphSettings, _build_llm
 
     monkeypatch.setenv("MY_KEY", "private-key")
-    config = _build_llm(GraphSettings(llm_provider="local", llm_model="model", llm_api_key_env="MY_KEY"))
+    config = _build_llm(
+        GraphSettings(
+            llm_provider="local",
+            llm_model="model",
+            llm_api_key_env="MY_KEY",
+            llm_base_url="http://127.0.0.1:8000",
+        )
+    )
     assert config.api_key == "private-key"
     with pytest.raises(ValidationError, match="environment variable name"):
         _build_llm(GraphSettings(llm_api_key_env="bad name"))
@@ -116,6 +124,24 @@ def test_dry_run_reports_a_missing_final_newline(capsys, dirs):
     path = project / ".cursor/mcp.json"
     path.write_text(path.read_text().rstrip("\n"))
     assert "\\ No newline at end of file" in install(capsys, "cursor", "--dry-run")[1]
+
+
+def test_skill_directory_is_installed_repaired_and_removed(capsys, dirs):
+    project, _ = dirs
+    target = project / ".claude/skills/selfgraph"
+    assert install(capsys, "claude", "--dry-run")[0] == 0
+    assert not target.exists()
+    assert install(capsys, "claude")[0] == 0
+    for rel in ("references/retrieval.md", "examples/retrieval.py", "scripts/readiness.sh"):
+        assert (target / rel).is_file()
+    assert os.name == "nt" or os.access(target / "scripts/readiness.sh", os.X_OK)
+    reference = target / "references/retrieval.md"
+    text = reference.read_text()
+    reference.unlink()
+    assert install(capsys, "claude")[0] == 0
+    assert reference.read_text() == text
+    assert install(capsys, "claude", "--remove")[0] == 0
+    assert not target.exists()
 
 
 @pytest.fixture

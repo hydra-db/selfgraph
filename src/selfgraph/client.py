@@ -11,7 +11,7 @@ from typing import Any
 from . import _ops, tiers
 from ._cypher_guard import check_cypher_limits
 from ._diff import about_entity, decode_diff_cursor, graph_diff, page
-from ._execution import _store_call
+from ._execution import _WRITE_WARNINGS, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import inspect, scan_entities, scan_relations
 from ._serde import L_EVIDENCE, L_TRACE, aware, decode_evidence, now
@@ -231,6 +231,7 @@ class SelfGraph:
         self.decisions = Decisions(self)
         self.maintenance = Maintenance(self)
         self.insert = Insert(self)
+        self.content = self.insert
         self.code = Code(self)
 
     @property
@@ -247,13 +248,18 @@ class SelfGraph:
 
         @return (dict[str, str]): the level, the cap, and each capability's default tier.
         """
+        extraction = "custom" if self._extractor is not None else self._extraction or "custom"
+        if extraction == "spacy":
+            from .extraction.basic import _nlp
+
+            extraction = "regex" if _nlp() is None else "spacy"
         return {
             "level": self._level,
             "max_tier": self._max_tier,
-            "extraction": self._extraction or "custom",
+            "extraction": extraction,
             "resolution": self._resolver_tier,
             "contradiction": self._contradiction,
-            "seeds": self._seeds,
+            "seeds": "bm25" if self._seeds == "synonyms" and self._schema is None else self._seeds,
             "traversal": self._strategy,
             "rerank": self._rerank,
         }
@@ -422,6 +428,7 @@ class SelfGraph:
         **options: Any,
     ) -> RetrievalResult:
         """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
+        See also search for ranked hits without context, and neighbors for a filtered walk from one entity.
 
         @param query (str | None): the natural-language query to seed from; give this or entity_ids.
         @param entity_ids (list[str] | None): the entities to start from instead, each a seed at score 1.0 kept in
@@ -532,6 +539,8 @@ class SelfGraph:
         known_at: datetime | str | None = None,
     ) -> SearchResult:
         """Rank the entities and source passages that match a query, without walking the graph or building context.
+        See also entities.find for identity lookup, retrieve for context, and check_answerable for coverage rather than
+        ranked relevance.
 
         @param query (str): the query.
         @param types (list[str] | None): keep only entities of these types; with a schema, an alias matches its type.
@@ -586,6 +595,7 @@ class SelfGraph:
         **options: Any,
     ) -> AnswerabilityReport:
         """Judge, without an LLM, whether the graph holds what a question asks about, before answering from it.
+        See also search for ranked relevance; this checks term coverage and connectivity rather than ranking hits.
 
         Each term of the question (or each given term) is matched against entity names and aliases, then entity
         types, definitions, relation types, and property and preference keys; a schema term covers a word only when
@@ -635,6 +645,8 @@ class SelfGraph:
         known_at: datetime | str | None = None,
     ) -> NeighborsResult:
         """List the entities within depth hops of one entity, nearest first, with the relations walked to them.
+        See also retrieve(entity_ids=) for budgeted context; this walks from a known entity with direction and relation
+        filters.
 
         @param entity_id (str): the entity to start from.
         @param depth (int): the most hops, from 1 to 4.
@@ -854,7 +866,21 @@ class SelfGraph:
         @param op (Callable[..., Awaitable[Any]]): an _ops write taking (tx, namespace, ...).
         @return (Any): the op's result.
         """
-        return await self._in_tx(lambda tx: op(tx, self.namespace, *args, **kwargs))
+
+        async def write(tx: Any) -> Any:
+            """Collect warnings for one write attempt. @param tx (Any): transaction. @return (Any): write result."""
+            found: list[InsertWarning] = []
+            token = _WRITE_WARNINGS.set(found)
+            try:
+                result = await op(tx, self.namespace, *args, **kwargs)
+                for record in result if isinstance(result, list) else [result]:
+                    if hasattr(record, "warnings"):
+                        record.warnings.extend(w for w in found if w not in record.warnings)
+                return result
+            finally:
+                _WRITE_WARNINGS.reset(token)
+
+        return await self._in_tx(write)
 
     async def _schema_check(self, runner: Any, facts: Extraction, before: Extraction | None = None) -> None:
         """Check a single entity or relation write against the graph schema, logging warnings in warn mode.
@@ -920,7 +946,8 @@ class SelfGraph:
                 found.extend(await judgment(rel.created_at))
             return rel
 
-        rel = await self._in_tx(create)
+        rel = await self._write(lambda tx, ns: create(tx))
+        rel.warnings.extend(found)
         log_schema_warnings(found)
         return rel
 

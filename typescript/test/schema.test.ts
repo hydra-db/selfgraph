@@ -1177,10 +1177,13 @@ describe("unknown keys and options", () => {
         () => g.decisions.update(d.id, { steps: "relation:x" as never }),
         "decision steps must be a list of strings, got string",
       ],
-      [() => g.decisions.update(d.id, { steps: null as never }), "decision steps must be a list of strings, got null"],
+      [
+        () => g.decisions.update(d.id, { steps: null as never }),
+        "nothing to update; pass at least one field to change",
+      ],
       [
         () => g.decisions.update(d.id, { alternative_entities: null as never }),
-        "alternative_entities must be a list of strings, got null",
+        "nothing to update; pass at least one field to change",
       ],
     ];
     for (const [call, message] of listCases) {

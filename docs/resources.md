@@ -41,14 +41,29 @@ The id helpers compute the id an insert derives:
 | `profile_id(subject_entity)` | `profileId(subjectEntity)` |
 | `normalize_rel_type(type)`, the stored UPPER_SNAKE relation type | `normalizeRelType(type)` |
 
+## Write warnings
+
+Single-resource create and update results (`Entity`, `Relation`, `Preference`,
+`DecisionTrace`) and `DeleteResult` expose `warnings`, an empty list for a clean
+write. Each warning has the same `code`, `message`, `source_id`, `chunk_id`, and
+`merge_id` fields as an `insert.*` warning. Schema and contradiction warnings are
+returned as well as logged. For example, creating a relation with endpoints
+reversed against its schema returns `endpoint_type_violation` warnings.
+Warnings describe that write call, are not stored on the resource, and are empty
+when a resource is read back. Batched writes return the call's warnings on each
+returned resource. Existing resource names and fields remain available.
+
 ## Entities
+
+Start with `{"type": "Person", "name": "Jane Doe"}` in `insert.facts`.
+SelfGraph derives the id `person:jane-doe` from those fields.
 
 ```python
 from selfgraph import entity_id
 
 entity_id("Company", "Acme, Inc.")              # 'company:acme'
 
-acme = await graph.entities.create("Acme", "Company", id="company:acme")
+acme = await graph.entities.create("Acme", "Company")
 jane = await graph.entities.create("Jane Doe", "Person", aliases=["Jane"], properties={"role": "CEO"})
 await graph.entities.get("company:acme")
 await graph.entities.evidence("company:acme", limit=50)   # Page of Evidence
@@ -71,7 +86,14 @@ placeholder's id fills the placeholder in instead of raising `ConflictError`.
 
 ### Ids
 
-A derived id is `type:name`, both slugged:
+An entity id is a semantic `type:slug` identifier. Its prefix must agree with
+`type`. Relation ids are content hashes, such as `relation:a4b698967fceb2c72cc81f83`.
+
+When setting an id by hand, `{"id": "person:jane", "name": "Jane"}` derives
+`type="person"` from its prefix. If you also supply `type`, the agreement check
+still applies. An id without a non-empty prefix and slug is rejected.
+
+A derived entity id slugs both the type and name:
 
 - lowercased and stripped, then NFC-normalized, since lowercasing `İ` gives
   `i` and a combining dot that can land out of order;
@@ -263,11 +285,13 @@ await graph.preferences.update("pref-id", clear=["strength", "about_entity"])
 
 ### Clearing fields
 
-| Method | `None` | `clear` accepts |
-|--------|--------|-----------------|
-| `preferences.update` | Keeps the field. | `strength`, `about_entity`, `event_time` |
-| `relations.update` | Keeps the field. | No `clear`. Remove properties with `remove_properties`. |
-| `decisions.update` | Clears the field. | `actor_entity`, `summary`, `rationale`, `outcome_entity`, `event_time` (set to `None`); `alternative_entities`, `steps` (set to an empty list) |
+On preferences, relations, and decisions, `None` (`null` in TypeScript) leaves a
+field unchanged. Use `clear=[...]` to remove values. Preferences accept
+`strength`, `about_entity`, and `event_time`. Decisions accept `actor_entity`,
+`summary`, `rationale`, `outcome_entity`, and `event_time`, plus
+`alternative_entities` and `steps` to empty those lists. Relations accept property
+keys; `remove_properties` remains a back-compatible alias for `clear`, and keys
+from both options are removed. Relation `update_many` accepts the same alias.
 
 Clearing a field that is not clearable, or setting and clearing one field, raises
 `ValidationError`.

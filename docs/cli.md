@@ -19,6 +19,18 @@ With no `--store` and no `--uri`, it uses embedded Kuzu at
 `~/.selfgraph/default.kuzu`, which needs `pip install "selfgraph[kuzu]"`. Run any
 command with `--help` for its arguments.
 
+`selfgraph schema from-tables FILE` drafts a SelfGraph schema JSON mapping
+from a JSON list of table metadata. Use `-` for stdin. Each table has `name`,
+optional `description`, and `columns`; each column has `name` and optional
+`type`, `nullable`, `description`, and `references` (a table name). It calls
+`Schema.from_tables` (`fromTables`), reads no rows, and opens no connection.
+Review the draft before using it as `--schema`.
+
+```bash
+selfgraph schema from-tables tables.json > draft.json
+cat tables.json | selfgraph schema from-tables -
+```
+
 ## Connection flags
 
 These flags go before or after the subcommand. Each falls back to its
@@ -73,6 +85,7 @@ settings from the environment are ignored silently.
 | `version` | Prints the installed version as JSON. `--version` or `-V` prints it bare. |
 | `mcp` | Runs the [MCP](mcp.md) server over stdio with the global flags, or over streamable HTTP with `--transport http`, `--host`, `--port`, and `--token` ([over HTTP](mcp.md#over-http)). `--read-only` serves only the read tools. |
 | `install` | Adds the MCP server to an agent's config. See [`install`](#install). |
+| `schema from-tables FILE` | Drafts schema JSON from table metadata, reading no rows and opening no connection. `-` reads stdin. |
 | `schema` | Prints the active schema, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export). `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
 | `readiness` | Prints whether the store is reachable and the namespace holds data, with counts (also by entity and relation type) and lint ([readiness](trust.md#readiness)). |
 | `namespaces` | Prints `active`, the `--namespace` in use, and `namespaces`: each namespace in the store that holds entities, sources, or decisions, with its entity and current relation counts. The MCP `list_namespaces` tool prints the same ([several graphs](mcp.md#several-graphs)). |

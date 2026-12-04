@@ -63,7 +63,7 @@ function splitArgs<O extends object>(
 
 export class Preferences extends Resource {
   /**
-   * Record that an entity prefers or avoids a value entity for a key, with optional strength 0 to 1.
+   * Create a preference; fail if its id exists. Use content.upsert_facts for idempotent upserts.
    *
    * @param subjectEntity (string): the subject entity id.
    * @param key (string): the preference dimension, e.g. "database".
