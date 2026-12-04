@@ -403,7 +403,8 @@ def test_known_at_uses_historical_entity_source_counts_for_scoring_and_results()
 
     assert run(g.retrieve("Orchid", k=1)).seeds[0].id == "project:orchid-west"
     replay = run(g.retrieve("Orchid", known_at=cutoff, k=1))
-    assert replay.seeds == before.seeds
+    assert [(s.id, s.score) for s in replay.seeds] == [(s.id, s.score) for s in before.seeds]
+    assert [s.entity.source_count for s in replay.seeds] == [1]
     assert {e.id: e.source_count for e in replay.subgraph.entities} == {
         "project:orchid-east": 1,
         "project:orchid-west": 1,

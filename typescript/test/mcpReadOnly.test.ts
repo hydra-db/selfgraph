@@ -66,14 +66,14 @@ describe("read-only MCP server", () => {
 
   it("lists only the reads, refuses writes as unknown tools, and says it is read-only", async () => {
     const full = await connect(null);
-    expect((await full.listTools()).tools).toHaveLength(54);
+    expect((await full.listTools()).tools).toHaveLength(55);
     expect(full.getInstructions()).toBe(INSTRUCTIONS);
     await full.close();
     const client = await connect("true");
     try {
       const tools = (await client.listTools()).tools;
       const names = new Set(tools.map((t) => t.name));
-      expect(names.size).toBe(29);
+      expect(names.size).toBe(30);
       for (const name of ["list_namespaces", "use_namespace", "retrieve", "check_citations"])
         expect(names.has(name)).toBe(true);
       for (const name of [
@@ -109,7 +109,7 @@ describe("read-only MCP server", () => {
     const args = [CLI, "--store", "kuzu", "--uri", tempKuzu("selfgraph-mcp-ro-cli-"), "mcp", "--read-only"];
     await client.connect(new StdioClientTransport({ command: process.execPath, args }));
     try {
-      expect((await client.listTools()).tools).toHaveLength(29);
+      expect((await client.listTools()).tools).toHaveLength(30);
       expect(client.getInstructions()).toBe(READ_ONLY_INSTRUCTIONS);
     } finally {
       await client.close();

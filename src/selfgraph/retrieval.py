@@ -19,7 +19,9 @@ from ._serde import (
     L_ENTITY,
     L_EVIDENCE,
     L_PROFILE,
+    L_SOURCE,
     L_SOURCE_VERSION,
+    L_TRACE,
     R_HAS_CHUNK,
     _loads,
     decode_entity,
@@ -1323,6 +1325,12 @@ async def _id_seeds(graph: SelfGraph, ns: str, entity_ids: list[str]) -> list[tu
     return [(known[eid], 1.0) for eid in entity_ids]
 
 
+async def _empty_reason(store, ns: str, fallback: str) -> str:
+    """Explain empty reads. @param ns (str): namespace. @param fallback (str): reason. @return (str): reason."""
+    counts = await asyncio.gather(*(store.match_nodes(ns, label, limit=1) for label in (L_ENTITY, L_SOURCE, L_TRACE)))
+    return fallback if any(counts) else "empty_graph"
+
+
 async def retrieve(
     graph: SelfGraph,
     query: str | None,
@@ -1469,10 +1477,17 @@ async def retrieve(
         len(relations),
         len(passages),
     )
+    reason = None
+    if not context:
+        if not seeds_scored:
+            reason = await _empty_reason(graph.store, ns, "no_seeds_matched")
+        else:
+            reason = "no_visible_context"
     return RetrievalResult(
+        reason=reason,
         query=query or "",
         strategy=strategy,
-        seeds=[RetrievalSeed(id=e.id, score=s) for e, s in seeds_scored],
+        seeds=[RetrievalSeed(id=e.id, score=s, entity=e) for e, s in seeds_scored],
         subgraph=Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions),
         context=context,
         tiers={"seeds": seed_tier, "traversal": strategy, "rerank": rerank},
@@ -1582,7 +1597,12 @@ async def search(
         scores = await _rerank_scores(graph, rerank, query, texts)
         hits = [h.model_copy(update={"score": float(s)}) for h, s in zip(hits, scores, strict=True)]
     hits.sort(key=lambda h: (-h.score, h.id))
-    return SearchResult(query=query, hits=hits[:k], tiers={"seeds": tier, "rerank": rerank})
+    return SearchResult(
+        query=query,
+        hits=hits[:k],
+        tiers={"seeds": tier, "rerank": rerank},
+        reason=None if hits else await _empty_reason(graph.store, ns, "no_matches"),
+    )
 
 
 def require_hops(name: str, value: object) -> None:

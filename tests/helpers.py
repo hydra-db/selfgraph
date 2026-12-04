@@ -406,8 +406,9 @@ class FakeLLM:
         self.calls: list[tuple[str, str, str]] = []
 
     async def generate(self, *, system: str, user: str, output: type) -> Any:
-        self.calls.append((output.__name__, system, user))
-        spec = self.responses.get(output.__name__)
+        name = "_" + output.__name__.lstrip("_")
+        self.calls.append((name, system, user))
+        spec = self.responses.get(name, self.responses.get(output.__name__))
         if spec is None:
             return output()
         if isinstance(spec, BaseException):

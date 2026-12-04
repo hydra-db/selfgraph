@@ -40,14 +40,14 @@ def test_cli_read_only_flag_and_bad_variable(capsys, monkeypatch):
 @needs_mcp
 def test_read_only_server_lists_only_reads_and_refuses_writes():
     with mcp_session(prefix="ro"):
-        assert len(run(srv.build_server().list_tools())) == 54
+        assert len(run(srv.build_server().list_tools())) == 55
         assert srv.build_server().instructions == srv.INSTRUCTIONS
     try:
         with mcp_session(prefix="ro", read_only="true"):
             server = srv.build_server()
             listed = run(server.list_tools())
             names = {t.name for t in listed}
-            assert len(names) == 29 and {"list_namespaces", "use_namespace", "retrieve", "check_citations"} <= names
+            assert len(names) == 30 and {"list_namespaces", "use_namespace", "retrieve", "check_citations"} <= names
             assert not names & {
                 "insert_facts",
                 "create_entity",
