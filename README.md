@@ -52,11 +52,11 @@ async def main() -> None:
         await graph.insert.facts(
             {
                 "entities": [
-                    {"id": "person:jane", "type": "Person", "name": "Jane Doe"},
-                    {"id": "company:acme", "type": "Company", "name": "Acme"},
+                    {"type": "Person", "name": "Jane Doe"},
+                    {"type": "Company", "name": "Acme"},
                 ],
                 "relations": [
-                    {"from_entity": "person:jane", "type": "WORKS_AT", "to_entity": "company:acme"},
+                    {"from_entity": "person:jane-doe", "type": "WORKS_AT", "to_entity": "company:acme"},
                 ],
             }
         )
@@ -66,6 +66,9 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+These entities derive the ids `person:jane-doe` and `company:acme` from their
+`type` and `name`. See [Ids](https://github.com/hydra-db/selfgraph/blob/main/docs/resources.md#ids) for the id contract and explicit ids.
 
 With an LLM and a server:
 

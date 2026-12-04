@@ -18,15 +18,15 @@ async def main() -> None:
     async with SelfGraph(store=KuzuStore("graph.kuzu")) as graph:
         await graph.insert.facts({
             "entities": [
-                {"id": "person:jane", "type": "Person", "name": "Jane Doe"},
-                {"id": "company:acme", "type": "Company", "name": "Acme"},
+                {"type": "Person", "name": "Jane Doe"},
+                {"type": "Company", "name": "Acme"},
             ],
             "relations": [
-                {"from_entity": "person:jane", "type": "WORKS_AT", "to_entity": "company:acme"},
+                {"from_entity": "person:jane-doe", "type": "WORKS_AT", "to_entity": "company:acme"},
             ],
         })
 
-        jane = await graph.entities.get("person:jane")
+        jane = await graph.entities.get("person:jane-doe")
         print(jane.name, jane.type)
 
         async for company in graph.entities.iterate(type="Company"):
@@ -38,6 +38,9 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+These entities derive the ids `person:jane-doe` and `company:acme` from their
+`type` and `name`. See [Ids](resources.md#ids) for the id contract and explicit ids.
 
 ## The graph object
 
@@ -56,7 +59,7 @@ asyncio.run(main())
 from selfgraph import KuzuStore, SyncSelfGraph
 
 with SyncSelfGraph(store=KuzuStore("graph.kuzu")) as graph:
-    graph.entities.create("Acme", "Company", id="company:acme")
+    graph.entities.create("Acme", "Company")
 ```
 
 To build the store and LLM config from settings or environment variables, use

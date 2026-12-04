@@ -104,6 +104,7 @@ export function relevanceProps(relevance: number | null, relevanceAt: Date | nul
 export function decodeEntity(props: Props): Entity {
   try {
     return {
+      warnings: [],
       id: str(props.id),
       type: str(props.type),
       name: str(props.name),
@@ -153,6 +154,7 @@ export function encodeRelationProps(args: {
 export function decodeRelation(props: Props, edge: { from_entity: string; to_entity: string; type: string }): Relation {
   try {
     return {
+      warnings: [],
       id: str(props.id),
       revision: Math.trunc(Number(props.revision)),
       from_entity: edge.from_entity,
@@ -218,6 +220,7 @@ export function decodePreference(
 ): Preference {
   try {
     return {
+      warnings: [],
       id: str(props.id),
       revision: Math.trunc(Number(props.revision)),
       profile_id: edge.profile_id,
@@ -270,6 +273,7 @@ export function encodeTraceProps(args: {
 export function decodeTrace(props: Props, steps: DecisionStep[]): DecisionTrace {
   try {
     return {
+      warnings: [],
       id: str(props.id),
       actor_entity: optStr(props.actor_entity),
       title: str(props.title),

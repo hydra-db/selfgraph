@@ -56,7 +56,7 @@ from ..runtime import (
     sync_glob,
     to_jsonable,
 )
-from ..schema import ContradictionMode, SchemaMode
+from ..schema import ContradictionMode, Schema, SchemaMode
 
 __all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS"]
 
@@ -303,6 +303,11 @@ async def get_schema(format: Literal["selfgraph", "neo4j", "ossie"] = "selfgraph
     if format == "ossie" and g.schema is not None:
         return g.schema.to_ossie()
     return to_jsonable(g.schema)
+
+
+async def draft_schema_from_tables(tables: list[dict[str, Any]], name: str | None = None) -> dict[str, Any]:
+    """Draft a schema from table metadata; read no rows and open no connection."""
+    return to_jsonable(Schema.from_tables(tables, name=name))
 
 
 async def suggest_schema(
@@ -921,10 +926,7 @@ async def update_decision(
     event_time: str | None = _UNSET,
     clear: list[Literal[DECISION_CLEARABLE]] | None = None,  # type: ignore[valid-type]
 ) -> dict[str, Any]:
-    """Update fields of a decision trace in place; it keeps no version history. An omitted field keeps its
-    value; an explicit null clears actor_entity, summary, rationale, outcome_entity, or event_time (ISO 8601 or relative
-    such as 7d), and steps [] empties the steps. clear lists fields to clear the same way, alternative_entities and
-    steps to []."""
+    """Update a decision; None keeps fields. @param clear (list[str]): fields to clear. @return (dict): trace."""
     g = await _graph_handle()
     nullable = {
         "actor_entity": actor_entity,
@@ -1238,6 +1240,7 @@ TOOLS = [
     check_readiness,
     check_answerable,
     get_schema,
+    draft_schema_from_tables,
     suggest_schema,
     list_namespaces,
     use_namespace,
@@ -1296,6 +1299,7 @@ _READ_ONLY = frozenset(
     {
         "graph_diff",
         "get_schema",
+        "draft_schema_from_tables",
         "suggest_schema",
         "retrieve",
         "search",

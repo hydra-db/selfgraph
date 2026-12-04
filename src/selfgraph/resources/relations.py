@@ -146,33 +146,21 @@ class Relations(Resource):
         *,
         set_properties: Mapping[str, JsonValue] | None = None,
         remove_properties: Iterable[str] = (),
+        clear: Iterable[str] = (),
         event_time: datetime | str | None = None,
         evidence: Iterable[EvidenceInput] | None = None,
         **extra: object,
     ) -> Relation:
-        """Create a new version of a relation with changed properties.
-
-        Versioning is a read-modify-write, serialized per relation on the transactional
-        backends (Neo4j, Memgraph): concurrent updates each keep their own version, and
-        under heavy contention a losing writer raises TransientError to retry rather than
-        losing data silently. The auto-commit backends (HydraDB, Kuzu, FalkorDB) run one
-        write at a time per graph object, so concurrent updates in one process all apply;
-        writers in separate processes are not serialized there and can lose updates.
-
-        @param id (str): the relation id.
-        @param set_properties (Mapping[str, JsonValue] | None): properties to set.
-        @param remove_properties (Iterable[str]): property keys to drop.
-        @param event_time (datetime | str | None): the new valid time.
-        @param evidence (Iterable[EvidenceInput] | None): evidence records to add; existing evidence is kept.
-        @return (Relation): the new version, current unless supersede retired it.
-        """
+        """Update. @param clear (Iterable[str]): keys; remove_properties aliases it. @return (Relation): new."""
         check_options("relations.update", extra, _ops._RELATION_UPDATE_FIELDS)
         _ops._validate_own_id("relation", id)
+        _ops._require_list("clear", clear)
+        _ops._require_list("remove_properties", remove_properties)
         return await self._c._write(
             _ops.update_relation,
             id,
             set_properties=set_properties,
-            remove_properties=remove_properties,
+            remove_properties=[*remove_properties, *clear],
             event_time=event_time,
             evidence=None if evidence is None else _ops.evidence_from_inputs(evidence),
             schema_check=self._c._schema_check,
