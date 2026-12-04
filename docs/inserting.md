@@ -181,7 +181,7 @@ The entity pass asks for `type`, `name`, and `aliases` (entity aliases).
 SelfGraph derives every entity ID. Set an explicit `id`, `properties`, or
 `external_ids` with `insert.facts` or `entities.update`.
 
-The relation pass and decision steps use `from_name`, `type`, and `to_name`.
+The relation pass and decision steps use `from_entity`, `type`, and `to_entity`.
 SelfGraph resolves the names to entity IDs. See the [naming glossary](naming.md).
 
 Text longer than one chunk logs `extracting chunk 3/12` at INFO on the
@@ -204,8 +204,8 @@ client or graph is constructed, before any extraction call. In TypeScript,
 The reserved types are SelfGraph's own edges: `AVOIDS`, `CONSIDERED`, `FROM`,
 `HAS_CHUNK`, `HAS_PROFILE`, `HAS_STEP`, `HAS_VERSION`, `MADE_DECISION`,
 `PREFERS`, `RESULTED_IN`, and `TO`. The built-in prompts list them. The decision
-prompt asks for alternatives in `alternative_names` and the outcome in
-`outcome_name` instead of `CONSIDERED` or `RESULTED_IN` steps. One exception: a
+prompt asks for alternatives in `alternative_entities` and the outcome in
+`outcome_entity` instead of `CONSIDERED` or `RESULTED_IN` steps. One exception: a
 `PREFERS` or `AVOIDS` relation to a typed entity becomes a preference (or
 disinterest) keyed by that entity's type.
 

@@ -28,7 +28,7 @@ const RELATION_SYSTEM =
   "the connections between the others and makes the graph hard to traverse. " +
   `Never use these reserved relationship types: ${RESERVED}.`;
 const RELATION_USER =
-  "Extract every relationship from the text below as (`from_name`, `type`, `to_name`) triples.\n" +
+  "Extract every relationship from the text below as (`from_entity`, `type`, `to_entity`) triples.\n" +
   '{instructions}\n\nText:\n"""\n{text}\n"""';
 
 const PREFERENCE_SYSTEM =
@@ -41,12 +41,12 @@ const PREFERENCE_USER =
 
 const DECISION_SYSTEM =
   "You extract decision traces. A decision records that an actor decided something, " +
-  "the ordered relationships that justify it (as (`from_name`, `type`, `to_name`) step triples), the " +
+  "the ordered relationships that justify it (as (`from_entity`, `type`, `to_entity`) step triples), the " +
   "outcome entity, the alternatives considered, and a short rationale. Only extract a " +
   "decision when the text makes an explicit decision with a reason. " +
   "Step types use SCREAMING_SNAKE_CASE and never these reserved relationship types: " +
-  `${RESERVED}. Put the alternatives considered in alternative_names ` +
-  "and the chosen outcome in outcome_name, never as CONSIDERED or RESULTED_IN steps.";
+  `${RESERVED}. Put the alternatives considered in alternative_entities ` +
+  "and the chosen outcome in outcome_entity, never as CONSIDERED or RESULTED_IN steps.";
 const DECISION_USER =
   "Extract every decision from the text below, with its ordered justifying steps.\n" +
   '{instructions}\n\nText:\n"""\n{text}\n"""';

@@ -33,7 +33,7 @@ _RELATION_SYSTEM = (
     f"Never use these reserved relationship types: {', '.join(sorted(EDGE_TYPES))}."
 )
 _RELATION_USER = (
-    "Extract every relationship from the text below as (`from_name`, `type`, `to_name`) triples.\n"
+    "Extract every relationship from the text below as (`from_entity`, `type`, `to_entity`) triples.\n"
     '{instructions}\n\nText:\n"""\n{text}\n"""'
 )
 
@@ -49,12 +49,12 @@ _PREFERENCE_USER = (
 
 _DECISION_SYSTEM = (
     "You extract decision traces. A decision records that an actor decided something, "
-    "the ordered relationships that justify it (as (`from_name`, `type`, `to_name`) step triples), the "
+    "the ordered relationships that justify it (as (`from_entity`, `type`, `to_entity`) step triples), the "
     "outcome entity, the alternatives considered, and a short rationale. Only extract a "
     "decision when the text makes an explicit decision with a reason. "
     "Step types use SCREAMING_SNAKE_CASE and never these reserved relationship types: "
-    f"{', '.join(sorted(EDGE_TYPES))}. Put the alternatives considered in alternative_names "
-    "and the chosen outcome in outcome_name, never as CONSIDERED or RESULTED_IN steps."
+    f"{', '.join(sorted(EDGE_TYPES))}. Put the alternatives considered in alternative_entities "
+    "and the chosen outcome in outcome_entity, never as CONSIDERED or RESULTED_IN steps."
 )
 _DECISION_USER = (
     "Extract every decision from the text below, with its ordered justifying steps.\n"

@@ -2,7 +2,8 @@
 
 Use these names in schema examples, facts, and extraction prompts. Each endpoint
 field names what it contains. A schema endpoint constrains allowed types, a fact
-endpoint contains an entity ID, and extraction refers to an entity by name.
+endpoint contains an entity ID, and an extracted endpoint holds the entity name
+that SelfGraph resolves to an ID.
 
 | Concept | Fields |
 |---------|--------|
@@ -12,7 +13,7 @@ endpoint contains an entity ID, and extraction refers to an entity by name.
 | Allowed endpoint types | `types` |
 | Entity type and name | `type`, `name` |
 | Relation type and entity IDs | `from_entity`, `type`, `to_entity` |
-| Extracted relation or decision step | `from_name`, `type`, `to_name` |
+| Extracted relation or decision step | `from_entity`, `type`, `to_entity` |
 
 `RelationType.from_` is the Python attribute for the schema's `from` field.
 Both SDKs accept `from_` in a schema dictionary for compatibility. Serialize
