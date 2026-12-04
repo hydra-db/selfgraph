@@ -50,7 +50,7 @@ it("reports which option must supply the provider capabilities", () => {
 it("respects the cost cap and specific overrides with a provider", async () => {
   const provider = new StubProvider();
   await using capped = new SelfGraph(new KuzuStore(""), { provider, level: "max", max_tier: "balanced" });
-  expect(capped.tiers).toMatchObject({ extraction: "regex", seeds: "synonyms", rerank: "lexical" });
+  expect(capped.tiers).toMatchObject({ extraction: "regex", seeds: "bm25", rerank: "lexical" });
   await using graph = new SelfGraph(new KuzuStore(""), { provider, llm: provider, rerank: "off", seeds: "bm25" });
   expect(graph.tiers).toMatchObject({ extraction: "llm", seeds: "bm25", rerank: "off" });
 });

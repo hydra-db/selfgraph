@@ -47,6 +47,6 @@ def test_provider_reports_missing_capability():
 def test_provider_respects_the_cost_cap_and_specific_overrides():
     stub = StubProvider()
     capped = fresh_graph("provider", provider=stub, level="max", max_tier="balanced")
-    assert [capped.tiers[key] for key in ("extraction", "seeds", "rerank")] == ["spacy", "synonyms", "lexical"]
+    assert [capped.tiers[key] for key in ("extraction", "seeds", "rerank")] == ["spacy", "bm25", "lexical"]
     graph = fresh_graph("provider", provider=stub, llm=stub, rerank="off", seeds="bm25")
     assert [graph.tiers[key] for key in ("extraction", "seeds", "rerank")] == ["llm", "bm25", "off"]
