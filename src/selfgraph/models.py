@@ -68,7 +68,10 @@ __all__ = [
     "RetrievalSeed",
     "Subgraph",
     "RetrievalResult",
+    "ContextData",
     "ContextEvidence",
+    "ContextLabel",
+    "ContextRecord",
     "CitationReport",
     "UnsupportedSentence",
     "SearchPassage",
@@ -1115,11 +1118,28 @@ class Subgraph(BaseModel):
     decisions: list[DecisionTrace] = Field(default_factory=list)
 
 
+ContextKind = Literal["passage", "relation", "preference", "decision", "entity"]
+ContextLabel = Literal["certified", "via_hub"]
+
+
 class ContextEvidence(BaseModel):
     n: int
-    kind: Literal["passage", "relation", "preference", "decision", "entity"]
+    kind: ContextKind
     id: str
     text: str
+
+
+class ContextRecord(BaseModel):
+    kind: ContextKind
+    id: str
+    text: str
+    labels: list[ContextLabel] = Field(default_factory=list)
+    n: int | None = None
+
+
+class ContextData(BaseModel):
+    subgraph: Subgraph
+    records: list[ContextRecord]
 
 
 class RetrievalResult(BaseModel):
@@ -1131,6 +1151,7 @@ class RetrievalResult(BaseModel):
     tiers: dict[str, str] = Field(default_factory=dict)
     hubs: list[str] = Field(default_factory=list)
     evidence: list[ContextEvidence] | None = None
+    context_records: list[ContextRecord] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _omit_unnumbered(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

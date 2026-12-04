@@ -7,6 +7,7 @@ import { z } from "zod";
 import { CHUNKINGS } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { buildGraph, SelfGraph } from "./client.js";
+import type { ContextFormat } from "./context.js";
 import { diffTimelineView } from "./diff.js";
 import { internalError, SelfGraphError, surfaceHint, ValidationError, WARNING_HINTS } from "./errors.js";
 import { toOssie } from "./export.js";
@@ -913,6 +914,7 @@ export const TOOLS: Tool[] = [
       "records by relevance before the budget, default to the server's level. hubs lists entities with 50 or more " +
       "relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the " +
       "walk at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds. " +
+      "context_format can be prompt (default), compact, markdown, or json. " +
       "numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id, " +
       "text}, continuing from the last number of this session, so cite records as [n] and check with check_citations.",
     input: {
@@ -929,6 +931,7 @@ export const TOOLS: Tool[] = [
       skip_hubs: z.boolean().default(false),
       numbered: z.boolean().default(false),
       rerank: optStr,
+      context_format: z.string().default("prompt"),
     },
     run: async (g, a) => {
       const result = await g.retrieve(a.query ?? null, {
@@ -944,6 +947,7 @@ export const TOOLS: Tool[] = [
         seeds: a.seeds as SeedTier | null | undefined,
         numbered: a.numbered ? heldEvidence().length + 1 : false,
         rerank: a.rerank as RerankTier | null | undefined,
+        context_format: a.context_format as ContextFormat,
       });
       heldEvidence().push(...(result.evidence ?? []));
       return result;

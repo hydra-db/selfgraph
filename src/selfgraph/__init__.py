@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ._context import ContextFormat, ContextRenderer
 from ._diagram import neighbors_dot, neighbors_mermaid
 from .citations import check_citations
 from .client import SelfGraph
@@ -29,7 +30,10 @@ from .models import (
     CodeLimits,
     CodeNotice,
     CodeSkip,
+    ContextData,
     ContextEvidence,
+    ContextLabel,
+    ContextRecord,
     CypherResult,
     DecayResult,
     DecisionStep,
@@ -192,7 +196,12 @@ __all__ = [
     "neighbors_dot",
     "AnswerabilityReport",
     "TermCoverage",
+    "ContextData",
     "ContextEvidence",
+    "ContextFormat",
+    "ContextLabel",
+    "ContextRecord",
+    "ContextRenderer",
     "CitationReport",
     "UnsupportedSentence",
     "check_citations",

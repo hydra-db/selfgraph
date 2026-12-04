@@ -9,6 +9,7 @@ from functools import partial
 from typing import Any
 
 from . import _ops, tiers
+from ._context import ContextFormat, ContextRenderer, validate_context_format
 from ._cypher_guard import check_cypher_limits
 from ._diff import about_entity, decode_diff_cursor, graph_diff, page
 from ._execution import _store_call
@@ -419,6 +420,7 @@ class SelfGraph:
         skip_hubs: bool = False,
         numbered: bool | int = False,
         rerank: tiers.RerankTier | None = None,
+        context_format: ContextFormat | ContextRenderer = "prompt",
         **options: Any,
     ) -> RetrievalResult:
         """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
@@ -444,6 +446,7 @@ class SelfGraph:
             evidence, or a whole number to start the numbering from.
         @param rerank (RerankTier | None): reorder the context records before the budget: "off", "lexical" for BM25,
             "embeddings" for embedder similarity, or None for the graph's tier.
+        @param context_format (ContextFormat | ContextRenderer): a named or caller-supplied renderer.
         @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
         """
         check_options(
@@ -462,6 +465,7 @@ class SelfGraph:
                 "skip_hubs",
                 "numbered",
                 "rerank",
+                "context_format",
             ],
         )
         if query is None and entity_ids is None:
@@ -492,6 +496,7 @@ class SelfGraph:
         _ops._require_bool("skip_hubs", skip_hubs)
         first = first_number(numbered)
         as_of = _ops.parse_as_of(as_of, known_at)
+        validate_context_format(context_format)
         await self._ensure_ready()
         return await _retrieve(
             self,
@@ -507,6 +512,7 @@ class SelfGraph:
             skip_hubs=skip_hubs,
             numbered=first,
             rerank=rerank_tier,
+            context_format=context_format,
         )
 
     async def check_citations(self, answer: str, evidence: Any) -> CitationReport:
