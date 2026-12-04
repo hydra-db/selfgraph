@@ -807,7 +807,7 @@ _UNRECORDED = {"evidence", "certifications"}
 
 
 def _dump(model: BaseModel, **kwargs: Any) -> dict[str, Any]:
-    return model.model_dump(mode="json", **kwargs)
+    return model.model_dump(mode="json", exclude=set(kwargs.pop("exclude", ())) | {"warnings"}, **kwargs)
 
 
 def _fold_absorbed(base: EntityInput, ent: EntityInput) -> EntityInput:

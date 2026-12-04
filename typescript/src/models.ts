@@ -123,6 +123,7 @@ export const EvidenceSchema = z.object({
 });
 
 export interface Entity {
+  warnings: InsertWarning[];
   id: string;
   type: string;
   name: string;
@@ -144,6 +145,7 @@ export interface Certification {
 }
 
 export interface Relation {
+  warnings: InsertWarning[];
   id: string;
   revision: number;
   from_entity: string;
@@ -165,6 +167,7 @@ export interface Relation {
 }
 
 export interface Preference {
+  warnings: InsertWarning[];
   id: string;
   revision: number;
   profile_id: string;
@@ -188,6 +191,7 @@ export interface DecisionStep {
 }
 
 export interface DecisionTrace {
+  warnings: InsertWarning[];
   id: string;
   actor_entity: string | null;
   title: string;
@@ -400,6 +404,7 @@ export interface Page<T> {
 }
 
 export interface DeleteResult {
+  warnings: InsertWarning[];
   deleted_entities: number;
   deleted_relation_versions: number;
   deleted_decisions: number;
@@ -711,6 +716,7 @@ export interface ContextEvidence {
 }
 
 export interface RetrievalResult {
+  reason: string | null;
   query: string;
   strategy: string;
   seeds: RetrievalSeed[];
@@ -751,6 +757,7 @@ export interface SearchHit {
 }
 
 export interface SearchResult {
+  reason: string | null;
   query: string;
   hits: SearchHit[];
   tiers: Record<string, string>;

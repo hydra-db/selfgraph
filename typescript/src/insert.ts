@@ -535,7 +535,11 @@ export class Insert {
       options.resolver ?? null,
       options.contradiction ?? null,
       true,
-      extractor instanceof LLMExtractor ? "llm" : (extractor.tier ?? "custom"),
+      this.setup.extractor !== null
+        ? "custom"
+        : extractor instanceof LLMExtractor
+          ? "llm"
+          : (extractor.tier ?? "custom"),
     );
   }
 

@@ -49,6 +49,7 @@ const NOTE_WORDS = (
 ).split(" ");
 
 const NO_DELETES = {
+  warnings: [],
   deleted_entities: 0,
   deleted_relation_versions: 0,
   deleted_decisions: 0,
@@ -1075,6 +1076,7 @@ function suite(spec: StoreSpec) {
 
     const counts = await graph.entities.delete("person:jane-doe");
     expect(counts).toEqual({
+      warnings: [],
       deleted_entities: 1,
       deleted_relation_versions: 2,
       deleted_decisions: 1,

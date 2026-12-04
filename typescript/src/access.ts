@@ -6,9 +6,10 @@ import {
   TransientError,
   ValidationError,
 } from "./errors.js";
-import { activeStores } from "./internal/execution.js";
+import { activeStores, activeWriteWarnings } from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
 import { sleep } from "./internal/time.js";
+import type { InsertWarning } from "./models.js";
 import { type RelationCap, type SchemaCheck, withClaims } from "./ops.js";
 import type { Embedder, GraphPrimitives, GraphStore, LLMClient, Reranker } from "./protocols.js";
 import {
@@ -213,7 +214,35 @@ export class GraphAccess {
     await this.ready.get();
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.store.transaction((tx) => withClaims(() => op(tx, this.namespace)));
+        return await this.store.transaction((tx) =>
+          withClaims(() => {
+            const found: InsertWarning[] = [];
+            return activeWriteWarnings.run(found, async () => {
+              const result = await op(tx, this.namespace);
+              for (const record of Array.isArray(result) ? result : [result]) {
+                if (record && typeof record === "object" && "warnings" in record && Array.isArray(record.warnings)) {
+                  const warnings: InsertWarning[] = [...record.warnings];
+                  for (const w of found) {
+                    if (
+                      !warnings.some(
+                        (old) =>
+                          old.code === w.code &&
+                          old.message === w.message &&
+                          old.source_id === w.source_id &&
+                          old.chunk_id === w.chunk_id &&
+                          old.merge_id === w.merge_id,
+                      )
+                    ) {
+                      warnings.push(w);
+                    }
+                  }
+                  record.warnings = warnings;
+                }
+              }
+              return result;
+            });
+          }),
+        );
       } catch (exc) {
         if (!(exc instanceof TransientError)) throw exc;
         if (attempt === MAX_TX_RETRIES - 1) {

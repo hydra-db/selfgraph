@@ -10,6 +10,7 @@ print(result.context)
 
 | Field | Holds |
 |-------|-------|
+| `reason` | `None` (`null` in TypeScript) when context is present; otherwise `empty_graph`, `no_seeds_matched`, or `no_visible_context`. |
 | `query`, `strategy` | The query and strategy used. |
 | `seeds` | The seed entities as `{id, score}`, best first. |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. |
@@ -25,6 +26,13 @@ Before answering, an agent can ask whether the graph holds the answer at all wit
 From the CLI, run `selfgraph retrieve QUERY` (`--context-only` prints just the
 context). The MCP tool is `retrieve`. To walk from an entity you already know
 instead of a query, see [Navigating the graph](#navigating-the-graph).
+
+An empty namespace returns `reason="empty_graph"`. A populated namespace whose
+entities did not match the query returns `reason="no_seeds_matched"`.
+`no_visible_context` means seeds were selected but no context survived the read's
+visibility and context limits. `search` also returns a nullable `reason`: it uses
+`empty_graph` for an empty namespace and `no_matches` when its filters or query
+match no hits. A namespace with only sources or decisions is populated.
 
 ## Context format
 

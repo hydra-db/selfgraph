@@ -101,6 +101,7 @@ type Runner = GraphPrimitives;
 export type SchemaCheck = (runner: Runner, subject: SchemaSubject, before?: SchemaSubject) => Promise<void>;
 
 export const NO_DELETES: Readonly<DeleteResult> = Object.freeze({
+  warnings: [],
   deleted_entities: 0,
   deleted_relation_versions: 0,
   deleted_decisions: 0,
@@ -2003,7 +2004,7 @@ export async function deleteEntities(
   given: readonly string[],
   caps?: ReadonlyMap<string, RelationCap> | null,
 ): Promise<DeleteResult> {
-  const counts = { ...NO_DELETES };
+  const counts = { ...NO_DELETES, warnings: [] };
   const eids = [...(await nodesById(runner, ns, L_ENTITY, dedupList(given))).keys()];
   if (!eids.length) return counts;
   const doomed = new Set(eids);
@@ -2079,7 +2080,10 @@ export async function deleteEntities(
  * @param counts (DeleteResult): one delete's counts.
  */
 export function addCounts(total: DeleteResult, counts: DeleteResult): void {
-  for (const key of Object.keys(total) as Array<keyof DeleteResult>) total[key] += counts[key];
+  for (const key of Object.keys(total) as Array<keyof DeleteResult>) {
+    if (key === "warnings") total.warnings = [...total.warnings, ...counts.warnings];
+    else total[key] += counts[key];
+  }
 }
 
 /**
@@ -2101,7 +2105,7 @@ export async function deleteRelations(
   rids: readonly string[],
   caps?: ReadonlyMap<string, RelationCap> | null,
 ): Promise<DeleteResult> {
-  const counts = { ...NO_DELETES };
+  const counts = { ...NO_DELETES, warnings: [] };
   const versions = await relationVersions(runner, ns, dedupList(rids));
   if (!versions.size) return counts;
   const found = [...versions.keys()];
@@ -5134,7 +5138,7 @@ export async function deletePreference(runner: Runner, ns: string, pid: string):
   const versions = await typedEdgeVersions(runner, ns, pid, isPreferenceType);
   if (!versions.length) throw new NotFoundError("Preference", pid, undefined, { namespace: ns });
   const dropped = versions.length - authoredVersions(versions);
-  return { ...NO_DELETES, deleted_preference_versions: (await runner.deleteEdges(ns, pid)) - dropped };
+  return { ...NO_DELETES, warnings: [], deleted_preference_versions: (await runner.deleteEdges(ns, pid)) - dropped };
 }
 
 async function readSteps(runner: Runner, ns: string, tid: string): Promise<DecisionStep[]> {
@@ -5593,7 +5597,7 @@ export async function deleteTrace(runner: Runner, ns: string, tid: string): Prom
   if (!(await deleteTraceQuietly(runner, ns, tid))) {
     throw new NotFoundError("DecisionTrace", tid, undefined, { namespace: ns });
   }
-  return { ...NO_DELETES, deleted_decisions: 1 };
+  return { ...NO_DELETES, warnings: [], deleted_decisions: 1 };
 }
 
 /**

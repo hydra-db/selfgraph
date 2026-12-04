@@ -117,6 +117,7 @@ export class Relations extends Resource {
       if (judgment !== null) warnings.push(...(await judgment(created.created_at)));
       return created;
     });
+    rel.warnings.push(...warnings);
     warnSchema(warnings);
     return rel;
   }
@@ -294,7 +295,7 @@ export class Relations extends Resource {
   async deleteMany(ids: readonly string[]): Promise<DeleteResult> {
     requireList("ids", ids);
     for (const rid of ids) ops.validateOwnId("relation", rid);
-    if (!ids.length) return { ...ops.NO_DELETES };
+    if (!ids.length) return { ...ops.NO_DELETES, warnings: [] };
     return this.graph.write((tx, ns) => ops.deleteRelations(tx, ns, ids, this.graph.caps()));
   }
 }

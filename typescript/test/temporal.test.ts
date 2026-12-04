@@ -1251,8 +1251,10 @@ function suite(spec: StoreSpec): void {
       await insert(g, [annAt("globex", 2022)]);
       const learned = await instant();
       const moved = await backdate(g, GLOBEX, annAt("globex", 2019));
-      if (!("warnings" in moved))
+      if ("id" in moved) {
         expect([moved.id, moved.is_current, moved.invalidated_by]).toEqual([GLOBEX, false, ACME]);
+        expect(moved.warnings).toEqual([]);
+      }
       const [acme, old] = await g.relations.versions(ACME);
       const [globex] = await g.relations.versions(GLOBEX);
       expect([acme!.is_current, acme!.revision, acme!.event_time, acme!.invalidated_by]).toEqual([

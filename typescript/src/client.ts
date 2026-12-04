@@ -215,7 +215,7 @@ export class SelfGraph {
     else if (extractor === null) extraction = llm !== null ? "llm" : preset.extraction;
     if (extraction !== null) extraction = clamp("extraction", extraction, maxTier);
     if (extraction === "llm" && llm === null) throw needsLlm("extraction 'llm'");
-    this.extraction = extraction === "spacy" ? "regex" : extraction;
+    this.extraction = extractor !== null ? null : extraction === "spacy" ? "regex" : extraction;
     const seeds = options.seeds ?? (embedder !== null || preset.seeds !== "embeddings" ? preset.seeds : "synonyms");
     const seeding = seedTier(seeds, embedder, maxTier);
     const rerank =
@@ -276,7 +276,7 @@ export class SelfGraph {
       extraction: this.extraction ?? "custom",
       resolution: this.resolution,
       contradiction: this.graph.contradiction,
-      seeds: this.graph.tiers.seeds,
+      seeds: this.graph.tiers.seeds === "synonyms" && this.graph.schema === null ? "bm25" : this.graph.tiers.seeds,
       traversal: this.graph.tiers.strategy,
       rerank: this.graph.tiers.rerank,
     };

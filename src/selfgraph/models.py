@@ -432,7 +432,16 @@ class Evidence(BaseModel):
     confidence: float | None = None
 
 
+class InsertWarning(BaseModel):
+    code: str
+    message: str
+    source_id: str | None = None
+    chunk_id: str | None = None
+    merge_id: str | None = None
+
+
 class Entity(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     id: str
     type: str
     name: str
@@ -454,6 +463,7 @@ class Certification(BaseModel):
 
 
 class Relation(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     id: str
     revision: int
     from_entity: str
@@ -475,6 +485,7 @@ class Relation(BaseModel):
 
 
 class Preference(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     id: str
     revision: int
     profile_id: str
@@ -498,6 +509,7 @@ class DecisionStep(BaseModel):
 
 
 class DecisionTrace(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     id: str
     actor_entity: str | None = None
     title: str
@@ -510,14 +522,6 @@ class DecisionTrace(BaseModel):
     event_time: datetime | None = None
     created_at: datetime
     updated_at: datetime
-
-
-class InsertWarning(BaseModel):
-    code: str
-    message: str
-    source_id: str | None = None
-    chunk_id: str | None = None
-    merge_id: str | None = None
 
 
 class MergeRewrite(BaseModel):
@@ -701,6 +705,7 @@ class Page(BaseModel, Generic[T]):
 
 
 class DeleteResult(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     deleted_entities: int = 0
     deleted_relation_versions: int = 0
     deleted_decisions: int = 0
@@ -1123,6 +1128,7 @@ class ContextEvidence(BaseModel):
 
 
 class RetrievalResult(BaseModel):
+    reason: str | None = None
     query: str
     strategy: str
     seeds: list[RetrievalSeed] = Field(default_factory=list)
@@ -1175,6 +1181,7 @@ class SearchHit(BaseModel):
 
 
 class SearchResult(BaseModel):
+    reason: str | None = None
     query: str
     hits: list[SearchHit] = Field(default_factory=list)
     tiers: dict[str, str] = Field(default_factory=dict)

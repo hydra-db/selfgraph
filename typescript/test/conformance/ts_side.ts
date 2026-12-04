@@ -5318,6 +5318,34 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
 
 /** Exercise scalar revisions, nested rendering, numeric errors, and JSON key order. @return (Promise<object>): the observable results. */
 export async function determinism(): Promise<object> {
+  await using feedbackGraph = new SelfGraph(new KuzuStore(""), {
+    extraction: "spacy",
+    schema: {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"] }, to: { types: ["Company"] } }],
+    },
+  });
+  await feedbackGraph.initialize();
+  const empty = (await feedbackGraph.retrieve("unmatched")).reason;
+  const person = await feedbackGraph.entities.create("Ada", "Person");
+  const company = await feedbackGraph.entities.create("Acme", "Company");
+  const reversedRelation = await feedbackGraph.relations.create(company.id, "WORKS_AT", person.id);
+  const preference = await feedbackGraph.preferences.create(person.id, "employer", company.id);
+  const decision = await feedbackGraph.decisions.create("Pick");
+  const removed = await feedbackGraph.decisions.delete(decision.id);
+  const bare = new SelfGraph(feedbackGraph.store, { namespace: "bare", extraction: "spacy" });
+  const feedback = {
+    empty,
+    unmatched: (await feedbackGraph.retrieve("unmatched")).reason,
+    search: (await feedbackGraph.search("unmatched")).reason,
+    matched: (await feedbackGraph.retrieve("Ada")).reason,
+    warnings: reversedRelation.warnings,
+    read_warnings: (await feedbackGraph.relations.get(reversedRelation.id))!.warnings,
+    clean_warnings: [person.warnings, preference.warnings, decision.warnings, removed.warnings],
+    tiers: bare.tiers,
+    insert_tiers: (await bare.insert.text("Ada builds Engines.")).tiers,
+  };
+
   await using graph = new SelfGraph(new KuzuStore(""), { level: "light" });
   await graph.initialize();
   await graph.entities.create("Ada", "Person");
@@ -5361,6 +5389,7 @@ export async function determinism(): Promise<object> {
   }
   const passage_scores = (await passages.search("chargeCard", { kinds: ["passage"] })).hits.map((hit) => hit.score);
   return {
+    write_feedback: feedback,
     context,
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,

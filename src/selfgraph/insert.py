@@ -145,7 +145,13 @@ class Insert:
             resolver=resolver,
             contradiction=contradiction,
             extracted=True,
-            extraction="llm" if isinstance(extractor, LLMExtractor) else getattr(extractor, "tier", "custom"),
+            extraction=(
+                "custom"
+                if self._c._extractor is not None
+                else "llm"
+                if isinstance(extractor, LLMExtractor)
+                else getattr(extractor, "tier", "custom")
+            ),
             replace_source=replace_source,
             chunking=chunking,
         )

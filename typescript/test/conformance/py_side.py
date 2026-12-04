@@ -5078,6 +5078,35 @@ async def determinism():
         async def extract(self, document):
             return Extraction.model_validate({"entities": []})
 
+    with patch("selfgraph.extraction.basic._nlp", return_value=None):
+        async with SelfGraph(
+            store=KuzuStore(""),
+            extraction="spacy",
+            schema={
+                "entities": [{"name": "Person"}, {"name": "Company"}],
+                "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"]}, "to": {"types": ["Company"]}}],
+            },
+        ) as feedback_graph:
+            empty = (await feedback_graph.retrieve("unmatched")).reason
+            person = await feedback_graph.entities.create("Ada", "Person")
+            company = await feedback_graph.entities.create("Acme", "Company")
+            reversed_relation = await feedback_graph.relations.create(company.id, "WORKS_AT", person.id)
+            preference = await feedback_graph.preferences.create(person.id, "employer", company.id)
+            decision = await feedback_graph.decisions.create("Pick")
+            removed = await feedback_graph.decisions.delete(decision.id)
+            bare = SelfGraph(store=feedback_graph.store, namespace="bare", extraction="spacy")
+            feedback = {
+                "empty": empty,
+                "unmatched": (await feedback_graph.retrieve("unmatched")).reason,
+                "search": (await feedback_graph.search("unmatched")).reason,
+                "matched": (await feedback_graph.retrieve("Ada")).reason,
+                "warnings": to_jsonable(reversed_relation.warnings),
+                "read_warnings": (await feedback_graph.relations.get(reversed_relation.id)).warnings,
+                "clean_warnings": [person.warnings, preference.warnings, decision.warnings, removed.warnings],
+                "tiers": bare.tiers,
+                "insert_tiers": (await bare.insert.text("Ada builds Engines.")).tiers,
+            }
+
     async with SelfGraph(store=KuzuStore(""), level="light") as graph:
         await graph.entities.create("Ada", "Person")
         await graph.entities.create("Engine", "Machine")
@@ -5119,6 +5148,7 @@ async def determinism():
             await passages.insert.text(text, source_id=source)
         passage_scores = [hit.score for hit in (await passages.search("chargeCard", kinds=["passage"])).hits]
         return {
+            "write_feedback": feedback,
             "context": context,
             "embedding_seeds": [[seed.id, seed.score] for seed in scores],
             "embedding_texts": embedder.texts,

@@ -288,7 +288,7 @@ export class Entities extends Resource {
   async deleteMany(ids: readonly string[]): Promise<DeleteResult> {
     requireList("ids", ids);
     const eids = ids.map((eid) => canonicalEntityId(eid));
-    if (!eids.length) return { ...ops.NO_DELETES };
+    if (!eids.length) return { ...ops.NO_DELETES, warnings: [] };
     return this.graph.write((tx, ns) => ops.deleteEntities(tx, ns, eids, this.graph.caps()));
   }
 }

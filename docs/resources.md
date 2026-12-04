@@ -41,6 +41,18 @@ The id helpers compute the id an insert derives:
 | `profile_id(subject_entity)` | `profileId(subjectEntity)` |
 | `normalize_rel_type(type)`, the stored UPPER_SNAKE relation type | `normalizeRelType(type)` |
 
+## Write warnings
+
+Single-resource create and update results (`Entity`, `Relation`, `Preference`,
+`DecisionTrace`) and `DeleteResult` expose `warnings`, an empty list for a clean
+write. Each warning has the same `code`, `message`, `source_id`, `chunk_id`, and
+`merge_id` fields as an `insert.*` warning. Schema and contradiction warnings are
+returned as well as logged. For example, creating a relation with endpoints
+reversed against its schema returns `endpoint_type_violation` warnings.
+Warnings describe that write call, are not stored on the resource, and are empty
+when a resource is read back. Batched writes return the call's warnings on each
+returned resource. Existing resource names and fields remain available.
+
 ## Entities
 
 ```python

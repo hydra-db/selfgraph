@@ -873,6 +873,7 @@ function viewOf(ent: ParsedEntityInput, eid: string, etype: string, ename: strin
     aliases: ops.aliasList(ename, ent.aliases),
     external_ids: { ...ent.external_ids },
     properties: { ...ent.properties },
+    warnings: [],
     source_count: 0,
     created_at: at,
     updated_at: at,
