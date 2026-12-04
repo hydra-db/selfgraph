@@ -710,6 +710,14 @@ export interface ContextEvidence {
   text: string;
 }
 
+export type CitationEvidence =
+  | RetrievalResult
+  | { readonly evidence?: readonly CitationRecord[] | null }
+  | readonly CitationRecord[]
+  | null;
+
+type CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "kind" | "id">>;
+
 export interface RetrievalResult {
   query: string;
   strategy: string;

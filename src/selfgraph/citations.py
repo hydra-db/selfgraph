@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
-from typing import Any
+from collections.abc import Iterator, Mapping, Sequence
+from typing import TypedDict
+
+from typing_extensions import NotRequired
 
 from ._unicode import DECIMAL_CLASS, lower
 from .errors import ValidationError
@@ -11,7 +13,7 @@ from .models import CitationReport, ContextEvidence, RetrievalResult, Unsupporte
 from .retrieval import _FILLER, _STOPWORDS, _fold
 from .terms import stem
 
-__all__ = ["check_citations"]
+__all__ = ["CitationEvidence", "check_citations"]
 
 _MARKER = r"\[\s*[0-9]+(?:\s*,\s*[0-9]+)*\s*\]"
 _MARKERS = re.compile(_MARKER)
@@ -26,10 +28,20 @@ _COMMON = (
 _BAD_EVIDENCE = "evidence must be a retrieve result or a list of {n, kind, id, text} records"
 
 
-def _evidence_texts(evidence: Any) -> dict[int, str]:
+class _CitationRecord(TypedDict):
+    n: int
+    text: str
+    kind: NotRequired[str]
+    id: NotRequired[str]
+
+
+CitationEvidence = RetrievalResult | Mapping[str, object] | Sequence[ContextEvidence | _CitationRecord] | None
+
+
+def _evidence_texts(evidence: object) -> dict[int, str]:
     """Read numbered evidence from a retrieve result, its JSON, or its evidence list.
 
-    @param evidence (Any): a RetrievalResult, a result as a mapping, or a list of evidence records.
+    @param evidence (object): a RetrievalResult, a result as a mapping, or a list of evidence records.
     @return (dict[int, str]): each record's text by its number.
     """
     if isinstance(evidence, RetrievalResult | Mapping):
@@ -76,12 +88,15 @@ def _terms(sentence: str) -> list[str]:
     return list(found)
 
 
-def check_citations(answer: str, evidence: Any) -> CitationReport:
+def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
     """Check an answer's [n] citations against numbered retrieve evidence, without an LLM.
 
-    @param answer (str): the answer, citing context records as [n] or [n, m].
-    @param evidence (Any): the numbered RetrievalResult, its JSON, or its evidence list.
-    @return (CitationReport): ok, the cited numbers not in the evidence, the sentences with no citation, and the cited
+    Args:
+        answer: the answer, citing context records as [n] or [n, m].
+        evidence: the numbered RetrievalResult, its JSON, or its evidence list.
+
+    Returns:
+        ok, the cited numbers not in the evidence, the sentences with no citation, and the cited
         sentences with numbers or names that none of their cited records hold.
     """
     if not isinstance(answer, str):

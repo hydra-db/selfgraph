@@ -38,13 +38,14 @@ export { LLMExtractor, type LLMExtractorOptions } from "./extraction/extractor.j
 export { DEFAULT_PROMPTS } from "./extraction/prompts.js";
 export * as ids from "./ids.js";
 export { decisionId, entityId, normalizeRelType, preferenceId, profileId, relationId } from "./ids.js";
-export type { InsertFactsOptions, InsertTextOptions } from "./insert.js";
+export type { InsertFactsOptions, InsertTextOptions, SyncOptions } from "./insert.js";
 export { type Logger, type LogLevel, setLogger } from "./internal/log.js";
 export { buildLlmClient, type LLMArg } from "./llm/index.js";
 export {
   type AnswerabilityReport,
   type Certification,
   CertificationInput,
+  type CitationEvidence,
   type CitationReport,
   CODE_LIMITS,
   type CodeFile,
@@ -130,6 +131,7 @@ export {
 export { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 export { dumps, toJsonable } from "./output.js";
 export type {
+  CountEdgesOptions,
   EdgeRow,
   EdgeWrite,
   Embedder,

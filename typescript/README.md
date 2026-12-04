@@ -29,6 +29,10 @@ Node 20 or newer, ESM and CommonJS. Other optional packages (FalkorDB, js-tiktok
 
 ## Quickstart
 
+Start with `SelfGraph` and a store such as `KuzuStore`, `HydraDBStore`, or `Neo4jStore`.
+Use `Schema` to define entity and relation types and `Extraction` to describe structured facts.
+Resource methods return typed results. Import the other types and helpers as you need them.
+
 No server and no LLM, with `npm install @hydradb/selfgraph kuzu`:
 
 ```ts
