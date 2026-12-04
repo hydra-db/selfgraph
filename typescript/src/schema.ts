@@ -4,7 +4,7 @@ import { ValidationError } from "./errors.js";
 import { canonicalId, entityId, normalizeRelType, relationId, slug } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
 import { log } from "./internal/log.js";
-import { comparePy, pyRepr, pyStrip } from "./internal/py.js";
+import { comparePy, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
 import { L_ENTITY } from "./labels.js";
 import {
   asInput,
@@ -85,16 +85,29 @@ export const RelationEndpoint = z.strictObject({
   max_count: optInt,
 });
 
-export const RelationType = z.strictObject({
-  type: schemaName,
-  description: optString,
-  aliases: z.array(z.string()).default([]),
-  synonyms: z.array(z.string()).default([]),
-  certified: z.boolean().default(false),
-  from: RelationEndpoint.default({ types: [], min_count: null, max_count: null }),
-  to: RelationEndpoint.default({ types: [], min_count: null, max_count: null }),
-  properties: z.array(PropertySpec).default([]),
-});
+const RelationTypeObject = z
+  .strictObject({
+    type: schemaName,
+    description: optString,
+    aliases: z.array(z.string()).default([]),
+    synonyms: z.array(z.string()).default([]),
+    certified: z.boolean().default(false),
+    from: RelationEndpoint.default({ types: [], min_count: null, max_count: null }),
+    to: RelationEndpoint.default({ types: [], min_count: null, max_count: null }),
+    properties: z.array(PropertySpec).default([]),
+  })
+  .meta({ inputAliases: { from_: "from" } });
+
+export const RelationType = z.preprocess(
+  (value: z.input<typeof RelationTypeObject> & { from_?: z.input<typeof RelationEndpoint> }) => {
+    if (isPlainObject(value) && Object.hasOwn(value, "from_") && !Object.hasOwn(value, "from")) {
+      const { from_, ...rest } = value;
+      return { ...rest, from: from_ };
+    }
+    return value;
+  },
+  RelationTypeObject,
+);
 
 const SchemaObject = z.strictObject({
   name: optString,

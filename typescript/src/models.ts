@@ -859,9 +859,15 @@ export interface NamespaceInfo {
 function unwrapSchema(schema: z.core.$ZodType): z.core.$ZodType {
   let current = schema;
   for (;;) {
-    const def = current._zod.def as { type: string; innerType?: z.core.$ZodType; in?: z.core.$ZodType };
+    const def = current._zod.def as {
+      type: string;
+      innerType?: z.core.$ZodType;
+      in?: z.core.$ZodType;
+      out?: z.core.$ZodType;
+    };
     if (def.innerType) current = def.innerType;
-    else if (def.type === "pipe" && def.in) current = def.in;
+    else if (def.type === "pipe" && def.in)
+      current = def.in._zod.def.type === "transform" && def.out ? def.out : def.in;
     else return current;
   }
 }
@@ -887,11 +893,14 @@ function shapeOf(schema: z.core.$ZodType): Record<string, z.core.$ZodType> | nul
  * @return (ValidationError | null): the error, or null when every key is known.
  */
 function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path = ""): ValidationError | null {
-  const shape = shapeOf(unwrapSchema(schema));
+  const unwrapped = unwrapSchema(schema);
+  const shape = shapeOf(unwrapped);
   if (shape === null || !isPlainObject(value)) return null;
-  const keys = Object.keys(shape);
+  const aliases = (z.globalRegistry.get(unwrapped)?.inputAliases ?? {}) as Record<string, string>;
+  const keys = Object.keys(shape).filter((key) => !Object.hasOwn(aliases, key));
+  const accepted = [...keys, ...Object.keys(aliases).filter((key) => !Object.hasOwn(value, aliases[key]!))];
   const unknown = Object.keys(value)
-    .filter((k) => !keys.includes(k))
+    .filter((k) => !accepted.includes(k))
     .sort(comparePy);
   if (unknown.length) {
     const where = path ? `${label}.${path}` : label;
@@ -900,9 +909,10 @@ function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path
       field: path ? `${path}.${unknown[0]}` : unknown[0]!,
     });
   }
-  for (const key of keys) {
+  for (const name of keys) {
+    const key = Object.hasOwn(value, name) ? name : (Object.keys(aliases).find((key) => aliases[key] === name) ?? name);
     if (!Object.hasOwn(value, key)) continue;
-    const field = unwrapSchema(shape[key]!);
+    const field = unwrapSchema(shape[name]!);
     const at = path ? `${path}.${key}` : key;
     const def = field._zod.def as { type: string; element?: z.core.$ZodType };
     if (def.type === "array" && def.element) {
@@ -920,6 +930,28 @@ function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path
   return null;
 }
 
+/** Map validation paths to supplied aliases. @param schema (z.core.$ZodType): schema. @param value (unknown): input. @param path (PropertyKey[]): path. @return (PropertyKey[]): input path. */
+function inputPath(schema: z.core.$ZodType, value: unknown, path: readonly PropertyKey[]): PropertyKey[] {
+  const mapped: PropertyKey[] = [];
+  let current: z.core.$ZodType | undefined = schema;
+  let raw = value;
+  for (const part of path) {
+    const unwrapped: z.core.$ZodType | undefined = current && unwrapSchema(current);
+    const shape: Record<string, z.core.$ZodType> | null | undefined = unwrapped && shapeOf(unwrapped);
+    const object = isPlainObject(raw) ? raw : null;
+    const aliases = (unwrapped && z.globalRegistry.get(unwrapped)?.inputAliases) as Record<string, string> | undefined;
+    const key =
+      typeof part === "string" && object !== null && !Object.hasOwn(object, part)
+        ? (Object.keys(aliases ?? {}).find((key) => aliases?.[key] === part && Object.hasOwn(object, key)) ?? part)
+        : part;
+    mapped.push(key);
+    const def = unwrapped?._zod.def as { type: string; element?: z.core.$ZodType } | undefined;
+    current = shape && typeof part === "string" ? shape[part] : def?.type === "array" ? def.element : undefined;
+    raw = isPlainObject(raw) || Array.isArray(raw) ? (raw as Record<PropertyKey, unknown>)[key] : undefined;
+  }
+  return mapped;
+}
+
 /**
  * Parse a value with a zod schema, raising SelfGraph's ValidationError on failure.
  *
@@ -933,7 +965,10 @@ export function parseOrThrow<T>(schema: z.ZodType<T>, value: unknown, what: stri
   if (unknown !== null) throw unknown;
   const result = schema.safeParse(value);
   if (result.success) return result.data;
-  throw validationError(`invalid ${what}`, result.error, value);
+  const error = new z.ZodError(
+    result.error.issues.map((issue) => ({ ...issue, path: inputPath(schema, value, issue.path) })),
+  );
+  throw validationError(`invalid ${what}`, error, value);
 }
 
 const JSON_TYPES: Record<string, string> = { int: "integer", record: "object", map: "object", tuple: "array" };

@@ -368,6 +368,7 @@ UNKNOWN_KEY_CASES = [
     ["schema", {"relations": [{"type": "X", "to": {"min_count": -1e20}}]}],
     ["schema", {"relations": [{"type": "X", "from": {"min_count": 2**53, "max_count": 5}}]}],
     ["schema", {"relations": [{"type": "X", "from": {"max_count": 2**53, "min_count": 1.5}}]}],
+    ["schema", {"relations": [{"type": "X", "from_": {"max_count": "1"}}]}],
     ["schema", {"relations": [{"type": "X", "from_": {"types": ["A"], "max_count": 1}}]}],
     ["schema", {"relations": [{"type": "X", "from": {"types": ["A"]}, "from_": {"types": ["B"]}}]}],
 ]
@@ -939,6 +940,7 @@ def schema_warnings():
         ],
         "tables": to_jsonable(Schema.from_tables(TABLES, name="sales")),
         "tables_errors": tables_reference_errors(),
+        "schema_roundtrip": to_jsonable(Schema.model_validate(Schema.model_validate(TERMS_SPEC).model_dump())),
         "qualified_tables": to_jsonable(Schema.from_tables([{"name": "sales.users"}, {"name": "support.users"}])),
         "term_forms": to_jsonable(schema_forms(Schema.model_validate(TERMS_SPEC))),
         "shared_term_forms": to_jsonable(schema_forms(Schema.model_validate(SHARED_DEFINITION_SPEC))),

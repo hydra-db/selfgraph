@@ -248,7 +248,8 @@ def _unknown_key(model: "type[InputModel]", value: Any, label: str, path: str = 
     if not isinstance(value, Mapping):
         return None
     keys = [field.alias or name for name, field in model.model_fields.items()]
-    unknown = sorted(str(k) for k in value if k not in keys)
+    accepted = set(keys) | {name for name, field in model.model_fields.items() if field.alias not in value}
+    unknown = sorted(str(k) for k in value if k not in accepted)
     if unknown:
         where = f"{label}.{path}" if path else label
         return ValidationError(
@@ -257,7 +258,7 @@ def _unknown_key(model: "type[InputModel]", value: Any, label: str, path: str = 
             field=f"{path}.{unknown[0]}" if path else unknown[0],
         )
     for name, field in model.model_fields.items():
-        key = field.alias or name
+        key = field.alias if field.alias in value else name
         nested, many = _nested_input(field.annotation)
         if nested is None or key not in value:
             continue
@@ -292,7 +293,7 @@ def _check(
 
 
 class InputModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
     input_label: ClassVar[str] = "input"
 
     @model_validator(mode="before")

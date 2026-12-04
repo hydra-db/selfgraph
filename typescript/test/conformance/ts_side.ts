@@ -423,6 +423,7 @@ const UNKNOWN_KEY_CASES: Array<["facts" | "schema", unknown]> = [
   ["schema", { relations: [{ type: "X", to: { min_count: -1e20 } }] }],
   ["schema", { relations: [{ type: "X", from: { min_count: 2 ** 53, max_count: 5 } }] }],
   ["schema", { relations: [{ type: "X", from: { max_count: 2 ** 53, min_count: 1.5 } }] }],
+  ["schema", { relations: [{ type: "X", from_: { max_count: "1" } }] }],
   ["schema", { relations: [{ type: "X", from_: { types: ["A"], max_count: 1 } }] }],
   ["schema", { relations: [{ type: "X", from: { types: ["A"] }, from_: { types: ["B"] } }] }],
 ];
@@ -856,6 +857,7 @@ export function schemaWarnings(): {
   endpoint_types: unknown[];
   tables: unknown;
   tables_errors: string[];
+  schema_roundtrip: unknown;
   qualified_tables: unknown;
   term_forms: unknown;
   terms: unknown[];
@@ -1075,6 +1077,7 @@ export function schemaWarnings(): {
     ),
     tables: toJsonable(fromTables(TABLES, { name: "sales" })),
     tables_errors: tablesReferenceErrors(),
+    schema_roundtrip: toJsonable(Schema.parse(Schema.parse(TERMS_SPEC))),
     qualified_tables: toJsonable(fromTables([{ name: "sales.users" }, { name: "support.users" }])),
     neo4j_dropped: neo4jExportWarnings(),
     ossie: ossieExport(),
