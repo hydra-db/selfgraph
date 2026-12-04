@@ -363,6 +363,7 @@ export class SelfGraph {
 
   /**
    * Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
+   * See also search for ranked hits without context, and neighbors for a filtered walk from one entity.
    *
    * @param query (string | null): the natural-language query to seed from; null to start from options.entity_ids.
    * @param options (RetrieveOptions): entity_ids (the entities to start from instead of a query, each a seed at score 1 kept in seeds whatever k is; canonicalized as neighbors does, and a missing one throws NotFoundError), strategy ("bfs", "dfs", or "ppr"; the level's by default), seeds ("bm25", "synonyms" to also expand schema synonyms, or "embeddings" to fuse embedder similarity with BM25; the graph's tier by default), depth, k, max_nodes, budget_tokens, and as_of (read on the valid-time axis: relations and preferences valid then, with their entities), known_at (read only what the graph held at that time; alone, it also sets as_of), skip_hubs (do not walk through hubs, entities with at least 50 relations, other than seeds), numbered (true to number each context record in its header ("#n") and list it in evidence, or a whole number to start the numbering from), and rerank ("off", "lexical" for BM25, or "embeddings" for embedder similarity, reordering the context records before the budget and the numbering; the graph's tier by default).
@@ -390,6 +391,7 @@ export class SelfGraph {
 
   /**
    * Judge, without an LLM, whether the graph holds what a question asks about, before answering from it.
+   * See also search for ranked relevance; this checks term coverage and connectivity rather than ranking hits.
    *
    * Each term of the question (or each given term) is matched against entity names and aliases, then entity types, definitions, relation types, and property and preference keys; a schema term covers a word only when the graph holds something of it. Entities matched by different terms must connect within depth hops, and not only through a hub. The verdict is answerable, partial (some terms missing), uncertain (all covered but not connected, or only through a hub), or not_answerable (nothing covered). With embedding seeds, a report with missing terms carries a note that the check is lexical.
    *
@@ -422,14 +424,8 @@ export class SelfGraph {
   }
 
   /**
-   * List the entities within depth hops of one entity, nearest first, with the relations walked to them.
-   *
-   * @param entityId (string): the entity to start from.
-   * @param options (NeighborsOptions): depth (1 to 4, default 1), direction ("out" for what it points at, "in" for what points at it, or "both", the default), types (follow only relations of these types; with a schema, an alias matches its type), limit (the most entities to return, nearest first, then by id; default 100), as_of (walk the relations valid then, as retrieve does), and known_at (walk only what the graph held at that time; alone, it also sets as_of).
-   * @return (NeighborsResult): the start, each entity reached with its distance, the relations walked, and whether limit cut the list; throws NotFoundError when the entity does not exist.
-   */
-  /**
    * Rank the entities and source passages that match a query, without walking the graph or building context.
+   * See also entities.find for identity lookup, retrieve for context, and checkAnswerable for coverage rather than ranked relevance.
    *
    * @param query (string): the query.
    * @param options (SearchOptions): types (keep only these entity types; a schema alias matches its type), kinds ("entity", "passage", or both by default), k (the most hits, 20 by default), seeds and rerank (the graph's tiers when null), and as_of and known_at, read as retrieve reads them.
@@ -444,6 +440,14 @@ export class SelfGraph {
     );
   }
 
+  /**
+   * List the entities within depth hops of one entity, nearest first, with the relations walked to them.
+   * See also retrieve(null, { entity_ids }) for budgeted context; this walks from a known entity with direction and relation filters.
+   *
+   * @param entityId (string): the entity to start from.
+   * @param options (NeighborsOptions): depth (1 to 4, default 1), direction ("out" for what it points at, "in" for what points at it, or "both", the default), types (follow only relations of these types; with a schema, an alias matches its type), limit (the most entities to return, nearest first, then by id; default 100), as_of (walk the relations valid then, as retrieve does), and known_at (walk only what the graph held at that time; alone, it also sets as_of).
+   * @return (NeighborsResult): the start, each entity reached with its distance, the relations walked, and whether limit cut the list; throws NotFoundError when the entity does not exist.
+   */
   async neighbors(entityId: string, options: NeighborsOptions = {}): Promise<NeighborsResult> {
     const run = () => listNeighbors(this.graph, entityId, options);
     return traced("selfgraph.neighbors", { "selfgraph.namespace": this.graph.namespace }, run, neighborsAttributes);

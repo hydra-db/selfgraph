@@ -102,6 +102,7 @@ export class Entities extends Resource {
 
   /**
    * Look up the entities a name or an external id could mean, by the rules entity resolution merges with.
+   * See also graph.search for ranked relevance across entities and passages; this resolves identity by name, alias, or external id.
    *
    * @param name (string | null): the name or alias, matched ignoring letter case; null to look up options.external_id.
    * @param options (EntityFindOptions): external_id, one {system: id} pair matched exactly in place of a name; the type to keep, which ignores letter case and, with a schema, matches an alias's type; fuzzy, to also return names whose similarity reaches the default resolver threshold; the most matches to return, default 10.

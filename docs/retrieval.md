@@ -99,6 +99,14 @@ These raise `ValidationError`: an empty `query` (`query cannot be empty`),
 both or neither of `query` and `entity_ids`, a negative `depth`, or a `k`,
 `max_nodes`, or `budget_tokens` below 1.
 
+## Which one do I want: neighbors or retrieve from entity ids?
+
+Use `graph.neighbors` to inspect a known entity's surroundings, with direction
+and relation-type filters, distances, and the relations walked. Use
+`graph.retrieve(entity_ids=[...])` to start from one or more known entities and
+build token-budgeted answer context, including passages, preferences, and
+decisions. The TypeScript form is `graph.retrieve(null, { entity_ids: [...] })`.
+
 ## From entity ids
 
 When you already hold entity ids, from `entities.find` or an earlier result,
@@ -229,6 +237,21 @@ await graph.retrieve("where does Ann live", rerank="lexical")
 - A `reranker=` object has an async `score(query, texts)` that returns one
   finite number per text, higher first. The graph then reranks with it unless
   `rerank=` names a tier.
+
+## Which one do I want: identity lookup or ranked search?
+
+Use `graph.entities.find` when you have a name, alias, or external id and want
+its identity matches. Name matching ignores case; `fuzzy=True` also allows
+similar names. Use `graph.search` for ranked relevance to a phrase such as
+`who leads payments`. Search hits cover entities and source passages only;
+relations, preferences, and decisions are not search hit kinds.
+
+## Which one do I want: search or retrieve?
+
+Use `graph.search` to inspect ranked entity and passage hits and their scores.
+Use `graph.retrieve` to seed a graph walk and assemble budgeted context with
+relations, preferences, decisions, entities, and source passages for an answer.
+Search stops at the hits; retrieve follows connections from its seeds.
 
 ## Search
 

@@ -113,6 +113,8 @@ class Entities(Resource):
         **options: Any,
     ) -> list[EntityMatch]:
         """Look up the entities a name or an external id could mean, by the rules entity resolution merges with.
+        See also graph.search for ranked relevance across entities and passages; this resolves identity by name, alias,
+        or external id.
 
         @param name (str | None): the name or alias, matched ignoring letter case; give this or external_id.
         @param external_id (dict[str, str] | None): one {system: id} pair, matched exactly.
