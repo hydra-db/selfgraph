@@ -63,6 +63,7 @@ from .runtime import (
     sync_glob,
 )
 from .schema import ContradictionMode, Schema, SchemaMode
+from .schema_codegen import generate_schema_types
 from .tiers import LADDERS, LEVELS
 
 __all__ = ["main", "build_parser"]
@@ -90,6 +91,7 @@ _NEO4J_KEYS = ("node_types", "relationship_types", "patterns", "constraints", "n
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction")
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE), or null
 schema import [--from neo4j] FILE: convert a Neo4j graph schema
+schema codegen FILE: generate Python models from schema JSON
 schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection
 schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology
 schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types"""
@@ -409,6 +411,10 @@ def _inserted(result: Any) -> Any:
         if w.code not in _LOGGED_WARNINGS:
             logging.getLogger("selfgraph").warning("%s: %s", w.code, w.message)
     return result
+
+
+async def _schema_codegen(graph, args):
+    return _Text(generate_schema_types(read_json(args.path, "path")).removesuffix("\n"))
 
 
 async def _schema_from_tables(graph, args):
@@ -860,6 +866,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sc.set_defaults(func=_schema)
     sca = sc.add_subparsers(dest="schema_action")
+    cg = sca.add_parser("codegen", help="generate Python models from schema JSON, or '-' for stdin")
+    cg.add_argument("path")
+    cg.set_defaults(func=_schema_codegen)
     st = sca.add_parser("from-tables", help="draft a schema from table metadata JSON, or '-' for stdin")
     st.add_argument("path")
     st.set_defaults(func=_schema_from_tables)
@@ -1641,7 +1650,7 @@ async def _run_with_diagnostics(args: argparse.Namespace, settings: GraphSetting
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
     try:
-        if args.command in ("version", "check-citations") or args.func is _schema_from_tables:
+        if args.command in ("version", "check-citations") or args.func in (_schema_from_tables, _schema_codegen):
             return await dispatch(None, args)
         graph = build_graph(settings)
         try:

@@ -140,7 +140,7 @@ export type Schema = z.input<typeof Schema>;
 export type ParsedSchema = z.output<typeof Schema>;
 type ParsedEntityType = z.output<typeof EntityType>;
 type ParsedRelationType = z.output<typeof RelationType>;
-type ParsedPropertySpec = z.output<typeof PropertySpec>;
+export type ParsedPropertySpec = z.output<typeof PropertySpec>;
 type ParsedEndpoint = z.output<typeof RelationEndpoint>;
 
 const entityRef = (ent: { id: string | null; type: string; name: string }): string =>
@@ -516,7 +516,7 @@ export function* lineage(entity: ParsedEntityType, index: Map<string, ParsedEnti
  * @param index (Map<string, ParsedEntityType>): the entity type index.
  * @return (ParsedPropertySpec[]): own specs first, then each ancestor's specs not already declared.
  */
-function propertySpecs(entity: ParsedEntityType, index: Map<string, ParsedEntityType>): ParsedPropertySpec[] {
+export function propertySpecs(entity: ParsedEntityType, index: Map<string, ParsedEntityType>): ParsedPropertySpec[] {
   const specs = new Map<string, ParsedPropertySpec>();
   for (const current of lineage(entity, index)) {
     for (const spec of current.properties) if (!specs.has(spec.name)) specs.set(spec.name, spec);
@@ -556,14 +556,14 @@ function typeOk(value: unknown, expected: PropertyType): boolean {
  * @param kind (string): the object kind for messages.
  * @param ref (string): the instance identifier for messages.
  * @param properties (Record<string, unknown>): the instance properties.
- * @param specs (readonly ParsedPropertySpec[]): the declared specs.
+ * @param specs (readonly Pick<ParsedPropertySpec, "name" | "type" | "required">[]): the declared specs.
  * @return (InsertWarning[]): the warnings.
  */
-function checkProperties(
+export function checkProperties(
   kind: string,
   ref: string,
   properties: Record<string, unknown>,
-  specs: readonly ParsedPropertySpec[],
+  specs: readonly Pick<ParsedPropertySpec, "name" | "type" | "required">[],
 ): InsertWarning[] {
   const warnings: InsertWarning[] = [];
   for (const spec of specs) {

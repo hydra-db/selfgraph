@@ -87,7 +87,8 @@ import {
   syncFiles,
   version,
 } from "./runtime.js";
-import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES } from "./schema.js";
+import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES, type Schema } from "./schema.js";
+import { generateSchemaTypes } from "./schemaCodegen.js";
 import { fromTables } from "./tables.js";
 import { LEVELS, RERANK_TIERS, SEED_TIERS } from "./tiers.js";
 import { parseTime } from "./validate.js";
@@ -1265,6 +1266,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description(
       "schema: print the active schema (--schema FILE), or null\n" +
         "schema import [--from neo4j] FILE: convert a Neo4j graph schema\n" +
+        "schema codegen FILE: generate TypeScript models from schema JSON\n" +
         "schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection\n" +
         "schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology\n" +
         "schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types",
@@ -1275,6 +1277,13 @@ export function buildParser(): Command<[], GlobalOptions> {
         return g.schema;
       }),
     );
+  schema
+    .command("codegen <path>")
+    .description("generate TypeScript models from schema JSON, or '-' for stdin")
+    .action((path, _o, cmd) => {
+      connectSettings(cmd);
+      return writeOut(generateSchemaTypes(readJson(path) as Schema));
+    });
   schema
     .command("from-tables <path>")
     .description("draft a schema from table metadata JSON, or '-' for stdin")

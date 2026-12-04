@@ -196,6 +196,7 @@ export {
   type SchemaMode,
   TermMapping,
 } from "./schema.js";
+export { checkGeneratedProperties, generateSchemaTypes } from "./schemaCodegen.js";
 export { CypherStore, type CypherStoreOptions, Neo4jStore } from "./stores/cypher.js";
 export { CypherPrimitives } from "./stores/cypherPrimitives.js";
 export { type FalkorDBSocketOptions, FalkorDBStore, type FalkorDBStoreOptions } from "./stores/falkordb.js";

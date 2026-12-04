@@ -90,7 +90,8 @@ from selfgraph.runtime import (
     sync_glob,
     to_jsonable,
 )
-from selfgraph.schema import validate_against_schema
+from selfgraph.schema import PropertySpec, validate_against_schema
+from selfgraph.schema_codegen import check_generated_properties
 from selfgraph.stores.kuzu import _kuzu_error
 from selfgraph.terms import expand_tokens, schema_forms
 
@@ -775,6 +776,19 @@ def dropped_extracted_items():
     return {"extraction": to_jsonable(facts), "warnings": to_jsonable(warnings)}
 
 
+def generated_property_outcome(properties):
+    """Validate generated relation properties and return the value or the coded error.
+
+    @param properties (dict): the candidate properties.
+    @return (dict): the checked properties or error code and message.
+    """
+    specs = [PropertySpec(name="since-date", type="datetime", required=True)]
+    try:
+        return check_generated_properties("relation", "KNOWS", properties, specs)
+    except ValidationError as exc:
+        return {"code": exc.code, "message": str(exc)}
+
+
 def schema_warnings():
     """Validate each schema case and return its warnings as code and message pairs, plus unknown-key errors.
 
@@ -932,6 +946,9 @@ def schema_warnings():
         "schema_dump_roundtrip": to_jsonable(
             Schema.model_validate({"relations": [{"type": "X", "from_": {"types": ["A"], "max_count": 1}}]})
         ),
+        "generated_properties": [
+            generated_property_outcome(value) for value in ({}, {"since-date": "bad"}, {"since-date": "2024-05-01"})
+        ],
         "schema_types": [
             unknown_key_error("schema", spec)
             for value in ("false", 0, 1)

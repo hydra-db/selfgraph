@@ -50,6 +50,7 @@ import type {
 } from "../../src/index.js";
 import {
   checkCitations,
+  checkGeneratedProperties,
   FalkorDBStore,
   fromNeo4jOntology,
   fromTables,
@@ -84,6 +85,7 @@ import {
   EntityInput,
   Extraction,
   type InsertWarning,
+  type JsonObject,
   PreferenceInput,
   parseOrThrow,
   RelationInput,
@@ -847,6 +849,7 @@ export function schemaWarnings(): {
   integer_properties: Array<Array<{ code: string; message: string }>>;
   unknown_keys: string[];
   schema_dump_roundtrip: unknown;
+  generated_properties: unknown[];
   schema_types: string[];
   alias_errors: string[];
   consistency_errors: Array<{ code: string; field: string | null; message: string }>;
@@ -1070,6 +1073,18 @@ export function schemaWarnings(): {
     unknown_keys: UNKNOWN_KEY_CASES.map(([kind, value]) => unknownKeyError(kind, value)),
     schema_dump_roundtrip: toJsonable(
       parseOrThrow(Schema, { relations: [{ type: "X", from_: { types: ["A"], max_count: 1 } }] }, "schema"),
+    ),
+    generated_properties: ([{}, { "since-date": "bad" }, { "since-date": "2024-05-01" }] as JsonObject[]).map(
+      (properties) => {
+        try {
+          return checkGeneratedProperties("relation", "KNOWS", properties, [
+            { name: "since-date", type: "datetime", required: true },
+          ]);
+        } catch (error) {
+          if (!(error instanceof ValidationError)) throw error;
+          return { code: error.code, message: error.message };
+        }
+      },
     ),
     schema_types: ["false", 0, 1].flatMap((value) =>
       [

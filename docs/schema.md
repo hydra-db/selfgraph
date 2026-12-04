@@ -15,6 +15,48 @@ The schema defines types; stored items only name them. `EntityType` and
 are the plain type names on stored items, such as `"Person"` or `"WORKS_AT"`.
 Without a schema, any name is accepted.
 
+## Generating typed models
+
+Run `selfgraph schema codegen schema.json > graph_models.py` with the Python
+CLI, or `selfgraph schema codegen schema.json > graph-models.ts` with the
+TypeScript CLI. Pass `-` to read schema JSON from stdin. Code generation
+also works from the SDK via `selfgraph.schema_codegen.generate_schema_types`
+in Python or `generateSchemaTypes` in TypeScript.
+
+Each entity or relation has a model and a corresponding property type.
+Properties include inherited declarations. Required keys need a non-null
+value, and date and time properties use ISO 8601 strings. The generated
+identifiers use letters and digits from the schema type names, with numeric
+suffixes for collisions. The helpers use the stored type name and the original
+property keys.
+
+This example uses a schema that declares `Person` with a required integer `age`.
+
+```python
+from graph_models import Person
+
+created = await Person.create(graph, "Ada", {"age": 42})
+person = await Person.get(graph, created.id)
+if person is not None:
+    age: int = person.properties["age"]
+```
+
+```typescript
+import { Person } from "./graph-models.js";
+
+const created = await Person.create(graph, "Ada", { age: 42 });
+const person = await Person.get(graph, created.id);
+const age = person?.properties.age;
+```
+
+Use the same schema to configure the graph and generate its models. Relation
+helpers take the source ID, destination ID, and properties. The generated
+`create` returns the SDK's full record. The generated `get` returns the ID,
+type, name or endpoints, and typed properties, or null (`None` in Python) for
+a missing record or a different type. Invalid properties raise `schema_violation`
+through these helpers even when the graph uses warning mode. Regenerate the
+module when the schema changes.
+
 ## Defining one
 
 Pass a `Schema`, or a dict with the same shape, to the graph or to one insert.
