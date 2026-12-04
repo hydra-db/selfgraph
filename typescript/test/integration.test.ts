@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as chunking from "../src/chunking.js";
 import { maskUri, redactUri, requireEncodedUserinfo, splitScheme, surfaceHint } from "../src/errors.js";
-import type { Extractor, GraphPrimitives, GraphStore, JsonObject, Strategy } from "../src/index.js";
+import type { Extractor, GraphPrimitives, GraphStore, JsonObject, Relation, Strategy } from "../src/index.js";
 import {
   ConflictError,
   CypherStore,
@@ -20,7 +20,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { pyRepr } from "../src/internal/py.js";
-import { childEdgeId, LABELS } from "../src/labels.js";
+import { childEdgeId, L_EVIDENCE, L_MERGE, LABELS } from "../src/labels.js";
 import { Extraction, parseOrThrow } from "../src/models.js";
 import * as ops from "../src/ops.js";
 import { HUB_DEGREE } from "../src/retrieval.js";
@@ -33,6 +33,7 @@ import {
   freshGraphs,
   interruptWrite,
   KUZU_SPEC,
+  overlapReads,
   type StoreSpec,
   uniqueNs,
 } from "./helpers.js";
@@ -1919,6 +1920,137 @@ function suite(spec: StoreSpec) {
       ["Doc 1", 700_000],
     ]);
   });
+
+  it.runIf(!spec.transactional)(
+    "an entity update reads its merge records with the entity where the store overlaps reads",
+    async () => {
+      const g = fresh();
+      await g.entities.create("Acme", "Company");
+      await g.entities.create("Acme Widgets", "Company");
+      await g.entities.merge("company:acme", "company:acme-widgets");
+      const reads = overlapReads(g.store, "matchNodes");
+      const updated = await g.entities.update("company:acme", { aliases: ["Acme Widgets"], properties: { hq: "SF" } });
+      expect(reads.peak).toBe(2);
+      expect(reads.calls.map(([, args]) => args[1])).toEqual(["Entity", L_MERGE]);
+      expect([updated.aliases, updated.properties]).toEqual([["Acme Widgets"], { hq: "SF" }]);
+      const [merge] = (await g.entities.merges("company:acme")).items;
+      await g.entities.unmerge(merge!.id);
+      expect((await g.entities.get("company:acme"))!.aliases).toEqual(["Acme Widgets"]);
+    },
+  );
+
+  it.runIf(!spec.transactional)(
+    "a missing entity still raises not found when the merge read beside it fails",
+    async () => {
+      const g = fresh();
+      await g.entities.create("Ann", "Person");
+      const target = g.store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const match = target.matchNodes!.bind(g.store);
+      target.matchNodes = async (...args: unknown[]) => {
+        if (args[1] === L_MERGE) throw new StoreError("merge read failed");
+        return match(...args);
+      };
+      const reads = overlapReads(g.store, "matchNodes");
+      await expect(g.entities.update("person:anne", { name: "Anne" })).rejects.toThrow(NotFoundError);
+      expect(reads.calls.map(([name, args]) => [name, args[1]])).toContainEqual(["matchNodes", L_MERGE]);
+      await expect(g.entities.update("person:ann", { name: "Anna" })).rejects.toThrow("merge read failed");
+      expect((await g.entities.get("person:ann"))!.name).toBe("Ann");
+    },
+  );
+
+  it.runIf(!spec.transactional)(
+    "a relation update plans its evidence with the relation read where the store overlaps reads",
+    async () => {
+      const g = fresh();
+      await g.entities.create("Ann", "Person");
+      await g.entities.create("Acme", "Company");
+      const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme", {
+        evidence: [{ source_id: "s0" }],
+      });
+      const reads = overlapReads(g.store, "matchNodes", "edgeVersions", "listEdgeVersions");
+      const updated = await g.relations.update(rel.id, {
+        set_properties: { role: "cto" },
+        evidence: [{ source_id: "s1", quote: "CTO" }],
+      });
+      expect(reads.peak).toBe(2);
+      expect([updated.revision, updated.properties, updated.source_count]).toEqual([2, { role: "cto" }, 2]);
+      const cited = (await g.relations.evidence(rel.id)).items.map((e) => [e.source_id, e.quote]).sort();
+      expect(cited).toEqual([
+        ["s0", null],
+        ["s1", "CTO"],
+      ]);
+    },
+  );
+
+  it.runIf(!spec.transactional)(
+    "a missing relation still raises not found when the evidence read beside it fails",
+    async () => {
+      const g = fresh();
+      await g.entities.create("Ann", "Person");
+      await g.entities.create("Acme", "Company");
+      const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+      const target = g.store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const match = target.matchNodes!.bind(g.store);
+      target.matchNodes = async (...args: unknown[]) => {
+        if (args[1] === L_EVIDENCE) throw new StoreError("evidence read failed");
+        return match(...args);
+      };
+      const reads = overlapReads(g.store, "matchNodes");
+      await expect(g.relations.update("relation:nope", { evidence: [{ source_id: "s1" }] })).rejects.toThrow(
+        NotFoundError,
+      );
+      expect(reads.calls.map(([name, args]) => [name, args[1]])).toContainEqual(["matchNodes", L_EVIDENCE]);
+      await expect(
+        g.relations.update(rel.id, { set_properties: { role: "cto" }, evidence: [{ source_id: "s1" }] }),
+      ).rejects.toThrow("evidence read failed");
+      expect((await g.relations.get(rel.id))!.revision).toBe(1);
+    },
+  );
+
+  it.runIf(!spec.transactional)(
+    "a settled batch update reads its relations back together where the store overlaps reads",
+    async () => {
+      const g = fresh({
+        schema: {
+          entities: [{ name: "Person" }, { name: "Company" }],
+          relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
+        },
+        contradiction: "supersede",
+      });
+      await g.insert.facts({
+        entities: [
+          { type: "Person", name: "Ann" },
+          { type: "Company", name: "Acme" },
+          { type: "Company", name: "Globex" },
+        ],
+      });
+      const inserted: Relation[] = [];
+      for (const [company, year] of [
+        ["acme", 2024],
+        ["globex", 2025],
+      ] as const) {
+        const relation = {
+          from_entity: "person:ann",
+          type: "WORKS_AT",
+          to_entity: `company:${company}`,
+          event_time: `${year}-01-01T00:00:00+00:00`,
+        };
+        inserted.push((await g.insert.facts({ relations: [relation] }, { contradiction: "warn" })).relations[0]!);
+      }
+      const [acme, globex] = inserted;
+      await g.relations.certify(globex!.id, { by: "hr" });
+      const reads = overlapReads(g.store, "listEdgeVersions");
+      const updated = await g.relations.updateMany([
+        { id: acme!.id, set_properties: { role: "x" } },
+        { id: globex!.id, set_properties: { role: "y" } },
+      ]);
+      expect(reads.peak).toBe(2);
+      expect(updated.map((r) => [r.id, r.is_current, r.invalidated_by, r.properties])).toEqual([
+        [acme!.id, false, globex!.id, { role: "x" }],
+        [globex!.id, true, null, { role: "y" }],
+      ]);
+    },
+  );
 }
 
 await forEachStore("store", suite);

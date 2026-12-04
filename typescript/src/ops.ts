@@ -1066,11 +1066,20 @@ export async function getEntity(runner: Runner, ns: string, eid: string): Promis
   return props ? decodeEntity(props) : null;
 }
 
-/** Keep explicitly written fields out of live merges' removal sets. */
+/**
+ * Keep explicitly written fields out of live merges' removal sets.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param writes (Iterable<readonly [string, UpdateEntityFields]>): entity ids and explicitly written fields.
+ * @param merges (Props[] | null): the merge rows whose survivor is one of the ids, when the caller read them.
+ * @return (Promise<void>): nothing.
+ */
 export async function preserveEntityWrites(
   runner: Runner,
   ns: string,
   writes: Iterable<readonly [string, UpdateEntityFields]>,
+  merges: Props[] | null = null,
 ): Promise<void> {
   const fieldsById = new Map<string, UpdateEntityFields[]>();
   for (const [eid, fields] of writes) {
@@ -1078,7 +1087,7 @@ export async function preserveEntityWrites(
     group.push(fields);
     fieldsById.set(eid, group);
   }
-  const rows = await nodesWhere(runner, ns, L_MERGE, "survivor_id", [...fieldsById.keys()]);
+  const rows = merges ?? (await nodesWhere(runner, ns, L_MERGE, "survivor_id", [...fieldsById.keys()]));
   for (const row of rows) {
     if (row.reverted_at != null) continue;
     const props = { ...row };
@@ -1430,7 +1439,12 @@ export async function updateEntities(
   for (const [, fields] of updates) requireChanges(fields);
   const eids = updates.map(([given]) => ids.canonicalEntityId(given));
   requireDistinct("entity", eids);
-  let stored = await nodesById(runner, ns, L_ENTITY, eids);
+  const readStored = () => nodesById(runner, ns, L_ENTITY, eids);
+  let merges = () => nodesWhere(runner, ns, L_MERGE, "survivor_id", eids);
+  const refresh = runner.lockRefreshesReads !== false;
+  let stored: Map<string, Props>;
+  if (refresh) stored = await readStored();
+  else [stored, merges] = await readAlongside(runner, readStored, merges);
   for (const eid of eids) if (!stored.has(eid)) throw await missingEntity(runner, ns, eid);
   for (const [, fields] of updates) {
     for (const key of ["aliases", "remove_aliases", "remove_properties"] as const) {
@@ -1442,8 +1456,8 @@ export async function updateEntities(
     if (fields.name !== undefined) requireStr("entity name", fields.name);
   }
   for (const eid of [...eids].sort()) await runner.lockNode(ns, L_ENTITY, eid);
-  if (runner.lockRefreshesReads !== false) {
-    stored = await nodesById(runner, ns, L_ENTITY, eids);
+  if (refresh) {
+    [stored, merges] = await readAlongside(runner, readStored, merges);
     for (const eid of eids) {
       if (!stored.has(eid)) throw new TransientError(`entity ${pyRepr(eid)} was changed concurrently; retry`);
     }
@@ -1506,6 +1520,7 @@ export async function updateEntities(
     runner,
     ns,
     eids.map((eid, at) => [eid, updates[at]![1]]),
+    await merges(),
   );
   precheckNodes(
     runner,
@@ -1927,6 +1942,40 @@ export async function independentReads<T extends unknown[]>(
     }
   }
   return out as T;
+}
+
+/**
+ * Run a read, starting an independent read the caller needs later in the same group when the store overlaps reads.
+ *
+ * The later read's failure is held until the caller awaits it, so errors surface where they did when it ran alone.
+ * A store without parallelReads runs the later read only when it is awaited, as before.
+ *
+ * @param runner (Runner): graph runner.
+ * @param read (() => Promise<T>): the read needed now.
+ * @param later (() => Promise<U>): the independent read needed later.
+ * @return (Promise<[T, () => Promise<U>]>): the read's result, and the later read to await.
+ */
+async function readAlongside<T, U>(
+  runner: Runner,
+  read: () => Promise<T>,
+  later: () => Promise<U>,
+): Promise<[T, () => Promise<U>]> {
+  if (Math.max(1, runner.parallelReads ?? 1) === 1) return [await read(), later];
+  const deferred = async (): Promise<PromiseSettledResult<U>> => {
+    try {
+      return { status: "fulfilled", value: await later() };
+    } catch (reason) {
+      return { status: "rejected", reason };
+    }
+  };
+  const [first, held] = await independentReads<[T, PromiseSettledResult<U>]>(runner, read, deferred);
+  return [
+    first,
+    async () => {
+      if (held.status === "rejected") throw held.reason;
+      return held.value;
+    },
+  ];
 }
 
 /**
@@ -3917,7 +3966,14 @@ export async function updateRelations(
     });
     whens.push(parseTime(args.event_time, "event_time"));
   }
-  const stored = await lockCurrentRelations(runner, ns, rids);
+  const plan = () =>
+    planEvidence(
+      runner,
+      ns,
+      updates.flatMap(([rid, args]) => (args.evidence ?? []).map((ev) => [rid, ev] as const)),
+      new Set(),
+    );
+  const [stored, planned] = await lockCurrentRelations(runner, ns, rids, plan);
   const currents = new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge)]));
   const merged = updates.map(([rid, args]) =>
     mergeProps(currents.get(rid)!.properties, args.set_properties, args.remove_properties),
@@ -3932,12 +3988,7 @@ export async function updateRelations(
     { entities: [], relations: subjects.map((s) => ({ ...s, properties: currents.get(s.id)!.properties })) },
   );
   const createdAt = new Date();
-  const [records, counts] = await planEvidence(
-    runner,
-    ns,
-    updates.flatMap(([rid, args]) => (args.evidence ?? []).map((ev) => [rid, ev] as const)),
-    new Set(),
-  );
+  const [records, counts] = await planned();
   const rows: EdgeWrite[] = [];
   const written: Array<[Relation, Props, Date | null]> = [];
   const results = new Map<string, Relation>();
@@ -4003,7 +4054,8 @@ export async function updateRelations(
     results.set(rel.id, rel);
   }
   if (settled) {
-    for (const rid of rids) results.set(rid, (await newestRelation(runner, ns, rid))!);
+    const newest = await independentReads(runner, ...rids.map((rid) => () => newestRelation(runner, ns, rid)));
+    for (const [at, rid] of rids.entries()) results.set(rid, newest[at]!);
   }
   return rids.map((rid) => results.get(rid)!);
 }
@@ -4014,33 +4066,40 @@ export async function updateRelations(
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param rids (readonly string[]): the relation ids, each at most once.
- * @return (Map<string, EdgeRow>): each relation's current edge row, or its newest one when an interrupted update left none; throws NotFoundError, ValidationError, or TransientError as lockCurrent does.
+ * @param later (() => Promise<U>): an independent read the caller needs after the lock, started with the read the result comes from (see readAlongside).
+ * @return ([Map<string, EdgeRow>, () => Promise<U>]): each relation's current edge row, or its newest one when an interrupted update left none, and the later read to await; throws NotFoundError, ValidationError, or TransientError as lockCurrent does.
  */
-async function lockCurrentRelations(
+async function lockCurrentRelations<U>(
   runner: Runner,
   ns: string,
   rids: readonly string[],
-): Promise<Map<string, EdgeRow>> {
+  later: () => Promise<U>,
+): Promise<[Map<string, EdgeRow>, () => Promise<U>]> {
   const claims = new Map(rids.map((rid) => [rid, takeClaim(runner, ns, rid)]));
-  const before = await relationStates(runner, ns, rids);
+  const read = () => relationStates(runner, ns, rids);
+  const refresh = runner.lockRefreshesReads !== false;
+  let before: Map<string, EdgeRow>;
+  if (refresh) before = await read();
+  else [before, later] = await readAlongside(runner, read, later);
   for (const node of [...new Set([...before.values()].map((edge) => edge.from_id))].sort()) {
     await runner.lockNode(ns, L_ENTITY, node);
   }
-  if (runner.lockRefreshesReads === false) {
+  if (!refresh) {
     for (const rid of rids) {
       if (before.get(rid)!.props.is_current) foundCurrent(claims.get(rid)!);
       else requireUnshared(claims.get(rid)!, rid, "relation");
     }
-    return before;
+    return [before, later];
   }
-  const after = await relationStates(runner, ns, rids);
+  let after: Map<string, EdgeRow>;
+  [after, later] = await readAlongside(runner, read, later);
   for (const rid of rids) {
     if (after.get(rid)!.props.is_current) foundCurrent(claims.get(rid)!);
     else if (before.get(rid)!.props.is_current) {
       throw new TransientError(`relation ${pyRepr(rid)} was changed concurrently; retry`);
     } else requireUnshared(claims.get(rid)!, rid, "relation");
   }
-  return after;
+  return [after, later];
 }
 
 /**

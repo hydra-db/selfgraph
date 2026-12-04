@@ -1225,18 +1225,21 @@ async def get_entity(runner: Any, ns: str, eid: str) -> Entity | None:
     return decode_entity(props) if props else None
 
 
-async def preserve_entity_writes(runner: Any, ns: str, writes: Iterable[tuple[str, Mapping[str, Any]]]) -> None:
+async def preserve_entity_writes(
+    runner: Any, ns: str, writes: Iterable[tuple[str, Mapping[str, Any]]], merges: list[dict] | None = None
+) -> None:
     """Keep explicitly written fields out of live merges' removal sets.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param writes (Iterable[tuple[str, Mapping[str, Any]]]): entity ids and explicitly written fields.
+    @param merges (list[dict] | None): the merge rows whose survivor is one of the ids, when the caller read them.
     @return (None): nothing.
     """
     fields_by_id: dict[str, list[Mapping[str, Any]]] = {}
     for eid, fields in writes:
         fields_by_id.setdefault(eid, []).append(fields)
-    rows = await _nodes_where(runner, ns, L_MERGE, "survivor_id", list(fields_by_id))
+    rows = merges if merges is not None else await _nodes_where(runner, ns, L_MERGE, "survivor_id", list(fields_by_id))
     for row in rows:
         if row.get("reverted_at") is not None:
             continue
@@ -1570,7 +1573,13 @@ async def update_entities(
         require_changes(fields)
     eids = [_ids.canonical_entity_id(eid) for eid, _ in updates]
     _require_distinct("entity", eids)
-    stored = await _nodes_by_id(runner, ns, L_ENTITY, eids)
+    read_stored = partial(_nodes_by_id, runner, ns, L_ENTITY, eids)
+    merges = partial(_nodes_where, runner, ns, L_MERGE, "survivor_id", eids)
+    refresh = getattr(runner, "lock_refreshes_reads", True)
+    if refresh:
+        stored = await read_stored()
+    else:
+        stored, merges = await _read_alongside(runner, read_stored, merges)
     for eid in eids:
         if eid not in stored:
             raise await missing_entity(runner, ns, eid)
@@ -1588,8 +1597,8 @@ async def update_entities(
             _require_text("entity name", fields["name"])
     for eid in sorted(eids):
         await runner.lock_node(ns, L_ENTITY, eid)
-    if getattr(runner, "lock_refreshes_reads", True):
-        stored = await _nodes_by_id(runner, ns, L_ENTITY, eids)
+    if refresh:
+        stored, merges = await _read_alongside(runner, read_stored, merges)
         for eid in eids:
             if eid not in stored:
                 raise TransientError(f"entity {eid!r} was changed concurrently; retry")
@@ -1644,7 +1653,8 @@ async def update_entities(
         results.append(decode_entity(props))
     if schema_check is not None:
         await schema_check(runner, Extraction(entities=subjects), Extraction(entities=befores))
-    await preserve_entity_writes(runner, ns, [(eid, fields) for eid, (_, fields) in zip(eids, updates, strict=True)])
+    writes = [(eid, fields) for eid, (_, fields) in zip(eids, updates, strict=True)]
+    await preserve_entity_writes(runner, ns, writes, await merges())
     await _precheck_nodes(runner, ns, L_ENTITY, [(eid, props) for eid, props, _ in rows])
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, props, new_type in rows:
@@ -1790,6 +1800,49 @@ async def _reads(runner: Any, *reads: Callable[[], Awaitable[Any]]) -> list[Any]
                 raise result
         out.extend(results)
     return out
+
+
+async def _deferred(read: Callable[[], Awaitable[Any]]) -> tuple[Any, Exception | None]:
+    """Run a read, returning the exception it raises instead of raising it.
+
+    @param read (Callable[[], Awaitable[Any]]): the read.
+    @return (tuple[Any, Exception | None]): its result and None, or None and the Exception it raised.
+    """
+    try:
+        return await read(), None
+    except Exception as exc:  # noqa: BLE001
+        return None, exc
+
+
+async def _settled(held: tuple[Any, Exception | None]) -> Any:
+    """Return what a _deferred read gave, raising the exception it held.
+
+    @param held (tuple[Any, Exception | None]): the read's result and its exception, as _deferred returns them.
+    @return (Any): the result.
+    """
+    result, error = held
+    if error is not None:
+        raise error
+    return result
+
+
+async def _read_alongside(
+    runner: Any, read: Callable[[], Awaitable[Any]], later: Callable[[], Awaitable[Any]]
+) -> tuple[Any, Callable[[], Awaitable[Any]]]:
+    """Run a read, starting an independent read the caller needs later in the same group when the store overlaps reads.
+
+    The later read's failure is held until the caller awaits it, so errors surface where they did when it ran alone.
+    A store without parallel_reads runs the later read only when it is awaited, as before.
+
+    @param runner (Any): graph runner.
+    @param read (Callable[[], Awaitable[Any]]): the read needed now.
+    @param later (Callable[[], Awaitable[Any]]): the independent read needed later.
+    @return (tuple[Any, Callable[[], Awaitable[Any]]]): the read's result, and the later read to await.
+    """
+    if max(1, getattr(runner, "parallel_reads", 1)) == 1:
+        return await read(), later
+    first, held = await _reads(runner, read, partial(_deferred, later))
+    return first, partial(_settled, held)
 
 
 async def _delete_traces(runner: Any, ns: str, traces: Mapping[str, Collection[str]]) -> int:
@@ -2301,6 +2354,17 @@ async def _newest_edge(runner: Any, ns: str, eid: str, keep: Callable[[str], boo
     @return (dict | None): the newest edge version, or None when no such edge exists.
     """
     return max(await _typed_edge_versions(runner, ns, eid, keep), key=_revision, default=None)
+
+
+async def _newest_relation(runner: Any, ns: str, rid: str) -> Relation:
+    """Return the highest revision of a relation, current or not.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param rid (str): relation id.
+    @return (Relation): the newest version.
+    """
+    return _relation_of(await _newest_edge(runner, ns, rid, _is_relation_type))
 
 
 def invalidated_note(rel: Relation) -> str:
@@ -3711,7 +3775,12 @@ async def update_relations(
         }
         require_changes({k: v for k, v in given.items() if v is not None})
         changes.append((set_properties, remove, parse_time(change.get("event_time"), "event_time"), evidence))
-    stored = await _lock_current_relations(runner, ns, rids)
+
+    async def plan() -> tuple[list[tuple[str, dict]], dict[str, int]]:
+        cited = [(rid, ev) for rid, (*_, evidence) in zip(rids, changes, strict=True) for ev in evidence or []]
+        return await _plan_evidence(runner, ns, cited, new_targets=set())
+
+    stored, planned = await _lock_current_relations(runner, ns, rids, plan)
     currents = {rid: _relation_of(edge) for rid, edge in stored.items()}
     merged = [
         _merge_props(currents[rid].properties, set_properties, remove)
@@ -3726,8 +3795,7 @@ async def update_relations(
         before = [s.model_copy(update={"properties": currents[s.id].properties}) for s in subjects]
         await schema_check(runner, Extraction(relations=subjects), Extraction(relations=before))
     created_at = now()
-    cited = [(rid, ev) for rid, (*_, evidence) in zip(rids, changes, strict=True) for ev in evidence or []]
-    records, counts = await _plan_evidence(runner, ns, cited, new_targets=set())
+    records, counts = await planned()
     rows: list[tuple[str, str, str, dict]] = []
     written: list[tuple[Relation, dict, datetime | None]] = []
     results: dict[str, Relation] = {}
@@ -3787,32 +3855,42 @@ async def update_relations(
             settled = True
         results[rel.id] = rel
     if settled:
-        for rid in rids:
-            results[rid] = _relation_of(await _newest_edge(runner, ns, rid, _is_relation_type))
+        newest = await _reads(runner, *(partial(_newest_relation, runner, ns, rid) for rid in rids))
+        results.update(zip(rids, newest, strict=True))
     return [results[rid] for rid in rids]
 
 
-async def _lock_current_relations(runner: Any, ns: str, rids: list[str]) -> dict[str, dict]:
+async def _lock_current_relations(
+    runner: Any, ns: str, rids: list[str], later: Callable[[], Awaitable[Any]]
+) -> tuple[dict[str, dict], Callable[[], Awaitable[Any]]]:
     """Return the current version of many relations, read again under their locks, as _lock_current does for one.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param rids (list[str]): relation ids, each at most once.
-    @return (dict[str, dict]): each relation's current edge row, or its newest one when an interrupted update left
-        none; raises NotFoundError, ValidationError, or TransientError as _lock_current does.
+    @param later (Callable[[], Awaitable[Any]]): an independent read the caller needs after the lock, started with
+        the read the result comes from (see _read_alongside).
+    @return (tuple[dict[str, dict], Callable[[], Awaitable[Any]]]): each relation's current edge row, or its newest
+        one when an interrupted update left none, and the later read to await; raises NotFoundError,
+        ValidationError, or TransientError as _lock_current does.
     """
     claims = {rid: _take_claim(runner, ns, rid) for rid in rids}
-    before = await _relation_states(runner, ns, rids)
+    read = partial(_relation_states, runner, ns, rids)
+    refresh = getattr(runner, "lock_refreshes_reads", True) is not False
+    if refresh:
+        before = await read()
+    else:
+        before, later = await _read_alongside(runner, read, later)
     for node in sorted({edge["from_id"] for edge in before.values()}):
         await runner.lock_node(ns, L_ENTITY, node)
-    if getattr(runner, "lock_refreshes_reads", True) is False:
+    if not refresh:
         for rid in rids:
             if before[rid]["props"]["is_current"]:
                 _found_current(claims[rid])
             else:
                 _require_unshared(claims[rid], rid, "relation")
-        return before
-    after = await _relation_states(runner, ns, rids)
+        return before, later
+    after, later = await _read_alongside(runner, read, later)
     for rid in rids:
         if after[rid]["props"]["is_current"]:
             _found_current(claims[rid])
@@ -3820,7 +3898,7 @@ async def _lock_current_relations(runner: Any, ns: str, rids: list[str]) -> dict
             raise TransientError(f"relation {rid!r} was changed concurrently; retry")
         else:
             _require_unshared(claims[rid], rid, "relation")
-    return after
+    return after, later
 
 
 async def _relation_states(runner: Any, ns: str, rids: list[str]) -> dict[str, dict]:

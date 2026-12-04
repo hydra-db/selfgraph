@@ -189,6 +189,38 @@ export function freshGraphs(spec: StoreSpec, prefix: string): (options?: SelfGra
   };
 }
 
+/**
+ * Make an auto-commit store run independent reads together, as HydraDB does, and record how they overlap.
+ *
+ * @param store (GraphStore): the store, which an auto-commit backend's transactions hand to the write.
+ * @param methods (string[]): the read methods to record.
+ * @return ({ peak: number; calls: Array<[string, unknown[]]> }): the most recorded reads in flight at once, and each read's method and arguments in the order it started.
+ */
+export function overlapReads(
+  store: GraphStore,
+  ...methods: string[]
+): { peak: number; calls: Array<[string, unknown[]]> } {
+  const seen = { active: 0, peak: 0, calls: [] as Array<[string, unknown[]]> };
+  const target = store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  for (const name of methods) {
+    const read = target[name]!.bind(store);
+    target[name] = async (...args: unknown[]) => {
+      seen.calls.push([name, args]);
+      seen.active += 1;
+      seen.peak = Math.max(seen.peak, seen.active);
+      try {
+        await Promise.resolve();
+        return await read(...args);
+      } finally {
+        seen.active -= 1;
+      }
+    };
+  }
+  Object.defineProperty(store, "parallelReads", { value: 4, configurable: true });
+  Object.defineProperty(store, "lockRefreshesReads", { value: false, configurable: true });
+  return seen;
+}
+
 export function uniqueNs(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }

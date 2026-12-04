@@ -263,6 +263,37 @@ def cut_store_write(g: SelfGraph, monkeypatch: Any, cut: int | None = None) -> I
         yield calls
 
 
+def overlap_reads(monkeypatch: Any, store: Any, *methods: str) -> dict[str, Any]:
+    """Make an auto-commit store run independent reads together, as HydraDB does, and record how they overlap.
+
+    @param monkeypatch (Any): the pytest monkeypatch fixture.
+    @param store (Any): the store, which an auto-commit backend's transactions hand to the write.
+    @param methods (str): the read methods to record.
+    @return (dict[str, Any]): "peak", the most recorded reads in flight at once, and "calls", each read's method
+        and arguments in the order it started.
+    """
+    seen: dict[str, Any] = {"active": 0, "peak": 0, "calls": []}
+
+    def record(name: str, read: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def recorded(*args: Any, **kwargs: Any) -> Any:
+            seen["calls"].append((name, args))
+            seen["active"] += 1
+            seen["peak"] = max(seen["peak"], seen["active"])
+            try:
+                await asyncio.sleep(0)
+                return await read(*args, **kwargs)
+            finally:
+                seen["active"] -= 1
+
+        return recorded
+
+    for name in methods:
+        monkeypatch.setattr(store, name, record(name, getattr(store, name)))
+    monkeypatch.setattr(store, "parallel_reads", 4, raising=False)
+    monkeypatch.setattr(store, "lock_refreshes_reads", False, raising=False)
+    return seen
+
+
 def utc(year: int, month: int = 1, day: int = 1) -> datetime:
     return datetime(year, month, day, tzinfo=timezone.utc)
 

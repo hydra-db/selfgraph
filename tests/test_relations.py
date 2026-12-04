@@ -11,6 +11,7 @@ from helpers import (
     fresh_graph,
     interrupt_write,
     new_graph,
+    overlap_reads,
     run,
     utc,
     works_at,
@@ -26,6 +27,7 @@ from selfgraph import (
     TransientError,
     ValidationError,
 )
+from selfgraph._serde import L_EVIDENCE
 
 
 def seed(g):
@@ -454,3 +456,59 @@ def test_delete_many_removes_every_version_and_skips_unknown_ids():
     assert run(g.relations.get(acme.id)) is None
     assert run(g.relations.get(globex.id)) is None
     assert run(g.relations.delete_many([])).deleted_relation_versions == 0
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store is patched in place, which a Bolt transaction does not use")
+def test_a_relation_update_plans_its_evidence_with_the_relation_read_where_the_store_overlaps_reads(monkeypatch):
+    g = fresh_graph("update_rel_overlap")
+    create_entities(g, "Person:Ann", "Company:Acme")
+    rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", evidence=[{"source_id": "s0"}]))
+    reads = overlap_reads(monkeypatch, g.store, "match_nodes", "edge_versions", "list_edge_versions")
+    updated = run(
+        g.relations.update(rel.id, set_properties={"role": "cto"}, evidence=[{"source_id": "s1", "quote": "CTO"}])
+    )
+    assert reads["peak"] == 2
+    assert (updated.revision, updated.properties, updated.source_count) == (2, {"role": "cto"}, 2)
+    cited = sorted((e.source_id, e.quote) for e in run(g.relations.evidence(rel.id)).items)
+    assert cited == [("s0", None), ("s1", "CTO")]
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store is patched in place, which a Bolt transaction does not use")
+def test_a_missing_relation_still_raises_not_found_when_the_evidence_read_beside_it_fails(monkeypatch):
+    g = fresh_graph("update_rel_overlap_missing")
+    create_entities(g, "Person:Ann", "Company:Acme")
+    rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    match = g.store.match_nodes
+
+    async def failing(ns, label, **kwargs):
+        if label == L_EVIDENCE:
+            raise StoreError("evidence read failed")
+        return await match(ns, label, **kwargs)
+
+    monkeypatch.setattr(g.store, "match_nodes", failing)
+    reads = overlap_reads(monkeypatch, g.store, "match_nodes")
+    with pytest.raises(NotFoundError, match="relation:nope"):
+        run(g.relations.update("relation:nope", evidence=[{"source_id": "s1"}]))
+    assert ("match_nodes", L_EVIDENCE) in [(name, args[1]) for name, args in reads["calls"]]
+    with pytest.raises(StoreError, match="evidence read failed"):
+        run(g.relations.update(rel.id, set_properties={"role": "cto"}, evidence=[{"source_id": "s1"}]))
+    assert run(g.relations.get(rel.id)).revision == 1
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store is patched in place, which a Bolt transaction does not use")
+def test_a_settled_batch_update_reads_its_relations_back_together_where_the_store_overlaps_reads(monkeypatch):
+    g = employment_graph("update_many_settle_overlap", contradiction="supersede")
+    a = run(g.insert.facts({"relations": [works_at("acme", 2024)]}, contradiction="warn")).relations[0]
+    b = run(g.insert.facts({"relations": [works_at("globex", 2025)]}, contradiction="warn")).relations[0]
+    run(g.relations.certify(b.id, by="hr"))
+    reads = overlap_reads(monkeypatch, g.store, "list_edge_versions")
+    updated = run(
+        g.relations.update_many(
+            [{"id": a.id, "set_properties": {"role": "x"}}, {"id": b.id, "set_properties": {"role": "y"}}]
+        )
+    )
+    assert reads["peak"] == 2
+    assert [(r.id, r.is_current, r.invalidated_by, r.properties) for r in updated] == [
+        (a.id, False, b.id, {"role": "x"}),
+        (b.id, True, None, {"role": "y"}),
+    ]

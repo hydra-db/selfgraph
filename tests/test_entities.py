@@ -3,9 +3,21 @@ import re
 from types import SimpleNamespace
 
 import pytest
-from helpers import HYDRADB, create_entities, fresh_graph, make_store, new_graph, run, unique_ns, utc
+from helpers import (
+    AUTO_COMMIT,
+    HYDRADB,
+    create_entities,
+    fresh_graph,
+    make_store,
+    new_graph,
+    overlap_reads,
+    run,
+    unique_ns,
+    utc,
+)
 
 from selfgraph import ConflictError, NotFoundError, StoreError, SyncSelfGraph, ValidationError, _ops, entity_id
+from selfgraph._serde import L_MERGE
 from selfgraph.resources._common import encode_cursor
 
 
@@ -492,3 +504,39 @@ def test_preferences_about_returns_current_edges_in_id_order():
         assert [e["props"]["id"] for e in got] == ["preference:a", "preference:z"]
 
     run(go())
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store is patched in place, which a Bolt transaction does not use")
+def test_an_entity_update_reads_its_merge_records_with_the_entity_where_the_store_overlaps_reads(monkeypatch):
+    g = fresh_graph("update_overlap")
+    create_entities(g, "Company:Acme", "Company:Acme Widgets")
+    run(g.entities.merge("company:acme", "company:acme-widgets"))
+    reads = overlap_reads(monkeypatch, g.store, "match_nodes")
+    updated = run(g.entities.update("company:acme", aliases=["Acme Widgets"], properties={"hq": "SF"}))
+    assert reads["peak"] == 2
+    assert [args[1] for _, args in reads["calls"]] == ["Entity", L_MERGE]
+    assert (updated.aliases, updated.properties) == (["Acme Widgets"], {"hq": "SF"})
+    [merge] = run(g.entities.merges("company:acme")).items
+    run(g.entities.unmerge(merge.id))
+    assert run(g.entities.get("company:acme")).aliases == ["Acme Widgets"]
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store is patched in place, which a Bolt transaction does not use")
+def test_a_missing_entity_still_raises_not_found_when_the_merge_read_beside_it_fails(monkeypatch):
+    g = fresh_graph("update_overlap_missing")
+    create_entities(g, "Person:Ann")
+    match = g.store.match_nodes
+
+    async def failing(ns, label, **kwargs):
+        if label == L_MERGE:
+            raise StoreError("merge read failed")
+        return await match(ns, label, **kwargs)
+
+    monkeypatch.setattr(g.store, "match_nodes", failing)
+    reads = overlap_reads(monkeypatch, g.store, "match_nodes")
+    with pytest.raises(NotFoundError, match="person:anne"):
+        run(g.entities.update("person:anne", name="Anne"))
+    assert ("match_nodes", L_MERGE) in [(name, args[1]) for name, args in reads["calls"]]
+    with pytest.raises(StoreError, match="merge read failed"):
+        run(g.entities.update("person:ann", name="Anna"))
+    assert run(g.entities.get("person:ann")).name == "Ann"
