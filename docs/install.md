@@ -46,3 +46,28 @@ python -m spacy download en_core_web_sm
 
 For TypeScript, run `npm install @hydradb/selfgraph`. See
 [TypeScript](typescript.md#install) for its optional packages.
+
+
+## Enable extraction after setup
+
+`selfgraph install` merges new settings into the existing server environment.
+Rerunning it with only LLM flags preserves the store, URI, namespace, and unrelated settings.
+`--dry-run` prints a unified diff and writes nothing. Credential values in the diff are masked.
+
+After an initial install, enable extraction with one command in either CLI:
+
+```bash
+selfgraph llm enable provider/model --api-key-env MY_KEY
+```
+
+This installs the optional extraction packages, merges LLM settings into existing entries,
+and prints the diff. Set `MY_KEY` in the environment inherited by the agent, then restart it.
+The project config stores the variable name, never its value. Pass agent names after the
+model to select entries, or `--global` to update existing user entries. `--dry-run` also
+skips package installation. Package installation uses the active interpreter or the
+server's package environment. Rerunning install preserves the capability launch arguments.
+
+For a manual install, `--llm-api-key-env MY_KEY` writes
+`SELFGRAPH_LLM_API_KEY_ENV=MY_KEY` to the entry. At startup, the runtime reads the named
+variable for the key; this reference takes precedence over `--llm-api-key`.
+Raw credentials in project flags raise `credential_in_project` with a specific hint.

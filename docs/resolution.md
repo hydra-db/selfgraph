@@ -1,9 +1,9 @@
 # Entity resolution
 
-Entity resolution merges a new entity into a stored one that names the same
-thing differently, such as "Big Blue" with the same ticker as "International
-Business Machines". It runs on insert. Every merge is recorded and can be
-reversed. The default [level](tiers.md), `balanced`, runs the `default` mode.
+Entity resolution merges a new entity into a stored one when their IDs or names
+indicate they refer to the same thing. It uses entity aliases, the alternate
+names for individual entities. It runs on insert and records reversible merges.
+The [level](tiers.md) `balanced` selects the `default` resolution tier.
 
 You may not need it. [Id derivation](resources.md#ids) already collapses "Acme
 Inc", "Acme Corp", and "ACME" into one `company:acme`, with no merge record.

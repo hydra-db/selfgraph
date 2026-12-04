@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 from ._diagram import neighbors_dot, neighbors_mermaid
 from .citations import check_citations
 from .client import SelfGraph
+from .contradiction import Verdict
 from .errors import (
     ConflictError,
     ErrorCode,
@@ -12,11 +13,23 @@ from .errors import (
     NotFoundError,
     PromptTemplateError,
     SelfGraphError,
+    SetupError,
     StoreError,
     TransientError,
     ValidationError,
 )
 from .extraction import DEFAULT_PROMPTS, LLMExtractor, NERExtractor
+from .extraction.extractor import (
+    DecisionOut,
+    DecisionsOut,
+    EntitiesOut,
+    EntityOut,
+    PreferenceOut,
+    PreferencesOut,
+    RelationOut,
+    RelationsOut,
+    StepOut,
+)
 from .ids import decision_id, entity_id, normalize_rel_type, preference_id, profile_id, relation_id
 from .llm import build_llm_client, build_provider
 from .models import (
@@ -88,7 +101,7 @@ from .models import (
     UnsupportedSentence,
 )
 from .protocols import Embedder, EmbeddingVectors, Extractor, GraphStore, LLMClient, Provider, Reranker, RerankScores
-from .resolution import DefaultResolver, EntityResolver, LLMResolver, ResolutionDecision, ResolverMode
+from .resolution import DefaultResolver, EntityResolver, LLMResolver, ResolutionDecision, ResolverMode, SameEntity
 from .schema import Definition, EntityType, PropertySpec, RelationEndpoint, RelationType, Schema, TermMapping
 from .sync import SyncSelfGraph
 from .tiers import Level
@@ -135,6 +148,8 @@ __all__ = [
     "KuzuStore",
     "GraphStore",
     "LLMClient",
+    "SameEntity",
+    "Verdict",
     "Extractor",
     "Embedder",
     "Reranker",
@@ -224,6 +239,15 @@ __all__ = [
     "MergeRewrite",
     "UnmergeResult",
     "LLMExtractor",
+    "EntityOut",
+    "EntitiesOut",
+    "RelationOut",
+    "RelationsOut",
+    "PreferenceOut",
+    "PreferencesOut",
+    "StepOut",
+    "DecisionOut",
+    "DecisionsOut",
     "NERExtractor",
     "DEFAULT_PROMPTS",
     "build_llm_client",
@@ -239,6 +263,7 @@ __all__ = [
     "NotFoundError",
     "ConflictError",
     "ExtractionError",
+    "SetupError",
     "PromptTemplateError",
     "StoreError",
     "TransientError",

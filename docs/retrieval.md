@@ -1,7 +1,7 @@
 # Retrieval
 
 `retrieve` answers a query with context from the graph, ready to pass to a model.
-Seeding is lexical by default; a caller-supplied `embedder=` adds an optional embeddings seed tier.
+[Seeding](concepts.md#retrieval) is lexical by default; a caller-supplied `embedder=` adds an optional embeddings seed tier.
 
 ```python
 result = await graph.retrieve("who runs Acme and what did they acquire")
@@ -10,8 +10,9 @@ print(result.context)
 
 | Field | Holds |
 |-------|-------|
+| `reason` | `None` (`null` in TypeScript) when context is present; otherwise `empty_graph`, `no_seeds_matched`, or `no_visible_context`. |
 | `query`, `strategy` | The query and strategy used. |
-| `seeds` | The seed entities as `{id, score}`, best first. |
+| `seeds` | The seed entities as `{id, score, entity}`, best first. |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. |
 | `context` | Source passages (`SOURCE \| ...`), then graph records: relations, preferences, decisions, and entities (`GRAPH \| Acme [Company]`). Passages appear only here. SDK-built graph headers carry [certification](trust.md#certification) and [hub](trust.md#hubs) metadata; see the format below. |
 | `hubs` | The hubs the walk reached: entities with 50 or more current relations. |
@@ -25,6 +26,22 @@ Before answering, an agent can ask whether the graph holds the answer at all wit
 From the CLI, run `selfgraph retrieve QUERY` (`--context-only` prints just the
 context). The MCP tool is `retrieve`. To walk from an entity you already know
 instead of a query, see [Navigating the graph](#navigating-the-graph).
+
+An empty namespace returns `reason="empty_graph"`. A populated namespace whose
+entities did not match the query returns `reason="no_seeds_matched"`.
+`no_visible_context` means seeds were selected but no context survived the read's
+visibility and context limits. `search` also returns a nullable `reason`: it uses
+`empty_graph` for an empty namespace and `no_matches` when its filters or query
+match no hits. A namespace with only sources or decisions is populated.
+### Entity references in result items
+
+Use `item.entity` on `RetrievalSeed`, `SearchHit`, `Neighbor`, `EntityMatch`, and
+`PathStep`. Seeds returned by `retrieve` carry the full entity. A manually
+constructed id-only seed may leave `entity` as `None` (`null` in TypeScript).
+`SearchHit.entity` is present for entity hits and `None` for passage hits.
+Neighbors, entity matches, and path steps always carry the full entity.
+The existing seed `id` and entity-hit `id` remain back-compatible aliases for
+`entity.id`; a passage hit's `id` still names its passage.
 
 ## Context format
 
@@ -182,7 +199,7 @@ TypeScript uses `graph.checkCitations(answer, result)` and `checkCitations`.
 
 | Tier | Seeds from |
 |------|------------|
-| `bm25` | Lexical scoring only, as described under [how it works](#how-it-works). |
+| `bm25` | Lexical scoring only. See [scoring and assembly](maintainers/retrieval.md#scoring-and-assembly) for details. |
 | `synonyms` (default) | `bm25`, after adding the name of each schema entity type the query names by alias or synonym. A query for `employers` then seeds `Company` entities. A definition's name adds its entity type. |
 | `embeddings` | `synonyms`, fused with a ranking by your embedder. Needs `embedder=`. |
 
@@ -350,57 +367,19 @@ entity's changed properties read as they are now.
 
 ## How it works
 
-1. **Seed.** The query is split into Unicode words, NFC-normalized and
-   casefolded, with stopwords and possessive or contraction endings dropped.
-   Every entity is scored with BM25 plus a grep boost: a term that is a substring of the entity's text adds to its score.
-   BM25 uses `k1=0.5` and `b=0.65`, rounds every score to nine decimal places so
-   Python and TypeScript select and report identical values, and ignores a plain
-   plural ending, the same way `check_answerable` does, so
-   `engineers` seeds an `Engineer` and `payments` seeds `Payment API`. A final
-   `s` always reads as a plural, so `Hans` also matches `Han`. ASCII
-   terms need three or more characters for the boost; other scripts count at any
-   length. The score is divided by the log of the entity's distinct sources, so a
-   generic entity does not crowd out a specific one. Ties go to the higher
-   [decay](maintenance.md#decay) `relevance`, then the lower id. A one-character
-   word, stopwords included, also seeds an entity whose whole name equals it,
-   ignoring case. The top `k` entities become seeds.
-2. **Traverse.** Current relations are walked in BFS or DFS order up to `depth`
-   hops. This collects up to `max_nodes` entities and the relations among them.
-   With `ppr`, BFS collects up to four times `max_nodes` candidates (at most
-   5000). Personalized PageRank then ranks them, restarting at the seeds in
-   proportion to their scores and weighting edges by their sources. The top
-   `max_nodes` are kept.
-3. **Assemble.** Passages, relations, preferences, decisions, and entities are
-   written nearest or highest-ranked first. Passages are scored across every
-   source behind the collected entities: a chunk ranks by BM25 over its text
-   and section, ignoring a plain plural ending and splitting code words, then
-   by the nearest entity that cites its
-   source and the chunk id. Passages that share the same section and text count
-   once in the corpus; the same text under a different section counts separately.
-   The best six distinct chunks are kept, and take at most 60% of the budget.
-   The context never exceeds `budget_tokens`.
-   The first relation, preference, decision, or entity line that does not fit
-   ends the context, so a farther line never takes the place of a nearer one.
-   When even the first line does not fit, it is cut to the longest prefix that
-   fits. The budget trims only the context. The subgraph is bounded by
-   `max_nodes`. Among relations equally close to the query, certified ones come
-   first.
+1. **Seed.** Score entities against the query and take the top `k`, or start
+   from the supplied entity ids.
+2. **Traverse.** Follow relations up to `depth` hops with BFS, DFS, or
+   PageRank ranking. Return up to `max_nodes` entities in the subgraph.
+3. **Assemble.** Order source passages by relevance and graph records by
+   distance from the seeds or by rank.
+   Among equally close relations, certified ones come first. The token
+   budget trims the context text only. The first graph record that does
+   not fit ends the context, with a prefix returned if even the first
+   line is too long.
 
-**Cost.** Seeding scores every entity, with no cap. It reads entities in
-id-ordered pages twice per query, once for the BM25 corpus statistics and once to
-score, and keeps only the best `k` in memory. Cost grows linearly with the graph.
-Passages read the chunks of every source behind the collected entities twice,
-a batch of source versions per query, once for corpus statistics and once to
-score. They retain one digest per distinct passage for the statistics and only
-the best six passage texts when scoring. That cost
-grows linearly with the number of those sources.
-
-**Seeding limits.**
-
-- It does not fold diacritics: `Zoe` misses `Zoë`.
-- A query of only stopwords finds no seeds.
-- Any query word of three or more letters that is a substring of a name seeds it:
-  `Dan works` seeds `Carol Danvers`.
+See [retrieval internals](maintainers/retrieval.md) for lexical matching,
+scoring constants, SDK parity rules, and per-query costs.
 
 ## Navigating the graph
 
@@ -447,6 +426,10 @@ Both reads share these rules:
   each relation as the version valid then, as `retrieve` does (see
   [As of a point in time](#as-of-a-point-in-time)).
 - A deleted entity is never reached, so a walk never passes through one.
+- A store can cut a read short at an engine limit (see
+  [optional store primitives](backends.md#optional-store-primitives)). The
+  `neighbors`, `find_path`, and `retrieve` result then has `truncated` set to
+  true, so the answer is known to be partial.
 - A start or end entity that does not exist raises `NotFoundError`. A `depth`
   or `max_depth` outside 1 to 4, an unknown `direction`, an empty `types` list,
   or a `limit` below 1 raises `ValidationError`.

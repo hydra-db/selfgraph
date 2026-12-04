@@ -853,3 +853,16 @@ def test_falkordb_nested_values_preserve_nulls_and_nonfinite_numbers():
     assert _to_json({"values": (None, float("nan"), float("inf"), float("-inf"), 2.5)}) == {
         "values": [None, None, None, None, 2.5]
     }
+
+
+def test_the_postgres_store_needs_a_postgresql_uri_and_a_graph_name():
+    from selfgraph.stores.pg_hydradb import PgHydraDBStore
+
+    with pytest.raises(ValidationError, match="expects a postgresql:// URI") as bad_uri:
+        check_settings(GraphSettings(store="postgres", uri="bolt://reader:pw@h/db", database="work"))
+    with pytest.raises(ValidationError, match="needs the pg_hydradb graph name") as no_graph:
+        check_settings(GraphSettings(store="postgres", uri="postgresql://reader:pw@h/db"))
+    assert (bad_uri.value.field, no_graph.value.field) == ("uri", "database")
+    assert "pw" not in str(bad_uri.value)
+    g = build_graph(GraphSettings(store="postgres", uri="postgresql://reader:pw@h/db", database="work"))
+    assert isinstance(g.store, PgHydraDBStore) and g.store._graph == "work"
