@@ -177,9 +177,12 @@ The config is checked when it is built. These raise `ValidationError`:
 - a first-party provider with another provider's model prefix
   (`provider="anthropic", model="gemini/x"`).
 
-The entity pass asks the model for `type`, `name`, and `aliases` only. SelfGraph
-derives every entity id; an `id`, `properties`, or `external_ids` in the reply is
-ignored. Set those with `insert.facts` or `entities.update`.
+The entity pass asks for `type`, `name`, and `aliases` (entity aliases).
+SelfGraph derives every entity ID. Set an explicit `id`, `properties`, or
+`external_ids` with `insert.facts` or `entities.update`.
+
+The relation pass and decision steps use `from_entity`, `type`, and `to_entity`.
+SelfGraph resolves the names to entity IDs. See the [naming glossary](naming.md).
 
 Text longer than one chunk logs `extracting chunk 3/12` at INFO on the
 `selfgraph` logger. The CLI prints these lines on stderr.
@@ -201,8 +204,8 @@ client or graph is constructed, before any extraction call. In TypeScript,
 The reserved types are SelfGraph's own edges: `AVOIDS`, `CONSIDERED`, `FROM`,
 `HAS_CHUNK`, `HAS_PROFILE`, `HAS_STEP`, `HAS_VERSION`, `MADE_DECISION`,
 `PREFERS`, `RESULTED_IN`, and `TO`. The built-in prompts list them. The decision
-prompt asks for alternatives in `alternative_names` and the outcome in
-`outcome_name` instead of `CONSIDERED` or `RESULTED_IN` steps. One exception: a
+prompt asks for alternatives in `alternative_entities` and the outcome in
+`outcome_entity` instead of `CONSIDERED` or `RESULTED_IN` steps. One exception: a
 `PREFERS` or `AVOIDS` relation to a typed entity becomes a preference (or
 disinterest) keyed by that entity's type.
 
@@ -380,19 +383,19 @@ and `prompts` are ignored here, with a `prompts_ignored` warning.
 ## From facts
 
 `insert.facts` writes an `Extraction`, or a dict with the same shape. Nothing is
-extracted.
+extracted. For example, pass the following dictionary to `await graph.insert.facts(facts)`.
 
-```python
-await graph.insert.facts({
+```json
+{
     "entities": [
-        {"id": "person:jane", "type": "Person", "name": "Jane Doe"},
-        {"id": "company:acme", "type": "Company", "name": "Acme"},
+        {"id": "person:jane", "type": "Person", "name": "Jane Doe", "aliases": ["Jane"]},
+        {"id": "company:acme", "type": "Company", "name": "Acme"}
     ],
     "relations": [
         {"from_entity": "person:jane", "type": "WORKS_AT", "to_entity": "company:acme",
-         "properties": {"title": "CEO"}},
-    ],
-})
+         "properties": {"title": "CEO"}}
+    ]
+}
 ```
 
 A relation can list `certifications`, each `{by, at, until}`, as an

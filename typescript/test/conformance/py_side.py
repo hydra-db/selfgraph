@@ -73,6 +73,7 @@ from selfgraph.extraction.extractor import (
     _RelOut,
     _StepOut,
 )
+from selfgraph.extraction.prompts import DEFAULT_PROMPTS
 from selfgraph.mcp import server as mcp_server
 from selfgraph.models import (
     EntityMatch,
@@ -1029,6 +1030,7 @@ def schema_warnings():
             for q in TERM_QUESTIONS
         ],
         "error_hints": HINTS,
+        "extraction_prompts": DEFAULT_PROMPTS.model_dump(),
         "datetime_errors": datetime_errors(),
         "falkor_credentials": falkor_credentials(),
         "llm_prefix_errors": llm_prefix_errors(),

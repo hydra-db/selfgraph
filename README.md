@@ -93,7 +93,7 @@ Every capability is a ladder of tiers, and `level` sets them all. The default, `
 | Capability | `light` | `balanced` (default) | `max` |
 |------------|---------|----------------------|-------|
 | Extraction | regex | spaCy, else regex | LLM |
-| Entity resolution | derived ids | name and alias match | LLM-confirmed |
+| Entity resolution | `exact` | `default` | `llm` |
 | Contradictions | warn on schema limits | warn on schema limits | LLM-judged, no schema needed |
 | Retrieval seeds | BM25 | BM25 plus schema synonyms | plus embeddings, with your embedder |
 | Traversal | BFS | BFS | PageRank |
