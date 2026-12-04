@@ -89,3 +89,111 @@ schema = Schema.from_tables(
 Nothing in a draft is certified. Review it, then set `certified` on what is
 right. A `references` to a table not in the list raises `ValidationError`, as
 does an unqualified name that matches more than one table.
+
+## From a relational catalog to a reviewed ontology
+
+Start with table and column metadata from a relational catalog or an existing
+schema description. Save this list as `tables.json`. The foreign key is the
+`references` table name; no credentials or row values are needed.
+
+```json
+[
+  {
+    "name": "sales.orders",
+    "description": "Customer orders",
+    "columns": [
+      {"name": "amount", "type": "numeric", "nullable": false},
+      {"name": "customer_id", "type": "bigint", "nullable": false, "references": "sales.customers"}
+    ]
+  },
+  {
+    "name": "sales.customers",
+    "description": "People who place orders",
+    "columns": [
+      {"name": "name", "type": "text", "nullable": false}
+    ]
+  }
+]
+```
+
+Draft with the CLI, which calls `Schema.from_tables` (`fromTables` in
+TypeScript):
+
+```bash
+selfgraph schema from-tables tables.json > draft.json
+```
+
+Drafting reads no rows and opens no connection. It creates `Order` and
+`Customer`, makes `amount` a required `float` property, and turns
+`customer_id` into `HAS_CUSTOMER` from `Order` to `Customer`, with
+`from.max_count` 1. The original table names remain in the mappings. Nothing
+is certified yet.
+
+Review the names, property types, required flags, relation direction, and
+cardinality against the source metadata. In this example all of those are
+right. Mark those reviewed types and the relation as certified, then save a
+validated schema:
+
+```python
+import json
+from pathlib import Path
+from selfgraph import Schema
+
+data = json.loads(Path("draft.json").read_text())
+for entity in data["entities"]:
+    entity["certified"] = True
+for relation in data["relations"]:
+    relation["certified"] = True
+reviewed = Schema(**data)
+Path("reviewed.json").write_text(reviewed.model_dump_json(indent=2, by_alias=True))
+```
+
+Certification records a person's review; it does not verify data or load the
+mapped tables. To ground a question, the graph must also hold facts. The
+following separate step uses your configured graph and an illustrative fact
+supplied by a person: "Sample order, amount 125, belongs to Ada." It does not
+fetch the relational source.
+
+```python
+import asyncio
+from selfgraph import SelfGraph
+
+async def ground_question():
+    graph = SelfGraph.from_env(schema=reviewed, namespace="table_walkthrough")
+    try:
+        await graph.initialize()
+        await graph.insert.facts({
+            "entities": [
+                {"name": "Sample order", "type": "Order", "properties": {"amount": 125.0}},
+                {"name": "Ada", "type": "Customer", "properties": {"name": "Ada"}},
+            ],
+            "relations": [
+                {"from_entity": "order:sample-order", "type": "HAS_CUSTOMER", "to_entity": "customer:ada"},
+            ],
+        })
+        report = await graph.check_answerable(
+            "Which customer has Sample order?", terms=["customer", "Sample order"]
+        )
+        print(report.verdict)
+        print([(term.term, term.status, term.certified) for term in report.terms])
+    finally:
+        await graph.close()
+
+asyncio.run(ground_question())
+```
+
+The verdict is `answerable`: `customer` matches the certified `Customer` type
+with a stored instance, and `Sample order` matches the stored entity. This
+checks coverage and connectivity, not the truth of the illustrative fact.
+With only the draft and no facts, a declared type is `schema_only` and does
+not count as an answer. The graph step opens the configured store; drafting
+still reads no rows and opens no connection.
+
+Finally export the reviewed schema as an ontology document:
+
+```bash
+selfgraph --schema reviewed.json schema export --to ossie > ontology.json
+```
+
+The [export mapping](schema.md#apache-ossie-export) describes which schema
+fields the document preserves.
