@@ -8,10 +8,18 @@ The graph holds entities, relations between them, preferences a subject holds,
 and decision traces. Every write is an idempotent upsert with a deterministic id.
 Relations and preferences keep their version history.
 
+## Learn SelfGraph
+
+1. [Concepts](concepts.md) explains how SelfGraph stores changes and finds context.
+2. [Quickstart](quickstart.md) builds and queries a first local graph.
+3. [Tutorial](tutorial/README.md) walks through time-aware reads, superseding
+   facts, and entity resolution with runnable examples.
+
+## Reference
+
 | Page | Covers |
 |------|--------|
 | [Install](install.md) | The package and its optional extras. |
-| [Quickstart](quickstart.md) | A first graph with no server and no LLM. |
 | [Inserting](inserting.md) | Extracting from text, and writing ready facts. |
 | [Tiers](tiers.md) | The `level` preset, what each level picks, and the cost cap. |
 | [Schema](schema.md) | Optional types that guide extraction and check writes. |
@@ -33,3 +41,7 @@ Out of scope for the core: a vector store, GraphRAG, text-to-Cypher, document
 parsing, and row-level database ingestion. Source code parsing is the optional
 `code` extra ([Code](code.md)). Embeddings are an optional
 [seeding tier](retrieval.md#seeding-tiers) you supply the embedder for.
+
+## Maintainer reference
+
+- [Retrieval implementation](retrieval-implementation.md) covers scoring, ordering, and cross-SDK parity.

@@ -62,3 +62,6 @@ with SyncSelfGraph(store=KuzuStore("graph.kuzu")) as graph:
 To build the store and LLM config from settings or environment variables, use
 `SelfGraph.connect(store=..., uri=..., auth=...)` or `SelfGraph.from_env()`. See
 [From settings](backends.md#from-settings).
+
+Continue to the [tutorial](tutorial/README.md) for time-aware reads, superseding
+facts without an LLM, and entity resolution.
