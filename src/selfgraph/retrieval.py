@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import json
 import logging
 import math
 import re
 from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Iterable
 from functools import partial
-from typing import TYPE_CHECKING
+from string import punctuation
+from typing import TYPE_CHECKING, get_args
 
 from . import _ops
 from ._maintenance import scan_entities, scan_relations
@@ -33,6 +35,10 @@ from .ids import _word_runs, content_hash, normalize_rel_type, normalize_text, p
 from .models import (
     AnswerabilityReport,
     ContextEvidence,
+    ContextFormat,
+    ContextKind,
+    ContextRecord,
+    ContextRenderer,
     DecisionTrace,
     Entity,
     ImpactedEntity,
@@ -55,6 +61,8 @@ from .schema import canonical_entity_type, canonical_relation_type
 from .terms import definition_index, expand_tokens, grounded_terms, schema_forms, stem
 
 _log = logging.getLogger("selfgraph")
+CONTEXT_FORMATS = get_args(ContextFormat)
+_MARKDOWN_ENTITIES = str.maketrans({char: f"&#{ord(char)};" for char in punctuation})
 
 if TYPE_CHECKING:
     from .client import SelfGraph
@@ -1166,6 +1174,7 @@ async def _assemble(
     evidence: list[ContextEvidence] | None = None,
     start: int = 1,
     rerank: Callable[[list[tuple[str, ...]]], Awaitable[list[tuple[str, ...]]]] | None = None,
+    selected: list[ContextRecord] | None = None,
 ) -> str:
     """Serialise passages and the subgraph into text for an LLM, under a token budget, nearest first.
 
@@ -1184,6 +1193,7 @@ async def _assemble(
     @param start (int): the number of the first record.
     @param rerank (Callable | None): reorders the records, as (kind, id, header, text), before the budget and the
         numbering; None keeps them.
+    @param selected (list[ContextRecord] | None): receives complete records that fit the prompt budget.
     @return (str): the assembled context text. Certified relations come first among equally close ones and are
         marked "[certified]". A placeholder gets no line of its own.
     """
@@ -1194,7 +1204,7 @@ async def _assemble(
     boundary = 0
     full = False
 
-    def add(payload: str, cap: int, kind: str, rid: str = "", header: str = "GRAPH") -> bool:
+    def add(payload: str, cap: int, kind: ContextKind, rid: str = "", header: str = "GRAPH") -> bool:
         nonlocal used, full, rounding, boundary
         n = start + len(evidence) if evidence is not None else None
         if n is not None:
@@ -1215,6 +1225,8 @@ async def _assemble(
         lines.append(line)
         if evidence is not None and n is not None:
             evidence.append(ContextEvidence(n=n, kind=kind, id=rid, text=payload))
+        if selected is not None:
+            selected.append(ContextRecord(n=n, kind=kind, id=rid, text=payload))
         used += cost
         delta = count_tokens(line + "\n") - plain
         boundary = max(rounding, delta) if rounding else delta
@@ -1323,6 +1335,52 @@ async def _id_seeds(graph: SelfGraph, ns: str, entity_ids: list[str]) -> list[tu
     return [(known[eid], 1.0) for eid in entity_ids]
 
 
+def check_context_format(context_format: object) -> None:
+    """Validate a named or custom context renderer.
+
+    @param context_format (object): the option supplied by the caller.
+    @return (None): raises ValidationError for an unsupported format.
+    """
+    if not callable(context_format) and context_format not in CONTEXT_FORMATS:
+        raise ValidationError(
+            "context_format must be prompt, compact, markdown, json, or a renderer", field="context_format"
+        )
+
+
+def _render_context(result: RetrievalResult, context_format: ContextFormat | ContextRenderer) -> str:
+    """Render the selected records in the requested context format.
+
+    @param result (RetrievalResult): the retrieval result with the selected records.
+    @param context_format (ContextFormat | ContextRenderer): a named format or a custom renderer.
+    @return (str): the rendered context.
+    """
+    if callable(context_format):
+        rendered = context_format(result)
+        if not isinstance(rendered, str):
+            raise ValidationError("context renderer must return a string", field="context_format")
+        return rendered
+
+    records = result.context_records or []
+    if context_format == "json":
+        return json.dumps([record.model_dump() for record in records], ensure_ascii=False, separators=(",", ":"))
+
+    markdown = context_format == "markdown"
+    lines = []
+    for record in records:
+        header = "SOURCE" if record.kind == "passage" else "GRAPH"
+        for label in record.labels:
+            header += " [certified]" if label == "certified" else " (via hub)"
+        if record.n is not None:
+            header += f" #{record.n}"
+        text = context_payload(record.text)
+        if markdown:
+            text = text.replace("\t", " ").translate(_MARKDOWN_ENTITIES)
+            lines.append(f"- **{header}** {text}")
+        else:
+            lines.append(f"{header} | " + text.replace("|", r"\u007c"))
+    return "\n".join(lines) if markdown else " || ".join(lines)
+
+
 async def retrieve(
     graph: SelfGraph,
     query: str | None,
@@ -1338,6 +1396,7 @@ async def retrieve(
     skip_hubs: bool = False,
     numbered: int = 0,
     rerank: str = "off",
+    context_format: ContextFormat | ContextRenderer = "prompt",
 ) -> RetrievalResult:
     """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
 
@@ -1370,6 +1429,7 @@ async def retrieve(
     @param numbered (int): the number of the first context record, numbering each one and listing it in evidence,
         or 0 to leave the context unnumbered.
     @param rerank (str): the reranking tier: "off", "lexical", "embeddings", or "custom" for the graph's reranker.
+    @param context_format (ContextFormat | ContextRenderer): a named format or a custom renderer.
     @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
     """
     strategy = strategy.lower()
@@ -1442,6 +1502,7 @@ async def retrieve(
     hubs = {h for h in hubs if h in dist}
     marked = hubs - set(seed_ids)
     evidence: list[ContextEvidence] | None = [] if numbered else None
+    selected: list[ContextRecord] | None = [] if context_format != "prompt" else None
     order = None if rerank == "off" else partial(_rerank, graph, rerank, topic)
     context = await _assemble(
         passages,
@@ -1456,6 +1517,7 @@ async def retrieve(
         evidence,
         numbered,
         order,
+        selected,
     )
     for record in evidence or ():
         if record.kind == "passage":
@@ -1469,7 +1531,17 @@ async def retrieve(
         len(relations),
         len(passages),
     )
-    return RetrievalResult(
+    relation_by_id = {relation.id: relation for relation in relations} if selected else {}
+    for record in selected or ():
+        if record.kind == "passage":
+            record.id = passages[record.text]
+        if record.kind == "relation":
+            relation = relation_by_id[record.id]
+            if relation.certified_at is not None:
+                record.labels.append("certified")
+            if relation.from_entity in marked or relation.to_entity in marked:
+                record.labels.append("via_hub")
+    result = RetrievalResult(
         query=query or "",
         strategy=strategy,
         seeds=[RetrievalSeed(id=e.id, score=s) for e, s in seeds_scored],
@@ -1478,7 +1550,11 @@ async def retrieve(
         tiers={"seeds": seed_tier, "traversal": strategy, "rerank": rerank},
         hubs=sorted(hubs),
         evidence=evidence,
+        context_records=selected,
     )
+    if selected is not None:
+        result.context = _render_context(result, context_format)
+    return result
 
 
 def _matched(tokens: set[str], folded: str, doc: list[str]) -> list[str]:

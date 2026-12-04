@@ -13,9 +13,10 @@ print(result.context)
 | `query`, `strategy` | The query and strategy used. |
 | `seeds` | The seed entities as `{id, score}`, best first. |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. |
-| `context` | Source passages (`SOURCE \| ...`), then graph records: relations, preferences, decisions, and entities (`GRAPH \| Acme [Company]`). Passages appear only here. SDK-built graph headers carry [certification](trust.md#certification) and [hub](trust.md#hubs) metadata; see the format below. |
+| `context` | In the default prompt format, source passages (`SOURCE \| ...`), then graph records: relations, preferences, decisions, and entities (`GRAPH \| Acme [Company]`). SDK-built graph headers carry [certification](trust.md#certification) and [hub](trust.md#hubs) metadata; see the format below. |
 | `hubs` | The hubs the walk reached: entities with 50 or more current relations. |
 | `evidence` | Only with `numbered`: each numbered record as `{n, kind, id, text}`. See [citing the context](#citing-the-context). |
+| `context_records` | With an alternate or custom renderer, the complete records chosen for context, with their IDs, numbers, text, and trust labels. |
 
 Passages come only from `insert.text` calls made with a `source_id`. A graph
 built with `insert.facts` returns relation and entity lines but no passages.
@@ -27,6 +28,33 @@ context). The MCP tool is `retrieve`. To walk from an entity you already know
 instead of a query, see [Navigating the graph](#navigating-the-graph).
 
 ## Context format
+
+Choose `context_format` in either SDK, `--context-format` in the CLI, or
+`context_format` on the MCP tool. The named formats are:
+
+| Format | Output |
+|--------|--------|
+| `prompt` (default) | The source and graph headers described below. |
+| `compact` | One line for logs, with records separated by ` || `. |
+| `markdown` | A list with one item per record and literal markup escaped. |
+| `json` | A JSON array equal to `context_records`. |
+
+For example, `await graph.retrieve("Acme", context_format="json")` renders
+the chosen records as JSON. In Python and TypeScript, you can also pass a
+synchronous callback that receives the retrieval result and returns a string.
+
+Each `context_records` entry has `kind`, `id`, `text`, `n` (null without
+numbering), and `labels`. Trust labels are `certified` and `via_hub`. Read the
+labels from the records when rendering or processing context. Record text
+can contain those words as ordinary data.
+
+Alternate renderers select the same complete records as the prompt format,
+including its ranking and token budget. The rendered output has its own
+overhead and can be longer than the prompt budget. A prompt fragment that is
+too short to represent a complete record is omitted from alternate formats.
+Numbered evidence refers to the same records in every format.
+
+### Prompt format
 
 Every source passage line, including blank lines, starts with `SOURCE | `.
 A passage from text inserted with [`chunking="markdown"`](inserting.md#markdown)

@@ -142,6 +142,7 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--known-at` | | Read only what the graph held at this time. See [As the graph knew it](retrieval.md#as-the-graph-knew-it). |
 | `--skip-hubs` | | Do not walk through [hubs](trust.md#hubs). |
 | `--context-only` | | Print just the context text instead of the JSON result. |
+| `--context-format FORMAT` | | Render context as `prompt`, `compact`, `markdown`, or `json`. |
 | `--numbered` | | Number each context record and list it in `evidence`. See [citing the context](retrieval.md#citing-the-context). |
 
 ### `search`

@@ -69,6 +69,9 @@ __all__ = [
     "Subgraph",
     "RetrievalResult",
     "ContextEvidence",
+    "ContextFormat",
+    "ContextRecord",
+    "ContextRenderer",
     "CitationReport",
     "UnsupportedSentence",
     "SearchPassage",
@@ -1115,9 +1118,21 @@ class Subgraph(BaseModel):
     decisions: list[DecisionTrace] = Field(default_factory=list)
 
 
+ContextKind = Literal["passage", "relation", "preference", "decision", "entity"]
+ContextFormat = Literal["prompt", "compact", "markdown", "json"]
+
+
+class ContextRecord(BaseModel):
+    n: int | None
+    kind: ContextKind
+    id: str
+    text: str
+    labels: list[Literal["certified", "via_hub"]] = Field(default_factory=list)
+
+
 class ContextEvidence(BaseModel):
     n: int
-    kind: Literal["passage", "relation", "preference", "decision", "entity"]
+    kind: ContextKind
     id: str
     text: str
 
@@ -1131,10 +1146,11 @@ class RetrievalResult(BaseModel):
     tiers: dict[str, str] = Field(default_factory=dict)
     hubs: list[str] = Field(default_factory=list)
     evidence: list[ContextEvidence] | None = None
+    context_records: list[ContextRecord] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unnumbered(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Serialize the result, leaving out evidence when the context was not numbered.
+        """Serialize the result, omitting evidence and records when they were not requested.
 
         @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
         @return (dict[str, Any]): the serialized result.
@@ -1142,7 +1158,12 @@ class RetrievalResult(BaseModel):
         data = handler(self)
         if self.evidence is None:
             data.pop("evidence", None)
+        if self.context_records is None:
+            data.pop("context_records", None)
         return data
+
+
+ContextRenderer = Callable[[RetrievalResult], str]
 
 
 class UnsupportedSentence(BaseModel):

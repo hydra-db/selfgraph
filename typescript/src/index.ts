@@ -53,6 +53,7 @@ export {
   type CodeNotice,
   type CodeSkip,
   type ContextEvidence,
+  type ContextRecord,
   type CypherResult,
   type CypherRow,
   DateTimeInput,
@@ -174,6 +175,8 @@ export type {
 } from "./resources/index.js";
 export type {
   CodeImpactOptions,
+  ContextFormat,
+  ContextRenderer,
   Direction,
   FindPathOptions,
   NeighborsOptions,

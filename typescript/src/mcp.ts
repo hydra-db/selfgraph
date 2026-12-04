@@ -31,6 +31,7 @@ import { toJsonable } from "./output.js";
 import { RESOLVER_MODES } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT } from "./resources/common.js";
 import {
+  type ContextFormat,
   type Direction,
   IMPACT_DEFAULTS,
   NEIGHBORS_DEFAULTS,
@@ -904,6 +905,7 @@ export const TOOLS: Tool[] = [
       "records by relevance before the budget, default to the server's level. hubs lists entities with 50 or more " +
       "relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the " +
       "walk at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds. " +
+      "context_format selects prompt, compact, markdown, or json. " +
       "numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id, " +
       "text}, continuing from the last number of this session, so cite records as [n] and check with check_citations.",
     input: {
@@ -919,6 +921,7 @@ export const TOOLS: Tool[] = [
       seeds: optStr,
       skip_hubs: z.boolean().default(false),
       numbered: z.boolean().default(false),
+      context_format: optStr,
       rerank: optStr,
     },
     run: async (g, a) => {
@@ -934,6 +937,7 @@ export const TOOLS: Tool[] = [
         known_at: a.known_at,
         seeds: a.seeds as SeedTier | null | undefined,
         numbered: a.numbered ? heldEvidence().length + 1 : false,
+        context_format: (a.context_format ?? undefined) as ContextFormat | undefined,
         rerank: a.rerank as RerankTier | null | undefined,
       });
       heldEvidence().push(...(result.evidence ?? []));

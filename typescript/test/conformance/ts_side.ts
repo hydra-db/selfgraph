@@ -4000,6 +4000,13 @@ async function citations(graph: SelfGraph): Promise<unknown> {
   await g.insert.text("Zoë moved to Århus in 2021.\nShe teaches 3 classes.", { source_id: "bio" });
   const first = await g.retrieve("Zoë Århus", { numbered: true });
   const later = await g.retrieve("Zoë", { numbered: 4, budget_tokens: 40 });
+  const formats = [];
+  for (const format of ["compact", "markdown", "json"] as const) {
+    formats.push(await g.retrieve("Zoë Århus", { numbered: true, context_format: format }));
+  }
+  const custom = await g.retrieve("Zoë Århus", {
+    context_format: (result) => (result.context_records ?? []).map((record) => record.kind).join(","),
+  });
   const answers = [
     "Zoë lives in Århus [2]. She moved in 2021 [1]!\r\nShe teaches 3 classes.[1][3]",
     "ZOË left Oslo in 1999 [ 1 , 7 ]? The Rest is unknown. [12]\n- Ok\n[1]",
@@ -4007,8 +4014,11 @@ async function citations(graph: SelfGraph): Promise<unknown> {
   ];
   return toJsonable({
     numbered: [first, later].map((r) => [r.context, r.evidence]),
+    formats: formats.map((r) => [r.context, r.context_records]),
+    custom: custom.context,
     reports: answers.map((a) => checkCitations(a, first)),
     errors: [
+      await errorOf(() => g.retrieve("Zoë", { context_format: "invalid" as never })),
       await errorOf(() => g.retrieve("Zoë", { numbered: 0 })),
       await errorOf(() => g.retrieve("Zoë", { numbered: "1" as never })),
       await errorOf(() => g.checkCitations("x", [{ n: 1 }])),

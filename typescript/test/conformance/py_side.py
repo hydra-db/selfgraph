@@ -4250,6 +4250,13 @@ async def citations(graph):
     await g.insert.text("Zoë moved to Århus in 2021.\nShe teaches 3 classes.", source_id="bio")
     first = await g.retrieve("Zoë Århus", numbered=True)
     later = await g.retrieve("Zoë", numbered=4, budget_tokens=40)
+    formats = [
+        await g.retrieve("Zoë Århus", numbered=True, context_format=format_)
+        for format_ in ("compact", "markdown", "json")
+    ]
+    custom = await g.retrieve(
+        "Zoë Århus", context_format=lambda result: ",".join(r.kind for r in result.context_records)
+    )
     answers = [
         "Zoë lives in Århus [2]. She moved in 2021 [1]!\r\nShe teaches 3 classes.[1][3]",
         "ZOË left Oslo in 1999 [ 1 , 7 ]? The Rest is unknown. [12]\n- Ok\n[1]",
@@ -4258,8 +4265,11 @@ async def citations(graph):
     return to_jsonable(
         {
             "numbered": [[r.context, r.evidence] for r in (first, later)],
+            "formats": [[r.context, r.context_records] for r in formats],
+            "custom": custom.context,
             "reports": [check_citations(a, first) for a in answers],
             "errors": [
+                await error_of(g.retrieve("Zoë", context_format="invalid")),
                 await error_of(g.retrieve("Zoë", numbered=0)),
                 await error_of(g.retrieve("Zoë", numbered="1")),
                 await error_of(g.check_citations("x", [{"n": 1}])),

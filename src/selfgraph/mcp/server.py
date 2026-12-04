@@ -1000,6 +1000,7 @@ async def retrieve(
     seeds: str | None = None,
     skip_hubs: StrictBool = False,
     numbered: StrictBool = False,
+    context_format: str | None = None,
     rerank: str | None = None,
 ) -> dict[str, Any]:
     """Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking.
@@ -1009,6 +1010,7 @@ async def retrieve(
     and graph records by relevance before the budget, default to the server's level. hubs lists entities with 50 or more
     relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the walk
     at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds.
+    context_format selects prompt, compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
     text}, continuing from the last number of this session, so cite records as [n] and check with check_citations."""
     g = await _graph_handle()
@@ -1024,6 +1026,7 @@ async def retrieve(
         known_at=known_at,
         seeds=seeds,
         skip_hubs=skip_hubs,
+        context_format="prompt" if context_format is None else context_format,
         numbered=len(_session_evidence.get(_evidence)) + 1 if numbered else False,
         rerank=rerank,
     )

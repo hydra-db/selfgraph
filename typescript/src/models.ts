@@ -703,9 +703,19 @@ export interface Subgraph {
   decisions: DecisionTrace[];
 }
 
+type ContextKind = "passage" | "relation" | "preference" | "decision" | "entity";
+
+export interface ContextRecord {
+  n: number | null;
+  kind: ContextKind;
+  id: string;
+  text: string;
+  labels: ("certified" | "via_hub")[];
+}
+
 export interface ContextEvidence {
   n: number;
-  kind: "passage" | "relation" | "preference" | "decision" | "entity";
+  kind: ContextKind;
   id: string;
   text: string;
 }
@@ -719,6 +729,7 @@ export interface RetrievalResult {
   tiers: Record<string, string>;
   hubs: string[];
   evidence?: ContextEvidence[];
+  context_records?: ContextRecord[];
 }
 
 export interface UnsupportedSentence {

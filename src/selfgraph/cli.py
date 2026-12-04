@@ -33,7 +33,7 @@ from .extraction.chunking import CHUNKINGS
 from .models import CodeLimits, SourceDiff, Stance, Status, SyncResult, TimelineEvent
 from .resolution import ResolverMode
 from .resources._common import DEFAULT_PAGE_LIMIT
-from .retrieval import DIRECTIONS, KINDS, MAX_DEPTH, STRATEGIES
+from .retrieval import CONTEXT_FORMATS, DIRECTIONS, KINDS, MAX_DEPTH, STRATEGIES
 from .runtime import (
     DECISION_CLEARABLE,
     PREFERENCE_CLEARABLE,
@@ -260,6 +260,7 @@ async def _retrieve(graph, args):
         seeds=args.seeds,
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
+        context_format=args.context_format,
         rerank=args.rerank,
     )
     return _Text(result.context) if args.context_only else result
@@ -933,6 +934,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     rt.add_argument("--skip-hubs", action="store_true", help="do not walk through entities with 50 or more relations")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
+    rt.add_argument("--context-format", choices=CONTEXT_FORMATS, default="prompt", help="rendering for context")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
     rt.set_defaults(func=_retrieve)
     cc = sub.add_parser("check-citations", help="check an answer's [n] citations against retrieve --numbered evidence")

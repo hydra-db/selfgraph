@@ -21,6 +21,7 @@ import { scanEntities, scanRelations } from "./maintenance.js";
 import type {
   AnswerabilityReport,
   ContextEvidence,
+  ContextRecord,
   DateTimeInput,
   DecisionTrace,
   Entity,
@@ -1173,6 +1174,10 @@ function displayName(e: Entity): string {
   return e.placeholder ? e.id : e.name;
 }
 
+export const CONTEXT_FORMATS = ["prompt", "compact", "markdown", "json"] as const;
+export type ContextFormat = (typeof CONTEXT_FORMATS)[number];
+export type ContextRenderer = (result: RetrievalResult) => string;
+
 type ContextLine = [kind: ContextEvidence["kind"], id: string, header: string, text: string];
 
 /**
@@ -1248,6 +1253,7 @@ async function rerankRecords(
  * @param evidence (ContextEvidence[] | null): when given, number each record that fits in its header ("#n") and append it here; a passage's id is left empty for the caller to fill.
  * @param start (number): the number of the first record.
  * @param rerank (((records: ContextLine[]) => Promise<ContextLine[]>) | null): reorders the records, as [kind, id, header, text], before the budget and the numbering; null keeps them.
+ * @param selected (ContextRecord[] | null): receives complete records that fit the prompt budget.
  * @return (string): the context text. Certified relations come first among equally close ones and are marked "[certified]". A placeholder gets no line of its own.
  */
 async function assemble(
@@ -1261,6 +1267,7 @@ async function assemble(
   evidence: ContextEvidence[] | null = null,
   start = 1,
   rerank: ((records: ContextLine[]) => Promise<ContextLine[]>) | null = null,
+  selected: ContextRecord[] | null = null,
 ): Promise<string> {
   const { entities, relations, preferences, decisions } = subgraph;
   const nameOf = (id: string): string => names.get(id) ?? id;
@@ -1287,6 +1294,7 @@ async function assemble(
     }
     lines.push(line);
     if (evidence !== null && n !== null) evidence.push({ n, kind, id, text: payload });
+    selected?.push({ n, kind, id, text: payload, labels: [] });
     used += cost;
     const delta = countTokens(`${line}\n`) - plain;
     boundary = rounding ? Math.max(rounding, delta) : delta;
@@ -1367,6 +1375,40 @@ function truncate(text: string, budget: number, countTokens: (text: string) => n
 
 export type Strategy = (typeof STRATEGIES)[number];
 
+/**
+ * Render the selected records in the requested context format.
+ *
+ * @param result (RetrievalResult): the retrieval result with the selected records.
+ * @param format (ContextFormat | ContextRenderer): a named format or a custom renderer.
+ * @return (string): the rendered context.
+ */
+function renderContext(result: RetrievalResult, format: ContextFormat | ContextRenderer): string {
+  if (typeof format === "function") {
+    const rendered = format(result);
+    if (typeof rendered !== "string") {
+      throw new ValidationError("context renderer must return a string", { field: "context_format" });
+    }
+    return rendered;
+  }
+
+  const records = result.context_records ?? [];
+  if (format === "json") return JSON.stringify(records);
+
+  const markdown = format === "markdown";
+  const lines = records.map((record) => {
+    let header = record.kind === "passage" ? "SOURCE" : "GRAPH";
+    for (const label of record.labels) header += label === "certified" ? " [certified]" : " (via hub)";
+    if (record.n !== null) header += ` #${record.n}`;
+    const text = contextPayload(record.text);
+    if (!markdown) return `${header} | ${text.replaceAll("|", "\\u007c")}`;
+    const escaped = text
+      .replace(/\t/g, " ")
+      .replace(/[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g, (char) => `&#${char.charCodeAt(0)};`);
+    return `- **${header}** ${escaped}`;
+  });
+  return lines.join(markdown ? "\n" : " || ");
+}
+
 export interface RetrieveOptions {
   entity_ids?: string[] | null;
   strategy?: Strategy | null;
@@ -1379,6 +1421,7 @@ export interface RetrieveOptions {
   seeds?: SeedTier | null;
   skip_hubs?: boolean;
   numbered?: boolean | number;
+  context_format?: ContextFormat | ContextRenderer;
   rerank?: RerankTier | null;
 }
 
@@ -1394,6 +1437,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
   seeds: true,
   skip_hubs: true,
   numbered: true,
+  context_format: true,
   rerank: true,
 });
 
@@ -1441,6 +1485,12 @@ export async function retrieve(
   const skipHubs = options.skip_hubs ?? false;
   requireBool("skip_hubs", skipHubs);
   const numbered = firstNumber(options.numbered ?? false);
+  const format = options.context_format === undefined ? "prompt" : options.context_format;
+  if (typeof format !== "function" && !CONTEXT_FORMATS.includes(format)) {
+    throw new ValidationError("context_format must be prompt, compact, markdown, json, or a renderer", {
+      field: "context_format",
+    });
+  }
   const asOf = ops.parseAsOf(options.as_of, options.known_at);
   const {
     depth = RETRIEVE_DEFAULTS.depth,
@@ -1461,7 +1511,20 @@ export async function retrieve(
   for (const [name, value, least] of bounds) {
     if (value < least) throw new ValidationError(`${name} must be >= ${least}, got ${value}`, { field: name });
   }
-  const opts = { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, numbered, rerank };
+  const opts = {
+    entityIds,
+    strategy,
+    depth,
+    k,
+    maxNodes,
+    budgetTokens,
+    asOf,
+    seeds,
+    skipHubs,
+    numbered,
+    rerank,
+    format,
+  };
   return graph.read((store, ns) => run(graph, store, ns, query, opts));
 }
 
@@ -1476,6 +1539,7 @@ interface RunOptions {
   seeds: SeedTier;
   skipHubs: boolean;
   numbered: number;
+  format: ContextFormat | ContextRenderer;
   rerank: string;
 }
 
@@ -1527,7 +1591,8 @@ async function run(
   query: string | null,
   opts: RunOptions,
 ): Promise<RetrievalResult> {
-  const { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, numbered, rerank } = opts;
+  const { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, numbered, rerank, format } =
+    opts;
   const { countTokens } = await loadTokenizer();
   const valid = asOf === null ? null : await ops.preferencesAsOf(store, ns, asOf);
   let seedsScored: [Entity, number][];
@@ -1607,6 +1672,7 @@ async function run(
   const seedSet = new Set(seedIds);
   const marked = new Set([...hubs].filter((h) => !seedSet.has(h)));
   const cited: ContextEvidence[] | null = numbered ? [] : null;
+  const selected: ContextRecord[] | null = format === "prompt" ? null : [];
   const order = rerank === "off" ? null : (records: ContextLine[]) => rerankRecords(graph, rerank, topic, records);
   const context = await assemble(
     passages.keys(),
@@ -1619,10 +1685,21 @@ async function run(
     cited,
     numbered,
     order,
+    selected,
   );
   for (const record of cited ?? []) if (record.kind === "passage") record.id = passages.get(record.text)!;
 
-  return {
+  const relationById = new Map(selected?.length ? relations.map((relation) => [relation.id, relation]) : []);
+  for (const record of selected ?? []) {
+    if (record.kind === "passage") record.id = passages.get(record.text)!;
+    if (record.kind === "relation") {
+      const relation = relationById.get(record.id)!;
+      if (relation.certified_at !== null) record.labels.push("certified");
+      if (marked.has(relation.from_entity) || marked.has(relation.to_entity)) record.labels.push("via_hub");
+    }
+  }
+
+  const result: RetrievalResult = {
     query: query ?? "",
     strategy,
     seeds: seedsScored.map(([e, score]) => ({ id: e.id, score })),
@@ -1631,7 +1708,10 @@ async function run(
     tiers: { seeds: seeded, traversal: strategy, rerank },
     hubs: [...hubs].sort(comparePy),
     ...(cited === null ? {} : { evidence: cited }),
+    ...(selected === null ? {} : { context_records: selected }),
   };
+  if (selected !== null) result.context = renderContext(result, format);
+  return result;
 }
 
 export type SearchKind = (typeof KINDS)[number];

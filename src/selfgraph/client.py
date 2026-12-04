@@ -37,6 +37,8 @@ from .llm.base import resolve_llm
 from .models import (
     AnswerabilityReport,
     CitationReport,
+    ContextFormat,
+    ContextRenderer,
     CypherResult,
     DecisionTrace,
     DecisionTraceInput,
@@ -72,7 +74,7 @@ from .resolution import (
 )
 from .resources import Decisions, Entities, Maintenance, Preferences, Relations
 from .resources._common import page_limit
-from .retrieval import KINDS, first_number, followed, require_hops
+from .retrieval import KINDS, check_context_format, first_number, followed, require_hops
 from .retrieval import check_answerable as _check_answerable
 from .retrieval import find_path as _find_path
 from .retrieval import neighbors as _neighbors
@@ -418,6 +420,7 @@ class SelfGraph:
         seeds: tiers.SeedTier | None = None,
         skip_hubs: bool = False,
         numbered: bool | int = False,
+        context_format: ContextFormat | ContextRenderer = "prompt",
         rerank: tiers.RerankTier | None = None,
         **options: Any,
     ) -> RetrievalResult:
@@ -441,6 +444,7 @@ class SelfGraph:
         @param skip_hubs (bool): do not walk through hubs, entities with at least 50 relations, other than seeds.
         @param numbered (bool | int): True to number each context record in its header ("#n") and list it in
             evidence, or a whole number to start the numbering from.
+        @param context_format (ContextFormat | ContextRenderer): a named format or a custom renderer.
         @param rerank (RerankTier | None): reorder the context records before the budget: "off", "lexical" for BM25,
             "embeddings" for embedder similarity, or None for the graph's tier.
         @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
@@ -460,6 +464,7 @@ class SelfGraph:
                 "seeds",
                 "skip_hubs",
                 "numbered",
+                "context_format",
                 "rerank",
             ],
         )
@@ -490,6 +495,7 @@ class SelfGraph:
         budget_tokens = int(budget_tokens)
         _ops._require_bool("skip_hubs", skip_hubs)
         first = first_number(numbered)
+        check_context_format(context_format)
         as_of = _ops.parse_as_of(as_of, known_at)
         await self._ensure_ready()
         return await _retrieve(
@@ -505,6 +511,7 @@ class SelfGraph:
             seeds=seed_tier,
             skip_hubs=skip_hubs,
             numbered=first,
+            context_format=context_format,
             rerank=rerank_tier,
         )
 

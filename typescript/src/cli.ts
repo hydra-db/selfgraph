@@ -55,6 +55,7 @@ import { dumps } from "./output.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT } from "./resources/common.js";
 import {
+  CONTEXT_FORMATS,
   DIRECTIONS,
   IMPACT_DEFAULTS,
   KINDS,
@@ -1498,6 +1499,11 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--known-at <iso>", `read only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .option("--skip-hubs", "do not walk through entities with 50 or more relations")
     .option("--context-only", "print only the context text, not the JSON result")
+    .addOption(
+      new Option("--context-format <format>", "rendering for context")
+        .choices(CONTEXT_FORMATS)
+        .argParser(choiceArg("--context-format", CONTEXT_FORMATS)),
+    )
     .option("--numbered", "number each context record and list them in evidence")
     .action((words, o, cmd) =>
       emit(cmd, async (g) => {
@@ -1513,6 +1519,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           seeds: o.seeds,
           skip_hubs: o.skipHubs === true,
           numbered: o.numbered === true,
+          context_format: o.contextFormat,
           rerank: o.rerank,
         });
         return o.contextOnly ? new Text(result.context) : result;
