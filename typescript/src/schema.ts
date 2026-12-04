@@ -85,16 +85,29 @@ export const RelationEndpoint = z.strictObject({
   max_count: optInt,
 });
 
-export const RelationType = z.strictObject({
-  type: schemaName,
-  description: optString,
-  aliases: z.array(z.string()).default([]),
-  synonyms: z.array(z.string()).default([]),
-  certified: z.boolean().default(false),
-  from: RelationEndpoint.default({ types: [], min_count: null, max_count: null }),
-  to: RelationEndpoint.default({ types: [], min_count: null, max_count: null }),
-  properties: z.array(PropertySpec).default([]),
-});
+export const RelationType = z
+  .strictObject({
+    type: schemaName,
+    description: optString,
+    aliases: z.array(z.string()).default([]),
+    synonyms: z.array(z.string()).default([]),
+    certified: z.boolean().default(false),
+    from: RelationEndpoint.optional(),
+    to: RelationEndpoint.default({ types: [], min_count: null, max_count: null }),
+    properties: z.array(PropertySpec).default([]),
+    from_: RelationEndpoint.optional(),
+  })
+  .superRefine(({ from, from_ }, ctx) => {
+    if (from !== undefined && from_ !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["from_"], message: "extra inputs are not permitted" });
+    }
+  })
+  .transform(({ from, from_, to, properties, ...relation }) => ({
+    ...relation,
+    from: from ?? from_ ?? { types: [], min_count: null, max_count: null },
+    to,
+    properties,
+  }));
 
 const SchemaObject = z.strictObject({
   name: optString,

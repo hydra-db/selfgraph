@@ -368,7 +368,7 @@ UNKNOWN_KEY_CASES = [
     ["schema", {"relations": [{"type": "X", "to": {"min_count": -1e20}}]}],
     ["schema", {"relations": [{"type": "X", "from": {"min_count": 2**53, "max_count": 5}}]}],
     ["schema", {"relations": [{"type": "X", "from": {"max_count": 2**53, "min_count": 1.5}}]}],
-    ["schema", {"relations": [{"type": "X", "from_": {"types": ["A"], "max_count": 1}}]}],
+    ["schema", {"relations": [{"type": "X", "from_": {"type": ["A"]}}]}],
     ["schema", {"relations": [{"type": "X", "from": {"types": ["A"]}, "from_": {"types": ["B"]}}]}],
 ]
 
@@ -928,6 +928,9 @@ def schema_warnings():
         "parents": [parent_outcome(spec) for spec in parent_specs],
         "endpoint_types": [endpoint_outcome(spec) for spec in endpoint_specs],
         "unknown_keys": [unknown_key_error(kind, value) for kind, value in UNKNOWN_KEY_CASES],
+        "schema_dump_roundtrip": to_jsonable(
+            Schema.model_validate({"relations": [{"type": "X", "from_": {"types": ["A"], "max_count": 1}}]})
+        ),
         "schema_types": [
             unknown_key_error("schema", spec)
             for value in ("false", 0, 1)
