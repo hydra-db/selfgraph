@@ -262,8 +262,10 @@ Neo4jStore("bolt://localhost:7687", auth=("neo4j", "password"), database=None)
 CypherStore("bolt://localhost:7687", auth=("user", "password"))  # Memgraph and other Bolt engines
 FalkorDBStore(host="localhost", port=6379)  # falkordb extra
 KuzuStore("graph.kuzu")  # kuzu extra, embedded, one process at a time
-HydraDBStore("bolt://127.0.0.1:17687", auth=("neo4j", "<token>"))  # HydraDB 0.4.0 or newer
+HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"))  # HydraDB 0.5.0 or newer
 ```
+
+For the local HydraDB server address and token setup, see [Run HydraDB locally](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md#run-hydradb-locally).
 
 SDK behavior is identical across backends. To target another database, implement the `GraphStore` primitives. `await graph.run_cypher(query, params)` is a backend-specific escape hatch: it can write, is not namespace-scoped, and sees each backend's physical layout.
 

@@ -67,6 +67,9 @@ class Change:
     changed: bool
 
 
+HYDRADB_INSTALL_WARNING = "HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server."
+
+
 def server_command() -> tuple[str, list[str]]:
     """The command an agent runs to start this install's MCP server.
 

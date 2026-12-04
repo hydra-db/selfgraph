@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { mergeToml, SERVER_ARGS, SERVER_COMMAND } from "../src/install.js";
+import { AGENTS, mergeToml, SERVER_ARGS, SERVER_COMMAND } from "../src/install.js";
 import { SETTING_KEYS } from "../src/runtime.js";
 import { buildCli, runCli, tempDir } from "./helpers.js";
 
@@ -75,6 +75,21 @@ function snapshot(...roots: string[]): Record<string, string> {
 const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 
 beforeAll(buildCli);
+
+it("warns for HydraDB without a token", () => {
+  const where = dirs();
+  const args = ["install", AGENTS[0]!, "--uri", "bolt://127.0.0.1:7687"];
+  const env = { ...NO_SETTINGS, HOME: where.home, USERPROFILE: where.home };
+  const run = (auth?: string, remove = false) =>
+    runCli(remove ? [...args, "--remove"] : args, { cwd: where.project, env: { ...env, SELFGRAPH_AUTH: auth } });
+  expect(run()).toMatchObject({
+    code: 0,
+    err: "warning: HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server.\n",
+  });
+  expect(run("local-test-token")).toMatchObject({ code: 0, err: "" });
+  expect(readFileSync(join(where.project, ".mcp.json"), "utf8")).not.toContain("local-test-token");
+  expect(run(undefined, true)).toMatchObject({ code: 0, err: "" });
+});
 
 describe("selfgraph install", () => {
   it("writes each agent's file shape", () => {

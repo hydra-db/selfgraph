@@ -23,6 +23,7 @@ import {
   applyChanges,
   applyHooks,
   HOOK_COMMAND,
+  HYDRADB_INSTALL_WARNING,
   planHooks,
   planInstall,
   SERVER_ARGS,
@@ -88,6 +89,7 @@ import {
   version,
 } from "./runtime.js";
 import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES } from "./schema.js";
+import { parseAuth } from "./stores/bolt.js";
 import { fromTables } from "./tables.js";
 import { LEVELS, RERANK_TIERS, SEED_TIERS } from "./tiers.js";
 import { parseTime } from "./validate.js";
@@ -413,11 +415,14 @@ function connectSettings(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettin
  * The settings given as flags that the store does not ignore, as the strings typed.
  *
  * @param cmd (Command): the command being run.
+ * @param settings (GraphSettings): the effective settings, including inherited environment variables.
  * @return (Record<string, string>): each setting key and its flag value.
  */
-function givenSettings(cmd: { optsWithGlobals(): GlobalOptions }): Record<string, string> {
+function givenSettings(
+  cmd: { optsWithGlobals(): GlobalOptions },
+  settings = connectSettings(cmd),
+): Record<string, string> {
   const given: Record<string, unknown> = cmd.optsWithGlobals();
-  const settings = connectSettings(cmd);
   const keys = SETTING_KEYS.filter(
     (key) => typeof given[flag(key)] === "string" && settings[key as keyof GraphSettings] !== null,
   );
@@ -1248,16 +1253,19 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--remove", "remove the selfgraph server, and the Claude Code skill")
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
+      const settings = connectSettings(cmd);
       const changes = planInstall(agents, {
         user: o.global === true,
         remove: o.remove === true,
         command: SERVER_COMMAND,
         args: SERVER_ARGS,
-        settings: givenSettings(cmd),
+        settings: givenSettings(cmd, settings),
         cwd: process.cwd(),
         home: homedir(),
       });
       await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
+      if (changes.length && !o.remove && storeKind(settings) === "hydradb" && !parseAuth(settings.auth)?.[1].trim())
+        process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
     });
   const schema = program
     .command("schema")

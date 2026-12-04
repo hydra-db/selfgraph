@@ -10,7 +10,8 @@ import sys
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from pydantic import ValidationError as PydanticValidationError
 from pydantic import validate_call
@@ -19,6 +20,7 @@ from selfgraph import (
     EntityInput,
     EvidenceInput,
     Extraction,
+    HydraDBStore,
     KuzuStore,
     Neo4jStore,
     NotFoundError,
@@ -4871,6 +4873,26 @@ async def dump(graph, ns):
     )
 
 
+async def hydradb_versions():
+    driver = MagicMock()
+    driver.close = AsyncMock()
+    pending = MagicMock()
+    driver.session.return_value.__aenter__.return_value.run = AsyncMock(return_value=pending)
+    fields = []
+    with patch("selfgraph.stores.hydradb.bolt_driver", return_value=driver):
+        for version in ("0.4.0", "0.5.0-rc.1", "0.5.0", "0.10.0", "unknown"):
+            agent = f"Neo4j/5.26.0 compatible - SlateDBGraph/{version}"
+            pending.consume = AsyncMock(
+                return_value=SimpleNamespace(server=SimpleNamespace(agent=agent), counters=None)
+            )
+            graph = SelfGraph(store=HydraDBStore("bolt://127.0.0.1:1", auth="token"))
+            try:
+                fields.append(await error_of(graph.initialize()))
+            finally:
+                await graph.close()
+    return fields
+
+
 def exit_codes() -> list:
     """The code the CLI would exit with for each error code, so both SDKs compare one table.
 
@@ -5163,6 +5185,9 @@ async def main():
         return
     if cmd == "kuzu_cut_delete":
         json.dump(await cut_decision_deletes(), sys.stdout)
+        return
+    if cmd == "hydradb_versions":
+        json.dump(await hydradb_versions(), sys.stdout)
         return
     if cmd == "exit_codes":
         json.dump(exit_codes(), sys.stdout)

@@ -9,6 +9,7 @@ import {
   codeWalk,
   determinism,
   exitCodes,
+  hydradbVersions,
   kuzuOpenErrors,
   kuzuParamErrors,
   kuzuReadOnly,
@@ -25,6 +26,18 @@ import {
 import { tempKuzu, uniqueNs } from "./helpers.js";
 
 describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
+  it("enforces the same minimum HydraDB version in both languages", async () => {
+    const result = await hydradbVersions();
+    expect(result).toEqual(py("hydradb_versions", "-", "-"));
+    expect(result).toEqual([
+      expect.objectContaining({ code: "unsupported_store_version" }),
+      expect.objectContaining({ code: "unsupported_store_version" }),
+      "accepted",
+      "accepted",
+      "accepted",
+    ]);
+  });
+
   it.skipIf(!live.get("kuzu"))("keeps scalar and rendering determinism identical in both SDKs", async () => {
     const result = await determinism();
     expect(result).toEqual(py("determinism", "-", "-"));
