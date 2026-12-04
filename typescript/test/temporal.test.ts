@@ -786,7 +786,8 @@ function suite(spec: StoreSpec): void {
 
     expect((await g.retrieve("Orchid", { k: 1 })).seeds[0]!.id).toBe("project:orchid-west");
     const replay = await g.retrieve("Orchid", { known_at: cutoff, k: 1 });
-    expect(replay.seeds).toEqual(before.seeds);
+    expect(replay.seeds.map((s) => [s.id, s.score])).toEqual(before.seeds.map((s) => [s.id, s.score]));
+    expect(replay.seeds.map((s) => s.entity!.source_count)).toEqual([1]);
     expect(Object.fromEntries(replay.subgraph.entities.map((e) => [e.id, e.source_count]))).toEqual({
       "project:orchid-east": 1,
       "project:orchid-west": 1,

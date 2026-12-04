@@ -5325,7 +5325,17 @@ export async function determinism(): Promise<object> {
   await graph.entities.create("Props", "Thing", { properties: { "2": "two", "10": "ten" } });
   const properties = { nested: { "2": [true, 1.0, -0.0], "10": { z: 1e-7, a: 1.25 } }, flag: true };
   const relation = await graph.relations.create("person:ada", "WORKED_ON", "machine:engine", { properties });
-  const context = (await graph.retrieve("Ada")).context;
+  const retrieved = await graph.retrieve("Ada");
+  const context = retrieved.context;
+  const seed = retrieved.seeds[0]!;
+  const entity = seed.entity!;
+  const items = [
+    seed,
+    { kind: "entity", id: entity.id, score: 1, entity },
+    { entity, distance: 1 },
+    { entity, score: 1, matched: "name" },
+    { entity, relation, direction: "in" },
+  ];
   const revisions = [relation.revision];
   for (const flag of [1, 1.0, false, 0, 0.0]) {
     const changed = await graph.relations.update(relation.id, { set_properties: { flag } });
@@ -5361,6 +5371,7 @@ export async function determinism(): Promise<object> {
   }
   const passage_scores = (await passages.search("chargeCard", { kinds: ["passage"] })).hits.map((hit) => hit.score);
   return {
+    result_entities: items.map((item) => item.entity!.id),
     context,
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,

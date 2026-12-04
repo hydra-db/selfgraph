@@ -1625,7 +1625,7 @@ async function run(
   return {
     query: query ?? "",
     strategy,
-    seeds: seedsScored.map(([e, score]) => ({ id: e.id, score })),
+    seeds: seedsScored.map(([e, score]) => ({ id: e.id, score, entity: e })),
     subgraph,
     context,
     tiers: { seeds: seeded, traversal: strategy, rerank },

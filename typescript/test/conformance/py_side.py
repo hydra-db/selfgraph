@@ -71,7 +71,15 @@ from selfgraph.extraction.extractor import (
     _StepOut,
 )
 from selfgraph.mcp import server as mcp_server
-from selfgraph.models import PreferenceInput, RelationInput, validation_error
+from selfgraph.models import (
+    EntityMatch,
+    Neighbor,
+    PathStep,
+    PreferenceInput,
+    RelationInput,
+    SearchHit,
+    validation_error,
+)
 from selfgraph.resources._common import encode_cursor
 from selfgraph.retrieval import _tokens
 from selfgraph.runtime import (
@@ -5084,7 +5092,17 @@ async def determinism():
         await graph.entities.create("Props", "Thing", properties={"2": "two", "10": "ten"})
         props = {"nested": {"2": [True, 1.0, -0.0], "10": {"z": 1e-7, "a": 1.25}}, "flag": True}
         relation = await graph.relations.create("person:ada", "WORKED_ON", "machine:engine", properties=props)
-        context = (await graph.retrieve("Ada")).context
+        retrieved = await graph.retrieve("Ada")
+        context = retrieved.context
+        seed = retrieved.seeds[0]
+        entity = seed.entity
+        items = [
+            seed,
+            SearchHit(kind="entity", id=entity.id, score=1, entity=entity),
+            Neighbor(entity=entity, distance=1),
+            EntityMatch(entity=entity, score=1, matched="name"),
+            PathStep(entity=entity, relation=relation, direction="in"),
+        ]
         revisions = [relation.revision]
         for flag in [1, 1.0, False, 0, 0.0]:
             changed = await graph.relations.update(relation.id, set_properties={"flag": flag})
@@ -5119,6 +5137,7 @@ async def determinism():
             await passages.insert.text(text, source_id=source)
         passage_scores = [hit.score for hit in (await passages.search("chargeCard", kinds=["passage"])).hits]
         return {
+            "result_entities": [item.entity.id for item in items],
             "context": context,
             "embedding_seeds": [[seed.id, seed.score] for seed in scores],
             "embedding_texts": embedder.texts,

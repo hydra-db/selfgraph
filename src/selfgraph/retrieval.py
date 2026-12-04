@@ -1472,7 +1472,7 @@ async def retrieve(
     return RetrievalResult(
         query=query or "",
         strategy=strategy,
-        seeds=[RetrievalSeed(id=e.id, score=s) for e, s in seeds_scored],
+        seeds=[RetrievalSeed(id=e.id, score=s, entity=e) for e, s in seeds_scored],
         subgraph=Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions),
         context=context,
         tiers={"seeds": seed_tier, "traversal": strategy, "rerank": rerank},

@@ -11,7 +11,7 @@ print(result.context)
 | Field | Holds |
 |-------|-------|
 | `query`, `strategy` | The query and strategy used. |
-| `seeds` | The seed entities as `{id, score}`, best first. |
+| `seeds` | The seed entities as `{id, score, entity}`, best first. |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. |
 | `context` | Source passages (`SOURCE \| ...`), then graph records: relations, preferences, decisions, and entities (`GRAPH \| Acme [Company]`). Passages appear only here. SDK-built graph headers carry [certification](trust.md#certification) and [hub](trust.md#hubs) metadata; see the format below. |
 | `hubs` | The hubs the walk reached: entities with 50 or more current relations. |
@@ -25,6 +25,16 @@ Before answering, an agent can ask whether the graph holds the answer at all wit
 From the CLI, run `selfgraph retrieve QUERY` (`--context-only` prints just the
 context). The MCP tool is `retrieve`. To walk from an entity you already know
 instead of a query, see [Navigating the graph](#navigating-the-graph).
+
+### Entity references in result items
+
+Use `item.entity` on `RetrievalSeed`, `SearchHit`, `Neighbor`, `EntityMatch`, and
+`PathStep`. Seeds returned by `retrieve` carry the full entity. A manually
+constructed id-only seed may leave `entity` as `None` (`null` in TypeScript).
+`SearchHit.entity` is present for entity hits and `None` for passage hits.
+Neighbors, entity matches, and path steps always carry the full entity.
+The existing seed `id` and entity-hit `id` remain back-compatible aliases for
+`entity.id`; a passage hit's `id` still names its passage.
 
 ## Context format
 

@@ -1106,6 +1106,7 @@ class ParsedDocument(BaseModel):
 class RetrievalSeed(BaseModel):
     id: str
     score: float
+    entity: Entity | None = None
 
 
 class Subgraph(BaseModel):

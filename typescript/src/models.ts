@@ -694,6 +694,7 @@ export interface ParsedDocument {
 export interface RetrievalSeed {
   id: string;
   score: number;
+  entity: Entity | null;
 }
 
 export interface Subgraph {

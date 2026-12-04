@@ -29,7 +29,8 @@ def test_entity_ids_are_the_seeds_at_full_score_with_their_context():
     g = graph()
     run(g.insert.text("Auth keeps sessions short.", source_id="note"))
     result = run(g.retrieve(entity_ids=["Service:Auth", "service:auth"], depth=1))
-    assert result.seeds == [RetrievalSeed(id="service:auth", score=1.0)]
+    assert result.seeds == [RetrievalSeed(id="service:auth", score=1.0, entity=run(g.entities.get("service:auth")))]
+    assert result.seeds[0].entity.id == "service:auth"
     assert (result.query, result.tiers) == ("", {"seeds": "entity_ids", "traversal": "bfs", "rerank": "off"})
     assert {e.id for e in result.subgraph.entities} == {"service:auth", "service:db", "team:core"}
     assert "GRAPH [certified] | Core -[OWNS]-> Auth" in result.context
@@ -72,7 +73,10 @@ def test_query_or_entity_ids_and_missing_ids():
 def test_cli_and_mcp_retrieve_from_entity_ids(capsys, tmp_path):
     g = graph()
     out = cli(g, ["retrieve", "--entity", "Service:Auth", "--entity", "team:core", "--depth", "0"], capsys)
-    assert out["seeds"] == [{"id": "service:auth", "score": 1.0}, {"id": "team:core", "score": 1.0}]
+    assert [(s["id"], s["score"], s["entity"]["id"]) for s in out["seeds"]] == [
+        ("service:auth", 1.0, "service:auth"),
+        ("team:core", 1.0, "team:core"),
+    ]
     assert kuzu_main(tmp_path, "retrieve") == 2
     assert "pass a query or entity_ids" in capsys.readouterr().err
     assert kuzu_main(tmp_path, "retrieve", "--entity", "service:zed") == 1
@@ -80,7 +84,7 @@ def test_cli_and_mcp_retrieve_from_entity_ids(capsys, tmp_path):
     with mcp_session("by-ids-mcp") as srv:
         run(srv.insert_facts(FACTS))
         found = run(srv.retrieve(entity_ids=["service:db"], depth=1))
-        assert found["seeds"] == [{"id": "service:db", "score": 1.0}]
+        assert [(s["id"], s["score"], s["entity"]["id"]) for s in found["seeds"]] == [("service:db", 1.0, "service:db")]
         assert "DB -[RUNS_ON]-> H1" in found["context"]
         with pytest.raises(ValidationError, match="pass a query or entity_ids"):
             run(srv.retrieve())
