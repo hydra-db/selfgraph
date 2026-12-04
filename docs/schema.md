@@ -217,7 +217,8 @@ The `contradiction` option decides what happens:
 `schema_mode="off"` does not stop these checks. `contradiction="off"` does (see
 [which option controls which warning](#which-option-controls-which-warning)).
 
-Deleting a relation at a `max_count` endpoint settles that endpoint again, as
+Deleting a relation at a `max_count` endpoint
+[settles](concepts.md#time-and-changing-facts) that endpoint again, as
 `supersede` would have without it. The newest `max_count` relations, retired ones
 included, are current afterwards, and a relation that stays retired is re-pointed
 to the one that now displaces it. A retirement by the LLM judge stays as it is

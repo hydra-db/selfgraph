@@ -110,7 +110,7 @@ The CLI and MCP server match the Python ones. Stdio MCP clients do not pass your
 
 ## Documentation
 
-The [docs](https://github.com/hydra-db/selfgraph/tree/main/docs) cover both SDKs. [TypeScript](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md) maps Python names to TypeScript, lists the differences and known issues, and has the development commands.
+The [documentation index](https://github.com/hydra-db/selfgraph/blob/main/docs/index.md) links to concepts, tutorial chapters with TypeScript examples, and reference. The [TypeScript reference](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md) covers SDK differences and development commands.
 
 ## License
 
