@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+
 import type { z } from "zod";
 
 import {
@@ -7,15 +9,16 @@ import {
   KEY_SOURCES,
   maskUri,
   redactUri,
+  SetupError,
   settingHint,
   ValidationError,
 } from "../errors.js";
 import { Lazy } from "../internal/lazy.js";
-import { loadOptional } from "../internal/optional.js";
-import { comparePy, cpLen, pyRepr } from "../internal/py.js";
-import { LLM_DEFAULTS, LLMConfig, type ParsedLLMConfig, parseOrThrow, requireMatchingPrefix } from "../models.js";
+import { isMissing, loadOptional } from "../internal/optional.js";
+import { pyRepr } from "../internal/py.js";
+import { LLM_DEFAULTS, LLMConfig, type ParsedLLMConfig, parseOrThrow } from "../models.js";
 import type { LLMClient } from "../protocols.js";
-import { didYouMean, suggestKey, typeName } from "../validate.js";
+import { typeName } from "../validate.js";
 
 type Factory = (settings: Record<string, unknown>) => (modelId: string) => unknown;
 
@@ -55,7 +58,6 @@ const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const KEY_HINT = `check the API key, set by ${KEY_SOURCES}`;
 const MISSING_KEY = /missing .*api key|api_key client option must be set|missing credentials/i;
 const KEY_VAR = /\b(?!SELFGRAPH_)[A-Z][A-Z0-9_]*_API_KEY\b/;
-const KNOWN_PROVIDERS = [...Object.keys(PROVIDERS), "ollama"];
 const SUMMARY_LIMIT = 300;
 const RETRYABLE_OUTPUT_ERRORS = [
   "NoObjectGeneratedError",
@@ -186,22 +188,6 @@ export function fatalError(exc: unknown, config: ErrorContext): ExtractionError 
 }
 
 /**
- * Reject a provider with no AI SDK package unless base_url names an OpenAI-compatible endpoint, suggesting the closest one.
- *
- * @param config (ParsedLLMConfig): the parsed LLM settings.
- */
-function requireProvider(config: ParsedLLMConfig): void {
-  const provider = config.provider.toLowerCase();
-  if (KNOWN_PROVIDERS.includes(provider) || config.base_url != null) return;
-  const hint = didYouMean(suggestKey(provider, [...KNOWN_PROVIDERS].sort(comparePy), cpLen(provider) < 5 ? 1 : 2));
-  throw new ValidationError(
-    `unknown LLM provider ${pyRepr(config.provider)}: use one of ${KNOWN_PROVIDERS.join(", ")}, set base_url for an ` +
-      `OpenAI-compatible endpoint, or pass an AI SDK model as llm${hint}`,
-    { code: "invalid_setting", field: "provider" },
-  );
-}
-
-/**
  * The AI SDK package and factory that serve a configured provider: its own package, else the OpenAI-compatible one for ollama or a base_url.
  *
  * @param config (ParsedLLMConfig): the parsed LLM settings.
@@ -262,7 +248,7 @@ async function resolveModel(config: ParsedLLMConfig, record: (error: unknown) =>
   const mod = await loadOptional<Record<string, unknown>>(
     pkg,
     `the ${config.provider} provider needs 'ai' and '${pkg}'; npm install ai ${pkg}`,
-    ExtractionError,
+    SetupError,
   );
   const factory = mod[factoryName] as Factory | undefined;
   if (typeof factory !== "function") throw new ExtractionError(`${pkg} does not export ${factoryName}`);
@@ -283,13 +269,25 @@ class AISDKClient implements LLMClient {
         }),
   );
 
+  /** Check required packages before constructing a client. @param source (object): a config or prebuilt model. @param temperature (number): sampling temperature. @param maxRetries (number): retry limit. @param timeout (number | null): call timeout. @param concurrency (number): chunk concurrency. */
   constructor(
     private readonly source: { config: ParsedLLMConfig } | { model: unknown; provider: string; modelId: string },
     private readonly temperature: number,
     private readonly maxRetries: number,
     private readonly timeout: number | null,
     readonly concurrency: number = LLM_DEFAULTS.concurrency,
-  ) {}
+  ) {
+    const packages = "config" in this.source ? ["ai", providerEntry(this.source.config)[0]] : ["ai"];
+    const require = createRequire(import.meta.url);
+    for (const name of packages) {
+      try {
+        require.resolve(name);
+      } catch (cause) {
+        if (!isMissing(cause, name)) throw cause;
+        throw new SetupError(`LLM setup needs '${name}'; npm install ${packages.join(" ")}`, { cause });
+      }
+    }
+  }
 
   /**
    * The configured base_url, for masking it out of a provider's error text.
@@ -333,7 +331,7 @@ class AISDKClient implements LLMClient {
       `LLM extraction needs the 'ai' package (AI SDK 6 or newer); npm install ai${
         "config" in this.source ? ` ${providerEntry(this.source.config)[0]}` : ""
       }`,
-      ExtractionError,
+      SetupError,
     );
     const model = await this.model.get();
     const config: ErrorContext =
@@ -362,15 +360,13 @@ class AISDKClient implements LLMClient {
 }
 
 /**
- * Parse an LLM config and reject a model prefix that conflicts with the provider or a provider with no AI SDK package.
+ * Parse and validate the provider, model prefix, and config fields.
  *
  * @param config (LLMConfig): the provider, model, and connection settings.
  * @return (ParsedLLMConfig): the parsed settings.
  */
 export function checkLlmConfig(config: LLMConfig): ParsedLLMConfig {
   const parsed = parseOrThrow(LLMConfig, config, "llm config");
-  requireMatchingPrefix(parsed.provider, parsed.model, parsed.base_url);
-  requireProvider(parsed);
   return parsed;
 }
 

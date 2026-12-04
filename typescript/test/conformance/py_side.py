@@ -401,6 +401,21 @@ def falkor_credentials():
 LLM_PREFIX_CASES = [["openai", "anthropic/claude"], ["anthropic", "gemini/x"], ["gemini", "google/x"]]
 
 
+def llm_config_errors():
+    """Validate provider fields at config construction. @return (list): error codes and fields."""
+    from selfgraph import LLMConfig
+
+    outcomes = []
+    for provider in ("nonesuch", "NONEsuch"):
+        try:
+            LLMConfig(provider=provider, model="m")
+        except ValidationError as exc:
+            outcomes.append([exc.code, exc.field])
+        else:
+            outcomes.append(None)
+    return outcomes
+
+
 def llm_prefix_errors():
     """Build the LLM from provider and model settings whose prefixes conflict or match.
 
@@ -965,6 +980,7 @@ def schema_warnings():
         "datetime_errors": datetime_errors(),
         "falkor_credentials": falkor_credentials(),
         "llm_prefix_errors": llm_prefix_errors(),
+        "llm_config_errors": llm_config_errors(),
         "deep_property_errors": deep_property_errors(),
         "llm_setting_errors": llm_setting_errors(),
         "mcp_read_only": mcp_read_only(),

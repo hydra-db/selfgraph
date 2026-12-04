@@ -1056,11 +1056,14 @@ class LLMConfig(TopInputModel):
     concurrency: int = Field(default=LLM_CONCURRENCY, ge=1)
 
     @model_validator(mode="after")
-    def _matching_prefix(self) -> "LLMConfig":
-        """Reject a first-party provider's model prefixed with another provider, such as anthropic with gemini/x.
+    def _validate_config(self) -> "LLMConfig":
+        """Validate provider routing and the model prefix when constructing the config.
 
         @return (LLMConfig): the config; raises ValidationError on a conflict.
         """
+        from .llm.base import check_llm_config
+
+        check_llm_config(self)
         prefix = conflicting_prefix(self.provider, self.model, self.base_url)
         if prefix is not None:
             raise ValidationError(

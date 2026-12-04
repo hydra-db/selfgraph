@@ -261,6 +261,10 @@ export class ConflictError extends ObjectError {
   }
 }
 
+export class SetupError extends SelfGraphError {
+  static override readonly code: ErrorCode = "missing_package";
+}
+
 export class ExtractionError extends SelfGraphError {
   static override readonly code: ErrorCode = "extraction_failed";
 }

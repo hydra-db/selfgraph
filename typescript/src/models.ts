@@ -2,10 +2,11 @@ import { z } from "zod";
 
 import { ValidationError } from "./errors.js";
 import { normalizeRelType } from "./ids.js";
-import { comparePy, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
+import { comparePy, cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
 import { parseIso, toIso } from "./internal/time.js";
 import { STANCES } from "./labels.js";
 import {
+  didYouMean,
   hasSurrogate,
   isBlank,
   keyHint,
@@ -14,6 +15,7 @@ import {
   requireJsonDepth,
   requireNoControl,
   requireUnit,
+  suggestKey,
 } from "./validate.js";
 
 export type JsonValue =
@@ -649,16 +651,36 @@ export function requireMatchingPrefix(provider: string, model: string, baseUrl: 
   }
 }
 
-export const LLMConfig = z.strictObject({
-  provider: z.string(),
-  model: z.string(),
-  api_key: optString,
-  base_url: optString,
-  temperature: z.number().default(LLM_DEFAULTS.temperature),
-  max_retries: z.number().int().min(0).default(LLM_DEFAULTS.max_retries),
-  timeout: z.number().positive().nullable().default(LLM_DEFAULTS.timeout),
-  concurrency: z.number().int().min(1).default(LLM_DEFAULTS.concurrency),
-});
+/**
+ * Reject an unsupported provider unless a custom endpoint is configured, suggesting the closest one.
+ *
+ * @param config (object): the provider and optional endpoint.
+ */
+function requireProvider(config: { provider: string; base_url?: string | null }): void {
+  const provider = config.provider.toLowerCase();
+  if (KNOWN_PROVIDERS.includes(provider) || config.base_url != null) return;
+  const hint = didYouMean(suggestKey(provider, [...KNOWN_PROVIDERS].sort(comparePy), cpLen(provider) < 5 ? 1 : 2));
+  throw new ValidationError(`unknown LLM provider ${pyRepr(config.provider)}: use a supported provider${hint}`, {
+    code: "invalid_setting",
+    field: "provider",
+  });
+}
+
+export const LLMConfig = z
+  .strictObject({
+    provider: z.string(),
+    model: z.string(),
+    api_key: optString,
+    base_url: optString,
+    temperature: z.number().default(LLM_DEFAULTS.temperature),
+    max_retries: z.number().int().min(0).default(LLM_DEFAULTS.max_retries),
+    timeout: z.number().positive().nullable().default(LLM_DEFAULTS.timeout),
+    concurrency: z.number().int().min(1).default(LLM_DEFAULTS.concurrency),
+  })
+  .superRefine((config) => {
+    requireMatchingPrefix(config.provider, config.model, config.base_url);
+    requireProvider(config);
+  });
 export type LLMConfig = z.input<typeof LLMConfig>;
 export type ParsedLLMConfig = z.output<typeof LLMConfig>;
 

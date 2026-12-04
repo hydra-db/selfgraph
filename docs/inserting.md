@@ -184,6 +184,10 @@ ignored. Set those with `insert.facts` or `entities.update`.
 Text longer than one chunk logs `extracting chunk 3/12` at INFO on the
 `selfgraph` logger. The CLI prints these lines on stderr.
 
+A missing LLM package raises `SetupError` with code `missing_package` when the
+client or graph is constructed, before any extraction call. In TypeScript,
+`LLMConfig.parse(...)` validates config fields when the config is built.
+
 #### When extraction fails
 
 | Situation | Result |
