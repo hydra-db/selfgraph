@@ -13,7 +13,9 @@ import {
   L_ENTITY,
   L_EVIDENCE,
   L_PROFILE,
+  L_SOURCE,
   L_SOURCE_VERSION,
+  L_TRACE,
   preferenceEdgeType,
   R_HAS_CHUNK,
 } from "./labels.js";
@@ -44,6 +46,14 @@ import { decodeEntity } from "./serde.js";
 import { definitionIndex, expandTokens, groundedTerms, schemaForms, stem } from "./terms.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
 import { checkOptions, keysOf, requireBool, requireInt, requireList, typeName } from "./validate.js";
+
+/** Explain an empty read. @param store (GraphPrimitives): reader. @param ns (string): namespace. @param fallback (string): populated reason. @return (Promise<string>): reason. */
+async function emptyReason(store: GraphPrimitives, ns: string, fallback: string): Promise<string> {
+  const counts = await Promise.all(
+    [L_ENTITY, L_SOURCE, L_TRACE].map((label) => store.matchNodes(ns, label, { limit: 1 })),
+  );
+  return counts.some((rows) => rows.length > 0) ? fallback : "empty_graph";
+}
 
 export const STOPWORDS = new Set(
   (
@@ -1622,10 +1632,16 @@ async function run(
   );
   for (const record of cited ?? []) if (record.kind === "passage") record.id = passages.get(record.text)!;
 
+  const reason = context
+    ? null
+    : !seedsScored.length
+      ? await emptyReason(store, ns, "no_seeds_matched")
+      : "no_visible_context";
   return {
+    reason,
     query: query ?? "",
     strategy,
-    seeds: seedsScored.map(([e, score]) => ({ id: e.id, score })),
+    seeds: seedsScored.map(([e, score]) => ({ id: e.id, score, entity: e })),
     subgraph,
     context,
     tiers: { seeds: seeded, traversal: strategy, rerank },
@@ -1779,7 +1795,12 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
       hits = hits.map((h, i) => ({ ...h, score: scores[i]! }));
     }
     hits.sort((a, b) => b.score - a.score || comparePy(a.id, b.id));
-    return { query, hits: hits.slice(0, k), tiers: { seeds: tier, rerank } };
+    return {
+      query,
+      hits: hits.slice(0, k),
+      tiers: { seeds: tier, rerank },
+      reason: hits.length ? null : await emptyReason(store, ns, "no_matches"),
+    };
   });
 }
 

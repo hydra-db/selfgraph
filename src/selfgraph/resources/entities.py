@@ -37,7 +37,8 @@ class Entities(Resource):
         properties: dict[str, JsonValue] | None = None,
         **options: Any,
     ) -> Entity:
-        """Create one entity. The positional order is (name, type), e.g. create("Jane Doe", "Person").
+        """Create one entity; fail if its id exists, except a placeholder is filled. Use
+        content.upsert_facts for idempotent upserts.
 
         A placeholder with the same id becomes this entity, keeping its relations.
 
@@ -113,6 +114,8 @@ class Entities(Resource):
         **options: Any,
     ) -> list[EntityMatch]:
         """Look up the entities a name or an external id could mean, by the rules entity resolution merges with.
+        See also graph.search for ranked relevance across entities and passages; this resolves identity by name, alias,
+        or external id.
 
         @param name (str | None): the name or alias, matched ignoring letter case; give this or external_id.
         @param external_id (dict[str, str] | None): one {system: id} pair, matched exactly.

@@ -27,7 +27,7 @@ class Preferences(Resource):
         event_time: datetime | str | None = None,
         **options: Any,
     ) -> Preference:
-        """Create a preference over existing entities.
+        """Create a preference; fail if its id exists. Use content.upsert_facts for idempotent upserts.
 
         @param options (Any): extra option names to reject.
         @return (Preference): the created preference.

@@ -40,7 +40,7 @@ function suite(spec: StoreSpec): void {
     const g = await graph();
     await g.insert.text("Auth keeps sessions short.", { source_id: "note" });
     const result = await g.retrieve(null, { entity_ids: ["Service:Auth", "service:auth"], depth: 1 });
-    expect(result.seeds).toEqual([{ id: "service:auth", score: 1 }]);
+    expect(result.seeds).toEqual([{ id: "service:auth", score: 1, entity: await g.entities.get("service:auth") }]);
     expect([result.query, result.tiers]).toEqual(["", { seeds: "entity_ids", traversal: "bfs", rerank: "off" }]);
     expect(result.subgraph.entities.map((e) => e.id).sort()).toEqual(["service:auth", "service:db", "team:core"]);
     expect(result.context).toContain("GRAPH [certified] | Core -[OWNS]-> Auth");
@@ -50,8 +50,8 @@ function suite(spec: StoreSpec): void {
     expect(deep.context).toContain("GRAPH | DB -[RUNS_ON]-> H1");
     const both = await g.retrieve(null, { entity_ids: ["host:h1", "team:core"], k: 1, depth: 0, strategy: "ppr" });
     expect(both.seeds).toEqual([
-      { id: "host:h1", score: 1 },
-      { id: "team:core", score: 1 },
+      { id: "host:h1", score: 1, entity: await g.entities.get("host:h1") },
+      { id: "team:core", score: 1, entity: await g.entities.get("team:core") },
     ]);
     expect(both.subgraph.entities.map((e) => e.id).sort()).toEqual(["host:h1", "team:core"]);
   });
@@ -116,9 +116,15 @@ afterAll(close);
 it("retrieves from --entity on the CLI and entity_ids on MCP", async () => {
   expect(cli(["insert", "facts", "-"], JSON.stringify(FACTS)).code).toBe(0);
   const out = cli(["retrieve", "--entity", "Service:Auth", "--entity", "team:core", "--depth", "0"]);
-  expect((out.out as { seeds: unknown }).seeds).toEqual([
-    { id: "service:auth", score: 1 },
-    { id: "team:core", score: 1 },
+  expect(
+    (out.out as { seeds: Array<{ id: string; score: number; entity: { id: string } }> }).seeds.map((s) => [
+      s.id,
+      s.score,
+      s.entity.id,
+    ]),
+  ).toEqual([
+    ["service:auth", 1, "service:auth"],
+    ["team:core", 1, "team:core"],
   ]);
   const neither = cli(["retrieve"]);
   expect([neither.code, neither.err]).toEqual([2, expect.stringContaining("pass a query or entity_ids")]);

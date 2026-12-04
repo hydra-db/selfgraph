@@ -156,7 +156,7 @@ server is read-only.
 
 `selfgraph mcp --read-only`, or `SELFGRAPH_READ_ONLY=1` in the entry's `env`,
 serves only the tools with `readOnlyHint` ([annotations](#annotations)) plus
-`use_namespace`: 29 of the 54. An agent can then read the graph but not change it.
+`use_namespace`: 30 of the 55. An agent can then read the graph but not change it.
 
 - `SELFGRAPH_READ_ONLY` takes `1`, `true`, `yes`, or `on` to turn it on, and `0`,
   `false`, `no`, `off`, or empty to leave it off, in any letter case. Anything
@@ -171,7 +171,7 @@ serves only the tools with `readOnlyHint` ([annotations](#annotations)) plus
 
 ## Tools
 
-Both servers register the same 54 tools. Arguments keep the library's names.
+Both servers register the same 55 tools. Arguments keep the library's names.
 Optional ones are in brackets.
 
 `list_*`, the evidence tools, and `entity_merges` also take `[limit]` (1 to 1000,
@@ -182,6 +182,7 @@ default 50) and `[cursor]`.
 | `check_readiness` | none ([readiness](trust.md#readiness)) |
 | `check_answerable` | `question`, `[terms]`, `[as_of]`, `[known_at]`, `[depth]` ([check_answerable](trust.md#check_answerable)) |
 | `get_schema` | `[format]` (`selfgraph`, `neo4j`, or `ossie`) |
+| `draft_schema_from_tables` | `tables` (table metadata list), `[name]` (schema name); read-only, reads no rows and opens no connection |
 | `suggest_schema` | `[extend]`, `[min_count]` (default 1), `[format]` (`selfgraph` or `neo4j`) ([suggesting a schema](schema.md#suggesting-a-schema-from-the-graph)) |
 | `list_namespaces` | none ([several graphs](#several-graphs)) |
 | `use_namespace` | `namespace` ([several graphs](#several-graphs)) |
@@ -239,7 +240,7 @@ last number the first returned, so every number names one record.
 
 | Annotation | Tools |
 |------------|-------|
-| `readOnlyHint` | `check_*`, `get_*`, `list_*`, `*_versions`, `entity_evidence`, `relation_evidence`, `entity_merges`, `find_entities`, `maintenance_duplicate_entities`, `suggest_schema`, `retrieve`, `search`, `neighbors`, `find_path`, `code_impact`, `graph_diff`, `run_cypher` |
+| `readOnlyHint` | `check_*`, `get_*`, `list_*`, `*_versions`, `entity_evidence`, `relation_evidence`, `entity_merges`, `find_entities`, `maintenance_duplicate_entities`, `draft_schema_from_tables`, `suggest_schema`, `retrieve`, `search`, `neighbors`, `find_path`, `code_impact`, `graph_diff`, `run_cypher` |
 | `destructiveHint` | Set on every other tool. True on `delete_*`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, and `maintenance_migrate_attributes`. |
 | `idempotentHint` | Set on every other tool. True on `delete_*`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, `maintenance_migrate_attributes`, `insert_facts`, `index_code`, `sync_folder`, `certify_relation`, `uncertify_relation`, and `use_namespace`. |
 
@@ -261,6 +262,13 @@ last number the first returned, so every number names one record.
   `preference` or `disinterest`.
 - A relation, preference, or decision id needs its `relation:`, `preference:`,
   or `decision:` prefix.
+
+**Table metadata.** `draft_schema_from_tables` takes `tables`, a list of mappings
+with `name`, optional `description`, and `columns`. Each column has `name` and
+optional `type`, `nullable`, `description`, and `references` (a table name).
+Optional `name` names the returned SelfGraph schema mapping. It uses
+`Schema.from_tables` (`fromTables`), reads no rows, opens no connection, and
+changes no namespace or store. Review the draft before using it.
 
 **Per-call overrides.** These override the server's setting for one call, as in
 the library:

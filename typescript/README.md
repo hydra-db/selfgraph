@@ -38,15 +38,18 @@ await using graph = new SelfGraph(new KuzuStore("graph.kuzu"));
 
 await graph.insert.facts({
   entities: [
-    { id: "person:jane", type: "Person", name: "Jane Doe" },
-    { id: "company:acme", type: "Company", name: "Acme" },
+    { type: "Person", name: "Jane Doe" },
+    { type: "Company", name: "Acme" },
   ],
-  relations: [{ from_entity: "person:jane", type: "WORKS_AT", to_entity: "company:acme" }],
+  relations: [{ from_entity: "person:jane-doe", type: "WORKS_AT", to_entity: "company:acme" }],
 });
 
 const result = await graph.retrieve("who works at Acme");
 console.log(result.context);
 ```
+
+These entities derive the ids `person:jane-doe` and `company:acme` from their
+`type` and `name`. See [Ids](https://github.com/hydra-db/selfgraph/blob/main/docs/resources.md#ids) for the id contract and explicit ids.
 
 With an LLM and a server:
 

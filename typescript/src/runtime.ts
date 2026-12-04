@@ -23,7 +23,6 @@ import { blankLexicalTokens } from "./internal/cypherGuard.js";
 import { log } from "./internal/log.js";
 import { comparePy, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES } from "./labels.js";
-import { checkLlmConfig } from "./llm/index.js";
 import { scanEntities, scanRelations } from "./maintenance.js";
 import {
   asInput,
@@ -37,7 +36,7 @@ import {
   insertWarning,
   type JsonValue,
   LLM_DEFAULTS,
-  type LLMConfig,
+  LLMConfig,
   type NamespaceInfo,
   type PruneResult,
   type Relation,
@@ -821,14 +820,14 @@ export function buildLlm(settings: GraphSettings): LLMConfig | null {
       { code: "invalid_setting", field: "llm_provider" },
     );
   }
-  return {
+  return LLMConfig.parse({
     provider,
     model: settings.llm_model,
     api_key: settings.llm_api_key,
     base_url: settings.llm_base_url,
     timeout: llmTimeout(settings.llm_timeout),
     concurrency: llmConcurrency(settings.llm_concurrency),
-  };
+  });
 }
 
 const unknownStore = (settings: GraphSettings) =>
@@ -863,8 +862,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   llmConcurrency(settings.llm_concurrency);
   const read_only = readOnlySetting(settings.read_only);
   const llm = buildLlm(settings);
-  if (llm !== null) checkLlmConfig(llm);
-  else {
+  if (llm === null) {
     const level = (settings.level || "balanced") as Level;
     const cap = (settings.max_tier || "max") as Level;
     if (level === "max" && cap === "max") throw needsLlm("level 'max'");

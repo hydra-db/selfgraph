@@ -77,18 +77,23 @@ function secretOf(settings: Record<string, string>): string | undefined {
 function skillFiles(): Record<string, string> {
   const collect = (root: string, prefix = ""): Record<string, string> =>
     Object.fromEntries(
-      readdirSync(root)
-        .sort()
-        .flatMap((name) => {
-          const path = join(root, name);
-          return statSync(path).isDirectory()
-            ? Object.entries(collect(path, `${prefix}${name}/`))
-            : [[`${prefix}${name}`, readFileSync(path, "utf8")]];
+      readdirSync(root, { withFileTypes: true })
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        .flatMap((entry) => {
+          const path = join(root, entry.name);
+          return entry.isDirectory()
+            ? Object.entries(collect(path, `${prefix}${entry.name}/`))
+            : [[`${prefix}${entry.name}`, readFileSync(path, "utf8")]];
         }),
     );
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
   for (const path of [join(root, "skill"), join(root, "..", "skill")]) {
-    if (existsSync(join(path, "SKILL.md"))) return collect(path);
+    try {
+      readFileSync(join(path, "SKILL.md"));
+      return collect(path);
+    } catch {
+      continue;
+    }
   }
   throw new ValidationError("skill directory is missing from this install; reinstall selfgraph");
 }

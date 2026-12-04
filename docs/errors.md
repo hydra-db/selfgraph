@@ -20,7 +20,8 @@ except SelfGraphError as exc:
 | `ValidationError` | `invalid_argument` | An argument, setting, or input fails validation. |
 | `NotFoundError` | `not_found` | A required record does not exist. |
 | `ConflictError` | `already_exists` | A write conflicts with the current state, such as `create` with an existing id. |
-| `ExtractionError` | `extraction_failed` | Text extraction fails (a missing or rejected API key, an unknown model, a call that failed with nothing extracted), or an LLM dependency is missing. |
+| `SetupError` | `missing_package` | An LLM dependency is missing when constructing the client or graph. |
+| `ExtractionError` | `extraction_failed` | Text extraction fails (a missing or rejected API key, an unknown model, or a call that failed with nothing extracted). |
 | `PromptTemplateError` | `invalid_prompt_template` | An extraction prompt template is malformed. |
 | `StoreError` | `query_failed` | The backend rejects a query, a connection fails, or the graph or store is closed. |
 | `TransientError` | `write_conflict` | A `StoreError` from a concurrent write conflict that still failed after the SDK's retries, or a busy server. Retry it. |
@@ -116,6 +117,9 @@ retires the older relation instead of failing.
 
 An optional package is not installed. Run the install command in the message, or
 ask the user to.
+
+LLM dependency checks raise `SetupError` at client or graph construction, before
+any extraction runs. Catch it separately from runtime `ExtractionError`.
 
 #### `read_only_query`
 

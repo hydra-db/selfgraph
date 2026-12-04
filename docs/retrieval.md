@@ -10,8 +10,9 @@ print(result.context)
 
 | Field | Holds |
 |-------|-------|
+| `reason` | `None` (`null` in TypeScript) when context is present; otherwise `empty_graph`, `no_seeds_matched`, or `no_visible_context`. |
 | `query`, `strategy` | The query and strategy used. |
-| `seeds` | The seed entities as `{id, score}`, best first. |
+| `seeds` | The seed entities as `{id, score, entity}`, best first. |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. |
 | `context` | Source passages (`SOURCE \| ...`), then graph records: relations, preferences, decisions, and entities (`GRAPH \| Acme [Company]`). Passages appear only here. SDK-built graph headers carry [certification](trust.md#certification) and [hub](trust.md#hubs) metadata; see the format below. |
 | `hubs` | The hubs the walk reached: entities with 50 or more current relations. |
@@ -25,6 +26,22 @@ Before answering, an agent can ask whether the graph holds the answer at all wit
 From the CLI, run `selfgraph retrieve QUERY` (`--context-only` prints just the
 context). The MCP tool is `retrieve`. To walk from an entity you already know
 instead of a query, see [Navigating the graph](#navigating-the-graph).
+
+An empty namespace returns `reason="empty_graph"`. A populated namespace whose
+entities did not match the query returns `reason="no_seeds_matched"`.
+`no_visible_context` means seeds were selected but no context survived the read's
+visibility and context limits. `search` also returns a nullable `reason`: it uses
+`empty_graph` for an empty namespace and `no_matches` when its filters or query
+match no hits. A namespace with only sources or decisions is populated.
+### Entity references in result items
+
+Use `item.entity` on `RetrievalSeed`, `SearchHit`, `Neighbor`, `EntityMatch`, and
+`PathStep`. Seeds returned by `retrieve` carry the full entity. A manually
+constructed id-only seed may leave `entity` as `None` (`null` in TypeScript).
+`SearchHit.entity` is present for entity hits and `None` for passage hits.
+Neighbors, entity matches, and path steps always carry the full entity.
+The existing seed `id` and entity-hit `id` remain back-compatible aliases for
+`entity.id`; a passage hit's `id` still names its passage.
 
 ## Context format
 
@@ -98,6 +115,14 @@ await graph.retrieve(
 These raise `ValidationError`: an empty `query` (`query cannot be empty`),
 both or neither of `query` and `entity_ids`, a negative `depth`, or a `k`,
 `max_nodes`, or `budget_tokens` below 1.
+
+## Which one do I want: neighbors or retrieve from entity ids?
+
+Use `graph.neighbors` to inspect a known entity's surroundings, with direction
+and relation-type filters, distances, and the relations walked. Use
+`graph.retrieve(entity_ids=[...])` to start from one or more known entities and
+build token-budgeted answer context, including passages, preferences, and
+decisions. The TypeScript form is `graph.retrieve(null, { entity_ids: [...] })`.
 
 ## From entity ids
 
@@ -229,6 +254,21 @@ await graph.retrieve("where does Ann live", rerank="lexical")
 - A `reranker=` object has an async `score(query, texts)` that returns one
   finite number per text, higher first. The graph then reranks with it unless
   `rerank=` names a tier.
+
+## Which one do I want: identity lookup or ranked search?
+
+Use `graph.entities.find` when you have a name, alias, or external id and want
+its identity matches. Name matching ignores case; `fuzzy=True` also allows
+similar names. Use `graph.search` for ranked relevance to a phrase such as
+`who leads payments`. Search hits cover entities and source passages only;
+relations, preferences, and decisions are not search hit kinds.
+
+## Which one do I want: search or retrieve?
+
+Use `graph.search` to inspect ranked entity and passage hits and their scores.
+Use `graph.retrieve` to seed a graph walk and assemble budgeted context with
+relations, preferences, decisions, entities, and source passages for an answer.
+Search stops at the hits; retrieve follows connections from its seeds.
 
 ## Search
 

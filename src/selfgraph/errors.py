@@ -14,6 +14,7 @@ __all__ = [
     "NotFoundError",
     "ConflictError",
     "ExtractionError",
+    "SetupError",
     "PromptTemplateError",
     "StoreError",
     "TransientError",
@@ -413,6 +414,10 @@ class ConflictError(SelfGraphError):
         self.object_type = object_type
         self.object_id = object_id
         super().__init__(f"{object_type} {object_id!r} already exists")
+
+
+class SetupError(SelfGraphError):
+    code: ErrorCode = "missing_package"
 
 
 class ExtractionError(SelfGraphError):

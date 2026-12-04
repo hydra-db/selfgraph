@@ -288,6 +288,12 @@ here a pair at a time.
 
 ## Looking up entities
 
+### Which one do I want: find or search?
+
+Use `entities.find` for identity lookup by name, alias, or external id. Use
+[`graph.search`](retrieval.md#search) for ranked relevance across entities and
+source passages. A role phrase is a search query; a known name is a lookup.
+
 `entities.find(name, type=None, fuzzy=False, limit=10)` turns a name into the
 entity ids it could mean, by the same rules `DefaultResolver` merges with, so a
 lookup and a merge agree.

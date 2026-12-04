@@ -46,7 +46,6 @@ from .errors import (
 )
 from .extraction.prompts import check_prompts
 from .ids import _MAX_JSON_DEPTH, MAX_SAFE_INTEGER, _require_clean_json, _require_namespace, _unstorable
-from .llm.base import check_llm_config
 from .models import (
     LLM_CONCURRENCY,
     LLM_TIMEOUT,
@@ -685,9 +684,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     _llm_concurrency(settings.llm_concurrency)
     read_only = _read_only(settings.read_only)
     llm = _build_llm(settings)
-    if llm is not None:
-        check_llm_config(llm)
-    else:
+    if llm is None:
         level = settings.level or "balanced"
         cap = settings.max_tier or "max"
         if level == "max" and cap == "max":

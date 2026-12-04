@@ -9,6 +9,7 @@ from ..errors import (
     _DANGLING,
     KEY_SOURCES,
     ExtractionError,
+    SetupError,
     ValidationError,
     error_reason,
     mask_uri,
@@ -16,7 +17,7 @@ from ..errors import (
     setting_hint,
 )
 from ..ids import type_name
-from ..models import LLMConfig, as_input, did_you_mean, suggest_key
+from ..models import _KNOWN_PROVIDERS, LLMConfig, as_input, did_you_mean, suggest_key
 from ..protocols import LLMClient
 
 __all__ = ["build_llm_client", "resolve_llm", "summarize_error"]
@@ -140,17 +141,14 @@ def _require_provider(provider: str, known: list[str]) -> None:
         return
     hint = did_you_mean(suggest_key(name, sorted(known), 1 if len(name) < 5 else 2))
     raise ValidationError(
-        f"unknown LLM provider {provider!r}: use a litellm provider such as anthropic, openai, gemini, or ollama, "
-        f"or openai with base_url for an OpenAI-compatible endpoint{hint}",
+        f"unknown LLM provider {provider!r}: use a supported provider{hint}",
         code="invalid_setting",
         field="provider",
     )
 
 
 def check_llm_config(config: LLMConfig) -> None:
-    """Reject an LLM config whose provider litellm does not route to, the check building the client runs.
-
-    Without litellm installed the check is skipped, since building the client reports the missing package.
+    """Validate the configured provider before building a client.
 
     @param config (LLMConfig): the LLM settings.
     @return (None): nothing; raises ValidationError on an unknown provider.
@@ -158,8 +156,9 @@ def check_llm_config(config: LLMConfig) -> None:
     try:
         import litellm
     except ImportError:
-        return
-    _require_provider(config.provider, [str(getattr(p, "value", p)) for p in litellm.provider_list])
+        _require_provider(config.provider, sorted(_KNOWN_PROVIDERS))
+    else:
+        _require_provider(config.provider, [str(getattr(p, "value", p)) for p in litellm.provider_list])
 
 
 class _UnifiedLLMClient:
@@ -169,7 +168,7 @@ class _UnifiedLLMClient:
             import litellm
             from litellm import acompletion
         except ImportError as exc:  # pragma: no cover
-            raise ExtractionError(
+            raise SetupError(
                 "an LLM needs the 'instructor' and 'litellm' packages; pip install \"selfgraph[llm]\"",
                 code="missing_package",
             ) from exc

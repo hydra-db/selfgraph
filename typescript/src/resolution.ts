@@ -75,7 +75,8 @@ const LLM_SYSTEM =
   "You decide whether two mentions name the same real-world entity. Answer same=true only when you are " +
   "confident they are the same entity; different entities with similar names are not the same.";
 
-const SameEntity = z.object({ same: z.boolean() });
+export const SameEntity = z.object({ same: z.boolean() });
+export type SameEntity = z.output<typeof SameEntity>;
 
 export interface ResolutionDecision {
   target_id?: string | null;
@@ -873,6 +874,7 @@ function viewOf(ent: ParsedEntityInput, eid: string, etype: string, ename: strin
     aliases: ops.aliasList(ename, ent.aliases),
     external_ids: { ...ent.external_ids },
     properties: { ...ent.properties },
+    warnings: [],
     source_count: 0,
     created_at: at,
     updated_at: at,

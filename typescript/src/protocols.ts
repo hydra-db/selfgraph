@@ -52,6 +52,8 @@ export interface LLMClient {
   /**
    * Return structured output for one prompt. Extraction calls this once per pass for each chunk (entities, relations, preferences, decisions), each with a different output schema, so the reply must match the schema it is given; a mismatch throws ExtractionError naming the pass.
    *
+   * See also the public EntitiesOut, RelationsOut, PreferencesOut, and DecisionsOut extraction models, SameEntity for entity resolution, and Verdict for contradiction judging.
+   *
    * @param args ({ system: string; user: string; output: z.ZodType<T> }): the system prompt, the user prompt, and the zod schema the reply must parse with, such as one with a "relations" array.
    * @return (T): a value the output schema accepts.
    */
