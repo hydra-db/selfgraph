@@ -35,6 +35,7 @@ import {
   surfaceHint,
 } from "../../src/errors.js";
 import { assembleExtraction, lenientTime, type RawPreference } from "../../src/extraction/extractor.js";
+import { DEFAULT_PROMPTS } from "../../src/extraction/prompts.js";
 import type {
   DuplicateEntitiesOptions,
   EntityMatch,
@@ -866,6 +867,7 @@ export function schemaWarnings(): {
   shared_terms: string[][];
   greek_tokens: string[][];
   error_hints: Record<string, string>;
+  extraction_prompts: typeof DEFAULT_PROMPTS;
   datetime_errors: string[];
   falkor_credentials: unknown[];
   llm_prefix_errors: unknown[];
@@ -1109,6 +1111,7 @@ export function schemaWarnings(): {
     llm_setting_errors: llmSettingErrors(),
     mcp_read_only: mcpReadOnly(),
     error_hints: HINTS,
+    extraction_prompts: DEFAULT_PROMPTS,
     datetime_errors: ["0001-01-01T00:00:00+01:00", "9999-12-31T23:00:00-02:00"].map((text) => {
       try {
         parseTime(text, "event_time");

@@ -3,8 +3,8 @@
 Every capability is a ladder of tiers, from light to powerful. One option,
 `level`, sets them all. You can still set any one capability yourself.
 
-The default is the strongest tier that is free and deterministic. Anything that
-calls an LLM or an embedder is opt-in.
+The default level is `balanced`. Its default tiers are free and deterministic.
+See the [naming glossary](naming.md) for level and tier names.
 
 ```python
 graph = SelfGraph(store=store)                                # level="balanced"
@@ -78,6 +78,9 @@ graph = SelfGraph(store=store, llm=llm, level="max", max_tier="balanced")
 | `light` | `regex` | `exact` | `supersede` | `bm25` | `lexical` |
 | `balanced` | `spacy` | `fuzzy` | `supersede` | `synonyms` | `lexical` |
 | `max` (default) | `llm` | `llm` | `llm` | `embeddings` | `embeddings` |
+
+With `level="balanced"`, resolution defaults to `default`. The `balanced` cost
+cap also permits `resolver="fuzzy"` when explicitly selected.
 
 `max_tier="balanced"` guarantees no LLM or embedder call from the built-in
 tiers. A custom `extractor=`, resolver, or `reranker=` object is yours and is not capped.

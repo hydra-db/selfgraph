@@ -17,25 +17,22 @@ Without a schema, any name is accepted.
 
 ## Defining one
 
-Pass a `Schema`, or a dict with the same shape, to the graph or to one insert.
+Pass a `Schema`, or a dictionary with the same shape, to the graph or to one
+insert. The [naming glossary](naming.md) lists the keys for each surface.
 
-```python
-from selfgraph import Schema, SelfGraph
-
-schema = Schema(
-    entities=[
+```json
+{
+    "entities": [
         {"name": "Person", "aliases": ["user"],
-         "properties": [{"name": "age", "type": "integer", "required": True}]},
+         "properties": [{"name": "age", "type": "integer", "required": true}]},
         {"name": "Manager", "parent": "Person"},
-        {"name": "Company", "aliases": ["org"]},
+        {"name": "Company", "aliases": ["org"], "synonyms": ["employer"]}
     ],
-    relations=[
+    "relations": [
         {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1},
-         "to": {"types": ["Company"], "min_count": 1}},
-    ],
-)
-
-graph = SelfGraph(store=store, schema=schema)
+         "to": {"types": ["Company"], "min_count": 1}}
+    ]
+}
 ```
 
 `graph.schema` returns the graph-level schema, or `None`.
@@ -48,26 +45,28 @@ flags but without the relative form.
 properties, including required ones. Endpoint checks follow the parent chain, so
 a `Manager` satisfies an endpoint that wants a `Person`.
 
-**Aliases.** A type or relation alias is rewritten to the schema name before the
-id is derived. This applies on insert and in `entities.create` and
+**Type aliases.** A type alias is rewritten to the schema name before the ID
+is derived. This applies on insert and in `entities.create` and
 `relations.create`.
 
 - An entity typed `org` is stored as `Company` with a `company:` id.
 - A relation typed `employed by`, an alias of `WORKS_AT`, is stored as
   `WORKS_AT`.
 - References in the same insert may use `org:acme` or `company:acme`. An
-  explicit id in alias form is rewritten the same way (see
-  [Ids](resources.md#ids)).
+  explicit ID using a type alias is rewritten the same way. See [IDs](resources.md#ids).
 - Entity types match names and aliases ignoring case, and an exact match wins, so
   `person` becomes `Person`. Relation types match after UPPER_SNAKE
   normalization.
-- Entity aliases are listed in the extraction prompt. Relation aliases are not.
+- The extraction prompt lists type aliases for entity types.
+
+**Ontology synonyms.** Add `synonyms` to a schema type or definition to match
+question terms such as `employer` to `Company`. See [retrieval seeds](retrieval.md#seeding-tiers).
 
 **Endpoints.** A schema relation names its endpoints `from` and `to`. A stored
 relation uses `from_entity` and `to_entity`. In Python the field is `from_`, so
 serialize with `schema.model_dump(by_alias=True)` (or
-`model_dump_json(by_alias=True)`) to get the `from` key. A plain `model_dump()`
-writes `from_`, which a schema rejects as an unknown key.
+`model_dump_json(by_alias=True)`) to get the `from` key. Both SDKs accept the Python spelling `from_`
+when reading schema dictionaries.
 
 The `types` of an endpoint name entity types the same way entities do: by name or alias,
 ignoring case, with the parent chain followed. An entity typed `Company` matches an
@@ -85,8 +84,8 @@ first problem by its path:
 | Problem | Message |
 |---------|---------|
 | Two entity types with the same name, ignoring case | `entities[1].name: duplicate entity type 'Person'` |
-| An entity alias that is another type's name or alias, ignoring case | `entities[1].aliases[0]: 'Person' is already a name or alias of entity type 'Person'` |
-| A relation alias that names another relation after normalization | `relations[1].aliases[0]: 'works at' is already a name or alias of relation type 'WORKS_AT'` |
+| An entity type alias that is another type's name or alias, ignoring case | `entities[1].aliases[0]: 'Person' is already a name or alias of entity type 'Person'` |
+| A relation type alias that names another relation after normalization | `relations[1].aliases[0]: 'works at' is already a name or alias of relation type 'WORKS_AT'` |
 | A `parent` that is no entity type name or alias | `entities[1].parent: unknown type 'X'` |
 | A `parent` chain that loops back | `entities[0].parent: parent cycle 'A' -> 'B' -> 'A'` |
 | An endpoint type that is no entity type name or alias, in a schema with entities | `relations[0].to.types[1]: unknown type 'B'` |
@@ -199,7 +198,7 @@ An empty schema reports nothing.
 
 - `from.max_count` caps the relations of a type leaving one entity.
 - `to.max_count` caps those arriving at one entity.
-- Relation aliases count toward their canonical type.
+- Relation type aliases count toward their canonical type.
 - Conflicts within one insert are resolved in input order.
 - Conflicts key on entity ids. `Acme Corp` and `Acme Inc` share `company:acme`.
   A `Manager` `Ann` beside a `Person` `Ann` is a different entity unless a
