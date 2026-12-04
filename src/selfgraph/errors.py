@@ -14,6 +14,7 @@ __all__ = [
     "NotFoundError",
     "ConflictError",
     "ExtractionError",
+    "SetupError",
     "PromptTemplateError",
     "StoreError",
     "TransientError",
@@ -24,6 +25,7 @@ __all__ = [
 ErrorCode = Literal[
     "invalid_argument",
     "unknown_key",
+    "credential_in_project",
     "invalid_setting",
     "llm_required",
     "embedder_required",
@@ -57,6 +59,9 @@ ErrorCode = Literal[
     "store_auth_failed",
     "database_not_found",
     "wrong_engine",
+    "read_only_store",
+    "unsupported_read",
+    "graph_unavailable",
     "write_too_large",
     "write_conflict",
     "store_busy",
@@ -72,6 +77,10 @@ HINTS: dict[ErrorCode, str] = {
         "The call does not accept the key or option named in the message. Rename it to the `did you mean` "
         "suggestion when present; otherwise check the accepted keys for that call. Preserve the intended "
         "value."
+    ),
+    "credential_in_project": (
+        "Keep raw credentials out of project files. Reference the LLM key with --llm-api-key-env NAME, "
+        "or use --global for a private user config."
     ),
     "invalid_setting": (
         "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the "
@@ -200,6 +209,18 @@ HINTS: dict[ErrorCode, str] = {
     "wrong_engine": (
         "The server does not match the configured store backend. Check which engine is running at the "
         "configured host and port, then correct the `store` setting or server address before reconnecting."
+    ),
+    "read_only_store": (
+        "This store reads tables that the application owns, so it refuses every write. Change the rows through "
+        "the application; the next read sees them."
+    ),
+    "unsupported_read": (
+        "This store reads rows only by id, by a name match, or by a walk from known rows. Use retrieve, "
+        "entities.get, neighbors, or find_path instead of a call that lists every row or runs Cypher."
+    ),
+    "graph_unavailable": (
+        "The pg_hydradb graph is not registered, is paused, or this login cannot read its tables. Do what the "
+        "message says, or ask the database owner to register the graph, refresh it, or grant SELECT."
     ),
     "write_too_large": (
         "A single node or edge row is larger than HydraDB accepts in one message. Split large property values "
@@ -415,6 +436,10 @@ class ConflictError(SelfGraphError):
         super().__init__(f"{object_type} {object_id!r} already exists")
 
 
+class SetupError(SelfGraphError):
+    code: ErrorCode = "missing_package"
+
+
 class ExtractionError(SelfGraphError):
     code: ErrorCode = "extraction_failed"
 
@@ -463,6 +488,37 @@ def needs_llm(what: str) -> ValidationError:
     @return (ValidationError): the error, with code llm_required.
     """
     return ValidationError(f"{what} needs an LLM: {LLM_HINT}", code="llm_required")
+
+
+def read_only_store(call: str) -> StoreError:
+    """The error for a write on a store that reads tables it does not own.
+
+    @param call (str): the refused primitive, such as "upsert_node".
+    @return (StoreError): the error, with code read_only_store.
+    """
+    return StoreError(f"the postgres store is read-only and refuses {call}", code="read_only_store")
+
+
+def unsupported_read(what: str) -> StoreError:
+    """The error for a read that a store which reads only by id, name, or walk cannot serve.
+
+    @param what (str): the refused read, such as "list every entity".
+    @return (StoreError): the error, with code unsupported_read.
+    """
+    return StoreError(
+        f"the postgres store cannot {what}; it reads rows only by id, by name, or by a walk from known rows",
+        code="unsupported_read",
+    )
+
+
+def graph_unavailable(graph: str, reason: str) -> StoreError:
+    """The error for a pg_hydradb graph that is missing, paused, or unreadable.
+
+    @param graph (str): the graph name.
+    @param reason (str): what is wrong and how to fix it.
+    @return (StoreError): the error, with code graph_unavailable.
+    """
+    return StoreError(f"pg_hydradb graph {graph!r} {reason}", code="graph_unavailable", field="graph")
 
 
 def internal_error(exc: BaseException, *uris: str | None) -> InternalError:

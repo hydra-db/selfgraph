@@ -44,14 +44,15 @@ class Embedder:
         return [[1.0, 0.0] if "feline" in t or "Cat" in t else [0.0, 1.0] for t in texts]
 
 
-def test_levels_set_every_default_and_reject_unknown_names():
+def test_levels_set_every_default_and_reject_unknown_names(monkeypatch):
+    monkeypatch.setattr("selfgraph.extraction.basic._nlp", lambda: None)
     assert fresh_graph("tier").tiers == {
         "level": "balanced",
         "max_tier": "max",
-        "extraction": "spacy",
+        "extraction": "regex",
         "resolution": "default",
         "contradiction": "warn",
-        "seeds": "synonyms",
+        "seeds": "bm25",
         "traversal": "bfs",
         "rerank": "off",
     }
@@ -59,7 +60,7 @@ def test_levels_set_every_default_and_reject_unknown_names():
     assert (light["extraction"], light["resolution"], light["seeds"]) == ("regex", "exact", "bm25")
     top = fresh_graph("tier", level="max", llm=Judge()).tiers
     assert (top["extraction"], top["resolution"], top["contradiction"]) == ("llm", "llm", "llm")
-    assert (top["seeds"], top["traversal"]) == ("synonyms", "ppr")
+    assert (top["seeds"], top["traversal"]) == ("bm25", "ppr")
     assert fresh_graph("tier", level="max", llm=Judge(), embedder=Embedder()).tiers["seeds"] == "embeddings"
     with pytest.raises(ValidationError, match="level must be one of light, balanced, max"):
         fresh_graph("tier", level="heavy")
@@ -79,10 +80,11 @@ def test_an_llm_turns_on_extraction_only_and_an_explicit_option_wins():
     assert fresh_graph("tier", level="light", resolver="fuzzy").tiers["resolution"] == "fuzzy"
 
 
-def test_max_tier_caps_graph_and_per_call_options():
+def test_max_tier_caps_graph_and_per_call_options(monkeypatch):
+    monkeypatch.setattr("selfgraph.extraction.basic._nlp", lambda: None)
     g = fresh_graph("tier", llm=Judge(), level="max", max_tier="balanced")
-    assert g.tiers["extraction"] == "spacy"
-    assert (g.tiers["resolution"], g.tiers["contradiction"], g.tiers["seeds"]) == ("fuzzy", "supersede", "synonyms")
+    assert g.tiers["extraction"] == "regex"
+    assert (g.tiers["resolution"], g.tiers["contradiction"], g.tiers["seeds"]) == ("fuzzy", "supersede", "bm25")
     res = run(g.insert.facts({"entities": [BOB]}, resolver="llm", contradiction="llm"))
     assert res.tiers == {"resolution": "fuzzy", "contradiction": "supersede"}
     quiet = fresh_graph("tier", level="max", max_tier="balanced", resolver="llm", contradiction="llm")

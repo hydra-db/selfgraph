@@ -200,7 +200,7 @@ def test_update_clears_named_fields_and_unlinks_cleared_references():
     with pytest.raises(ValidationError, match="cannot clear 'title'"):
         run(g.decisions.update(dec.id, clear=["title"]))
     out = run(g.decisions.update(dec.id, clear=["summary"], rationale=None, event_time="2024-03-01T00:00:00Z"))
-    assert (out.summary, out.rationale, out.title) == (None, None, "Pick a vendor")
+    assert (out.summary, out.rationale, out.title) == (None, "r", "Pick a vendor")
     assert out.event_time.isoformat() == "2024-03-01T00:00:00+00:00"
     clear = ["actor_entity", "outcome_entity", "alternative_entities", "steps"]
     out = run(g.decisions.update(dec.id, clear=clear))

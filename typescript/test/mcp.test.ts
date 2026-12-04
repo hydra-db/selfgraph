@@ -30,11 +30,11 @@ const READS = ["MATCH (n) RETURN n.set AS x;", "RETURN 1; MATCH (n) RETURN n"];
 
 const TOOL_NAMES =
   `certify_relation check_answerable check_citations check_readiness code_impact create_decision create_entity create_preference
-  create_relation delete_decision delete_entity delete_preference delete_relation entity_evidence entity_merges
+  create_relation delete_decision delete_entity delete_preference delete_relation draft_schema_from_tables entity_evidence entity_merges
   find_entities find_path get_decision get_entity get_preference get_relation get_schema graph_diff index_code insert_facts insert_text
   list_decisions list_entities list_namespaces list_preferences list_relations maintenance_decay maintenance_dedupe_relations maintenance_duplicate_entities
   maintenance_migrate_attributes maintenance_prune maintenance_rename_type merge_entities neighbors preference_versions relation_evidence relation_versions retrieve run_cypher search suggest_schema sync_folder uncertify_relation unmerge_entity
-  update_decision update_entity update_preference update_relation use_namespace`.split(/\s+/);
+  update_decision update_entity update_preference update_relation upsert_facts upsert_text use_namespace`.split(/\s+/);
 
 const uri = tempKuzu("selfgraph-mcp-");
 afterAll(close);
@@ -363,9 +363,14 @@ describe("MCP tools over Kuzu", () => {
     const decArgs = { title: "Join Acme", steps: [rel.id], summary: "s", rationale: "r", event_time: "2020-06-01" };
     const dec = await mcpOk("create_decision", decArgs);
     expect(dec.event_time).toMatch(/^2020-06-01/);
-    const kept = await mcpOk("update_decision", { id: dec.id, title: "Join Acme Inc" });
+    const kept = await mcpOk("update_decision", {
+      id: dec.id,
+      title: "Join Acme Inc",
+      summary: null,
+      event_time: null,
+    });
     expect([kept.summary, kept.rationale, kept.event_time.slice(0, 10)]).toEqual(["s", "r", "2020-06-01"]);
-    const cleared = await mcpOk("update_decision", { id: dec.id, summary: null, event_time: null });
+    const cleared = await mcpOk("update_decision", { id: dec.id, clear: ["summary", "event_time"] });
     expect([cleared.summary, cleared.rationale, cleared.event_time]).toEqual([null, "r", null]);
     expect((await mcpOk<{ steps: unknown[] }>("update_decision", { id: dec.id, steps: [] })).steps).toEqual([]);
     await mcpOk("update_decision", { id: dec.id, steps: [rel.id], rationale: "r2" });
@@ -564,7 +569,7 @@ describe("MCP tools over Kuzu", () => {
     expect(await invalid("find_entities", { name: "ann", limit: 0 })).toContain("limit");
   });
 
-  it("lists 54 tools over a transport and reports bad arguments as path: message lines", async () => {
+  it("lists 57 tools over a transport and reports bad arguments as path: message lines", async () => {
     await configure();
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");

@@ -6,6 +6,8 @@ export const HINTS = {
     "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range; for times, use an ISO 8601 value such as `2024-01-02T03:04:05Z` within years 1 to 9999.",
   unknown_key:
     "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
+  credential_in_project:
+    "Keep raw credentials out of project files. Reference the LLM key with --llm-api-key-env NAME, or use --global for a private user config.",
   invalid_setting:
     "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.",
   llm_required:
@@ -67,6 +69,12 @@ export const HINTS = {
     "The database named in the connection settings does not exist on the server. Correct the database name, or ask the user to create that database, then reconnect.",
   wrong_engine:
     "The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.",
+  read_only_store:
+    "This store reads tables that the application owns, so it refuses every write. Change the rows through the application; the next read sees them.",
+  unsupported_read:
+    "This store reads rows only by id, by a name match, or by a walk from known rows. Use retrieve, entities.get, neighbors, or find_path instead of a call that lists every row or runs Cypher.",
+  graph_unavailable:
+    "The pg_hydradb graph is not registered, is paused, or this login cannot read its tables. Do what the message says, or ask the database owner to register the graph, refresh it, or grant SELECT.",
   write_too_large:
     "A single node or edge row is larger than HydraDB accepts in one message. Split large property values or text. Do not cut data without asking the user.",
   write_conflict:
@@ -261,6 +269,10 @@ export class ConflictError extends ObjectError {
   }
 }
 
+export class SetupError extends SelfGraphError {
+  static override readonly code: ErrorCode = "missing_package";
+}
+
 export class ExtractionError extends SelfGraphError {
   static override readonly code: ErrorCode = "extraction_failed";
 }
@@ -298,6 +310,40 @@ export const STORE_KUZU_HINT = 'pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)';
 export const OTHER_ENGINE_HINT = 'pass store: "neo4j" (or store: "memgraph")';
 export const DECAY_HINT = "run maintenance.decay({ dry_run: false }) first";
 export const KEY_SOURCES = "api_key in the llm config (or SELFGRAPH_LLM_API_KEY)";
+
+/**
+ * The error for a write on a store that reads tables it does not own.
+ *
+ * @param call (string): the refused primitive, such as "upsertNode".
+ * @return (StoreError): the error, with code read_only_store.
+ */
+export function readOnlyStore(call: string): StoreError {
+  return new StoreError(`the postgres store is read-only and refuses ${call}`, { code: "read_only_store" });
+}
+
+/**
+ * The error for a read that a store which reads only by id, name, or walk cannot serve.
+ *
+ * @param what (string): the refused read, such as "list every entity".
+ * @return (StoreError): the error, with code unsupported_read.
+ */
+export function unsupportedRead(what: string): StoreError {
+  return new StoreError(
+    `the postgres store cannot ${what}; it reads rows only by id, by name, or by a walk from known rows`,
+    { code: "unsupported_read" },
+  );
+}
+
+/**
+ * The error for a pg_hydradb graph that is missing, paused, or unreadable.
+ *
+ * @param graph (string): the graph name.
+ * @param reason (string): what is wrong and how to fix it.
+ * @return (StoreError): the error, with code graph_unavailable.
+ */
+export function graphUnavailable(graph: string, reason: string): StoreError {
+  return new StoreError(`pg_hydradb graph ${pyRepr(graph)} ${reason}`, { code: "graph_unavailable", field: "graph" });
+}
 
 /**
  * The error for a feature that needs an LLM when none is configured.

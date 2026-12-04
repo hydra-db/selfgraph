@@ -175,6 +175,7 @@ export class SelfGraph {
   readonly decisions: Decisions;
   readonly maintenance: Maintenance;
   readonly insert: Insert;
+  readonly content: Insert;
   readonly code: Code;
   readonly schema: ParsedSchema | null;
   private readonly graph: GraphAccess;
@@ -215,7 +216,7 @@ export class SelfGraph {
     else if (extractor === null) extraction = llm !== null ? "llm" : preset.extraction;
     if (extraction !== null) extraction = clamp("extraction", extraction, maxTier);
     if (extraction === "llm" && llm === null) throw needsLlm("extraction 'llm'");
-    this.extraction = extraction === "spacy" ? "regex" : extraction;
+    this.extraction = extractor !== null ? null : extraction === "spacy" ? "regex" : extraction;
     const seeds = options.seeds ?? (embedder !== null || preset.seeds !== "embeddings" ? preset.seeds : "synonyms");
     const seeding = seedTier(seeds, embedder, maxTier);
     const rerank =
@@ -261,6 +262,7 @@ export class SelfGraph {
       prompts,
       extractor,
     });
+    this.content = this.insert;
     this.code = new Code(this.graph, this.insert);
   }
 
@@ -276,7 +278,7 @@ export class SelfGraph {
       extraction: this.extraction ?? "custom",
       resolution: this.resolution,
       contradiction: this.graph.contradiction,
-      seeds: this.graph.tiers.seeds,
+      seeds: this.graph.tiers.seeds === "synonyms" && this.graph.schema === null ? "bm25" : this.graph.tiers.seeds,
       traversal: this.graph.tiers.strategy,
       rerank: this.graph.tiers.rerank,
     };
@@ -473,7 +475,7 @@ export class SelfGraph {
   /**
    * Report whether the graph can answer: the store is reachable and the namespace holds entities, with counts and lint (orphan entities, relations without evidence, decisions with a retired step, off-schema types, unresolved placeholders).
    *
-   * An unreachable store is reported, not thrown. This reads every item in the namespace and writes nothing.
+   * An unreachable store is reported, not thrown. This reads every item in the namespace and writes nothing. A store that refuses to read every item (unsupported_read) is reported ready and reachable, with no counts.
    *
    * @return (Readiness): ready, reachable, any connection error, the counts, and the lint issues.
    */
@@ -486,10 +488,11 @@ export class SelfGraph {
       [counts, lint] = await this.graph.read((store, ns) => inspect(store, ns, this.schema));
     } catch (exc) {
       if (!(exc instanceof StoreError)) throw exc;
+      const scans = exc.code === "unsupported_read";
       return {
-        ready: false,
+        ready: scans,
         ...base,
-        reachable: false,
+        reachable: scans,
         error: exc.message,
         has_schema: hasSchema,
         counts: {},

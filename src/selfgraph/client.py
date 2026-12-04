@@ -11,7 +11,7 @@ from typing import Any
 from . import _ops, tiers
 from ._cypher_guard import check_cypher_limits
 from ._diff import about_entity, decode_diff_cursor, graph_diff, page
-from ._execution import _store_call
+from ._execution import _WRITE_WARNINGS, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import inspect, scan_entities, scan_relations
 from ._serde import L_EVIDENCE, L_TRACE, aware, decode_evidence, now
@@ -231,6 +231,7 @@ class SelfGraph:
         self.decisions = Decisions(self)
         self.maintenance = Maintenance(self)
         self.insert = Insert(self)
+        self.content = self.insert
         self.code = Code(self)
 
     @property
@@ -247,13 +248,18 @@ class SelfGraph:
 
         @return (dict[str, str]): the level, the cap, and each capability's default tier.
         """
+        extraction = "custom" if self._extractor is not None else self._extraction or "custom"
+        if extraction == "spacy":
+            from .extraction.basic import _nlp
+
+            extraction = "regex" if _nlp() is None else "spacy"
         return {
             "level": self._level,
             "max_tier": self._max_tier,
-            "extraction": self._extraction or "custom",
+            "extraction": extraction,
             "resolution": self._resolver_tier,
             "contradiction": self._contradiction,
-            "seeds": self._seeds,
+            "seeds": "bm25" if self._seeds == "synonyms" and self._schema is None else self._seeds,
             "traversal": self._strategy,
             "rerank": self._rerank,
         }
@@ -744,7 +750,8 @@ class SelfGraph:
         and lint (orphan entities, relations without evidence, decisions with a retired step, off-schema types,
         unresolved placeholders).
 
-        An unreachable store is reported, not raised. This reads every item in the namespace and writes nothing.
+        An unreachable store is reported, not raised. This reads every item in the namespace and writes nothing. A store
+        that refuses to read every item (unsupported_read) is reported ready and reachable, with no counts.
 
         @return (Readiness): ready, reachable, any connection error, the counts, and the lint issues.
         """
@@ -757,7 +764,8 @@ class SelfGraph:
             reader = await self._reader()
             counts, issues = await inspect(reader, self.namespace, self._schema)
         except StoreError as exc:
-            return Readiness(ready=False, reachable=False, error=str(exc), **fields)
+            scans = exc.code == "unsupported_read"
+            return Readiness(ready=scans, reachable=scans, error=str(exc), **fields)
         return Readiness(ready=counts["entities"] > 0, reachable=True, counts=counts, lint=issues, **fields)
 
     @_store_call
@@ -860,7 +868,21 @@ class SelfGraph:
         @param op (Callable[..., Awaitable[Any]]): an _ops write taking (tx, namespace, ...).
         @return (Any): the op's result.
         """
-        return await self._in_tx(lambda tx: op(tx, self.namespace, *args, **kwargs))
+
+        async def write(tx: Any) -> Any:
+            """Collect warnings for one write attempt. @param tx (Any): transaction. @return (Any): write result."""
+            found: list[InsertWarning] = []
+            token = _WRITE_WARNINGS.set(found)
+            try:
+                result = await op(tx, self.namespace, *args, **kwargs)
+                for record in result if isinstance(result, list) else [result]:
+                    if hasattr(record, "warnings"):
+                        record.warnings.extend(w for w in found if w not in record.warnings)
+                return result
+            finally:
+                _WRITE_WARNINGS.reset(token)
+
+        return await self._in_tx(write)
 
     async def _schema_check(self, runner: Any, facts: Extraction, before: Extraction | None = None) -> None:
         """Check a single entity or relation write against the graph schema, logging warnings in warn mode.
@@ -926,7 +948,8 @@ class SelfGraph:
                 found.extend(await judgment(rel.created_at))
             return rel
 
-        rel = await self._in_tx(create)
+        rel = await self._write(lambda tx, ns: create(tx))
+        rel.warnings.extend(found)
         log_schema_warnings(found)
         return rel
 

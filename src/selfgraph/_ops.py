@@ -89,7 +89,7 @@ _NO_DELETES = {
     "restored_relations": 0,
 }
 _ENTITY_UPDATE_FIELDS = ("type", "name", "aliases", "external_ids", "properties", "remove_aliases", "remove_properties")
-_RELATION_UPDATE_FIELDS = ("set_properties", "remove_properties", "event_time", "evidence")
+_RELATION_UPDATE_FIELDS = ("set_properties", "remove_properties", "clear", "event_time", "evidence")
 _DECISION_UPDATE_FIELDS = (
     "title",
     "steps",
@@ -3766,6 +3766,9 @@ async def update_relations(
         set_properties = _require_json_mapping("set_properties", change.get("set_properties"))
         remove = change.get("remove_properties", ())
         _require_list("remove_properties", remove)
+        clear = change.get("clear", ())
+        _require_list("clear", clear)
+        remove = [*remove, *clear]
         evidence = change.get("evidence")
         given = {
             "set_properties": set_properties,
@@ -5251,7 +5254,7 @@ async def create_trace(
 
 
 async def update_trace(runner: Any, ns: str, tid: str, *, clear: Iterable[str] = (), **fields: Any) -> DecisionTrace:
-    """Update a decision trace, rewriting its structure; an omitted field keeps its value and None clears it.
+    """Update a decision trace, rewriting its structure; omitted fields and None keep their values.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -5262,6 +5265,7 @@ async def update_trace(runner: Any, ns: str, tid: str, *, clear: Iterable[str] =
     @return (DecisionTrace): the updated trace.
     """
     check_options("decisions.update", fields, _DECISION_UPDATE_FIELDS)
+    fields = {key: value for key, value in fields.items() if value is not None}
     for field in _require_clear("decisions.update", clear, DECISION_CLEARABLE, fields):
         fields[field] = [] if field in ("alternative_entities", "steps") else None
     require_changes(fields)

@@ -155,10 +155,13 @@ def test_prune_dry_run_then_apply_matches_deleting_entities_one_by_one(caplog):
     one = fresh_graph("mt")
     _cascading(one)
     run(one.preferences.create("person:keep", "pick", "temp:y", about_entity="temp:x"))
-    counts = {}
+    counts = {"warnings": []}
     for eid in ("temp:x", "temp:y"):
         for key, value in run(one.entities.delete(eid)).model_dump().items():
-            counts[key] = counts.get(key, 0) + value
+            if key == "warnings":
+                assert value == []
+            else:
+                counts[key] = counts.get(key, 0) + value
     batched = fresh_graph("mt")
     uses, link = _cascading(batched)
     run(batched.preferences.create("person:keep", "pick", "temp:y", about_entity="temp:x"))
@@ -177,6 +180,7 @@ def test_prune_dry_run_then_apply_matches_deleting_entities_one_by_one(caplog):
     assert (done.entity_ids, done.relation_ids) == (plan.entity_ids, plan.relation_ids)
     assert done.deleted.model_dump() == counts
     assert counts == {
+        "warnings": [],
         "deleted_entities": 2,
         "deleted_relation_versions": 3,
         "deleted_decisions": 1,

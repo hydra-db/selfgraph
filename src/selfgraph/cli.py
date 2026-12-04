@@ -16,7 +16,7 @@ from typing import Any, NoReturn, get_args
 from . import _ops
 from ._diagram import DIAGRAM_FORMATS, neighbors_dot, neighbors_mermaid
 from ._diff import timeline_view
-from ._install import AGENTS, apply_changes, apply_hooks, plan_hooks, plan_install, server_command
+from ._install import AGENTS, apply_changes, apply_hooks, install_llm, plan_hooks, plan_install, server_command
 from .citations import check_citations
 from .code._files import SKIPPED_NAMES
 from .code._remote import remote_name
@@ -90,12 +90,14 @@ _NEO4J_KEYS = ("node_types", "relationship_types", "patterns", "constraints", "n
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction")
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE), or null
 schema import [--from neo4j] FILE: convert a Neo4j graph schema
+schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection
 schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology
 schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types"""
 _USAGE_CODES = frozenset(
     {
         "invalid_argument",
         "unknown_key",
+        "credential_in_project",
         "invalid_setting",
         "llm_required",
         "embedder_required",
@@ -408,6 +410,10 @@ def _inserted(result: Any) -> Any:
         if w.code not in _LOGGED_WARNINGS:
             logging.getLogger("selfgraph").warning("%s: %s", w.code, w.message)
     return result
+
+
+async def _schema_from_tables(graph, args):
+    return Schema.from_tables(read_json(args.path, "path"))
 
 
 async def _schema_import(graph, args):
@@ -776,6 +782,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--llm-provider", {"help": "any litellm provider, e.g. anthropic, openai, ollama"}),
         ("--llm-model", {"help": "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider"}),
         ("--llm-api-key", {}),
+        ("--llm-api-key-env", {"help": "environment variable holding the LLM key"}),
         ("--llm-base-url", {}),
         ("--llm-timeout", {"help": "seconds to wait for each LLM call (default 120)"}),
         ("--llm-concurrency", {"help": "chunks to extract at once, each running four LLM calls (default 4)"}),
@@ -847,6 +854,14 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--remove", action="store_true", help="remove the selfgraph server, and the Claude Code skill")
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
+    llm = sub.add_parser("llm", help="configure LLM extraction").add_subparsers(dest="llm_action", required=True)
+    enable = llm.add_parser("enable", help="install the LLM extra and merge settings into existing agent entries")
+    enable.add_argument("model", help="provider/model")
+    enable.add_argument("agents", nargs="*", metavar="AGENT")
+    enable.add_argument("--api-key-env", default="SELFGRAPH_LLM_KEY", help="environment variable holding the key")
+    enable.add_argument("--global", dest="user", action="store_true")
+    enable.add_argument("--dry-run", action="store_true")
+    enable.set_defaults(func=None)
     sc = sub.add_parser(
         "schema",
         help="print the active schema, or import or export a Neo4j graph schema",
@@ -855,6 +870,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sc.set_defaults(func=_schema)
     sca = sc.add_subparsers(dest="schema_action")
+    st = sca.add_parser("from-tables", help="draft a schema from table metadata JSON, or '-' for stdin")
+    st.add_argument("path")
+    st.set_defaults(func=_schema_from_tables)
     si = sca.add_parser("import", help="convert a Neo4j graph schema JSON file, or '-' for stdin, and print it")
     si.add_argument("path")
     si.add_argument("--from", dest="source", choices=["neo4j"], default="neo4j", help="the source format (neo4j)")
@@ -1064,8 +1082,10 @@ def build_parser() -> argparse.ArgumentParser:
         func=lambda g, a: g.maintenance.duplicate_entities(type=a.type, threshold=a.threshold, limit=a.limit)
     )
 
-    ins = sub.add_parser("insert", help="insert text or facts").add_subparsers(dest="what", required=True)
-    it = ins.add_parser("text", help="extract facts from text (LLM if configured, else NER or regex)")
+    ins = sub.add_parser(
+        "upsert", aliases=["insert"], help="upsert text or facts; insert is a compatibility alias"
+    ).add_subparsers(dest="what", required=True)
+    it = ins.add_parser("text", help="extract and upsert facts from text (LLM if configured, else NER or regex)")
     it.add_argument("text", help="the text, or '-' for stdin")
     it.add_argument("--source-id")
     it.add_argument("--event-time", type=_time("event_time"), help=f"when the text's facts became true ({_ISO})")
@@ -1099,7 +1119,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     it.set_defaults(func=insert_text)
 
-    io = ins.add_parser("facts", help="insert ready facts (JSON file or '-' for stdin)")
+    io = ins.add_parser("facts", help="idempotently upsert ready facts (JSON file or '-' for stdin)")
     io.add_argument("path", help="the facts JSON file, or '-' to read it from stdin")
     io.add_argument("--source-id")
     io.add_argument(
@@ -1221,7 +1241,7 @@ def build_parser() -> argparse.ArgumentParser:
     ent = sub.add_parser(
         "entity", help="create/get/list/find/evidence/merges/merge/unmerge/update/delete entities"
     ).add_subparsers(dest="action", required=True)
-    ec = ent.add_parser("create", help="create an entity")
+    ec = ent.add_parser("create", help="create an entity; fail if its id exists, except a placeholder is filled")
     ec.add_argument("--name", required=True)
     ec.add_argument("--type", required=True)
     ec.add_argument("--id")
@@ -1299,7 +1319,9 @@ def build_parser() -> argparse.ArgumentParser:
     rel = sub.add_parser(
         "relation", help="create/get/list/versions/evidence/update/certify/delete relations"
     ).add_subparsers(dest="action", required=True)
-    rc = rel.add_parser("create", help="create a relation between two entities")
+    rc = rel.add_parser(
+        "create", help="create a relation; fail if its current id exists, except a retired relation is reasserted"
+    )
     rc.add_argument("from_entity", metavar="FROM")
     rc.add_argument("type", metavar="TYPE")
     rc.add_argument("to_entity", metavar="TO")
@@ -1378,7 +1400,7 @@ def build_parser() -> argparse.ArgumentParser:
     pref = sub.add_parser("preference", help="create/get/list/versions/update/delete preferences").add_subparsers(
         dest="action", required=True
     )
-    pc = pref.add_parser("create", help="create a preference of a subject for a value entity")
+    pc = pref.add_parser("create", help="create a preference; fail if its id exists")
     pc.add_argument("subject", help="subject entity id")
     pc.add_argument("key")
     pc.add_argument("value", help="value entity id (an existing entity, e.g. tool:hydradb)")
@@ -1443,7 +1465,7 @@ def build_parser() -> argparse.ArgumentParser:
     dec = sub.add_parser("decision", help="create/get/list/update/delete decision traces").add_subparsers(
         dest="action", required=True
     )
-    dc = dec.add_parser("create", help="record a decision trace over ordered relation steps")
+    dc = dec.add_parser("create", help="create a decision trace; fail if its id exists")
     dc.add_argument("title")
     dc.add_argument("--step", action="append", help="relation id, in order (repeatable; default no steps)")
     dc.add_argument("--id")
@@ -1606,6 +1628,36 @@ def _install(args: argparse.Namespace, settings: dict[str, str]) -> int:
     return 0
 
 
+def _enable_llm(args: argparse.Namespace, settings: dict[str, str]) -> int:
+    """Enable extraction. @param args (Namespace): flags. @param settings (dict): overrides. @return (int): status."""
+    provider, separator, model = args.model.partition("/")
+    if not provider or not separator or not model:
+        raise ValidationError("model must be provider/model", field="model")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.api_key_env):
+        raise ValidationError("api_key_env must be an environment variable name", field="api_key_env")
+    settings = {**settings, "llm_provider": provider, "llm_model": model, "llm_api_key_env": args.api_key_env}
+    command, server_args = server_command()
+    changes = plan_install(
+        args.agents,
+        user=args.user,
+        remove=False,
+        command=command,
+        args=server_args,
+        settings=settings,
+        cwd=Path.cwd(),
+        home=Path.home(),
+        existing_only=True,
+    )
+    if not changes:
+        raise ValidationError("no existing selfgraph entry; run selfgraph install AGENT first", field="agents")
+    preview = apply_changes(changes, dry_run=True)
+    print("\n".join(preview if args.dry_run else preview[:-1]), flush=True)
+    if not args.dry_run:
+        install_llm()
+        print("\n".join(apply_changes(changes, dry_run=False)), flush=True)
+    return 0
+
+
 def _code_hook(args: argparse.Namespace, settings: dict[str, str]) -> int:
     """Add or remove the git hooks that index code on commit, merge, and checkout, and print one line per hook.
 
@@ -1633,7 +1685,7 @@ async def _run_with_diagnostics(args: argparse.Namespace, settings: GraphSetting
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
     try:
-        if args.command in ("version", "check-citations"):
+        if args.command in ("version", "check-citations") or args.func is _schema_from_tables:
             return await dispatch(None, args)
         graph = build_graph(settings)
         try:
@@ -1685,6 +1737,8 @@ def main(argv: list[str] | None = None) -> int:
                 run_stdio(settings)
             return 0
         given = {key: v for key, v in flags.items() if v is not None and key not in ignored}
+        if args.command == "llm":
+            return _enable_llm(args, given)
         if args.command == "install":
             return _install(args, given)
         if args.command == "code" and args.action == "hook":

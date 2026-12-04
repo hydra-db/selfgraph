@@ -23,6 +23,8 @@ import {
   applyChanges,
   applyHooks,
   HOOK_COMMAND,
+  installLlm,
+  llmServerArgs,
   planHooks,
   planInstall,
   SERVER_ARGS,
@@ -88,6 +90,7 @@ import {
   version,
 } from "./runtime.js";
 import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES } from "./schema.js";
+import { fromTables } from "./tables.js";
 import { LEVELS, RERANK_TIERS, SEED_TIERS } from "./tiers.js";
 import { parseTime } from "./validate.js";
 
@@ -97,6 +100,7 @@ const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
 const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_argument",
   "unknown_key",
+  "credential_in_project",
   "invalid_setting",
   "llm_required",
   "embedder_required",
@@ -158,6 +162,7 @@ type GlobalOptions = {
   llmProvider?: string;
   llmModel?: string;
   llmApiKey?: string;
+  llmApiKeyEnv?: string;
   llmBaseUrl?: string;
   llmTimeout?: string;
   llmConcurrency?: string;
@@ -707,7 +712,7 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
     .description("create/get/list/find/evidence/merges/merge/unmerge/update/delete entities");
   ent
     .command("create")
-    .description("create an entity")
+    .description("create an entity; fail if its id exists, except a placeholder is filled")
     .requiredOption("--name <name>")
     .requiredOption("--type <type>")
     .option("--id <id>")
@@ -812,7 +817,7 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
     .description("create/get/list/versions/evidence/update/certify/delete relations");
   rel
     .command("create <FROM> <TYPE> <TO>")
-    .description("create a relation between two entities")
+    .description("create a relation; fail if its current id exists, except a retired relation is reasserted")
     .option("--id <id>")
     .option("--prop <KEY=VALUE>", `property (repeatable)${JSON_VALUE}`, collect, [])
     .option("--event-time <iso>", `when the fact became true (${ISO})`, timeArg("event_time"))
@@ -908,7 +913,7 @@ function preferenceCommands(program: Command<[], GlobalOptions>): void {
   const pref = program.command("preference").description("create/get/list/versions/update/delete preferences");
   pref
     .command("create <subject> <key> <value>")
-    .description("create a preference of a subject for a value entity (an existing entity id, e.g. tool:hydradb)")
+    .description("create a preference; fail if its id exists")
     .option("--id <id>")
     .addOption(
       new Option("--stance <stance>")
@@ -982,7 +987,7 @@ function decisionCommands(program: Command<[], GlobalOptions>): void {
   const dec = program.command("decision").description("create/get/list/update/delete decision traces");
   dec
     .command("create <title>")
-    .description("record a decision trace over ordered relation steps")
+    .description("create a decision trace; fail if its id exists")
     .option("--step <relation-id>", "relation id, in order (repeatable; default no steps)", collect, [])
     .option("--id <id>")
     .option("--actor <id>", "actor entity id")
@@ -1170,6 +1175,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--llm-provider <provider>", "an AI SDK provider, e.g. anthropic, openai, google, ollama")
     .option("--llm-model <model>", "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider")
     .option("--llm-api-key <key>")
+    .option("--llm-api-key-env <name>", "environment variable holding the LLM key")
     .option("--llm-base-url <url>")
     .option("--llm-timeout <seconds>", "seconds to wait for each LLM call (default 120)")
     .option("--llm-concurrency <n>", "chunks to extract at once, each running four LLM calls (default 4)")
@@ -1258,12 +1264,54 @@ export function buildParser(): Command<[], GlobalOptions> {
       });
       await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
     });
+  program
+    .command("llm")
+    .description("configure LLM extraction")
+    .command("enable <model> [AGENT...]")
+    .description("install the LLM extra and merge settings into existing agent entries")
+    .option("--api-key-env <name>", "environment variable holding the key", "SELFGRAPH_LLM_KEY")
+    .option("--global", "write the user-level config")
+    .option("--dry-run", "print what would change and write nothing")
+    .action(async (model, agents: string[], o, cmd) => {
+      const separator = model.indexOf("/");
+      if (separator < 1 || separator === model.length - 1)
+        throw new ValidationError("model must be provider/model", { field: "model" });
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(o.apiKeyEnv))
+        throw new ValidationError("api_key_env must be an environment variable name", { field: "api_key_env" });
+      const settings = {
+        ...givenSettings(cmd),
+        llm_provider: model.slice(0, separator),
+        llm_model: model.slice(separator + 1),
+        llm_api_key_env: o.apiKeyEnv,
+      };
+      const changes = planInstall(agents, {
+        user: o.global === true,
+        remove: false,
+        command: SERVER_COMMAND,
+        args: llmServerArgs(settingsFromEnv(settings)),
+        settings,
+        cwd: process.cwd(),
+        home: homedir(),
+        existingOnly: true,
+      });
+      if (!changes.length)
+        throw new ValidationError("no existing selfgraph entry; run selfgraph install AGENT first", {
+          field: "agents",
+        });
+      const preview = applyChanges(changes, true);
+      await writeOut(`${(o.dryRun ? preview : preview.slice(0, -1)).join("\n")}\n`);
+      if (!o.dryRun) {
+        installLlm(settingsFromEnv(settings));
+        await writeOut(`${applyChanges(changes, false).join("\n")}\n`);
+      }
+    });
   const schema = program
     .command("schema")
     .summary("print the active schema, or import or export a Neo4j graph schema")
     .description(
       "schema: print the active schema (--schema FILE), or null\n" +
         "schema import [--from neo4j] FILE: convert a Neo4j graph schema\n" +
+        "schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection\n" +
         "schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology\n" +
         "schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types",
     )
@@ -1273,6 +1321,13 @@ export function buildParser(): Command<[], GlobalOptions> {
         return g.schema;
       }),
     );
+  schema
+    .command("from-tables <path>")
+    .description("draft a schema from table metadata JSON, or '-' for stdin")
+    .action((path, _o, cmd) => {
+      connectSettings(cmd);
+      return writeOut(`${dumps(fromTables(readJson(path) as object[]))}\n`);
+    });
   schema
     .command("import <path>")
     .description("convert a Neo4j graph schema JSON file, or '-' for stdin, and print it")
@@ -1608,10 +1663,13 @@ export function buildParser(): Command<[], GlobalOptions> {
       ),
     );
 
-  const insert = program.command("insert").description("insert text or facts");
+  const insert = program
+    .command("upsert")
+    .alias("insert")
+    .description("upsert text or facts; insert is a compatibility alias");
   insert
     .command("text <text>")
-    .description("extract facts from text (LLM if configured, else regex); text '-' reads stdin")
+    .description("extract and upsert facts from text (LLM if configured, else regex); text '-' reads stdin")
     .option("--source-id <id>")
     .option("--event-time <iso>", `when the text's facts became true (${ISO})`, timeArg("event_time"))
     .option(
@@ -1641,7 +1699,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     );
   insert
     .command("facts")
-    .description("insert ready facts (JSON file or '-' for stdin)")
+    .description("idempotently upsert ready facts (JSON file or '-' for stdin)")
     .argument("<path>", "the facts JSON file, or '-' to read it from stdin")
     .option("--source-id <id>")
     .option(
@@ -1801,7 +1859,7 @@ function prepare(cmd: Command<unknown[], OptionValues, OptionValues>, words: str
   cmd.exitOverride();
   cmd.showHelpAfterError(cmd.helpInformation().split("\n")[0]);
   cmd.hook("preSubcommand", (_cmd, sub) => {
-    words.push(sub.name());
+    words.push(_cmd.args[0] ?? sub.name());
   });
   for (const sub of cmd.commands) prepare(sub, words);
 }
