@@ -33,7 +33,7 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
   with `--global`. An agent with one scope uses it, so `windsurf` always writes
   the user file, and `vscode --global` fails.
 - For `claude`, it also copies the SelfGraph skill to
-  `.claude/skills/selfgraph/SKILL.md`, or under `~/.claude/` with `--global`.
+  the `.claude/skills/selfgraph/` directory, or under `~/.claude/` with `--global`.
 - Connection flags you pass, such as `--store`, `--uri`, `--namespace`, and
   `--schema`, go into the entry's `env` as `SELFGRAPH_*` variables, as written.
   Variables set only in your shell are not copied.

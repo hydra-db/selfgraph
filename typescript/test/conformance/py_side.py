@@ -31,7 +31,7 @@ from selfgraph import (
     neighbors_dot,
     neighbors_mermaid,
 )
-from selfgraph._install import hook_block, merge_hook
+from selfgraph._install import hook_block, merge_hook, plan_install
 from selfgraph._ops import parse_time
 from selfgraph._serde import json_iso
 from selfgraph._tracing import (
@@ -1071,7 +1071,20 @@ def code_hooks():
         first = merge_hook(text, blocks[0])
         second = merge_hook(first, blocks[1])
         merged.append([first, second, merge_hook(second, blocks[1]), merge_hook(second, None), merge_hook(text, None)])
-    return {"blocks": blocks, "merged": merged}
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temp:
+        changes = plan_install(
+            ["claude"],
+            user=False,
+            remove=False,
+            command="selfgraph",
+            args=["mcp"],
+            settings={},
+            cwd=Path(temp),
+            home=Path(temp),
+        )
+    return {"blocks": blocks, "merged": merged, "skill": changes[1].files}
 
 
 def code_ignore():

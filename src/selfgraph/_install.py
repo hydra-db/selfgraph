@@ -65,6 +65,7 @@ class Change:
     shown: str
     text: str | None
     changed: bool
+    files: Mapping[str, str] | None = None
 
 
 def server_command() -> tuple[str, list[str]]:
@@ -89,15 +90,24 @@ def _secret(settings: Mapping[str, str]) -> str | None:
     return next((key for key, value in settings.items() if key in _SECRETS or mask_uri(value) != value), None)
 
 
-def _skill_text() -> str:
-    """Read the SKILL.md shipped with the package, or the repository copy in a source checkout.
+def _skill_files() -> dict[str, str]:
+    """Read the packaged skill directory. @return (dict[str, str]): relative paths and text."""
 
-    @return (str): the skill text.
-    """
-    for path in (resources.files("selfgraph") / "SKILL.md", Path(__file__).resolve().parents[2] / "SKILL.md"):
-        if path.is_file():
-            return path.read_text(encoding="utf-8")
-    raise ValidationError("SKILL.md is missing from this install; reinstall selfgraph")
+    def collect(root, prefix=""):
+        return {
+            key: value
+            for path in sorted(root.iterdir(), key=lambda p: p.name)
+            for key, value in (
+                collect(path, prefix + path.name + "/").items()
+                if path.is_dir()
+                else [(prefix + path.name, path.read_text(encoding="utf-8"))]
+            )
+        }
+
+    for path in (resources.files("selfgraph") / "skill", Path(__file__).resolve().parents[2] / "skill"):
+        if (path / "SKILL.md").is_file():
+            return collect(path)
+    raise ValidationError("skill directory is missing from this install; reinstall selfgraph")
 
 
 def _merge(text: str | None, key: str, entry: Mapping[str, Any] | None, shown: str) -> str | None:
@@ -421,14 +431,20 @@ def plan_install(
             path = roots[scope] / rel
             shown = rel if scope == "project" else f"~/{rel}"
             old = _read(path, shown)
+            files = None
             if rel != _SKILL:
                 new = _merge(old, agent.key, entry, shown) if agent.key else _merge_toml(old, entry, shown)
             elif remove:
                 new = None
+                files = {}
             else:
-                new = _skill_text()
+                files = _skill_files()
+                new = files["SKILL.md"]
             if old is not None or new is not None:
-                changes.append(Change(name, path, shown, new, new != old))
+                changed = new != old or any(
+                    _read(path.parent / key, shown) != value for key, value in (files or {}).items()
+                )
+                changes.append(Change(name, path, shown, new, changed, files))
     return changes
 
 
@@ -447,7 +463,17 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
         lines.append(f"{c.agent}: {verb} {c.shown}")
         if dry_run or not c.changed:
             continue
-        if c.text is None:
+        if c.files is not None:
+            if c.text is None:
+                shutil.rmtree(c.path.parent)
+            else:
+                for rel, text in c.files.items():
+                    target = c.path.parent / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(text, encoding="utf-8")
+                    if rel.startswith("scripts/"):
+                        target.chmod(target.stat().st_mode | 0o111)
+        elif c.text is None:
             c.path.unlink()
             if not any(c.path.parent.iterdir()):
                 c.path.parent.rmdir()

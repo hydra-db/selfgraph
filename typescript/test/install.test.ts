@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -17,7 +18,30 @@ import { mergeToml, SERVER_ARGS, SERVER_COMMAND } from "../src/install.js";
 import { SETTING_KEYS } from "../src/runtime.js";
 import { buildCli, runCli, tempDir } from "./helpers.js";
 
-const SKILL = readFileSync(fileURLToPath(new URL("../../SKILL.md", import.meta.url)), "utf8");
+const skillPath = fileURLToPath(new URL("../../skill/SKILL.md", import.meta.url));
+const SKILL = readFileSync(
+  existsSync(skillPath) ? skillPath : fileURLToPath(new URL("../../SKILL.md", import.meta.url)),
+  "utf8",
+);
+
+it("installs, repairs, and removes the skill directory", () => {
+  const where = dirs();
+  const target = join(where.project, ".claude/skills/selfgraph");
+  expect(install(where, ["claude", "--dry-run"]).code).toBe(0);
+  expect(existsSync(target)).toBe(false);
+  expect(install(where, ["claude"]).code).toBe(0);
+  for (const rel of ["references/retrieval.md", "examples/retrieval.py", "scripts/readiness.sh"])
+    expect(existsSync(join(target, rel))).toBe(true);
+  if (process.platform !== "win32") expect(statSync(join(target, "scripts/readiness.sh")).mode & 0o111).toBeTruthy();
+  const reference = join(target, "references/retrieval.md");
+  const text = readFileSync(reference, "utf8");
+  unlinkSync(reference);
+  expect(install(where, ["claude"]).code).toBe(0);
+  expect(readFileSync(reference, "utf8")).toBe(text);
+  expect(install(where, ["claude", "--remove"]).code).toBe(0);
+  expect(existsSync(target)).toBe(false);
+});
+
 const CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n';
 const TOML = `[mcp_servers.selfgraph]\ncommand = "npx"\nargs = [${SERVER_ARGS.map((a) => JSON.stringify(a)).join(", ")}]\n`;
 const base = tempDir("sg-install-");

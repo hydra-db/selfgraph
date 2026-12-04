@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmdirSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -53,7 +54,14 @@ export const SERVER_ARGS = ["-y", "-p", "@hydradb/selfgraph", "-p", "@modelconte
 export const HOOK_COMMAND = ["npx", "--no", "@hydradb/selfgraph"];
 
 type ServerEntry = { command: string; args: string[]; env?: Record<string, string> };
-export type Change = { agent: string; path: string; shown: string; text: string | null; changed: boolean };
+export type Change = {
+  agent: string;
+  path: string;
+  shown: string;
+  text: string | null;
+  changed: boolean;
+  files?: Record<string, string>;
+};
 
 /**
  * Find the first setting that holds a credential.
@@ -65,17 +73,24 @@ function secretOf(settings: Record<string, string>): string | undefined {
   return Object.entries(settings).find(([key, value]) => SECRETS.includes(key) || maskUri(value) !== value)?.[0];
 }
 
-/**
- * Read the SKILL.md shipped with the package, or the repository copy in a source checkout.
- *
- * @return (string): the skill text.
- */
-function skillText(): string {
+/** Read the packaged skill directory. @return (Record<string, string>): relative paths and text. */
+function skillFiles(): Record<string, string> {
+  const collect = (root: string, prefix = ""): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(root)
+        .sort()
+        .flatMap((name) => {
+          const path = join(root, name);
+          return statSync(path).isDirectory()
+            ? Object.entries(collect(path, `${prefix}${name}/`))
+            : [[`${prefix}${name}`, readFileSync(path, "utf8")]];
+        }),
+    );
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
-  for (const path of [join(root, "SKILL.md"), join(root, "..", "SKILL.md")]) {
-    if (existsSync(path)) return readFileSync(path, "utf8");
+  for (const path of [join(root, "skill"), join(root, "..", "skill")]) {
+    if (existsSync(join(path, "SKILL.md"))) return collect(path);
   }
-  throw new ValidationError("SKILL.md is missing from this install; reinstall @hydradb/selfgraph");
+  throw new ValidationError("skill directory is missing from this install; reinstall selfgraph");
 }
 
 /**
@@ -407,10 +422,26 @@ export function planInstall(
       const shown = scope === "project" ? rel : `~/${rel}`;
       const old = read(path, shown);
       let text: string | null;
+      let files: Record<string, string> | undefined;
       if (rel !== SKILL) text = agent.key === null ? mergeToml(old, entry, shown) : merge(old, agent.key, entry, shown);
-      else if (options.remove) text = null;
-      else text = skillText();
-      if (old !== null || text !== null) changes.push({ agent: name, path, shown, text, changed: text !== old });
+      else if (options.remove) {
+        text = null;
+        files = {};
+      } else {
+        files = skillFiles();
+        text = files["SKILL.md"]!;
+      }
+      if (old !== null || text !== null)
+        changes.push({
+          agent: name,
+          path,
+          shown,
+          text,
+          files,
+          changed:
+            text !== old ||
+            Object.entries(files ?? {}).some(([rel, value]) => read(join(dirname(path), rel), shown) !== value),
+        });
     }
   }
   return changes;
@@ -430,7 +461,16 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
     if (dryRun && c.changed) verb = `would ${c.text === null ? "remove" : "write"}`;
     lines.push(`${c.agent}: ${verb} ${c.shown}`);
     if (dryRun || !c.changed) continue;
-    if (c.text === null) {
+    if (c.files !== undefined) {
+      if (c.text === null) rmSync(dirname(c.path), { recursive: true });
+      else
+        for (const [rel, text] of Object.entries(c.files)) {
+          const target = join(dirname(c.path), rel);
+          mkdirSync(dirname(target), { recursive: true });
+          writeFileSync(target, text, "utf8");
+          if (rel.startsWith("scripts/")) chmodSync(target, statSync(target).mode | 0o111);
+        }
+    } else if (c.text === null) {
       unlinkSync(c.path);
       if (!readdirSync(dirname(c.path)).length) rmdirSync(dirname(c.path));
     } else {

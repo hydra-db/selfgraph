@@ -9,8 +9,27 @@ from selfgraph import _install
 from selfgraph.cli import main
 from selfgraph.runtime import SETTING_KEYS
 
-SKILL = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = (ROOT / ("skill/SKILL.md" if (ROOT / "skill/SKILL.md").is_file() else "SKILL.md")).read_text(encoding="utf-8")
 CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n'
+
+
+def test_skill_directory_is_installed_repaired_and_removed(capsys, dirs):
+    project, _ = dirs
+    target = project / ".claude/skills/selfgraph"
+    assert install(capsys, "claude", "--dry-run")[0] == 0
+    assert not target.exists()
+    assert install(capsys, "claude")[0] == 0
+    for rel in ("references/retrieval.md", "examples/retrieval.py", "scripts/readiness.sh"):
+        assert (target / rel).is_file()
+    assert os.name == "nt" or os.access(target / "scripts/readiness.sh", os.X_OK)
+    reference = target / "references/retrieval.md"
+    text = reference.read_text()
+    reference.unlink()
+    assert install(capsys, "claude")[0] == 0
+    assert reference.read_text() == text
+    assert install(capsys, "claude", "--remove")[0] == 0
+    assert not target.exists()
 
 
 @pytest.fixture

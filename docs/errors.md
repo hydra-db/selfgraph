@@ -47,7 +47,7 @@ breaking change.
   package, readable without a network:
   `site-packages/selfgraph/errors.md#<code>` for Python,
   `node_modules/@hydradb/selfgraph/errors.md#<code>` for TypeScript. The
-  package also installs `SKILL.md` beside it, with the rules for agents.
+  package also installs `skill/SKILL.md` with task-specific references and examples.
 - `to_dict()` (TypeScript `toJSON()`): the fields above with the message and
   class name, as the MCP server returns them. `field` is left out when there
   is none.

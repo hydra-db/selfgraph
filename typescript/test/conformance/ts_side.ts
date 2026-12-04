@@ -66,7 +66,7 @@ import {
   toOssie,
   ValidationError,
 } from "../../src/index.js";
-import { hookBlock, mergeHook } from "../../src/install.js";
+import { hookBlock, mergeHook, planInstall } from "../../src/install.js";
 import { casefold } from "../../src/internal/casefold.js";
 import { setLogger } from "../../src/internal/log.js";
 import { comparePy } from "../../src/internal/py.js";
@@ -1211,7 +1211,11 @@ const HOOK_TEXTS = [null, "", "#!/bin/sh\necho mine", "#!/bin/bash\n\necho one\n
  *
  * @return ({ blocks: string[]; merged: Array<Array<string | null>> }): the blocks per argument set, and each script merged with a block, a new block, and none.
  */
-export function codeHooks(): { blocks: string[]; merged: Array<Array<string | null>> } {
+export function codeHooks(): {
+  blocks: string[];
+  merged: Array<Array<string | null>>;
+  skill: Record<string, string> | undefined;
+} {
   const blocks = [
     hookBlock(["selfgraph"], {}, [], ""),
     hookBlock(["npx", "--no", "@hydradb/selfgraph"], HOOK_SETTINGS, ["src", "a b", "-x", "caf\u00e9"], "app/sub"),
@@ -1222,7 +1226,21 @@ export function codeHooks(): { blocks: string[]; merged: Array<Array<string | nu
     const second = mergeHook(first, blocks[1]!);
     return [first, second, mergeHook(second, blocks[1]!), mergeHook(second, null), mergeHook(text, null)];
   });
-  return { blocks, merged };
+  const temp = mkdtempSync(join(tmpdir(), "sg-conf-skill-"));
+  try {
+    const changes = planInstall(["claude"], {
+      user: false,
+      remove: false,
+      command: "selfgraph",
+      args: ["mcp"],
+      settings: {},
+      cwd: temp,
+      home: temp,
+    });
+    return { blocks, merged, skill: changes[1]!.files };
+  } finally {
+    rmSync(temp, { recursive: true });
+  }
 }
 
 /**
