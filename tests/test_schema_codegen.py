@@ -1,13 +1,13 @@
-import asyncio
 import io
 import json
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 
 import pytest
+from helpers import fresh_graph, run
 
 import selfgraph.cli as cli
-from selfgraph import KuzuStore, Schema, SelfGraph, ValidationError
+from selfgraph import Schema, ValidationError
 from selfgraph.schema_codegen import generate_schema_types
 
 SCHEMA = {
@@ -50,29 +50,27 @@ def test_generated_models_roundtrip(tmp_path, monkeypatch):
     assert person.__annotations__["properties"].__required_keys__ == {"age"}
     assert generated.PersonProperties2.__annotations__["properties"].__optional_keys__ == {"metadata"}
 
-    async def exercise():
-        store = KuzuStore(str(tmp_path / "codegen.kuzu"))
-        async with SelfGraph(store, schema=schema, schema_mode="off") as graph:
-            with pytest.raises(ValidationError, match="missing required property 'age'") as rejected:
-                await person.create(graph, "Rejected", {})
-            assert rejected.value.code == "schema_violation"
-            assert await graph.entities.get("person:rejected") is None
-            ada = await person.create(graph, "Ada", {"age": 42})
-            bea = await graph.entities.create("Bea", "Person", properties={"age": 37.0})
-            assert (await person.get(graph, ada.id)).properties == {"age": 42}
-            assert type((await person.get(graph, bea.id)).properties["age"]) is int
-            assert await person.get(graph, "person:missing") is None
-            parent = await graph.entities.create("Parent", "Being", properties={"age": 70})
-            assert await person.get(graph, parent.id) is None
-            legacy = await graph.entities.create("Legacy", "Person")
-            with pytest.raises(ValidationError, match="missing required property 'age'"):
-                await person.get(graph, legacy.id)
-            with pytest.raises(ValidationError, match="should be datetime"):
-                await knows.create(graph, ada.id, bea.id, {"since-date": "invalid"})
-            edge = await knows.create(graph, ada.id, bea.id, {"since-date": "2024-05-01"})
-            assert (await knows.get(graph, edge.id)).properties == {"since-date": "2024-05-01"}
+    async def exercise(graph):
+        with pytest.raises(ValidationError, match="missing required property 'age'") as rejected:
+            await person.create(graph, "Rejected", {})
+        assert rejected.value.code == "schema_violation"
+        assert await graph.entities.get("person:rejected") is None
+        ada = await person.create(graph, "Ada", {"age": 42})
+        bea = await graph.entities.create("Bea", "Person", properties={"age": 37.0})
+        assert (await person.get(graph, ada.id)).properties == {"age": 42}
+        assert type((await person.get(graph, bea.id)).properties["age"]) is int
+        assert await person.get(graph, "person:missing") is None
+        parent = await graph.entities.create("Parent", "Being", properties={"age": 70})
+        assert await person.get(graph, parent.id) is None
+        legacy = await graph.entities.create("Legacy", "Person")
+        with pytest.raises(ValidationError, match="missing required property 'age'"):
+            await person.get(graph, legacy.id)
+        with pytest.raises(ValidationError, match="should be datetime"):
+            await knows.create(graph, ada.id, bea.id, {"since-date": "invalid"})
+        edge = await knows.create(graph, ada.id, bea.id, {"since-date": "2024-05-01"})
+        assert (await knows.get(graph, edge.id)).properties == {"since-date": "2024-05-01"}
 
-    asyncio.run(exercise())
+    run(exercise(fresh_graph("codegen", schema=schema, schema_mode="off")))
 
 
 GOLDEN = """from dataclasses import dataclass
