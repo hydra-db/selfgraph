@@ -32,7 +32,7 @@ import type {
 import { markPartial } from "../retrieval.js";
 import { asSchema, type ParsedSchema } from "../schema.js";
 import { encodeEntityProps, encodeRelationProps } from "../serde.js";
-import { fromTables, words } from "../tables.js";
+import { draftTables, words } from "../tables.js";
 import { checkOptions, keysOf } from "../validate.js";
 
 const EPOCH = new Date(Date.UTC(1970, 0, 1));
@@ -43,6 +43,11 @@ const MAX_EDGES = 5000;
 const SEED_TERMS = 16;
 const CACHED_PAGES = 8;
 const CACHED_HUBS = 4096;
+const CONNECT_TIMEOUT_MS = 60_000;
+const ID_SAFE = /^[a-z0-9._~-]$/;
+const CHANGED = ["3F000", "42P01", "42703", "42883"];
+const UTF8 = new TextEncoder();
+const READS = "getNode matchNodes seedCandidates entitiesMatching matchEdges getCurrentEdge listEdgeVersions";
 const WRITES =
   "lockNode upsertNode upsertNodes createEdge createEdges updateCurrentEdge removeNodeLabel deleteNode deleteNodes deleteNodesBy deleteEdges deleteEdgesTouchingByType";
 const GRAPH = "SELECT needs_refresh FROM hydradb.graphs WHERE name = $1";
@@ -111,6 +116,90 @@ function ident(name: string): string {
 }
 
 /**
+ * Write a row key as the part of an id after the colon, percent-escaped when the SDK would change it.
+ * @param key (string): the row key as text.
+ * @return (string): the key itself when it is already in id form and holds no %, else every byte outside a-z, 0-9, and -._~ as %xx.
+ */
+function idKey(key: string): string {
+  if (!key.includes("%") && slug(key) === key) return key;
+  let out = "";
+  for (const c of key) {
+    out += ID_SAFE.test(c) ? c : [...UTF8.encode(c)].map((b) => `%${b.toString(16).padStart(2, "0")}`).join("");
+  }
+  return out;
+}
+
+/**
+ * Read a row key back from the part of an id after the colon, as idKey wrote it.
+ * @param text (string): the text after the colon.
+ * @return (string | null): the row key, or null when the text is not a key that idKey writes.
+ */
+function rowKey(text: string): string | null {
+  if (!text.includes("%")) return text;
+  if (!/^(?:[^%]|%[0-9a-f]{2})*$/.test(text)) return null;
+  const bytes: number[] = [];
+  for (const part of text.match(/%[0-9a-f]{2}|[^%]+/g) ?? []) {
+    if (part.startsWith("%")) bytes.push(Number.parseInt(part.slice(1), 16));
+    else bytes.push(...UTF8.encode(part));
+  }
+  let key: string;
+  try {
+    key = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes));
+  } catch {
+    return null;
+  }
+  return idKey(key) === text ? key : null;
+}
+
+/**
+ * Read the relation type an edge row's kind gives it.
+ * @param kind (string): the kind column's value.
+ * @return (string | null): the type, or null when the kind gives no valid type or a type Self Graph reserves.
+ */
+function kindType(kind: string): string | null {
+  let type: string;
+  try {
+    type = normalizeRelType(kind);
+  } catch (exc) {
+    if (exc instanceof ValidationError) return null;
+    throw exc;
+  }
+  return EDGE_TYPES.has(type) ? null : type;
+}
+
+/**
+ * Take the URI's own session options out of it, so the store's settings come last and win.
+ * @param uri (string): the postgresql URI.
+ * @param settings (string): the store's -c settings.
+ * @return ({ connectionString: string; options: string }): the URI without options and statement_timeout, and the URI's options followed by the settings.
+ */
+function sessionConfig(uri: string, settings: string): { connectionString: string; options: string } {
+  const at = uri.indexOf("?");
+  if (at < 0) return { connectionString: uri, options: settings };
+  const params = new URLSearchParams(uri.slice(at + 1));
+  const own = params.getAll("options").filter(Boolean);
+  params.delete("options");
+  params.delete("statement_timeout");
+  const rest = params.toString();
+  return {
+    connectionString: rest ? `${uri.slice(0, at)}?${rest}` : uri.slice(0, at),
+    options: [...own, settings].join(" "),
+  };
+}
+
+/**
+ * Decode the %xx escapes of a URI part as Python's unquote does, keeping a malformed escape as it is.
+ * @param text (string): the encoded text.
+ * @return (string): the decoded text, with U+FFFD for bytes that are not UTF-8.
+ */
+function unquote(text: string): string {
+  const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
+  return text.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) =>
+    utf8.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16))),
+  );
+}
+
+/**
  * Escape the LIKE wildcards and the escape character in text.
  * @param text (string): the literal text.
  * @return (string): the text, matched literally by ILIKE.
@@ -123,7 +212,7 @@ function like(text: string): string {
  * Read one key from the text after an id's colon, typed as the key column is.
  * @param table (Table): the table.
  * @param text (string): the key text.
- * @return (string | bigint | null): an integer, a uuid string, or the text; null when the text cannot be a key of this table.
+ * @return (string | bigint | null): an integer, a uuid string, or the text with its escapes read; null when the text cannot be a key of this table.
  */
 function keyOf(table: Table, text: string): string | bigint | null {
   if (table.cast === "bigint") {
@@ -131,7 +220,7 @@ function keyOf(table: Table, text: string): string | bigint | null {
     return key !== null && key >= -(2n ** 63n) && key < 2n ** 63n ? key : null;
   }
   if (table.cast === "uuid") return /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(text) ? text : null;
-  return text;
+  return rowKey(text);
 }
 
 /**
@@ -217,6 +306,10 @@ export class PgHydraDBStore implements GraphStore {
   private pool: Pool | null = null;
   private closed = false;
   private starting: Promise<void> | null = null;
+  private reloading: Promise<void> | null = null;
+  private ready = false;
+  private changed = false;
+  private loading = false;
   private pages = new Map<string, { edges: EdgeRow[]; partial: boolean }>();
   private hubs = new Set<string>();
   private vertices = new Map<string, Table>();
@@ -237,6 +330,11 @@ export class PgHydraDBStore implements GraphStore {
     this.timeoutMs = Math.max(1, Math.trunc((options.statementTimeout ?? 10) * 1000));
     this.seedLimit = options.seedLimit ?? 200;
     this.poolSize = options.poolSize ?? 4;
+    if (!Number.isInteger(this.poolSize) || this.poolSize < 1) {
+      throw new ValidationError(`pool_size must be an integer >= 1, got ${pyRepr(this.poolSize)}`, {
+        field: "pool_size",
+      });
+    }
     this.namespace = options.namespace ?? "default";
   }
 
@@ -259,8 +357,12 @@ export class PgHydraDBStore implements GraphStore {
     );
     if (this.closed) throw new StoreError(STORE_CLOSED_MESSAGE, { code: "store_closed" });
     const PoolClass = (pg.Pool ?? pg.default?.Pool) as typeof Pool;
-    const options = `-c default_transaction_read_only=on -c statement_timeout=${this.timeoutMs}`;
-    const pool = new PoolClass({ connectionString: this.uri, max: this.poolSize, options } as PoolConfig);
+    const session = sessionConfig(
+      this.uri,
+      `-c default_transaction_read_only=on -c statement_timeout=${this.timeoutMs}`,
+    );
+    const config = { ...session, max: this.poolSize, connectionTimeoutMillis: CONNECT_TIMEOUT_MS };
+    const pool = new PoolClass(config as PoolConfig);
     pool.on("error", () => {});
     this.pool = pool;
     try {
@@ -270,6 +372,25 @@ export class PgHydraDBStore implements GraphStore {
       await pool.end();
       throw exc;
     }
+    this.ready = true;
+  }
+
+  /** Read the registry again after a read found a registered table, column, or function gone. */
+  // biome-ignore lint/correctness/noUnusedPrivateClassMembers: the read wrapper after the class calls it
+  private async reload(): Promise<void> {
+    this.reloading ??= (async () => {
+      if (!this.changed || this.pool === null) return;
+      this.changed = false;
+      this.loading = true;
+      try {
+        await this.loadRegistry();
+      } finally {
+        this.loading = false;
+      }
+    })().finally(() => {
+      this.reloading = null;
+    });
+    await this.reloading;
   }
 
   /**
@@ -287,7 +408,8 @@ export class PgHydraDBStore implements GraphStore {
 
   /** Read the graph's vertex and edge tables, checking that this login can read each one. */
   private async loadRegistry(): Promise<void> {
-    [this.vertices, this.edges] = [new Map(), new Map()];
+    const vertices = new Map<string, Table>();
+    const edges = new Map<string, Table>();
     const found = await this.query(GRAPH, this.graph);
     if (!found.length) {
       throw graphUnavailable(this.graph, "is not registered; ask the owner to run hydradb.create_graph");
@@ -313,7 +435,7 @@ export class PgHydraDBStore implements GraphStore {
         field: "names",
       });
     }
-    const draft = fromTables(
+    const draft = draftTables(
       vertexRows.map((row) => ({ name: row.label })),
       { name: this.graph },
     );
@@ -332,7 +454,7 @@ export class PgHydraDBStore implements GraphStore {
       }
       name = name === null ? null : ident(name);
       const table = describe(row, entity.name, { name });
-      this.vertices.set(table.prefix, table);
+      vertices.set(table.prefix, table);
       const synonyms = [...new Set([...entity.synonyms, words(row.relname as string).join(" ")])];
       return { name: entity.name, synonyms, mappings: [{ table: `${row.nspname}.${row.relname}` }] };
     });
@@ -346,7 +468,7 @@ export class PgHydraDBStore implements GraphStore {
         targetLabel: row.target_label as string,
         kind,
       });
-      this.edges.set(table.prefix, table);
+      edges.set(table.prefix, table);
       this.allowed(table.type);
       if (kind !== null) continue;
       const relation = relations.get(table.type) ?? { type: table.type, from: { types: [] }, to: { types: [] } };
@@ -355,11 +477,13 @@ export class PgHydraDBStore implements GraphStore {
         ["from", table.sourceLabel],
         ["to", table.targetLabel],
       ] as const) {
-        const type = this.vertices.get(slug(label!))!.type;
+        const type = vertices.get(slug(label!))!.type;
         if (!relation[side].types.includes(type)) relation[side].types.push(type);
       }
     }
+    [this.vertices, this.edges] = [vertices, edges];
     this.draft = { name: this.graph, entities, relations: [...relations.values()] };
+    this.pages.clear();
   }
 
   /**
@@ -386,10 +510,12 @@ export class PgHydraDBStore implements GraphStore {
     return type;
   }
 
-  /** Close the connection pool; later calls throw StoreError. */
+  /** Close the connection pool once any first connect has finished; later calls throw StoreError. */
   async close(): Promise<void> {
     this.closed = true;
+    await this.starting?.catch(() => {});
     this.starting = null;
+    this.ready = false;
     const pool = this.pool;
     this.pool = null;
     if (pool !== null) await pool.end();
@@ -447,6 +573,13 @@ export class PgHydraDBStore implements GraphStore {
     if (state === "3D000")
       return new StoreError(`Postgres has no such database: ${reason}`, { code: "database_not_found" });
     if (state === "42501") return graphUnavailable(this.graph, `cannot be read by this login: ${reason}`);
+    if (CHANGED.includes(state) && this.ready && !this.loading) {
+      this.changed = true;
+      return graphUnavailable(
+        this.graph,
+        `changed after the store read its registration (${reason}); reconnect the store`,
+      );
+    }
     if (["3F000", "42P01", "42883"].includes(state)) {
       return graphUnavailable(this.graph, "is unavailable: pg_hydradb is not installed in this database");
     }
@@ -467,7 +600,7 @@ export class PgHydraDBStore implements GraphStore {
   private redact(text: string): string {
     let out = redactUri(text, this.uri);
     for (const [, secret] of this.uri.matchAll(/[?&]password=([^&#]+)/g)) {
-      out = out.replaceAll(secret!, "***").replaceAll(decodeURIComponent(secret!), "***");
+      out = out.replaceAll(secret!, "***").replaceAll(unquote(secret!), "***");
     }
     return escapeControls(out);
   }
@@ -504,7 +637,7 @@ export class PgHydraDBStore implements GraphStore {
   private entity(ns: string, table: Table, key: string, name: string | null): Props {
     return encodeEntityProps({
       ns,
-      id: `${table.prefix}:${key}`,
+      id: `${table.prefix}:${idKey(key)}`,
       type: table.type,
       name: name?.trim() ? name : key,
       aliases: [],
@@ -568,22 +701,34 @@ export class PgHydraDBStore implements GraphStore {
   }
 
   /**
-   * Run the fixed ILIKE lookup on each table's display column, one pattern per statement.
+   * Run the fixed ILIKE lookup on each table's display column, one pattern per statement, as many at once as the pool has connections.
    * @param ns (string): namespace.
    * @param patterns (string[]): ILIKE patterns with literal text escaped.
    * @return (Props[]): the matching entities, as stored properties, each once.
    */
   private async named(ns: string, patterns: string[]): Promise<Props[]> {
     await this.open(ns);
+    const lookups = [...this.vertices.values()]
+      .filter((t) => t.name !== null)
+      .flatMap((t) => {
+        const query = lookup(t, `${t.name}::text AS n`, `${t.name} ILIKE $1 LIMIT $2`);
+        return patterns.map((pattern) => ({ t, query, pattern }));
+      });
+    const results: Array<Row[] | { failed: unknown }> = [];
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      for (let i = next++; i < lookups.length; i = next++) {
+        const { query, pattern } = lookups[i]!;
+        results[i] = await this.fetch(query, pattern, this.seedLimit).catch((failed: unknown) => ({ failed }));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(this.poolSize, lookups.length) }, worker));
     const found = new Map<string, Props>();
-    for (const t of this.vertices.values()) {
-      if (t.name === null) continue;
-      const query = lookup(t, `${t.name}::text AS n`, `${t.name} ILIKE $1 LIMIT $2`);
-      for (const pattern of patterns) {
-        for (const row of await this.fetch(query, pattern, this.seedLimit)) {
-          const props = this.entity(ns, t, row.k as string, row.n as string | null);
-          found.set(props.id as string, props);
-        }
+    for (const [i, rows] of results.entries()) {
+      if (!Array.isArray(rows)) throw rows.failed;
+      for (const row of rows) {
+        const props = this.entity(ns, lookups[i]!.t, row.k as string, row.n as string | null);
+        found.set(props.id as string, props);
       }
     }
     return [...found.values()];
@@ -692,7 +837,8 @@ export class PgHydraDBStore implements GraphStore {
     const prefixes = new Map([...this.edges.values()].map((t) => [t.label, t.prefix]));
     const edges = await this.edgeRows(
       ns,
-      items.map(([label, k]) => `relation:${prefixes.get(label)}:${k}`),
+      items.map(([label, k]) => `relation:${prefixes.get(label)}:${idKey(k!)}`),
+      flags,
     );
     this.pages.delete(key);
     this.pages.set(key, { edges, partial: flags.length > 0 });
@@ -701,12 +847,13 @@ export class PgHydraDBStore implements GraphStore {
   }
 
   /**
-   * Read edge rows by relation id, one key lookup per table.
+   * Read edge rows by relation id, one key lookup per table, leaving out a row whose kind is not a type it can have.
    * @param ns (string): namespace.
    * @param ids (Iterable<string>): relation ids, "relation:<edge label>:<key>".
-   * @return (EdgeRow[]): the edges.
+   * @param flags (boolean[] | null): gets an entry when a row is left out.
+   * @return (EdgeRow[]): the edges; marks the read partial when a row is left out.
    */
-  private async edgeRows(ns: string, ids: Iterable<string>): Promise<EdgeRow[]> {
+  private async edgeRows(ns: string, ids: Iterable<string>, flags: boolean[] | null = null): Promise<EdgeRow[]> {
     await this.open(ns);
     const found: EdgeRow[] = [];
     for (const [prefix, keys] of this.keys(
@@ -717,9 +864,15 @@ export class PgHydraDBStore implements GraphStore {
       const kind = t.kind === null ? "NULL" : `${t.kind}::text`;
       const query = lookup(t, `${t.source}::text AS s, ${t.target}::text AS t, ${kind} AS kind`, byKeys(t));
       for (const row of await this.fetch(query, JSON.stringify(keys.map(String)))) {
+        const type = row.kind == null ? t.type : kindType(row.kind as string);
+        if (type === null) {
+          markPartial();
+          flags?.push(true);
+          continue;
+        }
         const props = encodeRelationProps({
           ns,
-          id: `relation:${t.prefix}:${row.k}`,
+          id: `relation:${t.prefix}:${idKey(row.k as string)}`,
           revision: 1,
           properties: {},
           event_time: null,
@@ -729,9 +882,9 @@ export class PgHydraDBStore implements GraphStore {
         });
         found.push({
           props,
-          from_id: `${slug(t.sourceLabel!)}:${row.s}`,
-          to_id: `${slug(t.targetLabel!)}:${row.t}`,
-          type: row.kind ? this.allowed(normalizeRelType(row.kind as string)) : t.type,
+          from_id: `${slug(t.sourceLabel!)}:${idKey(row.s as string)}`,
+          to_id: `${slug(t.targetLabel!)}:${idKey(row.t as string)}`,
+          type,
         });
       }
     }
@@ -814,6 +967,53 @@ export class PgHydraDBStore implements GraphStore {
   declare deleteNodesBy: GraphPrimitives["deleteNodesBy"];
   declare deleteEdges: GraphPrimitives["deleteEdges"];
   declare deleteEdgesTouchingByType: GraphPrimitives["deleteEdgesTouchingByType"];
+}
+
+/**
+ * Turn a one-pass iterable, alone or as an object value, into an array, so a retried read gets the same input.
+ * @param value (unknown): a read argument.
+ * @return (unknown): the argument, with one-pass iterables read into arrays.
+ */
+function reusable(value: unknown): unknown {
+  const once = (v: unknown): unknown =>
+    v !== null &&
+    typeof v === "object" &&
+    !Array.isArray(v) &&
+    !(v instanceof Set) &&
+    !(v instanceof Map) &&
+    typeof (v as Iterator<unknown>).next === "function" &&
+    typeof (v as Iterable<unknown>)[Symbol.iterator] === "function"
+      ? [...(v as Iterable<unknown>)]
+      : v;
+  if (value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, once(v)]));
+  }
+  return once(value);
+}
+
+for (const method of READS.split(" ")) {
+  const read = (PgHydraDBStore.prototype as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[
+    method
+  ]!;
+  Object.defineProperty(PgHydraDBStore.prototype, method, {
+    writable: true,
+    configurable: true,
+    value: async function reloading(this: PgHydraDBStore, ...args: unknown[]): Promise<unknown> {
+      const store = this as unknown as {
+        changed: boolean;
+        reloading: Promise<void> | null;
+        reload: () => Promise<void>;
+      };
+      const input = args.map(reusable);
+      try {
+        return await read.apply(this, input);
+      } catch (exc) {
+        if (!(exc instanceof StoreError) || (!store.changed && store.reloading === null)) throw exc;
+      }
+      await store.reload();
+      return read.apply(this, input);
+    },
+  });
 }
 
 for (const method of WRITES.split(" ")) {

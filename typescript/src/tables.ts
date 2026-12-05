@@ -26,6 +26,14 @@ interface DraftRelation {
   to: { types: string[] };
 }
 
+interface DraftEntity {
+  name: string;
+  description: unknown;
+  synonyms: string[];
+  properties: unknown[];
+  mappings: Array<{ table: string }>;
+}
+
 /**
  * Split a table or column name into lowercase words, dropping any schema qualifier.
  *
@@ -79,6 +87,20 @@ function propertyType(sqlType: unknown): string {
  * @return (ParsedSchema): the draft schema.
  */
 export function fromTables(tables: readonly object[], options: FromTablesOptions = {}): ParsedSchema {
+  return asInput(Schema, draftTables(tables, options), "schema")!;
+}
+
+/**
+ * Draft the schema fromTables returns as a plain mapping, before it is validated.
+ *
+ * @param tables (readonly object[]): each table's metadata, as fromTables takes it.
+ * @param options (FromTablesOptions): name, the schema name.
+ * @return ({ name: string | null; entities: DraftEntity[]; relations: DraftRelation[] }): the schema as a mapping, ready to validate.
+ */
+export function draftTables(
+  tables: readonly object[],
+  options: FromTablesOptions = {},
+): { name: string | null; entities: DraftEntity[]; relations: DraftRelation[] } {
   checkOptions("fromTables", options, ["name"]);
   if (!Array.isArray(tables)) {
     throw new ValidationError(`tables must be a list of table mappings, got ${typeName(tables)}`);
@@ -106,7 +128,7 @@ export function fromTables(tables: readonly object[], options: FromTablesOptions
     const bare = tableName.slice(tableName.lastIndexOf(".") + 1);
     if (!names.has(bare)) names.set(bare, etype);
   }
-  const entities: unknown[] = [];
+  const entities: DraftEntity[] = [];
   const relations = new Map<string, DraftRelation>();
   for (const [i, table] of (tables as Array<Record<string, unknown>>).entries()) {
     const tableName = table.name as string;
@@ -162,5 +184,5 @@ export function fromTables(tables: readonly object[], options: FromTablesOptions
       mappings: [{ table: tableName }],
     });
   }
-  return asInput(Schema, { name: options.name ?? null, entities, relations: [...relations.values()] }, "schema")!;
+  return { name: options.name ?? null, entities, relations: [...relations.values()] };
 }
