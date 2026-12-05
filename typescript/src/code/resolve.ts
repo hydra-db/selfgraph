@@ -1,3 +1,4 @@
+import { basename, normalize } from "node:path";
 import { comparePy, cpLen, isPlainObject, PY_WS_CLASS, pyStrip } from "../internal/py.js";
 import { type ModuleSpec, type ResolveSpec, tables } from "./languages.js";
 import type { Binding, Declaration, FileModel, ProjectModel, Request, ResolvedEdge } from "./model.js";
@@ -206,6 +207,22 @@ function fits(request: Request, method: string, template: string[]): boolean {
   if ((request.method && method !== request.method && method !== "ANY") || segs.length !== template.length)
     return false;
   return template.every((t, i) => t === segs[i] || (segs[i] !== "" && SLOT.test(t)));
+}
+
+/**
+ * The declaration a scope binds under a name: the type in a type position, else the value, so a function or
+ * constant wins over an interface or type alias of the same name.
+ *
+ * @param entries (Entry[]): what the scope binds under the name.
+ * @param types (boolean): whether the name is in a type position.
+ * @return (Sym | null): the declaration, or null.
+ */
+function pick(entries: Entry[], types: boolean): Sym | null {
+  const syms = entries.filter((entry) => entry[0] === "sym").map(([, value]) => value as Sym);
+  const wanted = syms.find((sym) =>
+    types ? TYPE_KINDS.has(sym.kind) : sym.kind !== "interface" && sym.kind !== "type",
+  );
+  return wanted ?? syms[0] ?? null;
 }
 
 class Sym {
@@ -503,7 +520,8 @@ class Resolver {
     while (scope !== null) {
       const hidden = scope !== start && scope.decl !== null && TYPE_KINDS.has(scope.decl.kind);
       const entries = hidden && f.r.private_class_scope ? [] : (scope.names.get(name) ?? []);
-      for (const [kind, value] of entries) if (kind === "sym") return ["sym", value, "scope"];
+      const sym = pick(entries, types);
+      if (sym !== null) return ["sym", sym, "scope"];
       for (const [kind, value] of entries) {
         if (kind !== "import") continue;
         const found = this.importOf(f, value);
@@ -675,7 +693,8 @@ class Resolver {
    */
   top(m: File, name: string): Value | null {
     const entries = m.top.names.get(name) ?? [];
-    for (const [kind, value] of entries) if (kind === "sym") return ["sym", value];
+    const sym = pick(entries, false);
+    if (sym !== null) return ["sym", sym];
     for (const [kind, value] of entries) if (kind === "import") return this.importOf(m, value);
     const held = entries.filter(([kind]) => kind === "var").map(([, value]) => value as Binding);
     if (held.length) return ["var", [m, held]];
@@ -718,7 +737,7 @@ class Resolver {
       }
       bases = [[f.root, parts.slice(0, parts.length - dots + 1).join("/")]];
       path = text.slice(dots).split(sep).join("/");
-    } else if (relative || text.startsWith("./") || text.startsWith("../")) {
+    } else if (relative || text.startsWith("./") || text.startsWith("../") || text === "." || text === "..") {
       bases = [[f.root, f.dir]];
     } else if (Object.keys(m).length) {
       let segs = sep !== "/" ? text.split(sep).filter((s) => s) : [text];
@@ -745,6 +764,7 @@ class Resolver {
     const candidates: [number, string][] = [
       ...bases.map(([root, base]): [number, string] => [root, norm(`${base}/${path}`)]),
       ...this.configured(f, text),
+      ...this.own(f, text),
     ];
     let out: File[] = [];
     for (const [root, full] of candidates) {
@@ -752,8 +772,9 @@ class Resolver {
       if (m.directory) {
         out = this.files.filter((o) => o.root === root && o.dir === full && o.r === f.r);
       } else {
-        const suffixes = m.suffixes ?? [""];
-        let names = suffixes.map((s) => full + s);
+        let suffixes = m.suffixes ?? [""];
+        if (text === "." || text === "..") suffixes = suffixes.filter((s) => s.startsWith("/"));
+        let names = suffixes.map((s) => (full + s).replace(/^[/]/, ""));
         if (m.compiled && new RegExp(m.compiled).test(full)) {
           const base = full.replace(new RegExp(m.compiled), "");
           names = [...suffixes.filter((s) => s && !s.includes("/")).map((s) => base + s), ...names];
@@ -766,6 +787,26 @@ class Resolver {
       if (out.length) break;
     }
     this.cache.set(key, out);
+    return out;
+  }
+
+  /**
+   * The paths a module name maps to when its first segment names a root that is itself a package.
+   *
+   * @param f (File): the file.
+   * @param text (string): the module name.
+   * @return ([number, string][]): (root index, path) pairs to try.
+   */
+  own(f: File, text: string): [number, string][] {
+    const sep = f.m.separator ?? "/";
+    const [head, , rest] = partition(text, sep);
+    const out: [number, string][] = [];
+    this.roots.forEach((root, index) => {
+      if (head !== basename(normalize(root))) return;
+      if ((f.m.packages ?? []).some((marker) => this.byPath.has(`${index}\0${marker}`))) {
+        out.push([index, rest.split(sep).join("/")]);
+      }
+    });
     return out;
   }
 
@@ -867,7 +908,11 @@ class Resolver {
       result = cls !== null ? [cls, "member"] : null;
     } else {
       const found = this.path(f, offset, segs, true);
-      if (found !== null && found[0][0] === "sym" && TYPE_KINDS.has(found[0][1].kind)) result = [found[0][1], found[1]];
+      let sym = found !== null && found[0][0] === "sym" ? found[0][1] : null;
+      if (sym !== null && sym.parent === null && !TYPE_KINDS.has(sym.kind)) {
+        sym = pick(sym.file.top.names.get(sym.name) ?? [], true);
+      }
+      if (found !== null && sym !== null && TYPE_KINDS.has(sym.kind)) result = [sym, found[1]];
     }
     this.active.delete(key);
     this.cache.set(key, result);

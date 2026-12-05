@@ -9,6 +9,7 @@ import type { Relation, SelfGraph } from "../src/index.js";
 import { freshGraphs, KUZU_SPEC, tempDir } from "./helpers.js";
 
 const RESOLVE = fileURLToPath(new URL("../../tests/fixtures/code-resolve", import.meta.url));
+const SELF = fileURLToPath(new URL("../../tests/fixtures/code-self", import.meta.url));
 const NESTED =
   "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n" +
   "def run(helper, service):\n    service.save()\n    return helper()\n";
@@ -247,6 +248,23 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
         "CALLS file:app/main.lua function:app/util.lua:m:size import",
       ]),
     );
+  });
+
+  it("resolves a package root's imports of itself by name and directory imports to their index", async () => {
+    const g = open();
+    await g.code.index([join(SELF, "pkg"), join(SELF, "web")]);
+    expect((await resolved(g)).sort()).toEqual([
+      "CALLS function:pkg/main.py:go function:pkg/cli/app.py:helper import",
+      "CALLS function:web/sub/use.ts:go function:web/core.ts:ok import",
+      "CALLS function:web/sub/use.ts:go function:web/index.ts:hello import",
+      "CALLS function:web/sub/use.ts:go function:web/sub/index.ts:local import",
+      "CONSTRUCTS function:pkg/main.py:go class:pkg/cli/app.py:app import",
+      "IMPORTS file:pkg/main.py file:pkg/__init__.py path",
+      "IMPORTS file:pkg/main.py file:pkg/cli/app.py path",
+      "IMPORTS file:web/sub/use.ts file:web/core.ts path",
+      "IMPORTS file:web/sub/use.ts file:web/index.ts path",
+      "IMPORTS file:web/sub/use.ts file:web/sub/index.ts path",
+    ]);
   });
 
   it("resolves receivers through the types that variables, fields, and returns hold", async () => {

@@ -66,6 +66,7 @@ export interface ModuleSpec {
   configs?: string[];
   anchors?: Record<string, string>;
   markers?: string[];
+  packages?: string[];
   index?: string[];
   transitive?: boolean;
 }

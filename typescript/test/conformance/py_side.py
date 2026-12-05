@@ -1477,6 +1477,7 @@ def code_facts():
 CODE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "tests", "fixtures", "code")
 RESOLVE_FIXTURE = CODE_FIXTURE + "-resolve"
 ENDPOINTS_FIXTURE = CODE_FIXTURE + "-endpoints"
+SELF_FIXTURE = [os.path.join(CODE_FIXTURE + "-self", name) for name in ("pkg", "web")]
 
 
 async def code_graph(graph, fixture=CODE_FIXTURE):
@@ -1484,7 +1485,7 @@ async def code_graph(graph, fixture=CODE_FIXTURE):
     evidence.
 
     @param graph (SelfGraph): the graph, in a fresh namespace.
-    @param fixture (str): the fixture folder.
+    @param fixture (str | list[str]): the fixture folder, or several roots.
     @return (dict): the index result, the second run's result, the languages it parsed, and the stored graph.
     """
     result = await graph.code.index(fixture)
@@ -5628,6 +5629,8 @@ async def main():
             result = await code_graph(graph, RESOLVE_FIXTURE)
         elif cmd == "code_endpoints":
             result = await code_graph(graph, ENDPOINTS_FIXTURE)
+        elif cmd == "code_self":
+            result = await code_graph(graph, SELF_FIXTURE)
         else:
             result = await write(graph) if cmd == "write" else await dump(graph, ns)
     finally:

@@ -51,7 +51,7 @@
       "calls": {"call_expression": null, "new_expression": {"field": "constructor"}},
       "imports": {"import_statement": {"steps": [{"field": "source"}]}, "export_statement": {"steps": [{"field": "source"}]}},
       "require": {"callees": {"require": false, "import": false}, "argument": "arguments", "types": ["string"]},
-      "relative": "^['\"`]\\.\\.?/",
+      "relative": "^['\"`]\\.\\.?(?:/|['\"`])",
       "modules": "javascript"
     },
     {
@@ -78,7 +78,7 @@
       "calls": {"call_expression": null, "new_expression": {"field": "constructor"}},
       "imports": {"import_statement": {"steps": [{"field": "source"}]}, "export_statement": {"steps": [{"field": "source"}]}},
       "require": {"callees": {"require": false, "import": false}, "argument": "arguments", "types": ["string"]},
-      "relative": "^['\"`]\\.\\.?/",
+      "relative": "^['\"`]\\.\\.?(?:/|['\"`])",
       "modules": "javascript"
     },
     {
@@ -86,7 +86,7 @@
       "name": "Python",
       "extensions": [".py", ".pyi"],
       "grammar": {"pypi": "tree-sitter-python", "module": "tree_sitter_python", "function": "language", "npm": "tree-sitter-python", "wasm": "tree-sitter-python.wasm", "version": "0.25.0"},
-      "resolve": {"queries": ["python"], "self": ["self", "cls"], "split": "\\.", "private_class_scope": true, "modules": {"separator": ".", "relative": "dots", "suffixes": ["/__init__.py", "/__init__.pyi", ".py", ".pyi"], "search": ["ancestors", "root"], "local": "first"}},
+      "resolve": {"queries": ["python"], "self": ["self", "cls"], "split": "\\.", "private_class_scope": true, "modules": {"separator": ".", "relative": "dots", "suffixes": ["/__init__.py", "/__init__.pyi", ".py", ".pyi"], "search": ["ancestors", "root"], "local": "first", "packages": ["__init__.py", "__init__.pyi"]}},
       "declarations": {"function_definition": "function", "class_definition": "class"},
       "calls": {"call": null},
       "imports": {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import re
 from bisect import bisect_right
@@ -142,6 +143,21 @@ def _fits(request: Request, method: str, template: tuple[str, ...]) -> bool:
     if (request.method and method not in (request.method, "ANY")) or len(segs) != len(template):
         return False
     return all(t == s or (s != "" and _SLOT.fullmatch(t) is not None) for t, s in zip(template, segs, strict=True))
+
+
+def _pick(entries: list[tuple[str, Any]], types: bool) -> Any:
+    """The declaration a scope binds under a name: the type in a type position, else the value, so a function or
+    constant wins over an interface or type alias of the same name.
+
+    @param entries (list[tuple[str, Any]]): what the scope binds under the name.
+    @param types (bool): whether the name is in a type position.
+    @return (Any): the declaration, or None.
+    """
+    syms = [value for kind, value in entries if kind == "sym"]
+    for sym in syms:
+        if sym.kind in TYPE_KINDS if types else sym.kind not in ("interface", "type"):
+            return sym
+    return syms[0] if syms else None
 
 
 class _Sym:
@@ -351,9 +367,9 @@ class _Resolver:
         while scope is not None:
             private = scope is not start and scope.decl is not None and scope.decl.kind in TYPE_KINDS
             entries = [] if private and f.r.get("private_class_scope") else scope.names.get(name, [])
-            for kind, value in entries:
-                if kind == "sym":
-                    return "sym", value, "scope"
+            sym = _pick(entries, types)
+            if sym is not None:
+                return "sym", sym, "scope"
             for kind, value in entries:
                 if kind == "import":
                     found = self._import(f, value)
@@ -508,9 +524,9 @@ class _Resolver:
         @return (tuple[str, Any] | None): the binding, or None.
         """
         entries = m.top.names.get(name, [])
-        for kind, value in entries:
-            if kind == "sym":
-                return "sym", value
+        sym = _pick(entries, False)
+        if sym is not None:
+            return "sym", sym
         for kind, value in entries:
             if kind == "import":
                 return self._import(m, value)
@@ -553,7 +569,7 @@ class _Resolver:
                 return []
             bases = [(f.root, "/".join(parts[: len(parts) - dots + 1]))]
             path = text[dots:].replace(sep, "/")
-        elif relative or text.startswith(("./", "../")):
+        elif relative or text.startswith(("./", "../")) or text in (".", ".."):
             bases = [(f.root, f.dir)]
         elif m:
             segs = [s for s in text.split(sep) if s] if sep != "/" else [text]
@@ -571,6 +587,7 @@ class _Resolver:
             if "root" in search:
                 bases.extend((i, "") for i in range(len(self.roots)) if i != f.root)
         candidates = [(root, _norm(f"{base}/{path}")) for root, base in bases] + self._configured(f, text)
+        candidates += self._own(f, text)
         out: list[_File] = []
         for root, full in candidates:
             if full.startswith(".."):
@@ -578,7 +595,10 @@ class _Resolver:
             if m.get("directory"):
                 out = [o for o in self.files if o.root == root and o.dir == full and o.r is f.r]
             else:
-                names = [full + s for s in m.get("suffixes", [""])]
+                suffixes = m.get("suffixes", [""])
+                if text in (".", ".."):
+                    suffixes = [s for s in suffixes if s.startswith("/")]
+                names = [(full + s).removeprefix("/") for s in suffixes]
                 compiled = m.get("compiled")
                 if compiled and re.search(compiled, full):
                     stem = re.sub(compiled, "", full)
@@ -588,6 +608,22 @@ class _Resolver:
                 break
         self.cache[key] = out
         return out
+
+    def _own(self, f: _File, text: str) -> list[tuple[int, str]]:
+        """The paths a module name maps to when its first segment names a root that is itself a package.
+
+        @param f (_File): the file.
+        @param text (str): the module name.
+        @return (list[tuple[int, str]]): (root index, path) pairs to try.
+        """
+        sep = f.m.get("separator", "/")
+        head, _, rest = text.partition(sep)
+        return [
+            (index, rest.replace(sep, "/"))
+            for index, root in enumerate(self.roots)
+            if head == os.path.basename(os.path.normpath(root))
+            and any((index, marker) in self.by_path for marker in f.m.get("packages", []))
+        ]
 
     def _anchor(self, f: _File, anchor: str) -> str:
         """The directory a leading path segment such as crate, self, or super stands for.
@@ -676,8 +712,11 @@ class _Resolver:
             result = (cls, "member") if cls is not None else None
         else:
             found = self._path(f, offset, segs, types=True)
-            if found is not None and found[0][0] == "sym" and found[0][1].kind in TYPE_KINDS:
-                result = (found[0][1], found[1])
+            sym = found[0][1] if found is not None and found[0][0] == "sym" else None
+            if sym is not None and sym.parent is None and sym.kind not in TYPE_KINDS:
+                sym = _pick(sym.file.top.names.get(sym.name, []), True)
+            if sym is not None and sym.kind in TYPE_KINDS:
+                result = (sym, found[1])
         self.active.discard(key)
         self.cache[key] = result
         return result

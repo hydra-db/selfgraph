@@ -8,6 +8,7 @@ pytest.importorskip("tree_sitter_python")
 pytest.importorskip("tree_sitter_typescript")
 
 RESOLVE = Path(__file__).parent / "fixtures" / "code-resolve"
+SELF = Path(__file__).parent / "fixtures" / "code-self"
 NESTED = (
     "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
     "def run(helper, service):\n    service.save()\n    return helper()\n"
@@ -232,6 +233,23 @@ def test_package_names_tsconfig_paths_and_lua_tables_resolve_across_files(tmp_pa
         "CALLS file:app/main.lua function:app/util.lua:m.helper import",
         "CALLS file:app/main.lua function:app/util.lua:m:size import",
     } <= resolved(g)
+
+
+def test_a_package_root_imports_itself_by_name_and_a_directory_import_reaches_its_index():
+    g = fresh_graph("code-self-package")
+    run(g.code.index([str(SELF / "pkg"), str(SELF / "web")]))
+    assert resolved(g) == {
+        "IMPORTS file:pkg/main.py file:pkg/__init__.py path",
+        "IMPORTS file:pkg/main.py file:pkg/cli/app.py path",
+        "CONSTRUCTS function:pkg/main.py:go class:pkg/cli/app.py:app import",
+        "CALLS function:pkg/main.py:go function:pkg/cli/app.py:helper import",
+        "IMPORTS file:web/sub/use.ts file:web/index.ts path",
+        "IMPORTS file:web/sub/use.ts file:web/sub/index.ts path",
+        "IMPORTS file:web/sub/use.ts file:web/core.ts path",
+        "CALLS function:web/sub/use.ts:go function:web/index.ts:hello import",
+        "CALLS function:web/sub/use.ts:go function:web/sub/index.ts:local import",
+        "CALLS function:web/sub/use.ts:go function:web/core.ts:ok import",
+    }
 
 
 def test_receivers_resolve_through_the_types_variables_fields_and_returns_hold():

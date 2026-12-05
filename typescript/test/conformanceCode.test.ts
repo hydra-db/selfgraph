@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { live, PY, py, ts } from "./conformance/helpers.js";
-import { codeGraph, codeRemoteGraph, ENDPOINTS_FIXTURE, RESOLVE_FIXTURE } from "./conformance/ts_side.js";
+import { codeGraph, codeRemoteGraph, ENDPOINTS_FIXTURE, RESOLVE_FIXTURE, SELF_FIXTURE } from "./conformance/ts_side.js";
 import { uniqueNs } from "./helpers.js";
 
 describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
@@ -54,4 +54,15 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       "REEXPORTS path": 2,
     });
   });
+
+  it.skipIf(!live.get("kuzu"))(
+    "kuzu: both languages resolve a package root's imports of itself and directory imports alike",
+    async () => {
+      const fromTs = (await ts("kuzu", uniqueNs("conf_self_ts"), (g) => codeGraph(g, SELF_FIXTURE))) as {
+        relations: [string, string, string, string, { resolution?: string }][];
+      };
+      expect(fromTs).toEqual(py("code_self", "kuzu", uniqueNs("conf_self_py")));
+      expect(fromTs.relations.filter((r) => r[4].resolution).length).toBe(10);
+    },
+  );
 });
