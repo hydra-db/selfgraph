@@ -4,7 +4,19 @@ from typing import Protocol, TypeVar, runtime_checkable
 
 from .models import CypherResult, Extraction, JsonValue, ParsedDocument
 
-__all__ = ["LLMClient", "Extractor", "Embedder", "Reranker", "GraphStore"]
+__all__ = [
+    "LLMClient",
+    "Extractor",
+    "Embedder",
+    "Reranker",
+    "GraphStore",
+    "Provider",
+    "EmbeddingVectors",
+    "RerankScores",
+]
+
+EmbeddingVectors = list[list[float]]
+RerankScores = list[float]
 
 T = TypeVar("T")
 
@@ -37,7 +49,7 @@ class Extractor(Protocol):
 
 @runtime_checkable
 class Embedder(Protocol):
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(self, texts: list[str]) -> EmbeddingVectors:
         """Return one vector per text, in order, all of one length.
 
         @param texts (list[str]): the texts to embed.
@@ -48,12 +60,24 @@ class Embedder(Protocol):
 
 @runtime_checkable
 class Reranker(Protocol):
-    async def score(self, query: str, texts: list[str]) -> list[float]:
+    async def score(self, query: str, texts: list[str]) -> RerankScores:
         """Return one relevance score per context record text, in order, higher first.
 
         @param query (str): the retrieve query.
         @param texts (list[str]): the context records' texts.
         @return (list[float]): the scores.
+        """
+        ...
+
+
+@runtime_checkable
+class Provider(LLMClient, Embedder, Protocol):
+    async def rerank(self, query: str, texts: list[str]) -> RerankScores:
+        """Return one finite score per text in input order, with higher scores ranked first.
+
+        @param query (str): the query.
+        @param texts (list[str]): the candidate texts.
+        @return (RerankScores): the scores.
         """
         ...
 

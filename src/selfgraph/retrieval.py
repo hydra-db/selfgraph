@@ -1193,7 +1193,7 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
             vectors.extend(await _embed(graph._rerank_embedder, texts[start : start + _EMBED_BATCH]))
         scores = [_cosine(target, v) for v in vectors]
     else:
-        scores = list(await graph._reranker.score(query, texts))
+        scores = list(await graph._score_context(query, texts))
         if len(scores) != len(texts):
             raise ValidationError(f"reranker returned {len(scores)} scores for {len(texts)} records")
         if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in scores):

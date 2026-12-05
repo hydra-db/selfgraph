@@ -55,7 +55,7 @@ export * as ids from "./ids.js";
 export { decisionId, entityId, normalizeRelType, preferenceId, profileId, relationId } from "./ids.js";
 export type { InsertFactsOptions, InsertTextOptions } from "./insert.js";
 export { type Logger, type LogLevel, setLogger } from "./internal/log.js";
-export { buildEmbedder, buildLlmClient, type EmbedderArg, type LLMArg } from "./llm/index.js";
+export { buildEmbedder, buildLlmClient, buildProvider, type EmbedderArg, type LLMArg } from "./llm/index.js";
 export type { EmbeddingTask, LLMTask, LLMTasks } from "./llm/tasks.js";
 export {
   type AnswerabilityReport,
@@ -152,6 +152,7 @@ export type {
   EdgeRow,
   EdgeWrite,
   Embedder,
+  EmbeddingVectors,
   Extractor,
   GraphPrimitives,
   GraphStore,
@@ -160,7 +161,9 @@ export type {
   MatchNodesOptions,
   NodeRow,
   Props,
+  Provider,
   Reranker,
+  RerankScores,
   UpsertNodeOptions,
 } from "./protocols.js";
 export {

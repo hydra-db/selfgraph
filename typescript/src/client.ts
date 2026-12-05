@@ -43,7 +43,7 @@ import {
   type SearchResult,
 } from "./models.js";
 import * as ops from "./ops.js";
-import type { Extractor, GraphStore, Reranker } from "./protocols.js";
+import type { Embedder, Extractor, GraphStore, Provider, Reranker } from "./protocols.js";
 import { type EntityResolver, type ResolverMode, resolverFor } from "./resolution.js";
 import { pageLimit } from "./resources/common.js";
 import { Decisions, Entities, Maintenance, Preferences, Relations } from "./resources/index.js";
@@ -143,6 +143,7 @@ export interface SelfGraphOptions {
   embedder?: EmbedderArg | null;
   rerank?: RerankTier | null;
   reranker?: Reranker | null;
+  provider?: Provider | null;
 }
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({
@@ -163,6 +164,7 @@ const OPTION_KEYS = keysOf<SelfGraphOptions>({
   embedder: true,
   rerank: true,
   reranker: true,
+  provider: true,
 });
 
 const asyncDispose: typeof Symbol.asyncDispose =
@@ -202,11 +204,19 @@ export class SelfGraph {
     const maxTier = options.max_tier ?? "max";
     requireLevel("level", level);
     requireLevel("max_tier", maxTier);
+    const provider = options.provider ?? null;
+    if (
+      provider !== null &&
+      ![provider.generate, provider.embed, provider.rerank].every((method) => typeof method === "function")
+    ) {
+      throw new ValidationError("provider must have generate, embed, and rerank methods", { field: "provider" });
+    }
     const tasks = checkLlmTasks(options.llm_tasks);
-    const llm = resolveLlm(options.llm);
+    const llm = resolveLlm(options.llm ?? provider);
     if (level === "max" && maxTier === "max" && llm === null && !Object.keys(tasks).length)
       throw needsLlm("level 'max'");
-    const sharedEmbedder = options.embedder != null && maxTier === "max" ? buildEmbedder(options.embedder) : null;
+    const embedderArg = options.embedder ?? provider;
+    const sharedEmbedder = embedderArg != null && maxTier === "max" ? buildEmbedder(embedderArg) : null;
     const embedder = taskModel(tasks.seeds, maxTier, buildEmbedder, sharedEmbedder);
     const rerankEmbedder = taskModel(tasks.rerank, maxTier, buildEmbedder, sharedEmbedder);
     const judgeLlm = taskModel(tasks.contradiction, maxTier, resolveLlm, llm);
@@ -236,7 +246,7 @@ export class SelfGraph {
       taskCap(tasks.seeds, maxTier),
     );
     const rerank =
-      options.rerank == null && reranker !== null
+      options.rerank == null && (reranker !== null || (provider !== null && maxTier === "max"))
         ? "custom"
         : rerankTier(
             options.rerank ?? taskDefault(tasks, "rerank", rerankDefault),
@@ -273,7 +283,7 @@ export class SelfGraph {
       rerank_embedder: rerankEmbedder,
       embeddings: new Map(),
       rerank,
-      reranker,
+      reranker: reranker ?? (provider === null ? null : { score: provider.rerank.bind(provider) }),
     });
     this.entities = new Entities(this.graph);
     this.relations = new Relations(this.graph);

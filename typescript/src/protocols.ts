@@ -71,6 +71,9 @@ export interface Extractor {
   popWarnings?(): InsertWarning[];
 }
 
+export type EmbeddingVectors = number[][];
+export type RerankScores = number[];
+
 export interface Embedder {
   /**
    * Return one vector per text, in order, all of one length.
@@ -78,7 +81,7 @@ export interface Embedder {
    * @param texts (string[]): the texts to embed.
    * @return (number[][]): the vectors.
    */
-  embed(texts: string[]): Promise<number[][]>;
+  embed(texts: string[]): Promise<EmbeddingVectors>;
 }
 
 export interface Reranker {
@@ -89,7 +92,18 @@ export interface Reranker {
    * @param texts (string[]): the context records' texts.
    * @return (number[]): the scores.
    */
-  score(query: string, texts: string[]): Promise<number[]>;
+  score(query: string, texts: string[]): Promise<RerankScores>;
+}
+
+export interface Provider extends LLMClient, Embedder {
+  /**
+   * Return one finite score per text in input order, with higher scores ranked first.
+   *
+   * @param query (string): the query.
+   * @param texts (string[]): the candidate texts.
+   * @return (Promise<RerankScores>): the scores.
+   */
+  rerank(query: string, texts: string[]): Promise<RerankScores>;
 }
 
 export interface GraphPrimitives {
