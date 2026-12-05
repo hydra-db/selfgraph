@@ -629,7 +629,8 @@ def test_llm_year_event_time_is_stored_and_an_unparseable_one_keeps_its_relation
 
     class YearLLM(FakeLLM):
         async def generate(self, *, system, user, output):
-            name = output.__name__
+            assert not output.__name__.startswith("_")
+            name = "_" + output.__name__
             if name == "_EntitiesOut":
                 return {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}
             if name == "_RelationsOut":

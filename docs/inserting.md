@@ -177,12 +177,19 @@ The config is checked when it is built. These raise `ValidationError`:
 - a first-party provider with another provider's model prefix
   (`provider="anthropic", model="gemini/x"`).
 
-The entity pass asks the model for `type`, `name`, and `aliases` only. SelfGraph
-derives every entity id; an `id`, `properties`, or `external_ids` in the reply is
-ignored. Set those with `insert.facts` or `entities.update`.
+The entity pass asks for `type`, `name`, and `aliases` (entity aliases).
+SelfGraph derives every entity ID. Set an explicit `id`, `properties`, or
+`external_ids` with `insert.facts` or `entities.update`.
+
+The relation pass and decision steps use `from_entity`, `type`, and `to_entity`.
+SelfGraph resolves the names to entity IDs. See the [naming glossary](naming.md).
 
 Text longer than one chunk logs `extracting chunk 3/12` at INFO on the
 `selfgraph` logger. The CLI prints these lines on stderr.
+
+A missing LLM package raises `SetupError` with code `missing_package` when the
+client or graph is constructed, before any extraction call. In TypeScript,
+`LLMConfig.parse(...)` validates config fields when the config is built.
 
 #### When extraction fails
 
@@ -197,8 +204,8 @@ Text longer than one chunk logs `extracting chunk 3/12` at INFO on the
 The reserved types are SelfGraph's own edges: `AVOIDS`, `CONSIDERED`, `FROM`,
 `HAS_CHUNK`, `HAS_PROFILE`, `HAS_STEP`, `HAS_VERSION`, `MADE_DECISION`,
 `PREFERS`, `RESULTED_IN`, and `TO`. The built-in prompts list them. The decision
-prompt asks for alternatives in `alternative_names` and the outcome in
-`outcome_name` instead of `CONSIDERED` or `RESULTED_IN` steps. One exception: a
+prompt asks for alternatives in `alternative_entities` and the outcome in
+`outcome_entity` instead of `CONSIDERED` or `RESULTED_IN` steps. One exception: a
 `PREFERS` or `AVOIDS` relation to a typed entity becomes a preference (or
 disinterest) keyed by that entity's type.
 
@@ -211,6 +218,111 @@ disinterest) keyed by that entity's type.
 - Any other object raises `ValidationError`.
 - A reply that does not match `output` raises `ExtractionError` naming the pass
   and the missing field.
+
+#### Client protocol models
+
+Import `LLMClient` and the response models from `selfgraph` in Python or the
+package root in TypeScript. Python calls
+`await client.generate(system=system, user=user, output=Model)`; TypeScript calls
+`await client.generate({ system, user, output: Model })`. Both prompts are strings.
+Python's `output` is a model class with `model_json_schema()` and
+`model_validate(data)`; TypeScript's is a schema with `parse(data)`.
+Return the requested model's value. Each extraction reply must contain the
+pass's array, even when it is empty. Calls for different passes and chunks can
+run concurrently, so dispatch by `output`, not call order.
+
+| Pass | Output model | Array item model and fields |
+|------|--------------|-----------------------------|
+| Entities | `EntitiesOut` (`entities`) | `EntityOut`: `type`, `name`, optional nullable `aliases`. |
+| Relations | `RelationsOut` (`relations`) | `RelationOut`: `from_entity`, `type`, `to_entity`, optional `properties` and nullable `event_time`. |
+| Preferences | `PreferencesOut` (`preferences`) | `PreferenceOut`: `subject_entity`, `key`, `value_entity`; optional `stance` (default `preference`), nullable `about_entity` and `strength`. |
+| Decisions | `DecisionsOut` (`decisions`) | `DecisionOut`: `title`; optional nullable `actor_entity`, `summary`, `rationale`, `outcome_entity`, `status`, and arrays `alternative_entities` and `steps` (default empty). |
+| Decision steps | Nested in `DecisionOut.steps` | `StepOut`: `from_entity`, `type`, `to_entity`. |
+| Entity resolution (`resolver="llm"`) | `SameEntity` | `same`: a boolean. |
+| Contradiction judging (`contradiction="llm"`) | `Verdict` | `retired`: integer positions in the offered older facts, starting at 1; default empty. |
+
+In extraction outputs, endpoint values are **names** that extraction resolves to
+ids. They use the same field names as fact inputs, where values are ids.
+Legacy `from_name`/`to_name`, `subject_name`/`value_name`/`about_name`, and
+`actor_name`/`outcome_name`/`alternative_names` remain accepted input aliases.
+If both spellings occur, the canonical field wins. Python also keeps the old
+attributes and underscored imports as compatibility aliases. New clients can
+use only public imports and canonical fields.
+
+This complete local example extracts a fixed sentence without a network call:
+
+```python
+import asyncio
+from typing import TypeVar
+from pydantic import BaseModel
+from selfgraph import (
+    EntitiesOut, RelationsOut, PreferencesOut, DecisionsOut,
+    LLMExtractor, ParsedDocument,
+)
+
+T = TypeVar("T", bound=BaseModel)
+
+class Client:
+    async def generate(self, *, system: str, user: str, output: type[T]) -> T:
+        replies = {
+            EntitiesOut: {"entities": [
+                {"type": "Person", "name": "Ann"},
+                {"type": "Company", "name": "Acme"},
+            ]},
+            RelationsOut: {"relations": [
+                {"from_entity": "Ann", "type": "WORKS_AT", "to_entity": "Acme"},
+            ]},
+            PreferencesOut: {"preferences": []},
+            DecisionsOut: {"decisions": []},
+        }
+        return output.model_validate(replies[output])
+
+async def main():
+    facts = await LLMExtractor(Client()).extract(
+        ParsedDocument(text="Ann works at Acme.", media_type="text/plain")
+    )
+    print(facts.relations[0].from_entity)
+
+asyncio.run(main())
+```
+
+The same local example in TypeScript uses the generic client signature:
+
+```ts
+import type { z } from "zod";
+import {
+  EntitiesOut, RelationsOut, PreferencesOut, DecisionsOut, LLMExtractor,
+  type LLMClient,
+} from "@hydradb/selfgraph";
+
+const replies = new Map<z.ZodType, unknown>([
+  [EntitiesOut, { entities: [
+    { type: "Person", name: "Ann" }, { type: "Company", name: "Acme" },
+  ] }],
+  [RelationsOut, { relations: [
+    { from_entity: "Ann", type: "WORKS_AT", to_entity: "Acme" },
+  ] }],
+  [PreferencesOut, { preferences: [] }],
+  [DecisionsOut, { decisions: [] }],
+]);
+const client: LLMClient = {
+  async generate<T>({ system, user, output }: {
+    system: string; user: string; output: z.ZodType<T>;
+  }): Promise<T> {
+    return output.parse(replies.get(output));
+  },
+};
+const facts = await new LLMExtractor(client).extract({
+  text: "Ann works at Acme.", media_type: "text/plain", metadata: {},
+});
+console.log(facts.relations[0]?.from_entity);
+```
+
+Use the public schemas in the table to dispatch scripted replies, or pass the
+requested schema to your own structured-output transport. `ParsedDocument` is
+the input model for an `Extractor.extract(document)` implementation;
+`Extraction` is its output model. `LLMClient.generate` receives prompts instead
+of a `ParsedDocument`.
 
 To replace LLM, spaCy, and regex extraction entirely, pass `extractor=`. It is
 any object with an async `extract(document)` that returns an `Extraction`. It is
@@ -271,19 +383,19 @@ and `prompts` are ignored here, with a `prompts_ignored` warning.
 ## From facts
 
 `insert.facts` writes an `Extraction`, or a dict with the same shape. Nothing is
-extracted.
+extracted. For example, pass the following dictionary to `await graph.insert.facts(facts)`.
 
-```python
-await graph.insert.facts({
+```json
+{
     "entities": [
-        {"id": "person:jane", "type": "Person", "name": "Jane Doe"},
-        {"id": "company:acme", "type": "Company", "name": "Acme"},
+        {"id": "person:jane", "type": "Person", "name": "Jane Doe", "aliases": ["Jane"]},
+        {"id": "company:acme", "type": "Company", "name": "Acme"}
     ],
     "relations": [
         {"from_entity": "person:jane", "type": "WORKS_AT", "to_entity": "company:acme",
-         "properties": {"title": "CEO"}},
-    ],
-})
+         "properties": {"title": "CEO"}}
+    ]
+}
 ```
 
 A relation can list `certifications`, each `{by, at, until}`, as an
@@ -458,3 +570,14 @@ closest valid key (see [Errors](errors.md#messages)):
 ```text
 unknown key 'nmae' in facts.entities[0]; did you mean 'name'?
 ```
+
+Use `graph.content.upsert_text(text)` to extract and upsert text and
+`graph.content.upsert_facts(facts)` for idempotent ready-fact upserts in either SDK.
+`graph.insert.text` and `graph.insert.facts` remain compatibility aliases.
+The CLI uses `selfgraph upsert text` and `selfgraph upsert facts`, with `insert`
+as a compatibility alias. MCP exposes `upsert_text` and `upsert_facts`, keeping
+`insert_text` and `insert_facts` as compatibility aliases.
+
+`create` fails when the id exists. Entity creation fills a placeholder, and
+relation creation reasserts a retired relation as a new version. Use the facts
+upsert path for retryable writes with deterministic ids.

@@ -26,7 +26,7 @@ report = await graph.readiness()
 | Field | Holds |
 |-------|-------|
 | `ready` | True when the store is reachable and the namespace has at least one entity. |
-| `reachable`, `error` | Whether the store answered, and its error when it did not. An unreachable store is reported, not raised. |
+| `reachable`, `error` | Whether the store answered, and its error when it did not. An unreachable store is reported, not raised. A store that refuses to read every item (`unsupported_read`) is reported ready and reachable, with that error and no counts. |
 | `store`, `namespace`, `has_schema` | The store class, the namespace, and whether a schema is set. |
 | `counts` | Entities, current relations, current preferences, decisions, and sources, then `entity_types` and `relation_types`: each type with its count of entities and of current relations, in type order. A placeholder counts under its type. |
 | `lint` | Each problem found, as `{code, count, sample}`, with up to five ids in id order. |

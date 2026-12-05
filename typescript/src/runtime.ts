@@ -23,7 +23,6 @@ import { blankLexicalTokens } from "./internal/cypherGuard.js";
 import { log } from "./internal/log.js";
 import { comparePy, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES } from "./labels.js";
-import { checkLlmConfig } from "./llm/index.js";
 import { checkLlmTasks, type LLMTasks } from "./llm/tasks.js";
 import { scanEntities, scanRelations } from "./maintenance.js";
 import {
@@ -38,7 +37,7 @@ import {
   insertWarning,
   type JsonValue,
   LLM_DEFAULTS,
-  type LLMConfig,
+  LLMConfig,
   type NamespaceInfo,
   type PruneResult,
   type Relation,
@@ -60,6 +59,7 @@ import { CypherStore, Neo4jStore } from "./stores/cypher.js";
 import { FalkorDBStore } from "./stores/falkordb.js";
 import { HydraDBStore } from "./stores/hydradb.js";
 import { KuzuStore } from "./stores/kuzu.js";
+import { PgHydraDBStore } from "./stores/pgHydradb.js";
 import { clamp, type Level, PRESETS, requireLevel } from "./tiers.js";
 import { checkOptions, isUnstorable, MAX_JSON_DEPTH, requireCleanJson, requireNamespace } from "./validate.js";
 
@@ -76,6 +76,7 @@ export interface GraphSettings {
   llm_model: string | null;
   llm_tasks?: LLMTasks | string | null;
   llm_api_key: string | null;
+  llm_api_key_env: string | null;
   llm_base_url: string | null;
   llm_timeout: number | string | null;
   llm_concurrency: number | string | null;
@@ -100,6 +101,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   llm_model: null,
   llm_tasks: null,
   llm_api_key: null,
+  llm_api_key_env: null,
   llm_base_url: null,
   llm_timeout: null,
   llm_concurrency: null,
@@ -114,7 +116,10 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   read_only: null,
 });
 
-const IGNORED_BY_STORE: Record<string, ReadonlyArray<"auth" | "database">> = { kuzu: ["auth", "database"] };
+const IGNORED_BY_STORE: Record<string, ReadonlyArray<"auth" | "database">> = {
+  kuzu: ["auth", "database"],
+  postgres: ["auth"],
+};
 const FALKOR_SCHEMES = ["redis", "rediss", "falkor", "falkors"];
 const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL";
 const PARAM_REF = new RegExp(`\\$([${PY_WORD_CLASS}]+)`, "gu");
@@ -652,7 +657,33 @@ const SERVER_STORES: Record<string, { address: string; build: (uri: string, sett
     memgraph: { address: "a Bolt URI", build: (uri, s) => new CypherStore(uri, boltOptions(s)) },
     hydradb: { address: "a Bolt URI", build: (uri, s) => new HydraDBStore(uri, boltOptions(s)) },
     falkordb: { address: FALKOR_ADDRESS, build: falkorStore },
+    postgres: {
+      address: "a postgresql:// URI",
+      build: (uri, s) =>
+        new PgHydraDBStore(uri, { graph: s.database!, namespace: s.namespace ?? DEFAULT_SETTINGS.namespace }),
+    },
   };
+
+/**
+ * Reject a postgres store setting without a postgresql URI or without the pg_hydradb graph name.
+ *
+ * @param uri (string): the configured URI.
+ * @param database (string | null): the configured graph name.
+ */
+function requirePostgres(uri: string, database: string | null): void {
+  if (!["postgres", "postgresql"].includes(splitScheme(uri)[0].toLowerCase())) {
+    throw new ValidationError("invalid Postgres address: the 'postgres' store expects a postgresql:// URI", {
+      code: "invalid_setting",
+      field: "uri",
+    });
+  }
+  if (!database) {
+    throw new ValidationError(`the 'postgres' store needs the pg_hydradb graph name; pass ${settingHint("database")}`, {
+      code: "invalid_setting",
+      field: "database",
+    });
+  }
+}
 
 export const STORES: readonly string[] = [...Object.keys(SERVER_STORES), "kuzu"];
 
@@ -727,6 +758,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
   const server = SERVER_STORES[kind];
   if (server === undefined) throw unknownStore(settings);
   requireStoreUri(kind, settings.uri);
+  if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   return server.build(settings.uri!, settings);
 }
 
@@ -800,6 +832,14 @@ export function llmConcurrency(value: number | string | null): number {
  * @return (LLMConfig | null): the LLM configuration.
  */
 export function buildLlm(settings: GraphSettings): LLMConfig | null {
+  if (
+    settings.llm_api_key_env != null &&
+    (typeof settings.llm_api_key_env !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(settings.llm_api_key_env))
+  )
+    throw new ValidationError("llm_api_key_env must be an environment variable name", {
+      code: "invalid_setting",
+      field: "llm_api_key_env",
+    });
   if (!settings.llm_provider && !settings.llm_model) return null;
   const provider =
     settings.llm_provider || (settings.llm_model?.includes("/") ? settings.llm_model.split("/")[0] : null);
@@ -824,14 +864,14 @@ export function buildLlm(settings: GraphSettings): LLMConfig | null {
       { code: "invalid_setting", field: "llm_provider" },
     );
   }
-  return {
+  return LLMConfig.parse({
     provider,
     model: settings.llm_model,
-    api_key: settings.llm_api_key,
+    api_key: settings.llm_api_key_env ? (process.env[settings.llm_api_key_env] ?? null) : settings.llm_api_key,
     base_url: settings.llm_base_url,
     timeout: llmTimeout(settings.llm_timeout),
     concurrency: llmConcurrency(settings.llm_concurrency),
-  };
+  });
 }
 
 const unknownStore = (settings: GraphSettings) =>
@@ -857,6 +897,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   const kind = storeKind(settings);
   if (!STORES.includes(kind)) throw unknownStore(settings);
   if (kind !== "kuzu") requireStoreUri(kind, settings.uri);
+  if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   requireSchemaMode(settings.schema_mode || "warn");
   requireLevel("level", settings.level || "balanced");
   requireLevel("max_tier", settings.max_tier || "max");
@@ -867,8 +908,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   const read_only = readOnlySetting(settings.read_only);
   const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
   const llm = buildLlm(settings);
-  if (llm !== null) checkLlmConfig(llm);
-  else if (!Object.keys(tasks).length) {
+  if (llm === null && !Object.keys(tasks).length) {
     const level = (settings.level || "balanced") as Level;
     const cap = (settings.max_tier || "max") as Level;
     if (level === "max" && cap === "max") throw needsLlm("level 'max'");

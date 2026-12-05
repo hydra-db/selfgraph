@@ -248,7 +248,7 @@ export async function mergeRelations(
   duplicates: readonly string[],
   ends: readonly [string, string, string],
 ): Promise<[DeleteResult, boolean, DedupeGroup | null]> {
-  const counts = { ...ops.NO_DELETES };
+  const counts = { ...ops.NO_DELETES, warnings: [] };
   const planned = (rel: Relation | null): rel is Relation =>
     rel !== null && rel.from_entity === ends[0] && rel.type === ends[1] && rel.to_entity === ends[2];
   const before = await ops.getRelationCurrent(runner, ns, survivor);

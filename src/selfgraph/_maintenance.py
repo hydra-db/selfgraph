@@ -146,7 +146,7 @@ async def write_entity_relevance(runner: Any, ns: str, scores: dict[str, float],
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, props in (await _ops._nodes_by_id(runner, ns, L_ENTITY, list(scores))).items():
         e = decode_entity(props)
-        fields = e.model_dump(exclude={"relevance", "relevance_at"})
+        fields = e.model_dump(exclude={"relevance", "relevance_at", "warnings"})
         encoded = encode_entity_props(ns=ns, **fields, relevance=scores[eid], relevance_at=at)
         by_type.setdefault(e.type, []).append((eid, encoded))
     await _ops._precheck_nodes(runner, ns, L_ENTITY, [row for rows in by_type.values() for row in rows])
@@ -529,7 +529,11 @@ async def rename_entity_type(runner: Any, ns: str, old: str, new: str, apply: bo
         if e.id not in moved:
             await runner.remove_node_label(ns, L_ENTITY, e.id, e.type)
     rows = [
-        (swap(e.id), encode_entity_props(ns=ns, **{**e.model_dump(), "id": swap(e.id), "type": new})) for e in entities
+        (
+            swap(e.id),
+            encode_entity_props(ns=ns, **{**e.model_dump(exclude={"warnings"}), "id": swap(e.id), "type": new}),
+        )
+        for e in entities
     ]
     await _ops._precheck_nodes(runner, ns, L_ENTITY, rows)
     await runner.upsert_nodes(ns, L_ENTITY, rows, extra_label=new)
@@ -740,7 +744,7 @@ async def migrate_attributes(
             updates[key] = value
         result.entities += 1
         if apply:
-            fields = entity.model_dump()
+            fields = entity.model_dump(exclude={"warnings"})
             fields["properties"] = {k: v for k, v in props.items() if k not in removes} | updates
             fields["updated_at"] = _ops.now()
             encoded = encode_entity_props(ns=ns, **fields)

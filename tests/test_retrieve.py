@@ -559,7 +559,9 @@ def _budget_entity(name, index=0):
 
 
 def _budget_context(*, passages=(), entities=(), relations=(), names=None, budget=200000):
-    return run(_assemble(list(passages), list(entities), list(relations), [], [], names or {}, {}, budget))
+    return run(
+        _assemble(dict.fromkeys(passages, ""), list(entities), list(relations), [], [], names or {}, {}, budget)
+    )[0]
 
 
 @pytest.mark.parametrize("names", [("A", "B", "C"), ("😀", "🚀", "🦉")])

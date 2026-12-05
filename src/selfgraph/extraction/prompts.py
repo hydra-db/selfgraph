@@ -16,7 +16,8 @@ _VARIABLES = ("text", "instructions")
 _ENTITY_SYSTEM = (
     "You extract entities for a knowledge graph. An entity is a distinct real-world "
     "thing: a person, company, product, place, concept, or document. For each entity "
-    "return a concise canonical name and a short Type (e.g. Person, Company, Product). "
+    "return a concise canonical `name`, a short `type` (e.g. Person, Company, Product), and "
+    "any entity `aliases`, or an empty list if there are none. "
     "Do not invent entities that are not supported by the text."
 )
 _ENTITY_USER = 'Extract every entity from the text below.\n{instructions}\n\nText:\n"""\n{text}\n"""'
@@ -32,7 +33,7 @@ _RELATION_SYSTEM = (
     f"Never use these reserved relationship types: {', '.join(sorted(EDGE_TYPES))}."
 )
 _RELATION_USER = (
-    "Extract every relationship from the text below as (from, TYPE, to) triples.\n"
+    "Extract every relationship from the text below as (`from_entity`, `type`, `to_entity`) triples.\n"
     '{instructions}\n\nText:\n"""\n{text}\n"""'
 )
 
@@ -48,12 +49,12 @@ _PREFERENCE_USER = (
 
 _DECISION_SYSTEM = (
     "You extract decision traces. A decision records that an actor decided something, "
-    "the ordered relationships that justify it (as (from, TYPE, to) step triples), the "
+    "the ordered relationships that justify it (as (`from_entity`, `type`, `to_entity`) step triples), the "
     "outcome entity, the alternatives considered, and a short rationale. Only extract a "
     "decision when the text makes an explicit decision with a reason. "
     "Step types use SCREAMING_SNAKE_CASE and never these reserved relationship types: "
-    f"{', '.join(sorted(EDGE_TYPES))}. Put the alternatives considered in alternative_names "
-    "and the chosen outcome in outcome_name, never as CONSIDERED or RESULTED_IN steps."
+    f"{', '.join(sorted(EDGE_TYPES))}. Put the alternatives considered in alternative_entities "
+    "and the chosen outcome in outcome_entity, never as CONSIDERED or RESULTED_IN steps."
 )
 _DECISION_USER = (
     "Extract every decision from the text below, with its ordered justifying steps.\n"
@@ -62,10 +63,10 @@ _DECISION_USER = (
 
 
 DEFAULT_PROMPTS = ExtractionPrompts(
-    entities=PromptTemplate(system=_ENTITY_SYSTEM, user=_ENTITY_USER, version="entities-v1"),
-    relations=PromptTemplate(system=_RELATION_SYSTEM, user=_RELATION_USER, version="relations-v1"),
+    entities=PromptTemplate(system=_ENTITY_SYSTEM, user=_ENTITY_USER, version="entities-v2"),
+    relations=PromptTemplate(system=_RELATION_SYSTEM, user=_RELATION_USER, version="relations-v2"),
     preferences=PromptTemplate(system=_PREFERENCE_SYSTEM, user=_PREFERENCE_USER, version="preferences-v1"),
-    decisions=PromptTemplate(system=_DECISION_SYSTEM, user=_DECISION_USER, version="decisions-v2"),
+    decisions=PromptTemplate(system=_DECISION_SYSTEM, user=_DECISION_USER, version="decisions-v3"),
 )
 
 

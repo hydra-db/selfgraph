@@ -19,6 +19,8 @@ export {
   type SuggestSchemaOptions,
 } from "./client.js";
 export type { Code, CodeIndexOptions } from "./code/index.js";
+export type { ContextFormat, ContextRenderer } from "./context.js";
+export { Verdict } from "./contradiction.js";
 export { neighborsDot, neighborsMermaid } from "./diagram.js";
 export { diffTimeline } from "./diff.js";
 export {
@@ -28,13 +30,26 @@ export {
   NotFoundError,
   PromptTemplateError,
   SelfGraphError,
+  SetupError,
   StoreError,
   TransientError,
   ValidationError,
 } from "./errors.js";
 export { obsidianVault, toOssie } from "./export.js";
 export { NERExtractor } from "./extraction/basic.js";
-export { LLMExtractor, type LLMExtractorOptions } from "./extraction/extractor.js";
+export {
+  DecisionOut,
+  DecisionsOut,
+  EntitiesOut,
+  EntityOut,
+  LLMExtractor,
+  type LLMExtractorOptions,
+  PreferenceOut,
+  PreferencesOut,
+  RelationOut,
+  RelationsOut,
+  StepOut,
+} from "./extraction/extractor.js";
 export { DEFAULT_PROMPTS } from "./extraction/prompts.js";
 export * as ids from "./ids.js";
 export { decisionId, entityId, normalizeRelType, preferenceId, profileId, relationId } from "./ids.js";
@@ -53,7 +68,10 @@ export {
   type CodeLimits,
   type CodeNotice,
   type CodeSkip,
+  type ContextData,
   type ContextEvidence,
+  type ContextLabel,
+  type ContextRecord,
   type CypherResult,
   type CypherRow,
   DateTimeInput,
@@ -153,6 +171,7 @@ export {
   type LLMResolverOptions,
   type ResolutionDecision,
   type ResolverMode,
+  SameEntity,
 } from "./resolution.js";
 export type {
   DecayOptions,
@@ -183,6 +202,7 @@ export type {
   SearchOptions,
   Strategy,
 } from "./retrieval.js";
+export { markPartial } from "./retrieval.js";
 export { DEFAULT_SETTINGS, type GraphSettings, STORES, settingsFromEnv, version } from "./runtime.js";
 export {
   type ContradictionMode,
@@ -202,5 +222,6 @@ export { CypherPrimitives } from "./stores/cypherPrimitives.js";
 export { type FalkorDBSocketOptions, FalkorDBStore, type FalkorDBStoreOptions } from "./stores/falkordb.js";
 export { HydraDBStore, type HydraDBStoreOptions } from "./stores/hydradb.js";
 export { KuzuStore, type KuzuStoreOptions } from "./stores/kuzu.js";
+export { PgHydraDBStore, type PgHydraDBStoreOptions } from "./stores/pgHydradb.js";
 export { type FromTablesOptions, fromTables } from "./tables.js";
 export type { ExtractionTier, Level, RerankTier, SeedTier } from "./tiers.js";
