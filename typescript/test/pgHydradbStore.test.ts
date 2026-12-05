@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
 
 import pg from "pg";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PgHydraDBStore, SelfGraph, StoreError, type ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
@@ -48,6 +49,38 @@ it("a password in the uri query stays out of errors", () => {
     "store_auth_failed",
     "Postgres rejected the login: password *** and ***",
   ]);
+});
+
+it("a malformed escape in a uri password keeps errors coded", () => {
+  const store = new PgHydraDBStore("postgresql://127.0.0.1:1/app?user=reader&password=50%zz", { graph: "work" });
+  const rejected = store.error(Object.assign(new Error("password 50%zz"), { code: "28P01", severity: "FATAL" }));
+  expect([rejected.code, rejected.message]).toEqual(["store_auth_failed", "Postgres rejected the login: password ***"]);
+});
+
+it("a pool size below one is refused with its field", () => {
+  for (const poolSize of [0, -1, 1.5]) {
+    expect(() => new PgHydraDBStore("postgresql://reader:pw@h/db", { graph: "work", poolSize })).toThrow(
+      expect.objectContaining({ field: "pool_size", message: `pool_size must be an integer >= 1, got ${poolSize}` }),
+    );
+  }
+});
+
+it("a host that accepts the connection but never answers fails initialize at the connect timeout", async () => {
+  const silent = createServer(() => {});
+  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  const port = (silent.address() as { port: number }).port;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const store = new PgHydraDBStore(`postgresql://reader:pw@127.0.0.1:${port}/db`, { graph: "work" });
+    const started = store.initialize().catch((exc: StoreError) => exc);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(await Promise.race([started, "waiting"])).toBe("waiting");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(((await started) as StoreError).code).toBe("store_unreachable");
+  } finally {
+    vi.useRealTimers();
+    silent.close();
+  }
 });
 
 it("the postgres store needs a postgresql uri and a graph name", () => {
@@ -246,6 +279,135 @@ describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
     } finally {
       await close();
     }
+  });
+
+  const extraGraph = async (suffix: string, vertices: string, edges = "[]"): Promise<void> => {
+    await owner(
+      `GRANT SELECT ON ALL TABLES IN SCHEMA ${name} TO ${name}; SELECT hydradb.create_graph('${name}_${suffix}', '${vertices}', '${edges}')`,
+    );
+  };
+
+  it("an edge row whose kind gives no type is left out and marks the read partial", async () => {
+    await owner(
+      `CREATE TABLE ${name}.ties (id bigint PRIMARY KEY, a bigint NOT NULL REFERENCES ${name}.people,
+        b text NOT NULL REFERENCES ${name}.companies, kind text NOT NULL);
+      INSERT INTO ${name}.ties VALUES (1, 1, 'acme', 'advises'), (2, 2, 'acme', 'prefers'), (3, 3, 'acme', '---')`,
+    );
+    await extraGraph(
+      "t",
+      `[{"label": "person", "table": "${name}.people", "key": "id"}, {"label": "company", "table": "${name}.companies", "key": "slug"}]`,
+      `[{"label": "ties", "table": "${name}.ties", "key": "id", "source": "a", "source_label": "person", "target": "b", "target_label": "company", "kind": "kind"}]`,
+    );
+    const g = new SelfGraph(new PgHydraDBStore(reader, { graph: `${name}_t` }));
+    try {
+      const result = await g.retrieve("who advises Acme");
+      expect(result.truncated).toBe(true);
+      expect(result.context).toContain("GRAPH | Ann Lee -[ADVISES]-> Acme");
+      const near = await g.neighbors("company:acme");
+      expect([near.truncated, near.neighbors.map((n) => n.entity.id)]).toEqual([true, ["person:1"]]);
+      expect(await g.relations.get("relation:ties:2")).toBeNull();
+    } finally {
+      await g.close();
+      await owner(`SELECT hydradb.drop_graph('${name}_t')`);
+    }
+  });
+
+  it("a text key with capitals or spaces works as an id", async () => {
+    await owner(
+      `INSERT INTO ${name}.companies VALUES ('ACME Corp', 'ACME Corp'); INSERT INTO ${name}.employment VALUES (14, 2, 'ACME Corp')`,
+    );
+    const g = open();
+    const firm = "company:%41%43%4d%45%20%43orp";
+    expect((await g.entities.find("ACME Corp")).map((m) => m.entity.id)).toContain(firm);
+    expect((await g.entities.get(firm))!.name).toBe("ACME Corp");
+    expect((await g.neighbors(firm)).neighbors.map((n) => n.entity.id)).toEqual(["person:2"]);
+    expect((await g.relations.get("relation:works_at:14"))!.to_entity).toBe(firm);
+    expect((await g.retrieve(null, { entity_ids: [firm], depth: 1 })).context).toContain(
+      "GRAPH | Bob Stone -[WORKS_AT]-> ACME Corp",
+    );
+  });
+
+  it("a renamed table or column is read again from the registry", async () => {
+    const g = open();
+    expect((await g.entities.get("company:acme"))!.name).toBe("Acme");
+    await owner(`ALTER TABLE ${name}.companies RENAME TO firms`);
+    expect((await g.entities.get("company:acme"))!.name).toBe("Acme");
+    await owner(`ALTER TABLE ${name}.firms RENAME COLUMN name TO title`);
+    expect((await g.entities.find("Acme")).map((m) => m.entity.id)).toEqual(["company:acme"]);
+  });
+
+  it("name lookups run at once on the pool", async () => {
+    const g = open();
+    await g.store.initialize();
+    const store = g.store as unknown as { query: (sql: string, ...args: unknown[]) => Promise<unknown> };
+    const query = store.query.bind(store);
+    let [live, most] = [0, 0];
+    store.query = async (sql, ...args) => {
+      most = Math.max(most, ++live);
+      try {
+        return await query(sql, ...args);
+      } finally {
+        live--;
+      }
+    };
+    const found = await (g.store as PgHydraDBStore).seedCandidates("default", ["ann", "bob", "acme", "graph"]);
+    expect(most).toBeGreaterThan(1);
+    expect(found.map((p) => p.id)).toEqual(expect.arrayContaining(["person:1", "person:2", "company:acme"]));
+  });
+
+  it("the uri cannot turn off read only or the timeout", async () => {
+    const settings =
+      "SELECT current_setting('default_transaction_read_only') r, current_setting('statement_timeout') t";
+    for (const tail of [
+      "",
+      "?options=-c%20search_path%3Dpublic",
+      "?statement_timeout=0",
+      "?options=-c%20default_transaction_read_only%3Doff",
+    ]) {
+      const store = new PgHydraDBStore(reader + tail, { graph: name });
+      await store.initialize();
+      const [row] = await (store as unknown as { query: (sql: string) => Promise<Record<string, string>[]> }).query(
+        settings,
+      );
+      expect([tail, row!.r, row!.t]).toEqual([tail, "on", "10s"]);
+      await store.close();
+    }
+  });
+
+  it("two labels with one type read and fail only the schema draft", async () => {
+    await extraGraph(
+      "d",
+      `[{"label": "user", "table": "${name}.people", "key": "id"}, {"label": "users", "table": "${name}.companies", "key": "slug"}]`,
+    );
+    const g = new SelfGraph(new PgHydraDBStore(reader, { graph: `${name}_d` }));
+    try {
+      expect([(await g.entities.get("user:1"))!.name, (await g.entities.get("users:acme"))!.name]).toEqual([
+        "Ann Lee",
+        "Acme",
+      ]);
+      await expect((g.store as PgHydraDBStore).draftSchema()).rejects.toThrow("duplicate entity type 'User'");
+    } finally {
+      await g.close();
+      await owner(`SELECT hydradb.drop_graph('${name}_d')`);
+    }
+  });
+
+  it("close during the first connect waits for it and gives no raw error", async () => {
+    const store = new PgHydraDBStore(reader, { graph: name });
+    const raw = store as unknown as { query: (sql: string, ...args: unknown[]) => Promise<unknown> };
+    const query = raw.query.bind(store);
+    let closing: Promise<void> | undefined;
+    raw.query = async (sql, ...args) => {
+      closing ??= store.close();
+      return query(sql, ...args);
+    };
+    const started = await store.initialize().then(
+      () => "ok",
+      (exc: unknown) => (exc instanceof StoreError ? exc.code : String(exc)),
+    );
+    await closing;
+    expect(started).toBe("ok");
+    expect(await codeOf(() => store.getNode("default", "Entity", "person:1"))).toBe("store_closed");
   });
 
   it("a walk cut by pg_hydradb marks the result truncated", async () => {
