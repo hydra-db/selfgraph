@@ -60,6 +60,7 @@ const judge: LLMClient = {
 const flatEmbedder: Embedder = { embed: async (texts: string[]) => texts.map(() => [1, 0]) };
 
 const entity = (id: string, name: string, type = "Thing"): Entity => ({
+  warnings: [],
   id,
   type,
   name,
@@ -75,6 +76,7 @@ const entity = (id: string, name: string, type = "Thing"): Entity => ({
 });
 
 const relation = (id: string, from: string, to: string): Relation => ({
+  warnings: [],
   id,
   revision: 1,
   from_entity: from,

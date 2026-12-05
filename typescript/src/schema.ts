@@ -1,8 +1,8 @@
 import { z } from "zod";
-
 import { ValidationError } from "./errors.js";
 import { canonicalId, entityId, normalizeRelType, relationId, slug } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
+import { activeWriteWarnings } from "./internal/execution.js";
 import { log } from "./internal/log.js";
 import { comparePy, pyRepr, pyStrip } from "./internal/py.js";
 import { L_ENTITY } from "./labels.js";
@@ -865,12 +865,9 @@ export async function dropOffSchema(
   return [{ ...facts, entities, relations, preferences, decisions }, warnings];
 }
 
-/**
- * Report schema warnings for a write that has no result to carry them, on stderr so stdout stays clean.
- *
- * @param warnings (readonly InsertWarning[]): the warnings.
- */
+/** Log and collect write warnings. @param warnings (readonly InsertWarning[]): warnings. @return (void): nothing. */
 export function warnSchema(warnings: readonly InsertWarning[]): void {
+  activeWriteWarnings.getStore()?.push(...warnings);
   for (const w of warnings) log(`schema warning [${w.code}]: ${w.message}`);
 }
 

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import AliasChoices, BaseModel, Field, PrivateAttr
 from pydantic import ValidationError as PydanticValidationError
 
 from .. import ids as _ids
@@ -45,26 +45,53 @@ from ..schema import Schema, canonical_entity_type, render_schema_catalog
 from .chunking import Chunking, chunk_by
 from .prompts import check_prompts, effective_instruction, effective_prompt, render
 
-__all__ = ["LLMExtractor"]
+__all__ = [
+    "LLMExtractor",
+    "EntityOut",
+    "EntitiesOut",
+    "RelationOut",
+    "RelationsOut",
+    "PreferenceOut",
+    "PreferencesOut",
+    "StepOut",
+    "DecisionOut",
+    "DecisionsOut",
+]
 
 
-class _EntityOut(BaseModel):
+class EntityOut(BaseModel):
     type: str
     name: str
     aliases: list[str] | None = None
 
 
-class _EntitiesOut(BaseModel):
-    entities: list[_EntityOut] = Field(default_factory=list)
+class EntitiesOut(BaseModel):
+    entities: list[EntityOut] = Field(default_factory=list)
 
 
-class _RelOut(BaseModel):
-    from_name: str
+class RelationOut(BaseModel):
+    from_entity: str = Field(validation_alias=AliasChoices("from_entity", "from_name"))
     type: str
-    to_name: str
+    to_entity: str = Field(validation_alias=AliasChoices("to_entity", "to_name"))
     properties: dict[str, Any] = Field(default_factory=dict)
     event_time: str | None = None
     _evidence: EvidenceInput | None = PrivateAttr(default=None)
+
+    @property
+    def from_name(self) -> str:
+        """Read the legacy alias of from_entity.
+
+        @return (str): the canonical endpoint value.
+        """
+        return self.from_entity
+
+    @property
+    def to_name(self) -> str:
+        """Read the legacy alias of to_entity.
+
+        @return (str): the canonical endpoint value.
+        """
+        return self.to_entity
 
 
 def _lenient_event_time(value: str | None) -> datetime | None:
@@ -85,43 +112,120 @@ def _lenient_event_time(value: str | None) -> datetime | None:
         return None
 
 
-class _RelationsOut(BaseModel):
-    relations: list[_RelOut] = Field(default_factory=list)
+class RelationsOut(BaseModel):
+    relations: list[RelationOut] = Field(default_factory=list)
 
 
-class _PrefOut(BaseModel):
-    subject_name: str
+class PreferenceOut(BaseModel):
+    subject_entity: str = Field(validation_alias=AliasChoices("subject_entity", "subject_name"))
     stance: Stance = "preference"
     key: str
-    value_name: str
-    about_name: str | None = None
+    value_entity: str = Field(validation_alias=AliasChoices("value_entity", "value_name"))
+    about_entity: str | None = Field(default=None, validation_alias=AliasChoices("about_entity", "about_name"))
     strength: float | None = None
 
+    @property
+    def subject_name(self) -> str:
+        """Read the legacy alias of subject_entity.
 
-class _PreferencesOut(BaseModel):
-    preferences: list[_PrefOut] = Field(default_factory=list)
+        @return (str): the canonical endpoint value.
+        """
+        return self.subject_entity
+
+    @property
+    def value_name(self) -> str:
+        """Read the legacy alias of value_entity.
+
+        @return (str): the canonical endpoint value.
+        """
+        return self.value_entity
+
+    @property
+    def about_name(self) -> str | None:
+        """Read the legacy alias of about_entity.
+
+        @return (str | None): the canonical endpoint value.
+        """
+        return self.about_entity
 
 
-class _StepOut(BaseModel):
-    from_name: str
+class PreferencesOut(BaseModel):
+    preferences: list[PreferenceOut] = Field(default_factory=list)
+
+
+class StepOut(BaseModel):
+    from_entity: str = Field(validation_alias=AliasChoices("from_entity", "from_name"))
     type: str
-    to_name: str
+    to_entity: str = Field(validation_alias=AliasChoices("to_entity", "to_name"))
+
+    @property
+    def from_name(self) -> str:
+        """Read the legacy alias of from_entity.
+
+        @return (str): the canonical endpoint value.
+        """
+        return self.from_entity
+
+    @property
+    def to_name(self) -> str:
+        """Read the legacy alias of to_entity.
+
+        @return (str): the canonical endpoint value.
+        """
+        return self.to_entity
 
 
-class _DecOut(BaseModel):
+class DecisionOut(BaseModel):
     title: str
-    actor_name: str | None = None
+    actor_entity: str | None = Field(default=None, validation_alias=AliasChoices("actor_entity", "actor_name"))
     summary: str | None = None
     rationale: str | None = None
-    outcome_name: str | None = None
-    alternative_names: list[str] = Field(default_factory=list)
+    outcome_entity: str | None = Field(default=None, validation_alias=AliasChoices("outcome_entity", "outcome_name"))
+    alternative_entities: list[str] = Field(
+        default_factory=list, validation_alias=AliasChoices("alternative_entities", "alternative_names")
+    )
     status: Status | None = None
-    steps: list[_StepOut] = Field(default_factory=list)
+    steps: list[StepOut] = Field(default_factory=list)
     _evidence: EvidenceInput | None = PrivateAttr(default=None)
 
+    @property
+    def actor_name(self) -> str | None:
+        """Read the legacy alias of actor_entity.
 
-class _DecisionsOut(BaseModel):
-    decisions: list[_DecOut] = Field(default_factory=list)
+        @return (str | None): the canonical endpoint value.
+        """
+        return self.actor_entity
+
+    @property
+    def outcome_name(self) -> str | None:
+        """Read the legacy alias of outcome_entity.
+
+        @return (str | None): the canonical endpoint value.
+        """
+        return self.outcome_entity
+
+    @property
+    def alternative_names(self) -> list[str]:
+        """Read the legacy alias of alternative_entities.
+
+        @return (list[str]): the canonical endpoint value.
+        """
+        return self.alternative_entities
+
+
+class DecisionsOut(BaseModel):
+    decisions: list[DecisionOut] = Field(default_factory=list)
+
+
+_EntityOut = EntityOut
+_EntitiesOut = EntitiesOut
+_RelOut = RelationOut
+_RelationsOut = RelationsOut
+_PrefOut = PreferenceOut
+_PreferencesOut = PreferencesOut
+_StepOut = StepOut
+_DecOut = DecisionOut
+_DecisionsOut = DecisionsOut
 
 
 _log = logging.getLogger("selfgraph")
@@ -249,16 +353,16 @@ class LLMExtractor(_WarningSink):
         if not chunks:
             return Extraction()
 
-        raw_entities: list[_EntityOut] = []
-        raw_relations: list[_RelOut] = []
-        raw_preferences: list[_PrefOut] = []
-        raw_decisions: list[_DecOut] = []
+        raw_entities: list[EntityOut] = []
+        raw_relations: list[RelationOut] = []
+        raw_preferences: list[PreferenceOut] = []
+        raw_decisions: list[DecisionOut] = []
 
         kinds = [
-            ("entities", _EntitiesOut, raw_entities),
-            ("relations", _RelationsOut, raw_relations),
-            ("preferences", _PreferencesOut, raw_preferences),
-            ("decisions", _DecisionsOut, raw_decisions),
+            ("entities", EntitiesOut, raw_entities),
+            ("relations", RelationsOut, raw_relations),
+            ("preferences", PreferencesOut, raw_preferences),
+            ("decisions", DecisionsOut, raw_decisions),
         ]
 
         for kind, *_ in kinds:
@@ -341,19 +445,19 @@ class LLMExtractor(_WarningSink):
 
     @staticmethod
     def _assemble(
-        raw_entities: list[_EntityOut],
-        raw_relations: list[_RelOut],
-        raw_preferences: list[_PrefOut],
-        raw_decisions: list[_DecOut],
+        raw_entities: list[EntityOut],
+        raw_relations: list[RelationOut],
+        raw_preferences: list[PreferenceOut],
+        raw_decisions: list[DecisionOut],
         warnings: list[InsertWarning] | None = None,
         schema: Schema | None = None,
     ) -> Extraction:
         """Resolve extracted names to ids and assemble deduplicated facts, dropping invalid items.
 
-        @param raw_entities (list[_EntityOut]): the extracted entities.
-        @param raw_relations (list[_RelOut]): the extracted relations, by name.
-        @param raw_preferences (list[_PrefOut]): the extracted preferences, by name.
-        @param raw_decisions (list[_DecOut]): the extracted decisions, by name.
+        @param raw_entities (list[EntityOut]): the extracted entities.
+        @param raw_relations (list[RelationOut]): the extracted relations, by name.
+        @param raw_preferences (list[PreferenceOut]): the extracted preferences, by name.
+        @param raw_decisions (list[DecisionOut]): the extracted decisions, by name.
         @param warnings (list[InsertWarning] | None): receives one warning per dropped invalid item.
         @param schema (Schema | None): endpoint types for resolving ambiguous names.
         @return (Extraction): the assembled facts.
@@ -497,7 +601,7 @@ class LLMExtractor(_WarningSink):
                 relation.evidence.append(evidence)
             return rid
 
-        promoted: list[_PrefOut] = []
+        promoted: list[PreferenceOut] = []
         for rel in raw_relations:
             from_id = resolve(rel.from_name, endpoint_types(rel.type, "from"))
             to_id = resolve(rel.to_name, endpoint_types(rel.type, "to"))
@@ -508,7 +612,7 @@ class LLMExtractor(_WarningSink):
                     if stance is not None and value is not None and value.type != _FALLBACK_TYPE:
                         key = lower(canonical_entity_type(value.type, schema))
                         promoted.append(
-                            _PrefOut(subject_name=rel.from_name, stance=stance, key=key, value_name=rel.to_name)
+                            PreferenceOut(subject_name=rel.from_name, stance=stance, key=key, value_name=rel.to_name)
                         )
                         continue
                     add_relation(

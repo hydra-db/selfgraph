@@ -21,6 +21,7 @@ HydraDBStore("bolt://127.0.0.1:17687", auth=("neo4j", "<token>"))
 | `FalkorDBStore` | FalkorDB over its Redis protocol. | `falkordb` |
 | `KuzuStore` | Embedded Kuzu, in process, no server. | `kuzu` |
 | `HydraDBStore` | HydraDB 0.5.0 or newer. | core |
+| `PgHydraDBStore` | Postgres tables that a pg_hydradb graph registers, read-only ([details](#postgres-tables-read-only)). | `postgres` |
 
 Neo4j and Memgraph are tested on Bolt.
 
@@ -99,10 +100,10 @@ SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:passwo
 
 | Setting | Rules |
 |---------|-------|
-| `store` | `hydradb`, `neo4j`, `cypher`, `memgraph` (uses `CypherStore`), `falkordb`, or `kuzu`. Unset: embedded Kuzu at `~/.selfgraph/default.kuzu` when there is no URI (needs the `kuzu` extra), and HydraDB when there is one. |
+| `store` | `hydradb`, `neo4j`, `cypher`, `memgraph` (uses `CypherStore`), `falkordb`, `postgres` (uses `PgHydraDBStore`), or `kuzu`. Unset: embedded Kuzu at `~/.selfgraph/default.kuzu` when there is no URI (needs the `kuzu` extra), and HydraDB when there is one. |
 | `uri` | Kuzu: the file path. A path-like URI such as `graph.kuzu` without `store="kuzu"` fails with a hint to pass it. FalkorDB: see below. An empty URI is a `ValidationError`. |
 | `auth` | FalkorDB: `user:password`, or a bare password for the default user. FalkorDB takes no tokens. It wins over credentials in the URI. |
-| `database` | FalkorDB: the graph name, default `selfgraph` (the `graph=` argument of `FalkorDBStore`). The graph is created on first use. |
+| `database` | FalkorDB: the graph name, default `selfgraph` (the `graph=` argument of `FalkorDBStore`). The graph is created on first use. Postgres: the pg_hydradb graph name, required. |
 | `namespace` | Unset means `default`. An empty or blank one is a `ValidationError`, as for `SelfGraph(namespace="")`. |
 
 A FalkorDB `uri` is `host:port`, or a `redis://`, `rediss://`, `falkor://`, or
@@ -270,5 +271,194 @@ after acquiring a lock. Stores whose lock is a no-op declare
 `lock_refreshes_reads = False` (`lockRefreshesReads = false`); other stores keep
 the read after locking.
 
+A store that cannot list every entity may implement `seed_candidates(ns, terms)`
+(`seedCandidates` in TypeScript). It returns the stored properties of the entities
+whose names hold one of the query words. `retrieve` and `search` then rank only
+those candidates with BM25, instead of reading every entity page.
+
+A store that cuts an edge read short, for example at an engine limit, calls
+`selfgraph.retrieval.mark_partial()` (`markPartial` in TypeScript) during the read.
+Only `match_edges` may come back partial: node reads by id still return every
+node that exists.
+The `retrieve`, `neighbors`, `find_path`, and impact result of that call then has
+`truncated` set to true. `retrieve` and `find_path` leave `truncated` out of their
+output when it is false.
+
 For FalkorDB's optional native RESP parser, install `selfgraph[falkordb-fast]`.
 The regular `falkordb` extra remains available without it.
+
+## Postgres tables (read-only)
+
+`PgHydraDBStore` reads tables that already live in Postgres. It uses
+[pg_hydradb](https://github.com/hydra-db/hydradb/tree/main/crates/pg-hydradb),
+a Postgres extension that keeps an index of the links between your tables.
+A row of a vertex table is an entity. A row of an edge table is a current relation
+with one version. The tables stay the source of truth: the store never writes.
+
+You do the setup. Self Graph never changes anything in your database.
+
+1. Build Postgres 17 with pg_hydradb. Save this as `Dockerfile`:
+
+   ```dockerfile
+   FROM postgres:17-bookworm AS build
+   RUN apt-get update && apt-get install -y --no-install-recommends build-essential curl \
+       ca-certificates git pkg-config libclang-dev clang postgresql-server-dev-17
+   RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.0
+   ENV PATH=/root/.cargo/bin:$PATH
+   RUN git clone --depth 1 https://github.com/hydra-db/hydradb /src
+   WORKDIR /src/crates/pg-hydradb
+   RUN PGRX_PG_CONFIG_PATH=/usr/lib/postgresql/17/bin/pg_config \
+       cargo build --release --locked --no-default-features --features pg17
+
+   FROM postgres:17-bookworm
+   COPY --from=build /src/crates/pg-hydradb/target/release/libpg_hydradb.so /usr/lib/postgresql/17/lib/pg_hydradb.so
+   COPY --from=build /src/crates/pg-hydradb/pg_hydradb.control /src/crates/pg-hydradb/sql/pg_hydradb--0.1.0.sql \
+       /usr/share/postgresql/17/extension/
+   ```
+
+   Then start it:
+
+   ```sh
+   docker build -t pg-hydradb .
+   docker run -d --name pg-hydradb -e POSTGRES_PASSWORD=owner -p 5433:5432 pg-hydradb
+   ```
+
+   Port 5433 keeps it clear of a Postgres that already runs on this machine.
+   On a server you run yourself, `just pg-install 17` in the hydradb repository
+   installs the extension instead. Hosted Postgres services do not offer
+   pg_hydradb, so use a copy of the tables in a Postgres you control.
+
+2. Register the graph and create a login that can only read. Run this as the
+   table owner, for example with `docker exec -i pg-hydradb psql -U postgres`:
+
+   ```sql
+   CREATE EXTENSION pg_hydradb;
+   CREATE TABLE people (id bigint PRIMARY KEY, full_name text);
+   CREATE TABLE companies (slug text PRIMARY KEY, name text NOT NULL);
+   CREATE TABLE employment (id bigint PRIMARY KEY,
+     person_id bigint NOT NULL REFERENCES people, company_slug text NOT NULL REFERENCES companies);
+   INSERT INTO people VALUES (1, 'Ann Lee'), (2, 'Bob Stone');
+   INSERT INTO companies VALUES ('acme', 'Acme'), ('globex', 'Globex');
+   INSERT INTO employment VALUES (10, 1, 'acme'), (11, 2, 'globex');
+   SELECT hydradb.create_graph('work',
+     '[{"label": "person", "table": "public.people", "key": "id"},
+       {"label": "company", "table": "public.companies", "key": "slug"}]',
+     '[{"label": "works_at", "table": "public.employment", "key": "id",
+        "source": "person_id", "source_label": "person",
+        "target": "company_slug", "target_label": "company"}]');
+   CREATE ROLE reader LOGIN PASSWORD 'reader-pw';
+   GRANT SELECT ON people, companies, employment TO reader;
+   ```
+
+3. Install the extra and connect:
+
+   ```sh
+   pip install "selfgraph[postgres]"
+   ```
+
+   ```python
+   import asyncio
+
+   from selfgraph import SelfGraph
+   from selfgraph.stores.pg_hydradb import PgHydraDBStore
+
+
+   async def main():
+       store = PgHydraDBStore("postgresql://reader:reader-pw@127.0.0.1:5433/postgres", graph="work")
+       async with SelfGraph(store) as graph:
+           print(await store.draft_schema())
+           print((await graph.retrieve("who works at Acme")).context)
+           print(await graph.neighbors("company:acme"))
+
+
+   asyncio.run(main())
+   ```
+
+   In TypeScript, install the `pg` driver next to the SDK:
+
+   ```sh
+   npm install @hydradb/selfgraph pg
+   ```
+
+   ```ts
+   import { PgHydraDBStore, SelfGraph } from "@hydradb/selfgraph";
+
+   const store = new PgHydraDBStore("postgresql://reader:reader-pw@127.0.0.1:5433/postgres", { graph: "work" });
+   const graph = new SelfGraph(store);
+   console.log(await store.draftSchema());
+   console.log((await graph.retrieve("who works at Acme")).context);
+   await graph.close();
+   ```
+
+   The TypeScript options are `graph`, `names`, `statementTimeout`, `seedLimit`,
+   and `poolSize`.
+
+   The CLI and the MCP server take the same store from settings. The URI holds
+   the login, and `database` names the pg_hydradb graph. The MCP server also
+   needs its extra, `pip install "selfgraph[postgres,mcp]"`:
+
+   ```sh
+   selfgraph --store postgres --uri postgresql://reader:reader-pw@127.0.0.1:5433/postgres \
+     --database work retrieve "who works at Acme"
+   selfgraph --store postgres --uri postgresql://reader:reader-pw@127.0.0.1:5433/postgres \
+     --database work mcp --read-only
+   ```
+
+**Ids and names.** An entity id is the vertex label and the row key:
+`person:1`, `company:acme`. A relation id is `relation:<edge label>:<key>`, such
+as `relation:works_at:10`. The entity type and the relation type come from the
+labels, as `Schema.from_tables` names a table (`person` is `Person`, `works_at`
+is `WORKS_AT`); an edge table with a `kind` column uses each row's kind.
+`draft_schema()` returns these types as a schema, with each table as a synonym and
+a mapping. An entity's name is its display column: pass `names={"person":
+"full_name"}`, or the store takes the first text column called `name`,
+`full_name`, `display_name`, `title`, `label`, `login`, or `username`, else the
+first text column. A row whose name is NULL shows its key. A store serves one
+namespace (`namespace=`, default `default`; the CLI and MCP pass theirs), so two
+graphs with different namespaces cannot share one store.
+
+**What works.** `retrieve` from a question or from `entity_ids`, `neighbors`,
+`find_path`, `entities.get`, `entities.find`, and `relations.get`. Each read sees
+the rows as they are now: pg_hydradb's triggers update its link index in the same
+transaction as the application's write.
+
+**What is refused.** Every write raises `StoreError` with code `read_only_store`.
+A read that lists or counts every row (`entities.list`, `relations.list`,
+`check_answerable`, `namespaces`, `suggest_schema`) or runs Cypher raises code
+`unsupported_read`; `readiness` reports the graph ready with no counts. A graph that is not registered, is paused for
+`hydradb.refresh_graph`, or that the login cannot read fails `initialize` with code
+`graph_unavailable`. A query that runs past `statement_timeout` (10 s by default)
+raises `TransientError` with code `store_busy`.
+
+**What the store runs.** Every statement is fixed in the code. Values are always
+bound parameters, and table and column names come only from the pg_hydradb
+registry, quoted. Each connection starts with `default_transaction_read_only=on`
+and the `statement_timeout`, and the pool runs no reset statement. The statements
+are:
+
+- reads of `hydradb.graphs`, `hydradb.graph_vertex_tables`, and
+  `hydradb.graph_edge_tables`, with the catalog rows that name their tables and
+  columns;
+- `hydradb.reachable_edges(graph, seeds, options)` for one hop at a time;
+- `SELECT <key>, <columns> FROM <registered table> WHERE <key> = ANY(...)`;
+- `SELECT <key>, <name> FROM <registered table> WHERE <name> ILIKE $1 LIMIT $2`,
+  once per table and query word, to find the rows a question names.
+
+The name lookup reads up to `seed_limit` (200) rows per table and word. A
+trigram index makes it fast on a large table:
+
+```sql
+CREATE EXTENSION pg_trgm;
+CREATE INDEX people_full_name_trgm ON people USING gin (full_name gin_trgm_ops);
+```
+
+**Limits.** One hop reads at most 5,000 edges per row, pg_hydradb's limit; a row
+with more edges is read partially and the result has `truncated` set to true.
+pg_hydradb still loads every edge of such a row, about 0.5 s for 50,000 edges.
+pg_hydradb refuses walks for a login that row-level security applies to. An edge
+label or kind whose type Self Graph keeps for its own edges (such as `prefers` or
+`has_profile`) fails with `graph_unavailable`; register it under another label. Name
+lookups use Postgres `ILIKE`, so a spelling that differs only by full Unicode case
+folding (`ß` and `ss`) is not found. A text
+key is reachable by id only when it is already in id form: lowercase, with no
+spaces. Rows carry no other properties, sources, or history.

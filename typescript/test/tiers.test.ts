@@ -104,7 +104,7 @@ function suite(spec: StoreSpec): void {
       extraction: "regex",
       resolution: "default",
       contradiction: "warn",
-      seeds: "synonyms",
+      seeds: "bm25",
       traversal: "bfs",
       rerank: "off",
     });
@@ -112,7 +112,7 @@ function suite(spec: StoreSpec): void {
     expect([light.extraction, light.resolution, light.seeds]).toEqual(["regex", "exact", "bm25"]);
     const top = open({ level: "max", llm: new Judge() }).tiers;
     expect([top.extraction, top.resolution, top.contradiction]).toEqual(["llm", "llm", "llm"]);
-    expect([top.seeds, top.traversal]).toEqual(["synonyms", "ppr"]);
+    expect([top.seeds, top.traversal]).toEqual(["bm25", "ppr"]);
     expect(open({ level: "max", llm: new Judge(), embedder: new FakeEmbedder() }).tiers.seeds).toBe("embeddings");
     expect(() => open({ level: "heavy" as never })).toThrow(/level must be one of light, balanced, max, got 'heavy'/);
     expect(() => open({ max_tier: "heavy" as never })).toThrow(/max_tier must be one of light, balanced, max/);
@@ -138,7 +138,7 @@ function suite(spec: StoreSpec): void {
   it("max_tier caps graph and per-call options", async () => {
     const g = open({ llm: new Judge(), level: "max", max_tier: "balanced" });
     expect(g.tiers.extraction).toBe("regex");
-    expect([g.tiers.resolution, g.tiers.contradiction, g.tiers.seeds]).toEqual(["fuzzy", "supersede", "synonyms"]);
+    expect([g.tiers.resolution, g.tiers.contradiction, g.tiers.seeds]).toEqual(["fuzzy", "supersede", "bm25"]);
     const res = await g.insert.facts({ entities: [BOB] }, { resolver: "llm", contradiction: "llm" });
     expect(res.tiers).toEqual({ resolution: "fuzzy", contradiction: "supersede" });
     const quiet = open({ level: "max", max_tier: "balanced", resolver: "llm", contradiction: "llm" });

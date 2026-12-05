@@ -52,6 +52,8 @@ export interface LLMClient {
   /**
    * Return structured output for one prompt. Extraction calls this once per pass for each chunk (entities, relations, preferences, decisions), each with a different output schema, so the reply must match the schema it is given; a mismatch throws ExtractionError naming the pass.
    *
+   * See also the public EntitiesOut, RelationsOut, PreferencesOut, and DecisionsOut extraction models, SameEntity for entity resolution, and Verdict for contradiction judging.
+   *
    * @param args ({ system: string; user: string; output: z.ZodType<T> }): the system prompt, the user prompt, and the zod schema the reply must parse with, such as one with a "relations" array.
    * @return (T): a value the output schema accepts.
    */
@@ -69,6 +71,9 @@ export interface Extractor {
   popWarnings?(): InsertWarning[];
 }
 
+export type EmbeddingVectors = number[][];
+export type RerankScores = number[];
+
 export interface Embedder {
   /**
    * Return one vector per text, in order, all of one length.
@@ -76,7 +81,7 @@ export interface Embedder {
    * @param texts (string[]): the texts to embed.
    * @return (number[][]): the vectors.
    */
-  embed(texts: string[]): Promise<number[][]>;
+  embed(texts: string[]): Promise<EmbeddingVectors>;
 }
 
 export interface Reranker {
@@ -87,7 +92,18 @@ export interface Reranker {
    * @param texts (string[]): the context records' texts.
    * @return (number[]): the scores.
    */
-  score(query: string, texts: string[]): Promise<number[]>;
+  score(query: string, texts: string[]): Promise<RerankScores>;
+}
+
+export interface Provider extends LLMClient, Embedder {
+  /**
+   * Return one finite score per text in input order, with higher scores ranked first.
+   *
+   * @param query (string): the query.
+   * @param texts (string[]): the candidate texts.
+   * @return (Promise<RerankScores>): the scores.
+   */
+  rerank(query: string, texts: string[]): Promise<RerankScores>;
 }
 
 export interface GraphPrimitives {
@@ -211,6 +227,14 @@ export interface GraphPrimitives {
    * @return (Props[]): the matching entities' properties.
    */
   entitiesMatching?(ns: string, keys: Iterable<string>): Promise<Props[]>;
+  /**
+   * Read the entities whose names hold one of some query words, for a store that cannot list every entity.
+   *
+   * @param ns (string): the namespace.
+   * @param terms (readonly string[]): the query words, sorted.
+   * @return (Props[]): the candidate entities' properties, which retrieve and search rank with BM25.
+   */
+  seedCandidates?(ns: string, terms: readonly string[]): Promise<Props[]>;
   /**
    * Report which of some node ids exist under one label, for a store that seeks many ids in one read.
    * @param ns (string): the namespace.

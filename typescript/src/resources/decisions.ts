@@ -69,7 +69,7 @@ const UPDATE_KEYS = keysOf<DecisionUpdateFields>({
 
 export class Decisions extends Resource {
   /**
-   * Record a decision trace over existing relations.
+   * Create a decision trace; fail if its id exists. Use content.upsert_facts for idempotent upserts.
    *
    * @param title (string): the decision title.
    * @param options (DecisionCreateOptions): steps (ids of existing relations in order, default none), the id, actor, summary, rationale, outcome, alternatives, status, and valid time.
@@ -127,7 +127,7 @@ export class Decisions extends Resource {
   }
 
   /**
-   * Update a decision trace, rewriting its structure; omitted fields keep their value and null clears an optional one.
+   * Update a decision trace, rewriting its structure; omitted fields and null keep their values.
    *
    * @param id (string): the trace id.
    * @param fields (DecisionUpdateFields): the fields to change, and clear: fields to clear (actor_entity, summary, rationale, outcome_entity, event_time to null; alternative_entities, steps to []).
