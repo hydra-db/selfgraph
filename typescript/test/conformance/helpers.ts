@@ -36,6 +36,7 @@ export function py(
     | "code_narrow"
     | "code_callbacks"
     | "code_cpp"
+    | "code_ruby_php"
     | "pinned_unicode"
     | "kuzu_statements"
     | "kuzu_cut_update"

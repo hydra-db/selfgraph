@@ -13,6 +13,7 @@ TYPES = Path(__file__).parent / "fixtures" / "code-types"
 NARROW = Path(__file__).parent / "fixtures" / "code-narrow"
 CALLBACKS = Path(__file__).parent / "fixtures" / "code-callbacks"
 CPP = Path(__file__).parent / "fixtures" / "code-cpp"
+SCRIPTS = Path(__file__).parent / "fixtures" / "code-ruby-php"
 NESTED = (
     "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
     "def run(helper, service):\n    service.save()\n    return helper()\n"
@@ -545,3 +546,33 @@ def test_a_declaration_name_with_a_control_character_is_skipped_with_a_notice():
     model = parse_file(SourceFile(0, "a.cpp", "a.cpp", "cpp", "void A\x01::f() {}\nvoid g() {}\n"))
     assert [d.qualified for d in model.declarations] == ["g"]
     assert ("invalid_name", 1) in {(n.code, n.line) for n in model.notices}
+
+
+def test_ruby_and_php_calls_resolve_through_modules_mixins_and_namespaces():
+    pytest.importorskip("tree_sitter_ruby")
+    pytest.importorskip("tree_sitter_php")
+    g = fresh_graph("code-ruby-php")
+    run(g.code.index(str(SCRIPTS)))
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "CALLS method:ruby/lib/shop.rb:shop.helpers.price method:ruby/lib/shop/tax.rb:shop.helpers.tax member",
+        "CALLS method:ruby/lib/shop/cart.rb:shop.cart.total method:ruby/lib/shop.rb:shop.helpers.price member",
+        "CALLS method:ruby/lib/shop/cart.rb:shop.cart.total method:ruby/lib/shop/cart.rb:shop.cart.empty? member",
+        "CONSTRUCTS method:ruby/lib/shop/cart.rb:shop.order.run class:ruby/lib/shop/cart.rb:shop.cart scope",
+        "EXTENDS class:ruby/lib/shop/cart.rb:shop.cart namespace:ruby/lib/shop.rb:shop.helpers scope",
+        "CALLS method:php/src/shop/formatter/lineformatter.php:lineformatter.format "
+        "method:php/src/shop/formatter/rendertrait.php:rendertrait.render member",
+        "CALLS method:php/src/shop/formatter/lineformatter.php:lineformatter.format "
+        "method:php/src/shop/utils.php:utils.substr import",
+        "CALLS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat "
+        "method:php/src/shop/formatter/lineformatter.php:lineformatter.format member",
+        "CALLS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat "
+        "method:php/src/shop/test/testcase.php:testcase.getrecord member",
+        "CONSTRUCTS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat "
+        "class:php/src/shop/formatter/lineformatter.php:lineformatter import",
+        "EXTENDS class:php/tests/shop/lineformattertest.php:lineformattertest "
+        "class:php/src/shop/test/testcase.php:testcase scope",
+        "IMPLEMENTS class:php/src/shop/formatter/lineformatter.php:lineformatter "
+        "interface:php/src/shop/formatter/renderable.php:renderable scope",
+        "IMPLEMENTS class:php/src/shop/formatter/lineformatter.php:lineformatter "
+        "interface:php/src/shop/formatter/rendertrait.php:rendertrait scope",
+    }

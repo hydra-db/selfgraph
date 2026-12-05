@@ -9,7 +9,7 @@ const FUNC_KINDS = new Set(["function", "method"]);
 const DEPTH = 6;
 const WS = "[ \\t\\n\\r\\f\\v]";
 const IDENT = /^[$@#]?[A-Za-z_][A-Za-z0-9_$]*$/;
-const TYPE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$/;
+const TYPE = /^\\?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$/;
 const WRAPPERS = new RegExp(
   `^(?:typing\\.)?(?:Optional|Final|ClassVar|Box|Rc|Arc|RefCell|Option|Promise)${WS}*[[<]([\\s\\S]*)[\\]>]$`,
 );
@@ -320,11 +320,11 @@ function fits(request: Request, method: string, template: string[]): boolean {
 /**
  * Write a qualified name with dots between its segments.
  *
- * @param name (string): the name, with "." or "::" between segments.
+ * @param name (string): the name, with ".", "::", or a backslash between segments.
  * @return (string): the dotted name.
  */
 function dotted(name: string): string {
-  return name.split("::").join(".");
+  return name.split("::").join(".").split("\\").join(".");
 }
 
 /**
@@ -375,6 +375,7 @@ class Sym {
   readonly shape = new Map<string, string>();
   readonly mixed = new Map<string, Sym>();
   home: Scope | null = null;
+  key = "";
   local = false;
 
   constructor(
@@ -543,6 +544,9 @@ class Resolver {
           const cls = this.classAt(f, b.span.start);
           const name = dropPrefix(b.name, f.r.field_prefix ?? "\0");
           if (cls !== null) cls.fields.set(name, [...(cls.fields.get(name) ?? []), [f, b]]);
+        } else if (b.kind === "mixin") {
+          const cls = this.classAt(f, b.span.start);
+          if (cls !== null) cls.bases.splice(cls.bases.filter(([, held]) => held.kind === "mixin").length, 0, [f, b]);
         } else if (b.kind === "base") {
           let cls = b.owner !== null ? f.syms[b.owner]! : null;
           if (cls === null && b.value) cls = this.type(f, b.span.start, b.value)?.[0] ?? null;
@@ -563,15 +567,17 @@ class Resolver {
     const spans = new Map(f.scopes.map((s) => [`${s.start}:${s.end}`, s]));
     const add = (scope: Scope, name: string, entry: Entry) =>
       scope.names.set(name, [...(scope.names.get(name) ?? []), entry]);
+    const loose = f.r.lexical_members === true;
     for (const sym of f.syms) {
       const decl = sym.decl;
       sym.parent = decl.parent !== null ? f.syms[decl.parent]! : null;
-      if (sym.parent !== null && TYPE_KINDS.has(sym.parent.kind)) joinMember(sym.parent, sym);
+      if (sym.parent !== null && (TYPE_KINDS.has(sym.parent.kind) || (loose && sym.parent.kind === "namespace"))) {
+        joinMember(sym.parent, sym);
+      }
       const own = spans.get(`${decl.span.start}:${decl.span.end}`);
       if (own !== undefined) own.decl = sym;
-      if (decl.owner_type || (sym.kind === "method" && (sym.parent === null || !TYPE_KINDS.has(sym.parent.kind)))) {
-        continue;
-      }
+      const parted = sym.parent !== null && TYPE_KINDS.has(sym.parent.kind);
+      if (decl.owner_type || (sym.kind === "method" && !parted && !loose)) continue;
       let scope = this.scopeAt(f, decl.span.start);
       while (scope.parent !== null && scope.start >= decl.span.start && scope.end <= decl.span.end) {
         scope = scope.parent;
@@ -610,30 +616,57 @@ class Resolver {
   spaced(f: File): void {
     for (const sym of f.syms) {
       let up = sym.parent;
-      while (up !== null && up.kind === "namespace") up = up.parent;
+      while (up !== null && (up.kind === "namespace" || (f.r.lexical_members && TYPE_KINDS.has(up.kind))))
+        up = up.parent;
       if (up === null && sym.home !== null && !sym.decl.owner_type) {
         sym.local = sym.home !== f.top && (sym.home.decl === null || sym.home.decl !== sym.parent);
-        const key = dotted(sym.decl.qualified);
-        if (!f.spaces.has(key)) f.spaces.set(key, sym);
+        const statement = sym.parent === null && sym.kind !== "namespace" && f.r.namespaces === "statement";
+        const held = statement ? this.namespaces(f, sym.decl.span.start) : [];
+        sym.key = [...held.slice(0, 1), dotted(sym.decl.qualified)].join(".");
+        if (!f.spaces.has(sym.key)) f.spaces.set(sym.key, sym);
       }
     }
   }
 
   /**
-   * The dotted namespaces that hold an offset, innermost first.
+   * The dotted namespaces that hold an offset, innermost first, or the namespace a statement opened before it.
    *
    * @param f (File): the file.
    * @param offset (number): the character offset.
    * @return (string[]): the namespace paths.
    */
   namespaces(f: File, offset: number): string[] {
-    const out: string[] = [];
+    let out: string[] = [];
     let sym = this.declAt(f, offset);
     while (sym !== null) {
-      if (sym.kind === "namespace") out.push(dotted(sym.decl.qualified));
+      if (sym.kind === "namespace" || (f.r.lexical_members && TYPE_KINDS.has(sym.kind)))
+        out.push(dotted(sym.decl.qualified));
       sym = sym.parent;
     }
+    if (!out.length && f.r.namespaces === "statement") {
+      const heads = f.syms.filter((s) => s.kind === "namespace" && s.parent === null && s.decl.span.start <= offset);
+      out = heads.length ? [dotted(heads[heads.length - 1]!.decl.qualified)] : [];
+    }
     return out;
+  }
+
+  /**
+   * Resolve a fully qualified name from the global namespace: its longest declared prefix, then its members.
+   *
+   * @param f (File): the file it is written in.
+   * @param segs (string[]): the segments.
+   * @return (["sym", Sym] | null): ["sym", declaration], or null.
+   */
+  absolute(f: File, segs: string[]): ["sym", Sym] | null {
+    for (let k = segs.length; k > 0; k--) {
+      const hit = this.space(f, segs.slice(0, k).join("."));
+      if (hit !== null) {
+        let current: Value | null = ["sym", hit];
+        for (const seg of segs.slice(k)) current = current !== null ? this.step(current, seg, false, f) : null;
+        return current !== null && current[0] === "sym" ? ["sym", current[1]] : null;
+      }
+    }
+    return null;
   }
 
   /**
@@ -645,6 +678,27 @@ class Resolver {
    */
   hidden(sym: Sym): boolean {
     return sym.local || sym.decl.signature.startsWith("static ");
+  }
+
+  /**
+   * The other declarations that reopen a class or module, in languages whose classes and modules are open.
+   *
+   * @param sym (Sym): the class or module.
+   * @return (Sym[]): the declarations of the same name in the other files of its root.
+   */
+  reopened(sym: Sym): Sym[] {
+    const f = sym.file;
+    if (!sym.key || !f.r.lexical_members) return [];
+    const key = `reopened\0${f.root}\0${sym.key}`;
+    if (!this.cache.has(key)) {
+      this.cache.set(
+        key,
+        this.files
+          .filter((o) => o.root === f.root && o.r === f.r && o.spaces.has(sym.key))
+          .map((o) => o.spaces.get(sym.key)!),
+      );
+    }
+    return (this.cache.get(key) as Sym[]).filter((o) => o !== sym);
   }
 
   /**
@@ -772,7 +826,7 @@ class Resolver {
       }
       scope = scope.parent;
     }
-    const cls = f.r.namespaces ? this.classAt(f, offset) : null;
+    const cls = f.r.namespaces === "open" ? this.classAt(f, offset) : null;
     const member = cls !== null ? this.find(cls, name) : null;
     if (member !== null && TYPE_KINDS.has(member.kind)) return ["sym", member, "member"];
     const found = this.packageOf(f, name, offset);
@@ -826,13 +880,13 @@ class Resolver {
     if (f.r.namespaces) {
       const held = this.namespaces(f, offset);
       const keys = [...held.map((space) => `${space}.${name}`), name];
-      for (const key of keys) {
-        const hit = this.near(f, key);
-        if (hit !== null) return hit;
-      }
-      for (const key of keys) {
-        const hit = this.space(f, key);
-        if (hit !== null) return hit;
+      for (const look of [(key: string) => this.near(f, key), (key: string) => this.space(f, key)]) {
+        for (const key of keys) {
+          const hit = look(key);
+          if (hit !== null && (key !== name || !held.length || f.r.namespaces === "open" || hit.kind === "function")) {
+            return hit;
+          }
+        }
       }
       return null;
     }
@@ -919,6 +973,13 @@ class Resolver {
     } else if (result === null && pyStrip(module, sep).includes(sep)) {
       const [parent, , last] = partition(module, sep, true);
       result = this.member(this.module(f, parent), last);
+    }
+    if (!member && f.r.namespaces) {
+      result =
+        this.absolute(
+          f,
+          module.split(sep).filter((s) => s),
+        ) ?? result;
     }
     this.active.delete(key);
     this.cache.set(key, result);
@@ -1201,7 +1262,11 @@ class Resolver {
     this.active.add(key);
     const segs = text.split(/::|\.|\\/).filter((s) => s);
     let result: [Sym, string] | null = null;
-    if (segs.length === 1 && segs[0] === "Self") {
+    const mark = f.r.absolute;
+    if (mark && text.startsWith(mark)) {
+      const found = this.absolute(f, segs);
+      result = found !== null && TYPE_KINDS.has(found[1].kind) ? [found[1], "scope"] : null;
+    } else if (segs.length === 1 && segs[0] === "Self") {
       const cls = this.classAt(f, offset);
       result = cls !== null ? [cls, "member"] : null;
     } else {
@@ -1258,7 +1323,7 @@ class Resolver {
     if (current[0] === "mod") return this.member(current, seg, types);
     if (current[0] !== "sym") return null;
     const sym = current[1] as Sym;
-    if (TYPE_KINDS.has(sym.kind)) {
+    if (TYPE_KINDS.has(sym.kind) || (sym.kind === "namespace" && sym.file.r.lexical_members)) {
       const found = this.find(sym, seg);
       return found !== null ? ["sym", found] : null;
     }
@@ -1283,13 +1348,33 @@ class Resolver {
     this.active.add(key);
     const out: [Sym, File, Binding, string][] = [];
     for (const [f, b] of cls.bases) {
-      const found = b.value.startsWith("call:") ? this.factory(cls, f, b) : this.type(f, b.span.start, b.name);
+      const found =
+        b.kind === "mixin"
+          ? this.mixin(f, b)
+          : b.value.startsWith("call:")
+            ? this.factory(cls, f, b)
+            : this.type(f, b.span.start, b.name);
       if (found !== null && found[0] !== cls && out.every((o) => o[0] !== found[0]))
         out.push([found[0], f, b, found[1]]);
     }
     this.active.delete(key);
     this.cache.set(key, out);
     return out;
+  }
+
+  /**
+   * Resolve a mixin a type uses, such as a PHP trait or a Ruby module, to its declaration.
+   *
+   * @param f (File): the file the mixin is named in.
+   * @param b (Binding): the mixin binding, whose name is the type or module.
+   * @return ([Sym, string] | null): the mixin and how it was found, or null.
+   */
+  mixin(f: File, b: Binding): [Sym, string] | null {
+    const found = this.type(f, b.span.start, b.name);
+    if (found !== null) return found;
+    const path = this.path(f, b.span.start, this.segments(f, b.name), true);
+    const sym = path !== null && path[0][0] === "sym" ? path[0][1] : null;
+    return sym !== null && sym.kind === "namespace" && path !== null ? [sym, path[1]] : null;
   }
 
   /**
@@ -1353,7 +1438,7 @@ class Resolver {
       const member = current.members.get(name) ?? current.mixed.get(name);
       if (member !== undefined && (wantStatic === null || member.decl.signature.startsWith("static ") === wantStatic))
         return member;
-      pending.push(...bases.map((base) => base[0]));
+      pending.push(...bases.map((base) => base[0]), ...this.reopened(current));
     }
     return null;
   }
@@ -1386,7 +1471,7 @@ class Resolver {
           ) ?? this.agree(outcomes);
         return found !== null && found[0] === "sym" && FUNC_KINDS.has(found[1].kind) ? found[1] : null;
       }
-      pending.push(...bases.map((base) => base[0]));
+      pending.push(...bases.map((base) => base[0]), ...this.reopened(current));
     }
     return null;
   }
@@ -1788,7 +1873,8 @@ class Resolver {
     if (prefix && segs.length && segs[0]!.startsWith(prefix) && f.selfs.length) {
       segs = [f.selfs[0]!, segs[0]!.slice(prefix.length), ...segs.slice(1)];
     }
-    return segs.every((s) => IDENT.test(s)) ? segs : [];
+    const marks = f.r.suffixes ?? "";
+    return segs.every((s) => IDENT.test(marks.includes(s[s.length - 1]!) ? s.slice(0, -1) : s)) ? segs : [];
   }
 
   /**
@@ -1924,6 +2010,17 @@ class Resolver {
   resolveCall(f: File, offset: number, callee: string, depth = 0): [Sym, string] | null {
     if (depth > DEPTH) return null;
     if (callee.includes(")")) return this.chain(f, offset, callee, depth);
+    const mark = f.r.absolute;
+    if (mark && callee.startsWith(mark)) {
+      const segs = this.segments(f, callee);
+      if (segs.length < 2) {
+        const hit = segs.length ? this.space(f, segs[0]!) : null;
+        return hit !== null ? [hit, "scope"] : null;
+      }
+      const found: Value | null = this.absolute(f, segs.slice(0, -1));
+      const receiver: Value | null = found !== null && TYPE_KINDS.has(found[1].kind) ? ["type", found[1]] : found;
+      return this.final(f, receiver, segs[segs.length - 1]!, "scope");
+    }
     const top = !IDENT.test(callee) ? this.topSym(f, callee) : null;
     if (top !== null) return [top, "scope"];
     const segs = this.segments(f, callee);
@@ -1936,16 +2033,24 @@ class Resolver {
         return bases.length ? [bases[0]!, "member"] : null;
       }
       if (cls !== null && f.selfs.includes(name) && f.r.private_class_scope) return [cls, "member"];
-      if (cls !== null && f.r.implicit) {
+      if (cls !== null && f.r.implicit && !f.r.lexical_members) {
         const member = this.find(cls, name);
         if (member !== null) return [member, "member"];
         if (this.clashed(cls, name)) return null;
       }
+      let held = f.r.lexical_members ? this.declAt(f, offset) : null;
+      while (held !== null) {
+        const member = TYPE_KINDS.has(held.kind) || held.kind === "namespace" ? this.find(held, name) : null;
+        if (member !== null) return [member, "member"];
+        held = TYPE_KINDS.has(held.kind) ? null : (held.owner ?? held.parent);
+      }
+      if ((f.r.builtins ?? []).includes(name)) return null;
       const found = this.lookup(f, offset, name);
       if (found !== null && found[0] === "var") {
         const held = this.variable(found[1][0], found[1][1], depth + 1);
         return held !== null && held[0] === "sym" ? [held[1], "scope"] : null;
       }
+      if (found !== null && f.r.lexical_members && found[0] === "sym" && found[1].parent !== null) return null;
       return found !== null && found[0] === "sym" ? [found[1], found[2]] : null;
     }
     const head = segs[0]!;

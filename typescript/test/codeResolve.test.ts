@@ -14,6 +14,7 @@ const TYPES = fileURLToPath(new URL("../../tests/fixtures/code-types", import.me
 const NARROW = fileURLToPath(new URL("../../tests/fixtures/code-narrow", import.meta.url));
 const CALLBACKS = fileURLToPath(new URL("../../tests/fixtures/code-callbacks", import.meta.url));
 const CPP = fileURLToPath(new URL("../../tests/fixtures/code-cpp", import.meta.url));
+const SCRIPTS = fileURLToPath(new URL("../../tests/fixtures/code-ruby-php", import.meta.url));
 const NESTED =
   "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n" +
   "def run(helper, service):\n    service.save()\n    return helper()\n";
@@ -170,6 +171,40 @@ async function resolved(g: SelfGraph): Promise<string[]> {
     .filter((r) => "resolution" in r.properties)
     .map((r) => [r.type, r.from_entity, r.to_entity, r.properties.resolution].join(" "));
 }
+
+describe.skipIf(!available("ruby") || !available("php"))("Ruby and PHP call resolution", () => {
+  const open = freshGraphs(KUZU_SPEC, "code_ruby_php");
+
+  it("resolves calls through modules, mixins, and namespaces", async () => {
+    const g = open();
+    await g.code.index(SCRIPTS);
+    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
+      [
+        "CALLS method:ruby/lib/shop.rb:shop.helpers.price method:ruby/lib/shop/tax.rb:shop.helpers.tax member",
+        "CALLS method:ruby/lib/shop/cart.rb:shop.cart.total method:ruby/lib/shop.rb:shop.helpers.price member",
+        "CALLS method:ruby/lib/shop/cart.rb:shop.cart.total method:ruby/lib/shop/cart.rb:shop.cart.empty? member",
+        "CONSTRUCTS method:ruby/lib/shop/cart.rb:shop.order.run class:ruby/lib/shop/cart.rb:shop.cart scope",
+        "EXTENDS class:ruby/lib/shop/cart.rb:shop.cart namespace:ruby/lib/shop.rb:shop.helpers scope",
+        "CALLS method:php/src/shop/formatter/lineformatter.php:lineformatter.format " +
+          "method:php/src/shop/formatter/rendertrait.php:rendertrait.render member",
+        "CALLS method:php/src/shop/formatter/lineformatter.php:lineformatter.format " +
+          "method:php/src/shop/utils.php:utils.substr import",
+        "CALLS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat " +
+          "method:php/src/shop/formatter/lineformatter.php:lineformatter.format member",
+        "CALLS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat " +
+          "method:php/src/shop/test/testcase.php:testcase.getrecord member",
+        "CONSTRUCTS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat " +
+          "class:php/src/shop/formatter/lineformatter.php:lineformatter import",
+        "EXTENDS class:php/tests/shop/lineformattertest.php:lineformattertest " +
+          "class:php/src/shop/test/testcase.php:testcase scope",
+        "IMPLEMENTS class:php/src/shop/formatter/lineformatter.php:lineformatter " +
+          "interface:php/src/shop/formatter/renderable.php:renderable scope",
+        "IMPLEMENTS class:php/src/shop/formatter/lineformatter.php:lineformatter " +
+          "interface:php/src/shop/formatter/rendertrait.php:rendertrait scope",
+      ].sort(),
+    );
+  });
+});
 
 describe.skipIf(!available("cpp") || !available("c"))("C++ call resolution", () => {
   const open = freshGraphs(KUZU_SPEC, "code_cpp");

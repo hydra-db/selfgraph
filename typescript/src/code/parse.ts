@@ -494,7 +494,12 @@ function callee(spec: CallSpec | null, node: Node, text: Text): string {
   const method = node.childForFieldName("method") ?? node.childForFieldName("name");
   if (receiver !== null && method !== null && target.startIndex === method.startIndex) {
     const owner = text.node(receiver);
-    if (owner && !owner.includes("\n")) name = `${owner}.${text.node(method)}`;
+    if (owner && (!owner.includes("\n") || spec?.chains)) name = `${owner}.${text.node(method)}`;
+  }
+  const parent = node.parent;
+  if (spec?.setters && parent !== null && ["assignment", "left_assignment_list"].includes(parent.type)) {
+    const left = parent.type === "assignment" ? parent.childForFieldName("left") : node;
+    if (left !== null && left.id === node.id && receiver !== null) name += "=";
   }
   return name;
 }
@@ -1019,6 +1024,9 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     const named = narrow !== null ? cleanType(text.node(one("local.type")!)) : "";
     const region = named.startsWith("type:") ? guarded(one("local.check")!, text) : null;
     if (region !== null) bind("narrow", text.node(narrow!), named, region);
+    const mixin = one("local.mixin");
+    const mixed = mixin !== null ? cleanType(text.node(mixin)) : "";
+    if (mixed.startsWith("type:")) bind("mixin", mixed.slice(5), "", text.span(mixin!));
     const using = one("local.using");
     const used = using !== null ? USING.exec(text.node(using)) : null;
     if (used !== null) bind("using", used[2]!, `path:${pyCollapseWs(used[1]!, "")}`, text.span(using!));

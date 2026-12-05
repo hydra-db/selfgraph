@@ -217,9 +217,9 @@
       "name": "Ruby",
       "extensions": [".rb", ".rake"],
       "grammar": {"pypi": "tree-sitter-ruby", "module": "tree_sitter_ruby", "function": "language", "npm": "tree-sitter-ruby", "wasm": "tree-sitter-ruby.wasm", "version": "0.23.1"},
-      "resolve": {"queries": ["ruby/locals.scm", "ruby"], "self": ["self"], "field_prefix": "@", "split": "::|\\.", "implicit": true, "constructors": ["new"], "package": "global", "modules": {"suffixes": [".rb", ""], "search": ["file", "root", "lib"], "transitive": true}},
+      "resolve": {"queries": ["ruby/locals.scm", "ruby"], "self": ["self"], "field_prefix": "@", "split": "::|\\.", "implicit": true, "lexical_members": true, "namespaces": "open", "absolute": "::", "suffixes": "?!=", "constructors": ["new"], "builtins": ["require", "require_relative", "load", "autoload", "include", "extend", "prepend", "attr_reader", "attr_writer", "attr_accessor", "private", "public", "protected", "private_constant", "module_function", "define_method", "alias_method", "raise", "fail", "puts", "print", "p", "pp", "warn", "format", "sprintf", "printf", "loop", "lambda", "proc", "catch", "throw", "exit", "abort", "sleep", "rand", "srand", "gets", "open", "system", "exec", "spawn", "fork", "caller", "binding", "freeze", "send", "public_send", "instance_variable_get", "instance_variable_set", "instance_variables", "method", "methods", "tap", "then", "dup", "clone", "class", "object_id", "hash", "inspect", "to_s", "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex"], "package": "global", "modules": {"suffixes": [".rb", ""], "search": ["ancestors", "lib"], "transitive": true}},
       "declarations": {"method": "method", "singleton_method": "method", "class": "class", "module": "namespace"},
-      "calls": {"call": null},
+      "calls": {"call": {"chains": true, "setters": true}},
       "imports": {},
       "require": {"callees": {"require": false, "require_relative": true}, "argument": "arguments", "types": ["string"]}
     },
@@ -228,7 +228,7 @@
       "name": "PHP",
       "extensions": [".php", ".phtml"],
       "grammar": {"pypi": "tree-sitter-php", "module": "tree_sitter_php", "function": "language_php", "npm": "tree-sitter-php", "wasm": "tree-sitter-php.wasm", "version": "0.24.1"},
-      "resolve": {"queries": ["php/tags.scm", "php"], "self": ["$this", "self", "static"], "super": ["parent"], "split": "::|->|\\\\|\\.", "private_class_scope": true, "package": "global", "modules": {"separator": "\\", "suffixes": [".php"], "search": ["ancestors"], "local": "last"}},
+      "resolve": {"queries": ["php"], "self": ["$this", "self", "static"], "super": ["parent"], "split": "::|->|\\\\|\\.", "private_class_scope": true, "namespaces": "statement", "absolute": "\\", "package": "global", "modules": {"separator": "\\", "suffixes": [".php"], "search": ["ancestors"], "local": "last"}},
       "declarations": {
         "function_definition": "function",
         "method_declaration": "method",
@@ -238,7 +238,7 @@
         "enum_declaration": "enum",
         "namespace_definition": "namespace"
       },
-      "calls": {"function_call_expression": null, "member_call_expression": null, "scoped_call_expression": null, "object_creation_expression": null},
+      "calls": {"function_call_expression": null, "member_call_expression": {"chains": true}, "scoped_call_expression": null, "object_creation_expression": null},
       "imports": {"namespace_use_declaration": {"steps": [{"types": ["namespace_use_clause"]}, {"types": ["qualified_name", "name"], "fieldless": true}]}}
     },
     {

@@ -17,7 +17,7 @@ TYPE_KINDS = frozenset({"class", "struct", "interface", "enum", "type"})
 FUNC_KINDS = frozenset({"function", "method"})
 _DEPTH = 6
 _IDENT = re.compile(r"(?a)^[$@#]?[A-Za-z_][A-Za-z0-9_$]*$")
-_TYPE = re.compile(r"(?a)^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$")
+_TYPE = re.compile(r"(?a)^\\?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$")
 _WRAPPERS = re.compile(
     r"(?a)^(?:typing\.)?(?:Optional|Final|ClassVar|Box|Rc|Arc|RefCell|Option|Promise)\s*[\[<](.*)[\]>]$", re.S
 )
@@ -243,10 +243,10 @@ def _fits(request: Request, method: str, template: tuple[str, ...]) -> bool:
 def _dotted(name: str) -> str:
     """Write a qualified name with dots between its segments.
 
-    @param name (str): the name, with "." or "::" between segments.
+    @param name (str): the name, with ".", "::", or a backslash between segments.
     @return (str): the dotted name.
     """
-    return name.replace("::", ".")
+    return name.replace("::", ".").replace("\\", ".")
 
 
 def _join_member(cls: _Sym, sym: _Sym) -> None:
@@ -294,6 +294,7 @@ class _Sym:
         self.shape: dict[str, str] = {}
         self.mixed: dict[str, _Sym] = {}
         self.home: _Scope | None = None
+        self.key = ""
         self.local = False
 
 
@@ -380,6 +381,10 @@ class _Resolver:
                     cls = self._class_at(f, b.span.start)
                     if cls is not None:
                         cls.fields.setdefault(b.name.removeprefix(f.r.get("field_prefix", "\0")), []).append((f, b))
+                elif b.kind == "mixin":
+                    cls = self._class_at(f, b.span.start)
+                    if cls is not None:
+                        cls.bases.insert(sum(held.kind == "mixin" for _, held in cls.bases), (f, b))
                 elif b.kind == "base":
                     cls = f.syms[b.owner] if b.owner is not None else None
                     if cls is None and b.value:
@@ -396,15 +401,17 @@ class _Resolver:
         @return (None): nothing.
         """
         spans = {(s.start, s.end): s for s in f.scopes}
+        loose = f.r.get("lexical_members")
         for sym in f.syms:
             decl = sym.decl
             sym.parent = f.syms[decl.parent] if decl.parent is not None else None
-            if sym.parent is not None and sym.parent.kind in TYPE_KINDS:
+            if sym.parent is not None and (sym.parent.kind in TYPE_KINDS or (loose and sym.parent.kind == "namespace")):
                 _join_member(sym.parent, sym)
             own = spans.get((decl.span.start, decl.span.end))
             if own is not None:
                 own.decl = sym
-            if decl.owner_type or (sym.kind == "method" and (sym.parent is None or sym.parent.kind not in TYPE_KINDS)):
+            parted = sym.parent is not None and sym.parent.kind in TYPE_KINDS
+            if decl.owner_type or (sym.kind == "method" and not parted and not loose):
                 continue
             scope = self._scope_at(f, decl.span.start)
             while scope.parent is not None and scope.start >= decl.span.start and scope.end <= decl.span.end:
@@ -449,14 +456,17 @@ class _Resolver:
         """
         for sym in f.syms:
             up = sym.parent
-            while up is not None and up.kind == "namespace":
+            while up is not None and (up.kind == "namespace" or (f.r.get("lexical_members") and up.kind in TYPE_KINDS)):
                 up = up.parent
             if up is None and sym.home is not None and not sym.decl.owner_type:
                 sym.local = sym.home is not f.top and (sym.home.decl is None or sym.home.decl is not sym.parent)
-                f.spaces.setdefault(_dotted(sym.decl.qualified), sym)
+                statement = sym.parent is None and sym.kind != "namespace" and f.r["namespaces"] == "statement"
+                held = self._namespaces(f, sym.decl.span.start) if statement else []
+                sym.key = ".".join([*held[:1], _dotted(sym.decl.qualified)])
+                f.spaces.setdefault(sym.key, sym)
 
     def _namespaces(self, f: _File, offset: int) -> list[str]:
-        """The dotted namespaces that hold an offset, innermost first.
+        """The dotted namespaces that hold an offset, innermost first, or the namespace a statement opened before it.
 
         @param f (_File): the file.
         @param offset (int): the character offset.
@@ -465,10 +475,29 @@ class _Resolver:
         out: list[str] = []
         sym = self._decl_at(f, offset)
         while sym is not None:
-            if sym.kind == "namespace":
+            if sym.kind == "namespace" or (f.r.get("lexical_members") and sym.kind in TYPE_KINDS):
                 out.append(_dotted(sym.decl.qualified))
             sym = sym.parent
+        if not out and f.r.get("namespaces") == "statement":
+            heads = [s for s in f.syms if s.kind == "namespace" and s.parent is None and s.decl.span.start <= offset]
+            out = [_dotted(heads[-1].decl.qualified)] if heads else []
         return out
+
+    def _absolute(self, f: _File, segs: list[str]) -> tuple[str, Any] | None:
+        """Resolve a fully qualified name from the global namespace: its longest declared prefix, then its members.
+
+        @param f (_File): the file it is written in.
+        @param segs (list[str]): the segments.
+        @return (tuple[str, Any] | None): ("sym", declaration), or None.
+        """
+        for k in range(len(segs), 0, -1):
+            hit = self._space(f, ".".join(segs[:k]))
+            if hit is not None:
+                current: tuple[str, Any] | None = ("sym", hit)
+                for seg in segs[k:]:
+                    current = self._step(current, seg, False, f) if current is not None else None
+                return current if current is not None and current[0] == "sym" else None
+        return None
 
     def _hidden(self, sym: _Sym) -> bool:
         """Whether only the files that include a declaration's file can name it: static, or bound inside a block or an
@@ -478,6 +507,22 @@ class _Resolver:
         @return (bool): True when it is not visible across the whole root.
         """
         return sym.local or sym.decl.signature.startswith("static ")
+
+    def _reopened(self, sym: _Sym) -> list[_Sym]:
+        """The other declarations that reopen a class or module, in languages whose classes and modules are open.
+
+        @param sym (_Sym): the class or module.
+        @return (list[_Sym]): the declarations of the same name in the other files of its root.
+        """
+        f = sym.file
+        if not sym.key or not f.r.get("lexical_members"):
+            return []
+        key = ("reopened", f.root, sym.key)
+        if key not in self.cache:
+            self.cache[key] = [
+                o.spaces[sym.key] for o in self.files if o.root == f.root and o.r is f.r and sym.key in o.spaces
+            ]
+        return [o for o in self.cache[key] if o is not sym]
 
     def _near(self, f: _File, key: str) -> _Sym | None:
         """Find a namespace member by its dotted path in a file or the files it includes, a global in a C header too.
@@ -597,7 +642,7 @@ class _Resolver:
                 if found is not None and found[0] != "mod":
                     return found[0], found[1], "import"
             scope = scope.parent
-        cls = self._class_at(f, offset) if f.r.get("namespaces") else None
+        cls = self._class_at(f, offset) if f.r.get("namespaces") == "open" else None
         member = self._find(cls, name) if cls is not None else None
         if member is not None and member.kind in TYPE_KINDS:
             return "sym", member, "member"
@@ -647,14 +692,13 @@ class _Resolver:
         if f.r.get("namespaces"):
             held = self._namespaces(f, offset)
             keys = [*(space + "." + name for space in held), name]
-            for key in keys:
-                hit = self._near(f, key)
-                if hit is not None:
-                    return hit
-            for key in keys:
-                hit = self._space(f, key)
-                if hit is not None:
-                    return hit
+            for look in (self._near, self._space):
+                for key in keys:
+                    hit = look(f, key)
+                    if hit is not None and (
+                        key != name or not held or f.r["namespaces"] == "open" or hit.kind == "function"
+                    ):
+                        return hit
             return None
         if f.m.get("transitive"):
             for other in self._reachable(f):
@@ -731,6 +775,8 @@ class _Resolver:
         elif result is None and sep in module.strip(sep):
             parent, _, last = module.rpartition(sep)
             result = self._member(self._module(f, parent), last)
+        if not member and f.r.get("namespaces"):
+            result = self._absolute(f, [s for s in module.split(sep) if s]) or result
         self.active.discard(key)
         self.cache[key] = result
         return result
@@ -972,7 +1018,11 @@ class _Resolver:
         self.active.add(key)
         segs = [s for s in re.split(r"::|\.|\\", text) if s]
         result = None
-        if segs == ["Self"]:
+        mark = f.r.get("absolute")
+        if mark and text.startswith(mark):
+            found = self._absolute(f, segs)
+            result = (found[1], "scope") if found is not None and found[1].kind in TYPE_KINDS else None
+        elif segs == ["Self"]:
             cls = self._class_at(f, offset)
             result = (cls, "member") if cls is not None else None
         else:
@@ -1029,6 +1079,9 @@ class _Resolver:
         if sym.kind in TYPE_KINDS:
             found = self._find(sym, seg)
             return ("sym", found) if found is not None else None
+        if sym.kind == "namespace" and sym.file.r.get("lexical_members"):
+            found = self._find(sym, seg)
+            return ("sym", found) if found is not None else None
         if sym.kind == "namespace" and sym.file.r.get("namespaces"):
             found = self._space(f or sym.file, _dotted(sym.decl.qualified) + "." + seg)
             return ("sym", found) if found is not None else None
@@ -1052,12 +1105,29 @@ class _Resolver:
         self.active.add(key)
         out: list[tuple[_Sym, _File, Binding, str]] = []
         for f, b in cls.bases:
-            found = self._factory(cls, f, b) if b.value.startswith("call:") else self._type(f, b.span.start, b.name)
+            if b.kind == "mixin":
+                found = self._mixin(f, b)
+            else:
+                found = self._factory(cls, f, b) if b.value.startswith("call:") else self._type(f, b.span.start, b.name)
             if found is not None and found[0] is not cls and all(found[0] is not o[0] for o in out):
                 out.append((found[0], f, b, found[1]))
         self.active.discard(key)
         self.cache[key] = out
         return out
+
+    def _mixin(self, f: _File, b: Binding) -> tuple[_Sym, str] | None:
+        """Resolve a mixin a type uses, such as a PHP trait or a Ruby module, to its declaration.
+
+        @param f (_File): the file the mixin is named in.
+        @param b (Binding): the mixin binding, whose name is the type or module.
+        @return (tuple[_Sym, str] | None): the mixin and how it was found, or None.
+        """
+        found = self._type(f, b.span.start, b.name)
+        if found is None:
+            path = self._path(f, b.span.start, self._segments(f, b.name), types=True)
+            sym = path[0][1] if path is not None and path[0][0] == "sym" else None
+            found = (sym, path[1]) if sym is not None and sym.kind == "namespace" and path is not None else None
+        return found
 
     def _factory(self, cls: _Sym, f: _File, b: Binding) -> tuple[_Sym, str] | None:
         """Resolve a base written as a factory call to the class it returns or the argument its class extends.
@@ -1114,7 +1184,7 @@ class _Resolver:
             member = current.members.get(name) or current.mixed.get(name)
             if member is not None and (static is None or member.decl.signature.startswith("static ") == static):
                 return member
-            pending.extend(base[0] for base in bases)
+            pending.extend([*(base[0] for base in bases), *self._reopened(current)])
         return None
 
     def _method(self, cls: _Sym, name: str) -> _Sym | None:
@@ -1142,7 +1212,7 @@ class _Resolver:
                 outcomes = [self._eval(f, b.span.start, b.value, 1) for f, b in held]
                 found = self._declared([b for _, b in held], outcomes) or self._agree(outcomes)
                 return found[1] if found is not None and found[0] == "sym" and found[1].kind in FUNC_KINDS else None
-            pending.extend(base[0] for base in bases)
+            pending.extend([*(base[0] for base in bases), *self._reopened(current)])
         return None
 
     def _clashed(self, cls: _Sym, name: str) -> bool:
@@ -1500,7 +1570,8 @@ class _Resolver:
         prefix = f.r.get("field_prefix")
         if prefix and segs and segs[0].startswith(prefix) and f.selfs:
             segs = [f.selfs[0], segs[0][len(prefix) :], *segs[1:]]
-        return segs if all(_IDENT.match(s) for s in segs) else []
+        marks = f.r.get("suffixes", "")
+        return segs if all(_IDENT.match(s[:-1] if s[-1] in marks else s) for s in segs) else []
 
     def _receiver(self, f: _File, offset: int, segs: list[str], depth: int) -> tuple[str, Any] | None:
         """Evaluate the receiver of a member access: everything before its last segment.
@@ -1622,6 +1693,16 @@ class _Resolver:
             return None
         if ")" in callee:
             return self._chain(f, offset, callee, depth)
+        mark = f.r.get("absolute")
+        if mark and callee.startswith(mark):
+            segs = self._segments(f, callee)
+            if len(segs) < 2:
+                hit = self._space(f, segs[0]) if segs else None
+                return (hit, "scope") if hit is not None else None
+            found = self._absolute(f, segs[:-1])
+            if found is not None and found[1].kind in TYPE_KINDS:
+                found = ("type", found[1])
+            return self._final(f, found, segs[-1], "scope")
         top = self._top_sym(f, callee) if not _IDENT.match(callee) else None
         if top is not None:
             return top, "scope"
@@ -1636,16 +1717,26 @@ class _Resolver:
                 return (bases[0], "member") if bases else None
             if cls is not None and name in f.selfs and f.r.get("private_class_scope"):
                 return cls, "member"
-            if cls is not None and f.r.get("implicit"):
+            if cls is not None and f.r.get("implicit") and not f.r.get("lexical_members"):
                 member = self._find(cls, name)
                 if member is not None:
                     return member, "member"
                 if self._clashed(cls, name):
                     return None
+            held = self._decl_at(f, offset) if f.r.get("lexical_members") else None
+            while held is not None:
+                member = self._find(held, name) if held.kind in TYPE_KINDS or held.kind == "namespace" else None
+                if member is not None:
+                    return member, "member"
+                held = None if held.kind in TYPE_KINDS else held.owner or held.parent
+            if name in f.r.get("builtins", []):
+                return None
             found = self._lookup(f, offset, name)
             if found is not None and found[0] == "var":
                 held = self._var(*found[1], depth + 1)
                 return (held[1], "scope") if held is not None and held[0] == "sym" else None
+            if found is not None and f.r.get("lexical_members") and found[0] == "sym" and found[1].parent is not None:
+                return None
             return (found[1], found[2]) if found is not None and found[0] == "sym" else None
         head = segs[0]
         how = "member"

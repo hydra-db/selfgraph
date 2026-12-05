@@ -30,6 +30,8 @@ export type DeclarationSpec =
     };
 
 export interface CallSpec {
+  chains?: boolean;
+  setters?: boolean;
   field?: string;
   types?: string[];
   capitalized?: boolean;
@@ -86,6 +88,10 @@ export interface ResolveSpec {
   modules?: ModuleSpec;
   implicit_fields?: boolean;
   namespaces?: string;
+  absolute?: string;
+  lexical_members?: boolean;
+  suffixes?: string;
+  builtins?: string[];
 }
 
 export interface LanguageSpec {

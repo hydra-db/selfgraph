@@ -8,6 +8,7 @@ import {
   ENDPOINTS_FIXTURE,
   NARROW_FIXTURE,
   RESOLVE_FIXTURE,
+  SCRIPTS_FIXTURE,
   SELF_FIXTURE,
   TYPES_FIXTURE,
 } from "./conformance/ts_side.js";
@@ -102,6 +103,17 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect(fromTs).toEqual(py("code_cpp", "kuzu", uniqueNs("conf_cpp_py")));
     expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(3);
   });
+
+  it.skipIf(!live.get("kuzu"))(
+    "kuzu: both languages resolve Ruby and PHP modules, mixins, and namespaces alike",
+    async () => {
+      const fromTs = (await ts("kuzu", uniqueNs("conf_scripts_ts"), (g) => codeGraph(g, SCRIPTS_FIXTURE))) as {
+        relations: [string, string, string, string, { resolution?: string }][];
+      };
+      expect(fromTs).toEqual(py("code_ruby_php", "kuzu", uniqueNs("conf_scripts_py")));
+      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(6);
+    },
+  );
 
   it.skipIf(!live.get("kuzu"))("kuzu: both languages type callbacks and destructured names alike", async () => {
     const fromTs = (await ts("kuzu", uniqueNs("conf_callbacks_ts"), (g) => codeGraph(g, CALLBACKS_FIXTURE))) as {

@@ -385,8 +385,12 @@ def _callee(spec: dict[str, Any] | None, node: Any, text: _Text) -> str:
     method = node.child_by_field_name("method") or node.child_by_field_name("name")
     if receiver is not None and method is not None and target.start_byte == method.start_byte:
         owner = text.node(receiver)
-        if owner and "\n" not in owner:
+        if owner and ("\n" not in owner or (spec or {}).get("chains")):
             name = owner + "." + text.node(method)
+    parent = node.parent
+    if (spec or {}).get("setters") and parent is not None and parent.type in ("assignment", "left_assignment_list"):
+        left = parent.child_by_field_name("left") if parent.type == "assignment" else node
+        name += "=" if left is not None and left.id == node.id and receiver is not None else ""
     return name
 
 
@@ -836,6 +840,10 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         region = _guarded(one("local.check"), text) if named.startswith("type:") else None
         if region is not None:
             out.append(Binding("narrow", text.node(narrow), named, region))
+        mixin = one("local.mixin")
+        named = clean_type(text.node(mixin)) if mixin is not None else ""
+        if named.startswith("type:"):
+            out.append(Binding("mixin", named[5:], "", text.span(mixin)))
         using = one("local.using")
         named = _USING.fullmatch(text.node(using)) if using is not None else None
         if named is not None:
