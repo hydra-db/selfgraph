@@ -327,26 +327,41 @@ class Maintenance(Resource):
         return result
 
     async def duplicate_entities(
-        self, *, type: str | None = None, threshold: float = 0.92, limit: int = 100, **options: Unpack[_NoOptions]
+        self,
+        *,
+        type: str | None = None,
+        threshold: float = 0.92,
+        limit: int = 100,
+        max_comparisons: int | None = None,
+        **options: Unpack[_NoOptions],
     ) -> list[DuplicateEntityGroup]:
         """List groups of stored entities the default resolver would merge, without changing anything.
 
         A pair is reported when its types are compatible and DefaultResolver(fuzzy=True, threshold=threshold) would
         merge them: a shared external id, a folded name or alias match, or a similar name that distinct_names keeps
-        together. A group is a connected set of pairs with the confidence and reason of its strongest pair.
+        together. A group is a connected set of pairs with the confidence and reason of its strongest pair. The
+        similarity pass compares every pair of entities of the same type, so its time grows with the square of the
+        largest type's size; max_comparisons fails the call with scan_too_large before that pass when it would
+        compare more pairs.
 
         @param type (str | None): only entities of this type and the types it may merge with, ignoring letter case.
         @param threshold (float): the name similarity a similarity pair needs, in (0, 1].
         @param limit (int): the most groups to return.
+        @param max_comparisons (int | None): the most same-type pairs the similarity pass may compare, at least 1,
+            or None for no bound.
         @return (list[DuplicateEntityGroup]): each group's entity ids in id order, reason, and confidence; highest
             confidence first, then by id.
         """
-        check_options("maintenance.duplicateEntities", options, ["type", "threshold", "limit"])
+        check_options("maintenance.duplicateEntities", options, ["type", "threshold", "limit", "max_comparisons"])
         _ops._require_optional_text("type filter", type)
         resolver = resolution.DefaultResolver(fuzzy=True, threshold=threshold)
         _ops._require_int("limit", limit)
         if limit < 1:
             raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
+        if max_comparisons is not None:
+            _ops._require_int("max_comparisons", max_comparisons)
+            if max_comparisons < 1:
+                raise ValidationError(f"max_comparisons must be >= 1, got {max_comparisons}", field="max_comparisons")
         return await resolution.duplicate_entities(
             await self._c._reader(),
             self._c.namespace,
@@ -354,6 +369,7 @@ class Maintenance(Resource):
             type=None if type is None else _ops._clean_text(type),
             limit=int(limit),
             schema=self._c.schema,
+            max_comparisons=None if max_comparisons is None else int(max_comparisons),
         )
 
     async def rename_type(

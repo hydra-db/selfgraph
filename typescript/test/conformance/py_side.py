@@ -4437,12 +4437,16 @@ async def duplicate_groups(graph):
                 await finder(threshold=0.5, type="Project"),
                 await finder(threshold=0.97),
                 await typed.maintenance.duplicate_entities(type="firm"),
+                await finder(max_comparisons=1000),
             ],
             "errors": [
                 await error_of(finder(threshold=0.0)),
                 await error_of(finder(threshold=1.5)),
                 await error_of(finder(limit=0)),
                 await error_of(finder(bogus=1)),
+                await error_of(finder(max_comparisons=1)),
+                await error_of(finder(max_comparisons=0)),
+                await error_of(finder(max_comparisons=2.5)),
             ],
         }
     )

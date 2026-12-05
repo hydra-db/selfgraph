@@ -224,7 +224,7 @@ default 50) and `[cursor]`.
 | `maintenance_dedupe_relations` | `[dry_run]` |
 | `maintenance_migrate_attributes` | `type`, `action` (`rename`, `drop`, or `default`), `[from_key]`, `[to_key]`, `[key]`, `[value]`, `[dry_run]` ([property migrations](maintenance.md#migrate_attributes)) |
 | `maintenance_rename_type` | `old`, `new`, `[kind]` (`entity` or `relation`), `[dry_run]` ([renaming a type](maintenance.md#rename_type)) |
-| `maintenance_duplicate_entities` | `[type]`, `[threshold]` (default 0.92), `[limit]` (default 100) ([finding duplicates](maintenance.md#duplicate_entities)) |
+| `maintenance_duplicate_entities` | `[type]`, `[threshold]` (default 0.92), `[limit]` (default 100), `[max_comparisons]` (default 1,000,000; `null` for no bound; past it the call fails with `scan_too_large`) ([finding duplicates](maintenance.md#duplicate_entities)) |
 
 ### Result size
 

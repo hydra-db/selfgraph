@@ -486,7 +486,7 @@ methods (`runCypher`) and options in a trailing object
 | `event_time=` | `--event-time` | `event_time` |
 | `run_cypher(query, params)` | `query CYPHER --param KEY=VALUE` | `run_cypher` `query`, `params` (read-only) |
 | `maintenance.decay`, `prune`, `dedupe_relations`, `rename_type(dry_run=True)`, `migrate_attributes` | `maintenance decay`, `prune`, `dedupe-relations`, `rename-type`, `migrate-attributes`, `--apply` to write | `maintenance_*` with `dry_run: false` to write |
-| `maintenance.duplicate_entities(type=, threshold=, limit=)` | `maintenance duplicate-entities --type T --threshold X --limit N` | `maintenance_duplicate_entities` same names |
+| `maintenance.duplicate_entities(type=, threshold=, limit=, max_comparisons=)` | `maintenance duplicate-entities --type T --threshold X --limit N --max-comparisons M` | `maintenance_duplicate_entities` same names (`max_comparisons` defaults to 1,000,000) |
 
 Watch the property argument: `entities.update` and `preferences.update` take
 `properties=` (CLI `--prop`), while `relations.update` takes `set_properties=`

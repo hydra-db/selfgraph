@@ -229,7 +229,7 @@ becomes its type name, and a type the schema does not declare adds an
 
 ## duplicate_entities
 
-`duplicate_entities(type=None, threshold=0.92, limit=100)` finds entities
+`duplicate_entities(type=None, threshold=0.92, limit=100, max_comparisons=None)` finds entities
 already in the graph that came in under different ids but name the same thing.
 It uses the rules of the [default resolver](resolution.md#defaultresolver):
 it reports a pair only when `DefaultResolver(fuzzy=True, threshold=threshold)`
@@ -251,7 +251,12 @@ would merge one into the other.
 - `type` keeps entities of that type and of the types it may merge with,
   ignoring case; with a schema, an alias matches its type.
 - `threshold` is in `(0, 1]` and applies only to `similarity`. `limit` is the
-  most groups to return, at least 1.
+  most groups to return, at least 1. `limit` does not reduce the work.
+- `max_comparisons` is the most same-type pairs the similarity pass may
+  compare, at least 1, or `None` (the default) for no bound. When the pass
+  would compare more, the call fails with
+  [`scan_too_large`](errors.md#scan_too_large) before it compares any pair.
+  The error names the pair count and the largest type.
 
 It returns a list of groups, each `{entities, reason, confidence}`. A group is a
 connected set of pairs: when A pairs with B and B with C, the group holds all
@@ -275,7 +280,16 @@ The finder reads every entity in the namespace once, in id order, and keeps the
 ones it considers in memory. It finds shared external ids and names through an
 index of each entity's keys, and compares every pair of entities of the same
 type for similarity, so that part grows with the square of the largest type's
-size. Narrow it with `type` on large graphs.
+size: 1,000 entities of one type are about 500,000 pairs, and 20,000 are about
+200 million. Narrow it with `type` on large graphs, and set `max_comparisons`
+to fail fast instead of running a long scan. The pairs are scored off the event
+loop (a daemon thread per call in Python; in TypeScript the loop yields every
+10 ms), so other calls on the same process go on during a scan. A cancelled
+call stops scoring at once: in Python, cancel the task (for example with
+`asyncio.wait_for`); in TypeScript, pass `signal`, an `AbortSignal`, and the call
+rejects with the signal's reason. The MCP servers stop a scan when the client
+cancels the request. In Python, at most two scans score at once in a process;
+a third waits, and its wait can be cancelled.
 
 ## Scale
 
@@ -303,7 +317,8 @@ selfgraph maintenance duplicate-entities --type Company --threshold 0.95 --limit
   `maintenance_dedupe_relations`, `maintenance_rename_type`, and
   `maintenance_migrate_attributes` take the same
   arguments, with `dry_run` defaulting to true. The read-only `maintenance_duplicate_entities` takes `type`, `threshold`,
-  and `limit`.
+  `limit`, and `max_comparisons`, which defaults to 1,000,000 there (pass
+  `null` for no bound). The CLI takes `--max-comparisons N`.
 - In TypeScript the options keep their Python names:
 
 ```ts

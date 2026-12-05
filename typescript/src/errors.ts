@@ -36,6 +36,8 @@ export const HINTS = {
   read_only_query:
     "`run_cypher` runs a single read. Write through the typed tools instead. Do not reword the query to get a write past the guard.",
   cypher_query_limit: "Shorten the Cypher statement or reduce its delimiter nesting before trying again.",
+  scan_too_large:
+    "The duplicate scan would compare more same-type entity pairs than `max_comparisons` allows, so it did not start. Pass `type` to scan one type and the types it may merge with. Ask the user before you raise `max_comparisons`: the scan time grows with the square of the largest type's size.",
   missing_package: "An optional package is not installed. Run the install command in the message, or ask the user to.",
   not_found:
     "The requested object id was not found in the active namespace. Check the id and namespace in the message; use the `did you mean` id when present, or list objects in that namespace to find the correct id. Do not create a placeholder to bypass the error.",

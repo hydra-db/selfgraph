@@ -6,7 +6,7 @@ import * as ids from "./ids.js";
 import { dumps, loads } from "./internal/json.js";
 import { contextPayload } from "./internal/payload.js";
 import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit, pyStrip } from "./internal/py.js";
-import { fromIso, jsonIso, toIso } from "./internal/time.js";
+import { fromIso, jsonIso, sleep, toIso } from "./internal/time.js";
 import { traced } from "./internal/tracing.js";
 import { DECIMAL_CLASS } from "./internal/unicode.js";
 import {
@@ -70,6 +70,7 @@ const ALIAS_CONFIDENCE = 0.95;
 const PREFIX_LIMIT = 4;
 const PREFIX_SCALE = 0.1;
 const DUPLICATE_REASONS = ["external_id", "alias", "similarity"];
+const SCORE_SLICE_MS = 10;
 const GENERATIONAL = new Set(["jr", "sr", "ii", "iii", "iv"]);
 const LLM_SYSTEM =
   "You decide whether two mentions name the same real-world entity. Answer same=true only when you are " +
@@ -516,20 +517,27 @@ function root(parent: Map<string, string>, eid: string): string {
 }
 
 /**
- * Group the stored entities a fuzzy default resolver would merge, reading every entity in id order. Two entities pair when their types are compatible and the resolver scores one against the other; a group is a connected set of pairs and takes the confidence and reason of its strongest pair. Placeholders never pair.
+ * Group the stored entities a fuzzy default resolver would merge, reading every entity in id order. Two entities pair when their types are compatible and the resolver scores one against the other; a group is a connected set of pairs and takes the confidence and reason of its strongest pair. Placeholders never pair. The pair loop yields to the event loop every SCORE_SLICE_MS, so other calls keep running.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param resolver (DefaultResolver): the fuzzy resolver that scores each pair.
- * @param args ({ type, limit, schema }): only entities whose type may merge with this cleaned type (null for every type), the most groups to return, and the active schema for type compatibility.
+ * @param args ({ type, limit, schema, max_comparisons }): only entities whose type may merge with this cleaned type (null for every type), the most groups to return, the active schema for type compatibility, the most same-type pairs the similarity pass may compare (null for no bound), and a signal that stops the scoring at the next yield (null for none).
  * @return (DuplicateEntityGroup[]): the groups, highest confidence first, then by id.
  */
 export async function duplicateEntities(
   runner: Runner,
   ns: string,
   resolver: DefaultResolver,
-  args: { type: string | null; limit: number; schema: ParsedSchema | null },
+  args: {
+    type: string | null;
+    limit: number;
+    schema: ParsedSchema | null;
+    max_comparisons: number | null;
+    signal: AbortSignal | null;
+  },
 ): Promise<DuplicateEntityGroup[]> {
+  args.signal?.throwIfAborted();
   const wanted = args.type === null ? null : compatibleTypes(args.type, args.schema);
   const buckets = new Map<string, Entity[]>();
   const pages = ops.keyset((after, limit) => runner.matchNodes(ns, L_ENTITY, { equals: {}, limit, id_gt: after }));
@@ -544,15 +552,33 @@ export async function duplicateEntities(
       }
     }
   }
+  if (args.max_comparisons !== null) {
+    const typed = [...buckets].filter(([key]) => key.startsWith("type:")).map(([, bucket]) => bucket);
+    const pairs = typed.reduce((sum, bucket) => sum + (bucket.length * (bucket.length - 1)) / 2, 0);
+    if (pairs > args.max_comparisons) {
+      const largest = typed.reduce((most, bucket) => (bucket.length > most.length ? bucket : most));
+      throw new ValidationError(
+        `duplicate_entities would compare ${pairs} same-type entity pairs, more than max_comparisons ` +
+          `${args.max_comparisons}; the largest type ${pyRepr(largest[0]!.type)} has ${largest.length} entities`,
+        { code: "scan_too_large", field: "max_comparisons" },
+      );
+    }
+  }
   const compatible = new Map<string, Set<string>>();
   const seen = new Set<string>();
   const parent = new Map<string, string>();
   const links: Array<[string, string, [number, string]]> = [];
+  let slice = Date.now();
   for (const [key, bucket] of buckets) {
     const typed = key.startsWith("type:");
-    bucket.forEach((a, i) => {
+    for (const [i, a] of bucket.entries()) {
       if (!typed && !compatible.has(a.type)) compatible.set(a.type, compatibleTypes(a.type, args.schema));
       for (const b of bucket.slice(i + 1)) {
+        if (Date.now() - slice >= SCORE_SLICE_MS) {
+          await sleep(0);
+          args.signal?.throwIfAborted();
+          slice = Date.now();
+        }
         if (!typed) {
           const bkey = ops.entityTypeKey(b.type);
           const pair = JSON.stringify([a.id, b.id]);
@@ -565,7 +591,7 @@ export async function duplicateEntities(
         const [ra, rb] = [root(parent, a.id), root(parent, b.id)].sort(comparePy) as [string, string];
         parent.set(rb, ra);
       }
-    });
+    }
   }
   const members = new Map<string, Set<string>>();
   const best = new Map<string, [number, string]>();

@@ -41,6 +41,7 @@ ErrorCode = Literal[
     "invalid_resolver_decision",
     "read_only_query",
     "cypher_query_limit",
+    "scan_too_large",
     "missing_package",
     "not_found",
     "already_exists",
@@ -142,6 +143,11 @@ HINTS: dict[ErrorCode, str] = {
         "get a write past the guard."
     ),
     "cypher_query_limit": "Shorten the Cypher statement or reduce its delimiter nesting before trying again.",
+    "scan_too_large": (
+        "The duplicate scan would compare more same-type entity pairs than `max_comparisons` allows, so it did "
+        "not start. Pass `type` to scan one type and the types it may merge with. Ask the user before you raise "
+        "`max_comparisons`: the scan time grows with the square of the largest type's size."
+    ),
     "missing_package": (
         "An optional package is not installed. Run the install command in the message, or ask the user to."
     ),

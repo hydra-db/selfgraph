@@ -80,11 +80,19 @@ export interface DuplicateEntitiesOptions {
   type?: string | null;
   threshold?: number;
   limit?: number;
+  max_comparisons?: number | null;
+  signal?: AbortSignal;
 }
 
 const DEDUPE_RELATIONS_KEYS = keysOf<DedupeRelationsOptions>({ dry_run: true });
 const RENAME_TYPE_KEYS = keysOf<RenameTypeOptions>({ kind: true, dry_run: true });
-const DUPLICATE_ENTITIES_KEYS = keysOf<DuplicateEntitiesOptions>({ type: true, threshold: true, limit: true });
+const DUPLICATE_ENTITIES_KEYS = keysOf<DuplicateEntitiesOptions>({
+  type: true,
+  threshold: true,
+  limit: true,
+  max_comparisons: true,
+  signal: true,
+});
 const SKEW_MS = 60_000;
 const UNSCORED = `no items have a relevance score yet; ${DECAY_HINT}`;
 const SURVIVOR_RULE =
@@ -358,9 +366,9 @@ export class Maintenance extends Resource {
   /**
    * List groups of stored entities the default resolver would merge, without changing anything.
    *
-   * A pair is reported when its types are compatible and a fuzzy DefaultResolver with this threshold would merge them: a shared external id, a folded name or alias match, or a similar name that distinctNames keeps together. A group is a connected set of pairs with the confidence and reason of its strongest pair.
+   * A pair is reported when its types are compatible and a fuzzy DefaultResolver with this threshold would merge them: a shared external id, a folded name or alias match, or a similar name that distinctNames keeps together. A group is a connected set of pairs with the confidence and reason of its strongest pair. The similarity pass compares every pair of entities of the same type, so its time grows with the square of the largest type's size; max_comparisons fails the call with scan_too_large before that pass when it would compare more pairs.
    *
-   * @param options (DuplicateEntitiesOptions): type, only entities of this type and the types it may merge with, ignoring letter case; threshold, the name similarity a similarity pair needs, in (0, 1], default 0.92; limit, the most groups to return, default 100.
+   * @param options (DuplicateEntitiesOptions): type, only entities of this type and the types it may merge with, ignoring letter case; threshold, the name similarity a similarity pair needs, in (0, 1], default 0.92; limit, the most groups to return, default 100; max_comparisons, the most same-type pairs the similarity pass may compare, at least 1, default null for no bound; signal, an AbortSignal that stops the scoring at its next yield and rejects with the signal's reason.
    * @return (DuplicateEntityGroup[]): each group's entity ids in id order, reason, and confidence; highest confidence first, then by id.
    */
   async duplicateEntities(options: DuplicateEntitiesOptions = {}): Promise<DuplicateEntityGroup[]> {
@@ -371,9 +379,22 @@ export class Maintenance extends Resource {
     const limit: unknown = options.limit ?? 100;
     requireInt("limit", limit);
     if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
+    const maxComparisons: unknown = options.max_comparisons ?? null;
+    if (maxComparisons !== null) {
+      requireInt("max_comparisons", maxComparisons);
+      if (maxComparisons < 1) {
+        throw new ValidationError(`max_comparisons must be >= 1, got ${maxComparisons}`, { field: "max_comparisons" });
+      }
+    }
     const schema = this.graph.schema;
     return this.graph.read((store, ns) =>
-      duplicateEntities(store, ns, resolver, { type: type === null ? null : ops.cleanText(type), limit, schema }),
+      duplicateEntities(store, ns, resolver, {
+        type: type === null ? null : ops.cleanText(type),
+        limit,
+        schema,
+        max_comparisons: maxComparisons,
+        signal: options.signal ?? null,
+      }),
     );
   }
 

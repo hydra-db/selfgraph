@@ -1145,8 +1145,20 @@ function maintenanceCommands(program: Command<[], GlobalOptions>): void {
     .option("--type <type>", "only entities of this type and the types it may merge with")
     .option("--threshold <n>", "name similarity a pair needs (default 0.92)", floatArg("--threshold"))
     .option("--limit <n>", "most groups to return (default 100)", intArg("--limit"))
+    .option(
+      "--max-comparisons <n>",
+      "fail with scan_too_large past this many same-type pairs (default none)",
+      intArg("--max-comparisons"),
+    )
     .action((o, cmd) =>
-      emit(cmd, (g) => g.maintenance.duplicateEntities({ type: o.type, threshold: o.threshold, limit: o.limit })),
+      emit(cmd, (g) =>
+        g.maintenance.duplicateEntities({
+          type: o.type,
+          threshold: o.threshold,
+          limit: o.limit,
+          max_comparisons: o.maxComparisons,
+        }),
+      ),
     );
 }
 

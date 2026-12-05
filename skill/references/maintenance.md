@@ -15,8 +15,9 @@ lowest id, moving decision steps to the survivor; it never deletes a decision. A
 `dry_run=False` (CLI `--apply`). `duplicate_entities(type=None, threshold=0.92, limit=100)` is read only: it
 groups stored entities the fuzzy default resolver would merge (shared external id, name or alias match, or a
 similar name `distinct_names` keeps together, so `Project 12` and `Project 13` never pair), highest confidence
-first; pass two ids of a group to `entities.merge`. CLI `selfgraph maintenance duplicate-entities`, MCP
-`maintenance_duplicate_entities`. `rename_type(old, new, dry_run=True)` gives every entity of type `old` the
+first; pass two ids of a group to `entities.merge`. Its similarity pass compares every same-type pair, so
+`max_comparisons=N` fails it with `scan_too_large` past N pairs (MCP default 1,000,000); narrow with `type`.
+CLI `selfgraph maintenance duplicate-entities`, MCP `maintenance_duplicate_entities`. `rename_type(old, new, dry_run=True)` gives every entity of type `old` the
 type `new` and id `<new>:<name part>`, moving its relations (every version), preferences, decisions, evidence,
 and merge records to the new id; a new id already stored is listed in `conflicts` and the apply raises
 `ConflictError` before writing. `kind="relation"` renames a relation type instead, keeping every version and

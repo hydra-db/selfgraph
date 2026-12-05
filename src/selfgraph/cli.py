@@ -1101,8 +1101,13 @@ def build_parser() -> argparse.ArgumentParser:
     mu.add_argument("--type", help="only entities of this type and the types it may merge with")
     mu.add_argument("--threshold", type=float, default=0.92, help="name similarity a pair needs (default 0.92)")
     mu.add_argument("--limit", type=int, default=100, help="most groups to return (default 100)")
+    mu.add_argument(
+        "--max-comparisons", type=int, help="fail with scan_too_large past this many same-type pairs (default none)"
+    )
     mu.set_defaults(
-        func=lambda g, a: g.maintenance.duplicate_entities(type=a.type, threshold=a.threshold, limit=a.limit)
+        func=lambda g, a: g.maintenance.duplicate_entities(
+            type=a.type, threshold=a.threshold, limit=a.limit, max_comparisons=a.max_comparisons
+        )
     )
 
     ins = sub.add_parser(

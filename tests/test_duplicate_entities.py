@@ -1,9 +1,19 @@
+import asyncio
 import importlib.util
+import os
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
 
 import pytest
 from helpers import cli, fresh_graph, mcp_session, run
 
+import selfgraph
 from selfgraph import ValidationError
+from selfgraph.resolution import DefaultResolver
 
 PEOPLE = [
     {"type": "Person", "name": "Ada Lovelace", "external_ids": {"crm": "1"}},
@@ -73,7 +83,14 @@ def test_duplicate_entities_follows_schema_type_compatibility_and_feeds_merge():
 
 @pytest.mark.parametrize(
     "kwargs, field",
-    [({"threshold": 0}, None), ({"threshold": 1.5}, None), ({"threshold": True}, None), ({"limit": 0}, "limit")],
+    [
+        ({"threshold": 0}, None),
+        ({"threshold": 1.5}, None),
+        ({"threshold": True}, None),
+        ({"limit": 0}, "limit"),
+        ({"max_comparisons": 0}, "max_comparisons"),
+        ({"max_comparisons": 1.5}, "max_comparisons"),
+    ],
 )
 def test_duplicate_entities_validates_threshold_and_limit(kwargs, field):
     g = fresh_graph("dupes")
@@ -82,10 +99,141 @@ def test_duplicate_entities_validates_threshold_and_limit(kwargs, field):
     assert exc.value.field == field
 
 
+def test_duplicate_entities_refuses_a_similarity_pass_over_max_comparisons():
+    g = _graph()
+    full = _groups(g)
+    assert _groups(g, max_comparisons=11) == full
+    with pytest.raises(ValidationError) as exc:
+        run(g.maintenance.duplicate_entities(max_comparisons=10))
+    assert (exc.value.code, exc.value.field) == ("scan_too_large", "max_comparisons")
+    assert str(exc.value) == (
+        "duplicate_entities would compare 11 same-type entity pairs, more than max_comparisons 10; "
+        "the largest type 'Person' has 4 entities"
+    )
+    assert _groups(g, type="Place", max_comparisons=1) == [(NYC, "alias", 0.95)]
+    assert run(fresh_graph("dupes_empty").maintenance.duplicate_entities(max_comparisons=1)) == []
+
+
+def test_duplicate_entities_scores_pairs_off_the_event_loop(monkeypatch):
+    threads = set()
+    score = DefaultResolver.score
+
+    def spy(self, candidate, ent):
+        threads.add((threading.get_ident(), threading.current_thread().name.startswith("selfgraph-duplicates")))
+        return score(self, candidate, ent)
+
+    monkeypatch.setattr(DefaultResolver, "score", spy)
+    g = _graph()
+
+    async def scan():
+        await g.maintenance.duplicate_entities()
+        return threading.get_ident()
+
+    loop_thread = run(scan())
+    assert threads and all(dedicated and ident != loop_thread for ident, dedicated in threads)
+
+
+def _slow_scores(monkeypatch):
+    """Make every pair score take a millisecond and count the scores, so a scan is long enough to cancel.
+
+    @param monkeypatch (Any): the pytest monkeypatch fixture.
+    @return (list[int]): the scoring thread's id, once per scored pair.
+    """
+    scored = []
+    score = DefaultResolver.score
+
+    def slow(self, candidate, ent):
+        scored.append(threading.get_ident())
+        time.sleep(0.001)
+        return score(self, candidate, ent)
+
+    monkeypatch.setattr(DefaultResolver, "score", slow)
+    return scored
+
+
+def test_a_cancelled_duplicate_scan_stops_and_the_next_call_does_not_wait(monkeypatch):
+    scored = _slow_scores(monkeypatch)
+    g = fresh_graph("dupes_cancel", resolver="exact")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": f"Person {i} Example"} for i in range(80)]}))
+
+    async def cancel_then_call():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(g.maintenance.duplicate_entities(), 0.2)
+        started = time.monotonic()
+        assert await g.maintenance.duplicate_entities(type="Place") == []
+        waited = time.monotonic() - started
+        stopped_at = len(scored)
+        await asyncio.sleep(0.2)
+        return waited, stopped_at, len(scored)
+
+    waited, stopped_at, later = run(cancel_then_call())
+    assert waited < 1
+    assert later - stopped_at <= 1 and stopped_at < 3160 / 2
+
+    def broken(self, candidate, ent):
+        raise RuntimeError("scorer broke")
+
+    monkeypatch.setattr(DefaultResolver, "score", broken)
+    with pytest.raises(RuntimeError, match="scorer broke"):
+        run(_graph().maintenance.duplicate_entities())
+
+
+def test_overlapping_duplicate_scans_share_two_scoring_threads(monkeypatch):
+    scored = _slow_scores(monkeypatch)
+    g = fresh_graph("dupes_slots", resolver="exact")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": f"Person {i} Example"} for i in range(80)]}))
+
+    async def overlap():
+        scans = [asyncio.create_task(g.maintenance.duplicate_entities()) for _ in range(3)]
+        await asyncio.sleep(0.5)
+        running = set(scored)
+        for scan in scans:
+            scan.cancel()
+        await asyncio.gather(*scans, return_exceptions=True)
+        started = time.monotonic()
+        assert await g.maintenance.duplicate_entities(type="Place") == []
+        return running, set(scored), time.monotonic() - started
+
+    running, every, waited = run(overlap())
+    assert len(running) == 2
+    assert every == running
+    assert waited < 1
+
+
+def test_a_running_duplicate_scan_does_not_hold_the_process_open(tmp_path):
+    script = textwrap.dedent(
+        """
+        import asyncio, sys, time
+        from selfgraph import KuzuStore, SelfGraph
+        from selfgraph.resolution import DefaultResolver
+
+        score = DefaultResolver.score
+        DefaultResolver.score = lambda self, a, b: (time.sleep(0.001), score(self, a, b))[1]
+
+        async def main():
+            g = SelfGraph(store=KuzuStore(sys.argv[1]), resolver="exact")
+            await g.insert.facts({"entities": [{"type": "Person", "name": f"P {i} X"} for i in range(150)]})
+            asyncio.get_running_loop().create_task(g.maintenance.duplicate_entities())
+            await asyncio.sleep(0.3)
+
+        asyncio.run(main())
+        """
+    )
+    started = time.monotonic()
+    env = {**os.environ, "PYTHONPATH": str(Path(selfgraph.__file__).parents[1])}
+    argv = [sys.executable, "-c", script, str(tmp_path / "g.kuzu")]
+    done = subprocess.run(argv, env=env, timeout=60, check=False)
+    assert done.returncode == 0
+    assert time.monotonic() - started < 8
+
+
 def test_cli_duplicate_entities(capsys):
     g = _graph()
     out = cli(g, ["maintenance", "duplicate-entities", "--type", "person", "--threshold", "1", "--limit", "5"], capsys)
     assert out == [{"entities": ADA, "reason": "external_id", "confidence": 1.0}]
+    with pytest.raises(ValidationError) as exc:
+        cli(g, ["maintenance", "duplicate-entities", "--max-comparisons", "10"], capsys)
+    assert exc.value.code == "scan_too_large"
 
 
 @pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="mcp is not installed")
@@ -96,3 +244,17 @@ def test_mcp_duplicate_entities_is_read_only():
         assert res == [{"entities": ADA, "reason": "external_id", "confidence": 1.0}]
         tools = {t.name: t.annotations for t in run(srv.build_server().list_tools())}
         assert tools["maintenance_duplicate_entities"].model_dump(by_alias=True)["readOnlyHint"] is True
+
+
+@pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="mcp is not installed")
+def test_mcp_duplicate_entities_bounds_the_scan_by_default():
+    with mcp_session("dupesmcp") as srv:
+        tools = {t.name: t for t in run(srv.build_server().list_tools())}
+        tool = tools["maintenance_duplicate_entities"]
+        assert tool.input_schema["properties"]["max_comparisons"]["default"] == 1_000_000
+        assert "scan_too_large" in tool.description
+        run(srv.insert_facts({"entities": PEOPLE}, resolver="exact"))
+        with pytest.raises(ValidationError) as exc:
+            run(srv.maintenance_duplicate_entities(max_comparisons=5))
+        assert exc.value.code == "scan_too_large"
+        assert len(run(srv.maintenance_duplicate_entities(max_comparisons=None))) == 2

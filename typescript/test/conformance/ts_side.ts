@@ -4659,12 +4659,16 @@ async function duplicateGroups(graph: SelfGraph): Promise<unknown> {
       await finder({ threshold: 0.5, type: "Project" }),
       await finder({ threshold: 0.97 }),
       await typed.maintenance.duplicateEntities({ type: "firm" }),
+      await finder({ max_comparisons: 1000 }),
     ],
     errors: [
       await errorOf(() => finder({ threshold: 0 })),
       await errorOf(() => finder({ threshold: 1.5 })),
       await errorOf(() => finder({ limit: 0 })),
       await errorOf(() => finder({ bogus: 1 } as DuplicateEntitiesOptions)),
+      await errorOf(() => finder({ max_comparisons: 1 })),
+      await errorOf(() => finder({ max_comparisons: 0 })),
+      await errorOf(() => finder({ max_comparisons: 2.5 })),
     ],
   });
 }

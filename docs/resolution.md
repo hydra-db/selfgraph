@@ -332,7 +332,7 @@ and the other stores, read every entity.
 | Look up entities by external id | `selfgraph entity find --external-id SYSTEM=ID` | `find_entities` `external_id` |
 | List merge records | `selfgraph entity merges ID` | `entity_merges` |
 | Merge two stored entities | `selfgraph entity merge SURVIVOR ABSORBED` | `merge_entities` |
-| Find stored duplicates | `selfgraph maintenance duplicate-entities [--type T] [--threshold X] [--limit N]` | `maintenance_duplicate_entities` |
+| Find stored duplicates | `selfgraph maintenance duplicate-entities [--type T] [--threshold X] [--limit N] [--max-comparisons M]` | `maintenance_duplicate_entities` |
 | Reverse a merge | `selfgraph entity unmerge MERGE_ID` | `unmerge_entity` |
 
 ## TypeScript

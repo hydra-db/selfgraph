@@ -137,6 +137,18 @@ Shorten the Cypher statement or reduce its delimiter nesting before trying again
 Raw Cypher is limited to 65,536 UTF-8 bytes and 32 nested delimiters. The
 error identifies which limit the `query` exceeded.
 
+#### `scan_too_large`
+
+The duplicate scan would compare more same-type entity pairs than
+`max_comparisons` allows, so it did not start. Pass `type` to scan one type and
+the types it may merge with. Ask the user before you raise `max_comparisons`:
+the scan time grows with the square of the largest type's size.
+
+`maintenance.duplicate_entities` raises it when its similarity pass would
+compare more pairs than `max_comparisons`. The MCP tool
+`maintenance_duplicate_entities` sets `max_comparisons` to 1,000,000 by
+default. See [duplicate_entities](maintenance.md#duplicate_entities).
+
 ### Graph state
 
 #### `not_found`

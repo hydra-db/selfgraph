@@ -214,6 +214,7 @@ OptNumber = Annotated[float | None, BeforeValidator(lambda v: v if v is None els
 Integer = Annotated[int, Field(ge=-MAX_SAFE_INTEGER, le=MAX_SAFE_INTEGER), BeforeValidator(_json_number)]
 PositiveInteger = Annotated[int, Field(ge=1, le=MAX_SAFE_INTEGER), BeforeValidator(_json_number)]
 NonNegativeInteger = Annotated[int, Field(ge=0, le=MAX_SAFE_INTEGER), BeforeValidator(_json_number)]
+DUPLICATE_SCAN_PAIRS = 1_000_000
 
 
 async def configure(settings: GraphSettings | None = None) -> None:
@@ -1219,15 +1220,25 @@ async def maintenance_rename_type(
 
 
 async def maintenance_duplicate_entities(
-    type: str | None = None, threshold: Number = 0.92, limit: PositiveInteger = 100
+    type: str | None = None,
+    threshold: Number = 0.92,
+    limit: PositiveInteger = 100,
+    max_comparisons: PositiveInteger | None = DUPLICATE_SCAN_PAIRS,
 ) -> list[dict[str, Any]]:
     """List groups of stored entities the default resolver would merge: a shared external id, a name or alias match
     ignoring case, or a similar name at or above threshold (names with different numbers, such as Project 12 and
     Project 13, never pair). Only compatible types pair; type keeps that type and the types it may merge with.
     Returns {entities, reason, confidence} groups, highest confidence first, then by id. Read only: pass two ids of
-    a group to merge_entities to merge them."""
+    a group to merge_entities to merge them. Cost: the similarity pass compares every pair of entities of the same
+    type (1,000 entities of one type are about 500,000 pairs), and limit does not reduce that work. When it would
+    compare more than max_comparisons pairs (default 1,000,000; null for no bound) the call fails at once with
+    scan_too_large; pass type to narrow the scan, and ask the user before raising max_comparisons."""
     g = await _graph_handle()
-    return to_jsonable(await g.maintenance.duplicate_entities(type=type, threshold=threshold, limit=limit))
+    return to_jsonable(
+        await g.maintenance.duplicate_entities(
+            type=type, threshold=threshold, limit=limit, max_comparisons=max_comparisons
+        )
+    )
 
 
 async def graph_diff(
