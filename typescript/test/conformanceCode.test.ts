@@ -11,6 +11,7 @@ import {
   NARROW_FIXTURE,
   RESOLVE_FIXTURE,
   RUST_FIXTURE,
+  SCALA_CSHARP_FIXTURE,
   SCRIPTS_FIXTURE,
   SELF_FIXTURE,
   TYPES_FIXTURE,
@@ -126,6 +127,19 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       };
       expect(fromTs).toEqual(py("code_jvm", "kuzu", uniqueNs("conf_jvm_py")));
       expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(11);
+    },
+  );
+
+  it.skipIf(!live.get("kuzu"))(
+    "kuzu: both languages resolve Scala packages and C# namespaces, usings, and extensions alike",
+    async () => {
+      const fromTs = (await ts("kuzu", uniqueNs("conf_scala_csharp_ts"), (g) =>
+        codeGraph(g, SCALA_CSHARP_FIXTURE),
+      )) as {
+        relations: [string, string, string, string, { resolution?: string }][];
+      };
+      expect(fromTs).toEqual(py("code_scala_csharp", "kuzu", uniqueNs("conf_scala_csharp_py")));
+      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(5);
     },
   );
 

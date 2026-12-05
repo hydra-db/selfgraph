@@ -1022,17 +1022,25 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
       requests.set(verb.startIndex, entry);
       continue;
     }
-    const module = one("import.module");
+    const module = one("import.module") ?? one("import.path");
     if (module !== null) {
       const local = one("local.definition.import") ?? one("import.default");
       const name = one("import.name");
       const member = one("import.default") !== null ? "default" : name !== null ? text.node(name) : "";
       const prefix = one("import.prefix");
-      const head = prefix !== null ? text.node(prefix) + t.resolve!.modules!.separator! : "";
-      const spec = head + specifier(text.node(module)) + (member ? `#${member}` : "");
+      const sep = t.resolve!.modules!.separator!;
+      const head = prefix !== null ? text.node(prefix) + sep : "";
+      const written = caps.has("import.module")
+        ? specifier(text.node(module))
+        : module
+            .childrenForFieldName("path")
+            .filter((c): c is Node => c?.isNamed === true)
+            .map((c) => text.node(c))
+            .join(sep);
+      const spec = head + written + (member ? `#${member}` : "");
       bind(
         caps.has("import.star") ? "star" : "import",
-        local !== null ? text.node(local) : "",
+        local !== null ? text.node(local) : caps.has("import.global") ? "global" : "",
         spec,
         text.span(module),
       );
@@ -1212,7 +1220,30 @@ function masked(t: LanguageSpec, text: string): string {
       .map((m) => m.indices![1]!);
     for (const [start, end] of spans.reverse()) text = text.slice(0, start) + " ".repeat(end - start) + text.slice(end);
   }
+  if (t.branches) return firstBranch(text);
   return t.preprocessor ? unguarded(text) : text;
+}
+
+/**
+ * Keep only the first branch of each conditional directive block, blanking the directives and the other branches.
+ *
+ * @param text (string): the file text.
+ * @return (string): the text with those lines replaced by spaces, keeping offsets.
+ */
+function firstBranch(text: string): string {
+  const lines = text.split("\n");
+  const stack: boolean[] = [];
+  lines.forEach((line, k) => {
+    const word = DIRECTIVE.exec(line)?.[1] ?? "";
+    const dropped = stack.some((b) => b);
+    if (word.startsWith("if")) stack.push(false);
+    else if (word === "endif" && stack.length) stack.pop();
+    else if (word && stack.length) stack[stack.length - 1] = true;
+    const body = line.replace(/\r+$/, "");
+    if ((word || dropped) && [...line].every((ch) => ch.charCodeAt(0) < 128))
+      lines[k] = " ".repeat(body.length) + line.slice(body.length);
+  });
+  return lines.join("\n");
 }
 
 /**

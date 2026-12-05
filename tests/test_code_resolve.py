@@ -17,6 +17,7 @@ SCRIPTS = Path(__file__).parent / "fixtures" / "code-ruby-php"
 GO = Path(__file__).parent / "fixtures" / "code-go"
 RUST = Path(__file__).parent / "fixtures" / "code-rust"
 JVM = Path(__file__).parent / "fixtures" / "code-jvm"
+SCALA_CSHARP = Path(__file__).parent / "fixtures" / "code-scala-csharp"
 NESTED = (
     "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
     "def run(helper, service):\n    service.save()\n    return helper()\n"
@@ -643,4 +644,38 @@ def test_kotlin_calls_resolve_through_extension_functions_and_local_functions():
         f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/main.kt:builder.check member",
         f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/util/helper.kt:string.shout import",
         f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/util/helper.kt:formatter.format import",
+    }
+
+
+def test_scala_and_csharp_calls_resolve_through_packages_namespaces_usings_and_traits():
+    for grammar in ("scala", "c_sharp"):
+        pytest.importorskip(f"tree_sitter_{grammar}")
+    g = fresh_graph("code-scala-csharp")
+    run(g.code.index(str(SCALA_CSHARP)))
+    scala = "scala/src/main/scala/shop"
+    render = "method:csharp/renderers/html/htmlrenderer.cs:shop.renderers.html.htmlrenderer.render"
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "EXTENDS class:csharp/renderers/html/htmlrenderer.cs:shop.renderers.html.htmlrenderer "
+        "class:csharp/renderers/textrendererbase.cs:textrendererbase#2 scope",
+        "EXTENDS class:csharp/renderers/textrendererbase.cs:textrendererbase "
+        "class:csharp/renderers/rendererbase.cs:rendererbase scope",
+        "EXTENDS class:csharp/renderers/textrendererbase.cs:textrendererbase#2 "
+        "class:csharp/renderers/textrendererbase.cs:textrendererbase scope",
+        f"CALLS {render} method:csharp/renderers/textrendererbase.cs:textrendererbase.write member",
+        f"CALLS {render} method:csharp/syntax/document.cs:document.setdata member",
+        f"CALLS {render} method:csharp/renderers/html/links.cs:links.escape import",
+        f"CALLS {render} method:csharp/helpers/documentextensions.cs:shop.helpers.documentextensions.countlinks import",
+        "CALLS method:csharp/renderers/html/linkrenderer.cs:shop.renderers.html.linkrenderer.render "
+        "method:csharp/helpers/text/escaper.cs:escaper.escape import",
+        f"IMPLEMENTS class:{scala}/page.scala:page interface:{scala}/page.scala:fancy scope",
+        f"IMPLEMENTS class:{scala}/page.scala:page interface:{scala}/page.scala:plain scope",
+        f"CALLS method:{scala}/page.scala:page.show method:{scala}/page.scala:fancy.render member",
+        f"CONSTRUCTS method:{scala}/text.scala:text.empty class:{scala}/text.scala:text scope",
+        f"IMPLEMENTS class:{scala}/xml.scala:xml interface:{scala}/factory/loader.scala:loader import",
+        f"CALLS method:{scala}/xml.scala:xml.load method:{scala}/factory/loader.scala:loader.loadstring member",
+        f"CONSTRUCTS method:{scala}/factory/loader.scala:loader.loadstring class:{scala}/text.scala:text scope",
+        f"CALLS method:scala/src/test/scala/shop/xmltest.scala:xmltest.run method:{scala}/factory/loader.scala:"
+        "loader.loadstring scope",
+        f"CALLS method:scala/src/test/scala/shop/xmltest.scala:xmltest.run method:{scala}/text.scala:text.empty scope",
+        f"CALLS method:scala/src/test/scala/shop/xmltest.scala:xmltest.run method:{scala}/text.scala:text.size member",
     }

@@ -198,8 +198,9 @@
       "id": "c_sharp",
       "name": "C#",
       "extensions": [".cs"],
+      "branches": true,
       "grammar": {"pypi": "tree-sitter-c-sharp", "module": "tree_sitter_c_sharp", "function": "language", "npm": "tree-sitter-c-sharp", "wasm": "tree-sitter-c_sharp.wasm", "version": "0.24.0"},
-      "resolve": {"queries": ["c_sharp"], "self": ["this"], "super": ["base"], "split": "\\?\\.|\\.", "implicit": true, "package": "directory"},
+      "resolve": {"queries": ["c_sharp"], "self": ["this"], "super": ["base"], "split": "\\?\\.|\\.", "implicit": true, "implicit_fields": true, "overloads": true, "extensions": true, "enclosing": true, "package": "declared", "modules": {"separator": ".", "local": "last"}},
       "declarations": {
         "method_declaration": "method",
         "constructor_declaration": "method",
@@ -211,6 +212,7 @@
         "namespace_declaration": "namespace"
       },
       "calls": {"invocation_expression": null, "object_creation_expression": {"field": "type"}},
+      "arguments": {"lists": ["argument_list"], "lambdas": []},
       "imports": {"using_directive": {"steps": [{"types": ["qualified_name", "identifier"], "fieldless": true}]}}
     },
     {
@@ -287,7 +289,7 @@
       "name": "Scala",
       "extensions": [".scala", ".sc"],
       "grammar": {"pypi": "tree-sitter-scala", "module": "tree_sitter_scala", "function": "language", "npm": "tree-sitter-scala", "wasm": "tree-sitter-scala.wasm", "version": "0.24.0"},
-      "resolve": {"queries": ["scala/locals.scm", "scala"], "self": ["this"], "super": ["super"], "split": "\\.", "implicit": true, "package": "directory"},
+      "resolve": {"queries": ["scala"], "self": ["this"], "super": ["super"], "split": "\\.", "implicit": true, "implicit_fields": true, "overloads": true, "companions": true, "linearized": true, "package": "declared", "modules": {"separator": ".", "local": "last"}},
       "declarations": {
         "function_definition": "function",
         "function_declaration": "function",
@@ -298,6 +300,7 @@
         "type_definition": "type"
       },
       "calls": {"call_expression": null},
+      "arguments": {"lists": ["arguments"], "lambdas": []},
       "imports": {"import_declaration": {"rest": true}}
     },
     {

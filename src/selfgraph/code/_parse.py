@@ -850,16 +850,23 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
                 {k: v[0] for k, v in caps.items() if k.startswith("request.")}
             )
             continue
-        module = one("import.module")
+        module = one("import.module") or one("import.path")
         if module is not None:
             local = one("local.definition.import") or one("import.default")
             name = one("import.name")
             member = "default" if one("import.default") is not None else (text.node(name) if name is not None else "")
             prefix = one("import.prefix")
-            head = text.node(prefix) + t["resolve"]["modules"]["separator"] if prefix is not None else ""
-            spec = head + _specifier(text.node(module)) + ("#" + member if member else "")
+            sep = t["resolve"]["modules"]["separator"]
+            head = text.node(prefix) + sep if prefix is not None else ""
+            written = (
+                _specifier(text.node(module))
+                if "import.module" in caps
+                else sep.join(text.node(c) for c in module.children_by_field_name("path") if c.is_named)
+            )
+            spec = head + written + ("#" + member if member else "")
             kind = "star" if "import.star" in caps else "import"
-            out.append(Binding(kind, text.node(local) if local is not None else "", spec, text.span(module)))
+            local_name = text.node(local) if local is not None else "global" if "import.global" in caps else ""
+            out.append(Binding(kind, local_name, spec, text.span(module)))
             statement = one("import.reexport")
             if statement is not None:
                 out.append(Binding("reexport", "", "", text.span(statement)))
@@ -1019,7 +1026,32 @@ def _masked(t: dict[str, Any], text: str) -> str:
         spans = [m.span(1) for m in re.finditer(pattern, text) if m.group(1).isascii()]
         for start, end in reversed(spans):
             text = text[:start] + " " * (end - start) + text[end:]
+    if t.get("branches"):
+        return _first_branch(text)
     return _unguarded(text) if t.get("preprocessor") else text
+
+
+def _first_branch(text: str) -> str:
+    """Keep only the first branch of each conditional directive block, blanking the directives and the other branches.
+
+    @param text (str): the file text.
+    @return (str): the text with those lines replaced by spaces, keeping offsets.
+    """
+    lines = text.split("\n")
+    stack: list[bool] = []
+    for k, line in enumerate(lines):
+        found = _DIRECTIVE.match(line)
+        word = found.group(1) if found else ""
+        dropped = any(stack)
+        if word.startswith("if"):
+            stack.append(False)
+        elif word == "endif" and stack:
+            stack.pop()
+        elif word and stack:
+            stack[-1] = True
+        if (word or dropped) and line.isascii():
+            lines[k] = " " * len(line.rstrip("\r")) + line[len(line.rstrip("\r")) :]
+    return "\n".join(lines)
 
 
 def _unguarded(text: str) -> str:

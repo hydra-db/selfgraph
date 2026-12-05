@@ -143,54 +143,46 @@ entry still names the image.
 The outside repositories are those in `corpus.json`, chosen for varied styles: a
 web framework built from mixins and decorators (sanic), an async HTTP client and
 server (aiohttp), a CLI library (typer), a terminal renderer (rich), a schema
-validator (zod), a web framework (hono), a functional utility library (fp-ts), an
-HTTP router and a CLI library (chi, cobra), a byte buffer crate and a JSON crate
-(bytes, serde_json), an HTML parser (jsoup), a code formatter (ktfmt), an XML
-library (scala-xml), a Markdown parser (markdig), the Lua interpreter and a
-key-value store (lua, leveldb), a logger (monolog), and a web server interface
-and a CLI toolkit (rack, thor). This repository's own roots are the ones the
-resolver was developed against, so the outside rows are the fairer guide.
+validator (zod), a web framework (hono), a functional utility library (fp-ts),
+two HTTP routers and a CLI library (chi, mux, cobra), a byte buffer crate, a JSON
+crate, and a version parser (bytes, serde_json, semver), an HTML parser (jsoup),
+a code formatter (ktfmt), an XML library (scala-xml), a Markdown parser
+(markdig), the Lua interpreter, a key-value store, and a C++ CLI library (lua,
+leveldb, CLI11), a logger (monolog), and a web server interface and a CLI
+toolkit (rack, thor). This repository's own roots are the ones the resolver was
+developed against, so the outside rows are the fairer guide.
 
 | Root | Reference | Files | Reference resolved | Precision | Strict precision | Recall | Edge recall |
 |---|---|---|---|---|---|---|---|
-| `src/selfgraph` (this repository) | Jedi | 73 | 3,768 | 100.0% | 99.5% | 99.7% | 99.7% |
-| `typescript/src` (this repository) | checker | 78 | 6,156 | 100.0% | 100.0% | 97.9% | 97.2% |
-| [requests](https://github.com/psf/requests) `src/requests` at `3c7baaa` | Jedi | 19 | 273 | 100.0% | 93.8% | 99.6% | 99.6% |
-| [sanic](https://github.com/sanic-org/sanic) `sanic` at `5ffc7b3` | Jedi | 132 | 1,107 | 100.0% | 98.2% | 93.4% | 93.3% |
-| [aiohttp](https://github.com/aio-libs/aiohttp) `aiohttp` at `472d043` | Jedi | 52 | 1,580 | 100.0% | 97.7% | 95.3% | 95.1% |
-| [typer](https://github.com/fastapi/typer) `typer` at `ee53314` | Jedi | 34 | 867 | 100.0% | 97.9% | 97.1% | 96.4% |
-| [rich](https://github.com/Textualize/rich) `rich` at `3a109cc` | Jedi | 100 | 2,086 | 100.0% | 86.6% | 96.7% | 95.9% |
+| `src/selfgraph` (this repository) | Jedi | 73 | 3,751 | 100.0% | 99.5% | 99.7% | 99.7% |
+| `typescript/src` (this repository) | checker | 78 | 6,477 | 100.0% | 99.8% | 98.8% | 98.4% |
+| [requests](https://github.com/psf/requests) `src/requests` at `3c7baaa` | Jedi | 19 | 273 | 100.0% | 93.8% | 100.0% | 100.0% |
+| [sanic](https://github.com/sanic-org/sanic) `sanic` at `5ffc7b3` | Jedi | 132 | 1,107 | 100.0% | 98.2% | 93.9% | 93.7% |
+| [aiohttp](https://github.com/aio-libs/aiohttp) `aiohttp` at `472d043` | Jedi | 52 | 1,580 | 100.0% | 97.8% | 95.6% | 95.5% |
+| [typer](https://github.com/fastapi/typer) `typer` at `ee53314` | Jedi | 34 | 867 | 100.0% | 97.6% | 97.9% | 97.3% |
+| [rich](https://github.com/Textualize/rich) `rich` at `3a109cc` | Jedi | 100 | 2,086 | 100.0% | 86.4% | 96.8% | 96.2% |
 | [ky](https://github.com/sindresorhus/ky) at `3541888` | checker | 98 | 1,733 | 100.0% | 100.0% | 96.6% | 98.6% |
-| [zod](https://github.com/colinhacks/zod) `packages/zod/src` at `9758cb6` | checker | 333 | 7,811 | 100.0% | 98.1% | 92.5% | 91.1% |
-| [hono](https://github.com/honojs/hono) `src` at `717dc17` | checker | 314 | 7,823 | 99.8% | 91.4% | 94.3% | 92.2% |
-| [fp-ts](https://github.com/gcanti/fp-ts) `src` at `c0a6472` | checker | 123 | 2,367 | 100.0% | 80.7% | 99.8% | 99.8% |
-| [chi](https://github.com/go-chi/chi) at `c64ed7d` | scip-go | 90 | 1,252 | 100.0% | 100.0% | 71.2% | 69.4% |
-| [cobra](https://github.com/spf13/cobra) at `adbc881` | scip-go | 36 | 2,649 | 100.0% | 100.0% | 94.9% | 95.2% |
-| [bytes](https://github.com/tokio-rs/bytes) at `67edc2b` | rust-analyzer | 35 | 1,172 | 100.0% | 91.5% | 31.4% | 34.7% |
-| [serde_json](https://github.com/serde-rs/json) at `f51fa15` | rust-analyzer | 72 | 1,307 | 98.4% | 66.0% | 59.7% | 56.0% |
-| [jsoup](https://github.com/jhy/jsoup) `src` at `d90d575` | scip-java | 216 | 23,049 | 99.5% | 99.4% | 29.2% | 31.0% |
-| [ktfmt](https://github.com/facebook/ktfmt) `core/src` at `086acff` | scip-java | 85 | 1,509 | 95.9% | 95.5% | 46.5% | 43.5% |
-| [scala-xml](https://github.com/scala/scala-xml) at `f43cf88` | scip-java | 112 | 1,352 | 98.2% | 94.6% | 56.5% | 58.2% |
-| [markdig](https://github.com/xoofx/markdig) `src/Markdig` at `743e6f7` | scip-dotnet | 333 | 3,219 | 99.4% | 94.7% | 33.0% | 37.0% |
-| [lua](https://github.com/lua/lua) at `84f4a37` | scip-clang | 68 | 3,253 | 100.0% | 86.8% | 100.0% | 100.0% |
-| [leveldb](https://github.com/google/leveldb) at `2946558` | scip-clang | 133 | 1,436 | 95.3% | 82.3% | 15.5% | 17.1% |
-| [monolog](https://github.com/Seldaek/monolog) at `6d4cf3a` | scip-php | 229 | 2,605 | 99.0% | 60.9% | 74.2% | 77.0% |
-| [rack](https://github.com/rack/rack) at `2e175f4` | scip-ruby | 95 | 3,295 | 90.1% | 78.2% | 46.0% | 46.7% |
-| [thor](https://github.com/rails/thor) at `7028654` | scip-ruby | 80 | 1,517 | 67.1% | 64.5% | 21.6% | 44.7% |
+| [zod](https://github.com/colinhacks/zod) `packages/zod/src` at `9758cb6` | checker | 333 | 7,811 | 100.0% | 98.1% | 94.3% | 92.5% |
+| [hono](https://github.com/honojs/hono) `src` at `717dc17` | checker | 314 | 7,823 | 100.0% | 91.5% | 95.1% | 93.2% |
+| [fp-ts](https://github.com/gcanti/fp-ts) `src` at `c0a6472` | checker | 123 | 2,367 | 100.0% | 80.6% | 99.8% | 99.8% |
+| [chi](https://github.com/go-chi/chi) at `c64ed7d` | scip-go | 90 | 1,252 | 100.0% | 100.0% | 99.0% | 99.4% |
+| [cobra](https://github.com/spf13/cobra) at `adbc881` | scip-go | 36 | 2,649 | 100.0% | 100.0% | 99.2% | 99.4% |
+| [mux](https://github.com/gorilla/mux) at `db9d1d0` | scip-go | 17 | 1,293 | 100.0% | 100.0% | 79.9% | 91.1% |
+| [bytes](https://github.com/tokio-rs/bytes) at `67edc2b` | rust-analyzer | 35 | 1,172 | 100.0% | 95.1% | 78.8% | 79.4% |
+| [serde_json](https://github.com/serde-rs/json) at `f51fa15` | rust-analyzer | 72 | 1,307 | 100.0% | 86.7% | 83.6% | 83.0% |
+| [semver](https://github.com/dtolnay/semver) at `280ebcb` | rust-analyzer | 19 | 423 | 100.0% | 100.0% | 50.8% | 67.5% |
+| [jsoup](https://github.com/jhy/jsoup) `src` at `d90d575` | scip-java | 216 | 23,024 | 100.0% | 99.9% | 95.0% | 96.2% |
+| [ktfmt](https://github.com/facebook/ktfmt) `core/src` at `086acff` | scip-java | 85 | 2,197 | 99.9% | 99.1% | 85.9% | 88.3% |
+| [scala-xml](https://github.com/scala/scala-xml) at `f43cf88` | scip-java | 112 | 1,352 | 99.9% | 91.5% | 89.2% | 89.7% |
+| [markdig](https://github.com/xoofx/markdig) `src/Markdig` at `743e6f7` | scip-dotnet | 333 | 3,228 | 99.2% | 97.1% | 90.1% | 91.0% |
+| [lua](https://github.com/lua/lua) at `84f4a37` | scip-clang | 68 | 3,258 | 100.0% | 86.7% | 100.0% | 100.0% |
+| [leveldb](https://github.com/google/leveldb) at `2946558` | scip-clang | 133 | 1,912 | 100.0% | 95.4% | 94.7% | 94.1% |
+| [CLI11](https://github.com/CLIUtils/CLI11) at `e008147` | scip-clang | 112 | 1,530 | 99.8% | 88.8% | 66.6% | 70.8% |
+| [monolog](https://github.com/Seldaek/monolog) at `6d4cf3a` | scip-php | 229 | 2,605 | 100.0% | 70.4% | 98.0% | 97.8% |
+| [rack](https://github.com/rack/rack) at `2e175f4` | scip-ruby | 95 | 3,306 | 100.0% | 94.3% | 97.7% | 95.9% |
+| [thor](https://github.com/rails/thor) at `7028654` | scip-ruby | 80 | 1,517 | 98.0% | 97.6% | 90.1% | 91.3% |
 
-Among the Python and TypeScript roots, two disagree with their reference on some
-calls (rich on one, which rounds to 100.0%), and each disagreement falls into one
-pattern:
-
-- hono (14 calls): `router.match(...)` in the router tests. The checker reaches
-  the `match` function a class field is set to (`match = match`); SelfGraph
-  reaches the `match` method of the `Router` interface the variable is declared
-  with.
-- rich (1 call): `element.on_enter(context)` on an element built by a factory.
-  Jedi names the base `MarkdownElement.on_enter`, SelfGraph the `TextElement`
-  override.
-
-Their unverified calls are almost all aliases the reference does not follow, such
+No Python or TypeScript root disagrees with its reference. Their unverified calls are almost all aliases the reference does not follow, such
 as `from ._types import is_prepared as _is_prepared` in requests,
 `c = _ids._canonical_id` here, or `export const isNonEmpty = NEA.isNonEmpty` in
 fp-ts, and receivers whose declared type is a protocol or interface while the
@@ -208,43 +200,45 @@ declared type stays a call site.
 
 The other languages, by their main causes of missed and wrong calls:
 
-- Go: a package that imports its own module's root package (`chi.NewRouter()`
-  from `middleware/`, under the module path `github.com/go-chi/chi/v5`) leaves
-  those calls unresolved, as do receivers declared with `var cmd = &Command{}`
-  or bound by a type assertion (`c := in.(*Command)`).
-- Rust: calls from `tests/` and `benches/`, which reach the library through its
-  crate name (`use bytes::Bytes`), stay unresolved, as do methods reached through
-  a generic bound (`self.read.peek()` with `R: Read`). Most unverified calls are
-  `Err(...)`, which resolves to an associated `type Err` in the same file.
-- Java: test classes in `src/test/java` that share their packages with
-  `src/main/java` resolve 8% of their calls against 84% for the main tree. The
-  disagreements are overloads: `el.attr("name")` reaches the two-argument
-  `Element.attr` override, not the one-argument `attr` that `Element` inherits
-  from `Node`.
-- Kotlin: constructor calls of classes in another package
-  (`AligningCommentsHelper(input)`) stay unresolved, and a local function loses
-  to a member of the same name (`newParagraph(i)`).
-- Scala: members an object inherits from a trait (`XML.loadString`) and case
-  class construction without `new` (`Text("...")`) stay unresolved.
-- C#: a type in another directory is not found, whatever its namespace and the
-  file's `using` directives (`ThrowHelper.ArgumentNullException(...)`,
-  `new SourceSpan(...)`), nor is an extension method called on its receiver.
+- Go: calls chained on a value built inline (`new(Route).Host(...).Path(...)`)
+  or held in a struct literal's field stay unresolved, which is most of mux.
+- Rust: helpers a test reaches through `mod util;` in `tests/`, calls through a
+  trait path or a `From` impl (`de::Error::invalid_type`, `BytesMut::from`),
+  turbofish calls (`parse::<VersionReq>()`), and names a `match` arm binds stay
+  unresolved. Most unverified calls are `Err(...)`, which resolves to an
+  associated `type Err` in the same file.
+- Java: calls through the element type of a collection (`els.get(0).text()` on
+  an `ArrayList<Element>` subclass) and through lambda parameters stay
+  unresolved. Overloads that the argument count cannot tell apart stay call
+  sites when another type declares one of the same count; in the 3
+  disagreements scip-java names the class or the inner call instead of the
+  method called.
+- Kotlin: properties with only a getter, whose type is inferred, and calls whose
+  receiver comes from a `context(...)` parameter stay unresolved; the 2
+  disagreements are a member and a top-level function of one name that only
+  argument types tell apart.
+- Scala: tree-sitter-scala does not parse XML literals, so the test files that
+  use them parse with errors; the one disagreement is in such a file, and the
+  Python and TypeScript builds of the grammar recover from those errors
+  differently, so 10 of their calls resolve differently in the two SDKs.
+- C#: calls through generic type arguments (`renderer.Write("<div")` returning
+  `T`) stay unresolved. Of the 23 disagreements, 14 are renderer classes of one
+  name in three namespaces where scip-dotnet names the `Html` one despite the
+  file's `using`, 6 are `Write` overloads that only argument types tell apart,
+  and 3 are protected members called on a base-typed value, which C# binds to
+  the base declaration.
 - C: every call scip-clang resolves is resolved; the unverified calls are in code
   the preprocessor drops, such as `lua_assert(...)` arguments.
-- C++: `.h` headers are read as C, so a class declared `class LEVELDB_EXPORT
-  Slice` is owned by the export macro, a free function returning `std::string`
-  is declared as a method of `std`, and calls through a pointer to a class
-  declared in a header (`builder->Add(...)`) stay unresolved. CLI11 and Catch2
-  were candidates, but indexing them stops on a declaration name that spans a
-  line break (a definition whose return type follows a macro such as
-  `CLI11_INLINE`), so leveldb is the only C++ row.
-- PHP: methods a test inherits from a base class in `src/` (`$this->getRecord()`)
-  stay unresolved, and built-in functions resolve to class methods of the same
-  name (`substr(...)` to `Utils::substr`, `fwrite(...)` to
-  `SocketHandler::fwrite`), as does `new \DateTimeImmutable` to a class of that
-  name in the root. Most unverified calls are on locals scip-php does not type.
-- Ruby: a bare call inside a module resolves to a method of the same name in an
-  unrelated class (`get_header` in `Rack::Request::Env` to
-  `Rack::Response#get_header`, `run` in `Thor::Actions` to `Thor::Command#run`),
-  as do Kernel methods such as `fail` and `include`; qualified constants such as
-  `Rack::MockRequest.new` stay unresolved.
+- C++: calls on a value returned through a pointer or a chained builder
+  (`app.add_option(...)->required()`) and on elements of a container
+  (`children_[i].Seek(...)`) stay unresolved, which is most of CLI11's misses.
+- PHP: most unverified calls are on locals scip-php does not type, and methods
+  reached through an interface-typed property (`$this->formatter->formatBatch`)
+  stay unresolved.
+- Ruby: a helper several spec files define at the top level (`action` in thor's
+  specs) resolves to the one in the calling file where scip-ruby names another,
+  and DSL methods called in a class body (`desc`, `method_option`) or on a class
+  held in a variable stay unresolved.
+
+Lua, Julia, Shell, Elixir, and Solidity have no row: none has a reference, as
+the start of this page explains.

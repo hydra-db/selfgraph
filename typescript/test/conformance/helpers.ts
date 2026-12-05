@@ -40,6 +40,7 @@ export function py(
     | "code_go"
     | "code_rust"
     | "code_jvm"
+    | "code_scala_csharp"
     | "pinned_unicode"
     | "kuzu_statements"
     | "kuzu_cut_update"

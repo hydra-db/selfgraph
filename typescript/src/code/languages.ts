@@ -99,6 +99,9 @@ export interface ResolveSpec {
   shadows?: boolean;
   overloads?: boolean;
   extensions?: boolean;
+  enclosing?: boolean;
+  companions?: boolean;
+  linearized?: boolean;
 }
 
 export interface LanguageSpec {
@@ -108,6 +111,7 @@ export interface LanguageSpec {
   headers?: { from: string; extensions: string[]; syntax: string };
   macros?: string[];
   preprocessor?: boolean;
+  branches?: boolean;
   grammar: GrammarSpec | null;
   tables?: string;
   modules?: string;

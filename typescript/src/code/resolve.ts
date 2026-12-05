@@ -37,11 +37,13 @@ const LIFETIME = new RegExp(`^'\\w+${WS}+`);
 const LEAD_PATH = new RegExp(`^\\w+${WS}*::`);
 const UNBOUNDED = 1 << 30;
 const VARIADIC = new RegExp(`^(?:@[^ \\t\\n\\r\\f\\v]+${WS}+)*(?:vararg|params)${WS}`);
+const RECEIVER = new RegExp(`^\\(${WS}*(?:\\[[^\\]]*\\]${WS}*)*this${WS}`);
 const MODIFIERS = new RegExp(
   `@[\\w.]+(?:\\([^()]*\\))?|\\[[^\\]]*\\]|\\b(?:final|vararg|params|this|ref|out|in|implicit)${WS}`,
   "g",
 );
 const LAST_WORD = new RegExp(`[\\w$]+${WS}*$`);
+const INDEXED = /^[\w$.]+\[[^[\]]*\]\??\.([A-Za-z_$][\w$]*)$/;
 
 type Mod = [File, string, File[]];
 type Held = [File, Binding[]];
@@ -356,6 +358,30 @@ function counts(text: string): [number, number] {
 }
 
 /**
+ * Count the type arguments or parameters written after the first occurrence of a type's name.
+ *
+ * @param text (string): the text, such as a declaration's first line or a base as written.
+ * @param name (string): the type's name.
+ * @return (number): the count, 0 when the name is not generic there.
+ */
+function typeArgs(text: string, name: string): number {
+  const found = new RegExp(`(?<![\\w$])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w$])${WS}*`).exec(text);
+  const rest = found !== null ? text.slice(found.index + found[0].length) : "";
+  const close = rest.startsWith("<") ? closeOf(rest, 0) : -1;
+  return close > 0 ? splitTop(rest.slice(1, close), ",").length : 0;
+}
+
+/**
+ * Whether a written parameter list opens with a receiver parameter, as a C# extension method's "this" does.
+ *
+ * @param text (string): the parameter list, with its parentheses.
+ * @return (boolean): true when its first parameter is marked "this".
+ */
+function extendsThis(text: string): boolean {
+  return RECEIVER.test(pyStrip(text));
+}
+
+/**
  * The parameter types a declaration's first parameter list writes, without names, defaults, or modifiers.
  *
  * @param sym (Sym): the declaration.
@@ -607,6 +633,7 @@ class Resolver {
   readonly packages = new Map<string, Map<string, Sym[]>>();
   readonly packageFiles = new Map<string, File[]>();
   readonly extensions = new Map<string, Map<string, Sym[]>>();
+  readonly globals = new Map<string, [File, Binding][]>();
   deep = false;
 
   constructor(project: ProjectModel) {
@@ -730,7 +757,10 @@ class Resolver {
       if (["var", "loop", "enter", "write"].includes(b.kind)) add(scope, b.name, ["var", b]);
       else if (b.kind === "using" || b.kind === "bound") add(scope, b.name, [b.kind, b]);
       else if (b.kind === "import") add(scope, this.local(f, b), ["import", b]);
-      else if (b.kind === "star") scope.stars.push(b);
+      else if (b.kind === "star" && b.name === "global") {
+        const key = `${f.root}\0${f.model.source.language}`;
+        this.globals.set(key, [...(this.globals.get(key) ?? []), [f, b]]);
+      } else if (b.kind === "star") scope.stars.push(b);
       else if (b.kind === "narrow" || b.kind === "typing") (b.kind === "narrow" ? f.narrows : f.typing).push(b);
       else if (b.kind === "return" && b.owner !== null) f.syms[b.owner]!.returns = b.value;
       else if (b.kind === "sig" && b.owner !== null) f.syms[b.owner]!.sigs.push(b);
@@ -783,8 +813,16 @@ class Resolver {
     for (const sym of f.syms) {
       let up = sym.parent;
       while (up !== null && up.kind === "namespace") up = up.parent;
-      if (up !== null || sym.kind === "namespace") continue;
       const pkg = this.visible(f, sym.decl.span.start)[0]!;
+      if (
+        up !== null &&
+        up === sym.parent &&
+        TYPE_KINDS.has(up.kind) &&
+        sym.sigs.length &&
+        extendsThis(sym.sigs[0]!.value)
+      )
+        enter(this.extensions, pkg, sym);
+      if (up !== null || sym.kind === "namespace") continue;
       if (sym.decl.owner_type) enter(this.extensions, pkg, sym);
       held.push(pkg);
       enter(this.packages, pkg, sym);
@@ -796,8 +834,8 @@ class Resolver {
   }
 
   /**
-   * The packages whose members a plain name sees at an offset, innermost first: the declared package and each package a
-   * chained clause opens.
+   * The packages whose members a plain name sees at an offset, innermost first: the declared package, each package a
+   * chained clause opens, and in languages whose namespaces nest, every enclosing namespace.
    *
    * @param f (File): the file.
    * @param offset (number): the character offset.
@@ -812,6 +850,10 @@ class Resolver {
       .filter((p) => p)
       .join(".")
       .split(".");
+    if (f.r.enclosing) {
+      const out = full[0] ? full.map((_, i) => full.slice(0, full.length - i).join(".")) : [];
+      return [...out, ""];
+    }
     const out = heads.map((_, i) => heads.slice(0, heads.length - i).join("."));
     return full[0] ? [full.join("."), ...out.slice(1)] : [""];
   }
@@ -829,7 +871,8 @@ class Resolver {
     for (const sym of this.packages.get(`${f.model.source.language}\0${pkg}`)?.get(name) ?? []) {
       if (out.every((o) => o.file !== sym.file)) out.push(sym);
     }
-    return out;
+    const clean = out.filter((s) => !s.file.model.notices.some((n) => n.code === "syntax_error"));
+    return out.length > 1 && clean.length === 1 ? clean : out;
   }
 
   /**
@@ -892,6 +935,11 @@ class Resolver {
    */
   reopened(sym: Sym): Sym[] {
     const f = sym.file;
+    if (f.r.companions && TYPE_KINDS.has(sym.kind)) {
+      return f.syms.filter(
+        (o) => o !== sym && o.name === sym.name && o.parent === sym.parent && TYPE_KINDS.has(o.kind),
+      );
+    }
     if (!sym.key || !f.r.lexical_members) return [];
     const key = `reopened\0${f.root}\0${sym.key}`;
     if (!this.cache.has(key)) {
@@ -1032,6 +1080,7 @@ class Resolver {
       const before = f.r.shadows ? held.filter((b) => f.slice(b.span.end, offset).includes(";")) : [];
       if (held.length && !types) return ["var", [f, before.length ? before.slice(-1) : held], "scope"];
       const stars: [File, Binding][] = scope.stars.map((star) => [f, star]);
+      if (scope.parent === null) stars.push(...(this.globals.get(`${f.root}\0${f.model.source.language}`) ?? []));
       if (declared) deferred.push(...stars);
       for (const [owner, star] of declared ? [] : stars) {
         const found = this.member(this.importOf(owner, star), name, types);
@@ -1042,6 +1091,14 @@ class Resolver {
     const cls = f.r.namespaces === "open" || declared ? this.classAt(f, offset) : null;
     const member = cls !== null ? this.find(cls, name) : null;
     if (member !== null && TYPE_KINDS.has(member.kind)) return ["sym", member, "member"];
+    for (const pkg of f.r.enclosing && deferred.length ? this.visible(f, offset) : []) {
+      if (this.inPackage(f, pkg, name).length) break;
+      const held = deferred
+        .filter(([owner, star]) => this.visible(owner, star.span.start)[0] === pkg)
+        .map(([owner, star]) => this.member(this.importOf(owner, star), name, types));
+      const used = this.agree(held.filter((hit) => hit === null || hit[0] !== "mod"));
+      if (used !== null) return [...used, "import"] as Found;
+    }
     const found = this.packageOf(f, name, offset);
     if (found === null && declared && !types) {
       const held = this.packageVar(f, name, this.visible(f, offset)[0]!);
@@ -1241,7 +1298,11 @@ class Resolver {
         ) ?? result;
     }
     if (result === null && f.r.package === "declared") {
-      result = this.qualified(f, [...module.split(sep), ...(member ? [member] : [])]);
+      const segs = [...module.split(sep), ...(member ? [member] : [])];
+      for (const pkg of ["", ...this.visible(f, b.span.start).filter((p) => p)]) {
+        result ??= this.qualified(f, [...(pkg ? pkg.split(".") : []), ...segs]);
+        if (!member && result === null && pkg) result = this.module(f, pkg + sep + module);
+      }
     }
     this.active.delete(key);
     this.cache.set(key, result);
@@ -1725,18 +1786,40 @@ class Resolver {
     this.active.add(key);
     const out: [Sym, File, Binding, string][] = [];
     for (const [f, b] of cls.bases) {
-      const found =
+      let found =
         b.kind === "mixin"
           ? this.mixin(f, b)
           : b.value.startsWith("call:")
             ? this.factory(cls, f, b)
             : this.type(f, b.span.start, b.name);
-      if (found !== null && found[0] !== cls && out.every((o) => o[0] !== found[0]))
+      if (found !== null && b.kind === "base") {
+        const name = b.name.split(/::|\.|\\/).pop()!;
+        found = [this.twin(found[0], typeArgs(f.slice(b.span.start, b.span.end), name)), found[1]];
+      }
+      if (found !== null && found[0] !== cls && out.every((o) => o[0] !== found![0]))
         out.push([found[0], f, b, found[1]]);
     }
     this.active.delete(key);
-    this.cache.set(key, out);
-    return out;
+    this.cache.set(key, cls.file.r.linearized ? out.reverse() : out);
+    return this.cache.get(key) as [Sym, File, Binding, string][];
+  }
+
+  /**
+   * The declaration of a type's name that takes a number of type parameters, for a generic and a plain type declared
+   * under one name.
+   *
+   * @param sym (Sym): the type a name resolved to.
+   * @param count (number): the number of type arguments written with the name.
+   * @return (Sym): the declaration of the same name and scope with that many type parameters, else the type.
+   */
+  twin(sym: Sym, count: number): Sym {
+    if (typeArgs(sym.decl.signature, sym.name) === count) return sym;
+    for (const other of sym.file.syms) {
+      if (other.name === sym.name && other.parent === sym.parent && TYPE_KINDS.has(other.kind)) {
+        if (typeArgs(other.decl.signature, other.name) === count) return other;
+      }
+    }
+    return sym;
   }
 
   /**
@@ -2489,6 +2572,7 @@ class Resolver {
       spaces.push(...scope.stars.map((b) => b.value));
       scope = scope.parent;
     }
+    spaces.push(...(this.globals.get(`${f.root}\0${lang}`) ?? []).map(([, b]) => b.value));
     const found = [...new Set(spaces)].flatMap((space) => this.extensions.get(`${lang}\0${space}`)?.get(name) ?? []);
     const held = this.lookup(f, offset, name);
     if (held !== null && held[0] === "sym" && held[1].decl.owner_type) found.push(held[1]);
@@ -2504,10 +2588,12 @@ class Resolver {
     const out: Sym[] = [];
     for (const sym of new Set(found)) {
       const [low, high] = sym.sigs.length ? counts(sym.sigs[0]!.value) : [0, UNBOUNDED];
-      if (args >= 0 && !(low <= args && args <= high)) continue;
-      const written = sym.decl.owner_type ?? "";
-      const kind = this.type(sym.file, sym.decl.span.start, written);
-      const last = written.split(".").pop()!;
+      const shift = sym.decl.owner_type ? 0 : 1;
+      if (args >= 0 && !(low <= args + shift && args + shift <= high)) continue;
+      const written =
+        sym.decl.owner_type || cleanType(paramType(splitTop(pyStrip(sym.sigs[0]!.value).slice(1, -1), ",")[0]!));
+      const kind = this.type(sym.file, sym.decl.span.start, dropPrefix(written, "type:"));
+      const last = dropPrefix(written, "type:").split(".").pop()!;
       if (receiver === null && hint) {
         if (kind === null && last === hint.split(".").pop()) out.push(sym);
       } else if ((receiver === null && !this.members(lang).has(name)) || (kind !== null && chain.includes(kind[0]))) {
@@ -2530,7 +2616,8 @@ class Resolver {
       for (const f of this.files) {
         if (f.model.source.language !== lang) continue;
         for (const sym of f.syms) {
-          if (sym.parent !== null && TYPE_KINDS.has(sym.parent.kind)) names.add(sym.name);
+          if (sym.parent === null || !TYPE_KINDS.has(sym.parent.kind)) continue;
+          if (!(sym.sigs.length && extendsThis(sym.sigs[0]!.value))) names.add(sym.name);
         }
       }
       this.cache.set(key, names);
@@ -2601,7 +2688,10 @@ class Resolver {
     const top = !IDENT.test(callee) ? this.topSym(f, callee) : null;
     if (top !== null) return [top, "scope"];
     const segs = this.segments(f, callee);
-    if (!segs.length) return null;
+    if (!segs.length) {
+      const found = INDEXED.exec(callee.replace(SPACES, ""));
+      return found ? this.extension(f, offset, null, found[1]!, args, true) : null;
+    }
     const cls = this.classAt(f, offset);
     if (segs.length === 1) {
       const name = segs[0]!;

@@ -264,6 +264,28 @@ def _counts(text: str) -> tuple[int, int]:
     return low, high
 
 
+def _type_args(text: str, name: str) -> int:
+    """Count the type arguments or parameters written after the first occurrence of a type's name.
+
+    @param text (str): the text, such as a declaration's first line or a base as written.
+    @param name (str): the type's name.
+    @return (int): the count, 0 when the name is not generic there.
+    """
+    found = re.search(r"(?a)(?<![\w$])" + re.escape(name) + r"(?![\w$])\s*", text)
+    rest = text[found.end() :] if found is not None else ""
+    close = _close(rest, 0) if rest.startswith("<") else -1
+    return len(_split_top(rest[1:close], ",")) if close > 0 else 0
+
+
+def _extends(text: str) -> bool:
+    """Whether a written parameter list opens with a receiver parameter, as a C# extension method's "this" does.
+
+    @param text (str): the parameter list, with its parentheses.
+    @return (bool): True when its first parameter is marked "this".
+    """
+    return re.match(r"(?a)^\(\s*(?:\[[^\]]*\]\s*)*this\s", text.strip()) is not None
+
+
 def _param_types(sym: Any) -> str:
     """The parameter types a declaration's first parameter list writes, without names, defaults, or modifiers.
 
@@ -432,6 +454,7 @@ class _Resolver:
         self.packages: dict[tuple[str, str], dict[str, list[_Sym]]] = {}
         self.package_files: dict[tuple[str, str], list[_File]] = {}
         self.extensions: dict[tuple[str, str], dict[str, list[_Sym]]] = {}
+        self.globals: dict[tuple[int, str], list[tuple[_File, Binding]]] = {}
         for f in self.files:
             self._index(f)
             if f.r.get("namespaces"):
@@ -537,6 +560,8 @@ class _Resolver:
                 scope.names.setdefault(b.name, []).append((b.kind, b))
             elif b.kind == "import":
                 scope.names.setdefault(self._local(f, b), []).append(("import", b))
+            elif b.kind == "star" and b.name == "global":
+                self.globals.setdefault((f.root, f.model.source.language), []).append((f, b))
             elif b.kind == "star":
                 scope.stars.append(b)
             elif b.kind in ("narrow", "typing"):
@@ -585,9 +610,12 @@ class _Resolver:
             up = sym.parent
             while up is not None and up.kind == "namespace":
                 up = up.parent
+            pkg = self._visible(f, sym.decl.span.start)[0]
+            receiver = up is not None and up is sym.parent and up.kind in TYPE_KINDS
+            if receiver and sym.sigs and _extends(sym.sigs[0].value):
+                self.extensions.setdefault((lang, pkg), {}).setdefault(sym.name, []).append(sym)
             if up is not None or sym.kind == "namespace":
                 continue
-            pkg = self._visible(f, sym.decl.span.start)[0]
             if sym.decl.owner_type:
                 self.extensions.setdefault((lang, pkg), {}).setdefault(sym.name, []).append(sym)
             held.append(pkg)
@@ -596,8 +624,8 @@ class _Resolver:
             self.package_files.setdefault((lang, pkg), []).append(f)
 
     def _visible(self, f: _File, offset: int) -> list[str]:
-        """The packages whose members a plain name sees at an offset, innermost first: the declared package and each
-        package a chained clause opens.
+        """The packages whose members a plain name sees at an offset, innermost first: the declared package, each
+        package a chained clause opens, and in languages whose namespaces nest, every enclosing namespace.
 
         @param f (_File): the file.
         @param offset (int): the character offset.
@@ -609,6 +637,8 @@ class _Resolver:
             space = space.parent
         inner = _dotted(space.decl.qualified) if space is not None else ""
         full = ".".join(p for p in (*heads, inner) if p).split(".")
+        if f.r.get("enclosing"):
+            return [*(".".join(full[:i]) for i in range(len(full), 0, -1) if full[0]), ""]
         out = [".".join(heads[:i]) for i in range(len(heads), 0, -1)]
         return [".".join(full), *out[1:]] if full[0] else [""]
 
@@ -624,7 +654,8 @@ class _Resolver:
         for sym in self.packages.get((f.model.source.language, pkg), {}).get(name, []):
             if all(o.file is not sym.file for o in out):
                 out.append(sym)
-        return out
+        clean = [s for s in out if not any(n.code == "syntax_error" for n in s.file.model.notices)]
+        return clean if len(out) > 1 and len(clean) == 1 else out
 
     def _namespaces(self, f: _File, offset: int) -> list[str]:
         """The dotted namespaces that hold an offset, innermost first, or the namespace a statement opened before it.
@@ -676,6 +707,12 @@ class _Resolver:
         @return (list[_Sym]): the declarations of the same name in the other files of its root.
         """
         f = sym.file
+        if f.r.get("companions") and sym.kind in TYPE_KINDS:
+            return [
+                o
+                for o in f.syms
+                if o is not sym and o.name == sym.name and o.parent is sym.parent and o.kind in TYPE_KINDS
+            ]
         if not sym.key or not f.r.get("lexical_members"):
             return []
         key = ("reopened", f.root, sym.key)
@@ -809,6 +846,7 @@ class _Resolver:
             if held and not types:
                 return "var", (f, before[-1:] or held), "scope"
             stars = [(f, star) for star in scope.stars]
+            stars += self.globals.get((f.root, f.model.source.language), []) if scope.parent is None else []
             deferred += stars if declared else []
             for owner, star in [] if declared else stars:
                 found = self._member(self._import(owner, star), name, types)
@@ -819,6 +857,17 @@ class _Resolver:
         member = self._find(cls, name) if cls is not None else None
         if member is not None and member.kind in TYPE_KINDS:
             return "sym", member, "member"
+        for pkg in self._visible(f, offset) if f.r.get("enclosing") and deferred else []:
+            if self._in_package(f, pkg, name):
+                break
+            held = [
+                self._member(self._import(owner, star), name, types)
+                for owner, star in deferred
+                if self._visible(owner, star.span.start)[0] == pkg
+            ]
+            used = self._agree([hit for hit in held if hit is None or hit[0] != "mod"])
+            if used is not None:
+                return used[0], used[1], "import"
         found = self._package(f, name, offset)
         if found is None and declared and not types:
             held = self._package_var(f, name, self._visible(f, offset)[0])
@@ -990,7 +1039,11 @@ class _Resolver:
         if not member and f.r.get("namespaces"):
             result = self._absolute(f, [s for s in module.split(sep) if s]) or result
         if result is None and f.r.get("package") == "declared":
-            result = self._qualified(f, [*module.split(sep), *([member] if member else [])])
+            segs = [*module.split(sep), *([member] if member else [])]
+            for pkg in ["", *(p for p in self._visible(f, b.span.start) if p)]:
+                result = result or self._qualified(f, [*(pkg.split(".") if pkg else []), *segs])
+                if not member and result is None and pkg:
+                    result = self._module(f, pkg + sep + module)
         self.active.discard(key)
         self.cache[key] = result
         return result
@@ -1418,11 +1471,30 @@ class _Resolver:
                 found = self._mixin(f, b)
             else:
                 found = self._factory(cls, f, b) if b.value.startswith("call:") else self._type(f, b.span.start, b.name)
+            if found is not None and b.kind == "base":
+                raw = f.model.source.text[b.span.start : b.span.end]
+                found = (self._twin(found[0], _type_args(raw, re.split(r"::|\.|\\", b.name)[-1])), found[1])
             if found is not None and found[0] is not cls and all(found[0] is not o[0] for o in out):
                 out.append((found[0], f, b, found[1]))
         self.active.discard(key)
-        self.cache[key] = out
-        return out
+        self.cache[key] = out[::-1] if cls.file.r.get("linearized") else out
+        return self.cache[key]
+
+    def _twin(self, sym: _Sym, count: int) -> _Sym:
+        """The declaration of a type's name that takes a number of type parameters, for a generic and a plain type
+        declared under one name.
+
+        @param sym (_Sym): the type a name resolved to.
+        @param count (int): the number of type arguments written with the name.
+        @return (_Sym): the declaration of the same name and scope with that many type parameters, else the type.
+        """
+        if _type_args(sym.decl.signature, sym.name) == count:
+            return sym
+        for other in sym.file.syms:
+            twin = other.name == sym.name and other.parent is sym.parent and other.kind in TYPE_KINDS
+            if twin and _type_args(other.decl.signature, other.name) == count:
+                return other
+        return sym
 
     def _mixin(self, f: _File, b: Binding) -> tuple[_Sym, str] | None:
         """Resolve a mixin a type uses, such as a PHP trait or a Ruby module, to its declaration.
@@ -2094,6 +2166,7 @@ class _Resolver:
         while scope is not None:
             spaces += [b.value for b in scope.stars]
             scope = scope.parent
+        spaces += [b.value for _, b in self.globals.get((f.root, lang), [])]
         found = [sym for space in dict.fromkeys(spaces) for sym in self.extensions.get((lang, space), {}).get(name, [])]
         held = self._lookup(f, offset, name)
         found += [held[1]] if held is not None and held[0] == "sym" and held[1].decl.owner_type else []
@@ -2107,11 +2180,13 @@ class _Resolver:
         out: list[_Sym] = []
         for sym in dict.fromkeys(found):
             low, high = _counts(sym.sigs[0].value) if sym.sigs else (0, 1 << 30)
-            if args >= 0 and not low <= args <= high:
+            shift = 0 if sym.decl.owner_type else 1
+            if args >= 0 and not low <= args + shift <= high:
                 continue
-            written = sym.decl.owner_type or ""
-            kind = self._type(sym.file, sym.decl.span.start, written)
-            last = re.split(r"\.", written)[-1]
+            first = _split_top(sym.sigs[0].value.strip()[1:-1], ",")[0] if sym.sigs else ""
+            written = sym.decl.owner_type or clean_type(_param_type(first))
+            kind = self._type(sym.file, sym.decl.span.start, written.removeprefix("type:"))
+            last = re.split(r"\.", written.removeprefix("type:"))[-1]
             if receiver is None and hint:
                 out += [sym] if kind is None and last == re.split(r"\.", hint)[-1] else []
             elif (receiver is None and name not in self._members(lang)) or (kind is not None and kind[0] in chain):
@@ -2131,7 +2206,9 @@ class _Resolver:
                 for f in self.files
                 if f.model.source.language == lang
                 for sym in f.syms
-                if sym.parent is not None and sym.parent.kind in TYPE_KINDS
+                if sym.parent is not None
+                and sym.parent.kind in TYPE_KINDS
+                and not (sym.sigs and _extends(sym.sigs[0].value))
             }
         return self.cache[key]
 
@@ -2198,7 +2275,8 @@ class _Resolver:
             return top, "scope"
         segs = self._segments(f, callee)
         if not segs:
-            return None
+            found = re.match(r"(?a)^[\w$.]+\[[^\[\]]*\]\??\.([A-Za-z_$][\w$]*)$", _SPACES.sub("", callee))
+            return self._extension(f, offset, None, found.group(1), args, True) if found else None
         cls = self._class_at(f, offset)
         if len(segs) == 1:
             name = segs[0]

@@ -18,7 +18,9 @@ const SCRIPTS = fileURLToPath(new URL("../../tests/fixtures/code-ruby-php", impo
 const GO = fileURLToPath(new URL("../../tests/fixtures/code-go", import.meta.url));
 const RUST = fileURLToPath(new URL("../../tests/fixtures/code-rust", import.meta.url));
 const JVM = fileURLToPath(new URL("../../tests/fixtures/code-jvm", import.meta.url));
+const SCALA_CSHARP = fileURLToPath(new URL("../../tests/fixtures/code-scala-csharp", import.meta.url));
 const NO_JVM = !available("java") || !available("kotlin");
+const NO_SCALA_CSHARP = !available("scala") || !available("c_sharp");
 const NESTED =
   "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n" +
   "def run(helper, service):\n    service.save()\n    return helper()\n";
@@ -249,6 +251,41 @@ describe.skipIf(NO_JVM)("Java and Kotlin call resolution", () => {
         `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.check member`,
         `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:string.shout import`,
         `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:formatter.format import`,
+      ].sort(),
+    );
+  });
+});
+
+describe.skipIf(NO_SCALA_CSHARP)("Scala and C# call resolution", () => {
+  const open = freshGraphs(KUZU_SPEC, "code_scala_csharp");
+
+  it("resolves calls through packages, namespaces, usings, and traits", async () => {
+    const g = open();
+    await g.code.index(SCALA_CSHARP);
+    const scala = "scala/src/main/scala/shop";
+    const test = "method:scala/src/test/scala/shop/xmltest.scala:xmltest.run";
+    const render = "method:csharp/renderers/html/htmlrenderer.cs:shop.renderers.html.htmlrenderer.render";
+    const text = "class:csharp/renderers/textrendererbase.cs:textrendererbase";
+    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
+      [
+        `EXTENDS class:csharp/renderers/html/htmlrenderer.cs:shop.renderers.html.htmlrenderer ${text}#2 scope`,
+        `EXTENDS ${text} class:csharp/renderers/rendererbase.cs:rendererbase scope`,
+        `EXTENDS ${text}#2 ${text} scope`,
+        `CALLS ${render} method:csharp/renderers/textrendererbase.cs:textrendererbase.write member`,
+        `CALLS ${render} method:csharp/syntax/document.cs:document.setdata member`,
+        `CALLS ${render} method:csharp/renderers/html/links.cs:links.escape import`,
+        `CALLS ${render} method:csharp/helpers/documentextensions.cs:shop.helpers.documentextensions.countlinks import`,
+        `CALLS method:csharp/renderers/html/linkrenderer.cs:shop.renderers.html.linkrenderer.render method:csharp/helpers/text/escaper.cs:escaper.escape import`,
+        `IMPLEMENTS class:${scala}/page.scala:page interface:${scala}/page.scala:fancy scope`,
+        `IMPLEMENTS class:${scala}/page.scala:page interface:${scala}/page.scala:plain scope`,
+        `CALLS method:${scala}/page.scala:page.show method:${scala}/page.scala:fancy.render member`,
+        `CONSTRUCTS method:${scala}/text.scala:text.empty class:${scala}/text.scala:text scope`,
+        `IMPLEMENTS class:${scala}/xml.scala:xml interface:${scala}/factory/loader.scala:loader import`,
+        `CALLS method:${scala}/xml.scala:xml.load method:${scala}/factory/loader.scala:loader.loadstring member`,
+        `CONSTRUCTS method:${scala}/factory/loader.scala:loader.loadstring class:${scala}/text.scala:text scope`,
+        `CALLS ${test} method:${scala}/factory/loader.scala:loader.loadstring scope`,
+        `CALLS ${test} method:${scala}/text.scala:text.empty scope`,
+        `CALLS ${test} method:${scala}/text.scala:text.size member`,
       ].sort(),
     );
   });
