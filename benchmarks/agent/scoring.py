@@ -62,6 +62,66 @@ def _cost(usages: list[dict[str, Any]]) -> dict[str, Any]:
     return {"cost": round(sum(known), 6), "cost_complete": len(known) == len(usages)}
 
 
+def _normal(name: str) -> str:
+    """Normalize a name for matching: lower case, single spaces.
+
+    @param name (str): the name.
+    @return (str): the normalized name.
+    """
+    return " ".join(name.lower().split())
+
+
+def _ratio(part: int, whole: int) -> float | None:
+    """Divide, or give None for an empty whole.
+
+    @param part (int): the numerator.
+    @param whole (int): the denominator.
+    @return (float | None): the rounded ratio.
+    """
+    return round(part / whole, 4) if whole else None
+
+
+def fidelity(facts: dict[str, Any], entities: list[dict[str, Any]], relations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare an extracted graph with the gold facts by entity names and aliases.
+
+    @param facts (dict[str, Any]): the gold facts, with entities and relations.
+    @param entities (list[dict[str, Any]]): the extracted entities, with id, name, and aliases.
+    @param relations (list[dict[str, Any]]): the extracted relations, retired ones included.
+    @return (dict[str, Any]): entity recall, and relation precision and recall over (from, type, to) triples mapped
+        through the gold names; an extracted relation with an endpoint no gold name matches counts as wrong, once
+        per distinct unmatched endpoint pair.
+    """
+    gold_names = {}
+    for entity in facts["entities"]:
+        for name in [entity["name"], *entity.get("aliases", [])]:
+            gold_names.setdefault(_normal(name), entity["id"])
+    matched = {}
+    for entity in entities:
+        names = [entity["name"], *(entity.get("aliases") or [])]
+        found = next((gold_names[_normal(n)] for n in names if _normal(n) in gold_names), None)
+        if found is not None:
+            matched[entity["id"]] = found
+    gold = {(r["from_entity"], r["type"], r["to_entity"]) for r in facts["relations"]}
+    extracted = {
+        (
+            matched.get(r["from_entity"], ("unmatched", r["from_entity"])),
+            r["type"],
+            matched.get(r["to_entity"], ("unmatched", r["to_entity"])),
+        )
+        for r in relations
+    }
+    hits = len(gold & extracted)
+    return {
+        "gold_entities": len(facts["entities"]),
+        "extracted_entities": len(entities),
+        "entity_recall": _ratio(len(set(matched.values())), len(facts["entities"])),
+        "gold_relations": len(gold),
+        "extracted_relations": len(extracted),
+        "relation_precision": _ratio(hits, len(extracted)),
+        "relation_recall": _ratio(hits, len(gold)),
+    }
+
+
 def _per_question(runs: list[dict[str, Any]], condition: str, value: Any) -> dict[str, float]:
     """Average a value over each question's runs under one condition.
 
@@ -255,8 +315,17 @@ def markdown(result: dict[str, Any]) -> str:
     if graph:
         counts = graph.get("counts") or {}
         lines.append(
-            f"Graph: built in {graph['seconds']:.2f} s, {counts.get('entities')} entities, "
+            f"Graph (gold): built in {graph['seconds']:.2f} s, {counts.get('entities')} entities, "
             f"{counts.get('relations')} current relations, {len(graph['tools'])} read-only tools."
+        )
+    extracted = result.get("extracted")
+    if extracted:
+        counts, f = extracted.get("counts") or {}, extracted["fidelity"]
+        lines.append(
+            f"Graph (extracted): built in {extracted['seconds']:.2f} s, {counts.get('entities')} entities, "
+            f"{counts.get('relations')} current relations, {extracted['warnings']} warnings. Against the gold "
+            f"graph: entity recall {_number(f['entity_recall'])}, relation precision "
+            f"{_number(f['relation_precision'])}, relation recall {_number(f['relation_recall'])}."
         )
     return "\n".join(lines)
 
