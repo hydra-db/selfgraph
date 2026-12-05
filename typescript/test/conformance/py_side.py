@@ -558,7 +558,7 @@ LLM_SETTING_CASES = [
 
 
 def llm_task_settings():
-    result = [model_shorthand("provider/group/model").model_dump(include={"provider", "model"})]
+    result = [model_shorthand("openai/group/model").model_dump(include={"provider", "model"})]
     for value in ('{"entities":{"enabled":false}}', '{"seeds":{"enabled":"false"}}', '{"unknown":{}}'):
         try:
             result.append(check_settings(GraphSettings(store="kuzu", llm_tasks=value)).llm_tasks)

@@ -154,7 +154,7 @@ function suite(spec: StoreSpec): void {
     expect(seeds.calls).toHaveLength(2);
     expect(rerank.calls).toHaveLength(2);
     const capped = open({ max_tier: "balanced", llm_tasks: { seeds: { enabled: true, model: "invalid" } } });
-    expect(capped.tiers.seeds).toBe("synonyms");
+    expect(capped.tiers.seeds).toBe("bm25");
   });
 
   it("builds a library-backed embedder and sends one batch", async () => {

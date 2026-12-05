@@ -110,7 +110,7 @@ def test_llm_tasks_route_distinct_embedding_tasks_and_respect_the_cap():
     assert (found.tiers["seeds"], found.tiers["rerank"]) == ("embeddings", "embeddings")
     assert len(seeds.calls) == len(rerank.calls) == 2
     capped = fresh_graph(max_tier="balanced", llm_tasks={"seeds": {"enabled": True, "model": "invalid"}})
-    assert capped.tiers["seeds"] == "synonyms"
+    assert capped.tiers["seeds"] == "bm25"
 
 
 def test_llm_tasks_shorthand_builds_a_batched_embedder(monkeypatch):
