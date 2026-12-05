@@ -11,6 +11,9 @@
 (for_in_statement left: (identifier) @local.definition.loop right: (_) @local.value)
 (variable_declarator name: (identifier) @local.definition.loop value: (subscript_expression object: (_) @local.value))
 (return_statement (_) @local.result)
+(arguments [(arrow_function) (function_expression)] @local.callback)
+(variable_declarator name: [(object_pattern) (array_pattern)] @local.destructure value: (_) @local.value)
+(variable_declarator name: [(object_pattern) (array_pattern)] @local.destructure value: (await_expression (_) @local.value))
 (binary_expression left: (identifier) @local.narrow "instanceof" right: [(identifier) (member_expression)] @local.type)
   @local.check
 

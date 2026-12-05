@@ -15,12 +15,17 @@ import {
 } from "./languages.js";
 import type { Binding, FileModel, Request, Route, SourceFile, Span } from "./model.js";
 import { QUERIES } from "./queries.js";
-import { cleanType } from "./resolve.js";
+import { cleanType, shapeType } from "./resolve.js";
 
 type TreeSitter = typeof import("web-tree-sitter");
 
 const EXITS = ["return_statement", "raise_statement", "throw_statement", "continue_statement", "break_statement"];
 const BLOCKS = ["block", "statement_block"];
+const WS = "[ \\t\\n\\r\\f\\v]";
+const SPREADS = ["spread_element", "list_splat", "dictionary_splat", "keyword_argument"];
+const EXTENDS = new RegExp(
+  `^class(?:${WS}+[A-Za-z_$][A-Za-z0-9_$]*)?${WS}+extends${WS}+([A-Za-z_$][A-Za-z0-9_$]*)${WS}*\\{`,
+);
 const LIMITS = DATA.excerpts;
 const METHOD_OWNERS = new Set(DATA.method_owners);
 const NAME_TYPES = ["identifier", "simple_identifier", "type_identifier", "word", "object_reference"];
@@ -614,6 +619,80 @@ function isCall(t: LanguageSpec, node: Node): boolean {
 }
 
 /**
+ * Bind a callback argument's untyped parameters as "arg:<arg>:<args>:<param>:<call offset>:<callee>".
+ *
+ * @param t (LanguageSpec): the language tables.
+ * @param node (Node): the arrow function, function expression, or lambda.
+ * @param text (Text): the file text.
+ * @return (Binding[]): the parameter bindings, empty when the call spreads or names its arguments.
+ */
+function callbacks(t: LanguageSpec, node: Node, text: Text): Binding[] {
+  const call = node.parent!.parent;
+  const items = namedChildren(node.parent!).filter((c) => c.type !== "comment");
+  const called = call !== null && isCall(t, call) ? describe(t, call, text) : "";
+  const params = node.childForFieldName("parameters") ?? node.childForFieldName("parameter");
+  if (!called || params === null || items.some((c) => SPREADS.includes(c.type))) return [];
+  const head = `arg:${items.findIndex((c) => c.id === node.id)}:${items.length}:`;
+  const out: Binding[] = [];
+  const listed = params.type === "identifier" ? [params] : namedChildren(params).filter((c) => c.type !== "comment");
+  for (const [k, param] of listed.entries()) {
+    const name = param.childForFieldName("pattern") ?? param.childForFieldName("name") ?? param;
+    if (["rest_pattern", "list_splat_pattern", "dictionary_splat_pattern"].includes(name.type)) break;
+    if (name.type === "identifier" && param.childForFieldName("type") === null) {
+      const desc = `${head}${k}:${text.span(call!).start}:${called.slice(5)}`;
+      out.push({ kind: "var", name: text.node(name), value: desc, span: text.span(name), owner: null });
+    }
+  }
+  return out;
+}
+
+/**
+ * Bind the names a pattern takes apart as "part:<property or position>:<source>".
+ *
+ * @param t (LanguageSpec): the language tables.
+ * @param node (Node): the pattern.
+ * @param value (Node): the expression it takes apart.
+ * @param text (Text): the file text.
+ * @return (Binding[]): the bindings, empty when nothing is known about the source.
+ */
+function destructured(t: LanguageSpec, node: Node, value: Node, text: Text): Binding[] {
+  const source = describe(t, value, text);
+  const out: Binding[] = [];
+  let index = 0;
+  for (const child of source ? node.children : []) {
+    if (child === null) continue;
+    let key = "";
+    let name: Node | null = null;
+    if (child.type === ",") {
+      index += 1;
+    } else if (["rest_pattern", "list_splat_pattern"].includes(child.type)) {
+      break;
+    } else if (child.type === "identifier") {
+      [key, name] = [String(index), child];
+    } else if (child.type === "shorthand_property_identifier_pattern") {
+      [key, name] = [text.node(child), child];
+    } else if (child.type === "object_assignment_pattern") {
+      const left = child.childForFieldName("left")!;
+      [key, name] = [text.node(left), left.type === "shorthand_property_identifier_pattern" ? left : null];
+    } else if (child.type === "pair_pattern") {
+      const label = child.childForFieldName("key")!;
+      const held = child.childForFieldName("value")!;
+      if (label.type === "property_identifier" && held.type === "identifier") [key, name] = [text.node(label), held];
+    }
+    if (name !== null) {
+      out.push({
+        kind: "var",
+        name: text.node(name),
+        value: `part:${key}:${source}`,
+        span: text.span(name),
+        owner: null,
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * Find where a type check holds: the block an if guards with it, or the rest of the block after an exit.
  *
  * @param check (Node): the isinstance call or instanceof expression.
@@ -671,12 +750,17 @@ function guarded(check: Node, text: Text): Span | null {
  * @param t (LanguageSpec): the language tables.
  * @param node (Node): the expression node.
  * @param text (Text): the file text.
- * @return (string): "call:<callee>", "copy:<name>", "path:<a.b>", or "" when nothing is known.
+ * @return (string): "call:<callee>", "copy:<name>", "path:<a.b>", "extends:<name>" for a class expression, or ""
+ *   when nothing is known.
  */
 function describe(t: LanguageSpec, node: Node, text: Text): string {
   if (isCall(t, node)) {
     const called = clean(callee(own(t.calls, node.type) ?? null, node, text), LIMITS.callee);
     return called ? `call:${called}` : "";
+  }
+  if (node.type === "class") {
+    const found = EXTENDS.exec(text.node(node));
+    return found ? `extends:${found[1]}` : "";
   }
   const value = clean(text.node(node), LIMITS.callee);
   if (NAME.test(value)) return `copy:${value}`;
@@ -920,7 +1004,23 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     const index = ownerSpan !== null ? (decls.get(`${ownerSpan.start}:${ownerSpan.end}`) ?? null) : null;
     const returned = one("local.return");
     const returns = returned !== null ? cleanType(text.node(returned)) : "";
-    if (returns && index !== null) bind("return", "", returns, text.span(returned!), index);
+    const shape = returned !== null && index !== null ? shapeType(text.node(returned)) : [];
+    for (const [key, desc] of shape) bind("shape", key, desc, text.span(returned!), index);
+    if (returns && index !== null && !shape.length) bind("return", "", returns, text.span(returned!), index);
+    const generics = one("local.generics");
+    for (const [key, kind] of [
+      ["local.params", "sig"],
+      ["local.alias", "alias"],
+    ] as const) {
+      const node = one(key);
+      if (node !== null && index !== null) {
+        bind(kind, generics !== null ? text.node(generics) : "", text.node(node), text.span(node), index);
+      }
+    }
+    const callback = one("local.callback");
+    if (callback !== null) out.push(...callbacks(t, callback, text));
+    const pattern = one("local.destructure");
+    if (pattern !== null) out.push(...destructured(t, pattern, one("local.value")!, text));
     let base = one("local.base");
     if (base === null && caps.has("name") && BASES.some((key) => caps.has(key) && !isCall(t, caps.get(key)![0]!))) {
       base = one("name");
@@ -928,7 +1028,15 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     if (base !== null) {
       const named = cleanType(text.node(base));
       const held = owner !== null && index === null ? cleanType(text.node(owner)) : "";
-      if (named.startsWith("type:")) bind("base", named.slice(5), held.slice(5), text.span(base), index);
+      const args = base.childForFieldName("arguments");
+      if (named.startsWith("type:")) {
+        bind("base", named.slice(5), held.slice(5), text.span(base), index);
+      } else if (isCall(t, base) && args !== null) {
+        const names = namedChildren(args)
+          .filter((c) => c.type !== "comment")
+          .map((c) => (c.type === "identifier" ? text.node(c) : ""));
+        bind("base", names.join(","), describe(t, base, text), text.span(base), index);
+      }
     }
     const result = one("local.result");
     if (result !== null) bind("result", "", describe(t, result, text), text.span(result));

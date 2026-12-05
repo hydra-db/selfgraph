@@ -22,6 +22,17 @@ const TRAILING = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
 const NULLS = new Set(["None", "null", "undefined", "nil"]);
 const SLOT = /^\{\w+\}$/;
 const NEW = new RegExp(`^new${WS}`);
+const CLASS = new RegExp(
+  `^(?:typeof${WS}+([A-Za-z0-9_$.]+)|(?:typing\\.)?(?:type|Type)${WS}*\\[${WS}*([A-Za-z0-9_$.]+)${WS}*\\])$`,
+);
+const TUPLE = new RegExp(`^(?:typing\\.)?(?:tuple|Tuple)${WS}*\\[([\\s\\S]*)\\]$`);
+const MEMBER = new RegExp(`^(?:readonly${WS}+)?([A-Za-z_$][A-Za-z0-9_$]*)\\??${WS}*:([\\s\\S]*)$`);
+const CALLABLE = new RegExp(
+  `^(?:typing\\.|collections\\.abc\\.)?Callable${WS}*\\[${WS}*\\[([\\s\\S]*)\\]${WS}*,[\\s\\S]*\\]$`,
+);
+const REFERENCE = new RegExp(`^([A-Za-z_$][A-Za-z0-9_$.]*)${WS}*(?:<([\\s\\S]*)>)?$`);
+const NEW_TYPE = new RegExp(`^(?:abstract${WS}+)?new${WS}+`);
+const ARROW = "\x01\x02";
 
 type Mod = [File, string, File[]];
 type Held = [File, Binding[]];
@@ -32,7 +43,9 @@ type Value =
   | ["obj", Sym]
   | ["elems", Sym]
   | ["type", Sym]
-  | ["super", Sym];
+  | ["super", Sym]
+  | ["shape", Sym];
+type Names = Map<string, [string, File, number, Names] | null>;
 type Found = ["sym", Sym, string] | ["mod", Mod, string] | ["var", Held, string];
 type Entry = ["sym", Sym] | ["import", Binding] | ["var", Binding];
 
@@ -75,7 +88,8 @@ function dropPrefix(text: string, prefix: string): string {
  * Reduce a written type to the class it names: "type:Name", or "elems:Name" for a collection of it.
  *
  * @param text (string): the type as written, with an optional leading ":" or "->".
- * @return (string): the descriptor, or "" when the text names no single type.
+ * @return (string): the descriptor, "class:Name" for the class object itself, or "" when the text names no single
+ *   type.
  */
 export function cleanType(text: string): string {
   let t = pyStrip(text);
@@ -89,6 +103,8 @@ export function cleanType(text: string): string {
     t = found ? pyStrip(found[1]!) : t;
     if (t === before) break;
   }
+  const named = CLASS.exec(t);
+  if (named) return `class:${named[1] ?? named[2]}`;
   let kind = "type";
   const found = ELEMS.exec(t);
   if (found) {
@@ -107,6 +123,96 @@ export function cleanType(text: string): string {
   t = pyStrip(t, "&* ");
   if (!TYPE.test(t) || ["var", "auto", "dynamic", "_", "Final", "typing.Final", "ClassVar"].includes(t)) return "";
   return `${kind}:${t}`;
+}
+
+/**
+ * Find the bracket that closes the one at an index.
+ *
+ * @param text (string): the text, with arrows hidden.
+ * @param start (number): the index of the opening bracket.
+ * @return (number): the index of the closing bracket, or -1.
+ */
+function closeOf(text: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    depth += "[<({".includes(text[i]!) ? 1 : "]>)}".includes(text[i]!) ? -1 : 0;
+    if (depth === 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * Split a written parameter or type parameter list into names, types or bounds, markers, and defaults.
+ *
+ * @param text (string): the list, with or without its parentheses or angle brackets.
+ * @param sep (string): ":" for parameters, " extends " for type parameters.
+ * @return ([string, string, string, string][]): each name, type, marker ("?" optional, "..." rest), and default.
+ */
+function paramsOf(text: string, sep = ":"): [string, string, string, string][] {
+  let inner = pyStrip(text).replaceAll("=>", ARROW);
+  inner = inner && "(<".includes(inner[0]!) && closeOf(inner, 0) === inner.length - 1 ? inner.slice(1, -1) : inner;
+  const out: [string, string, string, string][] = [];
+  for (const part of splitTop(inner, ",")) {
+    const head = splitTop(part, "=").map((p) => p.replaceAll(ARROW, "=>"));
+    const [rawName, , kind] = partition(head[0]!, sep);
+    const name = pyStrip(rawName);
+    const mark =
+      name.startsWith("...") || name.startsWith("*") ? "..." : name.endsWith("?") || head.length > 1 ? "?" : "";
+    if (part && name !== "/" && name !== "this") {
+      out.push([pyStrip(name, ".*?"), pyStrip(kind), mark, head.length > 1 ? head[1]! : ""]);
+    }
+  }
+  return out;
+}
+
+/**
+ * The parameters of a written function type, such as "(c: Context) => R" or "Callable[[Context], R]".
+ *
+ * @param text (string): the type.
+ * @return ([string, string, string, string][] | null): the parameters, or null when it is not a function type.
+ */
+function signatureOf(text: string): [string, string, string, string][] | null {
+  const found = CALLABLE.exec(text);
+  if (found)
+    return splitTop(found[1]!, ",")
+      .filter((p) => p)
+      .map((p) => ["", p, "", ""]);
+  let t = text.replaceAll("=>", ARROW).replace(NEW_TYPE, "");
+  if (t.startsWith("<")) t = pyStrip(t.slice(closeOf(t, 0) + 1));
+  const close = t.startsWith("(") ? closeOf(t, 0) : -1;
+  if (close < 0 || !pyStrip(t.slice(close + 1)).startsWith(ARROW)) return null;
+  return paramsOf(t.slice(0, close + 1).replaceAll(ARROW, "=>"));
+}
+
+/**
+ * Read the fields an object or tuple type spells out: each property's or position's type descriptor.
+ *
+ * @param text (string): the type as written, with an optional leading ":" or "->".
+ * @return ([string, string][]): (property name or position, descriptor) pairs for the fields that name a type.
+ */
+export function shapeType(text: string): [string, string][] {
+  let t = pyStrip(dropPrefix(dropPrefix(pyStrip(text), "->"), ":"));
+  let parts = splitTop(t, "|").filter((p) => !NULLS.has(p));
+  const wrapped = parts.length === 1 ? WRAPPERS.exec(parts[0]!) : null;
+  if (wrapped) parts = splitTop(pyStrip(wrapped[1]!), "|").filter((p) => !NULLS.has(p));
+  if (parts.length !== 1) return [];
+  t = parts[0]!;
+  const found = TUPLE.exec(t);
+  if (closeOf(t.replaceAll("=>", ARROW), found ? t.indexOf("[") : 0) !== t.length - 1) return [];
+  let pairs: [string, string][];
+  if (found || (t.startsWith("[") && t.endsWith("]"))) {
+    const items = splitTop(found ? found[1]! : t.slice(1, -1), ",");
+    pairs = items.includes("...") ? [] : items.map((item, i) => [String(i), item]);
+  } else if (t.startsWith("{") && t.endsWith("}")) {
+    const pieces = splitTop(t.slice(1, -1).replaceAll("=>", ARROW), ";").flatMap((member) => splitTop(member, ","));
+    pairs = pieces
+      .map((p) => MEMBER.exec(p))
+      .filter((m) => m !== null)
+      .map((m) => [m[1]!, m[2]!.replaceAll(ARROW, "=>")]);
+  } else {
+    return [];
+  }
+  return pairs.map(([key, kind]): [string, string] => [key, cleanType(kind)]).filter(([, desc]) => desc);
 }
 
 /**
@@ -240,6 +346,10 @@ class Sym {
   readonly bases: [File, Binding][] = [];
   returns = "";
   readonly results: Binding[] = [];
+  readonly sigs: Binding[] = [];
+  alias: Binding | null = null;
+  readonly shape = new Map<string, string>();
+  readonly mixed = new Map<string, Sym>();
 
   constructor(
     readonly file: File,
@@ -448,6 +558,9 @@ class Resolver {
       else if (b.kind === "star") scope.stars.push(b);
       else if (b.kind === "narrow" || b.kind === "typing") (b.kind === "narrow" ? f.narrows : f.typing).push(b);
       else if (b.kind === "return" && b.owner !== null) f.syms[b.owner]!.returns = b.value;
+      else if (b.kind === "sig" && b.owner !== null) f.syms[b.owner]!.sigs.push(b);
+      else if (b.kind === "alias" && b.owner !== null) f.syms[b.owner]!.alias = b;
+      else if (b.kind === "shape" && b.owner !== null) f.syms[b.owner]!.shape.set(b.name, b.value);
       else if (b.kind === "result") {
         let sym = this.declAt(f, b.span.start);
         while (sym !== null && !FUNC_KINDS.has(sym.kind)) sym = sym.parent;
@@ -1005,13 +1118,41 @@ class Resolver {
     this.active.add(key);
     const out: [Sym, File, Binding, string][] = [];
     for (const [f, b] of cls.bases) {
-      const found = this.type(f, b.span.start, b.name);
+      const found = b.value.startsWith("call:") ? this.factory(cls, f, b) : this.type(f, b.span.start, b.name);
       if (found !== null && found[0] !== cls && out.every((o) => o[0] !== found[0]))
         out.push([found[0], f, b, found[1]]);
     }
     this.active.delete(key);
     this.cache.set(key, out);
     return out;
+  }
+
+  /**
+   * Resolve a base written as a factory call to the class it returns or the argument its class extends.
+   *
+   * @param cls (Sym): the type that names the base.
+   * @param f (File): the file the base is written in.
+   * @param b (Binding): the base, whose value is "call:<callee>" and whose name lists the plain-name arguments.
+   * @return ([Sym, string] | null): the base class and how the factory was found, or null.
+   */
+  factory(cls: Sym, f: File, b: Binding): [Sym, string] | null {
+    const target = this.resolveCall(f, b.span.start, b.value.slice(5));
+    const fn = target !== null && FUNC_KINDS.has(target[0].kind) ? target[0] : null;
+    if (fn === null || fn.returns.startsWith("class:")) {
+      const found = fn !== null ? this.type(fn.file, fn.decl.span.start, fn.returns.slice(6)) : null;
+      return found !== null && target !== null ? [found[0], target[1]] : null;
+    }
+    const made = fn.results.length === 1 && fn.results[0]!.value.startsWith("extends:") ? fn.results[0]! : null;
+    const names = made !== null && fn.sigs.length ? paramsOf(fn.sigs[0]!.value).map((p) => p[0]) : [];
+    const args = b.name.split(",");
+    const at = made !== null && names.includes(made.value.slice(8)) ? names.indexOf(made.value.slice(8)) : args.length;
+    const found = at < args.length && args[at] ? this.type(f, b.span.start, args[at]!) : null;
+    if (found === null || made === null || target === null) return null;
+    for (const sym of fn.file.syms) {
+      const inside = made.span.start <= sym.decl.span.start && sym.decl.span.start < made.span.end;
+      if (sym.parent === fn && sym.kind === "method" && inside) cls.mixed.set(sym.name, sym);
+    }
+    return [found[0], target[1]];
   }
 
   /**
@@ -1042,10 +1183,11 @@ class Resolver {
       const current = pending.shift()!;
       if (seen.includes(current)) continue;
       seen.push(current);
-      const member = current.members.get(name);
+      const bases = this.basesOf(current);
+      const member = current.members.get(name) ?? current.mixed.get(name);
       if (member !== undefined && (wantStatic === null || member.decl.signature.startsWith("static ") === wantStatic))
         return member;
-      pending.push(...this.basesOf(current).map((base) => base[0]));
+      pending.push(...bases.map((base) => base[0]));
     }
     return null;
   }
@@ -1064,7 +1206,8 @@ class Resolver {
       const current = pending.shift()!;
       if (seen.includes(current)) continue;
       seen.push(current);
-      const member = current.members.get(name);
+      const bases = this.basesOf(current);
+      const member = current.members.get(name) ?? current.mixed.get(name);
       if (member !== undefined) return member;
       const held = current.fields.get(name);
       if (held?.length) {
@@ -1076,7 +1219,7 @@ class Resolver {
           ) ?? this.agree(outcomes);
         return found !== null && found[0] === "sym" && FUNC_KINDS.has(found[1].kind) ? found[1] : null;
       }
-      pending.push(...this.basesOf(current).map((base) => base[0]));
+      pending.push(...bases.map((base) => base[0]));
     }
     return null;
   }
@@ -1231,16 +1374,25 @@ class Resolver {
    *
    * @param f (File): the file.
    * @param offset (number): where it is written.
-   * @param desc (string): "type:", "elems:", "call:", "copy:", or "path:" with its text.
+   * @param desc (string): "type:", "elems:", "class:", "call:", "copy:", "path:", "part:", or "arg:" with its text.
    * @param depth (number): the type-flow depth so far.
    * @return (Value | null): what it holds, or null.
    */
   evaluate(f: File, offset: number, desc: string, depth: number): Value | null {
     if (depth > DEPTH || !desc) return null;
     const [kind, , text] = partition(desc, ":");
-    if (kind === "type" || kind === "elems") {
+    if (kind === "type" || kind === "elems" || kind === "class") {
       const found = this.type(f, offset, text);
-      return found !== null ? [kind === "type" ? "obj" : "elems", found[0]] : null;
+      return found !== null ? [kind === "type" ? "obj" : kind === "elems" ? "elems" : "type", found[0]] : null;
+    }
+    if (kind === "part") {
+      const [key, , source] = partition(text, ":");
+      return this.part(this.evaluate(f, offset, source, depth + 1), key, depth + 1);
+    }
+    if (kind === "arg") {
+      const parts = text.split(":");
+      const slot: [number, number, number] = [Number(parts[0]), Number(parts[1]), Number(parts[2])];
+      return this.contextual(f, Number(parts[3]), parts.slice(4).join(":"), slot);
     }
     if (kind === "call") {
       const target = this.resolveCall(f, offset, text, depth + 1);
@@ -1252,7 +1404,7 @@ class Resolver {
       const cls = this.classAt(f, offset);
       return cls !== null ? ["obj", cls] : null;
     }
-    const segs = this.segments(f, text);
+    const segs = kind === "copy" || kind === "path" ? this.segments(f, text) : [];
     if (!segs.length) return null;
     if (kind === "copy") {
       const found = this.lookup(f, offset, segs[0]!);
@@ -1280,11 +1432,141 @@ class Resolver {
   }
 
   /**
+   * Find what one property or position of a value holds, through a spelled-out type or a class attribute.
+   *
+   * @param source (Value | null): the value.
+   * @param key (string): the property name, or the position as digits.
+   * @param depth (number): the type-flow depth so far.
+   * @return (Value | null): ["obj", class] or ["elems", class], or null.
+   */
+  part(source: Value | null, key: string, depth: number): Value | null {
+    if (source === null || !["obj", "elems", "shape"].includes(source[0])) return null;
+    const sym = source[1] as Sym;
+    const digits = /^[0-9]+$/.test(key);
+    if (source[0] === "elems") return digits ? ["obj", sym] : null;
+    const desc = sym.shape.get(key);
+    if (desc !== undefined) {
+      const found = this.evaluate(sym.file, sym.decl.span.start, desc, depth);
+      return found !== null && (found[0] === "obj" || found[0] === "elems") ? found : null;
+    }
+    return source[0] === "obj" && !digits ? this.field(sym, key, depth) : null;
+  }
+
+  /**
+   * List the parameter lists a call reaches: each overload it names, or its attribute's call signatures.
+   *
+   * @param f (File): the file.
+   * @param at (number): where the call is.
+   * @param callee (string): the callee as written.
+   * @return ([File, number, string, string][]): (file, offset, parameter list, type parameter list) for each.
+   */
+  signatures(f: File, at: number, callee: string): [File, number, string, string][] {
+    const target = this.resolveCall(f, at, callee);
+    let sym = target !== null ? target[0] : null;
+    if (sym !== null && TYPE_KINDS.has(sym.kind)) sym = this.find(sym, "__init__") ?? this.find(sym, "constructor");
+    if (sym === null) {
+      const held = this.segments(f, callee).length > 1 ? this.evaluate(f, at, `path:${callee}`, 0) : null;
+      const owner = held !== null && held[0] === "obj" && held[1].kind === "interface" ? held[1] : null;
+      return owner !== null ? owner.sigs.map((b) => [owner.file, b.span.start, b.value, b.name]) : [];
+    }
+    const one = sym;
+    const group = one.file.syms.filter((s) => s.name === one.name && s.parent === one.parent && s.kind === one.kind);
+    return group
+      .filter((s) => FUNC_KINDS.has(s.kind))
+      .flatMap((s) => s.sigs.map((b): [File, number, string, string] => [s.file, b.span.start, b.value, b.name]));
+  }
+
+  /**
+   * Type a callback's parameter by the function type every fitting overload of the callee declares for it.
+   *
+   * @param f (File): the file.
+   * @param at (number): where the call is.
+   * @param callee (string): the callee as written.
+   * @param slot ([number, number, number]): the callback's argument index, the argument count, and the parameter index.
+   * @return (Value | null): ["obj", class], or null.
+   */
+  contextual(f: File, at: number, callee: string, slot: [number, number, number]): Value | null {
+    const [index, count, position] = slot;
+    const outcomes: (Value | null)[] = [];
+    for (const [owner, offset, listed, generics] of this.signatures(f, at, callee)) {
+      let params = paramsOf(listed);
+      if (params.length && owner.selfs.includes(params[0]![0])) params = params.slice(1);
+      const cut = params.findIndex((p) => p[2] === "...");
+      if (cut >= 0) params = params.slice(0, cut + 1);
+      const rest = params.length && params[params.length - 1]![2] === "..." ? params[params.length - 1]![1] : null;
+      const fixed = rest !== null ? params.slice(0, -1) : params;
+      const kind = index < fixed.length ? fixed[index]![1] : rest?.endsWith("[]") ? rest.slice(0, -2) : "";
+      if (kind && fixed.filter((p) => p[2] === "").length <= count && (count <= fixed.length || rest !== null)) {
+        const names: Names = new Map(paramsOf(generics, " extends ").map(([name]) => [name, null]));
+        const found = this.hook(owner, offset, kind, position, names, 0);
+        outcomes.push(found !== null ? ["obj", found] : null);
+      }
+    }
+    return outcomes.length && !outcomes.includes(null) ? this.agree(outcomes) : null;
+  }
+
+  /**
+   * Find the class a function type gives one of its parameters, through unions and type aliases.
+   *
+   * @param f (File): the file the type is written in.
+   * @param offset (number): where it is written.
+   * @param kind (string): the type as written.
+   * @param position (number): the parameter index, or -1 for the class the type itself names.
+   * @param names (Names): the type parameters in scope, each mapped to [text, file, offset, names] for the argument or
+   *   default it stands for, or null when that is not known.
+   * @param depth (number): the type-flow depth so far.
+   * @return (Sym | null): the class, or null when the type gives the parameter no one known class.
+   */
+  hook(f: File, offset: number, kind: string, position: number, names: Names, depth: number): Sym | null {
+    if (position < 0) {
+      const desc = cleanType(kind);
+      const name = desc.startsWith("type:") && depth <= DEPTH ? desc.slice(5) : "";
+      const mapped = names.get(name) ?? null;
+      if (names.has(name) || !name) {
+        return mapped !== null ? this.hook(mapped[1], mapped[2], mapped[0], -1, mapped[3], depth + 1) : null;
+      }
+      const found = this.type(f, offset, name);
+      return found !== null ? found[0] : null;
+    }
+    let t = pyStrip(kind);
+    while (t.startsWith("(") && closeOf(t.replaceAll("=>", ARROW), 0) === t.length - 1) t = pyStrip(t.slice(1, -1));
+    const params = signatureOf(t);
+    if (depth > DEPTH || params !== null) {
+      const held = params && position < params.length && params[position]![2] !== "..." ? params[position]! : null;
+      return held !== null ? this.hook(f, offset, held[1], -1, names, depth + 1) : null;
+    }
+    const parts = splitTop(t.replaceAll("=>", ARROW), "|")
+      .filter((p) => !NULLS.has(p))
+      .map((p) => p.replaceAll(ARROW, "=>"));
+    if (parts.length !== 1 || parts[0] !== t) {
+      const outcomes = parts.map((p) => this.hook(f, offset, p, position, names, depth + 1));
+      return outcomes.length && outcomes[0] !== null && outcomes.every((o) => o === outcomes[0]) ? outcomes[0]! : null;
+    }
+    const found = REFERENCE.exec(t);
+    const mapped = found !== null ? (names.get(found[1]!) ?? null) : null;
+    if (found === null || names.has(found[1]!)) {
+      return mapped !== null ? this.hook(mapped[1], mapped[2], mapped[0], position, mapped[3], depth + 1) : null;
+    }
+    const path = this.path(f, offset, found[1]!.split("."), true);
+    const sym = path !== null && path[0][0] === "sym" ? path[0][1] : null;
+    if (sym === null || sym.alias === null) return null;
+    const alias = sym.alias;
+    const given = found[2] ? splitTop(found[2], ",") : [];
+    const inner: Names = new Map();
+    paramsOf(alias.name, " extends ").forEach(([name, , , fallback], i) => {
+      inner.set(name, i < given.length ? [given[i]!, f, offset, names] : null);
+      if (i >= given.length && fallback) inner.set(name, [fallback, sym.file, alias.span.start, inner]);
+    });
+    return this.hook(sym.file, alias.span.start, alias.value, position, inner, depth + 1);
+  }
+
+  /**
    * What a function returns: its declared return type, or the one type its return statements agree on.
    *
    * @param sym (Sym): the function.
    * @param depth (number): the type-flow depth so far.
-   * @return (Value | null): ["obj", class] or ["elems", class], or null.
+   * @return (Value | null): ["obj", class], ["elems", class], ["type", class], or ["shape", function] for an object or
+   *   tuple type it spells out, or null.
    */
   returnsOf(sym: Sym, depth: number): Value | null {
     const key = `returns\0${sym.id}`;
@@ -1292,10 +1574,12 @@ class Resolver {
     if (this.active.has(key) || depth > DEPTH) return null;
     this.active.add(key);
     const f = sym.file;
-    let result = sym.returns
+    let result: Value | null = sym.returns
       ? this.evaluate(f, sym.decl.span.start, sym.returns, depth + 1)
-      : this.agree(sym.results.map((b) => this.evaluate(f, b.span.start, b.value, depth + 1)));
-    result = result !== null && (result[0] === "obj" || result[0] === "elems") ? result : null;
+      : sym.shape.size
+        ? ["shape", sym]
+        : this.agree(sym.results.map((b) => this.evaluate(f, b.span.start, b.value, depth + 1)));
+    result = result !== null && ["obj", "elems", "type", "shape"].includes(result[0]) ? result : null;
     this.active.delete(key);
     this.cache.set(key, result);
     return result;
@@ -1351,14 +1635,14 @@ class Resolver {
     for (const seg of segs.slice(1)) {
       if (current === null || !["obj", "mod", "sym"].includes(current[0])) return null;
       if (current[0] === "obj") {
-        current = this.field(current[1], seg, depth + 1);
+        current = this.part(current, seg, depth + 1);
         continue;
       }
       current = this.step(current, seg);
       if (current !== null && current[0] === "var") current = this.variable(current[1][0], current[1][1], depth + 1);
     }
     if (current !== null && current[0] === "sym" && TYPE_KINDS.has(current[1].kind)) return ["type", current[1]];
-    return current !== null && current[0] !== "elems" ? current : null;
+    return current !== null && current[0] !== "elems" && current[0] !== "shape" ? current : null;
   }
 
   /**

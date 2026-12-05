@@ -10,6 +10,9 @@
 (assignment left: (identifier) @local.definition type: (type)? @local.type right: (_)? @local.value)
 (assignment left: (identifier) @local.definition right: (await (_) @local.value))
 (named_expression name: (identifier) @local.definition value: (_) @local.value)
+((assignment left: (identifier) @local.definition right: (call function: [(identifier) (attribute)] @_cast
+  arguments: (argument_list . [(identifier) (attribute) (string)] @local.type)))
+  (#match? @_cast "^(typing[.])?cast$"))
 (assignment left: (identifier) @local.definition right: (conditional_expression . (_) @local.value))
 (assignment left: (identifier) @local.definition right: (conditional_expression (_) @local.value .))
 (class_definition body: (block (expression_statement
@@ -33,9 +36,14 @@
   (#eq? @_typing "TYPE_CHECKING"))
 
 (function_definition return_type: (type) @local.return) @local.owner
+(function_definition parameters: (parameters) @local.params) @local.owner
+(argument_list (lambda) @local.callback)
+(assignment left: [(pattern_list) (tuple_pattern) (list_pattern)] @local.destructure right: (_) @local.value)
+(assignment left: [(pattern_list) (tuple_pattern) (list_pattern)] @local.destructure right: (await (_) @local.value))
 (return_statement (_) @local.result)
 (class_definition superclasses: (argument_list [(identifier) (attribute)] @local.base))
 (class_definition superclasses: (argument_list (subscript value: [(identifier) (attribute)] @local.base)))
+(class_definition superclasses: (argument_list (call) @local.base))
 
 (import_statement name: (dotted_name) @import.module)
 (import_statement name: (aliased_import name: (dotted_name) @import.module alias: (identifier) @local.definition.import))

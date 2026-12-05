@@ -34,6 +34,7 @@ export function py(
     | "code_self"
     | "code_types"
     | "code_narrow"
+    | "code_callbacks"
     | "pinned_unicode"
     | "kuzu_statements"
     | "kuzu_cut_update"

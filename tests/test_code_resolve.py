@@ -11,6 +11,7 @@ RESOLVE = Path(__file__).parent / "fixtures" / "code-resolve"
 SELF = Path(__file__).parent / "fixtures" / "code-self"
 TYPES = Path(__file__).parent / "fixtures" / "code-types"
 NARROW = Path(__file__).parent / "fixtures" / "code-narrow"
+CALLBACKS = Path(__file__).parent / "fixtures" / "code-callbacks"
 NESTED = (
     "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
     "def run(helper, service):\n    service.save()\n    return helper()\n"
@@ -310,6 +311,43 @@ def test_type_checks_narrow_receivers_and_conditional_imports_resolve_only_when_
         ("CALLS", "function:ts/use.ts:nested", "method:ts/shapes.ts:square.side"): [17],
         ("CALLS", "function:ts/use.ts:route", "function:ts/shapes.ts:match"): [23],
         ("CONSTRUCTS", "function:ts/use.ts:looped", "class:ts/shapes.ts:shape"): [30],
+    }
+
+
+def test_callbacks_destructured_names_and_factory_bases_take_their_declared_types():
+    g = fresh_graph("code-callbacks")
+    run(g.code.index(str(CALLBACKS)))
+    found = {
+        (r.type, r.from_entity, r.to_entity): r.properties["lines"]
+        for r in relations(g)
+        if r.type in ("CALLS", "CONSTRUCTS", "EXTENDS") and r.from_entity.split(":")[1] in ("py/app.py", "ts/app.ts")
+    }
+    assert found == {
+        ("EXTENDS", "class:py/app.py:mixed", "class:py/core.py:base"): [4],
+        ("CALLS", "class:py/app.py:mixed", "function:py/core.py:make_base"): [4],
+        ("CALLS", "method:py/app.py:mixed.run", "method:py/core.py:base.ping"): [6],
+        ("CALLS", "function:py/app.py:use", "method:py/core.py:app.get"): [10],
+        ("CALLS", "function:py/app.py:use", "method:py/core.py:context.render"): [10, 13, 16],
+        ("CALLS", "function:py/app.py:use", "function:py/core.py:pair"): [12, 15],
+        ("CALLS", "function:py/app.py:use", "method:py/core.py:base.ping"): [14],
+        ("CALLS", "function:py/app.py:extra", "function:py/core.py:either"): [20],
+        ("CALLS", "function:py/app.py:extra", "function:py/core.py:register"): [22],
+        ("EXTENDS", "class:ts/app.ts:stamp", "class:ts/core.ts:base"): [7],
+        ("EXTENDS", "class:ts/app.ts:kept", "class:ts/core.ts:base"): [9],
+        ("CALLS", "class:ts/app.ts:stamp", "function:ts/core.ts:stamped"): [7],
+        ("CALLS", "class:ts/app.ts:kept", "function:ts/core.ts:plain"): [9],
+        ("CALLS", "function:ts/app.ts:use", "function:ts/core.ts:on"): [12],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/core.ts:context.render"): [12, 13, 14, 17, 20],
+        ("CALLS", "function:ts/app.ts:use", "function:ts/core.ts:generic"): [15],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/core.ts:base"): [15],
+        ("CALLS", "function:ts/app.ts:use", "function:ts/core.ts:parse"): [16],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/core.ts:base.ping"): [18, 21, 23, 24],
+        ("CALLS", "function:ts/app.ts:use", "function:ts/core.ts:list"): [19],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/core.ts:stamped.stamp"): [22],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/app.ts:stamp"): [22, 24],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/app.ts:kept"): [23],
+        ("CALLS", "function:ts/app.ts:extra", "function:ts/core.ts:res"): [28],
+        ("CALLS", "function:ts/app.ts:extra", "function:ts/core.ts:pairs"): [30],
     }
 
 

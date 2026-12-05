@@ -11,12 +11,13 @@ from typing import Any
 from ..models import CodeNotice
 from ._languages import DATA, LANGUAGES, tables
 from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Request, Route, SourceFile, Span
-from ._resolve import clean_type
+from ._resolve import clean_type, shape_type
 
 __all__ = ["available", "parse_file"]
 
 _EXITS = frozenset({"return_statement", "raise_statement", "throw_statement", "continue_statement", "break_statement"})
 _BLOCKS = ("block", "statement_block")
+_SPREADS = ("spread_element", "list_splat", "dictionary_splat", "keyword_argument")
 _LIMITS = DATA["excerpts"]
 _METHOD_OWNERS = frozenset(DATA["method_owners"])
 _NAME_TYPES = ("identifier", "simple_identifier", "type_identifier", "word", "object_reference")
@@ -483,11 +484,15 @@ def _describe(t: dict[str, Any], node: Any, text: _Text, called: Any) -> str:
     @param node (Any): the expression node.
     @param text (_Text): the file text.
     @param called (Any): a function that returns a call node's callee text.
-    @return (str): "call:<callee>", "copy:<name>", "path:<a.b>", or "" when nothing is known.
+    @return (str): "call:<callee>", "copy:<name>", "path:<a.b>", "extends:<name>" for a class expression, or "" when
+        nothing is known.
     """
     if node.type in t["calls"]:
         callee = called(node)
         return "call:" + callee if callee else ""
+    if node.type == "class":
+        found = re.match(r"(?a)class(?:\s+[A-Za-z_$][\w$]*)?\s+extends\s+([A-Za-z_$][\w$]*)\s*\{", text.node(node))
+        return "extends:" + found.group(1) if found else ""
     value = _clean(text.node(node), _LIMITS["callee"])
     if _NAME.match(value):
         return "copy:" + value
@@ -669,6 +674,69 @@ def _guarded(check: Any, text: _Text) -> Span | None:
     return Span(after.start, block.end, after.line, after.column, block.end_line, block.end_column)
 
 
+def _callbacks(t: dict[str, Any], node: Any, text: _Text, called: Any) -> list[Binding]:
+    """Bind a callback argument's untyped parameters as "arg:<arg>:<args>:<param>:<call offset>:<callee>".
+
+    @param t (dict[str, Any]): the language tables.
+    @param node (Any): the arrow function, function expression, or lambda.
+    @param text (_Text): the file text.
+    @param called (Any): a function that returns a call node's callee text.
+    @return (list[Binding]): the parameter bindings, empty when the call spreads or names its arguments.
+    """
+    call = node.parent.parent
+    items = [c for c in node.parent.named_children if c.type != "comment"]
+    callee = _describe(t, call, text, called) if call is not None and call.type in t["calls"] else ""
+    params = node.child_by_field_name("parameters") or node.child_by_field_name("parameter")
+    if not callee or params is None or any(c.type in _SPREADS for c in items):
+        return []
+    head = f"arg:{[c.id for c in items].index(node.id)}:{len(items)}:"
+    out: list[Binding] = []
+    listed = [params] if params.type == "identifier" else [c for c in params.named_children if c.type != "comment"]
+    for k, param in enumerate(listed):
+        name = param.child_by_field_name("pattern") or param.child_by_field_name("name") or param
+        if name.type in ("rest_pattern", "list_splat_pattern", "dictionary_splat_pattern"):
+            break
+        if name.type == "identifier" and param.child_by_field_name("type") is None:
+            desc = f"{head}{k}:{text.span(call).start}:{callee[5:]}"
+            out.append(Binding("var", text.node(name), desc, text.span(name)))
+    return out
+
+
+def _destructured(t: dict[str, Any], node: Any, value: Any, text: _Text, called: Any) -> list[Binding]:
+    """Bind the names a pattern takes apart as "part:<property or position>:<source>".
+
+    @param t (dict[str, Any]): the language tables.
+    @param node (Any): the pattern.
+    @param value (Any): the expression it takes apart.
+    @param text (_Text): the file text.
+    @param called (Any): a function that returns a call node's callee text.
+    @return (list[Binding]): the bindings, empty when nothing is known about the source.
+    """
+    source = _describe(t, value, text, called)
+    out: list[Binding] = []
+    index = 0
+    for child in node.children if source else []:
+        key = name = None
+        if child.type == ",":
+            index += 1
+        elif child.type in ("rest_pattern", "list_splat_pattern"):
+            break
+        elif child.type == "identifier":
+            key, name = str(index), child
+        elif child.type == "shorthand_property_identifier_pattern":
+            key, name = text.node(child), child
+        elif child.type == "object_assignment_pattern":
+            left = child.child_by_field_name("left")
+            key, name = text.node(left), left if left.type == "shorthand_property_identifier_pattern" else None
+        elif child.type == "pair_pattern":
+            label, held = child.child_by_field_name("key"), child.child_by_field_name("value")
+            if label.type == "property_identifier" and held.type == "identifier":
+                key, name = text.node(label), held
+        if name is not None:
+            out.append(Binding("var", text.node(name), f"part:{key}:{source}", text.span(name)))
+    return out
+
+
 def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model: FileModel, called: Any) -> None:
     """Run a language's resolution queries over a file and keep its scopes, bindings, imports, and bases.
 
@@ -754,8 +822,22 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         index = decls.get((text.span(owner).start, text.span(owner).end)) if owner is not None else None
         returned = one("local.return")
         returns = clean_type(text.node(returned)) if returned is not None else ""
-        if returns and index is not None:
+        shape = shape_type(text.node(returned)) if returned is not None and index is not None else []
+        out.extend(Binding("shape", key, desc, text.span(returned), index) for key, desc in shape)
+        if returns and index is not None and not shape:
             out.append(Binding("return", "", returns, text.span(returned), index))
+        generics = one("local.generics")
+        for key, kind in (("local.params", "sig"), ("local.alias", "alias")):
+            node = one(key)
+            if node is not None and index is not None:
+                bound = text.node(generics) if generics is not None else ""
+                out.append(Binding(kind, bound, text.node(node), text.span(node), index))
+        callback = one("local.callback")
+        if callback is not None:
+            out.extend(_callbacks(t, callback, text, called))
+        pattern = one("local.destructure")
+        if pattern is not None:
+            out.extend(_destructured(t, pattern, one("local.value"), text, called))
         base = one("local.base")
         if (
             base is None
@@ -768,6 +850,10 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             held = clean_type(text.node(owner)) if owner is not None and index is None else ""
             if named.startswith("type:"):
                 out.append(Binding("base", named[5:], held[5:], text.span(base), index))
+            elif base.type in t["calls"] and base.child_by_field_name("arguments") is not None:
+                args = [c for c in base.child_by_field_name("arguments").named_children if c.type != "comment"]
+                names = ",".join(text.node(c) if c.type == "identifier" else "" for c in args)
+                out.append(Binding("base", names, _describe(t, base, text, called), text.span(base), index))
         result = one("local.result")
         if result is not None:
             out.append(Binding("result", "", _describe(t, result, text, called), text.span(result)))

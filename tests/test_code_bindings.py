@@ -30,7 +30,8 @@ def test_python_bindings_hold_imports_bases_fields_types_and_returns():
     text += "    def m(self, s: Service) -> list[Item]:\n        self.x = make()\n        for i in items:\n"
     text += "            pass\n        with open(p) as fh:\n            return s.go()\n"
     assert bindings("python", "m.py", text) == (
-        "import c .a#b 1, star - x 2, base Base - 3, field n type:int 4, var n type:int 4, var self - 5, "
+        "import c .a#b 1, star - x 2, base Base - 3, field n type:int 4, var n type:int 4, "
+        "sig - (self, s: Service) 5 1, var self - 5, "
         "var s type:Service 5, return - elems:Item 5 1, field x call:make 6, loop i copy:items 7, "
         "enter fh call:open 9, result - call:s.go 10"
     )
@@ -41,6 +42,7 @@ def test_typescript_bindings_hold_imports_reexports_heritage_and_declared_return
     text += "  m(o?: Opt): Promise<R> { this.z = o.n; return run(o); }\n}\nexport default K;\n"
     assert bindings("typescript", "m.ts", text) == (
         "import d ./b#default 1, import e ./b#b 1, reexport - - 2, star - ./all 2, base Base - 3, base I - 3, "
+        "sig - (o?: Opt) 4 1, "
         "var o - 4, var o - 4, var o type:Opt 4, return - type:R 4 1, field z path:o.n 4, result - call:run 4, "
         "default K - 6"
     )

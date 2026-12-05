@@ -10,7 +10,7 @@ from typing import Any
 from ._languages import tables
 from ._model import Binding, Declaration, FileModel, ProjectModel, Request, ResolvedEdge
 
-__all__ = ["CONFIG_FILES", "clean_type", "resolve"]
+__all__ = ["CONFIG_FILES", "clean_type", "resolve", "shape_type"]
 
 CONFIG_FILES = ("tsconfig.json", "jsconfig.json", "package.json", "go.mod", "Cargo.toml")
 TYPE_KINDS = frozenset({"class", "struct", "interface", "enum", "type"})
@@ -29,6 +29,12 @@ _ELEMS = re.compile(
 _SPACES = re.compile(r"(?a)\s+")
 _NULLS = frozenset({"None", "null", "undefined", "nil"})
 _SLOT = re.compile(r"(?a)\{\w+\}")
+_CLASS = re.compile(r"(?a)^(?:typeof\s+([\w$.]+)|(?:typing\.)?(?:type|Type)\s*\[\s*([\w$.]+)\s*\])$")
+_TUPLE = re.compile(r"(?a)^(?:typing\.)?(?:tuple|Tuple)\s*\[(.*)\]$", re.S)
+_MEMBER = re.compile(r"(?a)^(?:readonly\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\??\s*:(.*)$", re.S)
+_CALLABLE = re.compile(r"(?a)^(?:typing\.|collections\.abc\.)?Callable\s*\[\s*\[(.*)\]\s*,.*\]$", re.S)
+_REFERENCE = re.compile(r"(?a)^([A-Za-z_$][A-Za-z0-9_$.]*)\s*(?:<(.*)>)?$", re.S)
+_ARROW = "\x01\x02"
 
 
 def _split_top(text: str, sep: str) -> list[str]:
@@ -56,7 +62,8 @@ def clean_type(text: str) -> str:
     """Reduce a written type to the class it names: "type:Name", or "elems:Name" for a collection of it.
 
     @param text (str): the type as written, with an optional leading ":" or "->".
-    @return (str): the descriptor, or "" when the text names no single type.
+    @return (str): the descriptor, "class:Name" for the class object itself, or "" when the text names no single
+        type.
     """
     t = text.strip()
     for _ in range(8):
@@ -70,6 +77,9 @@ def clean_type(text: str) -> str:
         t = found.group(1).strip() if found else t
         if t == before:
             break
+    found = _CLASS.match(t)
+    if found:
+        return "class:" + (found.group(1) or found.group(2))
     kind = "type"
     found = _ELEMS.match(t)
     if found:
@@ -87,6 +97,87 @@ def clean_type(text: str) -> str:
     if not _TYPE.match(t) or t in ("var", "auto", "dynamic", "_", "Final", "typing.Final", "ClassVar"):
         return ""
     return kind + ":" + t
+
+
+def _close(text: str, start: int) -> int:
+    """Find the bracket that closes the one at an index.
+
+    @param text (str): the text, with arrows hidden.
+    @param start (int): the index of the opening bracket.
+    @return (int): the index of the closing bracket, or -1.
+    """
+    depth = 0
+    for i in range(start, len(text)):
+        depth += 1 if text[i] in "[<({" else -1 if text[i] in "]>)}" else 0
+        if depth == 0:
+            return i
+    return -1
+
+
+def _params(text: str, sep: str = ":") -> list[tuple[str, str, str, str]]:
+    """Split a written parameter or type parameter list into names, types or bounds, markers, and defaults.
+
+    @param text (str): the list, with or without its parentheses or angle brackets.
+    @param sep (str): ":" for parameters, " extends " for type parameters.
+    @return (list[tuple[str, str, str, str]]): each name, type, marker ("?" optional, "..." rest), and default.
+    """
+    inner = text.strip().replace("=>", _ARROW)
+    inner = inner[1:-1] if inner[:1] in "(<" and inner and _close(inner, 0) == len(inner) - 1 else inner
+    out: list[tuple[str, str, str, str]] = []
+    for part in _split_top(inner, ","):
+        head = [p.replace(_ARROW, "=>") for p in _split_top(part, "=")]
+        name, _, kind = head[0].partition(sep)
+        name = name.strip()
+        mark = "..." if name.startswith(("...", "*")) else "?" if name.endswith("?") or len(head) > 1 else ""
+        if part and name not in ("/", "this"):
+            out.append((name.strip(".*?"), kind.strip(), mark, head[1] if len(head) > 1 else ""))
+    return out
+
+
+def _signature(text: str) -> list[tuple[str, str, str, str]] | None:
+    """The parameters of a written function type, such as "(c: Context) => R" or "Callable[[Context], R]".
+
+    @param text (str): the type.
+    @return (list[tuple[str, str, str, str]] | None): the parameters, or None when it is not a function type.
+    """
+    found = _CALLABLE.match(text)
+    if found:
+        return [("", p, "", "") for p in _split_top(found.group(1), ",") if p]
+    t = re.sub(r"(?a)^(?:abstract\s+)?new\s+", "", text.replace("=>", _ARROW))
+    if t.startswith("<"):
+        t = t[_close(t, 0) + 1 :].strip()
+    close = _close(t, 0) if t.startswith("(") else -1
+    if close < 0 or not t[close + 1 :].strip().startswith(_ARROW):
+        return None
+    return _params(t[: close + 1].replace(_ARROW, "=>"))
+
+
+def shape_type(text: str) -> list[tuple[str, str]]:
+    """Read the fields an object or tuple type spells out: each property's or position's type descriptor.
+
+    @param text (str): the type as written, with an optional leading ":" or "->".
+    @return (list[tuple[str, str]]): (property name or position, descriptor) pairs for the fields that name a type.
+    """
+    t = text.strip().removeprefix("->").removeprefix(":").strip()
+    parts = [p for p in _split_top(t, "|") if p not in _NULLS]
+    found = _WRAPPERS.match(parts[0]) if len(parts) == 1 else None
+    parts = [p for p in _split_top(found.group(1).strip(), "|") if p not in _NULLS] if found else parts
+    if len(parts) != 1:
+        return []
+    t = parts[0]
+    found = _TUPLE.match(t)
+    if _close(t.replace("=>", _ARROW), t.index("[") if found else 0) != len(t) - 1:
+        return []
+    if found or (t.startswith("[") and t.endswith("]")):
+        items = _split_top(found.group(1) if found else t[1:-1], ",")
+        pairs = [] if "..." in items else [(str(i), item) for i, item in enumerate(items)]
+    elif t.startswith("{") and t.endswith("}"):
+        pieces = [p for member in _split_top(t[1:-1].replace("=>", _ARROW), ";") for p in _split_top(member, ",")]
+        held = [_MEMBER.match(p) for p in pieces]
+        pairs = [(m.group(1), m.group(2).replace(_ARROW, "=>")) for m in held if m is not None]
+    else:
+        return []
+    return [(key, desc) for key, desc in ((k, clean_type(v)) for k, v in pairs) if desc]
 
 
 def _norm(path: str) -> str:
@@ -175,6 +266,10 @@ class _Sym:
         self.bases: list[tuple[_File, Binding]] = []
         self.returns = ""
         self.results: list[Binding] = []
+        self.sigs: list[Binding] = []
+        self.alias: Binding | None = None
+        self.shape: dict[str, str] = {}
+        self.mixed: dict[str, _Sym] = {}
 
 
 class _Scope:
@@ -302,6 +397,12 @@ class _Resolver:
                 (f.narrows if b.kind == "narrow" else f.typing).append(b)
             elif b.kind == "return" and b.owner is not None:
                 f.syms[b.owner].returns = b.value
+            elif b.kind == "sig" and b.owner is not None:
+                f.syms[b.owner].sigs.append(b)
+            elif b.kind == "alias" and b.owner is not None:
+                f.syms[b.owner].alias = b
+            elif b.kind == "shape" and b.owner is not None:
+                f.syms[b.owner].shape[b.name] = b.value
             elif b.kind == "result":
                 sym = self._decl_at(f, b.span.start)
                 while sym is not None and sym.kind not in FUNC_KINDS:
@@ -806,12 +907,37 @@ class _Resolver:
         self.active.add(key)
         out: list[tuple[_Sym, _File, Binding, str]] = []
         for f, b in cls.bases:
-            found = self._type(f, b.span.start, b.name)
+            found = self._factory(cls, f, b) if b.value.startswith("call:") else self._type(f, b.span.start, b.name)
             if found is not None and found[0] is not cls and all(found[0] is not o[0] for o in out):
                 out.append((found[0], f, b, found[1]))
         self.active.discard(key)
         self.cache[key] = out
         return out
+
+    def _factory(self, cls: _Sym, f: _File, b: Binding) -> tuple[_Sym, str] | None:
+        """Resolve a base written as a factory call to the class it returns or the argument its class extends.
+
+        @param cls (_Sym): the type that names the base.
+        @param f (_File): the file the base is written in.
+        @param b (Binding): the base, whose value is "call:<callee>" and whose name lists the plain-name arguments.
+        @return (tuple[_Sym, str] | None): the base class and how the factory was found, or None.
+        """
+        target = self._resolve(f, b.span.start, b.value[5:])
+        fn = target[0] if target is not None and target[0].kind in FUNC_KINDS else None
+        if fn is None or fn.returns.startswith("class:"):
+            found = self._type(fn.file, fn.decl.span.start, fn.returns[6:]) if fn is not None else None
+            return (found[0], target[1]) if found is not None and target is not None else None
+        made = fn.results[0] if len(fn.results) == 1 and fn.results[0].value.startswith("extends:") else None
+        names = [p[0] for p in _params(fn.sigs[0].value)] if made is not None and fn.sigs else []
+        args = b.name.split(",")
+        at = names.index(made.value[8:]) if made is not None and made.value[8:] in names else len(args)
+        found = self._type(f, b.span.start, args[at]) if at < len(args) and args[at] else None
+        if found is None or made is None or target is None:
+            return None
+        for sym in fn.file.syms:
+            if sym.parent is fn and sym.kind == "method" and made.span.start <= sym.decl.span.start < made.span.end:
+                cls.mixed[sym.name] = sym
+        return found[0], target[1]
 
     def _supers(self, cls: _Sym) -> list[_Sym]:
         """List the bases a super call in a type reaches: every base for an interface, else its non-interface bases.
@@ -837,10 +963,11 @@ class _Resolver:
             if current in seen:
                 continue
             seen.append(current)
-            member = current.members.get(name)
+            bases = self._bases(current)
+            member = current.members.get(name) or current.mixed.get(name)
             if member is not None and (static is None or member.decl.signature.startswith("static ") == static):
                 return member
-            pending.extend(base[0] for base in self._bases(current))
+            pending.extend(base[0] for base in bases)
         return None
 
     def _method(self, cls: _Sym, name: str) -> _Sym | None:
@@ -857,7 +984,8 @@ class _Resolver:
             if current in seen:
                 continue
             seen.append(current)
-            member = current.members.get(name)
+            bases = self._bases(current)
+            member = current.members.get(name) or current.mixed.get(name)
             if member is not None:
                 return member
             held = current.fields.get(name)
@@ -865,7 +993,7 @@ class _Resolver:
                 outcomes = [self._eval(f, b.span.start, b.value, 1) for f, b in held]
                 found = self._declared([b for _, b in held], outcomes) or self._agree(outcomes)
                 return found[1] if found is not None and found[0] == "sym" and found[1].kind in FUNC_KINDS else None
-            pending.extend(base[0] for base in self._bases(current))
+            pending.extend(base[0] for base in bases)
         return None
 
     def _assigned(self, cls: _Sym, name: str) -> bool:
@@ -1007,7 +1135,7 @@ class _Resolver:
 
         @param f (_File): the file.
         @param offset (int): where it is written.
-        @param desc (str): "type:", "elems:", "call:", "copy:", or "path:" with its text.
+        @param desc (str): "type:", "elems:", "class:", "call:", "copy:", "path:", "part:", or "arg:" with its text.
         @param depth (int): the type-flow depth so far.
         @return (tuple[str, Any] | None): ("obj", class), ("elems", class), ("sym", declaration), ("mod", module),
             or None.
@@ -1015,9 +1143,15 @@ class _Resolver:
         if depth > _DEPTH or not desc:
             return None
         kind, _, text = desc.partition(":")
-        if kind in ("type", "elems"):
+        if kind in ("type", "elems", "class"):
             found = self._type(f, offset, text)
-            return (("obj" if kind == "type" else "elems"), found[0]) if found is not None else None
+            return ({"type": "obj", "elems": "elems", "class": "type"}[kind], found[0]) if found is not None else None
+        if kind == "part":
+            key, _, source = text.partition(":")
+            return self._part(self._eval(f, offset, source, depth + 1), key, depth + 1)
+        if kind == "arg":
+            index, count, position, at, callee = text.split(":", 4)
+            return self._contextual(f, int(at), callee, (int(index), int(count), int(position)))
         if kind == "call":
             target = self._resolve(f, offset, text, depth + 1)
             if target is None:
@@ -1028,7 +1162,7 @@ class _Resolver:
         if kind == "copy" and text in f.selfs:
             cls = self._class_at(f, offset)
             return ("obj", cls) if cls is not None else None
-        segs = self._segments(f, text)
+        segs = self._segments(f, text) if kind in ("copy", "path") else []
         if not segs:
             return None
         if kind == "copy":
@@ -1053,12 +1187,121 @@ class _Resolver:
             receiver = ("sym", receiver[1])
         return self._step(receiver, segs[-1]) if receiver is not None else None
 
+    def _part(self, source: tuple[str, Any] | None, key: str, depth: int) -> tuple[str, Any] | None:
+        """Find what one property or position of a value holds, through a spelled-out type or a class attribute.
+
+        @param source (tuple[str, Any] | None): the value.
+        @param key (str): the property name, or the position as digits.
+        @param depth (int): the type-flow depth so far.
+        @return (tuple[str, Any] | None): ("obj", class) or ("elems", class), or None.
+        """
+        if source is None or source[0] not in ("obj", "elems", "shape"):
+            return None
+        kind, sym = source
+        if kind == "elems":
+            return ("obj", sym) if key.isdigit() else None
+        if key in sym.shape:
+            found = self._eval(sym.file, sym.decl.span.start, sym.shape[key], depth)
+            return found if found is not None and found[0] in ("obj", "elems") else None
+        return self._field(sym, key, depth) if kind == "obj" and not key.isdigit() else None
+
+    def _signatures(self, f: _File, at: int, callee: str) -> list[tuple[_File, int, str, str]]:
+        """List the parameter lists a call reaches: each overload it names, or its attribute's call signatures.
+
+        @param f (_File): the file.
+        @param at (int): where the call is.
+        @param callee (str): the callee as written.
+        @return (list[tuple[_File, int, str, str]]): (file, offset, parameter list, type parameter list) for each.
+        """
+        target = self._resolve(f, at, callee)
+        sym = target[0] if target is not None else None
+        if sym is not None and sym.kind in TYPE_KINDS:
+            sym = self._find(sym, "__init__") or self._find(sym, "constructor")
+        if sym is None:
+            held = self._eval(f, at, "path:" + callee, 0) if len(self._segments(f, callee)) > 1 else None
+            sym = held[1] if held is not None and held[0] == "obj" and held[1].kind == "interface" else None
+            return [(sym.file, b.span.start, b.value, b.name) for b in sym.sigs] if sym is not None else []
+        group = [s for s in sym.file.syms if s.name == sym.name and s.parent is sym.parent and s.kind == sym.kind]
+        return [(s.file, b.span.start, b.value, b.name) for s in group if s.kind in FUNC_KINDS for b in s.sigs]
+
+    def _contextual(self, f: _File, at: int, callee: str, slot: tuple[int, int, int]) -> tuple[str, Any] | None:
+        """Type a callback's parameter by the function type every fitting overload of the callee declares for it.
+
+        @param f (_File): the file.
+        @param at (int): where the call is.
+        @param callee (str): the callee as written.
+        @param slot (tuple[int, int, int]): the callback's argument index, the argument count, and the parameter index.
+        @return (tuple[str, Any] | None): ("obj", class), or None.
+        """
+        index, count, position = slot
+        outcomes = []
+        for owner, offset, listed, generics in self._signatures(f, at, callee):
+            params = _params(listed)
+            params = params[1:] if params and params[0][0] in owner.selfs else params
+            params = params[: next((i + 1 for i, p in enumerate(params) if p[2] == "..."), len(params))]
+            rest = params[-1][1] if params and params[-1][2] == "..." else None
+            fixed = params[:-1] if rest is not None else params
+            kind = fixed[index][1] if index < len(fixed) else rest[:-2] if rest and rest.endswith("[]") else ""
+            if kind and len([p for p in fixed if p[2] == ""]) <= count and (count <= len(fixed) or rest is not None):
+                names = dict.fromkeys(p[0] for p in _params(generics, " extends "))
+                found = self._hook(owner, offset, kind, position, names, 0)
+                outcomes.append(("obj", found) if found is not None else None)
+        return self._agree(outcomes) if outcomes and None not in outcomes else None
+
+    def _hook(self, f: _File, offset: int, kind: str, position: int, names: dict[str, Any], depth: int) -> Any:
+        """Find the class a function type gives one of its parameters, through unions and type aliases.
+
+        @param f (_File): the file the type is written in.
+        @param offset (int): where it is written.
+        @param kind (str): the type as written.
+        @param position (int): the parameter index, or -1 for the class the type itself names.
+        @param names (dict[str, Any]): the type parameters in scope, each mapped to (text, file, offset, names) for
+            the argument or default it stands for, or None when that is not known.
+        @param depth (int): the type-flow depth so far.
+        @return (Any): the class, or None when the type gives the parameter no one known class.
+        """
+        if position < 0:
+            desc = clean_type(kind)
+            name = desc[5:] if desc.startswith("type:") and depth <= _DEPTH else ""
+            mapped = names.get(name)
+            if name in names or not name:
+                return self._hook(mapped[1], mapped[2], mapped[0], -1, mapped[3], depth + 1) if mapped else None
+            found = self._type(f, offset, name)
+            return found[0] if found is not None else None
+        t = kind.strip()
+        while t.startswith("(") and _close(t.replace("=>", _ARROW), 0) == len(t) - 1:
+            t = t[1:-1].strip()
+        params = _signature(t)
+        if depth > _DEPTH or params is not None:
+            held = params[position] if params and position < len(params) and params[position][2] != "..." else None
+            return self._hook(f, offset, held[1], -1, names, depth + 1) if held is not None else None
+        parts = [p.replace(_ARROW, "=>") for p in _split_top(t.replace("=>", _ARROW), "|") if p not in _NULLS]
+        if len(parts) != 1 or parts[0] != t:
+            outcomes = [self._hook(f, offset, p, position, names, depth + 1) for p in parts]
+            return outcomes[0] if outcomes and None not in outcomes and len(set(outcomes)) == 1 else None
+        found = _REFERENCE.match(t)
+        mapped = names.get(found.group(1)) if found is not None else None
+        if found is None or found.group(1) in names:
+            return self._hook(mapped[1], mapped[2], mapped[0], position, mapped[3], depth + 1) if mapped else None
+        path = self._path(f, offset, found.group(1).split("."), types=True)
+        sym = path[0][1] if path is not None and path[0][0] == "sym" else None
+        if sym is None or sym.alias is None:
+            return None
+        given = _split_top(found.group(2), ",") if found.group(2) else []
+        inner: dict[str, Any] = {}
+        for i, (name, _, _, default) in enumerate(_params(sym.alias.name, " extends ")):
+            inner[name] = (given[i], f, offset, names) if i < len(given) else None
+            if i >= len(given) and default:
+                inner[name] = (default, sym.file, sym.alias.span.start, inner)
+        return self._hook(sym.file, sym.alias.span.start, sym.alias.value, position, inner, depth + 1)
+
     def _returns(self, sym: _Sym, depth: int) -> tuple[str, Any] | None:
         """What a function returns: its declared return type, or the one type its return statements agree on.
 
         @param sym (_Sym): the function.
         @param depth (int): the type-flow depth so far.
-        @return (tuple[str, Any] | None): ("obj", class) or ("elems", class), or None.
+        @return (tuple[str, Any] | None): ("obj", class), ("elems", class), ("type", class), or ("shape", function)
+            for an object or tuple type it spells out, or None.
         """
         key = ("returns", sym.id)
         if key in self.cache:
@@ -1069,9 +1312,11 @@ class _Resolver:
         f = sym.file
         if sym.returns:
             result = self._eval(f, sym.decl.span.start, sym.returns, depth + 1)
+        elif sym.shape:
+            result = ("shape", sym)
         else:
             result = self._agree([self._eval(f, b.span.start, b.value, depth + 1) for b in sym.results])
-        result = result if result is not None and result[0] in ("obj", "elems") else None
+        result = result if result is not None and result[0] in ("obj", "elems", "type", "shape") else None
         self.active.discard(key)
         self.cache[key] = result
         return result
@@ -1120,14 +1365,14 @@ class _Resolver:
             if current is None or current[0] not in ("obj", "mod", "sym"):
                 return None
             if current[0] == "obj":
-                current = self._field(current[1], seg, depth + 1)
+                current = self._part(current, seg, depth + 1)
                 continue
             current = self._step(current, seg)
             if current is not None and current[0] == "var":
                 current = self._var(*current[1], depth + 1)
         if current is not None and current[0] == "sym" and current[1].kind in TYPE_KINDS:
             return "type", current[1]
-        return current if current is not None and current[0] != "elems" else None
+        return current if current is not None and current[0] not in ("elems", "shape") else None
 
     def _chain(self, f: _File, offset: int, callee: str, depth: int) -> tuple[_Sym, str] | None:
         """Resolve a callee whose receiver is another call's result, such as make().render.

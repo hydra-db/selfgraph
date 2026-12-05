@@ -25,3 +25,17 @@
 (class_heritage (extends_clause value: (_) @local.base))
 (class_heritage (implements_clause (_) @local.base))
 (interface_declaration (extends_type_clause type: (_) @local.base))
+(interface_declaration body: (interface_body
+  (property_signature name: (property_identifier) @local.definition.field type: (type_annotation) @local.type)))
+
+(function_declaration type_parameters: (_)? @local.generics parameters: (formal_parameters) @local.params) @local.owner
+(function_signature type_parameters: (_)? @local.generics parameters: (formal_parameters) @local.params) @local.owner
+(method_definition type_parameters: (_)? @local.generics parameters: (formal_parameters) @local.params) @local.owner
+(method_signature type_parameters: (_)? @local.generics parameters: (formal_parameters) @local.params) @local.owner
+(abstract_method_signature type_parameters: (_)? @local.generics parameters: (formal_parameters) @local.params) @local.owner
+(variable_declarator value: [
+  (arrow_function type_parameters: (_)? @local.generics parameters: (formal_parameters) @local.params)
+  (function_expression type_parameters: (_)? @local.generics parameters: (formal_parameters) @local.params)]) @local.owner
+(interface_declaration body: (interface_body
+  (call_signature type_parameters: (_)? @local.generics parameters: (formal_parameters) @local.params))) @local.owner
+(type_alias_declaration type_parameters: (_)? @local.generics value: (_) @local.alias) @local.owner

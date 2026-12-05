@@ -1479,6 +1479,7 @@ RESOLVE_FIXTURE = CODE_FIXTURE + "-resolve"
 ENDPOINTS_FIXTURE = CODE_FIXTURE + "-endpoints"
 TYPES_FIXTURE = CODE_FIXTURE + "-types"
 NARROW_FIXTURE = CODE_FIXTURE + "-narrow"
+CALLBACKS_FIXTURE = CODE_FIXTURE + "-callbacks"
 SELF_FIXTURE = [os.path.join(CODE_FIXTURE + "-self", name) for name in ("pkg", "web")]
 
 
@@ -5637,6 +5638,8 @@ async def main():
             result = await code_graph(graph, TYPES_FIXTURE)
         elif cmd == "code_narrow":
             result = await code_graph(graph, NARROW_FIXTURE)
+        elif cmd == "code_callbacks":
+            result = await code_graph(graph, CALLBACKS_FIXTURE)
         else:
             result = await write(graph) if cmd == "write" else await dump(graph, ns)
     finally:
