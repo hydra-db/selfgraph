@@ -2710,7 +2710,10 @@ async function pgReady(vertices = PG_VERTICES): Promise<{ store: PgHydraDBStore;
     const rows = PG_ROWS[table]!;
     if (query.includes("ILIKE")) {
       patterns.push([table, args[0] as string]);
-      const word = (args[0] as string).replace(/^%+|%+$/g, "").replaceAll("\\", "").toLowerCase();
+      const word = (args[0] as string)
+        .replace(/^%+|%+$/g, "")
+        .replaceAll("\\", "")
+        .toLowerCase();
       return rows.filter((r) => r[1]?.toLowerCase().includes(word)).map((r) => ({ k: r[0], n: r[1] }));
     }
     const keys = new Set((JSON.parse(args[0] as string) as unknown[]).map(String));

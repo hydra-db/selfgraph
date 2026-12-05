@@ -2239,7 +2239,9 @@ class _PgPool:
             return [{"nspname": "s", "readable": True, **row} for row in self.vertices]
         if "graph_edge_tables" in query:
             ends = {"source": "a", "source_label": "person", "target": "b", "target_label": "company"}
-            return [{"nspname": "s", "readable": True, "key": "id", "key_type": "bigint", **ends, **e} for e in PG_EDGES]
+            return [
+                {"nspname": "s", "readable": True, "key": "id", "key_type": "bigint", **ends, **e} for e in PG_EDGES
+            ]
         if "reachable_edges" in query:
             return [{"truncated": json.dumps(["max_edges"]), "items": json.dumps(PG_WALK)}]
         table = re.search(r'FROM "s"\."(\w+)"', query).group(1)
@@ -2313,7 +2315,11 @@ async def pg_store():
         "keys": keys,
         "found": found,
         "seed_patterns": seeded,
-        "neighbors": [near.truncated, sorted([n.entity.id for n in near.neighbors]), sorted(r.id for r in near.relations)],
+        "neighbors": [
+            near.truncated,
+            sorted([n.entity.id for n in near.neighbors]),
+            sorted(r.id for r in near.relations),
+        ],
         "relation": to_jsonable(await graph.relations.get("relation:works_at:10")),
         "readiness": readiness.model_dump(include={"ready", "reachable", "error"}),
         "draft": to_jsonable(await store.draft_schema()),
