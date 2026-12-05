@@ -335,6 +335,14 @@ describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
     expect((await g.entities.get("company:acme"))!.name).toBe("Acme");
     await owner(`ALTER TABLE ${name}.firms RENAME COLUMN name TO title`);
     expect((await g.entities.find("Acme")).map((m) => m.entity.id)).toEqual(["company:acme"]);
+    await owner(`ALTER TABLE ${name}.firms RENAME TO companies_v2`);
+    const store = g.store as unknown as {
+      entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Record<string, unknown>[]>;
+    };
+    const keys = (function* () {
+      yield "form:acme";
+    })();
+    expect((await store.entitiesMatching("default", keys)).map((p) => p.id)).toEqual(["company:acme"]);
   });
 
   it("reads in parallel after an edge table rename all read the registry again", async () => {

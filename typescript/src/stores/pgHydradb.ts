@@ -969,6 +969,28 @@ export class PgHydraDBStore implements GraphStore {
   declare deleteEdgesTouchingByType: GraphPrimitives["deleteEdgesTouchingByType"];
 }
 
+/**
+ * Turn a one-pass iterable, alone or as an object value, into an array, so a retried read gets the same input.
+ * @param value (unknown): a read argument.
+ * @return (unknown): the argument, with one-pass iterables read into arrays.
+ */
+function reusable(value: unknown): unknown {
+  const once = (v: unknown): unknown =>
+    v !== null &&
+    typeof v === "object" &&
+    !Array.isArray(v) &&
+    !(v instanceof Set) &&
+    !(v instanceof Map) &&
+    typeof (v as Iterator<unknown>).next === "function" &&
+    typeof (v as Iterable<unknown>)[Symbol.iterator] === "function"
+      ? [...(v as Iterable<unknown>)]
+      : v;
+  if (value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, once(v)]));
+  }
+  return once(value);
+}
+
 for (const method of READS.split(" ")) {
   const read = (PgHydraDBStore.prototype as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[
     method
@@ -982,14 +1004,14 @@ for (const method of READS.split(" ")) {
         reloading: Promise<void> | null;
         reload: () => Promise<void>;
       };
+      const input = args.map(reusable);
       try {
-        return await read.apply(this, args);
+        return await read.apply(this, input);
       } catch (exc) {
-        // A read that fails while another read reloads the registry joins that reload and tries again.
         if (!(exc instanceof StoreError) || (!store.changed && store.reloading === null)) throw exc;
       }
       await store.reload();
-      return read.apply(this, args);
+      return read.apply(this, input);
     },
   });
 }
