@@ -9,6 +9,7 @@ import {
 import { activeStores, activeWriteWarnings } from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
 import { sleep } from "./internal/time.js";
+import { type LLMTasks, taskCap } from "./llm/tasks.js";
 import type { InsertWarning } from "./models.js";
 import { type RelationCap, type SchemaCheck, withClaims } from "./ops.js";
 import type { Embedder, GraphPrimitives, GraphStore, LLMClient, Reranker } from "./protocols.js";
@@ -30,10 +31,12 @@ const CLOSED_MESSAGE = "this SelfGraph is closed; create a new SelfGraph to keep
 
 export interface TierSetup {
   llm: LLMClient | null;
+  llm_tasks: LLMTasks;
   max_tier: Level;
   seeds: SeedTier;
   strategy: string;
   embedder: Embedder | null;
+  rerank_embedder: Embedder | null;
   embeddings: Map<string, readonly [string, number[]]>;
   rerank: RerankTier | "custom";
   reranker: Reranker | null;
@@ -116,10 +119,12 @@ export class GraphAccess {
     readonly contradiction: ContradictionMode = "warn",
     readonly tiers: TierSetup = {
       llm: null,
+      llm_tasks: {},
       max_tier: "max",
       seeds: "bm25",
       strategy: "bfs",
       embedder: null,
+      rerank_embedder: null,
       embeddings: new Map(),
       rerank: "off",
       reranker: null,
@@ -169,7 +174,11 @@ export class GraphAccess {
     const mode =
       contradiction == null
         ? this.contradiction
-        : contradictionTier(contradiction, this.tiers.llm, this.tiers.max_tier);
+        : contradictionTier(
+            contradiction,
+            this.tiers.llm,
+            taskCap(this.tiers.llm_tasks.contradiction, this.tiers.max_tier),
+          );
     const judged = mode === "llm";
     return { contradiction: judged ? "supersede" : mode, caps: contradictionCaps(schema), judged };
   }

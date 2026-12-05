@@ -20,7 +20,10 @@ from ..ids import type_name
 from ..models import _KNOWN_PROVIDERS, LLMConfig, as_input, did_you_mean, suggest_key
 from ..protocols import Embedder, LLMClient, Provider, Reranker
 
-__all__ = ["build_llm_client", "build_provider", "resolve_llm", "summarize_error"]
+__all__ = ["build_embedder", "build_llm_client", "build_provider", "resolve_llm", "summarize_error"]
+
+LLMArg = LLMConfig | Mapping | LLMClient | str
+EmbedderArg = LLMConfig | Mapping | Embedder | str
 
 T = TypeVar("T")
 
@@ -221,13 +224,77 @@ class _UnifiedLLMClient:
             raise
 
 
-def build_llm_client(config: LLMConfig) -> LLMClient:
+def model_shorthand(value: str) -> LLMConfig:
+    """Parse a provider/model shorthand.
+
+    @param value (str): the shorthand.
+    @return (LLMConfig): the provider and model settings.
+    """
+    provider, _, model = value.partition("/")
+    if not provider or not model or any(c.isspace() for c in value) or "://" in value:
+        raise ValidationError("model shorthand must look like provider/model", code="invalid_setting", field="model")
+    return LLMConfig(provider=provider, model=value)
+
+
+class _LibraryEmbedder:
+    def __init__(self, config: LLMConfig) -> None:
+        self._config = config
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        """Embed a batch of texts.
+
+        @param texts (list[str]): the input texts.
+        @return (list[list[float]]): the vectors in input order.
+        """
+        try:
+            from litellm import aembedding
+        except ImportError as exc:
+            raise ExtractionError(
+                'embeddings need the optional LLM dependencies; pip install "selfgraph[llm]"',
+                code="missing_package",
+            ) from exc
+        config = self._config
+        prefix = f"{config.provider}/"
+        model = config.model if config.model.lower().startswith(prefix.lower()) else f"{prefix}{config.model}"
+        try:
+            response = await aembedding(
+                model=model, input=texts, api_key=config.api_key, api_base=config.base_url, timeout=config.timeout
+            )
+            return [item["embedding"] for item in sorted(response.data, key=lambda item: item["index"])]
+        except Exception as exc:  # noqa: BLE001
+            raise _fatal(exc, config, model) or ExtractionError(
+                f"embedding failed: {summarize_error(exc, config.base_url)}"
+            ) from None
+
+
+def build_embedder(model: EmbedderArg) -> Embedder:
+    """Build an embedder using the optional LLM library.
+
+    @param model (EmbedderArg): an embedder, configuration, or shorthand.
+    @return (Embedder): the resolved embedder.
+    """
+    if callable(getattr(model, "embed", None)):
+        return model
+    if isinstance(model, str):
+        model = model_shorthand(model)
+    elif not isinstance(model, LLMConfig) and (
+        not isinstance(model, Mapping) or not ("provider" in model or "model" in model)
+    ):
+        raise ValidationError(f"embedder must have an embed method, got {type_name(model)}")
+    config = as_input(LLMConfig, model, "llm config")
+    if config is None:
+        raise ValidationError("embedder needs a model", code="invalid_setting", field="model")
+    check_llm_config(config)
+    return _LibraryEmbedder(config)
+
+
+def build_llm_client(config: LLMConfig | str) -> LLMClient:
     """Build a unified LLM client that routes to any provider through litellm.
 
-    @param config (LLMConfig): the provider, model, and connection settings.
+    @param config (LLMConfig | str): the provider, model, and connection settings.
     @return (LLMClient): the client.
     """
-    return _UnifiedLLMClient(config)
+    return _UnifiedLLMClient(model_shorthand(config) if isinstance(config, str) else config)
 
 
 class _ProviderAdapter:
@@ -251,16 +318,16 @@ def build_provider(llm: LLMConfig | LLMClient, embedder: Embedder, reranker: Rer
     return _ProviderAdapter(client, embedder, reranker)
 
 
-def resolve_llm(llm: LLMConfig | Mapping | LLMClient | None) -> LLMClient | None:
+def resolve_llm(llm: LLMArg | None) -> LLMClient | None:
     """Normalise the llm argument to an LLMClient or None.
 
-    @param llm (LLMConfig | Mapping | LLMClient | None): an LLMConfig, a mapping of its fields, or an object with
+    @param llm (LLMArg | None): a model shorthand, an LLMConfig, a mapping of its fields, or an object with
         an async ``generate(system=, user=, output=)`` method.
     @return (LLMClient | None): the resolved client, or None.
     """
     if llm is None:
         return None
-    if isinstance(llm, LLMConfig):
+    if isinstance(llm, (LLMConfig, str)):
         return build_llm_client(llm)
     if callable(getattr(llm, "generate", None)):
         return llm

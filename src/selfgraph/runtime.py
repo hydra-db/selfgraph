@@ -46,6 +46,7 @@ from .errors import (
 )
 from .extraction.prompts import check_prompts
 from .ids import _MAX_JSON_DEPTH, MAX_SAFE_INTEGER, _require_clean_json, _require_namespace, _unstorable
+from .llm.tasks import LLMTasks, check_llm_tasks
 from .models import (
     LLM_CONCURRENCY,
     LLM_TIMEOUT,
@@ -118,6 +119,7 @@ class GraphSettings:
     namespace: str = "default"
     llm_provider: str | None = None
     llm_model: str | None = None
+    llm_tasks: LLMTasks | str | None = None
     llm_api_key: str | None = None
     llm_api_key_env: str | None = None
     llm_base_url: str | None = None
@@ -718,8 +720,9 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     _llm_timeout(settings.llm_timeout)
     _llm_concurrency(settings.llm_concurrency)
     read_only = _read_only(settings.read_only)
+    tasks = check_llm_tasks(_json_setting(settings.llm_tasks, "llm_tasks"))
     llm = _build_llm(settings)
-    if llm is None:
+    if llm is None and not tasks:
         level = settings.level or "balanced"
         cap = settings.max_tier or "max"
         if level == "max" and cap == "max":
@@ -736,7 +739,9 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     )
     prompts = as_input(ExtractionPrompts, _json_setting(settings.prompts, "prompts"), "prompts")
     check_prompts(prompts)
-    return replace(settings, schema=schema, instructions=instructions, prompts=prompts, read_only=read_only)
+    return replace(
+        settings, schema=schema, instructions=instructions, prompts=prompts, read_only=read_only, llm_tasks=tasks
+    )
 
 
 def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> SelfGraph:
@@ -754,6 +759,7 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
         return SelfGraph(
             store=store,
             llm=_build_llm(settings),
+            llm_tasks=settings.llm_tasks,
             instructions=settings.instructions,
             prompts=settings.prompts,
             namespace=namespace,

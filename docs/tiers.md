@@ -85,6 +85,53 @@ cap also permits `resolver="fuzzy"` when explicitly selected.
 `max_tier="balanced"` guarantees no LLM or embedder call from the built-in
 tiers. A custom `extractor=`, resolver, or `reranker=` object is yours and is not capped.
 
+## Model-backed tasks
+
+Set `llm_tasks` on `SelfGraph` in either SDK. Every task accepts an object with
+optional `enabled` and `model` fields. The same JSON works with `--llm-tasks`
+(inline or a JSON file) and `SELFGRAPH_LLM_TASKS` for CLI and MCP startup.
+
+```json
+{
+  "entities": {"model": "provider/extraction-model"},
+  "preferences": {"enabled": false},
+  "decisions": {"enabled": false},
+  "resolution": {"enabled": true, "model": "provider/resolution-model"},
+  "contradiction": {"enabled": true, "model": "provider/judge-model"},
+  "seeds": {"enabled": true, "model": "provider/vector-model"}
+}
+```
+
+Use the `provider/model` shorthand for `llm`, `embedder`, or a task's `model`.
+Replace the placeholders with a provider and model installed and configured for
+your SDK. Use a full LLM config object for explicit credentials or endpoint
+settings. A task override uses its own connection settings. SDK callers can
+also pass existing client objects or create a library-backed embedder with
+`build_embedder` in Python or `buildEmbedder` in TypeScript.
+
+The extraction passes use `llm` as their fallback. On the LLM extraction tier
+all four passes start enabled. Setting any pass to `enabled: true` selects LLM
+extraction by default, so provide a model for each remaining enabled pass or
+set the graph's `llm`. Configure custom extraction through `extractor`.
+
+Resolution and contradiction also fall back to the graph's `llm`. Seeding and
+reranking fall back to `embedder`, with independent model overrides. For these
+four tasks, `enabled: true` selects the model-backed tier by default.
+Explicit tier selections still apply, subject to `max_tier`. Setting
+`enabled: false` skips an extraction pass or limits that task to its built-in
+balanced ceiling, even when a per-call option asks for its model-backed tier.
+
+| Task | SDK calls per operation |
+|------|-------------------------|
+| `entities`, `relations`, `preferences`, `decisions` | One per chunk per enabled pass. Disabling two yields two calls per chunk. At the default concurrency of four, two enabled passes allow up to eight calls in flight. |
+| `resolution` | At most three per candidate by default, only for unresolved matches in the similarity band. An explicit resolver can set `max_questions`. |
+| `contradiction` | At most one per new or changed relation with eligible rivals, and zero for unchanged relations. |
+| `seeds` | One query embedding plus batches of up to 64 stale or uncached entity texts per scanned page. |
+| `rerank` | One query embedding plus batches of up to 64 candidate context records whenever embedding reranking runs. |
+
+These counts apply per SDK attempt. The underlying libraries may retry
+requests or split an embedding batch to meet a provider's limit.
+
 ## Which tier ran
 
 `graph.tiers` holds the level, the cap, and each capability's effective default

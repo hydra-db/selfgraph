@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 
 import {
+  buildEmbedder,
   buildGraph,
   DEFAULT_SETTINGS,
   type Embedder,
@@ -96,6 +97,95 @@ const numberedLines = (prompt: string): string[] => pySplitLines(prompt).filter(
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "tier");
+
+  it("routes enabled extraction passes and skips disabled passes", async () => {
+    const generate =
+      (reply: object): LLMClient["generate"] =>
+      async ({ output }) =>
+        output.parse(reply);
+    const defaultModel = vi.fn(generate({ decisions: [] }));
+    const entities = vi.fn(generate({ entities: [{ type: "Person", name: "Ann" }] }));
+    const g = open({
+      llm: { generate: defaultModel },
+      llm_tasks: {
+        entities: { model: { generate: entities } },
+        relations: { enabled: false },
+        preferences: { enabled: false },
+      },
+    });
+    const result = await g.insert.text("Ann is here.");
+    expect(result.entities.map((entity) => entity.name)).toEqual(["Ann"]);
+    expect(entities).toHaveBeenCalledTimes(1);
+    expect(defaultModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes separate judge and resolution overrides", async () => {
+    const judge = new Judge();
+    const same: LLMClient["generate"] = async ({ output }) => output.parse({ same: true });
+    const resolver = vi.fn(same);
+    const defaultModel = new Judge();
+    const g = open({
+      llm: defaultModel,
+      resolver: "llm",
+      llm_tasks: { resolution: { model: { generate: resolver } }, contradiction: { enabled: true, model: judge } },
+    });
+    await g.insert.facts({
+      entities: [...ANN_ACME_GLOBEX, { type: "Person", name: "John Smith" }],
+      relations: [annAt("acme", 2020)],
+    });
+    const result = await g.insert.facts(
+      { entities: [{ type: "Person", name: "Jon Smyth" }], relations: [annAt("globex", 2022)] },
+      { resolver: "llm" },
+    );
+    expect(result.merges.map((merge) => merge.reason)).toEqual(["llm"]);
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(judge.prompts).toHaveLength(1);
+    expect((await g.relations.list()).items.map((relation) => relation.id)).toEqual([GLOBEX]);
+    expect(defaultModel.prompts).toEqual([]);
+  });
+
+  it("routes distinct embedding tasks and respects the cap", async () => {
+    const seeds = new FakeEmbedder();
+    const rerank = new FakeEmbedder();
+    const g = open({ llm_tasks: { seeds: { enabled: true, model: seeds }, rerank: { enabled: true, model: rerank } } });
+    await g.entities.create("Cat", "Animal");
+    const found = await g.retrieve("Cat");
+    expect([found.tiers.seeds, found.tiers.rerank]).toEqual(["embeddings", "embeddings"]);
+    expect(seeds.calls).toHaveLength(2);
+    expect(rerank.calls).toHaveLength(2);
+    const capped = open({ max_tier: "balanced", llm_tasks: { seeds: { enabled: true, model: "invalid" } } });
+    expect(capped.tiers.seeds).toBe("bm25");
+  });
+
+  it("builds a library-backed embedder and sends one batch", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: [
+            { embedding: [1], index: 0 },
+            { embedding: [2], index: 1 },
+          ],
+        }),
+        { headers: { "content-type": "application/json" } },
+      ),
+    );
+    try {
+      const embedder = buildEmbedder({
+        provider: "provider",
+        model: "vector-model",
+        base_url: "https://vectors.invalid",
+        api_key: "test-key",
+      });
+      await expect(embedder.embed(["a", "b"])).resolves.toEqual([[1], [2]]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({
+        model: "vector-model",
+        input: ["a", "b"],
+      });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
 
   it("levels set every default and reject unknown names", () => {
     expect(open().tiers).toEqual({
@@ -667,6 +757,14 @@ describe("tiers over the CLI, MCP, and settings", () => {
 
   beforeAll(buildCli);
   afterAll(closeMcp);
+
+  it("applies task settings through CLI and MCP", async () => {
+    const tasks = '{"resolution":{"enabled":false}}';
+    const flags = ["--store", "kuzu", "--uri", tempKuzu("selfgraph-tasks-cli-"), "--resolver", "llm"];
+    expect(runCli([...flags, "--llm-tasks", tasks, "init"]).code).toBe(0);
+    await configureMcp(settings({ resolver: "llm", llm_tasks: tasks }));
+    expect((await callTool("create_entity", { name: "Ann", type: "Person" })).isError).toBe(false);
+  });
 
   it("the CLI, MCP, and settings carry the level", async () => {
     const env = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_LEVEL: undefined };

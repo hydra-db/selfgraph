@@ -32,7 +32,8 @@ from .extraction.extractor import (
     StepOut,
 )
 from .ids import decision_id, entity_id, normalize_rel_type, preference_id, profile_id, relation_id
-from .llm import build_llm_client, build_provider
+from .llm import build_embedder, build_llm_client, build_provider
+from .llm.tasks import EmbeddingTask, LLMTask, LLMTasks
 from .models import (
     AnswerabilityReport,
     Certification,
@@ -259,7 +260,11 @@ __all__ = [
     "DecisionsOut",
     "NERExtractor",
     "DEFAULT_PROMPTS",
+    "build_embedder",
     "build_llm_client",
+    "EmbeddingTask",
+    "LLMTask",
+    "LLMTasks",
     "entity_id",
     "relation_id",
     "preference_id",

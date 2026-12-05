@@ -1187,10 +1187,10 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
         terms = _stems(query_tokens)
         scores = [_bm25(terms, idf, doc, avgdl) for doc in docs]
     elif tier == "embeddings":
-        (target,) = await _embed(graph._embedder, [query])
+        (target,) = await _embed(graph._rerank_embedder, [query])
         vectors: list[list[float]] = []
         for start in range(0, len(texts), _EMBED_BATCH):
-            vectors.extend(await _embed(graph._embedder, texts[start : start + _EMBED_BATCH]))
+            vectors.extend(await _embed(graph._rerank_embedder, texts[start : start + _EMBED_BATCH]))
         scores = [_cosine(target, v) for v in vectors]
     else:
         scores = list(await graph._score_context(query, texts))

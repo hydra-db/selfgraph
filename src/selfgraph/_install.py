@@ -88,7 +88,18 @@ def _secret(settings: Mapping[str, str]) -> str | None:
     @param settings (Mapping[str, str]): the settings given as flags.
     @return (str | None): its key, or None when none does.
     """
-    return next((key for key, value in settings.items() if key in _SECRETS or mask_uri(value) != value), None)
+    for key, value in settings.items():
+        if key in _SECRETS or mask_uri(value) != value:
+            return key
+        if key == "llm_tasks" and value.lstrip().startswith("{"):
+            tasks = parse_json(value, " in --llm-tasks", key)
+            for task in tasks.values():
+                model = task.get("model") if isinstance(task, dict) else None
+                if isinstance(model, dict):
+                    base = model.get("base_url")
+                    if model.get("api_key") or (isinstance(base, str) and mask_uri(base) != base):
+                        return key
+    return None
 
 
 def _skill_files() -> dict[str, str]:
