@@ -6,15 +6,17 @@ import {
   readdirSync,
   readFileSync,
   rmdirSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { maskUri, ValidationError } from "./errors.js";
+import { maskUri, redactUris, ValidationError } from "./errors.js";
 import { isPlainObject, pyRepr } from "./internal/py.js";
-import { parseJson } from "./runtime.js";
+import { llmPackages } from "./llm/index.js";
+import { buildLlm, type GraphSettings, parseJson } from "./runtime.js";
 
 const SERVER = "selfgraph";
 const SKILL = ".claude/skills/selfgraph/SKILL.md";
@@ -53,7 +55,14 @@ export const SERVER_ARGS = ["-y", "-p", "@hydradb/selfgraph", "-p", "@modelconte
 export const HOOK_COMMAND = ["npx", "--no", "@hydradb/selfgraph"];
 
 type ServerEntry = { command: string; args: string[]; env?: Record<string, string> };
-export type Change = { agent: string; path: string; shown: string; text: string | null; changed: boolean };
+export type Change = {
+  agent: string;
+  path: string;
+  shown: string;
+  text: string | null;
+  changed: boolean;
+  files?: Record<string, string>;
+};
 
 /**
  * Find the first setting that holds a credential.
@@ -65,21 +74,33 @@ function secretOf(settings: Record<string, string>): string | undefined {
   return Object.entries(settings).find(([key, value]) => SECRETS.includes(key) || maskUri(value) !== value)?.[0];
 }
 
-/**
- * Read the SKILL.md shipped with the package, or the repository copy in a source checkout.
- *
- * @return (string): the skill text.
- */
-function skillText(): string {
+/** Read the packaged skill directory. @return (Record<string, string>): relative paths and text. */
+function skillFiles(): Record<string, string> {
+  const collect = (root: string, prefix = ""): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(root, { withFileTypes: true })
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        .flatMap((entry) => {
+          const path = join(root, entry.name);
+          return entry.isDirectory()
+            ? Object.entries(collect(path, `${prefix}${entry.name}/`))
+            : [[`${prefix}${entry.name}`, readFileSync(path, "utf8")]];
+        }),
+    );
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
-  for (const path of [join(root, "SKILL.md"), join(root, "..", "SKILL.md")]) {
-    if (existsSync(path)) return readFileSync(path, "utf8");
+  for (const path of [join(root, "skill"), join(root, "..", "skill")]) {
+    try {
+      readFileSync(join(path, "SKILL.md"));
+      return collect(path);
+    } catch {
+      continue;
+    }
   }
-  throw new ValidationError("SKILL.md is missing from this install; reinstall @hydradb/selfgraph");
+  throw new ValidationError("skill directory is missing from this install; reinstall selfgraph");
 }
 
 /**
- * Set or remove the selfgraph server in a JSON config, keeping every other key.
+ * Merge or remove the selfgraph server in a JSON config, preserving its existing environment.
  *
  * @param text (string | null): the file's text, or null when it does not exist.
  * @param key (string): the object that holds the servers, such as mcpServers.
@@ -106,7 +127,21 @@ function merge(text: string | null, key: string, entry: Record<string, unknown> 
     if (!servers || !Object.hasOwn(servers, SERVER)) return text;
     delete servers[SERVER];
   } else {
-    data[key] = { ...servers, [SERVER]: { ...entry } };
+    const previous = servers?.[SERVER] ?? {};
+    if (!isPlainObject(previous) || (previous.env !== undefined && !isPlainObject(previous.env)))
+      throw new ValidationError(`cannot update ${pyRepr(shown)}: selfgraph and its env must be objects`);
+    const env = {
+      ...(previous.env as Record<string, unknown> | undefined),
+      ...(entry.env as Record<string, unknown> | undefined),
+    };
+    if (
+      previous.command === SERVER_COMMAND &&
+      entry.command === SERVER_COMMAND &&
+      JSON.stringify(entry.args) === JSON.stringify(SERVER_ARGS) &&
+      Array.isArray(previous.args)
+    )
+      entry = { ...entry, args: previous.args };
+    data[key] = { ...servers, [SERVER]: { ...previous, ...entry, ...(Object.keys(env).length && { env }) } };
   }
   return `${JSON.stringify(data, null, 2)}\n`;
 }
@@ -281,6 +316,21 @@ function tomlLayout(lines: string[], shown: string): [Array<[number, string[]]>,
 export function mergeToml(text: string | null, entry: ServerEntry | null, shown: string): string | null {
   const lines = (text ?? "").match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const [headers, quiet] = tomlLayout(lines, shown);
+  if (entry?.command === SERVER_COMMAND && JSON.stringify(entry.args) === JSON.stringify(SERVER_ARGS)) {
+    for (const [index, [first, parts]] of headers.entries()) {
+      if (parts.join(".") !== TOML_TABLE) continue;
+      const table = lines.slice(first + 1, headers[index + 1]?.[0] ?? lines.length).join("");
+      if (!/^command\s*=\s*"npx"\s*$/m.test(table)) continue;
+      const args = /^args\s*=\s*(\[[^\n]*\])/m.exec(table)?.[1];
+      if (args) {
+        try {
+          const prior = parseJson(args, "");
+          if (Array.isArray(prior) && prior.every((value) => typeof value === "string"))
+            entry = { ...entry, args: prior };
+        } catch {}
+      }
+    }
+  }
   const blocks: Array<[number, number]> = [];
   for (const [index, [first, parts]] of headers.entries()) {
     if (!isServerTable(parts)) continue;
@@ -294,7 +344,32 @@ export function mergeToml(text: string | null, entry: ServerEntry | null, shown:
     }
     blocks.push([n, end]);
   }
-  const block = entry === null ? null : tomlBlock(entry);
+  let block = entry === null ? null : tomlBlock(entry);
+  const preserved: string[] = [];
+  for (const [index, [first, parts]] of headers.entries()) {
+    if (entry === null || parts.join(".") !== `${TOML_TABLE}.env`) continue;
+    let end = headers[index + 1]?.[0] ?? lines.length;
+    while (end > first + 1 && quiet[end - 1]) end--;
+    for (let n = first + 1; n < end; n++) {
+      const start = n;
+      const key = tomlKey(lines[n]!, lines[n]!.length - lines[n]!.trimStart().length);
+      const state = { string: null as string | null, depth: 0 };
+      if (key !== null) {
+        scanValue(lines[n]!, key[1] + 1, state);
+        while ((state.string || state.depth) && n + 1 < end) {
+          n++;
+          scanValue(lines[n]!, 0, state);
+        }
+      }
+      if (key === null || !Object.hasOwn(entry.env ?? {}, key[0][0]!)) preserved.push(...lines.slice(start, n + 1));
+    }
+  }
+  if (preserved.length && block !== null) {
+    const header = `[${TOML_TABLE}.env]\n`;
+    block = block.includes(header)
+      ? block.replace(header, header + preserved.join(""))
+      : `${block}\n${header}${preserved.join("")}`;
+  }
   if (!blocks.length) {
     if (block === null) return text;
     let head = text ?? "";
@@ -375,6 +450,7 @@ export function planInstall(
     settings: Record<string, string>;
     cwd: string;
     home: string;
+    existingOnly?: boolean;
   },
 ): Change[] {
   const settings = Object.entries(options.settings);
@@ -386,11 +462,26 @@ export function planInstall(
     if (options.user && !agent.files.user)
       throw new ValidationError(`${name} has no user-level config; run install ${name} without --global`);
     const scope: Scope = !options.user && agent.files.project ? "project" : "user";
+    if (options.existingOnly) {
+      const old = read(join(roots[scope], agent.files[scope]!), agent.files[scope]!);
+      let present: boolean;
+      if (agent.key === null)
+        present = tomlLayout((old ?? "").match(/[^\n]*\n|[^\n]+$/g) ?? [], agent.files[scope]!)[0].some(([, parts]) =>
+          isServerTable(parts),
+        );
+      else {
+        const data = parseJson(old ?? "{}", "");
+        if (!isPlainObject(data) || (data[agent.key] !== undefined && !isPlainObject(data[agent.key])))
+          throw new ValidationError(`cannot update ${pyRepr(agent.files[scope]!)}: server config must be an object`);
+        present = Object.hasOwn((data[agent.key] ?? {}) as Record<string, unknown>, SERVER);
+      }
+      if (!present) continue;
+    }
     if (secret && scope === "project" && !options.remove)
       throw new ValidationError(
         `--${secret.replaceAll("_", "-")} holds a credential and ${agent.files[scope]} may be committed; pass ` +
-          `--global to write the user config, or add SELFGRAPH_${secret.toUpperCase()} to the entry's env by hand`,
-        { field: secret },
+          "--global to write the user config, or keep the credential in the agent's environment",
+        { code: "credential_in_project", field: secret },
       );
     const entry = options.remove
       ? null
@@ -407,17 +498,86 @@ export function planInstall(
       const shown = scope === "project" ? rel : `~/${rel}`;
       const old = read(path, shown);
       let text: string | null;
+      let files: Record<string, string> | undefined;
       if (rel !== SKILL) text = agent.key === null ? mergeToml(old, entry, shown) : merge(old, agent.key, entry, shown);
-      else if (options.remove) text = null;
-      else text = skillText();
-      if (old !== null || text !== null) changes.push({ agent: name, path, shown, text, changed: text !== old });
+      else if (options.remove) {
+        text = null;
+        files = {};
+      } else {
+        files = skillFiles();
+        text = files["SKILL.md"]!;
+      }
+      if (old !== null || text !== null)
+        changes.push({
+          agent: name,
+          path,
+          shown,
+          text,
+          files,
+          changed:
+            text !== old ||
+            Object.entries(files ?? {}).some(([rel, value]) => read(join(dirname(path), rel), shown) !== value),
+        });
     }
   }
   return changes;
 }
 
+/** Diff a planned file. @param change (Change): plan. @return (string[]): redacted unified diff. */
+function diff(change: Change): string[] {
+  const split = (text: string | null): string[] => (text ? text.replace(/\n$/, "").split("\n") : []);
+  const oldText = read(change.path, change.shown) ?? "",
+    newText = change.text ?? "";
+  const old = split(oldText);
+  const next = split(newText);
+  let start = 0,
+    a = old.length,
+    b = next.length;
+  while (start < Math.min(a, b) && old[start] === next[start]) start++;
+  while (a > start && b > start && old[a - 1] === next[b - 1]) {
+    a--;
+    b--;
+  }
+  if (a === b && a === start) {
+    if (oldText === newText) return [];
+    start = Math.max(0, start - 1);
+  }
+  const token = /"(?:\\.|[^"\\])*"/g;
+  const pair = /("(?:\\.|[^"\\])*")(\s*[:=]\s*)("(?:\\.|[^"\\])*")/g;
+  const mask = (line: string): string =>
+    line
+      .replace(pair, (whole, key: string, separator: string) => {
+        try {
+          return /(auth|password|token|api_key)$/i.test(JSON.parse(key) as string) ? `${key}${separator}"***"` : whole;
+        } catch {
+          return whole;
+        }
+      })
+      .replace(token, (whole) => {
+        try {
+          const value = JSON.parse(whole) as string;
+          const masked = maskUri(value);
+          return masked === value ? whole : JSON.stringify(masked);
+        } catch {
+          return whole;
+        }
+      })
+      .replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s]*@/g, "$1***@")
+      .replace(/((?:auth|password|token|api_key)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'[^']*'|[^\s,}\]]+)/i, '$1"***"');
+
+  return [
+    `--- a/${change.shown}`,
+    `+++ b/${change.shown}`,
+    `@@ -${start + Number(a > start)},${a - start} +${start + Number(b > start)},${b - start} @@`,
+    ...old.slice(start, a).map((line) => `-${mask(line)}`),
+    ...(a === old.length && oldText && !oldText.endsWith("\n") ? ["\\ No newline at end of file"] : []),
+    ...next.slice(start, b).map((line) => `+${mask(line)}`),
+    ...(b === next.length && newText && !newText.endsWith("\n") ? ["\\ No newline at end of file"] : []),
+  ];
+}
+
 /**
- * Write or remove each changed file, and describe every file in one line.
+ * Write changed files, or print redacted unified diffs for a dry run.
  *
  * @param changes (Change[]): the planned changes.
  * @param dryRun (boolean): describe the changes without writing anything.
@@ -429,8 +589,18 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
     let verb = !c.changed ? "unchanged" : c.text === null ? "removed" : "wrote";
     if (dryRun && c.changed) verb = `would ${c.text === null ? "remove" : "write"}`;
     lines.push(`${c.agent}: ${verb} ${c.shown}`);
+    if (dryRun && c.changed) lines.push(...diff(c));
     if (dryRun || !c.changed) continue;
-    if (c.text === null) {
+    if (c.files !== undefined) {
+      if (c.text === null) rmSync(dirname(c.path), { recursive: true });
+      else
+        for (const [rel, text] of Object.entries(c.files)) {
+          const target = join(dirname(c.path), rel);
+          mkdirSync(dirname(target), { recursive: true });
+          writeFileSync(target, text, "utf8");
+          if (rel.startsWith("scripts/")) chmodSync(target, statSync(target).mode | 0o111);
+        }
+    } else if (c.text === null) {
       unlinkSync(c.path);
       if (!readdirSync(dirname(c.path)).length) rmdirSync(dirname(c.path));
     } else {
@@ -565,4 +735,27 @@ export function applyHooks(changes: Change[]): string[] {
     chmodSync(c.path, statSync(c.path).mode | 0o111);
   }
   return lines;
+}
+
+/** Build the capability server arguments. @param settings (GraphSettings): config. @return (string[]): arguments. */
+export function llmServerArgs(settings: GraphSettings): string[] {
+  const config = buildLlm(settings);
+  if (config === null) throw new ValidationError("an LLM needs a provider and model", { code: "invalid_setting" });
+  return [...SERVER_ARGS.slice(0, -2), ...llmPackages(config).flatMap((pkg) => ["-p", pkg]), ...SERVER_ARGS.slice(-2)];
+}
+
+/** Install the LLM extra. @param settings (GraphSettings): config. @param run (Function): installer. @return (void): nothing. */
+export function installLlm(
+  settings: GraphSettings,
+  run: (command: string, args: string[]) => unknown = (command, args) =>
+    execFileSync(command, args, { stdio: "inherit" }),
+): void {
+  const args = llmServerArgs(settings);
+  try {
+    run(SERVER_COMMAND, [...args.slice(0, -2), "node", "-e", ""]);
+  } catch {
+    throw new ValidationError("could not install the LLM extra; check the package installer and retry", {
+      code: "missing_package",
+    });
+  }
 }

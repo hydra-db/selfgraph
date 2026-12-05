@@ -69,7 +69,7 @@ class Insert:
         chunking: Chunking = "tokens",
         **options: Unpack[_NoOptions],
     ) -> InsertResult:
-        """Extract an ontology from text and merge it into the graph, recording the text as a source version.
+        """Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
 
         With replace_source, the text is the new content of source_id: every current relation that only older
         versions of the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing
@@ -159,7 +159,13 @@ class Insert:
             resolver=resolver,
             contradiction=contradiction,
             extracted=True,
-            extraction="llm" if isinstance(extractor, LLMExtractor) else getattr(extractor, "tier", "custom"),
+            extraction=(
+                "custom"
+                if self._c._extractor is not None
+                else "llm"
+                if isinstance(extractor, LLMExtractor)
+                else getattr(extractor, "tier", "custom")
+            ),
             replace_source=replace_source,
             chunking=chunking,
         )
@@ -332,3 +338,6 @@ class Insert:
             contradiction=contradiction,
             placeholders=placeholders,
         )
+
+    upsert_text = text
+    upsert_facts = facts

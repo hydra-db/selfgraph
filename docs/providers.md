@@ -1,0 +1,145 @@
+# Providers and self-hosted gateways
+
+Pass a `Provider` to the `SelfGraph` constructor to use one object for
+structured generation, embedding, and reranking. Both SDKs export the protocol
+and its retrieval output types.
+
+| Method | Result |
+|--------|--------|
+| `generate(system=, user=, output=)` in Python, `generate({ system, user, output })` in TypeScript | A result matching the Pydantic model or Zod schema supplied as `output`. Use the supplied model or schema to validate the gateway's reply. |
+| `embed(texts)` | `EmbeddingVectors`, one numeric vector per text, in input order and with a common dimension. |
+| `rerank(query, texts)` | `RerankScores`, one finite number per text, in input order. SelfGraph ranks higher scores first. |
+
+All three methods are async. `provider` supplies the LLM for extraction and
+any LLM tiers you select. Choose `seeds="embeddings"` or `level="max"` to
+use embedding seeds. Retrieval uses the provider's scorer by default when
+`max_tier` is `"max"`. An explicit `rerank` tier takes precedence. Passing
+`llm`, `embedder`, or `reranker` overrides the corresponding capability.
+
+## Configure the chat endpoint
+
+If the gateway implements the chat API of an existing route, set
+`GATEWAY_CHAT_ROUTE` to a provider identifier supported by the SDK whose API
+the gateway implements, and `GATEWAY_TOKEN` to the gateway credential. Use the
+gateway's chat API base URL and the model alias the gateway exposes. The route
+must support structured replies.
+
+Install the `llm` extra for Python.
+
+```python
+import os
+
+from selfgraph import LLMConfig, SelfGraph
+
+chat = LLMConfig(
+    provider=os.environ["GATEWAY_CHAT_ROUTE"],
+    base_url="https://gateway.example.test/v1",
+    model="chat-default",
+    api_key=os.environ["GATEWAY_TOKEN"],
+)
+graph = SelfGraph(store, llm=chat)
+```
+
+Install the optional generation dependencies for the chosen route in TypeScript.
+
+```typescript
+import { type LLMConfig, SelfGraph } from "@hydradb/selfgraph";
+
+const chat: LLMConfig = {
+  provider: process.env.GATEWAY_CHAT_ROUTE!,
+  base_url: "https://gateway.example.test/v1",
+  model: "chat-default",
+  api_key: process.env.GATEWAY_TOKEN!,
+};
+const graph = new SelfGraph(store, { llm: chat });
+```
+
+## Use a custom gateway for all three capabilities
+
+This example reuses configured chat generation and adds custom gateway
+endpoints for retrieval. It assumes the same gateway implements these routes.
+
+- `POST /v1/embed` with `{"texts": ["..."]}` and returns `{"vectors": [[0.1, 0.2]]}`.
+- `POST /v1/rerank` with `{"query": "...", "texts": ["..."]}` and returns `{"scores": [0.9]}`.
+
+The adapter turns the existing scorer's `score` method into `Provider.rerank`.
+Use your gateway's request and response shapes in the adapter methods.
+
+Reuse `chat` from the Python example.
+
+```python
+import asyncio
+import json
+from urllib.request import Request, urlopen
+
+from pydantic import TypeAdapter
+
+from selfgraph import EmbeddingVectors, RerankScores, SelfGraph, build_provider
+
+def post(path, payload):
+    request = Request(
+        f"{chat.base_url}/{path}",
+        data=json.dumps(payload).encode(),
+        headers={
+            "Authorization": f"Bearer {chat.api_key}",
+            "Content-Type": "application/json",
+        },
+    )
+    with urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+class GatewayRetrieval:
+    async def embed(self, texts: list[str]) -> EmbeddingVectors:
+        reply = await asyncio.to_thread(post, "embed", {"texts": texts})
+        return TypeAdapter(EmbeddingVectors).validate_python(reply["vectors"])
+
+    async def score(self, query: str, texts: list[str]) -> RerankScores:
+        reply = await asyncio.to_thread(post, "rerank", {"query": query, "texts": texts})
+        return TypeAdapter(RerankScores).validate_python(reply["scores"])
+
+retrieval = GatewayRetrieval()
+provider = build_provider(chat, retrieval, retrieval)
+graph = SelfGraph(store, provider=provider, seeds="embeddings")
+```
+
+Reuse `chat` from the TypeScript example.
+
+```typescript
+import {
+  buildProvider,
+  type EmbeddingVectors,
+  type RerankScores,
+  SelfGraph,
+} from "@hydradb/selfgraph";
+import { z } from "zod";
+
+async function post(path: string, payload: object): Promise<unknown> {
+  const response = await fetch(`${chat.base_url}/${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${chat.api_key}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`Gateway request failed (${response.status})`);
+  return response.json();
+}
+
+const retrieval = {
+  async embed(texts: string[]): Promise<EmbeddingVectors> {
+    const reply = await post("embed", { texts });
+    return z.object({ vectors: z.array(z.array(z.number())) }).parse(reply).vectors;
+  },
+  async score(query: string, texts: string[]): Promise<RerankScores> {
+    const reply = await post("rerank", { query, texts });
+    return z.object({ scores: z.array(z.number()) }).parse(reply).scores;
+  },
+};
+const provider = buildProvider(chat, retrieval, retrieval);
+const graph = new SelfGraph(store, { provider, seeds: "embeddings" });
+```
+
+For a gateway with its own generation API, implement `generate`, `embed`,
+and `rerank` on your provider and pass it directly as `provider`.

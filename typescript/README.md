@@ -42,15 +42,18 @@ await using graph = new SelfGraph(new KuzuStore("graph.kuzu"));
 
 await graph.insert.facts({
   entities: [
-    { id: "person:jane", type: "Person", name: "Jane Doe" },
-    { id: "company:acme", type: "Company", name: "Acme" },
+    { type: "Person", name: "Jane Doe" },
+    { type: "Company", name: "Acme" },
   ],
-  relations: [{ from_entity: "person:jane", type: "WORKS_AT", to_entity: "company:acme" }],
+  relations: [{ from_entity: "person:jane-doe", type: "WORKS_AT", to_entity: "company:acme" }],
 });
 
 const result = await graph.retrieve("who works at Acme");
 console.log(result.context);
 ```
+
+These entities derive the ids `person:jane-doe` and `company:acme` from their
+`type` and `name`. See [Ids](https://github.com/hydra-db/selfgraph/blob/main/docs/resources.md#ids) for the id contract and explicit ids.
 
 With an LLM and a server:
 
@@ -114,7 +117,7 @@ The CLI and MCP server match the Python ones. Stdio MCP clients do not pass your
 
 ## Documentation
 
-The [docs](https://github.com/hydra-db/selfgraph/tree/main/docs) cover both SDKs. [TypeScript](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md) maps Python names to TypeScript, lists the differences and known issues, and has the development commands.
+The [documentation index](https://github.com/hydra-db/selfgraph/blob/main/docs/index.md) links to concepts, tutorial chapters with TypeScript examples, and reference. The [TypeScript reference](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md) covers SDK differences and development commands.
 
 ## License
 

@@ -7,19 +7,22 @@ import math
 import re
 from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Iterable
-from functools import partial
+from contextvars import ContextVar
+from functools import partial, wraps
 from typing import TYPE_CHECKING
 
 from . import _ops
+from ._context import ContextFormat, ContextRenderer, prompt_line, render_context
 from ._maintenance import scan_entities, scan_relations
 from ._ops import AsOf, _paged
-from ._payload import context_payload
 from ._serde import (
     L_CHUNK,
     L_ENTITY,
     L_EVIDENCE,
     L_PROFILE,
+    L_SOURCE,
     L_SOURCE_VERSION,
+    L_TRACE,
     R_HAS_CHUNK,
     _loads,
     decode_entity,
@@ -32,7 +35,10 @@ from .extraction.chunking import count_tokens
 from .ids import _word_runs, content_hash, normalize_rel_type, normalize_text, profile_id
 from .models import (
     AnswerabilityReport,
+    ContextData,
     ContextEvidence,
+    ContextLabel,
+    ContextRecord,
     DecisionTrace,
     Entity,
     ImpactedEntity,
@@ -60,7 +66,9 @@ if TYPE_CHECKING:
     from .client import SelfGraph
     from .schema import Schema
 
-__all__ = ["answerability", "check_answerable", "find_path", "neighbors", "retrieve", "search"]
+__all__ = ["answerability", "check_answerable", "find_path", "mark_partial", "neighbors", "retrieve", "search"]
+
+_PARTIAL: ContextVar[list[bool] | None] = ContextVar("selfgraph_partial", default=None)
 
 _STOPWORDS = frozenset(
     {
@@ -171,6 +179,39 @@ HUB_DEGREE = 50
 _MAX_MATCHES = 10
 DIRECTIONS = ("out", "in", "both")
 MAX_DEPTH = 4
+
+
+def mark_partial() -> None:
+    """Record that a store cut an edge read short, so the retrieve, neighbors, impact, or find_path running it says so.
+
+    @return (None): nothing.
+    """
+    flags = _PARTIAL.get()
+    if flags is not None:
+        flags.append(True)
+
+
+def _flags_partial(fn):
+    """Set truncated on a read's result when a store marked one of its reads partial.
+
+    @param fn (Callable): the read, returning a result with a truncated field.
+    @return (Callable): the wrapped read.
+    """
+
+    @wraps(fn)
+    async def read(*args, **kwargs):
+        """Run the read with a fresh partial flag."""
+        flags: list[bool] = []
+        token = _PARTIAL.set(flags)
+        try:
+            result = await fn(*args, **kwargs)
+        finally:
+            _PARTIAL.reset(token)
+        if flags:
+            result.truncated = True
+        return result
+
+    return read
 
 
 def _fold(text: str) -> str:
@@ -519,7 +560,8 @@ async def _scan_seeds(
     first_docs: list[tuple[str, list[str]]] | None = None
     pages_read = 0
     query_stems: set[str] | None = None
-    async for page in _entity_pages(graph, ns, as_of, valid, keep):
+    terms = query_tokens | exact
+    async for page in _entity_pages(graph, ns, as_of, valid, keep, terms):
         stats, docs = _seed_corpus(page, query_tokens, stats, retain=kept is not None)
         pages_read += 1
         if pages_read == 1:
@@ -535,7 +577,7 @@ async def _scan_seeds(
         if pages_read == 1:
             yield first, first_docs
         elif kept is None:
-            async for page in _entity_pages(graph, ns, as_of, valid, keep):
+            async for page in _entity_pages(graph, ns, as_of, valid, keep, terms):
                 yield page, None
         elif kept[0]:
             yield [entity for entity, _ in kept[0]], [doc for _, doc in kept[0]]
@@ -548,23 +590,43 @@ async def _scan_seeds(
     return best
 
 
-async def _entity_pages(graph: SelfGraph, ns: str, as_of: AsOf | None, valid: list[Preference] | None, keep=None):
+async def _entity_pages(
+    graph: SelfGraph, ns: str, as_of: AsOf | None, valid: list[Preference] | None, keep=None, terms=None
+):
     """Stream every entity in id-ordered pages, keeping only those visible at as_of when it is set.
+
+    A store with a seed_candidates(ns, terms) read gives the one page of entities whose names hold a query word.
 
     @param graph (SelfGraph): the open graph.
     @param ns (str): the namespace to read.
     @param as_of (AsOf | None): keep only the entities visible at this time, or None for all.
     @param valid (list[Preference] | None): the preference versions valid at as_of.
     @param keep (Callable[[Entity], bool] | None): keep only the entities it accepts, or None for all.
+    @param terms (set[str] | None): the query words, for a store that reads seed candidates by name.
     @return (AsyncIterator[list[Entity]]): the pages.
     """
-    fetch = partial(_ops.list_entities, graph.store, ns, type=None, name=None, skip=0)
-    async for page in _ops._keyset(lambda after, limit: fetch(limit=limit, after=after), page=_SEED_PAGE):
+    seek = getattr(graph.store, "seed_candidates", None)
+    if seek is not None:
+        pages = _one_page(sorted(map(decode_entity, await seek(ns, sorted(terms or ()))), key=lambda e: e.id))
+    else:
+        fetch = partial(_ops.list_entities, graph.store, ns, type=None, name=None, skip=0)
+        pages = _ops._keyset(lambda after, limit: fetch(limit=limit, after=after), page=_SEED_PAGE)
+    async for page in pages:
         if keep is not None:
             page = [e for e in page if keep(e)]
         if as_of is not None:
             visible = await _visible_at(graph, ns, page, as_of, valid or [])
             page = [e for e in page if e.id in visible]
+        yield page
+
+
+async def _one_page(page: list[Entity]):
+    """Yield one page when it holds anything.
+
+    @param page (list[Entity]): the page.
+    @return (AsyncIterator[list[Entity]]): the page, or nothing.
+    """
+    if page:
         yield page
 
 
@@ -614,7 +676,7 @@ async def _embedding_seeds(
     embedder, cache = graph._embedder, graph._embeddings
     (target,) = await embedder.embed([query])
     best: list[tuple[Entity, float]] = []
-    async for page in _entity_pages(graph, ns, as_of, valid, keep):
+    async for page in _entity_pages(graph, ns, as_of, valid, keep, _tokens(query) | _short_tokens(query)):
         texts = {e.id: _entity_text(e) for e in page}
         found = {e.id: cache[(ns, e.id)][1] for e in page if cache.get((ns, e.id), ("", []))[0] == texts[e.id]}
         stale = [e.id for e in page if e.id not in found]
@@ -1131,7 +1193,7 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
             vectors.extend(await _embed(graph._embedder, texts[start : start + _EMBED_BATCH]))
         scores = [_cosine(target, v) for v in vectors]
     else:
-        scores = list(await graph._reranker.score(query, texts))
+        scores = list(await graph._score_context(query, texts))
         if len(scores) != len(texts):
             raise ValidationError(f"reranker returned {len(scores)} scores for {len(texts)} records")
         if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in scores):
@@ -1139,22 +1201,22 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
     return scores
 
 
-async def _rerank(graph: SelfGraph, tier: str, query: str, records: list[tuple[str, ...]]) -> list[tuple[str, ...]]:
+async def _rerank(graph: SelfGraph, tier: str, query: str, records: list[ContextRecord]) -> list[ContextRecord]:
     """Reorder the passages among themselves and the graph records among themselves by relevance to the query.
 
     @param graph (SelfGraph): the open graph, with its embedder or reranker.
     @param tier (str): "lexical", "embeddings", or "custom".
     @param query (str): the query, or the seed entities' names and aliases.
-    @param records (list[tuple[str, ...]]): each record's kind, id, header, and text, passages first.
-    @return (list[tuple[str, ...]]): the records, passages still first, best first, ties in their given order.
+    @param records (list[ContextRecord]): the candidate context records, passages first.
+    @return (list[ContextRecord]): the records, passages still first, best first, ties in their given order.
     """
-    scores = await _rerank_scores(graph, tier, query, [record[-1] for record in records])
-    order = sorted(range(len(records)), key=lambda i: (records[i][0] != "passage", -scores[i]))
+    scores = await _rerank_scores(graph, tier, query, [record.text for record in records])
+    order = sorted(range(len(records)), key=lambda i: (records[i].kind != "passage", -scores[i]))
     return [records[i] for i in order]
 
 
 async def _assemble(
-    passages,
+    passages: dict[str, str],
     entities,
     relations,
     preferences,
@@ -1163,13 +1225,12 @@ async def _assemble(
     dist: dict[str, int],
     budget_tokens: int,
     hubs: Collection[str] = (),
-    evidence: list[ContextEvidence] | None = None,
-    start: int = 1,
-    rerank: Callable[[list[tuple[str, ...]]], Awaitable[list[tuple[str, ...]]]] | None = None,
-) -> str:
-    """Serialise passages and the subgraph into text for an LLM, under a token budget, nearest first.
+    start: int = 0,
+    rerank: Callable[[list[ContextRecord]], Awaitable[list[ContextRecord]]] | None = None,
+) -> tuple[str, list[ContextRecord]]:
+    """Select ordered context records under the prompt token budget.
 
-    @param passages (Iterable[str]): source passages to ground the answer, most relevant first.
+    @param passages (dict[str, str]): source passage texts and their chunk ids, most relevant first.
     @param entities (list[Entity]): the collected entities.
     @param relations (list[Relation]): the collected relations.
     @param preferences (list[Preference]): the collected preferences.
@@ -1178,30 +1239,23 @@ async def _assemble(
     @param dist (dict[str, int]): each entity's closeness rank to the query, lower first (hops, or PageRank rank).
     @param budget_tokens (int): the maximum estimated tokens to emit; the first line that does not fit ends the
         context, and a first line that does not fit is cut to the budget.
-    @param hubs (Collection[str]): hub entity ids; a relation line through one is marked "(via hub)".
-    @param evidence (list[ContextEvidence] | None): when given, number each record that fits in its header ("#n")
-        and append it here; a passage's id is left empty for the caller to fill.
-    @param start (int): the number of the first record.
-    @param rerank (Callable | None): reorders the records, as (kind, id, header, text), before the budget and the
-        numbering; None keeps them.
-    @return (str): the assembled context text. Certified relations come first among equally close ones and are
-        marked "[certified]". A placeholder gets no line of its own.
+    @param hubs (Collection[str]): non-seed hub entity ids to mark on relations.
+    @param start (int): the first citation number, or 0 to leave the records unnumbered.
+    @param rerank (Callable | None): reorders the records before the budget and numbering.
+    @return (tuple[str, list[ContextRecord]]): the budgeted prompt and its complete records.
     """
     lines: list[str] = []
+    selected: list[ContextRecord] = []
     first: list[str] = []
     used = 0
     rounding = 0
     boundary = 0
     full = False
 
-    def add(payload: str, cap: int, kind: str, rid: str = "", header: str = "GRAPH") -> bool:
+    def add(record: ContextRecord, cap: int) -> bool:
         nonlocal used, full, rounding, boundary
-        n = start + len(evidence) if evidence is not None else None
-        if n is not None:
-            header += f" #{n}"
-        line = (
-            context_payload(payload, header=header) if kind == "passage" else f"{header} | {context_payload(payload)}"
-        )
+        n = start + len(selected) if start else None
+        line = prompt_line(record, n)
         if not first:
             first.append(line)
             rounding = count_tokens("")
@@ -1213,15 +1267,15 @@ async def _assemble(
             full = cap >= budget_tokens
             return False
         lines.append(line)
-        if evidence is not None and n is not None:
-            evidence.append(ContextEvidence(n=n, kind=kind, id=rid, text=payload))
+        record.n = n
+        selected.append(record)
         used += cost
         delta = count_tokens(line + "\n") - plain
         boundary = max(rounding, delta) if rounding else delta
         return True
 
     passage_cap = budget_tokens * _PASSAGE_BUDGET_PERCENT // 100
-    records = [("passage", "", "SOURCE", p) for p in passages]
+    records = [ContextRecord(kind="passage", id=cid, text=text) for text, cid in passages.items()]
 
     far = len(dist) + 1
 
@@ -1235,12 +1289,12 @@ async def _assemble(
         props = _format_props(r.properties)
         if props:
             line += f" {props}"
-        header = "GRAPH"
+        labels: list[ContextLabel] = []
         if r.certified_at is not None:
-            header += " [certified]"
+            labels.append("certified")
         if r.from_entity in hubs or r.to_entity in hubs:
-            header += " (via hub)"
-        records.append(("relation", r.id, header, line))
+            labels.append("via_hub")
+        records.append(ContextRecord(kind="relation", id=r.id, text=line, labels=labels))
 
     for p in sorted(preferences, key=lambda p: dist.get(p.subject_entity, far)):
         verb = preference_edge_type(p.stance).lower()
@@ -1249,7 +1303,7 @@ async def _assemble(
         line = f"{subject} {verb} {value} ({p.key})"
         if p.strength is not None:
             line += f" [strength {p.strength}]"
-        records.append(("preference", p.id, "GRAPH", line))
+        records.append(ContextRecord(kind="preference", id=p.id, text=line))
 
     for d in decisions:
         parts = [f"Decision: {d.title}"]
@@ -1259,20 +1313,23 @@ async def _assemble(
             parts.append("alternatives " + ", ".join(names.get(a, a) for a in d.alternative_entities))
         if d.rationale:
             parts.append(f"rationale {d.rationale}")
-        records.append(("decision", d.id, "GRAPH", "; ".join(parts)))
+        records.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts)))
 
     entities = sorted(entities, key=lambda e: dist.get(e.id, far))
-    records.extend(("entity", e.id, "GRAPH", f"{e.name} [{e.type}]") for e in entities if not e.placeholder)
+    records.extend(
+        ContextRecord(kind="entity", id=e.id, text=f"{e.name} [{e.type}]") for e in entities if not e.placeholder
+    )
     if rerank is not None and records:
         records = await rerank(records)
     cut = False
-    for kind, rid, header, payload in records:
-        if kind == "passage":
-            cut = cut or not add(payload, passage_cap, kind, header=header)
-        elif not add(payload, budget_tokens, kind, rid, header):
+    for record in records:
+        if record.kind == "passage":
+            cut = cut or not add(record, passage_cap)
+        elif not add(record, budget_tokens):
             break
 
-    return "\n".join(lines) if lines or not first else _truncate(first[0], budget_tokens)
+    prompt = "\n".join(lines) if lines or not first else _truncate(first[0], budget_tokens)
+    return prompt, selected
 
 
 def _truncate(text: str, budget: int) -> str:
@@ -1323,6 +1380,15 @@ async def _id_seeds(graph: SelfGraph, ns: str, entity_ids: list[str]) -> list[tu
     return [(known[eid], 1.0) for eid in entity_ids]
 
 
+async def _empty_reason(store, ns: str, fallback: str) -> str:
+    """Explain empty reads. @param ns (str): namespace. @param fallback (str): reason. @return (str): reason."""
+    if getattr(store, "seed_candidates", None) is not None:
+        return fallback
+    counts = await asyncio.gather(*(store.match_nodes(ns, label, limit=1) for label in (L_ENTITY, L_SOURCE, L_TRACE)))
+    return fallback if any(counts) else "empty_graph"
+
+
+@_flags_partial
 async def retrieve(
     graph: SelfGraph,
     query: str | None,
@@ -1338,6 +1404,7 @@ async def retrieve(
     skip_hubs: bool = False,
     numbered: int = 0,
     rerank: str = "off",
+    context_format: ContextFormat | ContextRenderer = "prompt",
 ) -> RetrievalResult:
     """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
 
@@ -1370,6 +1437,7 @@ async def retrieve(
     @param numbered (int): the number of the first context record, numbering each one and listing it in evidence,
         or 0 to leave the context unnumbered.
     @param rerank (str): the reranking tier: "off", "lexical", "embeddings", or "custom" for the graph's reranker.
+    @param context_format (ContextFormat | ContextRenderer): a named or caller-supplied renderer.
     @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
     """
     strategy = strategy.lower()
@@ -1441,9 +1509,8 @@ async def retrieve(
         preferences = [p for p in preferences if p.subject_entity in names and p.value_entity in names]
     hubs = {h for h in hubs if h in dist}
     marked = hubs - set(seed_ids)
-    evidence: list[ContextEvidence] | None = [] if numbered else None
     order = None if rerank == "off" else partial(_rerank, graph, rerank, topic)
-    context = await _assemble(
+    prompt, records = await _assemble(
         passages,
         entities,
         relations,
@@ -1453,13 +1520,16 @@ async def retrieve(
         dist,
         budget_tokens,
         marked,
-        evidence,
         numbered,
         order,
     )
-    for record in evidence or ():
-        if record.kind == "passage":
-            record.id = passages[record.text]
+    evidence = (
+        [ContextEvidence(n=r.n, kind=r.kind, id=r.id, text=r.text) for r in records if r.n is not None]
+        if numbered
+        else None
+    )
+    subgraph = Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions)
+    context = render_context(context_format, ContextData(subgraph=subgraph, records=records), prompt)
 
     _log.debug(
         "retrieve %r: %d seeds, %d entities, %d relations, %d passages",
@@ -1469,15 +1539,23 @@ async def retrieve(
         len(relations),
         len(passages),
     )
+    reason = None
+    if not context:
+        if not seeds_scored:
+            reason = await _empty_reason(graph.store, ns, "no_seeds_matched")
+        else:
+            reason = "no_visible_context"
     return RetrievalResult(
+        reason=reason,
         query=query or "",
         strategy=strategy,
-        seeds=[RetrievalSeed(id=e.id, score=s) for e, s in seeds_scored],
-        subgraph=Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions),
+        seeds=[RetrievalSeed(id=e.id, score=s, entity=e) for e, s in seeds_scored],
+        subgraph=subgraph,
         context=context,
         tiers={"seeds": seed_tier, "traversal": strategy, "rerank": rerank},
         hubs=sorted(hubs),
         evidence=evidence,
+        context_records=records,
     )
 
 
@@ -1582,7 +1660,12 @@ async def search(
         scores = await _rerank_scores(graph, rerank, query, texts)
         hits = [h.model_copy(update={"score": float(s)}) for h, s in zip(hits, scores, strict=True)]
     hits.sort(key=lambda h: (-h.score, h.id))
-    return SearchResult(query=query, hits=hits[:k], tiers={"seeds": tier, "rerank": rerank})
+    return SearchResult(
+        query=query,
+        hits=hits[:k],
+        tiers={"seeds": tier, "rerank": rerank},
+        reason=None if hits else await _empty_reason(graph.store, ns, "no_matches"),
+    )
 
 
 def require_hops(name: str, value: object) -> None:
@@ -1721,6 +1804,7 @@ async def _walk(
     return entities, dist, walked, via, truncated
 
 
+@_flags_partial
 async def neighbors(
     graph: SelfGraph,
     entity_id: str,
@@ -1756,6 +1840,7 @@ async def neighbors(
     )
 
 
+@_flags_partial
 async def impact(
     graph: SelfGraph,
     entity_id: str,
@@ -1790,28 +1875,30 @@ async def impact(
 def _trace(
     source: str,
     reached: tuple[dict[str, int], dict[str, int]],
-    hops: list[int],
     relations: dict[str, Relation],
     direction: str,
 ) -> list[tuple[Relation, str, str]]:
     """Pick the shortest path two meeting searches found, taking the lowest entity id, then relation id, at each step.
 
+    The path runs through the entities both searches reached with the least total distance, so it holds even when a
+    store cut one side's read short and the two searches met before their last levels.
+
     @param source (str): the start entity id.
     @param reached (tuple[dict[str, int], dict[str, int]]): each entity's distance from the start and from the end.
-    @param hops (list[int]): how many levels the search from each end walked.
     @param relations (dict[str, Relation]): every relation the searches followed, by id.
     @param direction (str): the way the path travels: "out", "in", or "both".
     @return (list[tuple[Relation, str, str]]): each step's relation, "out" or "in", and the entity it reaches.
     """
     forward, backward = reached
-    middle, length = hops[0], hops[0] + hops[1]
+    length, middle = min((d + backward[n], -d) for n, d in forward.items() if n in backward)
+    middle = -middle
     travel: dict[str, list[tuple[str, str, Relation, str]]] = {}
     for rel in relations.values():
         if direction != "in":
             travel.setdefault(rel.from_entity, []).append((rel.to_entity, rel.id, rel, "out"))
         if direction != "out":
             travel.setdefault(rel.to_entity, []).append((rel.from_entity, rel.id, rel, "in"))
-    on_path = [{n for n, d in forward.items() if d == middle and backward.get(n) == hops[1]}]
+    on_path = [{n for n, d in forward.items() if d == middle and backward.get(n) == length - middle}]
     for i in range(middle - 1, -1, -1):
         after = on_path[0]
         on_path.insert(0, {n for n, d in forward.items() if d == i and any(o in after for o, *_ in travel.get(n, ()))})
@@ -1870,10 +1957,11 @@ async def _shortest(
                     following.append(nxt)
         frontier[side] = following
         if any(n in other for n in following):
-            return _trace(source, reached, hops, relations, direction)
+            return _trace(source, reached, relations, direction)
     return None
 
 
+@_flags_partial
 async def find_path(
     graph: SelfGraph,
     from_id: str,

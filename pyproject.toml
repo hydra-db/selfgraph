@@ -19,6 +19,7 @@ ner = ["spacy>=3.0"]
 falkordb = ["falkordb>=1.0"]
 falkordb-fast = ["falkordb>=1.0", "hiredis>=3.2.0"]
 kuzu = ["kuzu>=0.6"]
+postgres = ["asyncpg>=0.30"]
 mcp = ["mcp>=2.2"]
 otel = ["opentelemetry-api>=1.20"]
 code = [
@@ -58,7 +59,7 @@ path = "src/selfgraph/__init__.py"
 packages = ["src/selfgraph"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"SKILL.md" = "selfgraph/SKILL.md"
+"skill" = "selfgraph/skill"
 "docs/errors.md" = "selfgraph/errors.md"
 
 [tool.hatch.build.targets.sdist]

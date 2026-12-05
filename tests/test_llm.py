@@ -175,7 +175,7 @@ def test_llm_config_rejects_unknown_shapes_and_keys_and_takes_a_timeout():
 )
 def test_unknown_llm_provider_suggests_only_within_one_edit(provider, known, suggestion):
     _require_provider("OpenAI", known)
-    with pytest.raises(ValidationError, match=f"^unknown LLM provider '{provider}': use a litellm provider") as exc:
+    with pytest.raises(ValidationError, match=f"^unknown LLM provider '{provider}': use a supported provider") as exc:
         _require_provider(provider, known)
     if suggestion is None:
         assert "did you mean" not in str(exc.value)

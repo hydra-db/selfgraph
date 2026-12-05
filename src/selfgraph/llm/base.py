@@ -9,6 +9,7 @@ from ..errors import (
     _DANGLING,
     KEY_SOURCES,
     ExtractionError,
+    SetupError,
     ValidationError,
     error_reason,
     mask_uri,
@@ -16,10 +17,10 @@ from ..errors import (
     setting_hint,
 )
 from ..ids import type_name
-from ..models import LLMConfig, as_input, did_you_mean, suggest_key
-from ..protocols import LLMClient
+from ..models import _KNOWN_PROVIDERS, LLMConfig, as_input, did_you_mean, suggest_key
+from ..protocols import Embedder, LLMClient, Provider, Reranker
 
-__all__ = ["build_llm_client", "resolve_llm", "summarize_error"]
+__all__ = ["build_llm_client", "build_provider", "resolve_llm", "summarize_error"]
 
 T = TypeVar("T")
 
@@ -140,26 +141,26 @@ def _require_provider(provider: str, known: list[str]) -> None:
         return
     hint = did_you_mean(suggest_key(name, sorted(known), 1 if len(name) < 5 else 2))
     raise ValidationError(
-        f"unknown LLM provider {provider!r}: use a litellm provider such as anthropic, openai, gemini, or ollama, "
-        f"or openai with base_url for an OpenAI-compatible endpoint{hint}",
+        f"unknown LLM provider {provider!r}: use a supported provider{hint}",
         code="invalid_setting",
         field="provider",
     )
 
 
 def check_llm_config(config: LLMConfig) -> None:
-    """Reject an LLM config whose provider litellm does not route to, the check building the client runs.
-
-    Without litellm installed the check is skipped, since building the client reports the missing package.
+    """Validate the configured provider before building a client.
 
     @param config (LLMConfig): the LLM settings.
     @return (None): nothing; raises ValidationError on an unknown provider.
     """
+    if config.base_url:
+        return
     try:
         import litellm
     except ImportError:
-        return
-    _require_provider(config.provider, [str(getattr(p, "value", p)) for p in litellm.provider_list])
+        _require_provider(config.provider, sorted(_KNOWN_PROVIDERS))
+    else:
+        _require_provider(config.provider, [str(getattr(p, "value", p)) for p in litellm.provider_list])
 
 
 class _UnifiedLLMClient:
@@ -169,7 +170,7 @@ class _UnifiedLLMClient:
             import litellm
             from litellm import acompletion
         except ImportError as exc:  # pragma: no cover
-            raise ExtractionError(
+            raise SetupError(
                 "an LLM needs the 'instructor' and 'litellm' packages; pip install \"selfgraph[llm]\"",
                 code="missing_package",
             ) from exc
@@ -227,6 +228,27 @@ def build_llm_client(config: LLMConfig) -> LLMClient:
     @return (LLMClient): the client.
     """
     return _UnifiedLLMClient(config)
+
+
+class _ProviderAdapter:
+    def __init__(self, llm: LLMClient, embedder: Embedder, reranker: Reranker) -> None:
+        self.generate = llm.generate
+        self.embed = embedder.embed
+        self.rerank = reranker.score
+        self.base_url = getattr(llm, "base_url", None)
+        self.concurrency = getattr(llm, "concurrency", None)
+
+
+def build_provider(llm: LLMConfig | LLMClient, embedder: Embedder, reranker: Reranker) -> Provider:
+    """Adapt a configured generation client and existing retrieval clients into one provider.
+
+    @param llm (LLMConfig | LLMClient): the generation settings or client.
+    @param embedder (Embedder): the embedding client.
+    @param reranker (Reranker): the relevance scorer.
+    @return (Provider): the provider that delegates each capability.
+    """
+    client = build_llm_client(llm) if isinstance(llm, LLMConfig) else llm
+    return _ProviderAdapter(client, embedder, reranker)
 
 
 def resolve_llm(llm: LLMConfig | Mapping | LLMClient | None) -> LLMClient | None:

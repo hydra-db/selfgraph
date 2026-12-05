@@ -43,7 +43,7 @@ import {
   type SearchResult,
 } from "./models.js";
 import * as ops from "./ops.js";
-import type { Embedder, Extractor, GraphStore, Reranker } from "./protocols.js";
+import type { Embedder, Extractor, GraphStore, Provider, Reranker } from "./protocols.js";
 import { type EntityResolver, type ResolverMode, resolverFor } from "./resolution.js";
 import { pageLimit } from "./resources/common.js";
 import { Decisions, Entities, Maintenance, Preferences, Relations } from "./resources/index.js";
@@ -142,6 +142,7 @@ export interface SelfGraphOptions {
   embedder?: Embedder | null;
   rerank?: RerankTier | null;
   reranker?: Reranker | null;
+  provider?: Provider | null;
 }
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({
@@ -161,6 +162,7 @@ const OPTION_KEYS = keysOf<SelfGraphOptions>({
   embedder: true,
   rerank: true,
   reranker: true,
+  provider: true,
 });
 
 const asyncDispose: typeof Symbol.asyncDispose =
@@ -184,6 +186,7 @@ export class SelfGraph {
   readonly decisions: Decisions;
   readonly maintenance: Maintenance;
   readonly insert: Insert;
+  readonly content: Insert;
   readonly code: Code;
   readonly schema: ParsedSchema | null;
   private readonly graph: GraphAccess;
@@ -213,9 +216,16 @@ export class SelfGraph {
     const maxTier = options.max_tier ?? "max";
     requireLevel("level", level);
     requireLevel("max_tier", maxTier);
-    const llm = resolveLlm(options.llm);
+    const provider = options.provider ?? null;
+    if (
+      provider !== null &&
+      ![provider.generate, provider.embed, provider.rerank].every((method) => typeof method === "function")
+    ) {
+      throw new ValidationError("provider must have generate, embed, and rerank methods", { field: "provider" });
+    }
+    const llm = resolveLlm(options.llm ?? provider);
     if (level === "max" && maxTier === "max" && llm === null) throw needsLlm("level 'max'");
-    const embedder = options.embedder ?? null;
+    const embedder = options.embedder ?? provider;
     if (embedder !== null && typeof (embedder as { embed?: unknown }).embed !== "function") {
       throw new ValidationError(`embedder must have an embed method, got ${typeName(embedder)}`);
     }
@@ -230,11 +240,11 @@ export class SelfGraph {
     else if (extractor === null) extraction = llm !== null ? "llm" : preset.extraction;
     if (extraction !== null) extraction = clamp("extraction", extraction, maxTier);
     if (extraction === "llm" && llm === null) throw needsLlm("extraction 'llm'");
-    this.extraction = extraction === "spacy" ? "regex" : extraction;
+    this.extraction = extractor !== null ? null : extraction === "spacy" ? "regex" : extraction;
     const seeds = options.seeds ?? (embedder !== null || preset.seeds !== "embeddings" ? preset.seeds : "synonyms");
     const seeding = seedTier(seeds, embedder, maxTier);
     const rerank =
-      options.rerank == null && reranker !== null
+      options.rerank == null && (reranker !== null || (provider !== null && maxTier === "max"))
         ? "custom"
         : rerankTier(
             options.rerank ?? (embedder !== null || preset.rerank !== "embeddings" ? preset.rerank : "lexical"),
@@ -260,7 +270,7 @@ export class SelfGraph {
       embedder,
       embeddings: new Map(),
       rerank,
-      reranker,
+      reranker: reranker ?? (provider === null ? null : { score: provider.rerank.bind(provider) }),
     });
     this.entities = new Entities(this.graph);
     this.relations = new Relations(this.graph);
@@ -276,6 +286,7 @@ export class SelfGraph {
       prompts,
       extractor,
     });
+    this.content = this.insert;
     this.code = new Code(this.graph, this.insert);
   }
 
@@ -291,7 +302,7 @@ export class SelfGraph {
       extraction: this.extraction ?? "custom",
       resolution: this.resolution,
       contradiction: this.graph.contradiction,
-      seeds: this.graph.tiers.seeds,
+      seeds: this.graph.tiers.seeds === "synonyms" && this.graph.schema === null ? "bm25" : this.graph.tiers.seeds,
       traversal: this.graph.tiers.strategy,
       rerank: this.graph.tiers.rerank,
     };
@@ -381,7 +392,7 @@ export class SelfGraph {
    * See also search for ranked hits without context, and neighbors for a filtered walk from one entity.
    *
    * @param query - Text to seed retrieval, or null to start from `options.entity_ids`.
-   * @param options - Traversal, time filters, ranking, and context budget.
+   * @param options - Traversal, time filters, ranking, context budget, and `context_format`, a named or caller-supplied renderer.
    * @returns Ranked seeds, the collected subgraph, assembled context, and hubs reached.
    */
   async retrieve(query: string | null = null, options: RetrieveOptions = {}): Promise<RetrievalResult> {
@@ -488,7 +499,7 @@ export class SelfGraph {
   /**
    * Report whether the graph can answer: the store is reachable and the namespace holds entities, with counts and lint (orphan entities, relations without evidence, decisions with a retired step, off-schema types, unresolved placeholders).
    *
-   * An unreachable store is reported, not thrown. This reads every item in the namespace and writes nothing.
+   * An unreachable store is reported, not thrown. This reads every item in the namespace and writes nothing. A store that refuses to read every item (unsupported_read) is reported ready and reachable, with no counts.
    *
    * @return (Readiness): ready, reachable, any connection error, the counts, and the lint issues.
    */
@@ -501,10 +512,11 @@ export class SelfGraph {
       [counts, lint] = await this.graph.read((store, ns) => inspect(store, ns, this.schema));
     } catch (exc) {
       if (!(exc instanceof StoreError)) throw exc;
+      const scans = exc.code === "unsupported_read";
       return {
-        ready: false,
+        ready: scans,
         ...base,
-        reachable: false,
+        reachable: scans,
         error: exc.message,
         has_schema: hasSchema,
         counts: {},

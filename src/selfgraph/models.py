@@ -27,6 +27,7 @@ from .ids import (
     _require_json_depth,
     _require_no_control,
     _require_unit,
+    canonical_entity_id,
     normalize_rel_type,
     type_name,
 )
@@ -68,7 +69,10 @@ __all__ = [
     "RetrievalSeed",
     "Subgraph",
     "RetrievalResult",
+    "ContextData",
     "ContextEvidence",
+    "ContextLabel",
+    "ContextRecord",
     "CitationReport",
     "UnsupportedSentence",
     "SearchPassage",
@@ -436,7 +440,16 @@ class Evidence(BaseModel):
     confidence: float | None = None
 
 
+class InsertWarning(BaseModel):
+    code: str
+    message: str
+    source_id: str | None = None
+    chunk_id: str | None = None
+    merge_id: str | None = None
+
+
 class Entity(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     id: str
     type: str
     name: str
@@ -458,6 +471,7 @@ class Certification(BaseModel):
 
 
 class Relation(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     id: str
     revision: int
     from_entity: str
@@ -479,6 +493,7 @@ class Relation(BaseModel):
 
 
 class Preference(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     id: str
     revision: int
     profile_id: str
@@ -502,6 +517,7 @@ class DecisionStep(BaseModel):
 
 
 class DecisionTrace(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     id: str
     actor_entity: str | None = None
     title: str
@@ -514,14 +530,6 @@ class DecisionTrace(BaseModel):
     event_time: datetime | None = None
     created_at: datetime
     updated_at: datetime
-
-
-class InsertWarning(BaseModel):
-    code: str
-    message: str
-    source_id: str | None = None
-    chunk_id: str | None = None
-    merge_id: str | None = None
 
 
 class MergeRewrite(BaseModel):
@@ -705,6 +713,7 @@ class Page(BaseModel, Generic[T]):
 
 
 class DeleteResult(BaseModel):
+    warnings: list[InsertWarning] = Field(default_factory=list)
     deleted_entities: int = 0
     deleted_relation_versions: int = 0
     deleted_decisions: int = 0
@@ -818,6 +827,15 @@ class EntityInput(InputModel):
     aliases: list[str] = Field(default_factory=list)
     external_ids: dict[str, str] = Field(default_factory=dict)
     properties: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _derive_type(cls, data: Any) -> Any:
+        """Fill type from id. @param data (Any): raw input. @return (Any): input with type."""
+        if isinstance(data, Mapping) and "type" not in data and isinstance(data.get("id"), str):
+            cls._reject_unknown_keys(data)
+            return {**data, "type": canonical_entity_id(data["id"]).split(":", 1)[0]}
+        return data
 
     @field_validator("type", "name")
     @classmethod
@@ -1060,11 +1078,14 @@ class LLMConfig(TopInputModel):
     concurrency: int = Field(default=LLM_CONCURRENCY, ge=1)
 
     @model_validator(mode="after")
-    def _matching_prefix(self) -> "LLMConfig":
-        """Reject a first-party provider's model prefixed with another provider, such as anthropic with gemini/x.
+    def _validate_config(self) -> "LLMConfig":
+        """Validate provider routing and the model prefix when constructing the config.
 
         @return (LLMConfig): the config; raises ValidationError on a conflict.
         """
+        from .llm.base import check_llm_config
+
+        check_llm_config(self)
         prefix = conflicting_prefix(self.provider, self.model, self.base_url)
         if prefix is not None:
             raise ValidationError(
@@ -1110,6 +1131,7 @@ class ParsedDocument(BaseModel):
 class RetrievalSeed(BaseModel):
     id: str
     score: float
+    entity: Entity | None = None
 
 
 class Subgraph(BaseModel):
@@ -1119,14 +1141,32 @@ class Subgraph(BaseModel):
     decisions: list[DecisionTrace] = Field(default_factory=list)
 
 
+ContextKind = Literal["passage", "relation", "preference", "decision", "entity"]
+ContextLabel = Literal["certified", "via_hub"]
+
+
 class ContextEvidence(BaseModel):
     n: int
-    kind: Literal["passage", "relation", "preference", "decision", "entity"]
+    kind: ContextKind
     id: str
     text: str
 
 
+class ContextRecord(BaseModel):
+    kind: ContextKind
+    id: str
+    text: str
+    labels: list[ContextLabel] = Field(default_factory=list)
+    n: int | None = None
+
+
+class ContextData(BaseModel):
+    subgraph: Subgraph
+    records: list[ContextRecord]
+
+
 class RetrievalResult(BaseModel):
+    reason: str | None = None
     query: str
     strategy: str
     seeds: list[RetrievalSeed] = Field(default_factory=list)
@@ -1135,10 +1175,12 @@ class RetrievalResult(BaseModel):
     tiers: dict[str, str] = Field(default_factory=dict)
     hubs: list[str] = Field(default_factory=list)
     evidence: list[ContextEvidence] | None = None
+    context_records: list[ContextRecord] = Field(default_factory=list)
+    truncated: bool = False
 
     @model_serializer(mode="wrap")
     def _omit_unnumbered(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Serialize the result, leaving out evidence when the context was not numbered.
+        """Serialize the result, leaving out evidence when the context was not numbered and truncated when false.
 
         @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
         @return (dict[str, Any]): the serialized result.
@@ -1146,6 +1188,8 @@ class RetrievalResult(BaseModel):
         data = handler(self)
         if self.evidence is None:
             data.pop("evidence", None)
+        if not self.truncated:
+            data.pop("truncated", None)
         return data
 
 
@@ -1179,6 +1223,7 @@ class SearchHit(BaseModel):
 
 
 class SearchResult(BaseModel):
+    reason: str | None = None
     query: str
     hits: list[SearchHit] = Field(default_factory=list)
     tiers: dict[str, str] = Field(default_factory=dict)
@@ -1225,6 +1270,19 @@ class PathResult(BaseModel):
     end: Entity
     found: bool
     steps: list[PathStep] = Field(default_factory=list)
+    truncated: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_complete(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Serialize the path, leaving out truncated unless a store cut a read short.
+
+        @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
+        @return (dict[str, Any]): the serialized path.
+        """
+        data = handler(self)
+        if not self.truncated:
+            data.pop("truncated", None)
+        return data
 
 
 class TermCoverage(BaseModel):

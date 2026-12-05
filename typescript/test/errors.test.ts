@@ -3,16 +3,17 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-
 import {
   connectionReason,
   escapeControls,
+  graphUnavailable,
   HINTS,
   internalError,
+  readOnlyStore,
   SelfGraphError,
+  unsupportedRead,
   WARNING_HINTS,
 } from "../src/errors.js";
 import {
@@ -26,6 +27,7 @@ import {
   StoreError,
   TransientError,
 } from "../src/index.js";
+import { planInstall } from "../src/install.js";
 import { Lazy } from "../src/internal/lazy.js";
 import { buildLlmClient } from "../src/llm/index.js";
 import { TOOLS } from "../src/mcp.js";
@@ -160,6 +162,16 @@ describe("error codes", () => {
     const failing = { generate: () => Promise.reject(new Error("boom")) };
     const resolver = { resolve: async () => ({ target_id: "person:nobody", confidence: 1, reason: "test" }) };
     const triggers: Record<string, () => unknown> = {
+      credential_in_project: () =>
+        planInstall(["cursor"], {
+          user: false,
+          remove: false,
+          command: "selfgraph",
+          args: ["mcp"],
+          settings: { llm_api_key: "private-key" },
+          cwd: lockDir,
+          home: lockDir,
+        }),
       invalid_argument: () => g.entities.list({ limit: 0 }),
       unknown_key: () => parseOrThrow(Extraction, { entities: [{ name: "A", type: "Person", bogus: 1 }] }, "facts"),
       invalid_setting: () => checkSettings(settingsFromEnv({ store: "bogus" }, {})),
@@ -216,6 +228,9 @@ describe("error codes", () => {
       store_auth_failed: () => mapError(noToken, "Neo.ClientError.Security.Unauthorized", ""),
       database_not_found: () => mapError(hydradb, "", "database does not exist"),
       wrong_engine: () => mapError(hydradb, "", "unsupported protocol version"),
+      read_only_store: () => raise(readOnlyStore("upsertNode")),
+      unsupported_read: () => raise(unsupportedRead("count every row")),
+      graph_unavailable: () => raise(graphUnavailable("work", "cannot be read by this login")),
       write_too_large: () => hydradb.upsertNode("n", "Entity", "x", { id: "x", blob: "x".repeat(3_000_000) }),
       write_conflict: () => mapError(hydradb, "", "transaction conflict"),
       store_busy: () => busy.runCypher("RETURN 1"),

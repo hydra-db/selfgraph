@@ -202,6 +202,8 @@ export interface Provenance {
 }
 
 export class Insert {
+  readonly upsert_text = this.text.bind(this);
+  readonly upsert_facts = this.facts.bind(this);
   constructor(
     private readonly graph: GraphAccess,
     private readonly setup: ExtractionSetup,
@@ -461,7 +463,7 @@ export class Insert {
   }
 
   /**
-   * Extract facts from text and merge them into the graph in one transaction.
+   * Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
    *
    * With replace_source, the text is the new content of source_id: every current relation that only older versions of
    * the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing deleted, still
@@ -546,7 +548,11 @@ export class Insert {
       options.resolver ?? null,
       options.contradiction ?? null,
       true,
-      extractor instanceof LLMExtractor ? "llm" : (extractor.tier ?? "custom"),
+      this.setup.extractor !== null
+        ? "custom"
+        : extractor instanceof LLMExtractor
+          ? "llm"
+          : (extractor.tier ?? "custom"),
     );
   }
 

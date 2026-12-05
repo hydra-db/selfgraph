@@ -3,7 +3,12 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from functools import wraps
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
+
+if TYPE_CHECKING:
+    from .models import InsertWarning
+
+_WRITE_WARNINGS: ContextVar[list[InsertWarning] | None] = ContextVar("selfgraph_write_warnings", default=None)
 
 _ACTIVE: ContextVar[dict[int, list[bool]] | None] = ContextVar("selfgraph_execution", default=None)
 
