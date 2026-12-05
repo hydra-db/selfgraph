@@ -248,7 +248,7 @@
       "extensions": [".kt", ".kts"],
       "macros": ["(?<![^\\n])[ \\t]*(context\\([^()\\n]*\\))(?=[ \\t]*\\r?\\n[ \\t]*(?:@|(?:public|private|internal|protected|inline|override|suspend|operator|infix|tailrec|abstract|open|final|fun|val|var|class|object|interface)(?![A-Za-z0-9_])))"],
       "grammar": {"pypi": "tree-sitter-kotlin", "module": "tree_sitter_kotlin", "function": "language", "npm": "@tree-sitter-grammars/tree-sitter-kotlin", "wasm": "tree-sitter-kotlin.wasm", "version": "1.1.0"},
-      "resolve": {"queries": ["kotlin"], "self": ["this"], "super": ["super"], "split": "\\?\\.|\\.", "implicit": true, "implicit_fields": true, "overloads": true, "package": "declared", "modules": {"separator": ".", "local": "last"}},
+      "resolve": {"queries": ["kotlin"], "self": ["this"], "super": ["super"], "split": "\\?\\.|\\.", "implicit": true, "implicit_fields": true, "overloads": true, "extensions": true, "package": "declared", "modules": {"separator": ".", "local": "last"}},
       "declarations": {
         "function_declaration": "function",
         "class_declaration": {"kind": "class", "tokens": {"interface": "interface"}},

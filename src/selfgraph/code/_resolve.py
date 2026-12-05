@@ -431,6 +431,7 @@ class _Resolver:
         self.deep = False
         self.packages: dict[tuple[str, str], dict[str, list[_Sym]]] = {}
         self.package_files: dict[tuple[str, str], list[_File]] = {}
+        self.extensions: dict[tuple[str, str], dict[str, list[_Sym]]] = {}
         for f in self.files:
             self._index(f)
             if f.r.get("namespaces"):
@@ -587,6 +588,8 @@ class _Resolver:
             if up is not None or sym.kind == "namespace":
                 continue
             pkg = self._visible(f, sym.decl.span.start)[0]
+            if sym.decl.owner_type:
+                self.extensions.setdefault((lang, pkg), {}).setdefault(sym.name, []).append(sym)
             held.append(pkg)
             self.packages.setdefault((lang, pkg), {}).setdefault(sym.name, []).append(sym)
         for pkg in dict.fromkeys(held):
@@ -2056,7 +2059,81 @@ class _Resolver:
             receiver = self._eval(f, offset, "call:" + inner, depth + 1)
         for seg in segs[:-1]:
             receiver = self._field(receiver[1], seg, depth + 1) if receiver and receiver[0] == "obj" else None
-        return self._final(f, receiver, segs[-1], "member", args)
+        return self._final(f, receiver, segs[-1], "member", args) or self._extension(
+            f, offset, receiver, segs[-1], args, receiver is None or receiver[0] == "obj"
+        )
+
+    def _extension(
+        self,
+        f: _File,
+        offset: int,
+        receiver: tuple[str, Any] | None,
+        name: str,
+        args: int,
+        valued: bool,
+        hint: str = "",
+    ) -> tuple[_Sym, str] | None:
+        """Find the extension function a call on a value reaches: the one the file sees under the name whose receiver
+        type is the value's class or one of its bases, or names the value's declared type outside the roots, or when
+        nothing is known of the value's type and no type declares a member of the name, the only one.
+
+        @param f (_File): the file.
+        @param offset (int): where the call is.
+        @param receiver (tuple[str, Any] | None): the evaluated receiver, None when its type is not known.
+        @param name (str): the member name.
+        @param args (int): the argument count, -1 when it is not known.
+        @param valued (bool): whether the receiver is a value rather than a type, module, or unknown name.
+        @param hint (str): the type the value is declared with when that type is outside the roots, else "".
+        @return (tuple[_Sym, str] | None): the extension and "import", or None.
+        """
+        if not f.r.get("extensions") or not valued:
+            return None
+        lang = f.model.source.language
+        spaces = list(self._visible(f, offset))
+        scope: _Scope | None = self._scope_at(f, offset)
+        while scope is not None:
+            spaces += [b.value for b in scope.stars]
+            scope = scope.parent
+        found = [sym for space in dict.fromkeys(spaces) for sym in self.extensions.get((lang, space), {}).get(name, [])]
+        held = self._lookup(f, offset, name)
+        found += [held[1]] if held is not None and held[0] == "sym" and held[1].decl.owner_type else []
+        chain: list[_Sym] = []
+        pending = [receiver[1]] if receiver is not None else []
+        while pending and len(chain) < 64:
+            current = pending.pop(0)
+            if current not in chain:
+                chain.append(current)
+                pending.extend(base[0] for base in self._bases(current))
+        out: list[_Sym] = []
+        for sym in dict.fromkeys(found):
+            low, high = _counts(sym.sigs[0].value) if sym.sigs else (0, 1 << 30)
+            if args >= 0 and not low <= args <= high:
+                continue
+            written = sym.decl.owner_type or ""
+            kind = self._type(sym.file, sym.decl.span.start, written)
+            last = re.split(r"\.", written)[-1]
+            if receiver is None and hint:
+                out += [sym] if kind is None and last == re.split(r"\.", hint)[-1] else []
+            elif (receiver is None and name not in self._members(lang)) or (kind is not None and kind[0] in chain):
+                out.append(sym)
+        return (out[0], "import") if len(out) == 1 else None
+
+    def _members(self, lang: str) -> set[str]:
+        """The names a language's types declare as members, which a call on a value of unknown type could reach.
+
+        @param lang (str): the language id.
+        @return (set[str]): the member names.
+        """
+        key = ("members", lang)
+        if key not in self.cache:
+            self.cache[key] = {
+                sym.name
+                for f in self.files
+                if f.model.source.language == lang
+                for sym in f.syms
+                if sym.parent is not None and sym.parent.kind in TYPE_KINDS
+            }
+        return self.cache[key]
 
     def _final(
         self, f: _File, receiver: tuple[str, Any] | None, member: str, how: str, args: int = -1
@@ -2130,8 +2207,18 @@ class _Resolver:
                 return (bases[0], "member") if bases else None
             if cls is not None and name in f.selfs and f.r.get("private_class_scope"):
                 return cls, "member"
+            local = self._lookup(f, offset, name) if cls is not None and f.r.get("implicit") else None
+            inner = local[1] if local is not None and local[0] == "sym" and local[1].parent is not None else None
+            nested = inner is not None and inner.parent.kind in FUNC_KINDS and inner.kind in FUNC_KINDS
+            nested = nested and inner.decl.span.end <= offset
+            if nested and self._accepts(inner, args):
+                return inner, "scope"
             if cls is not None and f.r.get("implicit") and not f.r.get("lexical_members"):
                 member = self._find(cls, name, args=args)
+                fitted = member is None or self._accepts(member, args)
+                outer = None if fitted else self._top_sym(f, name) or self._package(f, name, offset)
+                if outer is not None and not outer.decl.owner_type and self._accepts(outer, args):
+                    return outer, "scope"
                 if member is not None:
                     return member, "member"
                 if self._clashed(cls, name):
@@ -2167,7 +2254,19 @@ class _Resolver:
         if head not in f.selfs and head not in f.supers:
             found = self._lookup(f, offset, head, types)
             how = "member" if found is not None and found[0] == "var" else found[2] if found is not None else "import"
-        return self._final(f, self._receiver(f, offset, segs[:-1], depth + 1, types), segs[-1], how, args)
+        receiver = self._receiver(f, offset, segs[:-1], depth + 1, types)
+        valued, hint = receiver is not None and receiver[0] == "obj", ""
+        if receiver is None and f.r.get("extensions"):
+            known = self._lookup(f, offset, head) if head not in f.selfs else ("var", (f, []), "")
+            owner = self._class_at(f, offset) if known is None else None
+            held = owner.fields.get(head, []) if owner is not None else []
+            valued = (known is not None and known[0] == "var") or bool(held)
+            written = {b.value for b in (known[1][1] if valued and known is not None else [h[1] for h in held])}
+            typed = len(segs) == 2 and len(written) == 1 and min(written).startswith("type:")
+            hint = written.pop()[5:] if typed else ""
+        return self._final(f, receiver, segs[-1], how, args) or self._extension(
+            f, offset, receiver, segs[-1], args, valued, hint
+        )
 
     def edges(self) -> list[ResolvedEdge]:
         """Resolve every import, base, call, route handler, and client call of the project.

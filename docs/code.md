@@ -188,7 +188,13 @@ first. In Java and Kotlin the number of arguments picks among overloads: the
 nearest type with an overload that accepts the count wins, and when that type
 has one such overload and a farther type has another with different parameter
 types, the call stays a call site. A bare name that a class's field holds, such
-as `root` in `root.attr("id")`, resolves through the field's type.
+as `root` in `root.attr("id")`, resolves through the field's type. A Kotlin
+function declared inside a function shadows a member of the same name when it
+accepts the arguments. A Kotlin extension function (`fun String.shout()`)
+resolves on a receiver whose class or base it extends, on a receiver whose
+declared type outside the roots it names, or, when nothing is known of the
+receiver and no type declares a member of that name, when the file sees only
+one of that name.
 
 A receiver held in a variable, parameter, or field resolves through the type it
 holds, and `resolution` is `member`. The type comes from a declared type such as
@@ -584,7 +590,8 @@ members (`implicit`), whether methods see class-level names
 top-level variables (`package_vars`), whether generic bounds and impls type
 receivers (`traits`), whether a `let` shadows an earlier one (`shadows`),
 whether bare names reach fields (`implicit_fields`), whether argument counts
-pick overloads (`overloads`), constructor members (`constructors`), and under `modules` how an import maps to
+pick overloads (`overloads`), whether extension functions resolve on receivers
+(`extensions`), constructor members (`constructors`), and under `modules` how an import maps to
 files: its `separator`, the `suffixes` to try, where to `search`, `relative`
 dots, `directory` packages, `anchors` such as `crate`, a major `version` suffix
 the local name skips, and the project `configs` it reads. Outside `resolve`, a

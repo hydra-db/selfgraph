@@ -606,6 +606,7 @@ class Resolver {
   readonly active = new Set<string>();
   readonly packages = new Map<string, Map<string, Sym[]>>();
   readonly packageFiles = new Map<string, File[]>();
+  readonly extensions = new Map<string, Map<string, Sym[]>>();
   deep = false;
 
   constructor(project: ProjectModel) {
@@ -784,6 +785,7 @@ class Resolver {
       while (up !== null && up.kind === "namespace") up = up.parent;
       if (up !== null || sym.kind === "namespace") continue;
       const pkg = this.visible(f, sym.decl.span.start)[0]!;
+      if (sym.decl.owner_type) enter(this.extensions, pkg, sym);
       held.push(pkg);
       enter(this.packages, pkg, sym);
     }
@@ -2449,7 +2451,91 @@ class Resolver {
     for (const seg of segs.slice(0, -1)) {
       receiver = receiver !== null && receiver[0] === "obj" ? this.field(receiver[1], seg, depth + 1) : null;
     }
-    return this.final(f, receiver, segs[segs.length - 1]!, "member", args);
+    const last = segs[segs.length - 1]!;
+    return (
+      this.final(f, receiver, last, "member", args) ??
+      this.extension(f, offset, receiver, last, args, receiver === null || receiver[0] === "obj")
+    );
+  }
+
+  /**
+   * Find the extension function a call on a value reaches: the one the file sees under the name whose receiver type is
+   * the value's class or one of its bases, or names the value's declared type outside the roots, or when nothing is
+   * known of the value's type and no type declares a member of the name, the only one.
+   *
+   * @param f (File): the file.
+   * @param offset (number): where the call is.
+   * @param receiver (Value | null): the evaluated receiver, null when its type is not known.
+   * @param name (string): the member name.
+   * @param args (number): the argument count, -1 when it is not known.
+   * @param valued (boolean): whether the receiver is a value rather than a type, module, or unknown name.
+   * @param hint (string): the type the value is declared with when that type is outside the roots, else "".
+   * @return ([Sym, string] | null): the extension and "import", or null.
+   */
+  extension(
+    f: File,
+    offset: number,
+    receiver: Value | null,
+    name: string,
+    args: number,
+    valued: boolean,
+    hint = "",
+  ): [Sym, string] | null {
+    if (!f.r.extensions || !valued) return null;
+    const lang = f.model.source.language;
+    const spaces = [...this.visible(f, offset)];
+    let scope: Scope | null = this.scopeAt(f, offset);
+    while (scope !== null) {
+      spaces.push(...scope.stars.map((b) => b.value));
+      scope = scope.parent;
+    }
+    const found = [...new Set(spaces)].flatMap((space) => this.extensions.get(`${lang}\0${space}`)?.get(name) ?? []);
+    const held = this.lookup(f, offset, name);
+    if (held !== null && held[0] === "sym" && held[1].decl.owner_type) found.push(held[1]);
+    const chain: Sym[] = [];
+    const pending = receiver !== null ? [receiver[1] as Sym] : [];
+    while (pending.length && chain.length < 64) {
+      const current = pending.shift()!;
+      if (!chain.includes(current)) {
+        chain.push(current);
+        pending.push(...this.basesOf(current).map((base) => base[0]));
+      }
+    }
+    const out: Sym[] = [];
+    for (const sym of new Set(found)) {
+      const [low, high] = sym.sigs.length ? counts(sym.sigs[0]!.value) : [0, UNBOUNDED];
+      if (args >= 0 && !(low <= args && args <= high)) continue;
+      const written = sym.decl.owner_type ?? "";
+      const kind = this.type(sym.file, sym.decl.span.start, written);
+      const last = written.split(".").pop()!;
+      if (receiver === null && hint) {
+        if (kind === null && last === hint.split(".").pop()) out.push(sym);
+      } else if ((receiver === null && !this.members(lang).has(name)) || (kind !== null && chain.includes(kind[0]))) {
+        out.push(sym);
+      }
+    }
+    return out.length === 1 ? [out[0]!, "import"] : null;
+  }
+
+  /**
+   * The names a language's types declare as members, which a call on a value of unknown type could reach.
+   *
+   * @param lang (string): the language id.
+   * @return (Set<string>): the member names.
+   */
+  members(lang: string): Set<string> {
+    const key = `members\0${lang}`;
+    if (!this.cache.has(key)) {
+      const names = new Set<string>();
+      for (const f of this.files) {
+        if (f.model.source.language !== lang) continue;
+        for (const sym of f.syms) {
+          if (sym.parent !== null && TYPE_KINDS.has(sym.parent.kind)) names.add(sym.name);
+        }
+      }
+      this.cache.set(key, names);
+    }
+    return this.cache.get(key) as Set<string>;
   }
 
   /**
@@ -2524,8 +2610,16 @@ class Resolver {
         return bases.length ? [bases[0]!, "member"] : null;
       }
       if (cls !== null && f.selfs.includes(name) && f.r.private_class_scope) return [cls, "member"];
+      const local = cls !== null && f.r.implicit ? this.lookup(f, offset, name) : null;
+      if (local !== null && local[0] === "sym" && local[1].parent !== null) {
+        const nested = FUNC_KINDS.has(local[1].parent.kind) && FUNC_KINDS.has(local[1].kind);
+        if (nested && local[1].decl.span.end <= offset && this.accepts(local[1], args)) return [local[1], "scope"];
+      }
       if (cls !== null && f.r.implicit && !f.r.lexical_members) {
         const member = this.find(cls, name, null, args);
+        const fitted = member === null || this.accepts(member, args);
+        const outer = fitted ? null : (this.topSym(f, name) ?? this.packageOf(f, name, offset));
+        if (outer !== null && !outer.decl.owner_type && this.accepts(outer, args)) return [outer, "scope"];
         if (member !== null) return [member, "member"];
         if (this.clashed(cls, name)) return null;
       }
@@ -2565,7 +2659,21 @@ class Resolver {
       how = found !== null && found[0] === "var" ? "member" : found !== null ? found[2] : "import";
     }
     const receiver = this.receiver(f, offset, segs.slice(0, -1), depth + 1, types);
-    return this.final(f, receiver, segs[segs.length - 1]!, how, args);
+    let valued = receiver !== null && receiver[0] === "obj";
+    let hint = "";
+    if (receiver === null && f.r.extensions) {
+      const known: Found | null = !f.selfs.includes(head) ? this.lookup(f, offset, head) : ["var", [f, []], ""];
+      const owner = known === null ? this.classAt(f, offset) : null;
+      const held = owner !== null ? (owner.fields.get(head) ?? []) : [];
+      valued = (known !== null && known[0] === "var") || held.length > 0;
+      const written = new Set(
+        (valued && known !== null ? (known[1] as Held)[1] : held.map(([, b]) => b)).map((b) => b.value),
+      );
+      const only = [...written][0] ?? "";
+      hint = segs.length === 2 && written.size === 1 && only.startsWith("type:") ? only.slice(5) : "";
+    }
+    const last = segs[segs.length - 1]!;
+    return this.final(f, receiver, last, how, args) ?? this.extension(f, offset, receiver, last, args, valued, hint);
   }
 
   /**

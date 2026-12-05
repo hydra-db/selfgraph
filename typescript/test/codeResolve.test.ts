@@ -224,7 +224,7 @@ describe.skipIf(!available("rust"))("Rust call resolution", () => {
 describe.skipIf(NO_JVM)("Java and Kotlin call resolution", () => {
   const open = freshGraphs(KUZU_SPEC, "code_jvm");
 
-  it("resolves calls through declared packages, fields, and overloads", async () => {
+  it("resolves Kotlin calls through extension functions and local functions", async () => {
     const g = open();
     await g.code.index(JVM);
     const java = "java/src/main/java/shop";
@@ -240,10 +240,14 @@ describe.skipIf(NO_JVM)("Java and Kotlin call resolution", () => {
         `CONSTRUCTS method:${java}/model/element.java:element.settings class:${java}/model/element.java:element.settings member`,
         `CONSTRUCTS method:java/src/test/java/shop/storetest.java:storetest.names class:${java}/store.java:store scope`,
         `CALLS method:java/src/test/java/shop/storetest.java:storetest.names method:${java}/store.java:store.name member`,
+        `CALLS method:${kotlin}/main.kt:builder.build function:${kotlin}/main.kt:builder.build.newparagraph scope`,
         `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.newparagraph member`,
+        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.pad member`,
+        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.indent member`,
         `CONSTRUCTS method:${kotlin}/main.kt:builder.build class:${kotlin}/util/helper.kt:aligninghelper import`,
         `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:aligninghelper.align member`,
         `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.check member`,
+        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:string.shout import`,
         `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:formatter.format import`,
       ].sort(),
     );

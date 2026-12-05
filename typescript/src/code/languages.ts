@@ -98,6 +98,7 @@ export interface ResolveSpec {
   traits?: boolean;
   shadows?: boolean;
   overloads?: boolean;
+  extensions?: boolean;
 }
 
 export interface LanguageSpec {
