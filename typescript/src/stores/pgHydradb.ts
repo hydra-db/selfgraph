@@ -864,7 +864,7 @@ export class PgHydraDBStore implements GraphStore {
       const kind = t.kind === null ? "NULL" : `${t.kind}::text`;
       const query = lookup(t, `${t.source}::text AS s, ${t.target}::text AS t, ${kind} AS kind`, byKeys(t));
       for (const row of await this.fetch(query, JSON.stringify(keys.map(String)))) {
-        const type = row.kind ? kindType(row.kind as string) : t.type;
+        const type = row.kind == null ? t.type : kindType(row.kind as string);
         if (type === null) {
           markPartial();
           flags?.push(true);
@@ -977,11 +977,16 @@ for (const method of READS.split(" ")) {
     writable: true,
     configurable: true,
     value: async function reloading(this: PgHydraDBStore, ...args: unknown[]): Promise<unknown> {
-      const store = this as unknown as { changed: boolean; reload: () => Promise<void> };
+      const store = this as unknown as {
+        changed: boolean;
+        reloading: Promise<void> | null;
+        reload: () => Promise<void>;
+      };
       try {
         return await read.apply(this, args);
       } catch (exc) {
-        if (!(exc instanceof StoreError) || !store.changed) throw exc;
+        // A read that fails while another read reloads the registry joins that reload and tries again.
+        if (!(exc instanceof StoreError) || (!store.changed && store.reloading === null)) throw exc;
       }
       await store.reload();
       return read.apply(this, args);

@@ -291,7 +291,7 @@ describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
     await owner(
       `CREATE TABLE ${name}.ties (id bigint PRIMARY KEY, a bigint NOT NULL REFERENCES ${name}.people,
         b text NOT NULL REFERENCES ${name}.companies, kind text NOT NULL);
-      INSERT INTO ${name}.ties VALUES (1, 1, 'acme', 'advises'), (2, 2, 'acme', 'prefers'), (3, 3, 'acme', '---')`,
+      INSERT INTO ${name}.ties VALUES (1, 1, 'acme', 'advises'), (2, 2, 'acme', 'prefers'), (3, 3, 'acme', '---'), (4, 4, 'acme', '')`,
     );
     await extraGraph(
       "t",
@@ -306,6 +306,7 @@ describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
       const near = await g.neighbors("company:acme");
       expect([near.truncated, near.neighbors.map((n) => n.entity.id)]).toEqual([true, ["person:1"]]);
       expect(await g.relations.get("relation:ties:2")).toBeNull();
+      expect(await g.relations.get("relation:ties:4")).toBeNull();
     } finally {
       await g.close();
       await owner(`SELECT hydradb.drop_graph('${name}_t')`);
@@ -334,6 +335,26 @@ describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
     expect((await g.entities.get("company:acme"))!.name).toBe("Acme");
     await owner(`ALTER TABLE ${name}.firms RENAME COLUMN name TO title`);
     expect((await g.entities.find("Acme")).map((m) => m.entity.id)).toEqual(["company:acme"]);
+  });
+
+  it("reads in parallel after an edge table rename all read the registry again", async () => {
+    const g = open();
+    expect((await g.neighbors("company:acme")).neighbors.length).toBeGreaterThan(0);
+    const store = g.store as unknown as { loadRegistry: () => Promise<void> };
+    const load = store.loadRegistry.bind(store);
+    store.loadRegistry = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await load();
+    };
+    await owner(`ALTER TABLE ${name}.employment RENAME TO jobs`);
+    const [a, b, c] = await Promise.all([
+      g.neighbors("company:acme"),
+      g.neighbors("person:1"),
+      g.retrieve(null, { entity_ids: ["company:acme"], depth: 1 }),
+    ]);
+    expect(a.neighbors.map((n) => n.entity.id)).toContain("person:1");
+    expect(b.neighbors.map((n) => n.entity.id)).toContain("company:acme");
+    expect(c.context).toContain("-[WORKS_AT]-> Acme");
   });
 
   it("name lookups run at once on the pool", async () => {
