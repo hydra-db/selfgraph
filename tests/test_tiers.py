@@ -5,6 +5,7 @@ from helpers import (
     cli,
     extracting_llm,
     fresh_graph,
+    kuzu_main,
     mcp_session,
     run,
     store_settings,
@@ -130,12 +131,10 @@ def test_llm_tasks_shorthand_builds_a_batched_embedder(monkeypatch):
     assert calls == [("provider/vector-model", ["a", "b"])]
 
 
-def test_llm_tasks_are_applied_by_cli_and_mcp(monkeypatch, capsys):
-    from selfgraph.cli import main
-
+def test_llm_tasks_are_applied_by_cli_and_mcp(monkeypatch, capsys, tmp_path):
     tasks = '{"resolution":{"enabled":false}}'
     monkeypatch.setenv("SELFGRAPH_RESOLVER", "llm")
-    assert main(["--store", "kuzu", "--uri", ":memory:", "--llm-tasks", tasks, "init"]) == 0
+    assert kuzu_main(tmp_path, "--llm-tasks", tasks, "init") == 0
     capsys.readouterr()
     monkeypatch.setenv("SELFGRAPH_LLM_TASKS", tasks)
     with mcp_session(resolver="llm", llm_tasks=tasks) as server:
