@@ -69,6 +69,7 @@ def clean_type(text: str) -> str:
     for _ in range(8):
         before = t
         t = t.removeprefix("->").removeprefix(":").strip().strip("&*?! ").removeprefix("mut ").strip()
+        t = re.sub(r"(?a)^'\w+\s+", "", t.removeprefix("impl ").removeprefix("dyn ")).strip()
         if len(t) >= 2 and t[0] in "\"'" and t[-1] == t[0]:
             t = t[1:-1]
         parts = [p for p in _split_top(t, "|") if p not in _NULLS]
@@ -225,6 +226,25 @@ def _json(text: str) -> Any:
         return None
 
 
+def _crates(text: str) -> list[tuple[str, str]]:
+    """Read the names a Cargo.toml gives its library crate and the file that is the crate's root.
+
+    @param text (str): the Cargo.toml text.
+    @return (list[tuple[str, str]]): (crate name as code writes it, root file) pairs, the package name first.
+    """
+    section, values = "", {}
+    for line in text.split("\n"):
+        head = re.match(r"(?a)^\s*\[([^\]]*)\]", line)
+        found = re.match(r'(?a)^\s*(name|path)\s*=\s*"([^"]+)"', line)
+        if head:
+            section = head.group(1).strip()
+        elif found and section in ("package", "lib"):
+            values.setdefault((section, found.group(1)), found.group(2))
+    lib = values.get(("lib", "path"), "src/lib.rs")
+    names = [values.get(("package", "name")), values.get(("lib", "name"))]
+    return [(name.replace("-", "_"), lib) for name in dict.fromkeys(n for n in names if n)]
+
+
 def _fits(request: Request, method: str, template: tuple[str, ...]) -> bool:
     """Report whether a client call can reach an endpoint: the methods agree and each path segment matches the
     template's literal segment or fills its "{name}" parameter.
@@ -257,8 +277,8 @@ def _join_member(cls: _Sym, sym: _Sym) -> None:
     @return (None): nothing.
     """
     held = cls.members.get(sym.name)
-    if held is not None and held.file is not sym.file:
-        cls.clashes.add(sym.name)
+    if held is not None and (held.file is not sym.file or sym.name in cls.clashes):
+        cls.clashes.setdefault(sym.name, [held]).append(sym)
     cls.members[sym.name] = sym
 
 
@@ -284,7 +304,7 @@ class _Sym:
         self.parent: _Sym | None = None
         self.owner: _Sym | None = None
         self.members: dict[str, _Sym] = {}
-        self.clashes: set[str] = set()
+        self.clashes: dict[str, list[_Sym]] = {}
         self.fields: dict[str, list[tuple[_File, Binding]]] = {}
         self.bases: list[tuple[_File, Binding]] = []
         self.returns = ""
@@ -364,6 +384,7 @@ class _Resolver:
         self.by_path = {(f.root, f.path): f for f in self.files}
         self.cache: dict[Any, Any] = {}
         self.active: set[Any] = set()
+        self.deep = False
         for f in self.files:
             self._index(f)
             if f.r.get("namespaces"):
@@ -372,7 +393,7 @@ class _Resolver:
             for sym in f.syms:
                 if sym.decl.owner_type:
                     found = self._type(f, sym.decl.span.start, sym.decl.owner_type)
-                    if found is not None:
+                    if found is not None and found[0] is not self._bound(f, sym.decl.span.start, sym.decl.owner_type):
                         sym.owner = found[0]
                         _join_member(found[0], sym)
         for f in self.files:
@@ -394,6 +415,42 @@ class _Resolver:
                     if cls is not None:
                         cls.bases.append((f, b))
 
+    def _hit(self, key: Any, depth: int) -> tuple[bool, Any]:
+        """Read a cached type-flow result, unless the depth limit cut it short at a depth deeper than a request's.
+
+        @param key (Any): the cache key.
+        @param depth (int): the type-flow depth of the request.
+        @return (tuple[bool, Any]): whether the cache holds a result for the depth, and the result.
+        """
+        if key not in self.cache or (self.cache[key][1] is not None and depth < self.cache[key][1]):
+            return False, None
+        self.deep = self.deep or self.cache[key][1] is not None
+        return True, self.cache[key][0]
+
+    def _begin(self, key: Any) -> bool:
+        """Start computing a type-flow result: guard it against cycles and watch for the depth limit below it.
+
+        @param key (Any): the cache key.
+        @return (bool): whether the depth limit already cut the computations that enclose it.
+        """
+        self.active.add(key)
+        outer, self.deep = self.deep, False
+        return outer
+
+    def _finish(self, key: Any, outer: bool, depth: int, result: Any) -> Any:
+        """Cache a type-flow result, marked with its depth when the depth limit cut it short.
+
+        @param key (Any): the cache key.
+        @param outer (bool): whether the depth limit cut the enclosing computations.
+        @param depth (int): the type-flow depth it was computed at.
+        @param result (Any): the result.
+        @return (Any): the result.
+        """
+        self.active.discard(key)
+        self.cache[key] = (result, depth if self.deep else None)
+        self.deep = self.deep or outer
+        return result
+
     def _index(self, f: _File) -> None:
         """Bind a file's declarations and bindings in the scopes that hold them.
 
@@ -411,7 +468,7 @@ class _Resolver:
             if own is not None:
                 own.decl = sym
             parted = sym.parent is not None and sym.parent.kind in TYPE_KINDS
-            if decl.owner_type or (sym.kind == "method" and not parted and not loose):
+            if decl.owner_type or (sym.kind == "method" and not parted and not loose) or (parted and f.r.get("traits")):
                 continue
             scope = self._scope_at(f, decl.span.start)
             while scope.parent is not None and scope.start >= decl.span.start and scope.end <= decl.span.end:
@@ -425,8 +482,8 @@ class _Resolver:
                     scope = scope.parent
             if b.kind in ("var", "loop", "enter", "write"):
                 scope.names.setdefault(b.name, []).append(("var", b))
-            elif b.kind == "using":
-                scope.names.setdefault(b.name, []).append(("using", b))
+            elif b.kind in ("using", "bound"):
+                scope.names.setdefault(b.name, []).append((b.kind, b))
             elif b.kind == "import":
                 scope.names.setdefault(self._local(f, b), []).append(("import", b))
             elif b.kind == "star":
@@ -593,7 +650,8 @@ class _Resolver:
         return None
 
     def _local(self, f: _File, b: Binding) -> str:
-        """The name an import binds when the query names none: its member, or the first or last module segment.
+        """The name an import binds when the query names none: its member, or the first or last module segment before
+        any major version suffix.
 
         @param f (_File): the file.
         @param b (Binding): the import binding.
@@ -605,6 +663,9 @@ class _Resolver:
         if member:
             return member
         parts = [p for p in module.split(f.m.get("separator", "/")) if p not in ("", ".", "..")]
+        version = f.m.get("version")
+        while version and len(parts) > 1 and re.fullmatch(version, parts[-1]):
+            parts.pop()
         if not parts:
             return ""
         return parts[0] if f.m.get("local") == "first" else parts[-1]
@@ -635,8 +696,10 @@ class _Resolver:
             if found is not None and not (types and found[0] == "var"):
                 return found[0], found[1], "import"
             held = [value for kind, value in entries if kind == "var"]
+            text = f.model.source.text
+            before = [b for b in held if ";" in text[b.span.end : offset]] if f.r.get("shadows") else []
             if held and not types:
-                return "var", (f, held), "scope"
+                return "var", (f, before[-1:] or held), "scope"
             for star in scope.stars:
                 found = self._member(self._import(f, star), name, types)
                 if found is not None and found[0] != "mod":
@@ -647,6 +710,9 @@ class _Resolver:
         if member is not None and member.kind in TYPE_KINDS:
             return "sym", member, "member"
         found = self._package(f, name, offset)
+        if found is None and f.r.get("package_vars"):
+            held = self._package_var(f, name)
+            return ("var", held, "scope") if held is not None else None
         return ("sym", found, "scope") if found is not None else None
 
     def _using(self, f: _File, b: Binding, types: bool) -> tuple[str, Any] | None:
@@ -717,6 +783,21 @@ class _Resolver:
                 found.append(hit)
         return found[0] if len(found) == 1 else None
 
+    def _package_var(self, f: _File, name: str) -> tuple[_File, list[Binding]] | None:
+        """Find a variable that another file of a file's package binds at its top level.
+
+        @param f (_File): the file.
+        @param name (str): the name.
+        @return (tuple[_File, list[Binding]] | None): the file and its bindings of the name, or None when no one other
+            file binds it.
+        """
+        found: list[tuple[_File, list[Binding]]] = []
+        for other in self.files:
+            if other is not f and other.root == f.root and other.r is f.r and other.dir == f.dir:
+                held = [value for kind, value in other.top.names.get(name, []) if kind == "var"]
+                found.extend([(other, held)] if held else [])
+        return found[0] if len(found) == 1 else None
+
     def _top_sym(self, f: _File, name: str) -> _Sym | None:
         """The declaration a file binds at its top level under a name.
 
@@ -767,6 +848,11 @@ class _Resolver:
         self.active.add(key)
         module, _, member = b.value.partition("#")
         sep = f.m.get("separator", "/")
+        module = self._inline(f, b.span.start, module)
+        if module is None:
+            self.active.discard(key)
+            self.cache[key] = None
+            return None
         if not member and not b.name and f.m.get("local") == "first":
             module = module.split(sep)[0]
         result = self._module(f, module)
@@ -780,6 +866,22 @@ class _Resolver:
         self.active.discard(key)
         self.cache[key] = result
         return result
+
+    def _inline(self, f: _File, offset: int, module: str) -> str | None:
+        """Read a path that starts at the current or parent module from inside a module declared inline in a file.
+
+        @param f (_File): the file.
+        @param offset (int): where the path is written.
+        @param module (str): the path.
+        @return (str | None): the path from the file's own module, or None when it names an inline module's items.
+        """
+        anchors = f.m.get("anchors", {})
+        head, *rest = module.split(f.m.get("separator", "/"))
+        inline = sum(s.kind == "namespace" and s.decl.span.start < offset < s.decl.span.end for s in f.syms)
+        if not inline or anchors.get(head) not in ("module", "parent"):
+            return module
+        lead = [k for k, v in anchors.items() if v == "module"]
+        return f.m["separator"].join([lead[0], *rest]) if anchors[head] == "parent" and inline == 1 else None
 
     def _join(self, f: _File, module: str, name: str) -> str:
         """The name of a submodule.
@@ -887,6 +989,9 @@ class _Resolver:
             anchor = m.get("anchors", {}).get(segs[0]) if segs else None
             if anchor is not None:
                 bases, segs = [(f.root, self._anchor(f, anchor))], segs[1:]
+                marks = [k for k in f.m.get("markers", []) if (f.root, posixpath.join(bases[0][1], k)) in self.by_path]
+                own = [k for k in marks if f.dir == bases[0][1] and posixpath.basename(f.path) == k]
+                segs = segs or [posixpath.splitext(k)[0] for k in (own or marks if len(own or marks) == 1 else [])]
             path = "/".join(segs)
             for where in search if anchor is None else []:
                 if where == "ancestors":
@@ -996,10 +1101,11 @@ class _Resolver:
                     if found and (text == found.group(1) or text.startswith(found.group(1) + "/")):
                         out.append((index, text[len(found.group(1)) + 1 :]))
                 elif kind == "Cargo.toml":
-                    found = re.search(r'(?am)^\s*name\s*=\s*"([^"]+)"', config.get("Cargo.toml", ""))
                     head, _, rest = text.partition("::")
-                    if found and found.group(1).replace("-", "_") == head:
-                        out.append((index, _norm("src/" + rest.replace("::", "/"))))
+                    for crate, lib in _crates(config.get("Cargo.toml", "")):
+                        if crate == head:
+                            where = posixpath.join(posixpath.dirname(lib), rest.replace("::", "/"))
+                            out.append((index, _norm(where if rest else posixpath.splitext(lib)[0])))
         return out
 
     def _type(self, f: _File, offset: int, text: str) -> tuple[_Sym, str] | None:
@@ -1031,9 +1137,52 @@ class _Resolver:
                 sym = found[0][1]
                 alias = self._type(sym.file, sym.decl.span.start, sym.returns[5:]) if sym.kind == "type" else None
                 result = (alias[0] if alias is not None and sym.returns[:5] == "type:" else sym, found[1])
+            elif found is None and len(segs) == 1 and f.r.get("traits"):
+                bound = self._bound(f, offset, segs[0])
+                result = (bound, "scope") if bound is not None else None
         self.active.discard(key)
         self.cache[key] = result
         return result
+
+    def _bound(self, f: _File, offset: int, name: str, local: bool = True) -> _Sym | None:
+        """The trait a generic type parameter is bounded by: the one bound of its innermost declaration that names a
+        trait inside the roots.
+
+        @param f (_File): the file.
+        @param offset (int): where the parameter is used.
+        @param name (str): the parameter.
+        @param local (bool): whether a parameter a function declares itself counts, not only one it bounds.
+        @return (_Sym | None): the trait, or None when no bound or several bounds name one.
+        """
+        scope: _Scope | None = self._scope_at(f, offset)
+        while scope is not None:
+            held = [b for kind, b in scope.names.get(name, []) if kind == "bound"]
+            own = scope.decl is not None and scope.decl.kind in FUNC_KINDS and any(not b.value for b in held)
+            if own and not local:
+                return None
+            if held:
+                found = [self._type(f, b.span.start, b.value[5:]) for b in held if b.value]
+                traits = list(dict.fromkeys(t[0] for t in found if t is not None and t[0].kind == "interface"))
+                return traits[0] if len(traits) == 1 else None
+            scope = scope.parent
+        return None
+
+    def _generic(self, f: _File, offset: int, cls: _Sym, name: str) -> tuple[str, Any] | None:
+        """What a field typed by one of its struct's generic parameters holds where it is used: the trait that names
+        the parameter's bound there.
+
+        @param f (_File): the file the field is used in.
+        @param offset (int): where it is used.
+        @param cls (_Sym): the struct.
+        @param name (str): the field.
+        @return (tuple[str, Any] | None): ("obj", trait), or None.
+        """
+        held = cls.fields.get(name, [])
+        param = held[0][1].value[5:] if len(held) == 1 and held[0][1].value.startswith("type:") else ""
+        if not _IDENT.match(param) or self._type(held[0][0], held[0][1].span.start, param) is not None:
+            return None
+        bound = self._bound(f, offset, param, False)
+        return ("obj", bound) if bound is not None else None
 
     def _path(self, f: _File, offset: int, segs: list[str], types: bool = False) -> tuple[tuple[str, Any], str] | None:
         """Resolve a qualified name whose head is bound in scope or is a module name.
@@ -1050,8 +1199,8 @@ class _Resolver:
         current: tuple[str, Any] | None = (found[0], found[1]) if found is not None and found[0] != "var" else None
         how = found[2] if found is not None else "import"
         rest = segs[1:]
-        if current is None and f.m and len(segs) > 1:
-            for k in range(len(segs) - 1, 0, -1):
+        if current is None and f.m and (len(segs) > 1 or segs[0] in f.m.get("anchors", {}) or f.r.get("traits")):
+            for k in range(max(len(segs) - 1, 1), 0, -1):
                 current = self._module(f, f.m.get("separator", "/").join(segs[:k]))
                 if current is not None:
                     rest = segs[k:]
@@ -1088,6 +1237,9 @@ class _Resolver:
         for child in sym.file.syms:
             if child.parent is sym and child.name == seg:
                 return "sym", child
+        held = [k for k, v in sym.file.m.get("anchors", {}).items() if v == "module"]
+        if sym.kind == "namespace" and held and sym.parent is None:
+            return self._member(self._module(sym.file, held[0] + sym.file.m["separator"] + sym.name), seg, types)
         return None
 
     def _bases(self, cls: _Sym) -> list[tuple[_Sym, _File, Binding, str]]:
@@ -1313,11 +1465,13 @@ class _Resolver:
         @return (tuple[str, Any] | None): ("obj", class), ("elems", class), ("sym", declaration), or ("mod", module).
         """
         key = ("var", f.sid, held[0].span.start)
-        if key in self.cache:
-            return self.cache[key]
+        cached, value = self._hit(key, depth)
+        if cached:
+            return value
+        self.deep = self.deep or depth > _DEPTH
         if key in self.active or depth > _DEPTH:
             return None
-        self.active.add(key)
+        outer = self._begin(key)
         outcomes = []
         for b in held:
             found = self._eval(f, b.span.start, b.value, depth + 1)
@@ -1336,9 +1490,7 @@ class _Resolver:
                 for b, outcome in zip(held, outcomes, strict=True)
             ):
                 result = None
-        self.active.discard(key)
-        self.cache[key] = result
-        return result
+        return self._finish(key, outer, depth, result)
 
     def _narrowed(self, f: _File, offset: int, name: str, held: list[Binding]) -> tuple[str, Any] | None:
         """Find the class an isinstance or instanceof check narrows a variable to at a use it guards.
@@ -1379,6 +1531,7 @@ class _Resolver:
             or None.
         """
         if depth > _DEPTH or not desc:
+            self.deep = self.deep or bool(desc)
             return None
         kind, _, text = desc.partition(":")
         if kind in ("type", "elems", "class"):
@@ -1393,7 +1546,7 @@ class _Resolver:
         if kind == "call":
             target = self._resolve(f, offset, text, depth + 1)
             if target is None:
-                return None
+                return self._overloaded(f, offset, text, depth + 1) if f.r.get("traits") else None
             if target[0].kind in TYPE_KINDS:
                 return "obj", target[0]
             return self._returns(target[0], depth + 1) if target[0].kind in FUNC_KINDS else None
@@ -1424,6 +1577,33 @@ class _Resolver:
                 return None
             receiver = ("sym", receiver[1])
         return self._step(receiver, segs[-1], False, f) if receiver is not None else None
+
+    def _overloaded(self, f: _File, offset: int, callee: str, depth: int) -> tuple[str, Any] | None:
+        """What a call returns when its member is defined in several files, such as one trait method per impl: the one
+        type all of the definitions return.
+
+        @param f (_File): the file.
+        @param offset (int): where the call is.
+        @param callee (str): the callee as written.
+        @param depth (int): the type-flow depth so far.
+        @return (tuple[str, Any] | None): ("obj", class) or another value every definition returns, or None.
+        """
+        segs = self._segments(f, callee)
+        receiver = self._receiver(f, offset, segs[:-1], depth) if len(segs) > 1 else None
+        seen: list[_Sym] = []
+        pending = [receiver[1]] if receiver is not None and receiver[0] in ("obj", "type") else []
+        while pending and len(seen) < 64:
+            current = pending.pop(0)
+            if current in seen:
+                continue
+            seen.append(current)
+            if segs[-1] in current.clashes:
+                outcomes = [self._returns(sym, depth) for sym in current.clashes[segs[-1]]]
+                return self._agree(outcomes) if None not in outcomes else None
+            if segs[-1] in current.members:
+                return None
+            pending.extend(base[0] for base in self._bases(current))
+        return None
 
     def _part(self, source: tuple[str, Any] | None, key: str, depth: int) -> tuple[str, Any] | None:
         """Find what one property or position of a value holds, through a spelled-out type or a class attribute.
@@ -1542,11 +1722,13 @@ class _Resolver:
             for an object or tuple type it spells out, or None.
         """
         key = ("returns", sym.id)
-        if key in self.cache:
-            return self.cache[key]
+        cached, value = self._hit(key, depth)
+        if cached:
+            return value
+        self.deep = self.deep or depth > _DEPTH
         if key in self.active or depth > _DEPTH:
             return None
-        self.active.add(key)
+        outer = self._begin(key)
         f = sym.file
         if sym.returns:
             result = self._eval(f, sym.decl.span.start, sym.returns, depth + 1)
@@ -1555,9 +1737,7 @@ class _Resolver:
         else:
             result = self._agree([self._eval(f, b.span.start, b.value, depth + 1) for b in sym.results])
         result = result if result is not None and result[0] in ("obj", "elems", "type", "shape") else None
-        self.active.discard(key)
-        self.cache[key] = result
-        return result
+        return self._finish(key, outer, depth, result)
 
     def _segments(self, f: _File, text: str) -> list[str]:
         """Split a callee or a path into names, reading a field prefix such as Ruby's @ as self.
@@ -1573,13 +1753,16 @@ class _Resolver:
         marks = f.r.get("suffixes", "")
         return segs if all(_IDENT.match(s[:-1] if s[-1] in marks else s) for s in segs) else []
 
-    def _receiver(self, f: _File, offset: int, segs: list[str], depth: int) -> tuple[str, Any] | None:
+    def _receiver(
+        self, f: _File, offset: int, segs: list[str], depth: int, types: bool = False
+    ) -> tuple[str, Any] | None:
         """Evaluate the receiver of a member access: everything before its last segment.
 
         @param f (_File): the file.
         @param offset (int): where it is written.
         @param segs (list[str]): the receiver segments.
         @param depth (int): the type-flow depth so far.
+        @param types (bool): skip variables for the head, for a path whose head names a type or module.
         @return (tuple[str, Any] | None): ("obj", class), ("type", class), ("super", class), ("sym", namespace), or
             ("mod", module).
         """
@@ -1589,11 +1772,13 @@ class _Resolver:
         if cls is not None:
             current = ("super" if head in f.supers else "type" if head == "Self" else "obj", cls)
         else:
-            found = self._lookup(f, offset, head)
+            found = self._lookup(f, offset, head, types)
             owner = self._class_at(f, offset) if found is None and f.r.get("implicit_fields") else None
             if owner is not None and self._assigned(owner, head):
                 found = ("obj", owner, "member")
                 segs = [f.selfs[0], *segs]
+            bound = self._bound(f, offset, head) if found is None and f.r.get("traits") else None
+            found = ("sym", bound, "scope") if bound is not None else found
             if found is None and f.m:
                 path = self._path(f, offset, segs)
                 found = (path[0][0], path[0][1], path[1]) if path is not None else None
@@ -1608,7 +1793,8 @@ class _Resolver:
             if current is None or current[0] not in ("obj", "mod", "sym"):
                 return None
             if current[0] == "obj":
-                current = self._part(current, seg, depth + 1)
+                found = self._part(current, seg, depth + 1)
+                current = found or (self._generic(f, offset, current[1], seg) if f.r.get("traits") else None)
                 continue
             current = self._step(current, seg, False, f)
             if current is not None and current[0] == "var":
@@ -1690,6 +1876,7 @@ class _Resolver:
         @return (tuple[_Sym, str] | None): the target and how it was found ("scope", "import", or "member").
         """
         if depth > _DEPTH:
+            self.deep = True
             return None
         if ")" in callee:
             return self._chain(f, offset, callee, depth)
@@ -1740,10 +1927,11 @@ class _Resolver:
             return (found[1], found[2]) if found is not None and found[0] == "sym" else None
         head = segs[0]
         how = "member"
+        types = bool(f.r.get("traits") and re.match(r"(?a)^\w+\s*::", callee))
         if head not in f.selfs and head not in f.supers:
-            found = self._lookup(f, offset, head)
+            found = self._lookup(f, offset, head, types)
             how = "member" if found is not None and found[0] == "var" else found[2] if found is not None else "import"
-        return self._final(f, self._receiver(f, offset, segs[:-1], depth + 1), segs[-1], how)
+        return self._final(f, self._receiver(f, offset, segs[:-1], depth + 1, types), segs[-1], how)
 
     def edges(self) -> list[ResolvedEdge]:
         """Resolve every import, base, call, route handler, and client call of the project.
@@ -1853,7 +2041,7 @@ class _Resolver:
                 found = self._resolve(f, call.span.start, call.callee)
                 if found is None and re.match(r"(?a)new\s", call.excerpt):
                     found = self._type(f, call.span.start, call.callee)
-                if found is None or found[0].kind == "namespace":
+                if found is None or found[0].kind == "namespace" or (found[0].kind == "type" and f.r.get("traits")):
                     continue
                 target, how = found
                 rtype = "CONSTRUCTS" if target.kind in TYPE_KINDS else "CALLS"

@@ -37,6 +37,8 @@ export function py(
     | "code_callbacks"
     | "code_cpp"
     | "code_ruby_php"
+    | "code_go"
+    | "code_rust"
     | "pinned_unicode"
     | "kuzu_statements"
     | "kuzu_cut_update"

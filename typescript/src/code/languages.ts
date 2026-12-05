@@ -72,6 +72,7 @@ export interface ModuleSpec {
   index?: string[];
   transitive?: boolean;
   includes?: boolean;
+  version?: string;
 }
 
 export interface ResolveSpec {
@@ -92,6 +93,9 @@ export interface ResolveSpec {
   lexical_members?: boolean;
   suffixes?: string;
   builtins?: string[];
+  package_vars?: boolean;
+  traits?: boolean;
+  shadows?: boolean;
 }
 
 export interface LanguageSpec {

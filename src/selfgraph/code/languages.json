@@ -118,7 +118,7 @@
       "name": "Go",
       "extensions": [".go"],
       "grammar": {"pypi": "tree-sitter-go", "module": "tree_sitter_go", "function": "language", "npm": "tree-sitter-go", "wasm": "tree-sitter-go.wasm", "version": "0.25.0"},
-      "resolve": {"queries": ["go"], "split": "\\.", "package": "directory", "modules": {"separator": "/", "directory": true, "configs": ["go.mod"], "local": "last"}},
+      "resolve": {"queries": ["go"], "split": "\\.", "package": "directory", "package_vars": true, "modules": {"separator": "/", "directory": true, "configs": ["go.mod"], "local": "last", "version": "^v[0-9]+$"}},
       "declarations": {
         "function_declaration": "function",
         "method_declaration": "method",
@@ -136,7 +136,7 @@
       "name": "Rust",
       "extensions": [".rs"],
       "grammar": {"pypi": "tree-sitter-rust", "module": "tree_sitter_rust", "function": "language", "npm": "tree-sitter-rust", "wasm": "tree-sitter-rust.wasm", "version": "0.24.0"},
-      "resolve": {"queries": ["rust"], "self": ["self", "Self"], "split": "::|\\.", "private_class_scope": true, "modules": {"separator": "::", "suffixes": [".rs", "/mod.rs"], "anchors": {"crate": "crate", "self": "module", "super": "parent"}, "markers": ["lib.rs", "main.rs"], "index": ["mod.rs", "lib.rs", "main.rs"], "search": ["module"], "configs": ["Cargo.toml"], "local": "last"}},
+      "resolve": {"queries": ["rust"], "self": ["self", "Self"], "split": "::|\\.", "private_class_scope": true, "traits": true, "shadows": true, "modules": {"separator": "::", "suffixes": [".rs", "/mod.rs"], "anchors": {"crate": "crate", "self": "module", "super": "parent"}, "markers": ["lib.rs", "main.rs"], "index": ["mod.rs", "lib.rs", "main.rs"], "search": ["module"], "configs": ["Cargo.toml"], "local": "last"}},
       "declarations": {
         "function_item": "function",
         "function_signature_item": "function",

@@ -15,6 +15,8 @@ const NARROW = fileURLToPath(new URL("../../tests/fixtures/code-narrow", import.
 const CALLBACKS = fileURLToPath(new URL("../../tests/fixtures/code-callbacks", import.meta.url));
 const CPP = fileURLToPath(new URL("../../tests/fixtures/code-cpp", import.meta.url));
 const SCRIPTS = fileURLToPath(new URL("../../tests/fixtures/code-ruby-php", import.meta.url));
+const GO = fileURLToPath(new URL("../../tests/fixtures/code-go", import.meta.url));
+const RUST = fileURLToPath(new URL("../../tests/fixtures/code-rust", import.meta.url));
 const NESTED =
   "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n" +
   "def run(helper, service):\n    service.save()\n    return helper()\n";
@@ -171,6 +173,51 @@ async function resolved(g: SelfGraph): Promise<string[]> {
     .filter((r) => "resolution" in r.properties)
     .map((r) => [r.type, r.from_entity, r.to_entity, r.properties.resolution].join(" "));
 }
+
+describe.skipIf(!available("go"))("Go call resolution", () => {
+  const open = freshGraphs(KUZU_SPEC, "code_go");
+
+  it("resolves calls through versioned modules, literals, assertions, and embedding", async () => {
+    const g = open();
+    await g.code.index(GO);
+    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
+      [
+        "CALLS function:mw/mw.go:wrap function:shop.go:newrouter import",
+        "CALLS function:mw/mw.go:wrap method:shop.go:router.use member",
+        "CALLS function:reset.go:reset method:shop.go:router.use member",
+        "EXTENDS struct:shop.go:fancy struct:shop.go:writer scope",
+        "CONSTRUCTS function:shop.go:newrouter struct:shop.go:router scope",
+        "CALLS function:shop.go:load method:shop.go:router.use member",
+        "CALLS function:shop.go:load method:shop.go:writer.flush member",
+        "CALLS function:shop.go:each method:shop.go:router.use member",
+        "CONSTRUCTS file:state.go struct:shop.go:router scope",
+      ].sort(),
+    );
+  });
+});
+
+describe.skipIf(!available("rust"))("Rust call resolution", () => {
+  const open = freshGraphs(KUZU_SPEC, "code_rust");
+
+  it("resolves calls through the crate name, modules, and trait bounds", async () => {
+    const g = open();
+    await g.code.index(RUST);
+    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
+      [
+        "CALLS function:cli/src/main.rs:main function:cli/src/main.rs:helper import",
+        "CALLS method:src/buf.rs:chain.left method:src/buf.rs:buf.remaining member",
+        "CALLS function:src/buf.rs:total method:src/buf.rs:buf.remaining member",
+        "CALLS function:src/buf.rs:total function:src/lib.rs:helper import",
+        "CALLS function:src/lib.rs:small.add function:src/lib.rs:helper import",
+        "CALLS function:src/lib.rs:small.twice function:src/lib.rs:small.add scope",
+        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.new import",
+        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.next member",
+        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.done member",
+        "CALLS function:tests/parse.rs:parse function:src/lib.rs:helper import",
+      ].sort(),
+    );
+  });
+});
 
 describe.skipIf(!available("ruby") || !available("php"))("Ruby and PHP call resolution", () => {
   const open = freshGraphs(KUZU_SPEC, "code_ruby_php");

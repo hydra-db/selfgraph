@@ -200,9 +200,15 @@ A type that names a base declared inside the roots links to it with
 says how its name was bound.
 
 Other languages find imported files their own way. Go reads the module path in
-`go.mod` and an import names every file of a package directory. Rust follows
-`crate::`, `self::`, and `super::` from the crate root and `mod.rs` files, and
-the package name in `Cargo.toml`. Java, Kotlin, and PHP map a package or
+`go.mod`, an import names every file of a package directory, and its package
+name is the last path segment before a major version suffix such as `/v5`. Rust
+follows `crate::`, `self::`, and `super::` from the crate root and `mod.rs`
+files, modules declared inline in a file, and the package and `[lib]` names in
+`Cargo.toml`, so tests, benches, and examples reach `src/lib.rs` through the
+crate name. A Rust receiver typed by a generic parameter resolves to the one
+trait inside the roots that bounds it, a same-named method defined in impls in
+several files stays ambiguous, and a call never resolves to a type alias or an
+associated type. Java, Kotlin, and PHP map a package or
 namespace to folders, and C, C++, Ruby, Shell, Lua, and Solidity look next to
 the file and at each root. A Julia `include("file.jl")` names the file next to
 the including file, while `using` and `import` name modules, not files. In
@@ -552,8 +558,9 @@ load. The resolver reads these captures:
 | Capture | Meaning |
 |---------|---------|
 | `@local.scope` | A node that opens a scope. |
-| `@local.definition` | A name bound in the innermost scope, with `@local.type` for its declared type and `@local.value` for the expression it holds. `.field` binds an attribute of the enclosing class, `.loop` an element of `@local.value`, `.enter` what a context manager yields. |
-| `@import.module` | An import's module, with `@import.name` for the member it imports, `@local.definition.import` or `@import.default` for the local name, `@import.star` for a wildcard, and `@import.reexport` on a statement that re-exports. |
+| `@local.definition` | A name bound in the innermost scope, with `@local.type` for its declared type, `@local.elems` for the element type of a variadic parameter, and `@local.value` for the expression it holds. `.field` binds an attribute of the enclosing class, `.loop` an element of `@local.value`, `.enter` what a context manager yields. |
+| `@local.bound` | A generic type parameter, with `@local.type` for a trait that bounds it. |
+| `@import.module` | An import's module, with `@import.prefix` for the path a nested import list sits under, `@import.name` for the member it imports, `@local.definition.import` or `@import.default` for the local name, `@import.star` for a wildcard, and `@import.reexport` on a statement that re-exports. |
 | `@local.base` | A base type of the enclosing class, or of `@local.owner`. The grammars' own `@reference.class`, `@reference.implementation`, and `@reference.interface` captures on nodes that are not calls count too. |
 | `@local.return`, `@local.result` | A function's declared return type, with the function as `@local.owner`, and a returned expression. |
 | `@export.default`, `@export.table` | The name a JavaScript module exports as default, and the table a Lua module returns. |
@@ -561,11 +568,13 @@ load. The resolver reads these captures:
 The rest of the entry is data: the receiver words (`self`, `super`), the callee
 separators (`split`), whether a call without a receiver reaches the class's
 members (`implicit`), whether methods see class-level names
-(`private_class_scope`), the package scope (`package`), constructor members
-(`constructors`), and under `modules` how an import maps to files: its
-`separator`, the `suffixes` to try, where to `search`, `relative` dots,
-`directory` packages, `anchors` such as `crate`, and the project `configs` it
-reads. The resolver is one generic function per SDK over these captures and this
+(`private_class_scope`), the package scope (`package`) and whether it shares
+top-level variables (`package_vars`), whether generic bounds and impls type
+receivers (`traits`), whether a `let` shadows an earlier one (`shadows`),
+constructor members (`constructors`), and under `modules` how an import maps to
+files: its `separator`, the `suffixes` to try, where to `search`, `relative`
+dots, `directory` packages, `anchors` such as `crate`, a major `version` suffix
+the local name skips, and the project `configs` it reads. The resolver is one generic function per SDK over these captures and this
 table, so a language gains resolution by adding queries and data. It must stay
 deterministic and identical in both SDKs, and must never pick a target by a
 name's spelling.

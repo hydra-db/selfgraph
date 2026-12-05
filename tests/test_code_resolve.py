@@ -14,6 +14,8 @@ NARROW = Path(__file__).parent / "fixtures" / "code-narrow"
 CALLBACKS = Path(__file__).parent / "fixtures" / "code-callbacks"
 CPP = Path(__file__).parent / "fixtures" / "code-cpp"
 SCRIPTS = Path(__file__).parent / "fixtures" / "code-ruby-php"
+GO = Path(__file__).parent / "fixtures" / "code-go"
+RUST = Path(__file__).parent / "fixtures" / "code-rust"
 NESTED = (
     "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
     "def run(helper, service):\n    service.save()\n    return helper()\n"
@@ -575,4 +577,39 @@ def test_ruby_and_php_calls_resolve_through_modules_mixins_and_namespaces():
         "interface:php/src/shop/formatter/renderable.php:renderable scope",
         "IMPLEMENTS class:php/src/shop/formatter/lineformatter.php:lineformatter "
         "interface:php/src/shop/formatter/rendertrait.php:rendertrait scope",
+    }
+
+
+def test_go_calls_resolve_through_versioned_modules_literals_assertions_and_embedding():
+    pytest.importorskip("tree_sitter_go")
+    g = fresh_graph("code-go")
+    run(g.code.index(str(GO)))
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "CALLS function:mw/mw.go:wrap function:shop.go:newrouter import",
+        "CALLS function:mw/mw.go:wrap method:shop.go:router.use member",
+        "CALLS function:reset.go:reset method:shop.go:router.use member",
+        "EXTENDS struct:shop.go:fancy struct:shop.go:writer scope",
+        "CONSTRUCTS function:shop.go:newrouter struct:shop.go:router scope",
+        "CALLS function:shop.go:load method:shop.go:router.use member",
+        "CALLS function:shop.go:load method:shop.go:writer.flush member",
+        "CALLS function:shop.go:each method:shop.go:router.use member",
+        "CONSTRUCTS file:state.go struct:shop.go:router scope",
+    }
+
+
+def test_rust_calls_resolve_through_the_crate_name_modules_and_trait_bounds():
+    pytest.importorskip("tree_sitter_rust")
+    g = fresh_graph("code-rust")
+    run(g.code.index(str(RUST)))
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "CALLS function:cli/src/main.rs:main function:cli/src/main.rs:helper import",
+        "CALLS method:src/buf.rs:chain.left method:src/buf.rs:buf.remaining member",
+        "CALLS function:src/buf.rs:total method:src/buf.rs:buf.remaining member",
+        "CALLS function:src/buf.rs:total function:src/lib.rs:helper import",
+        "CALLS function:src/lib.rs:small.add function:src/lib.rs:helper import",
+        "CALLS function:src/lib.rs:small.twice function:src/lib.rs:small.add scope",
+        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.new import",
+        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.next member",
+        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.done member",
+        "CALLS function:tests/parse.rs:parse function:src/lib.rs:helper import",
     }

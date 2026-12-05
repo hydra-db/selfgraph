@@ -254,6 +254,8 @@ def _owner_type(language: str, node: Any, text: _Text) -> str | None:
         parent = node.parent
         impl = parent.parent if parent is not None and parent.type == "declaration_list" else None
         kind = impl.child_by_field_name("type") if impl is not None and impl.type == "impl_item" else None
+        while kind is not None and kind.type in ("reference_type", "pointer_type"):
+            kind = kind.child_by_field_name("type")
         found = _last_segment(text.node(kind)) if kind is not None else ""
     elif language in ("c", "cpp"):
         qualified = node.child_by_field_name("name") or node.child_by_field_name("declarator")
@@ -817,7 +819,9 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             local = one("local.definition.import") or one("import.default")
             name = one("import.name")
             member = "default" if one("import.default") is not None else (text.node(name) if name is not None else "")
-            spec = _specifier(text.node(module)) + ("#" + member if member else "")
+            prefix = one("import.prefix")
+            head = text.node(prefix) + t["resolve"]["modules"]["separator"] if prefix is not None else ""
+            spec = head + _specifier(text.node(module)) + ("#" + member if member else "")
             kind = "star" if "import.star" in caps else "import"
             out.append(Binding(kind, text.node(local) if local is not None else "", spec, text.span(module)))
             statement = one("import.reexport")
@@ -829,9 +833,10 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
                 continue
             kind = key[len("local.definition.") :] if key != "local.definition" else "var"
             kind = kind if kind in ("field", "loop", "enter", "write") else "var"
-            declared = one("local.type")
+            declared = one("local.type") or one("local.elems")
             value = one("local.value")
             desc = clean_type(text.node(declared)) if declared is not None else ""
+            desc = "elems:" + desc[5:] if desc.startswith("type:") and "local.elems" in caps else desc
             if not desc and value is not None:
                 desc = _describe(t, value, text, called)
             out.append(Binding(kind, text.node(nodes[0]), desc, text.span(nodes[0])))
@@ -840,6 +845,11 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         region = _guarded(one("local.check"), text) if named.startswith("type:") else None
         if region is not None:
             out.append(Binding("narrow", text.node(narrow), named, region))
+        bound = one("local.bound")
+        limit = one("local.type") if bound is not None else None
+        named = clean_type(text.node(limit)) if limit is not None else ""
+        if bound is not None and (named.startswith("type:") or limit is None):
+            out.append(Binding("bound", text.node(bound), named, text.span(bound)))
         mixin = one("local.mixin")
         named = clean_type(text.node(mixin)) if mixin is not None else ""
         if named.startswith("type:"):
@@ -1063,7 +1073,7 @@ def parse_file(source: SourceFile) -> FileModel:
                 heads.add(head.id)
             name = _clean(raw, _LIMITS["callee"])
             owner = model.declarations[parent] if parent is not None and name else None
-            owned = kind in ("function", "method") or source.language in ("c", "cpp")
+            owned = kind in ("function", "method") or source.language in ("c", "cpp", "rust")
             owner_type = _owner_type(source.language, node, text) if name and owned else None
             prefix = ".".join(part for part in (owner.qualified if owner is not None else "", owner_type) if part)
             if name and _has_control(prefix + name):

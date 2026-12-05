@@ -368,7 +368,9 @@ function ownerType(language: string, node: Node, text: Text): string | null {
   } else if (language === "rust") {
     const parent = node.parent;
     const impl = parent !== null && parent.type === "declaration_list" ? parent.parent : null;
-    const kind = impl !== null && impl.type === "impl_item" ? impl.childForFieldName("type") : null;
+    let kind = impl !== null && impl.type === "impl_item" ? impl.childForFieldName("type") : null;
+    while (kind !== null && ["reference_type", "pointer_type"].includes(kind.type))
+      kind = kind.childForFieldName("type");
     found = kind !== null ? lastSegment(text.node(kind)) : "";
   } else if (language === "c" || language === "cpp") {
     let qualified = node.childForFieldName("name") ?? node.childForFieldName("declarator");
@@ -999,7 +1001,9 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
       const local = one("local.definition.import") ?? one("import.default");
       const name = one("import.name");
       const member = one("import.default") !== null ? "default" : name !== null ? text.node(name) : "";
-      const spec = specifier(text.node(module)) + (member ? `#${member}` : "");
+      const prefix = one("import.prefix");
+      const head = prefix !== null ? text.node(prefix) + t.resolve!.modules!.separator! : "";
+      const spec = head + specifier(text.node(module)) + (member ? `#${member}` : "");
       bind(
         caps.has("import.star") ? "star" : "import",
         local !== null ? text.node(local) : "",
@@ -1014,9 +1018,10 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
       if (!key.startsWith("local.definition") || key === "local.definition.import") continue;
       const suffix = key === "local.definition" ? "var" : key.slice("local.definition.".length);
       const kind = ["field", "loop", "enter", "write"].includes(suffix) ? suffix : "var";
-      const declared = one("local.type");
+      const declared = one("local.type") ?? one("local.elems");
       const value = one("local.value");
       let desc = declared !== null ? cleanType(text.node(declared)) : "";
+      if (desc.startsWith("type:") && caps.has("local.elems")) desc = `elems:${desc.slice(5)}`;
       if (!desc && value !== null) desc = describe(t, value, text);
       bind(kind, text.node(nodes[0]!), desc, text.span(nodes[0]!));
     }
@@ -1024,6 +1029,11 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     const named = narrow !== null ? cleanType(text.node(one("local.type")!)) : "";
     const region = named.startsWith("type:") ? guarded(one("local.check")!, text) : null;
     if (region !== null) bind("narrow", text.node(narrow!), named, region);
+    const bound = one("local.bound");
+    const limiter = bound !== null ? one("local.type") : null;
+    const limit = limiter !== null ? cleanType(text.node(limiter)) : "";
+    if (bound !== null && (limit.startsWith("type:") || limiter === null))
+      bind("bound", text.node(bound), limit, text.span(bound));
     const mixin = one("local.mixin");
     const mixed = mixin !== null ? cleanType(text.node(mixin)) : "";
     if (mixed.startsWith("type:")) bind("mixin", mixed.slice(5), "", text.span(mixin!));
@@ -1284,7 +1294,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
         if (declared[2] !== null) heads.add(declared[2].id);
         const name = clean(declared[1], LIMITS.callee);
         const owner = parent !== null && name ? model.declarations[parent]! : null;
-        const typed = kind === "function" || kind === "method" || ["c", "cpp"].includes(source.language);
+        const typed = kind === "function" || kind === "method" || ["c", "cpp", "rust"].includes(source.language);
         const owned = name && typed ? ownerType(source.language, node, text) : null;
         const prefix = [owner !== null ? owner.qualified : "", owned ?? ""].filter((part) => part).join(".");
         if (name && hasControl(prefix + name)) {

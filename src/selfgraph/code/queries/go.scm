@@ -1,11 +1,30 @@
 [(source_file) (function_declaration) (method_declaration) (func_literal) (block)] @local.scope
 
 (parameter_declaration name: (identifier) @local.definition type: (_) @local.type)
+(variadic_parameter_declaration name: (identifier) @local.definition type: (_) @local.elems)
 (short_var_declaration left: (expression_list . (identifier) @local.definition)
   right: (expression_list . [(unary_expression operand: (_) @local.value) (_) @local.value]))
 (var_spec name: (identifier) @local.definition type: (_) @local.type)
 (var_spec name: (identifier) @local.definition value: (expression_list . (_) @local.value))
+(short_var_declaration left: (expression_list . (identifier) @local.definition)
+  right: (expression_list . [(composite_literal type: (_) @local.type)
+    (unary_expression operand: (composite_literal type: (_) @local.type))
+    (type_assertion_expression type: (_) @local.type)]))
+(var_spec name: (identifier) @local.definition
+  value: (expression_list . [(composite_literal type: (_) @local.type)
+    (unary_expression operand: (composite_literal type: (_) @local.type))
+    (type_assertion_expression type: (_) @local.type)]))
+((short_var_declaration left: (expression_list . (identifier) @local.definition)
+  right: (expression_list . (call_expression function: (identifier) @_new arguments: (argument_list . (_) @local.type .))))
+  (#eq? @_new "new"))
+((var_spec name: (identifier) @local.definition
+  value: (expression_list . (call_expression function: (identifier) @_new arguments: (argument_list . (_) @local.type .))))
+  (#eq? @_new "new"))
 (field_declaration name: (field_identifier) @local.definition.field type: (_) @local.type)
+(field_declaration !name type: [(type_identifier) @local.definition.field
+  (generic_type type: (type_identifier) @local.definition.field)] @local.type)
+(field_declaration !name type: (_) @local.base)
+(interface_type (type_elem . (type_identifier) @local.base .))
 (range_clause left: (expression_list (_) . (identifier) @local.definition.loop .) right: (_) @local.value)
 
 (function_declaration

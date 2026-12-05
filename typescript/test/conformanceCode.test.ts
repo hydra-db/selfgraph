@@ -6,8 +6,10 @@ import {
   codeGraph,
   codeRemoteGraph,
   ENDPOINTS_FIXTURE,
+  GO_FIXTURE,
   NARROW_FIXTURE,
   RESOLVE_FIXTURE,
+  RUST_FIXTURE,
   SCRIPTS_FIXTURE,
   SELF_FIXTURE,
   TYPES_FIXTURE,
@@ -112,6 +114,25 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       };
       expect(fromTs).toEqual(py("code_ruby_php", "kuzu", uniqueNs("conf_scripts_py")));
       expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(6);
+    },
+  );
+
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages resolve Go modules, literals, and embedding alike", async () => {
+    const fromTs = (await ts("kuzu", uniqueNs("conf_go_ts"), (g) => codeGraph(g, GO_FIXTURE))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_go", "kuzu", uniqueNs("conf_go_py")));
+    expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(5);
+  });
+
+  it.skipIf(!live.get("kuzu"))(
+    "kuzu: both languages resolve Rust crates, modules, and trait bounds alike",
+    async () => {
+      const fromTs = (await ts("kuzu", uniqueNs("conf_rust_ts"), (g) => codeGraph(g, RUST_FIXTURE))) as {
+        relations: [string, string, string, string, { resolution?: string }][];
+      };
+      expect(fromTs).toEqual(py("code_rust", "kuzu", uniqueNs("conf_rust_py")));
+      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(4);
     },
   );
 

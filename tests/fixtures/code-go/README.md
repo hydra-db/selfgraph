@@ -1,0 +1,1 @@
+Sources for the Go resolution tests in `tests/test_code_resolve.py` and `typescript/test/codeResolve.test.ts`, and for their conformance case: a module path with a major version suffix, receivers typed by composite literals, `new`, type assertions, and variadic parameters, embedded structs, and package variables declared in another file. Nothing here is run or built.
