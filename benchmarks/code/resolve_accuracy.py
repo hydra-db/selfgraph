@@ -21,6 +21,7 @@ from selfgraph.models import CodeLimits
 
 CALL_TYPES = ("CALLS", "CONSTRUCTS")
 DEF_KINDS = ("function", "method", "class", "struct", "interface", "enum", "type")
+CONSTRUCTOR_NAMES = ("constructor", "__construct", "__init__", "initialize", "init")
 
 
 @dataclass
@@ -222,6 +223,23 @@ def _overloads(eid: str | None) -> str | None:
     return re.sub(r"#\d+$", "", eid) if eid is not None else None
 
 
+def constructors(project: ProjectModel) -> dict[str, str]:
+    """Map each constructor's declaration id to its class's, so a construction counts the same whichever one it names.
+
+    @param project (ProjectModel): the parsed project.
+    @return (dict[str, str]): constructor ids, without overload suffixes, to class ids.
+    """
+    out: dict[str, str] = {}
+    for model in project.files:
+        for decl in model.declarations:
+            owner = model.declarations[decl.parent] if decl.parent is not None else None
+            if decl.kind != "method" or owner is None or owner.kind not in ("class", "struct"):
+                continue
+            if decl.name == owner.name or decl.name in CONSTRUCTOR_NAMES:
+                out[str(_overloads(decl.id))] = owner.id
+    return out
+
+
 def score(project: ProjectModel, reference: dict[tuple[str, int, int, int, int], Any], examples: int) -> Tally:
     """Compare SelfGraph's resolved calls with a reference resolver's, call by call and edge by edge.
 
@@ -237,6 +255,7 @@ def score(project: ProjectModel, reference: dict[tuple[str, int, int, int, int],
         if edge.type in CALL_TYPES:
             ours[_key(sids[edge.source_id], edge.span)] = edge.to_id
     names = {d.name for model in project.files for d in model.declarations if d.kind in DEF_KINDS}
+    folded = constructors(project)
     tally = Tally()
     for model in project.files:
         for call in model.calls:
@@ -246,6 +265,7 @@ def score(project: ProjectModel, reference: dict[tuple[str, int, int, int, int],
             tally.calls += 1
             mine = _overloads(ours.get(key))
             truth = _overloads(reference[key])
+            mine, truth = folded.get(mine or "", mine), folded.get(truth or "", truth)
             caller = _caller(model, call.caller)
             last = call.callee.replace("::", ".").replace("->", ".").split(".")[-1]
             if last in names:

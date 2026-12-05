@@ -1,0 +1,25 @@
+
+=,
+scip-go0.2.10--output/tmp/index.scipfile:///src û
+main.go<2scip-go gomod example.com/toy . `example.com/toy`/BD8scip-go gomod example.com/toy . `example.com/toy/shape`/BL:scip-go gomod example.com/toy . `example.com/toy`/Greeter#BR"S?scip-go gomod example.com/toy . `example.com/toy`/Greeter#name.BR Q?scip-go gomod example.com/toy . `example.com/toy`/NewGreeter().BRElocal 0BF:scip-go gomod example.com/toy . `example.com/toy`/Greeter#B%F:scip-go gomod example.com/toy . `example.com/toy`/Greeter#B07K?scip-go gomod example.com/toy . `example.com/toy`/Greeter#name.B8<local 0B>Blocal 1BF:scip-go gomod example.com/toy . `example.com/toy`/Greeter#B	TBscip-go gomod example.com/toy . `example.com/toy`/Greeter#Greet().BR:local 1B23K?scip-go gomod example.com/toy . `example.com/toy`/Greeter#name.B48M;scip-go gomod example.com/toy . `example.com/toy`/helper().B
+R
+%M9scip-go gomod example.com/toy . `example.com/toy`/main().B	Z local 2BK?scip-go gomod example.com/toy . `example.com/toy`/NewGreeter().Blocal 2BNBscip-go gomod example.com/toy . `example.com/toy`/Greeter#Greet().BG;scip-go gomod example.com/toy . `example.com/toy`/helper().Blocal 3BD8scip-go gomod example.com/toy . `example.com/toy/shape`/BK?scip-go gomod example.com/toy . `example.com/toy/shape`/Square#BPDscip-go gomod example.com/toy . `example.com/toy/shape`/Square#Side.Blocal 3BRFscip-go gomod example.com/toy . `example.com/toy/shape`/Square#Area().Blocal 4Blocal 4B`
+;scip-go gomod example.com/toy . `example.com/toy`/helper().(2helper:"go*func helper() intV
+9scip-go gomod example.com/toy . `example.com/toy`/main().(2main:"go*func main()P
+2scip-go gomod example.com/toy . `example.com/toy`/(#2main:"go*package mainq
+:scip-go gomod example.com/toy . `example.com/toy`/Greeter#(12Greeter:("go*"type Greeter struct{ name string }i
+?scip-go gomod example.com/toy . `example.com/toy`/Greeter#name.(2name:"go*struct field name string|
+?scip-go gomod example.com/toy . `example.com/toy`/NewGreeter().(2
+NewGreeter:+"go*%func NewGreeter(name string) *Greeters
+Bscip-go gomod example.com/toy . `example.com/toy`/Greeter#Greet().(2Greet:$"go*func (*Greeter).Greet() string(
+local 0(=2name:"go*var name string$
+local 1(=2g:"go*var g *Greeter$
+local 2(=2g:"go*var g *Greeter"
+local 3(=2s:"go*var s Square"
+local 4(=2f:"go*var f func()"go0á
+shape/shape.goB8scip-go gomod example.com/toy . `example.com/toy/shape`/BQ?scip-go gomod example.com/toy . `example.com/toy/shape`/Square#BRXDscip-go gomod example.com/toy . `example.com/toy/shape`/Square#Side.BRlocal 0BK?scip-go gomod example.com/toy . `example.com/toy/shape`/Square#BXFscip-go gomod example.com/toy . `example.com/toy/shape`/Square#Area().BR5local 0B$%PDscip-go gomod example.com/toy . `example.com/toy/shape`/Square#Side.B&*local 0B-.PDscip-go gomod example.com/toy . `example.com/toy/shape`/Square#Side.B/3q
+?scip-go gomod example.com/toy . `example.com/toy/shape`/Square#(12Square:$"go*type Square struct{ Side int }k
+Dscip-go gomod example.com/toy . `example.com/toy/shape`/Square#Side.(2Side:"go*struct field Side intp
+Fscip-go gomod example.com/toy . `example.com/toy/shape`/Square#Area().(2Area:"go*func (Square).Area() intX
+8scip-go gomod example.com/toy . `example.com/toy/shape`/(#2shape:"go*package shape"
+local 0(=2s:"go*var s Square"go0

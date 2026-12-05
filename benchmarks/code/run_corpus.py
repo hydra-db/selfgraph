@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 from typing import Any
@@ -12,11 +14,12 @@ from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import resolve_accuracy as ra  # noqa: E402
+import scip_reference as scip  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 TS_LANGUAGES = ["typescript", "tsx", "javascript"]
-REFERENCES = {"jedi": "Jedi", "checker": "checker"}
+REFERENCES = {"jedi": "Jedi", "checker": "checker", "scip": "SCIP"}
 COLUMNS = (
     ("Reference resolved", "reference_resolved"),
     ("Precision", "precision"),
@@ -58,20 +61,86 @@ def checkout(entry: dict[str, Any], cache: Path) -> Path:
     return dest
 
 
-def measure(name: str, root: Path, languages: list[str], reference: str, args: argparse.Namespace) -> dict[str, Any]:
+def _docker(args: list[str], data: bytes | None = None) -> str:
+    """Run a docker command, raising with the end of its output when it fails.
+
+    @param args (list[str]): the arguments after the executable.
+    @param data (bytes | None): what to pass on its standard input.
+    @return (str): its standard output.
+    """
+    done = subprocess.run(["docker", *args], input=data, capture_output=True, check=False)
+    if done.returncode:
+        output = (done.stdout + done.stderr).decode("utf-8", "replace")
+        raise RuntimeError(f"docker {args[0]} failed ({done.returncode}):\n{output[-4000:]}")
+    return done.stdout.decode("utf-8", "replace")
+
+
+def _tar(checkout: Path) -> bytes:
+    """Pack a checkout, without its git directory, as a tar stream rooted at src/.
+
+    @param checkout (Path): the checkout directory.
+    @return (bytes): the tar archive.
+    """
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as tar:
+        tar.add(checkout, arcname="src", filter=lambda info: None if "/.git" in f"/{info.name}/" else info)
+    return stream.getvalue()
+
+
+def scip_index(entry: dict[str, Any], checkout: Path, cache: Path) -> Path:
+    """Build a repository's SCIP index in its pinned indexer image, reusing an earlier index of the same commit.
+
+    @param entry (dict[str, Any]): the corpus entry, with an "indexer" holding "image", "command", and optionally
+        "platform" and "dir" (where the command runs, relative to the checkout).
+    @param checkout (Path): the checkout directory.
+    @param cache (Path): the cache directory.
+    @return (Path): the index file.
+    """
+    indexer = entry["indexer"]
+    out = cache / f"{entry['name']}-{entry['commit'][:12]}.scip"
+    if out.exists():
+        return out
+    script = f"mkdir -p /out && cd /src/{indexer.get('dir', '.')} && {indexer['command']}"
+    platform = ["--platform", indexer["platform"]] if indexer.get("platform") else []
+    container = _docker(["create", *platform, "--entrypoint", "/bin/sh", indexer["image"], "-c", script]).strip()
+    try:
+        _docker(["cp", "-", f"{container}:/"], _tar(checkout))
+        _docker(["start", "-a", container])
+        _docker(["cp", f"{container}:/out/index.scip", str(out)])
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], capture_output=True, check=False)
+    return out
+
+
+def measure(
+    name: str,
+    root: Path,
+    languages: list[str],
+    reference: str,
+    args: argparse.Namespace,
+    index: tuple[Path, str] | None = None,
+) -> dict[str, Any]:
     """Score SelfGraph's call resolution on one root against its reference resolver.
 
     @param name (str): the label for the root.
     @param root (Path): the source root.
     @param languages (list[str]): the language ids to read.
-    @param reference (str): "jedi" or "checker".
+    @param reference (str): "jedi", "checker", or "scip".
     @param args (argparse.Namespace): the parsed flags.
+    @param index (tuple[Path, str] | None): for "scip", the index file and the root relative to where it was built.
     @return (dict[str, Any]): the figures.
     """
     started = time.perf_counter()
     project = ra.build(str(root), languages)
+    tool = version = None
     if reference == "jedi":
         answers = ra.jedi_reference(project, args.max_files, args.max_calls)
+    elif index is not None:
+        read = scip.read_index(str(index[0]))
+        tool, version = read.tool, read.version
+        out = args.cache / f"{name}.reference.json"
+        out.write_text(json.dumps(scip.reference_rows(project, read, index[1])) + "\n", "utf-8")
+        answers = ra.file_reference(project, str(out))
     else:
         out = args.cache / f"{name}.reference.json"
         subprocess.run(
@@ -84,6 +153,8 @@ def measure(name: str, root: Path, languages: list[str], reference: str, args: a
     return {
         "name": name,
         "reference": reference,
+        "tool": tool,
+        "tool_version": version,
         "files": len(project.files),
         **ra.summary(tally),
         "seconds": round(time.perf_counter() - started, 1),
@@ -110,7 +181,7 @@ def table(rows: list[dict[str, Any]]) -> str:
     head = ["Root", "Reference", "Files", *(title for title, _ in COLUMNS)]
     lines = ["| " + " | ".join(head) + " |", "|" + "|".join("---" for _ in head) + "|"]
     for row in rows:
-        cells = [row["label"], REFERENCES[row["reference"]], _cell(row["files"])]
+        cells = [row["label"], row.get("tool") or REFERENCES[row["reference"]], _cell(row["files"])]
         cells += [_cell(row[key]) for _, key in COLUMNS]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
@@ -167,7 +238,11 @@ def main(argv: list[str] | None = None) -> None:
             rows.append({**row, "label": f"`{root}` (this repository)"})
     for entry in entries:
         dest = checkout(entry, args.cache)
-        row = measure(entry["name"], dest / entry["root"], entry["languages"], entry["reference"], args)
+        index = None
+        if entry["reference"] == "scip":
+            prefix = os.path.relpath(dest / entry["root"], dest / entry["indexer"].get("dir", "."))
+            index = (scip_index(entry, dest, args.cache), prefix)
+        row = measure(entry["name"], dest / entry["root"], entry["languages"], entry["reference"], args, index)
         where = "" if entry["root"] == "." else f" `{entry['root']}`"
         label = f"[{entry['name']}]({entry['url']}){where} at `{entry['commit'][:7]}`"
         rows.append({**row, "label": label, "url": entry["url"], "commit": entry["commit"], "root": entry["root"]})
