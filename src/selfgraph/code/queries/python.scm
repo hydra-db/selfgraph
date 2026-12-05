@@ -9,10 +9,19 @@
 (default_parameter name: (identifier) @local.definition value: (_) @local.value)
 (assignment left: (identifier) @local.definition type: (type)? @local.type right: (_)? @local.value)
 (assignment left: (identifier) @local.definition right: (await (_) @local.value))
+(named_expression name: (identifier) @local.definition value: (_) @local.value)
+(assignment left: (identifier) @local.definition right: (conditional_expression . (_) @local.value))
+(assignment left: (identifier) @local.definition right: (conditional_expression (_) @local.value .))
 (class_definition body: (block (expression_statement
   (assignment left: (identifier) @local.definition.field type: (type)? @local.type right: (_)? @local.value))))
 ((assignment left: (attribute object: (identifier) @_self attribute: (identifier) @local.definition.field)
-  right: (_) @local.value)
+  type: (type)? @local.type right: (_)? @local.value)
+  (#any-of? @_self "self" "cls"))
+((assignment left: (attribute object: (identifier) @_self attribute: (identifier) @local.definition.field)
+  right: (conditional_expression . (_) @local.value))
+  (#any-of? @_self "self" "cls"))
+((assignment left: (attribute object: (identifier) @_self attribute: (identifier) @local.definition.field)
+  right: (conditional_expression (_) @local.value .))
   (#any-of? @_self "self" "cls"))
 (for_statement left: (identifier) @local.definition.loop right: (_) @local.value)
 (assignment left: (identifier) @local.definition.loop right: (subscript value: (_) @local.value))
@@ -24,6 +33,7 @@
 (function_definition return_type: (type) @local.return) @local.owner
 (return_statement (_) @local.result)
 (class_definition superclasses: (argument_list [(identifier) (attribute)] @local.base))
+(class_definition superclasses: (argument_list (subscript value: [(identifier) (attribute)] @local.base)))
 
 (import_statement name: (dotted_name) @import.module)
 (import_statement name: (aliased_import name: (dotted_name) @import.module alias: (identifier) @local.definition.import))

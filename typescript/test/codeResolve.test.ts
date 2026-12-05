@@ -10,6 +10,7 @@ import { freshGraphs, KUZU_SPEC, tempDir } from "./helpers.js";
 
 const RESOLVE = fileURLToPath(new URL("../../tests/fixtures/code-resolve", import.meta.url));
 const SELF = fileURLToPath(new URL("../../tests/fixtures/code-self", import.meta.url));
+const TYPES = fileURLToPath(new URL("../../tests/fixtures/code-types", import.meta.url));
 const NESTED =
   "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n" +
   "def run(helper, service):\n    service.save()\n    return helper()\n";
@@ -178,6 +179,39 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
   const configs = tempDir("sg-code-configs-");
   const statics = tempDir("sg-code-static-");
   const selfcopy = tempDir("sg-code-self-copy-");
+
+  it("resolves receivers through declared types, attributes, aliases, and call results", async () => {
+    const g = open();
+    await g.code.index(TYPES);
+    const found = Object.fromEntries(
+      (await relations(g))
+        .filter((r) => r.properties.resolution === "member" || r.type === "EXTENDS" || r.type === "CONSTRUCTS")
+        .map((r) => [`${r.type} ${r.from_entity} ${r.to_entity}`, r.properties.lines]),
+    );
+    expect(found).toEqual({
+      "EXTENDS class:py/car.py:car class:py/engine.py:base": [6],
+      "EXTENDS class:ts/app.ts:app class:ts/base.ts:base": [3],
+      "CONSTRUCTS function:py/engine.py:make class:py/engine.py:engine": [20],
+      "CONSTRUCTS method:py/car.py:car.__init__ class:py/engine.py:engine": [9, 10],
+      "CONSTRUCTS function:py/car.py:run_all class:py/engine.py:engine": [31],
+      "CALLS method:py/car.py:car.drive method:py/engine.py:engine.start": [17, 18, 19],
+      "CALLS method:py/car.py:car.drive method:py/engine.py:engine.stop": [20],
+      "CALLS method:py/car.py:car.drive method:py/engine.py:base.ping": [21],
+      "CALLS function:py/car.py:ignite method:py/engine.py:engine.start": [25],
+      "CALLS function:py/car.py:run_all method:py/engine.py:engine.stop": [30, 34],
+      "CALLS function:py/car.py:run_all method:py/engine.py:engine.start": [32, 37],
+      "CONSTRUCTS method:ts/app.ts:app.create class:ts/app.ts:app": [6],
+      "CONSTRUCTS function:ts/app.ts:use class:ts/app.ts:app": [24, 26, 31],
+      "CONSTRUCTS function:ts/app.ts:use class:ts/app.ts:box": [27],
+      "CONSTRUCTS function:ts/app.ts:use interface:ts/base.ts:thing": [37],
+      "CALLS method:ts/app.ts:app.run method:ts/base.ts:engine.start": [9],
+      "CALLS function:ts/app.ts:use method:ts/base.ts:base.request": [25, 26],
+      "CALLS function:ts/app.ts:use method:ts/app.ts:box.get": [27],
+      "CALLS function:ts/app.ts:use method:ts/app.ts:app.run": [28, 32],
+      "CALLS function:ts/app.ts:use method:ts/base.ts:engine.start": [30, 35, 38],
+      "CALLS function:ts/app.ts:use method:ts/base.ts:ctor.init": [36],
+    });
+  });
 
   it.skipIf(!ONE_DEFINITION.every(([language]) => available(language)))(
     "resolves a top-level name across its root only when one file defines it",

@@ -872,6 +872,11 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     }
     const result = one("local.result");
     if (result !== null) bind("result", "", describe(t, result, text), text.span(result));
+    const alias = one("export.alias");
+    if (alias !== null) {
+      const file = model.source.path.slice(model.source.path.lastIndexOf("/") + 1);
+      bind("import", text.node(alias), `./${file}#${text.node(one("export.local")!)}`, text.span(alias));
+    }
     for (const key of ["export.default", "export.table"]) {
       const node = one(key);
       if (node !== null) bind(key.slice(7), text.node(node), "", text.span(node));

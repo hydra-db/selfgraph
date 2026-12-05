@@ -1650,6 +1650,7 @@ export async function codeFacts(): Promise<FileFacts[]> {
 const CODE_FIXTURE = fileURLToPath(new URL("../../../tests/fixtures/code", import.meta.url));
 export const RESOLVE_FIXTURE = `${CODE_FIXTURE}-resolve`;
 export const ENDPOINTS_FIXTURE = `${CODE_FIXTURE}-endpoints`;
+export const TYPES_FIXTURE = `${CODE_FIXTURE}-types`;
 export const SELF_FIXTURE = ["pkg", "web"].map((name) => join(`${CODE_FIXTURE}-self`, name));
 
 /**

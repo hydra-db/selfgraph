@@ -11,7 +11,7 @@ const WS = "[ \\t\\n\\r\\f\\v]";
 const IDENT = /^[$@#]?[A-Za-z_][A-Za-z0-9_$]*$/;
 const TYPE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$/;
 const WRAPPERS = new RegExp(
-  `^(?:typing\\.)?(?:Optional|Box|Rc|Arc|RefCell|Option|Promise)${WS}*[[<]([\\s\\S]*)[\\]>]$`,
+  `^(?:typing\\.)?(?:Optional|Final|ClassVar|Box|Rc|Arc|RefCell|Option|Promise)${WS}*[[<]([\\s\\S]*)[\\]>]$`,
 );
 const ELEMS = new RegExp(
   "^(?:typing\\.)?(?:list|List|Sequence|Iterable|Iterator|set|Set|frozenset|Array|ReadonlyArray|Vec|" +
@@ -21,6 +21,7 @@ const SPACES = new RegExp(`${WS}+`, "g");
 const TRAILING = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
 const NULLS = new Set(["None", "null", "undefined", "nil"]);
 const SLOT = /^\{\w+\}$/;
+const NEW = new RegExp(`^new${WS}`);
 
 type Mod = [File, string, File[]];
 type Held = [File, Binding[]];
@@ -97,13 +98,14 @@ export function cleanType(text: string): string {
     kind = "elems";
     t = pyStrip(t, "[]");
   }
+  if (t.length >= 2 && `"'`.includes(t[0]!) && t[t.length - 1] === t[0]) t = t.slice(1, -1);
   for (;;) {
     const stripped = t.replace(/<[^<>]*>|\[[^[\]]*\]/g, "");
     if (stripped === t) break;
     t = stripped;
   }
   t = pyStrip(t, "&* ");
-  if (!TYPE.test(t) || ["var", "auto", "dynamic", "_"].includes(t)) return "";
+  if (!TYPE.test(t) || ["var", "auto", "dynamic", "_", "Final", "typing.Final", "ClassVar"].includes(t)) return "";
   return `${kind}:${t}`;
 }
 
@@ -215,14 +217,16 @@ function fits(request: Request, method: string, template: string[]): boolean {
  *
  * @param entries (Entry[]): what the scope binds under the name.
  * @param types (boolean): whether the name is in a type position.
- * @return (Sym | null): the declaration, or null.
+ * @return (Sym | null): the declaration, or null when there is none or a value position finds only a type beside a
+ *   variable or an import of the same name.
  */
 function pick(entries: Entry[], types: boolean): Sym | null {
   const syms = entries.filter((entry) => entry[0] === "sym").map(([, value]) => value as Sym);
   const wanted = syms.find((sym) =>
     types ? TYPE_KINDS.has(sym.kind) : sym.kind !== "interface" && sym.kind !== "type",
   );
-  return wanted ?? syms[0] ?? null;
+  if (wanted !== undefined) return wanted;
+  return syms.length && (types || entries.every(([kind]) => kind === "sym")) ? syms[0]! : null;
 }
 
 class Sym {
@@ -524,13 +528,13 @@ class Resolver {
       if (sym !== null) return ["sym", sym, "scope"];
       for (const [kind, value] of entries) {
         if (kind !== "import") continue;
-        const found = this.importOf(f, value);
+        const found = this.importOf(f, value, types);
         if (found !== null && !(types && found[0] === "var")) return [...found, "import"] as Found;
       }
       const held = entries.filter((entry) => entry[0] === "var").map(([, value]) => value as Binding);
       if (held.length && !types) return ["var", [f, held], "scope"];
       for (const star of scope.stars) {
-        const found = this.member(this.importOf(f, star), name);
+        const found = this.member(this.importOf(f, star), name, types);
         if (found !== null && found[0] !== "mod") return [...found, "import"] as Found;
       }
       scope = scope.parent;
@@ -613,10 +617,11 @@ class Resolver {
    *
    * @param f (File): the importing file.
    * @param b (Binding): the binding.
+   * @param types (boolean): whether the name is in a type position.
    * @return (Value | null): what it names, or null.
    */
-  importOf(f: File, b: Binding): Value | null {
-    const key = `import\0${f.sid}\0${b.span.start}\0${b.value}`;
+  importOf(f: File, b: Binding, types = false): Value | null {
+    const key = `import\0${f.sid}\0${b.span.start}\0${b.value}\0${types}`;
     if (this.cache.has(key)) return this.cache.get(key) as Value | null;
     if (this.active.has(key)) return null;
     this.active.add(key);
@@ -625,7 +630,7 @@ class Resolver {
     if (!member && !b.name && f.m.local === "first") module = module.split(sep)[0]!;
     let result = this.module(f, module);
     if (member) {
-      result = this.member(result, member) ?? this.module(f, this.join(f, module, member));
+      result = this.member(result, member, types) ?? this.module(f, this.join(f, module, member));
     } else if (result === null && pyStrip(module, sep).includes(sep)) {
       const [parent, , last] = partition(module, sep, true);
       result = this.member(this.module(f, parent), last);
@@ -664,9 +669,10 @@ class Resolver {
    *
    * @param target (Value | null): the module, or null.
    * @param name (string): the name.
+   * @param types (boolean): whether the name is in a type position.
    * @return (Value | null): what it names, or null when absent or ambiguous.
    */
-  member(target: Value | null, name: string): Value | null {
+  member(target: Value | null, name: string, types = false): Value | null {
     if (target === null || target[0] !== "mod") return null;
     const [origin, text, files] = target[1];
     const found: Value[] = [];
@@ -674,9 +680,9 @@ class Resolver {
       let hit: Value | null;
       if (name === "default") {
         const exported = m.model.bindings.filter((b) => b.kind === "default").map((b) => b.name);
-        hit = exported.length ? this.top(m, exported[0]!) : null;
+        hit = exported.length ? this.top(m, exported[0]!, types) : null;
       } else {
-        hit = this.top(m, name);
+        hit = this.top(m, name, types);
       }
       if (hit !== null && !found.some((other) => same(other, hit))) found.push(hit);
     }
@@ -689,13 +695,14 @@ class Resolver {
    *
    * @param m (File): the file.
    * @param name (string): the name.
+   * @param types (boolean): whether the name is in a type position.
    * @return (Value | null): the binding, or null.
    */
-  top(m: File, name: string): Value | null {
+  top(m: File, name: string, types = false): Value | null {
     const entries = m.top.names.get(name) ?? [];
-    const sym = pick(entries, false);
+    const sym = pick(entries, types);
     if (sym !== null) return ["sym", sym];
-    for (const [kind, value] of entries) if (kind === "import") return this.importOf(m, value);
+    for (const [kind, value] of entries) if (kind === "import") return this.importOf(m, value, types);
     const held = entries.filter(([kind]) => kind === "var").map(([, value]) => value as Binding);
     if (held.length) return ["var", [m, held]];
     for (const b of m.model.bindings) {
@@ -706,7 +713,7 @@ class Resolver {
       }
     }
     for (const star of m.top.stars) {
-      const hit = this.member(this.importOf(m, star), name);
+      const hit = this.member(this.importOf(m, star), name, types);
       if (hit !== null && hit[0] !== "mod") return hit;
     }
     return null;
@@ -908,11 +915,11 @@ class Resolver {
       result = cls !== null ? [cls, "member"] : null;
     } else {
       const found = this.path(f, offset, segs, true);
-      let sym = found !== null && found[0][0] === "sym" ? found[0][1] : null;
-      if (sym !== null && sym.parent === null && !TYPE_KINDS.has(sym.kind)) {
-        sym = pick(sym.file.top.names.get(sym.name) ?? [], true);
+      if (found !== null && found[0][0] === "sym" && TYPE_KINDS.has(found[0][1].kind)) {
+        const sym = found[0][1];
+        const alias = sym.kind === "type" ? this.type(sym.file, sym.decl.span.start, sym.returns.slice(5)) : null;
+        result = [alias !== null && sym.returns.startsWith("type:") ? alias[0] : sym, found[1]];
       }
-      if (found !== null && sym !== null && TYPE_KINDS.has(sym.kind)) result = [sym, found[1]];
     }
     this.active.delete(key);
     this.cache.set(key, result);
@@ -943,7 +950,7 @@ class Resolver {
         }
       }
     }
-    for (const seg of rest) current = current !== null ? this.step(current, seg) : null;
+    for (const seg of rest) current = current !== null ? this.step(current, seg, types) : null;
     return current !== null ? [current, how] : null;
   }
 
@@ -952,10 +959,11 @@ class Resolver {
    *
    * @param current (Value): ["sym", declaration] or ["mod", module].
    * @param seg (string): the segment.
+   * @param types (boolean): whether the name is in a type position.
    * @return (Value | null): what it names, or null.
    */
-  step(current: Value, seg: string): Value | null {
-    if (current[0] === "mod") return this.member(current, seg);
+  step(current: Value, seg: string, types = false): Value | null {
+    if (current[0] === "mod") return this.member(current, seg, types);
     if (current[0] !== "sym") return null;
     const sym = current[1] as Sym;
     if (TYPE_KINDS.has(sym.kind)) {
@@ -1060,11 +1068,34 @@ class Resolver {
       if (seen.includes(current)) continue;
       seen.push(current);
       const held = current.fields.get(name) ?? [];
-      const found = this.agree(held.map(([f, b]) => this.evaluate(f, b.span.start, b.value, depth + 1)));
+      const getter = current.members.get(name);
+      const outcomes = held.map(([f, b]) =>
+        b.value || getter === undefined || !FUNC_KINDS.has(getter.kind)
+          ? this.evaluate(f, b.span.start, b.value, depth + 1)
+          : this.returnsOf(getter, depth + 1),
+      );
+      const found =
+        this.declared(
+          held.map(([, b]) => b),
+          outcomes,
+        ) ?? this.agree(outcomes);
       if (held.length) return found !== null && (found[0] === "obj" || found[0] === "elems") ? found : null;
       pending.push(...this.basesOf(current).map((base) => base[0]));
     }
     return null;
+  }
+
+  /**
+   * The one type the annotated bindings of a variable or attribute agree on, which every assignment keeps.
+   *
+   * @param held (Binding[]): its bindings.
+   * @param outcomes ((Value | null)[]): what each binding holds.
+   * @return (Value | null): the shared type, or null.
+   */
+  declared(held: Binding[], outcomes: (Value | null)[]): Value | null {
+    return this.agree(
+      outcomes.filter((_, i) => held[i]!.value.startsWith("type:") || held[i]!.value.startsWith("elems:")),
+    );
   }
 
   /**
@@ -1102,8 +1133,9 @@ class Resolver {
       }
       outcomes.push(found);
     }
-    let result = this.agree(outcomes);
-    if (result !== null && (result[0] === "sym" || held.some((b) => b.kind === "write"))) {
+    const declared = this.declared(held, outcomes);
+    let result = declared ?? this.agree(outcomes);
+    if (declared === null && result !== null && (result[0] === "sym" || held.some((b) => b.kind === "write"))) {
       const known = new Set(held.filter((_, i) => outcomes[i] !== null).map((b) => b.span.start));
       if (
         outcomes.some(
@@ -1159,11 +1191,11 @@ class Resolver {
       return found !== null ? ["sym", found] : null;
     }
     if (receiver !== null && receiver[0] === "type") {
-      if (this.assigned(receiver[1], segs[segs.length - 1]!)) return null;
       if (f.r.static) {
         const found = this.find(receiver[1], segs[segs.length - 1]!, true);
         return found !== null ? ["sym", found] : null;
       }
+      if (this.assigned(receiver[1], segs[segs.length - 1]!)) return null;
     }
     return receiver !== null
       ? this.step(receiver[0] === "type" ? ["sym", receiver[1]] : receiver, segs[segs.length - 1]!)
@@ -1223,9 +1255,8 @@ class Resolver {
   receiver(f: File, offset: number, segs: string[], depth: number): Value | null {
     const head = segs[0]!;
     let current: Value | null;
-    if (f.selfs.includes(head) || f.supers.includes(head)) {
-      const cls = this.classAt(f, offset);
-      if (cls === null) return null;
+    const cls = f.selfs.includes(head) || f.supers.includes(head) ? this.classAt(f, offset) : null;
+    if (cls !== null) {
       current = [f.supers.includes(head) ? "super" : head === "Self" ? "type" : "obj", cls];
     } else {
       let found = this.lookup(f, offset, head);
@@ -1261,7 +1292,8 @@ class Resolver {
    * @return ([Sym, string] | null): the member and "member", or null.
    */
   chain(f: File, offset: number, callee: string, depth: number): [Sym, string] | null {
-    const text = callee.replace(SPACES, "");
+    const stripped = pyStrip(callee);
+    const text = (NEW.test(stripped) ? pyStrip(stripped.slice(3)) : stripped).replace(SPACES, "");
     const close = text.lastIndexOf(")");
     const found = /^(?:\?\.|\.|->|::)(.+)$/.exec(text.slice(close + 1));
     if (!found || found[1]!.includes("(")) return null;
@@ -1276,6 +1308,7 @@ class Resolver {
     }
     let inner = start > 0 ? text.slice(0, start) : "";
     if (inner.endsWith("?.")) inner = inner.slice(0, -2);
+    inner = inner.replace(/<[^()]*>$/, "");
     const segs = this.segments(f, found[1]!);
     if (!inner || !segs.length) return null;
     let receiver: Value | null;
@@ -1487,7 +1520,8 @@ class Resolver {
               });
           }
         }
-        const found = this.resolveCall(f, call.span.start, call.callee);
+        let found = this.resolveCall(f, call.span.start, call.callee);
+        if (found === null && NEW.test(call.excerpt)) found = this.type(f, call.span.start, call.callee);
         if (found === null || found[0].kind === "namespace") continue;
         const [target, how] = found;
         out.push({

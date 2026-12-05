@@ -721,6 +721,10 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         result = one("local.result")
         if result is not None:
             out.append(Binding("result", "", _describe(t, result, text, called), text.span(result)))
+        alias = one("export.alias")
+        if alias is not None:
+            spec = "./" + posixpath.basename(model.source.path) + "#" + text.node(one("export.local"))
+            out.append(Binding("import", text.node(alias), spec, text.span(alias)))
         for key in ("export.default", "export.table"):
             node = one(key)
             if node is not None:

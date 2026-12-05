@@ -32,6 +32,7 @@ export function py(
     | "code_remote"
     | "code_endpoints"
     | "code_self"
+    | "code_types"
     | "pinned_unicode"
     | "kuzu_statements"
     | "kuzu_cut_update"

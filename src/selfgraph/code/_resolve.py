@@ -18,7 +18,9 @@ FUNC_KINDS = frozenset({"function", "method"})
 _DEPTH = 6
 _IDENT = re.compile(r"(?a)^[$@#]?[A-Za-z_][A-Za-z0-9_$]*$")
 _TYPE = re.compile(r"(?a)^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$")
-_WRAPPERS = re.compile(r"(?a)^(?:typing\.)?(?:Optional|Box|Rc|Arc|RefCell|Option|Promise)\s*[\[<](.*)[\]>]$", re.S)
+_WRAPPERS = re.compile(
+    r"(?a)^(?:typing\.)?(?:Optional|Final|ClassVar|Box|Rc|Arc|RefCell|Option|Promise)\s*[\[<](.*)[\]>]$", re.S
+)
 _ELEMS = re.compile(
     r"(?a)^(?:typing\.)?(?:list|List|Sequence|Iterable|Iterator|set|Set|frozenset|Array|ReadonlyArray|Vec|"
     r"ArrayList|IEnumerable|IList|MutableList|Collection)\s*[\[<](.*)[\]>]$",
@@ -74,13 +76,15 @@ def clean_type(text: str) -> str:
         kind, t = "elems", _split_top(found.group(1), ",")[0]
     elif t.endswith("[]") or t.startswith("[]"):
         kind, t = "elems", t.strip("[]")
+    if len(t) >= 2 and t[0] in "\"'" and t[-1] == t[0]:
+        t = t[1:-1]
     while True:
         stripped = re.sub(r"(?a)<[^<>]*>|\[[^\[\]]*\]", "", t)
         if stripped == t:
             break
         t = stripped
     t = t.strip("&* ")
-    if not _TYPE.match(t) or t in ("var", "auto", "dynamic", "_"):
+    if not _TYPE.match(t) or t in ("var", "auto", "dynamic", "_", "Final", "typing.Final", "ClassVar"):
         return ""
     return kind + ":" + t
 
@@ -151,13 +155,14 @@ def _pick(entries: list[tuple[str, Any]], types: bool) -> Any:
 
     @param entries (list[tuple[str, Any]]): what the scope binds under the name.
     @param types (bool): whether the name is in a type position.
-    @return (Any): the declaration, or None.
+    @return (Any): the declaration, or None when there is none or a value position finds only a type beside a
+        variable or an import of the same name.
     """
     syms = [value for kind, value in entries if kind == "sym"]
     for sym in syms:
         if sym.kind in TYPE_KINDS if types else sym.kind not in ("interface", "type"):
             return sym
-    return syms[0] if syms else None
+    return syms[0] if syms and (types or all(kind == "sym" for kind, _ in entries)) else None
 
 
 class _Sym:
@@ -372,14 +377,14 @@ class _Resolver:
                 return "sym", sym, "scope"
             for kind, value in entries:
                 if kind == "import":
-                    found = self._import(f, value)
+                    found = self._import(f, value, types)
                     if found is not None and not (types and found[0] == "var"):
                         return found[0], found[1], "import"
             held = [value for kind, value in entries if kind == "var"]
             if held and not types:
                 return "var", (f, held), "scope"
             for star in scope.stars:
-                found = self._member(self._import(f, star), name)
+                found = self._member(self._import(f, star), name, types)
                 if found is not None and found[0] != "mod":
                     return found[0], found[1], "import"
             scope = scope.parent
@@ -444,14 +449,15 @@ class _Resolver:
             self.cache[key] = out
         return self.cache[key]
 
-    def _import(self, f: _File, b: Binding) -> tuple[str, Any] | None:
+    def _import(self, f: _File, b: Binding, types: bool = False) -> tuple[str, Any] | None:
         """Resolve an import binding to the declaration, variable, or module it names.
 
         @param f (_File): the importing file.
         @param b (Binding): the binding.
+        @param types (bool): whether the name is in a type position.
         @return (tuple[str, Any] | None): ("sym", declaration), ("var", ...), or ("mod", module), or None.
         """
-        key = ("import", f.sid, b.span.start, b.value)
+        key = ("import", f.sid, b.span.start, b.value, types)
         if key in self.cache:
             return self.cache[key]
         if key in self.active:
@@ -463,7 +469,7 @@ class _Resolver:
             module = module.split(sep)[0]
         result = self._module(f, module)
         if member:
-            result = self._member(result, member) or self._module(f, self._join(f, module, member))
+            result = self._member(result, member, types) or self._module(f, self._join(f, module, member))
         elif result is None and sep in module.strip(sep):
             parent, _, last = module.rpartition(sep)
             result = self._member(self._module(f, parent), last)
@@ -491,11 +497,12 @@ class _Resolver:
         files = self._files(f, text, False)
         return ("mod", (f, text, files)) if files else None
 
-    def _member(self, target: tuple[str, Any] | None, name: str) -> tuple[str, Any] | None:
+    def _member(self, target: tuple[str, Any] | None, name: str, types: bool = False) -> tuple[str, Any] | None:
         """Find a name inside a module: what its top level binds, or a submodule.
 
         @param target (tuple[str, Any] | None): the module, or None.
         @param name (str): the name.
+        @param types (bool): whether the name is in a type position.
         @return (tuple[str, Any] | None): ("sym", ...), ("var", ...), or ("mod", ...), or None when absent or
             ambiguous.
         """
@@ -506,30 +513,31 @@ class _Resolver:
         for m in files:
             if name == "default":
                 exported = [b.name for b in m.model.bindings if b.kind == "default"]
-                hit = self._top(m, exported[0]) if exported else None
+                hit = self._top(m, exported[0], types) if exported else None
             else:
-                hit = self._top(m, name)
+                hit = self._top(m, name, types)
             if hit is not None and hit not in found:
                 found.append(hit)
         if not found:
             return self._module(origin, self._join(origin, text, name))
         return found[0] if len(found) == 1 else None
 
-    def _top(self, m: _File, name: str) -> tuple[str, Any] | None:
+    def _top(self, m: _File, name: str, types: bool = False) -> tuple[str, Any] | None:
         """What a file's top level binds under a name, including what it imports or re-exports and a returned
         table's fields.
 
         @param m (_File): the file.
         @param name (str): the name.
+        @param types (bool): whether the name is in a type position.
         @return (tuple[str, Any] | None): the binding, or None.
         """
         entries = m.top.names.get(name, [])
-        sym = _pick(entries, False)
+        sym = _pick(entries, types)
         if sym is not None:
             return "sym", sym
         for kind, value in entries:
             if kind == "import":
-                return self._import(m, value)
+                return self._import(m, value, types)
         held = [value for kind, value in entries if kind == "var"]
         if held:
             return "var", (m, held)
@@ -540,7 +548,7 @@ class _Resolver:
                     if hit is not None:
                         return "sym", hit
         for star in m.top.stars:
-            hit = self._member(self._import(m, star), name)
+            hit = self._member(self._import(m, star), name, types)
             if hit is not None and hit[0] != "mod":
                 return hit
         return None
@@ -712,11 +720,10 @@ class _Resolver:
             result = (cls, "member") if cls is not None else None
         else:
             found = self._path(f, offset, segs, types=True)
-            sym = found[0][1] if found is not None and found[0][0] == "sym" else None
-            if sym is not None and sym.parent is None and sym.kind not in TYPE_KINDS:
-                sym = _pick(sym.file.top.names.get(sym.name, []), True)
-            if sym is not None and sym.kind in TYPE_KINDS:
-                result = (sym, found[1])
+            if found is not None and found[0][0] == "sym" and found[0][1].kind in TYPE_KINDS:
+                sym = found[0][1]
+                alias = self._type(sym.file, sym.decl.span.start, sym.returns[5:]) if sym.kind == "type" else None
+                result = (alias[0] if alias is not None and sym.returns[:5] == "type:" else sym, found[1])
         self.active.discard(key)
         self.cache[key] = result
         return result
@@ -743,18 +750,19 @@ class _Resolver:
                     rest = segs[k:]
                     break
         for seg in rest:
-            current = self._step(current, seg) if current is not None else None
+            current = self._step(current, seg, types) if current is not None else None
         return (current, how) if current is not None else None
 
-    def _step(self, current: tuple[str, Any], seg: str) -> tuple[str, Any] | None:
+    def _step(self, current: tuple[str, Any], seg: str, types: bool = False) -> tuple[str, Any] | None:
         """Follow one segment of a qualified name from a module, a namespace, or a type.
 
         @param current (tuple[str, Any]): ("sym", declaration) or ("mod", module).
         @param seg (str): the segment.
+        @param types (bool): whether the name is in a type position.
         @return (tuple[str, Any] | None): what it names, or None.
         """
         if current[0] == "mod":
-            return self._member(current, seg)
+            return self._member(current, seg, types)
         if current[0] != "sym":
             return None
         sym = current[1]
@@ -853,11 +861,28 @@ class _Resolver:
                 continue
             seen.append(current)
             held = current.fields.get(name, [])
-            found = self._agree([self._eval(f, b.span.start, b.value, depth + 1) for f, b in held])
+            getter = current.members.get(name)
+            outcomes = [
+                self._eval(f, b.span.start, b.value, depth + 1)
+                if b.value or getter is None or getter.kind not in FUNC_KINDS
+                else self._returns(getter, depth + 1)
+                for f, b in held
+            ]
+            found = self._declared([b for _, b in held], outcomes) or self._agree(outcomes)
             if held:
                 return found if found is not None and found[0] in ("obj", "elems") else None
             pending.extend(base[0] for base in self._bases(current))
         return None
+
+    def _declared(self, held: list[Binding], outcomes: list[tuple[str, Any] | None]) -> tuple[str, Any] | None:
+        """The one type the annotated bindings of a variable or attribute agree on, which every assignment keeps.
+
+        @param held (list[Binding]): its bindings.
+        @param outcomes (list[tuple[str, Any] | None]): what each binding holds.
+        @return (tuple[str, Any] | None): the shared type, or None.
+        """
+        typed = zip(held, outcomes, strict=True)
+        return self._agree([outcome for b, outcome in typed if b.value.startswith(("type:", "elems:"))])
 
     def _agree(self, outcomes: list[tuple[str, Any] | None]) -> tuple[str, Any] | None:
         """The one value a set of bindings agrees on, ignoring those that resolve to nothing.
@@ -894,8 +919,9 @@ class _Resolver:
                 method = self._find(found[1], "__enter__") if found is not None and found[0] == "obj" else None
                 found = self._returns(method, depth + 1) if method is not None else None
             outcomes.append(found)
-        result = self._agree(outcomes)
-        if result is not None and (result[0] == "sym" or any(b.kind == "write" for b in held)):
+        declared = self._declared(held, outcomes)
+        result = declared or self._agree(outcomes)
+        if declared is None and result is not None and (result[0] == "sym" or any(b.kind == "write" for b in held)):
             known = {b.span.start for b, outcome in zip(held, outcomes, strict=True) if outcome is not None}
             if any(
                 outcome is None and b.span.start not in known and b.value != "copy:" + b.name
@@ -947,11 +973,11 @@ class _Resolver:
             found = self._find(receiver[1], segs[-1])
             return ("sym", found) if found is not None else None
         if receiver is not None and receiver[0] == "type":
-            if self._assigned(receiver[1], segs[-1]):
-                return None
             if f.r.get("static"):
                 found = self._find(receiver[1], segs[-1], static=True)
                 return ("sym", found) if found is not None else None
+            if self._assigned(receiver[1], segs[-1]):
+                return None
             receiver = ("sym", receiver[1])
         return self._step(receiver, segs[-1]) if receiver is not None else None
 
@@ -1003,10 +1029,8 @@ class _Resolver:
         """
         head = segs[0]
         current: tuple[str, Any] | None
-        if head in f.selfs or head in f.supers:
-            cls = self._class_at(f, offset)
-            if cls is None:
-                return None
+        cls = self._class_at(f, offset) if head in f.selfs or head in f.supers else None
+        if cls is not None:
             current = ("super" if head in f.supers else "type" if head == "Self" else "obj", cls)
         else:
             found = self._lookup(f, offset, head)
@@ -1039,7 +1063,7 @@ class _Resolver:
         @param depth (int): the type-flow depth so far.
         @return (tuple[_Sym, str] | None): the member and "member", or None.
         """
-        text = _SPACES.sub("", callee)
+        text = _SPACES.sub("", re.sub(r"(?a)^new\s+", "", callee.strip()))
         close = text.rfind(")")
         found = re.match(r"(?a)^(?:\?\.|\.|->|::)(.+)$", text[close + 1 :])
         if not found or "(" in found.group(1):
@@ -1050,7 +1074,7 @@ class _Resolver:
             if level == 0:
                 start = i
                 break
-        inner = text[:start].removesuffix("?.") if start > 0 else ""
+        inner = re.sub(r"(?a)<[^()]*>$", "", text[:start].removesuffix("?.")) if start > 0 else ""
         segs = self._segments(f, found.group(1))
         if not inner or not segs:
             return None
@@ -1242,6 +1266,8 @@ class _Resolver:
                                 )
                             )
                 found = self._resolve(f, call.span.start, call.callee)
+                if found is None and re.match(r"(?a)new\s", call.excerpt):
+                    found = self._type(f, call.span.start, call.callee)
                 if found is None or found[0].kind == "namespace":
                     continue
                 target, how = found

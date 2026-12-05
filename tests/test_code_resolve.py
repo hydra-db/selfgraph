@@ -9,6 +9,7 @@ pytest.importorskip("tree_sitter_typescript")
 
 RESOLVE = Path(__file__).parent / "fixtures" / "code-resolve"
 SELF = Path(__file__).parent / "fixtures" / "code-self"
+TYPES = Path(__file__).parent / "fixtures" / "code-types"
 NESTED = (
     "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
     "def run(helper, service):\n    service.save()\n    return helper()\n"
@@ -249,6 +250,39 @@ def test_a_package_root_imports_itself_by_name_and_a_directory_import_reaches_it
         "CALLS function:web/sub/use.ts:go function:web/index.ts:hello import",
         "CALLS function:web/sub/use.ts:go function:web/sub/index.ts:local import",
         "CALLS function:web/sub/use.ts:go function:web/core.ts:ok import",
+    }
+
+
+def test_receivers_resolve_through_declared_types_attributes_aliases_and_call_results():
+    g = fresh_graph("code-types")
+    run(g.code.index(str(TYPES)))
+    found = {
+        (r.type, r.from_entity, r.to_entity): r.properties["lines"]
+        for r in relations(g)
+        if r.properties.get("resolution") == "member" or r.type in ("EXTENDS", "CONSTRUCTS")
+    }
+    assert found == {
+        ("EXTENDS", "class:py/car.py:car", "class:py/engine.py:base"): [6],
+        ("EXTENDS", "class:ts/app.ts:app", "class:ts/base.ts:base"): [3],
+        ("CONSTRUCTS", "function:py/engine.py:make", "class:py/engine.py:engine"): [20],
+        ("CONSTRUCTS", "method:py/car.py:car.__init__", "class:py/engine.py:engine"): [9, 10],
+        ("CONSTRUCTS", "function:py/car.py:run_all", "class:py/engine.py:engine"): [31],
+        ("CALLS", "method:py/car.py:car.drive", "method:py/engine.py:engine.start"): [17, 18, 19],
+        ("CALLS", "method:py/car.py:car.drive", "method:py/engine.py:engine.stop"): [20],
+        ("CALLS", "method:py/car.py:car.drive", "method:py/engine.py:base.ping"): [21],
+        ("CALLS", "function:py/car.py:ignite", "method:py/engine.py:engine.start"): [25],
+        ("CALLS", "function:py/car.py:run_all", "method:py/engine.py:engine.stop"): [30, 34],
+        ("CALLS", "function:py/car.py:run_all", "method:py/engine.py:engine.start"): [32, 37],
+        ("CONSTRUCTS", "method:ts/app.ts:app.create", "class:ts/app.ts:app"): [6],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/app.ts:app"): [24, 26, 31],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/app.ts:box"): [27],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "interface:ts/base.ts:thing"): [37],
+        ("CALLS", "method:ts/app.ts:app.run", "method:ts/base.ts:engine.start"): [9],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/base.ts:base.request"): [25, 26],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/app.ts:box.get"): [27],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/app.ts:app.run"): [28, 32],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/base.ts:engine.start"): [30, 35, 38],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/base.ts:ctor.init"): [36],
     }
 
 

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { live, PY, py, ts } from "./conformance/helpers.js";
-import { codeGraph, codeRemoteGraph, ENDPOINTS_FIXTURE, RESOLVE_FIXTURE, SELF_FIXTURE } from "./conformance/ts_side.js";
+import {
+  codeGraph,
+  codeRemoteGraph,
+  ENDPOINTS_FIXTURE,
+  RESOLVE_FIXTURE,
+  SELF_FIXTURE,
+  TYPES_FIXTURE,
+} from "./conformance/ts_side.js";
 import { uniqueNs } from "./helpers.js";
 
 describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
@@ -65,4 +72,12 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       expect(fromTs.relations.filter((r) => r[4].resolution).length).toBe(10);
     },
   );
+
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages resolve receivers through declared types alike", async () => {
+    const fromTs = (await ts("kuzu", uniqueNs("conf_types_ts"), (g) => codeGraph(g, TYPES_FIXTURE))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_types", "kuzu", uniqueNs("conf_types_py")));
+    expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(12);
+  });
 });

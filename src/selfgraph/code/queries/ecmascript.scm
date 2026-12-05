@@ -2,9 +2,11 @@
 
 (variable_declarator name: (identifier) @local.definition value: (_) @local.value)
 (variable_declarator name: (identifier) @local.definition value: (await_expression (_) @local.value))
+(variable_declarator name: (identifier) @local.definition value: (ternary_expression consequence: (_) @local.value))
+(variable_declarator name: (identifier) @local.definition value: (ternary_expression alternative: (_) @local.value))
 (assignment_expression left: (identifier) @local.definition.write right: (_) @local.value)
 (assignment_expression
-  left: (member_expression object: (this) property: (property_identifier) @local.definition.field)
+  left: (member_expression object: (this) property: [(property_identifier) (private_property_identifier)] @local.definition.field)
   right: (_) @local.value)
 (for_in_statement left: (identifier) @local.definition.loop right: (_) @local.value)
 (variable_declarator name: (identifier) @local.definition.loop value: (subscript_expression object: (_) @local.value))
@@ -21,6 +23,7 @@
   source: (string (string_fragment) @import.module)) @import.reexport
 (export_statement "*" . source: (string (string_fragment) @import.module @import.star)) @import.reexport
 (export_statement "default" declaration: (_ name: (_) @export.default))
+(export_statement (export_clause (export_specifier name: (_) @export.local alias: (_) @export.alias)) !source)
 (export_statement "default" value: (identifier) @export.default)
 ((variable_declarator name: (identifier) @local.definition.import
   value: (call_expression function: (identifier) @_require arguments: (arguments . (string (string_fragment) @import.module))))
