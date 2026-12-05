@@ -220,3 +220,142 @@ def test_the_cli_and_the_mcp_server_read_the_graph_from_settings(work, capsys):
         assert "GRAPH | Ann Lee -[WORKS_AT]-> Acme" in result["context"]
     finally:
         run(srv.close())
+
+
+def _extra_graph(name: str, suffix: str, vertices: str, edges: str = "[]") -> None:
+    run(
+        _owner(
+            f"GRANT SELECT ON ALL TABLES IN SCHEMA {name} TO {name}; SELECT hydradb.create_graph('{name}_{suffix}', '{vertices}', '{edges}')"
+        )
+    )
+
+
+def test_an_edge_row_whose_kind_gives_no_type_is_left_out_and_marks_the_read_partial(work):
+    from selfgraph.stores.pg_hydradb import PgHydraDBStore
+
+    name, reader = work
+    run(
+        _owner(
+            f"CREATE TABLE {name}.ties (id bigint PRIMARY KEY, a bigint NOT NULL REFERENCES {name}.people,"
+            f" b text NOT NULL REFERENCES {name}.companies, kind text NOT NULL);"
+            f"INSERT INTO {name}.ties VALUES (1, 1, 'acme', 'advises'), (2, 2, 'acme', 'prefers'), (3, 3, 'acme', '---')"
+        )
+    )
+    vertices = f'[{{"label": "person", "table": "{name}.people", "key": "id"}}, {{"label": "company", "table": "{name}.companies", "key": "slug"}}]'
+    edges = f'[{{"label": "ties", "table": "{name}.ties", "key": "id", "source": "a", "source_label": "person", "target": "b", "target_label": "company", "kind": "kind"}}]'
+    _extra_graph(name, "t", vertices, edges)
+    g = SelfGraph(PgHydraDBStore(reader, graph=f"{name}_t"))
+    try:
+        result = run(g.retrieve("who advises Acme"))
+        assert result.truncated
+        assert "GRAPH | Ann Lee -[ADVISES]-> Acme" in result.context
+        near = run(g.neighbors("company:acme"))
+        assert near.truncated
+        assert [n.entity.id for n in near.neighbors] == ["person:1"]
+        assert run(g.relations.get("relation:ties:2")) is None
+    finally:
+        run(g.close())
+        run(_owner(f"SELECT hydradb.drop_graph('{name}_t')"))
+
+
+def test_a_text_key_with_capitals_or_spaces_works_as_an_id(work):
+    name = work[0]
+    run(
+        _owner(
+            f"INSERT INTO {name}.companies VALUES ('ACME Corp', 'ACME Corp'); INSERT INTO {name}.employment VALUES (14, 2, 'ACME Corp')"
+        )
+    )
+    g = _graph(work)
+    firm = "company:%41%43%4d%45%20%43orp"
+    assert firm in [m.entity.id for m in run(g.entities.find("ACME Corp"))]
+    assert run(g.entities.get(firm)).name == "ACME Corp"
+    assert [n.entity.id for n in run(g.neighbors(firm)).neighbors] == ["person:2"]
+    assert run(g.relations.get("relation:works_at:14")).to_entity == firm
+    assert "GRAPH | Bob Stone -[WORKS_AT]-> ACME Corp" in run(g.retrieve(entity_ids=[firm], depth=1)).context
+
+
+def test_a_renamed_table_or_column_is_read_again_from_the_registry(work):
+    name = work[0]
+    g = _graph(work)
+    assert run(g.entities.get("company:acme")).name == "Acme"
+    run(_owner(f"ALTER TABLE {name}.companies RENAME TO firms"))
+    assert run(g.entities.get("company:acme")).name == "Acme"
+    run(_owner(f"ALTER TABLE {name}.firms RENAME COLUMN name TO title"))
+    assert [m.entity.id for m in run(g.entities.find("Acme"))] == ["company:acme"]
+    run(g.close())
+
+
+def test_name_lookups_run_at_once_on_the_pool(work):
+    g = _graph(work)
+    run(g.initialize())
+    live, most, query = [0], [0], g.store._query
+
+    async def counted(sql, *args):
+        live[0] += 1
+        most[0] = max(most[0], live[0])
+        try:
+            return await query(sql, *args)
+        finally:
+            live[0] -= 1
+
+    g.store._query = counted
+    found = run(g.store.seed_candidates("default", ["ann", "bob", "acme", "graph"]))
+    assert most[0] > 1
+    assert {p["id"] for p in found} >= {"person:1", "person:2", "company:acme", f"project:{PROJECT}"}
+    run(g.close())
+
+
+def test_the_uri_cannot_turn_off_read_only_or_the_timeout(work):
+    from selfgraph.stores.pg_hydradb import PgHydraDBStore
+
+    name, reader = work
+    settings = "SELECT current_setting('default_transaction_read_only') r, current_setting('statement_timeout') t"
+    for tail in (
+        "",
+        "?options=-c%20search_path%3Dpublic",
+        "?statement_timeout=0",
+        "?options=-c%20default_transaction_read_only%3Doff",
+    ):
+        store = PgHydraDBStore(reader + tail, graph=name)
+        run(store.initialize())
+        [row] = run(store._query(settings))
+        assert (row["r"], row["t"]) == ("on", "10s"), tail
+        run(store.close())
+
+
+def test_two_labels_with_one_type_read_and_fail_only_the_schema_draft(work):
+    from selfgraph.stores.pg_hydradb import PgHydraDBStore
+
+    name, reader = work
+    vertices = f'[{{"label": "user", "table": "{name}.people", "key": "id"}}, {{"label": "users", "table": "{name}.companies", "key": "slug"}}]'
+    _extra_graph(name, "d", vertices)
+    g = SelfGraph(PgHydraDBStore(reader, graph=f"{name}_d"))
+    try:
+        assert [run(g.entities.get(i)).name for i in ("user:1", "users:acme")] == ["Ann Lee", "Acme"]
+        with pytest.raises(ValidationError, match="duplicate entity type 'User'"):
+            run(g.store.draft_schema())
+    finally:
+        run(g.close())
+        run(_owner(f"SELECT hydradb.drop_graph('{name}_d')"))
+
+
+def test_close_during_the_first_connect_waits_for_it_and_gives_no_raw_error(work):
+    from selfgraph.stores.pg_hydradb import PgHydraDBStore
+
+    name, reader = work
+    store = PgHydraDBStore(reader, graph=name)
+    query, closing = store._query, []
+
+    async def racing(sql, *args):
+        if not closing:
+            closing.append(asyncio.ensure_future(store.close()))
+        return await query(sql, *args)
+
+    store._query = racing
+
+    async def first_use():
+        await store.initialize()
+        await closing[0]
+
+    run(first_use())
+    assert _code(lambda: store.get_node("default", "Entity", "person:1")) == "store_closed"

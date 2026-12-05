@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_to_bytes
 
 from .._serde import EDGE_TYPES, L_ENTITY, encode_entity_props, encode_relation_props
 from .._tables import _words, from_tables
@@ -43,6 +44,8 @@ _MAX_EDGES = 5000
 _SEED_TERMS = 16
 _CACHED_PAGES = 8
 _CACHED_HUBS = 4096
+_ID_SAFE = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-._~")
+_CHANGED = ("3F000", "42P01", "42703", "42883")
 _GRAPH = "SELECT needs_refresh FROM hydradb.graphs WHERE name = $1"
 _TABLES = """SELECT t.label, n.nspname, c.relname, t.key_column::text AS key, format_type(k.atttypid, NULL) AS key_type,
 has_table_privilege(c.oid, 'SELECT') AS readable, {extra}
@@ -62,6 +65,15 @@ _EDGE_TABLES = _TABLES.format(
 _WALK = (
     "SELECT w->'truncated' AS truncated, (SELECT coalesce(jsonb_agg(jsonb_build_array(i->>'label', i->>'key')), "
     "'[]') FROM jsonb_array_elements(w->'items') i) AS items FROM hydradb.reachable_edges($1, $2::jsonb, $3::jsonb) w"
+)
+_READS = (
+    "get_node",
+    "match_nodes",
+    "seed_candidates",
+    "entities_matching",
+    "match_edges",
+    "get_current_edge",
+    "list_edge_versions",
 )
 _WRITES = (
     "lock_node",
@@ -86,6 +98,33 @@ def _ident(name: str) -> str:
     @return (str): the identifier in double quotes, inner quotes doubled.
     """
     return '"' + name.replace('"', '""') + '"'
+
+
+def _id_key(key: str) -> str:
+    """Write a row key as the part of an id after the colon, percent-escaped when the SDK would change it.
+
+    @param key (str): the row key as text.
+    @return (str): the key itself when it is already in id form and holds no %, else every byte outside a-z, 0-9,
+        and -._~ as %xx.
+    """
+    if "%" not in key and slug(key) == key:
+        return key
+    return "".join(c if c in _ID_SAFE else "".join(f"%{b:02x}" for b in c.encode()) for c in key)
+
+
+def _row_key(text: str) -> str | None:
+    """Read a row key back from the part of an id after the colon, as _id_key wrote it.
+
+    @param text (str): the text after the colon.
+    @return (str | None): the row key, or None when the text is not a key that _id_key writes.
+    """
+    if "%" not in text:
+        return text
+    try:
+        key = unquote_to_bytes(text).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return key if _id_key(key) == text else None
 
 
 def _like(text: str) -> str:
@@ -116,13 +155,14 @@ class _Table:
         """Read one key from the text after an id's colon, typed as the key column is.
 
         @param text (str): the key text.
-        @return (Any): an int, a uuid string, or the text; None when the text cannot be a key of this table.
+        @return (Any): an int, a uuid string, or the text with its escapes read; None when the text cannot be a key
+            of this table.
         """
         if self.cast == "bigint":
             return int(text) if re.fullmatch(r"-?[0-9]{1,19}", text) and -(2**63) <= int(text) < 2**63 else None
         if self.cast == "uuid":
             return text if re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", text) else None
-        return text
+        return _row_key(text)
 
     def lookup(self, columns: str, where: str) -> str:
         """Build the fixed read of some columns of this table's rows.
@@ -166,11 +206,13 @@ class PgHydraDBStore:
         @param namespace (str): the one namespace the rows are read under; a read for another raises ValidationError.
         """
         require_encoded_userinfo(uri)
+        if isinstance(pool_size, bool) or not isinstance(pool_size, int) or pool_size < 1:
+            raise ValidationError(f"pool_size must be an integer >= 1, got {pool_size!r}", field="pool_size")
         self._uri, self._graph, self._names = uri, graph, dict(names or {})
         self._timeout_ms = str(max(1, int(statement_timeout * 1000)))
         self._seed_limit, self._pool_size, self._namespace = seed_limit, pool_size, namespace
         self._pool: Any = None
-        self._closed = self._ready = False
+        self._closed = self._ready = self._changed = self._loading = False
         self._starting = asyncio.Lock()
         self._vertices: dict[str, _Table] = {}
         self._edges: dict[str, _Table] = {}
@@ -222,7 +264,8 @@ class PgHydraDBStore:
 
     async def _load_registry(self) -> None:
         """Read the graph's vertex and edge tables, checking that this login can read each one."""
-        self._vertices, self._edges = {}, {}
+        vertices: dict[str, _Table] = {}
+        edges: dict[str, _Table] = {}
         found = await self._query(_GRAPH, self._graph)
         if not found:
             raise graph_unavailable(self._graph, "is not registered; ask the owner to run hydradb.create_graph")
@@ -248,7 +291,7 @@ class PgHydraDBStore:
             if name is not None and name not in texts:
                 raise ValidationError(f"names: {name!r} is not a text column of {row['relname']!r}", field="names")
             table = _table(row, entity["name"], name=None if name is None else _ident(name))
-            self._vertices[table.prefix] = table
+            vertices[table.prefix] = table
         relations: dict[str, dict] = {}
         for row in edge_rows:
             ends = {"source_label": row["source_label"], "target_label": row["target_label"]}
@@ -261,16 +304,27 @@ class PgHydraDBStore:
                 kind=kind,
                 **ends,
             )
-            self._edges[table.prefix] = table
+            edges[table.prefix] = table
             self._allowed(table.type)
             if kind is None:
                 relation = relations.setdefault(
                     table.type, {"type": table.type, "from": {"types": []}, "to": {"types": []}}
                 )
                 for side, label in (("from", table.source_label), ("to", table.target_label)):
-                    if self._vertices[slug(label)].type not in relation[side]["types"]:
-                        relation[side]["types"].append(self._vertices[slug(label)].type)
-        self._draft = {**draft, "relations": list(relations.values())}
+                    if vertices[slug(label)].type not in relation[side]["types"]:
+                        relation[side]["types"].append(vertices[slug(label)].type)
+        self._vertices, self._edges, self._draft = vertices, edges, {**draft, "relations": list(relations.values())}
+        self._pages.clear()
+
+    async def _reload(self) -> None:
+        """Read the registry again after a read found a registered table, column, or function gone."""
+        async with self._starting:
+            if self._changed and self._pool is not None:
+                self._changed, self._loading = False, True
+                try:
+                    await self._load_registry()
+                finally:
+                    self._loading = False
 
     async def draft_schema(self) -> Schema:
         """Draft a schema from the graph's registration: an entity type per vertex label, a relation per edge label.
@@ -347,6 +401,11 @@ class PgHydraDBStore:
             return StoreError(f"Postgres has no such database: {reason}", code="database_not_found")
         if state == "42501":
             return graph_unavailable(self._graph, f"cannot be read by this login: {reason}")
+        if state in _CHANGED and self._ready and not self._loading:
+            self._changed = True
+            return graph_unavailable(
+                self._graph, f"changed after the store read its registration ({reason}); reconnect the store"
+            )
         if state in ("3F000", "42P01", "42883"):
             return graph_unavailable(self._graph, "is unavailable: pg_hydradb is not installed in this database")
         if "unknown graph" in reason:
@@ -375,8 +434,8 @@ class PgHydraDBStore:
         """
         keys: dict[str, list[Any]] = {}
         for id in dict.fromkeys(ids):
-            prefix, _, text = id.partition(":")
-            key = tables[prefix].key_of(text) if prefix in tables else None
+            prefix, colon, text = id.partition(":")
+            key = tables[prefix].key_of(text) if colon and prefix in tables else None
             if key is not None:
                 keys.setdefault(prefix, []).append(key)
         return keys
@@ -394,7 +453,7 @@ class PgHydraDBStore:
         name = name if name and name.strip() else key
         empty: dict[str, Any] = {"aliases": [], "external_ids": {}, "properties": {}}
         return encode_entity_props(
-            ns=ns, id=f"{table.prefix}:{key}", type=table.type, name=name, source_count=1, **at, **empty
+            ns=ns, id=f"{table.prefix}:{_id_key(key)}", type=table.type, name=name, source_count=1, **at, **empty
         )
 
     async def _nodes(self, ns: str, ids: Iterable[str]) -> list[dict]:
@@ -433,20 +492,33 @@ class PgHydraDBStore:
         return await self._named(ns, [*exact, *("%" + "%".join(_like(w) for w in f.split()) + "%" for f in forms)])
 
     async def _named(self, ns: str, patterns: list[str]) -> list[dict]:
-        """Run the fixed ILIKE lookup on each table's display column, one pattern per statement.
+        """Run the fixed ILIKE lookup per display column and pattern, as many at once as the pool allows.
 
         @param ns (str): namespace.
         @param patterns (list[str]): ILIKE patterns with literal text escaped.
         @return (list[dict]): the matching entities, as stored properties, each once.
         """
         await self._open(ns)
+        lookups = [
+            (t, t.lookup(f"{t.name}::text AS n", f"{t.name} ILIKE $1 LIMIT $2"), pattern)
+            for t in self._vertices.values()
+            if t.name is not None
+            for pattern in patterns
+        ]
+        gate = asyncio.Semaphore(self._pool_size)
+
+        async def one(query: str, pattern: str) -> list:
+            async with gate:
+                return await self._fetch(query, pattern, self._seed_limit)
+
+        results = await asyncio.gather(*(one(query, pattern) for _, query, pattern in lookups), return_exceptions=True)
         found: dict[str, dict] = {}
-        for t in (t for t in self._vertices.values() if t.name is not None):
-            query = t.lookup(f"{t.name}::text AS n", f"{t.name} ILIKE $1 LIMIT $2")
-            for pattern in patterns:
-                for row in await self._fetch(query, pattern, self._seed_limit):
-                    props = self._entity(ns, t, row["k"], row["n"])
-                    found[props["id"]] = props
+        for (t, _, _), rows in zip(lookups, results, strict=True):
+            if isinstance(rows, BaseException):
+                raise rows
+            for row in rows:
+                props = self._entity(ns, t, row["k"], row["n"])
+                found[props["id"]] = props
         return list(found.values())
 
     async def get_node(self, ns: str, label: str, id: str) -> dict | None:
@@ -554,19 +626,20 @@ class PgHydraDBStore:
         ]:
             items += await self._walk(batch, direction, flags)
         prefixes = {t.label: t.prefix for t in self._edges.values()}
-        edges = await self._edge_rows(ns, [f"relation:{prefixes[label]}:{key}" for label, key in items])
+        edges = await self._edge_rows(ns, [f"relation:{prefixes[label]}:{_id_key(key)}" for label, key in items], flags)
         self._pages.pop(key, None)
         self._pages[key] = (edges, bool(flags))
         while len(self._pages) > _CACHED_PAGES:
             self._pages.pop(next(iter(self._pages)))
         return edges
 
-    async def _edge_rows(self, ns: str, ids: Iterable[str]) -> list[dict]:
-        """Read edge rows by relation id, one key lookup per table.
+    async def _edge_rows(self, ns: str, ids: Iterable[str], flags: list[bool] | None = None) -> list[dict]:
+        """Read edge rows by relation id, one key lookup per table, leaving out rows whose kind gives no type.
 
         @param ns (str): namespace.
         @param ids (Iterable[str]): relation ids, "relation:<edge label>:<key>".
-        @return (list[dict]): maps with props, from_id, to_id, and type.
+        @param flags (list[bool] | None): gets an entry when a row is left out.
+        @return (list[dict]): maps with props, from_id, to_id, and type; marks the read partial when a row is left out.
         """
         await self._open(ns)
         found = []
@@ -575,7 +648,13 @@ class PgHydraDBStore:
             kind = "NULL" if t.kind is None else f"{t.kind}::text"
             query = t.lookup(f"{t.source}::text AS s, {t.target}::text AS t, {kind} AS kind", t.by_keys())
             for row in await self._fetch(query, json.dumps(keys)):
-                rid = f"relation:{t.prefix}:{row['k']}"
+                rtype = _kind_type(row["kind"]) if row["kind"] else t.type
+                if rtype is None:
+                    mark_partial()
+                    if flags is not None:
+                        flags.append(True)
+                    continue
+                rid = f"relation:{t.prefix}:{_id_key(row['k'])}"
                 props = encode_relation_props(
                     ns=ns,
                     id=rid,
@@ -586,8 +665,10 @@ class PgHydraDBStore:
                     is_current=True,
                     source_count=1,
                 )
-                rtype = self._allowed(normalize_rel_type(row["kind"])) if row["kind"] else t.type
-                ends = {"from_id": f"{slug(t.source_label)}:{row['s']}", "to_id": f"{slug(t.target_label)}:{row['t']}"}
+                ends = {
+                    "from_id": f"{slug(t.source_label)}:{_id_key(row['s'])}",
+                    "to_id": f"{slug(t.target_label)}:{_id_key(row['t'])}",
+                }
                 found.append({"props": props, **ends, "type": rtype})
         return found
 
@@ -694,8 +775,45 @@ def _refuse(name: str):
     return refuse
 
 
+def _reloading(read):
+    """Wrap a read so that, when a registered table, column, or function is gone, it reads the registry and tries again.
+
+    @param read (Callable[..., Awaitable[Any]]): the read.
+    @return (Callable[..., Awaitable[Any]]): the wrapped read; a second failure raises graph_unavailable.
+    """
+
+    @functools.wraps(read)
+    async def reloading(self: PgHydraDBStore, *args: Any, **kwargs: Any) -> Any:
+        args = tuple(_reusable(a) for a in args)
+        kwargs = {k: _reusable(v) for k, v in kwargs.items()}
+        try:
+            return await read(self, *args, **kwargs)
+        except StoreError:
+            if not self._changed and not self._loading:
+                raise
+        await self._reload()
+        return await read(self, *args, **kwargs)
+
+    return reloading
+
+
+def _reusable(value: Any) -> Any:
+    """Turn a one-pass iterator, alone or as a mapping value, into a list, so a retried read gets the same input.
+
+    @param value (Any): a read argument.
+    @return (Any): the argument, with iterators read into lists.
+    """
+    if isinstance(value, Iterator):
+        return list(value)
+    if isinstance(value, Mapping):
+        return {k: list(v) if isinstance(v, Iterator) else v for k, v in value.items()}
+    return value
+
+
 for _name in _WRITES:
     setattr(PgHydraDBStore, _name, _refuse(_name))
+for _name in _READS:
+    setattr(PgHydraDBStore, _name, _reloading(getattr(PgHydraDBStore, _name)))
 
 
 def _table(row: Mapping[str, Any], type: str, **columns: Any) -> _Table:
@@ -709,6 +827,19 @@ def _table(row: Mapping[str, Any], type: str, **columns: Any) -> _Table:
     ref = f"{_ident(row['nspname'])}.{_ident(row['relname'])}"
     cast = _CASTS.get(row["key_type"], "text")
     return _Table(row["label"], slug(row["label"]), ref, type, _ident(row["key"]), cast, **columns)
+
+
+def _kind_type(kind: str) -> str | None:
+    """Read the relation type an edge row's kind gives it.
+
+    @param kind (str): the kind column's value.
+    @return (str | None): the type, or None when the kind gives no valid type or a type Self Graph reserves.
+    """
+    try:
+        rtype = normalize_rel_type(kind)
+    except ValidationError:
+        return None
+    return None if rtype in EDGE_TYPES else rtype
 
 
 def _keeps(props: Mapping[str, Any], equals: dict | None, id_gt: str | None) -> bool:
