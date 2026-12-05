@@ -1485,6 +1485,7 @@ CPP_FIXTURE = CODE_FIXTURE + "-cpp"
 SCRIPTS_FIXTURE = CODE_FIXTURE + "-ruby-php"
 GO_FIXTURE = CODE_FIXTURE + "-go"
 RUST_FIXTURE = CODE_FIXTURE + "-rust"
+JVM_FIXTURE = CODE_FIXTURE + "-jvm"
 SELF_FIXTURE = [os.path.join(CODE_FIXTURE + "-self", name) for name in ("pkg", "web")]
 
 
@@ -5653,6 +5654,8 @@ async def main():
             result = await code_graph(graph, GO_FIXTURE)
         elif cmd == "code_rust":
             result = await code_graph(graph, RUST_FIXTURE)
+        elif cmd == "code_jvm":
+            result = await code_graph(graph, JVM_FIXTURE)
         else:
             result = await write(graph) if cmd == "write" else await dump(graph, ns)
     finally:

@@ -35,6 +35,7 @@ _MEMBER = re.compile(r"(?a)^(?:readonly\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\??\s*:(.*
 _CALLABLE = re.compile(r"(?a)^(?:typing\.|collections\.abc\.)?Callable\s*\[\s*\[(.*)\]\s*,.*\]$", re.S)
 _REFERENCE = re.compile(r"(?a)^([A-Za-z_$][A-Za-z0-9_$.]*)\s*(?:<(.*)>)?$", re.S)
 _ARROW = "\x01\x02"
+_MODIFIERS = re.compile(r"(?a)@[\w.]+(?:\([^()]*\))?|\[[^\]]*\]|\b(?:final|vararg|params|this|ref|out|in|implicit)\s")
 
 
 def _split_top(text: str, sep: str) -> list[str]:
@@ -245,6 +246,46 @@ def _crates(text: str) -> list[tuple[str, str]]:
     return [(name.replace("-", "_"), lib) for name in dict.fromkeys(n for n in names if n)]
 
 
+def _counts(text: str) -> tuple[int, int]:
+    """Count the arguments a written parameter list accepts: the fewest and the most, a variadic one unbounded.
+
+    @param text (str): the parameter list, with its parentheses.
+    @return (tuple[int, int]): the fewest and the most arguments.
+    """
+    inner = text.strip().replace("->", _ARROW).replace("=>", _ARROW)
+    inner = inner[1:-1] if inner[:1] == "(" and inner[-1:] == ")" else inner
+    low = high = 0
+    for part in (p for p in _split_top(inner, ",") if p):
+        if "..." in part or part.endswith("*") or re.match(r"(?a)^(?:@\S+\s+)*(?:vararg|params)\s", part):
+            high = 1 << 30
+        else:
+            high += 1 if high < 1 << 30 else 0
+            low += 1 if len(_split_top(part, "=")) == 1 else 0
+    return low, high
+
+
+def _param_types(sym: Any) -> str:
+    """The parameter types a declaration's first parameter list writes, without names, defaults, or modifiers.
+
+    @param sym (_Sym): the declaration.
+    @return (str): the types, joined with commas.
+    """
+    inner = (sym.sigs[0].value if sym.sigs else "").strip().replace("->", _ARROW).replace("=>", _ARROW)
+    inner = inner[1:-1] if inner[:1] == "(" and inner[-1:] == ")" else inner
+    return ",".join(_SPACES.sub("", _param_type(p)) for p in _split_top(inner, ",") if p)
+
+
+def _param_type(part: str) -> str:
+    """The type one written parameter declares, without its name, default, annotations, or modifiers.
+
+    @param part (str): the parameter as written.
+    @return (str): the type.
+    """
+    head = _MODIFIERS.sub(" ", _split_top(part, "=")[0])
+    named = _split_top(head, ":")
+    return (named[1] if len(named) > 1 else re.sub(r"(?a)[\w$]+\s*$", "", head)).strip()
+
+
 def _fits(request: Request, method: str, template: tuple[str, ...]) -> bool:
     """Report whether a client call can reach an endpoint: the methods agree and each path segment matches the
     template's literal segment or fills its "{name}" parameter.
@@ -280,6 +321,7 @@ def _join_member(cls: _Sym, sym: _Sym) -> None:
     if held is not None and (held.file is not sym.file or sym.name in cls.clashes):
         cls.clashes.setdefault(sym.name, [held]).append(sym)
     cls.members[sym.name] = sym
+    cls.overloads.setdefault(sym.name, []).append(sym)
 
 
 def _pick(entries: list[tuple[str, Any]], types: bool) -> Any:
@@ -304,6 +346,7 @@ class _Sym:
         self.parent: _Sym | None = None
         self.owner: _Sym | None = None
         self.members: dict[str, _Sym] = {}
+        self.overloads: dict[str, list[_Sym]] = {}
         self.clashes: dict[str, list[_Sym]] = {}
         self.fields: dict[str, list[tuple[_File, Binding]]] = {}
         self.bases: list[tuple[_File, Binding]] = []
@@ -339,6 +382,7 @@ class _File:
         self.supers: list[str] = self.r.get("super", [])
         self.syms = [_Sym(self, decl) for decl in model.declarations]
         self.order = sorted(self.syms, key=lambda s: (s.decl.span.start, -s.decl.span.end))
+        self.arities = {(c.span.start, c.callee): c.args for c in model.calls}
         self.narrows: list[Binding] = []
         self.typing: list[Binding] = []
         self.spaces: dict[str, _Sym] = {}
@@ -385,10 +429,14 @@ class _Resolver:
         self.cache: dict[Any, Any] = {}
         self.active: set[Any] = set()
         self.deep = False
+        self.packages: dict[tuple[str, str], dict[str, list[_Sym]]] = {}
+        self.package_files: dict[tuple[str, str], list[_File]] = {}
         for f in self.files:
             self._index(f)
             if f.r.get("namespaces"):
                 self._spaced(f)
+            if f.r.get("package") == "declared":
+                self._packaged(f)
         for f in self.files:
             for sym in f.syms:
                 if sym.decl.owner_type:
@@ -470,6 +518,8 @@ class _Resolver:
             parted = sym.parent is not None and sym.parent.kind in TYPE_KINDS
             if decl.owner_type or (sym.kind == "method" and not parted and not loose) or (parted and f.r.get("traits")):
                 continue
+            if parted and f.r.get("package") == "declared" and sym.kind == "method" and sym.name == sym.parent.name:
+                continue
             scope = self._scope_at(f, decl.span.start)
             while scope.parent is not None and scope.start >= decl.span.start and scope.end <= decl.span.end:
                 scope = scope.parent
@@ -521,6 +571,57 @@ class _Resolver:
                 held = self._namespaces(f, sym.decl.span.start) if statement else []
                 sym.key = ".".join([*held[:1], _dotted(sym.decl.qualified)])
                 f.spaces.setdefault(sym.key, sym)
+
+    def _packaged(self, f: _File) -> None:
+        """Enter a file's declarations that no type or function encloses in the package or namespace they belong to.
+
+        @param f (_File): the file.
+        @return (None): nothing; fills the package tables.
+        """
+        lang = f.model.source.language
+        held = self._visible(f, len(f.model.source.text))[:1]
+        for sym in f.syms:
+            up = sym.parent
+            while up is not None and up.kind == "namespace":
+                up = up.parent
+            if up is not None or sym.kind == "namespace":
+                continue
+            pkg = self._visible(f, sym.decl.span.start)[0]
+            held.append(pkg)
+            self.packages.setdefault((lang, pkg), {}).setdefault(sym.name, []).append(sym)
+        for pkg in dict.fromkeys(held):
+            self.package_files.setdefault((lang, pkg), []).append(f)
+
+    def _visible(self, f: _File, offset: int) -> list[str]:
+        """The packages whose members a plain name sees at an offset, innermost first: the declared package and each
+        package a chained clause opens.
+
+        @param f (_File): the file.
+        @param offset (int): the character offset.
+        @return (list[str]): the dotted package names, "" for the unnamed one.
+        """
+        heads = [b.value for b in f.model.bindings if b.kind == "package" and b.span.start <= offset]
+        space = self._decl_at(f, offset)
+        while space is not None and space.kind != "namespace":
+            space = space.parent
+        inner = _dotted(space.decl.qualified) if space is not None else ""
+        full = ".".join(p for p in (*heads, inner) if p).split(".")
+        out = [".".join(heads[:i]) for i in range(len(heads), 0, -1)]
+        return [".".join(full), *out[1:]] if full[0] else [""]
+
+    def _in_package(self, f: _File, pkg: str, name: str) -> list[_Sym]:
+        """The declarations a package holds under a name, a companion pair declared together counting once.
+
+        @param f (_File): a file of the package's language.
+        @param pkg (str): the dotted package name.
+        @param name (str): the name.
+        @return (list[_Sym]): the declarations, one per file that declares the name.
+        """
+        out: list[_Sym] = []
+        for sym in self.packages.get((f.model.source.language, pkg), {}).get(name, []):
+            if all(o.file is not sym.file for o in out):
+                out.append(sym)
+        return out
 
     def _namespaces(self, f: _File, offset: int) -> list[str]:
         """The dotted namespaces that hold an offset, innermost first, or the namespace a statement opened before it.
@@ -683,6 +784,8 @@ class _Resolver:
         """
         scope: _Scope | None = self._scope_at(f, offset)
         start = scope
+        declared = f.r.get("package") == "declared"
+        deferred: list[tuple[_File, Binding]] = []
         while scope is not None:
             private = scope is not start and scope.decl is not None and scope.decl.kind in TYPE_KINDS
             entries = [] if private and f.r.get("private_class_scope") else scope.names.get(name, [])
@@ -695,21 +798,33 @@ class _Resolver:
             found = self._imports(f, entries, types)
             if found is not None and not (types and found[0] == "var"):
                 return found[0], found[1], "import"
+            if declared and any(kind == "import" for kind, _ in entries):
+                return None
             held = [value for kind, value in entries if kind == "var"]
             text = f.model.source.text
             before = [b for b in held if ";" in text[b.span.end : offset]] if f.r.get("shadows") else []
             if held and not types:
                 return "var", (f, before[-1:] or held), "scope"
-            for star in scope.stars:
-                found = self._member(self._import(f, star), name, types)
+            stars = [(f, star) for star in scope.stars]
+            deferred += stars if declared else []
+            for owner, star in [] if declared else stars:
+                found = self._member(self._import(owner, star), name, types)
                 if found is not None and found[0] != "mod":
                     return found[0], found[1], "import"
             scope = scope.parent
-        cls = self._class_at(f, offset) if f.r.get("namespaces") == "open" else None
+        cls = self._class_at(f, offset) if f.r.get("namespaces") == "open" or declared else None
         member = self._find(cls, name) if cls is not None else None
         if member is not None and member.kind in TYPE_KINDS:
             return "sym", member, "member"
         found = self._package(f, name, offset)
+        if found is None and declared and not types:
+            held = self._package_var(f, name, self._visible(f, offset)[0])
+            if held is not None:
+                return "var", held, "scope"
+        if found is None and deferred:
+            held = [self._member(self._import(owner, star), name, types) for owner, star in deferred]
+            used = self._agree([hit for hit in held if hit is None or hit[0] != "mod"])
+            return (used[0], used[1], "import") if used is not None else None
         if found is None and f.r.get("package_vars"):
             held = self._package_var(f, name)
             return ("var", held, "scope") if held is not None else None
@@ -772,6 +887,12 @@ class _Resolver:
                 if hit is not None:
                     return hit
         kind = f.r.get("package")
+        if kind == "declared":
+            for pkg in self._visible(f, offset):
+                found = self._in_package(f, pkg, name)
+                if found:
+                    return found[0] if len(found) == 1 else None
+            return None
         if kind not in ("directory", "global"):
             return None
         found: list[_Sym] = []
@@ -783,17 +904,19 @@ class _Resolver:
                 found.append(hit)
         return found[0] if len(found) == 1 else None
 
-    def _package_var(self, f: _File, name: str) -> tuple[_File, list[Binding]] | None:
+    def _package_var(self, f: _File, name: str, pkg: str | None = None) -> tuple[_File, list[Binding]] | None:
         """Find a variable that another file of a file's package binds at its top level.
 
         @param f (_File): the file.
         @param name (str): the name.
+        @param pkg (str | None): the declared package to search, None for the file's directory.
         @return (tuple[_File, list[Binding]] | None): the file and its bindings of the name, or None when no one other
             file binds it.
         """
         found: list[tuple[_File, list[Binding]]] = []
-        for other in self.files:
-            if other is not f and other.root == f.root and other.r is f.r and other.dir == f.dir:
+        lang = f.model.source.language
+        for other in self.files if pkg is None else self.package_files.get((lang, pkg), []):
+            if other is not f and (pkg is not None or (other.root == f.root and other.r is f.r and other.dir == f.dir)):
                 held = [value for kind, value in other.top.names.get(name, []) if kind == "var"]
                 found.extend([(other, held)] if held else [])
         return found[0] if len(found) == 1 else None
@@ -863,9 +986,26 @@ class _Resolver:
             result = self._member(self._module(f, parent), last)
         if not member and f.r.get("namespaces"):
             result = self._absolute(f, [s for s in module.split(sep) if s]) or result
+        if result is None and f.r.get("package") == "declared":
+            result = self._qualified(f, [*module.split(sep), *([member] if member else [])])
         self.active.discard(key)
         self.cache[key] = result
         return result
+
+    def _qualified(self, f: _File, segs: list[str]) -> tuple[str, Any] | None:
+        """Resolve a fully qualified name through its longest package prefix, then the types and members it names.
+
+        @param f (_File): the file it is written in.
+        @param segs (list[str]): the segments.
+        @return (tuple[str, Any] | None): ("sym", declaration), or None.
+        """
+        for k in range(len(segs) - 1, 0, -1):
+            current = self._module(f, ".".join(segs[:k]))
+            if current is not None:
+                for seg in segs[k:]:
+                    current = self._step(current, seg, False, f) if current is not None else None
+                return current if current is not None and current[0] == "sym" else None
+        return None
 
     def _inline(self, f: _File, offset: int, module: str) -> str | None:
         """Read a path that starts at the current or parent module from inside a module declared inline in a file.
@@ -912,9 +1052,19 @@ class _Resolver:
         @return (tuple[str, Any] | None): ("sym", ...), ("var", ...), or ("mod", ...), or None when absent or
             ambiguous.
         """
+        if target is not None and target[0] == "sym" and target[1].file.r.get("package") == "declared":
+            sym = target[1]
+            hit = self._find(sym, name) if sym.kind in TYPE_KINDS else None
+            return ("sym", hit) if hit is not None else None
         if target is None or target[0] != "mod":
             return None
         origin, text, files = target[1]
+        if origin.r.get("package") == "declared":
+            held = self._in_package(origin, text, name)
+            if not held:
+                found = self._package_var(origin, name, text)
+                return ("var", found) if found is not None else self._module(origin, self._join(origin, text, name))
+            return ("sym", held[0]) if len(held) == 1 else None
         found: list[tuple[str, Any]] = []
         for m in files:
             if name == "default":
@@ -968,6 +1118,9 @@ class _Resolver:
         """
         key = ("files", f.sid, text, relative)
         if key in self.cache:
+            return self.cache[key]
+        if f.r.get("package") == "declared":
+            self.cache[key] = list(self.package_files.get((f.model.source.language, text), []))
             return self.cache[key]
         m = f.m
         sep = m.get("separator", "/")
@@ -1210,7 +1363,7 @@ class _Resolver:
         return (current, how) if current is not None else None
 
     def _step(
-        self, current: tuple[str, Any], seg: str, types: bool = False, f: _File | None = None
+        self, current: tuple[str, Any], seg: str, types: bool = False, f: _File | None = None, args: int = -1
     ) -> tuple[str, Any] | None:
         """Follow one segment of a qualified name from a module, a namespace, or a type.
 
@@ -1218,6 +1371,7 @@ class _Resolver:
         @param seg (str): the segment.
         @param types (bool): whether the name is in a type position.
         @param f (_File | None): the file the name is written in, whose includes an open namespace is searched through.
+        @param args (int): the argument count when the segment is called, -1 otherwise.
         @return (tuple[str, Any] | None): what it names, or None.
         """
         if current[0] == "mod":
@@ -1226,7 +1380,7 @@ class _Resolver:
             return None
         sym = current[1]
         if sym.kind in TYPE_KINDS:
-            found = self._find(sym, seg)
+            found = self._find(sym, seg, args=args)
             return ("sym", found) if found is not None else None
         if sym.kind == "namespace" and sym.file.r.get("lexical_members"):
             found = self._find(sym, seg)
@@ -1314,17 +1468,74 @@ class _Resolver:
         """
         return [b[0] for b in self._bases(cls) if cls.kind == "interface" or b[0].kind != "interface"]
 
-    def _find(self, cls: _Sym, name: str, static: bool | None = None) -> _Sym | None:
-        """Find a member of a type, through its bases when it does not declare it.
+    def _fitting(self, current: _Sym, name: str, args: int) -> tuple[list[_Sym], list[_Sym]]:
+        """List the overloads of one type a call with a number of arguments can reach.
+
+        @param current (_Sym): the type.
+        @param name (str): the member name.
+        @param args (int): the argument count, or -1 when it is not known.
+        @return (tuple[list[_Sym], list[_Sym]]): the overloads that accept the count, in declaration order, and every
+            overload of the name the type declares.
+        """
+        member = current.members.get(name) or current.mixed.get(name)
+        if member is None or args < 0 or not current.file.r.get("overloads"):
+            return ([member], [member]) if member is not None else ([], [])
+        group = current.overloads.get(name, [member])
+        return [s for s in group if self._accepts(s, args)], group
+
+    def _rival(self, pending: list[_Sym], seen: list[_Sym], name: str, args: int, fits: list[_Sym]) -> bool:
+        """Whether the nearest type declares more than one overload the argument count fits, or a farther type declares
+        one with other parameter types, so the count alone cannot tell which one a call reaches.
+
+        @param pending (list[_Sym]): the types still to visit.
+        @param seen (list[_Sym]): the types visited.
+        @param name (str): the member name.
+        @param args (int): the argument count.
+        @param fits (list[_Sym]): the overloads the nearest type declares that fit the count.
+        @return (bool): True when the call is ambiguous.
+        """
+        if args < 0 or not fits[0].file.r.get("overloads"):
+            return False
+        mine = {_param_types(s) for s in fits}
+        if len(mine) > 1:
+            return True
+        pending, seen = list(pending), list(seen)
+        while pending and len(seen) < 64:
+            current = pending.pop(0)
+            if current in seen:
+                continue
+            seen.append(current)
+            if any(_param_types(s) not in mine for s in self._fitting(current, name, args)[0]):
+                return True
+            pending.extend([*(base[0] for base in self._bases(current)), *self._reopened(current)])
+        return False
+
+    def _accepts(self, sym: _Sym, args: int) -> bool:
+        """Whether a declaration's first parameter list accepts a number of arguments, when both are known.
+
+        @param sym (_Sym): the function, method, or class.
+        @param args (int): the argument count, -1 when it is not known.
+        @return (bool): False only when the declaration's parameters are known and do not accept the count.
+        """
+        if args < 0 or not sym.sigs or not sym.file.r.get("overloads"):
+            return True
+        low, high = _counts(sym.sigs[0].value)
+        return low <= args <= high
+
+    def _find(self, cls: _Sym, name: str, static: bool | None = None, args: int = -1) -> _Sym | None:
+        """Find a member of a type, through its bases when it does not declare it, nearest first.
 
         @param cls (_Sym): the type.
         @param name (str): the member name.
         @param static (bool | None): keep only static members when True, only instance members when False, either when
             None.
-        @return (_Sym | None): the member, or None.
+        @param args (int): the argument count of a call, which picks among overloads; -1 when it is not known.
+        @return (_Sym | None): the member, the nearest type's only declaration of the name when no overload accepts
+            the count, or None.
         """
         seen: list[_Sym] = []
         pending = [cls]
+        nearest: list[_Sym] = []
         while pending and len(seen) < 64:
             current = pending.pop(0)
             if current in seen:
@@ -1333,21 +1544,25 @@ class _Resolver:
             bases = self._bases(current)
             if name in current.clashes:
                 return None
-            member = current.members.get(name) or current.mixed.get(name)
-            if member is not None and (static is None or member.decl.signature.startswith("static ") == static):
-                return member
+            fits, group = self._fitting(current, name, args)
+            fits = [s for s in fits if static is None or s.decl.signature.startswith("static ") == static]
             pending.extend([*(base[0] for base in bases), *self._reopened(current)])
-        return None
+            if fits:
+                return None if self._rival(pending, seen, name, args, fits) else fits[0]
+            nearest = nearest or group
+        return nearest[0] if len(nearest) == 1 and static is None else None
 
-    def _method(self, cls: _Sym, name: str) -> _Sym | None:
+    def _method(self, cls: _Sym, name: str, args: int = -1) -> _Sym | None:
         """Find what calling an instance's member runs: the nearest method, or the function the nearest attribute holds.
 
         @param cls (_Sym): the instance's class.
         @param name (str): the member name.
+        @param args (int): the argument count of the call, which picks among overloads; -1 when it is not known.
         @return (_Sym | None): the member or function, or None when the attribute holds no one function.
         """
         seen: list[_Sym] = []
         pending = [cls]
+        nearest: list[_Sym] = []
         while pending and len(seen) < 64:
             current = pending.pop(0)
             if current in seen:
@@ -1356,16 +1571,21 @@ class _Resolver:
             bases = self._bases(current)
             if name in current.clashes:
                 return None
-            member = current.members.get(name) or current.mixed.get(name)
-            if member is not None:
-                return member
+            fits, group = self._fitting(current, name, args)
+            if fits:
+                later = [*pending, *(base[0] for base in bases), *self._reopened(current)]
+                return None if self._rival(later, seen, name, args, fits) else fits[0]
+            if group:
+                nearest = nearest or group
+                pending.extend([*(base[0] for base in bases), *self._reopened(current)])
+                continue
             held = current.fields.get(name)
             if held:
                 outcomes = [self._eval(f, b.span.start, b.value, 1) for f, b in held]
                 found = self._declared([b for _, b in held], outcomes) or self._agree(outcomes)
                 return found[1] if found is not None and found[0] == "sym" and found[1].kind in FUNC_KINDS else None
             pending.extend([*(base[0] for base in bases), *self._reopened(current)])
-        return None
+        return nearest[0] if len(nearest) == 1 else None
 
     def _clashed(self, cls: _Sym, name: str) -> bool:
         """Whether a type or one of its bases defines a member name in more than one file, so a call is ambiguous.
@@ -1544,7 +1764,7 @@ class _Resolver:
             index, count, position, at, callee = text.split(":", 4)
             return self._contextual(f, int(at), callee, (int(index), int(count), int(position)))
         if kind == "call":
-            target = self._resolve(f, offset, text, depth + 1)
+            target = self._resolve(f, offset, text, depth + 1, f.arities.get((offset, text), -1))
             if target is None:
                 return self._overloaded(f, offset, text, depth + 1) if f.r.get("traits") else None
             if target[0].kind in TYPE_KINDS:
@@ -1773,7 +1993,8 @@ class _Resolver:
             current = ("super" if head in f.supers else "type" if head == "Self" else "obj", cls)
         else:
             found = self._lookup(f, offset, head, types)
-            owner = self._class_at(f, offset) if found is None and f.r.get("implicit_fields") else None
+            called = found is not None and found[0] == "sym" and found[1].kind in FUNC_KINDS
+            owner = self._class_at(f, offset) if (found is None or called) and f.r.get("implicit_fields") else None
             if owner is not None and self._assigned(owner, head):
                 found = ("obj", owner, "member")
                 segs = [f.selfs[0], *segs]
@@ -1803,13 +2024,14 @@ class _Resolver:
             return "type", current[1]
         return current if current is not None and current[0] not in ("elems", "shape") else None
 
-    def _chain(self, f: _File, offset: int, callee: str, depth: int) -> tuple[_Sym, str] | None:
+    def _chain(self, f: _File, offset: int, callee: str, depth: int, args: int = -1) -> tuple[_Sym, str] | None:
         """Resolve a callee whose receiver is another call's result, such as make().render.
 
         @param f (_File): the file.
         @param offset (int): where the call is.
         @param callee (str): the callee as written, with a ")" before its last segments.
         @param depth (int): the type-flow depth so far.
+        @param args (int): the argument count of the call, -1 when it is not known.
         @return (tuple[_Sym, str] | None): the member and "member", or None.
         """
         text = _SPACES.sub("", re.sub(r"(?a)^new\s+", "", callee.strip()))
@@ -1834,38 +2056,41 @@ class _Resolver:
             receiver = self._eval(f, offset, "call:" + inner, depth + 1)
         for seg in segs[:-1]:
             receiver = self._field(receiver[1], seg, depth + 1) if receiver and receiver[0] == "obj" else None
-        return self._final(f, receiver, segs[-1], "member")
+        return self._final(f, receiver, segs[-1], "member", args)
 
-    def _final(self, f: _File, receiver: tuple[str, Any] | None, member: str, how: str) -> tuple[_Sym, str] | None:
+    def _final(
+        self, f: _File, receiver: tuple[str, Any] | None, member: str, how: str, args: int = -1
+    ) -> tuple[_Sym, str] | None:
         """Find the member a call names on its evaluated receiver.
 
         @param f (_File): the file.
         @param receiver (tuple[str, Any] | None): the receiver.
         @param member (str): the last segment of the callee.
         @param how (str): how the receiver was bound.
+        @param args (int): the argument count of the call, -1 when it is not known.
         @return (tuple[_Sym, str] | None): the target and how it was found, or None.
         """
         if receiver is None:
             return None
         kind, value = receiver
         if kind == "obj":
-            found = self._method(value, member)
+            found = self._method(value, member, args)
             return (found, "member") if found is not None else None
         if kind == "super":
             for base in self._supers(value):
-                hit = self._find(base, member)
+                hit = self._find(base, member, args=args)
                 if hit is not None:
                     return hit, "member"
             return None
         if kind == "type" and member in f.r.get("constructors", []):
             return value, how
         if kind == "type" and f.r.get("static"):
-            found = self._find(value, member, static=True)
+            found = self._find(value, member, static=True, args=args)
             return (found, how) if found is not None else None
-        step = self._step(("sym" if kind == "type" else kind, value), member, False, f)
+        step = self._step(("sym" if kind == "type" else kind, value), member, False, f, args)
         return (step[1], how) if step is not None and step[0] == "sym" else None
 
-    def _resolve(self, f: _File, offset: int, callee: str, depth: int = 0) -> tuple[_Sym, str] | None:
+    def _resolve(self, f: _File, offset: int, callee: str, depth: int = 0, args: int = -1) -> tuple[_Sym, str] | None:
         """Resolve a callee to the declaration it calls, or refuse when scopes, imports, and types do not determine
         it.
 
@@ -1873,13 +2098,14 @@ class _Resolver:
         @param offset (int): where the call is.
         @param callee (str): the callee as written.
         @param depth (int): the type-flow depth so far.
+        @param args (int): the argument count of the call, -1 when it is not known.
         @return (tuple[_Sym, str] | None): the target and how it was found ("scope", "import", or "member").
         """
         if depth > _DEPTH:
             self.deep = True
             return None
         if ")" in callee:
-            return self._chain(f, offset, callee, depth)
+            return self._chain(f, offset, callee, depth, args)
         mark = f.r.get("absolute")
         if mark and callee.startswith(mark):
             segs = self._segments(f, callee)
@@ -1889,7 +2115,7 @@ class _Resolver:
             found = self._absolute(f, segs[:-1])
             if found is not None and found[1].kind in TYPE_KINDS:
                 found = ("type", found[1])
-            return self._final(f, found, segs[-1], "scope")
+            return self._final(f, found, segs[-1], "scope", args)
         top = self._top_sym(f, callee) if not _IDENT.match(callee) else None
         if top is not None:
             return top, "scope"
@@ -1905,7 +2131,7 @@ class _Resolver:
             if cls is not None and name in f.selfs and f.r.get("private_class_scope"):
                 return cls, "member"
             if cls is not None and f.r.get("implicit") and not f.r.get("lexical_members"):
-                member = self._find(cls, name)
+                member = self._find(cls, name, args=args)
                 if member is not None:
                     return member, "member"
                 if self._clashed(cls, name):
@@ -1924,6 +2150,16 @@ class _Resolver:
                 return (held[1], "scope") if held is not None and held[0] == "sym" else None
             if found is not None and f.r.get("lexical_members") and found[0] == "sym" and found[1].parent is not None:
                 return None
+            if found is not None and found[0] == "sym" and found[1].home is not None and f.r.get("overloads"):
+                group = [v for k, v in found[1].home.names.get(name, []) if k == "sym"]
+                fits = [s for s in group if self._accepts(s, args)] or (group if len(group) == 1 else [])
+                same = all(
+                    s.parent is fits[0].parent
+                    and (s.kind in TYPE_KINDS) == (fits[0].kind in TYPE_KINDS)
+                    and _param_types(s) == _param_types(fits[0])
+                    for s in fits
+                )
+                return (fits[0], found[2]) if fits and same else None
             return (found[1], found[2]) if found is not None and found[0] == "sym" else None
         head = segs[0]
         how = "member"
@@ -1931,7 +2167,7 @@ class _Resolver:
         if head not in f.selfs and head not in f.supers:
             found = self._lookup(f, offset, head, types)
             how = "member" if found is not None and found[0] == "var" else found[2] if found is not None else "import"
-        return self._final(f, self._receiver(f, offset, segs[:-1], depth + 1, types), segs[-1], how)
+        return self._final(f, self._receiver(f, offset, segs[:-1], depth + 1, types), segs[-1], how, args)
 
     def edges(self) -> list[ResolvedEdge]:
         """Resolve every import, base, call, route handler, and client call of the project.
@@ -2038,7 +2274,7 @@ class _Resolver:
                                     "member",
                                 )
                             )
-                found = self._resolve(f, call.span.start, call.callee)
+                found = self._resolve(f, call.span.start, call.callee, 0, call.args)
                 if found is None and re.match(r"(?a)new\s", call.excerpt):
                     found = self._type(f, call.span.start, call.callee)
                 if found is None or found[0].kind == "namespace" or (found[0].kind == "type" and f.r.get("traits")):

@@ -378,6 +378,8 @@ def _callee(spec: dict[str, Any] | None, node: Any, text: _Text) -> str:
         target = named[0] if named else None
     if target is None:
         return ""
+    if spec is not None and target.type in spec.get("prefix", []):
+        target = target.child_by_field_name("argument") or target
     name = text.node(target)
     receiver = None
     for field in ("receiver", "object", "scope"):
@@ -389,11 +391,45 @@ def _callee(spec: dict[str, Any] | None, node: Any, text: _Text) -> str:
         owner = text.node(receiver)
         if owner and ("\n" not in owner or (spec or {}).get("chains")):
             name = owner + "." + text.node(method)
+    if spec is not None and spec.get("prefix"):
+        name = re.sub(r"^[!+\-~]+", "", name)
     parent = node.parent
     if (spec or {}).get("setters") and parent is not None and parent.type in ("assignment", "left_assignment_list"):
         left = parent.child_by_field_name("left") if parent.type == "assignment" else node
         name += "=" if left is not None and left.id == node.id and receiver is not None else ""
     return name
+
+
+def _arity(t: dict[str, Any], node: Any) -> int:
+    """Count the arguments a call passes, trailing lambdas included.
+
+    @param t (dict[str, Any]): the language tables, whose "arguments" entry names the argument list and lambda types.
+    @param node (Any): the call node.
+    @return (int): the count, or -1 when the language does not count arguments.
+    """
+    spec = t.get("arguments")
+    if spec is None:
+        return -1
+
+    def count(held: Any) -> int:
+        """Count what one argument node passes: each item of a list, or one block.
+
+        @param held (Any): the argument node.
+        @return (int): the count.
+        """
+        if held.type in spec["lists"]:
+            return sum(1 for c in held.named_children if not c.type.endswith("comment"))
+        return 1
+
+    held = node.child_by_field_name("arguments") or _first_of(node, spec["lists"])
+    total = count(held) if held is not None else 0
+    total += sum(1 for c in node.named_children if c.type in spec["lambdas"])
+    parent = node.parent
+    if parent is not None and parent.type == node.type and parent.named_child(0).id == node.id:
+        outer = parent.child_by_field_name("arguments")
+        total += sum(1 for c in parent.named_children if c.type in spec["lambdas"])
+        total += 1 if outer is not None and outer.type not in spec["lists"] else 0
+    return total
 
 
 def _specifier(raw: str) -> str:
@@ -845,6 +881,9 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         region = _guarded(one("local.check"), text) if named.startswith("type:") else None
         if region is not None:
             out.append(Binding("narrow", text.node(narrow), named, region))
+        package = one("local.package")
+        if package is not None:
+            out.append(Binding("package", "", _WS.sub("", text.node(package)), text.span(package)))
         bound = one("local.bound")
         limit = one("local.type") if bound is not None else None
         named = clean_type(text.node(limit)) if limit is not None else ""
@@ -1119,7 +1158,13 @@ def parse_file(source: SourceFile) -> FileModel:
                     if module(raw, rel, node):
                         continue
             model.calls.append(
-                CallSite(callee=callee, caller=parent, span=text.span(node), excerpt=text.node(node)[: _LIMITS["call"]])
+                CallSite(
+                    callee=callee,
+                    caller=parent,
+                    span=text.span(node),
+                    excerpt=text.node(node)[: _LIMITS["call"]],
+                    args=_arity(t, node),
+                )
             )
         if "import" in kinds:
             rule = t["imports"][node.type]

@@ -7,6 +7,7 @@ import {
   codeRemoteGraph,
   ENDPOINTS_FIXTURE,
   GO_FIXTURE,
+  JVM_FIXTURE,
   NARROW_FIXTURE,
   RESOLVE_FIXTURE,
   RUST_FIXTURE,
@@ -114,6 +115,17 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       };
       expect(fromTs).toEqual(py("code_ruby_php", "kuzu", uniqueNs("conf_scripts_py")));
       expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(6);
+    },
+  );
+
+  it.skipIf(!live.get("kuzu"))(
+    "kuzu: both languages resolve Java and Kotlin packages, fields, and overloads alike",
+    async () => {
+      const fromTs = (await ts("kuzu", uniqueNs("conf_jvm_ts"), (g) => codeGraph(g, JVM_FIXTURE))) as {
+        relations: [string, string, string, string, { resolution?: string }][];
+      };
+      expect(fromTs).toEqual(py("code_jvm", "kuzu", uniqueNs("conf_jvm_py")));
+      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(9);
     },
   );
 

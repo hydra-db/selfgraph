@@ -17,6 +17,8 @@ const CPP = fileURLToPath(new URL("../../tests/fixtures/code-cpp", import.meta.u
 const SCRIPTS = fileURLToPath(new URL("../../tests/fixtures/code-ruby-php", import.meta.url));
 const GO = fileURLToPath(new URL("../../tests/fixtures/code-go", import.meta.url));
 const RUST = fileURLToPath(new URL("../../tests/fixtures/code-rust", import.meta.url));
+const JVM = fileURLToPath(new URL("../../tests/fixtures/code-jvm", import.meta.url));
+const NO_JVM = !available("java") || !available("kotlin");
 const NESTED =
   "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n" +
   "def run(helper, service):\n    service.save()\n    return helper()\n";
@@ -214,6 +216,35 @@ describe.skipIf(!available("rust"))("Rust call resolution", () => {
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.next member",
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.done member",
         "CALLS function:tests/parse.rs:parse function:src/lib.rs:helper import",
+      ].sort(),
+    );
+  });
+});
+
+describe.skipIf(NO_JVM)("Java and Kotlin call resolution", () => {
+  const open = freshGraphs(KUZU_SPEC, "code_jvm");
+
+  it("resolves calls through declared packages, fields, and overloads", async () => {
+    const g = open();
+    await g.code.index(JVM);
+    const java = "java/src/main/java/shop";
+    const kotlin = "kotlin/src/main/kotlin/app";
+    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
+      [
+        `CONSTRUCTS class:${java}/store.java:store class:${java}/model/element.java:element import`,
+        `CALLS method:${java}/store.java:store.name method:${java}/model/element.java:element.settings.charset member`,
+        `CALLS method:${java}/store.java:store.name method:${java}/model/element.java:element.settings member`,
+        `CALLS method:${java}/store.java:store.name method:${java}/model/element.java:element.attr member`,
+        `CALLS method:${java}/store.java:store.name method:${java}/model/node.java:node.attr member`,
+        `EXTENDS class:${java}/model/element.java:element class:${java}/model/node.java:node scope`,
+        `CONSTRUCTS method:${java}/model/element.java:element.settings class:${java}/model/element.java:element.settings member`,
+        `CONSTRUCTS method:java/src/test/java/shop/storetest.java:storetest.names class:${java}/store.java:store scope`,
+        `CALLS method:java/src/test/java/shop/storetest.java:storetest.names method:${java}/store.java:store.name member`,
+        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.newparagraph member`,
+        `CONSTRUCTS method:${kotlin}/main.kt:builder.build class:${kotlin}/util/helper.kt:aligninghelper import`,
+        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:aligninghelper.align member`,
+        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.check member`,
+        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:formatter.format import`,
       ].sort(),
     );
   });

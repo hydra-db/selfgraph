@@ -1658,6 +1658,7 @@ export const CPP_FIXTURE = `${CODE_FIXTURE}-cpp`;
 export const SCRIPTS_FIXTURE = `${CODE_FIXTURE}-ruby-php`;
 export const GO_FIXTURE = `${CODE_FIXTURE}-go`;
 export const RUST_FIXTURE = `${CODE_FIXTURE}-rust`;
+export const JVM_FIXTURE = `${CODE_FIXTURE}-jvm`;
 export const SELF_FIXTURE = ["pkg", "web"].map((name) => join(`${CODE_FIXTURE}-self`, name));
 
 /**

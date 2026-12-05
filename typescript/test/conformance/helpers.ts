@@ -39,6 +39,7 @@ export function py(
     | "code_ruby_php"
     | "code_go"
     | "code_rust"
+    | "code_jvm"
     | "pinned_unicode"
     | "kuzu_statements"
     | "kuzu_cut_update"

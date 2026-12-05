@@ -183,7 +183,12 @@ Scala, C++, Ruby, and Solidity a bare `render()` inside a class finds it the sam
 way; `resolution` is then `member`. A module or
 type qualifier, such as `util.tweak()` or `Widget.create()`, follows the import
 or declaration that binds it, and `resolution` says which (`import` or `scope`).
-A member the type does not declare is looked up through its bases.
+A member the type does not declare is looked up through its bases, nearest
+first. In Java and Kotlin the number of arguments picks among overloads: the
+nearest type with an overload that accepts the count wins, and when that type
+has one such overload and a farther type has another with different parameter
+types, the call stays a call site. A bare name that a class's field holds, such
+as `root` in `root.attr("id")`, resolves through the field's type.
 
 A receiver held in a variable, parameter, or field resolves through the type it
 holds, and `resolution` is `member`. The type comes from a declared type such as
@@ -208,7 +213,10 @@ files, modules declared inline in a file, and the package and `[lib]` names in
 crate name. A Rust receiver typed by a generic parameter resolves to the one
 trait inside the roots that bounds it, a same-named method defined in impls in
 several files stays ambiguous, and a call never resolves to a type alias or an
-associated type. Java, Kotlin, and PHP map a package or
+associated type. Java and Kotlin group files by the package they declare,
+wherever they sit, so `src/test/java` sees the classes of `src/main/java` in the
+same package, and an import names a package, a class, or a nested class. A
+Kotlin `context(...)` line before a declaration is read as blank. PHP maps a
 namespace to folders, and C, C++, Ruby, Shell, Lua, and Solidity look next to
 the file and at each root. A Julia `include("file.jl")` names the file next to
 the including file, while `using` and `import` name modules, not files. In
@@ -221,7 +229,9 @@ read only at the top of each root, and never run.
 A plain name that no enclosing scope or import binds is looked up in the
 language's package, with `resolution` `scope`:
 
-- Go, Java, C#, Kotlin, and Scala: the files in the same directory.
+- Go, C#, and Scala: the files in the same directory.
+- Java and Kotlin: the files that declare the same package. A name two files
+  declare stays unresolved.
 - C, C++, Ruby, Shell, Solidity, and Julia: first the files a file includes or
   requires, directly or through others, nearest first.
 - C, C++, Ruby, PHP, and Julia: then the whole root. The name resolves only
@@ -560,6 +570,8 @@ load. The resolver reads these captures:
 | `@local.scope` | A node that opens a scope. |
 | `@local.definition` | A name bound in the innermost scope, with `@local.type` for its declared type, `@local.elems` for the element type of a variadic parameter, and `@local.value` for the expression it holds. `.field` binds an attribute of the enclosing class, `.loop` an element of `@local.value`, `.enter` what a context manager yields. |
 | `@local.bound` | A generic type parameter, with `@local.type` for a trait that bounds it. |
+| `@local.package` | The package a file declares. |
+| `@local.params` | A function's parameter list, with the function as `@local.owner`. |
 | `@import.module` | An import's module, with `@import.prefix` for the path a nested import list sits under, `@import.name` for the member it imports, `@local.definition.import` or `@import.default` for the local name, `@import.star` for a wildcard, and `@import.reexport` on a statement that re-exports. |
 | `@local.base` | A base type of the enclosing class, or of `@local.owner`. The grammars' own `@reference.class`, `@reference.implementation`, and `@reference.interface` captures on nodes that are not calls count too. |
 | `@local.return`, `@local.result` | A function's declared return type, with the function as `@local.owner`, and a returned expression. |
@@ -571,10 +583,13 @@ members (`implicit`), whether methods see class-level names
 (`private_class_scope`), the package scope (`package`) and whether it shares
 top-level variables (`package_vars`), whether generic bounds and impls type
 receivers (`traits`), whether a `let` shadows an earlier one (`shadows`),
-constructor members (`constructors`), and under `modules` how an import maps to
+whether bare names reach fields (`implicit_fields`), whether argument counts
+pick overloads (`overloads`), constructor members (`constructors`), and under `modules` how an import maps to
 files: its `separator`, the `suffixes` to try, where to `search`, `relative`
 dots, `directory` packages, `anchors` such as `crate`, a major `version` suffix
-the local name skips, and the project `configs` it reads. The resolver is one generic function per SDK over these captures and this
+the local name skips, and the project `configs` it reads. Outside `resolve`, a
+language's `arguments` names the argument list and trailing lambda nodes a call
+counts, and a call entry's `prefix` names the unary node a callee unwraps. The resolver is one generic function per SDK over these captures and this
 table, so a language gains resolution by adding queries and data. It must stay
 deterministic and identical in both SDKs, and must never pick a target by a
 name's spelling.

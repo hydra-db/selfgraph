@@ -6,8 +6,15 @@
 (field_declaration type: (_) @local.type
   declarator: (variable_declarator name: (identifier) @local.definition.field value: (_)? @local.value))
 (enhanced_for_statement type: (_) @local.type name: (identifier) @local.definition)
+(resource type: (_) @local.type name: (identifier) @local.definition value: (_)? @local.value)
+(instanceof_expression right: (_) @local.type name: (identifier) @local.definition)
 
 (method_declaration type: (_) @local.return) @local.owner
+(method_declaration parameters: (formal_parameters) @local.params) @local.owner
+(constructor_declaration parameters: (formal_parameters) @local.params) @local.owner
+(superclass [(scoped_type_identifier) (generic_type)] @local.base)
+(type_list [(scoped_type_identifier) (generic_type)] @local.base)
+(package_declaration [(scoped_identifier) (identifier)] @local.package)
 (return_statement (_) @local.result)
 
 (import_declaration (scoped_identifier scope: (_) @import.module name: (identifier) @import.name))

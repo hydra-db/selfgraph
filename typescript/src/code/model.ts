@@ -36,6 +36,7 @@ export interface CallSite {
   span: Span;
   excerpt: string;
   id: string;
+  args: number;
 }
 
 export interface Binding {

@@ -16,6 +16,7 @@ CPP = Path(__file__).parent / "fixtures" / "code-cpp"
 SCRIPTS = Path(__file__).parent / "fixtures" / "code-ruby-php"
 GO = Path(__file__).parent / "fixtures" / "code-go"
 RUST = Path(__file__).parent / "fixtures" / "code-rust"
+JVM = Path(__file__).parent / "fixtures" / "code-jvm"
 NESTED = (
     "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
     "def run(helper, service):\n    service.save()\n    return helper()\n"
@@ -612,4 +613,30 @@ def test_rust_calls_resolve_through_the_crate_name_modules_and_trait_bounds():
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.next member",
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.done member",
         "CALLS function:tests/parse.rs:parse function:src/lib.rs:helper import",
+    }
+
+
+def test_java_and_kotlin_calls_resolve_through_declared_packages_fields_and_overloads():
+    for grammar in ("java", "kotlin"):
+        pytest.importorskip(f"tree_sitter_{grammar}")
+    g = fresh_graph("code-jvm")
+    run(g.code.index(str(JVM)))
+    java = "java/src/main/java/shop"
+    kotlin = "kotlin/src/main/kotlin/app"
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        f"CONSTRUCTS class:{java}/store.java:store class:{java}/model/element.java:element import",
+        f"CALLS method:{java}/store.java:store.name method:{java}/model/element.java:element.settings.charset member",
+        f"CALLS method:{java}/store.java:store.name method:{java}/model/element.java:element.settings member",
+        f"CALLS method:{java}/store.java:store.name method:{java}/model/element.java:element.attr member",
+        f"CALLS method:{java}/store.java:store.name method:{java}/model/node.java:node.attr member",
+        f"EXTENDS class:{java}/model/element.java:element class:{java}/model/node.java:node scope",
+        f"CONSTRUCTS method:{java}/model/element.java:element.settings class:{java}/model/element.java:element.settings "
+        "member",
+        f"CONSTRUCTS method:java/src/test/java/shop/storetest.java:storetest.names class:{java}/store.java:store scope",
+        f"CALLS method:java/src/test/java/shop/storetest.java:storetest.names method:{java}/store.java:store.name member",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/main.kt:builder.newparagraph member",
+        f"CONSTRUCTS method:{kotlin}/main.kt:builder.build class:{kotlin}/util/helper.kt:aligninghelper import",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/util/helper.kt:aligninghelper.align member",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/main.kt:builder.check member",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/util/helper.kt:formatter.format import",
     }

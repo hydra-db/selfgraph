@@ -490,6 +490,7 @@ function callee(spec: CallSpec | null, node: Node, text: Text): string {
   }
   target ??= namedChildren(node)[0] ?? null;
   if (target === null) return "";
+  if (spec?.prefix?.includes(target.type)) target = target.childForFieldName("argument") ?? target;
   let name = text.node(target);
   const receiver =
     node.childForFieldName("receiver") ?? node.childForFieldName("object") ?? node.childForFieldName("scope");
@@ -498,12 +499,37 @@ function callee(spec: CallSpec | null, node: Node, text: Text): string {
     const owner = text.node(receiver);
     if (owner && (!owner.includes("\n") || spec?.chains)) name = `${owner}.${text.node(method)}`;
   }
+  if (spec?.prefix?.length) name = name.replace(/^[!+\-~]+/, "");
   const parent = node.parent;
   if (spec?.setters && parent !== null && ["assignment", "left_assignment_list"].includes(parent.type)) {
     const left = parent.type === "assignment" ? parent.childForFieldName("left") : node;
     if (left !== null && left.id === node.id && receiver !== null) name += "=";
   }
   return name;
+}
+
+/**
+ * Count the arguments a call passes, trailing lambdas included.
+ *
+ * @param t (LanguageSpec): the language tables, whose "arguments" entry names the argument list and lambda types.
+ * @param node (Node): the call node.
+ * @return (number): the count, or -1 when the language does not count arguments.
+ */
+function arity(t: LanguageSpec, node: Node): number {
+  const spec = t.arguments;
+  if (spec === undefined) return -1;
+  const count = (held: Node): number =>
+    spec.lists.includes(held.type) ? namedChildren(held).filter((c) => !c.type.endsWith("comment")).length : 1;
+  const held = node.childForFieldName("arguments") ?? firstOf(node, spec.lists);
+  let total = held !== null ? count(held) : 0;
+  total += namedChildren(node).filter((c) => spec.lambdas.includes(c.type)).length;
+  const parent = node.parent;
+  if (parent !== null && parent.type === node.type && namedChildren(parent)[0]?.id === node.id) {
+    const outer = parent.childForFieldName("arguments");
+    total += namedChildren(parent).filter((c) => spec.lambdas.includes(c.type)).length;
+    total += outer !== null && !spec.lists.includes(outer.type) ? 1 : 0;
+  }
+  return total;
 }
 
 /**
@@ -1029,6 +1055,8 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     const named = narrow !== null ? cleanType(text.node(one("local.type")!)) : "";
     const region = named.startsWith("type:") ? guarded(one("local.check")!, text) : null;
     if (region !== null) bind("narrow", text.node(narrow!), named, region);
+    const pkg = one("local.package");
+    if (pkg !== null) bind("package", "", pyCollapseWs(text.node(pkg), ""), text.span(pkg));
     const bound = one("local.bound");
     const limiter = bound !== null ? one("local.type") : null;
     const limit = limiter !== null ? cleanType(text.node(limiter)) : "";
@@ -1342,6 +1370,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
           span: text.span(node),
           excerpt: head(text.node(node), LIMITS.call),
           id: "",
+          args: arity(t, node),
         });
       }
       if (kinds.has("import")) {

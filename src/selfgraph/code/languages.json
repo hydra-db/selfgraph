@@ -100,7 +100,7 @@
       "name": "Java",
       "extensions": [".java"],
       "grammar": {"pypi": "tree-sitter-java", "module": "tree_sitter_java", "function": "language", "npm": "tree-sitter-java", "wasm": "tree-sitter-java.wasm", "version": "0.23.5"},
-      "resolve": {"queries": ["java/tags.scm", "java"], "self": ["this"], "super": ["super"], "split": "\\.", "implicit": true, "package": "directory", "modules": {"separator": ".", "directory": true, "search": ["ancestors", "root"], "local": "last"}},
+      "resolve": {"queries": ["java/tags.scm", "java"], "self": ["this"], "super": ["super"], "split": "\\.", "implicit": true, "implicit_fields": true, "overloads": true, "package": "declared", "modules": {"separator": ".", "local": "last"}},
       "declarations": {
         "method_declaration": "method",
         "constructor_declaration": "method",
@@ -110,7 +110,8 @@
         "annotation_type_declaration": "interface",
         "enum_declaration": "enum"
       },
-      "calls": {"method_invocation": null, "object_creation_expression": {"field": "type"}},
+      "calls": {"method_invocation": {"chains": true}, "object_creation_expression": {"field": "type"}},
+      "arguments": {"lists": ["argument_list"], "lambdas": []},
       "imports": {"import_declaration": {"steps": [{"types": ["scoped_identifier", "identifier"]}]}}
     },
     {
@@ -245,15 +246,17 @@
       "id": "kotlin",
       "name": "Kotlin",
       "extensions": [".kt", ".kts"],
+      "macros": ["(?<![^\\n])[ \\t]*(context\\([^()\\n]*\\))(?=[ \\t]*\\r?\\n[ \\t]*(?:@|(?:public|private|internal|protected|inline|override|suspend|operator|infix|tailrec|abstract|open|final|fun|val|var|class|object|interface)(?![A-Za-z0-9_])))"],
       "grammar": {"pypi": "tree-sitter-kotlin", "module": "tree_sitter_kotlin", "function": "language", "npm": "@tree-sitter-grammars/tree-sitter-kotlin", "wasm": "tree-sitter-kotlin.wasm", "version": "1.1.0"},
-      "resolve": {"queries": ["kotlin"], "self": ["this"], "super": ["super"], "split": "\\?\\.|\\.", "implicit": true, "package": "directory", "modules": {"separator": ".", "suffixes": [".kt", ".kts"], "search": ["ancestors", "root"], "local": "last"}},
+      "resolve": {"queries": ["kotlin"], "self": ["this"], "super": ["super"], "split": "\\?\\.|\\.", "implicit": true, "implicit_fields": true, "overloads": true, "package": "declared", "modules": {"separator": ".", "local": "last"}},
       "declarations": {
         "function_declaration": "function",
         "class_declaration": {"kind": "class", "tokens": {"interface": "interface"}},
         "object_declaration": "class",
         "type_alias": "type"
       },
-      "calls": {"call_expression": null},
+      "calls": {"call_expression": {"prefix": ["unary_expression"]}},
+      "arguments": {"lists": ["value_arguments"], "lambdas": ["annotated_lambda"]},
       "imports": {"import": {"steps": [{"types": ["qualified_identifier", "identifier"]}]}}
     },
     {

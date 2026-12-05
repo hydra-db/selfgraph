@@ -59,6 +59,7 @@ class CallSite:
     span: Span
     excerpt: str
     id: str = ""
+    args: int = -1
 
 
 @dataclass(eq=False)

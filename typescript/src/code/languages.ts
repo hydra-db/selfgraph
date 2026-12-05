@@ -36,6 +36,7 @@ export interface CallSpec {
   types?: string[];
   capitalized?: boolean;
   until?: string;
+  prefix?: string[];
 }
 
 export interface ImportStep {
@@ -96,6 +97,7 @@ export interface ResolveSpec {
   package_vars?: boolean;
   traits?: boolean;
   shadows?: boolean;
+  overloads?: boolean;
 }
 
 export interface LanguageSpec {
@@ -114,6 +116,7 @@ export interface LanguageSpec {
   imports?: Record<string, ImportRule>;
   require?: RequireSpec;
   relative?: string;
+  arguments?: { lists: string[]; lambdas: string[] };
   resolve?: ResolveSpec;
 }
 
