@@ -25,7 +25,8 @@ async def main() -> None:
         )
 
         jane = await graph.entities.get("person:jane")
-        print("entity:", jane.name, jane.type)
+        if jane is not None:
+            print("entity:", jane.name, jane.type)
 
         print("companies:")
         async for company in graph.entities.iterate(type="Company"):

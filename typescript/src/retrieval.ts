@@ -1437,17 +1437,29 @@ function truncate(text: string, budget: number, countTokens: (text: string) => n
 export type Strategy = (typeof STRATEGIES)[number];
 
 export interface RetrieveOptions {
-  entity_ids?: string[] | null;
+  /** Entity ids to start from when the query is null. */
+  entity_ids?: readonly string[] | null;
+  /** Breadth first, depth first, or personalized PageRank. Defaults to the graph's preset. */
   strategy?: Strategy | null;
+  /** Maximum hops from a seed. */
   depth?: number;
+  /** Maximum seed count when starting from a query. */
   k?: number;
+  /** Maximum number of entities to collect. */
   max_nodes?: number;
+  /** Token budget for the assembled context. */
   budget_tokens?: number;
+  /** Valid time to read. Defaults to the present, or to known_at when supplied. */
   as_of?: DateTimeInput | null;
+  /** Write-time cutoff. Changes recorded after this time are excluded. */
   known_at?: DateTimeInput | null;
+  /** Seeding tier. Defaults to the graph's tier. */
   seeds?: SeedTier | null;
+  /** Stop traversal at entities with at least 50 relations, except seeds. */
   skip_hubs?: boolean;
+  /** Include numbered evidence. Pass an integer to set the starting number. */
   numbered?: boolean | number;
+  /** Context reranking tier. Defaults to the graph's tier. */
   rerank?: RerankTier | null;
   context_format?: ContextFormat | ContextRenderer;
 }
@@ -1549,7 +1561,7 @@ export async function retrieve(
 }
 
 interface RunOptions {
-  entityIds: string[] | null;
+  entityIds: readonly string[] | null;
   strategy: string;
   depth: number;
   k: number;
@@ -1583,7 +1595,7 @@ export function firstNumber(numbered: unknown): number {
  * @param entityIds (string[]): the canonical entity ids, in the order to keep them.
  * @return ([Entity, number][]): each entity with score 1; throws NotFoundError for the first missing id.
  */
-async function idSeeds(store: GraphPrimitives, ns: string, entityIds: string[]): Promise<[Entity, number][]> {
+async function idSeeds(store: GraphPrimitives, ns: string, entityIds: readonly string[]): Promise<[Entity, number][]> {
   const known = new Map<string, Entity>();
   await load(store, ns, known, entityIds);
   return entityIds.map((eid) => {

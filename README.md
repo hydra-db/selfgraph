@@ -39,6 +39,11 @@ Every extra is listed in [install](https://github.com/hydra-db/selfgraph/blob/ma
 
 ## Quickstart
 
+Start with `SelfGraph` (or `SyncSelfGraph`) and a store such as `KuzuStore`, `HydraDBStore`,
+or `Neo4jStore`. Use `Schema` when you want to define entity and relation types, and
+`Extraction` when you want to construct structured facts as a model. Resource methods
+return typed results. Import the other models, protocols, and helpers directly when you need them.
+
 No server and no LLM, with `pip install "selfgraph[kuzu]"`:
 
 ```python

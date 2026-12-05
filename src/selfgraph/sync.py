@@ -3,13 +3,23 @@ from __future__ import annotations
 import asyncio
 import inspect
 import threading
-from typing import Any
+from collections.abc import Coroutine, Iterable, Iterator, Mapping
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast, overload
 
-from .client import SelfGraph
+from typing_extensions import Unpack
+
+from .client import SelfGraph, _ConnectionOptions, _GraphOptions, _RetrieveOptions
 from .errors import CLOSED_MESSAGE, StoreError
-from .schema import Schema
+from .models import CypherResult, Entity, EvidenceInput, JsonValue, Relation, RetrievalResult
+from .protocols import GraphStore
+from .resources._common import DEFAULT_PAGE_LIMIT
+from .schema import ContradictionMode, Schema
 
 __all__ = ["SyncSelfGraph"]
+
+
+_Result = TypeVar("_Result")
 
 
 class _SyncProxy:
@@ -17,7 +27,7 @@ class _SyncProxy:
         self._target = target
         self._run = run
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name: str) -> Any:
         attr = getattr(self._target, name)
         if not callable(attr):
             return attr
@@ -40,25 +50,93 @@ class _SyncProxy:
                 return
 
 
+if TYPE_CHECKING:
+
+    class _SyncResource(Protocol):
+        def __getattr__(self, name: str) -> Any: ...
+
+    class _SyncEntities(_SyncResource, Protocol):
+        def create(
+            self,
+            name: str,
+            type: str,
+            *,
+            id: str | None = None,
+            aliases: list[str] | None = None,
+            external_ids: dict[str, str] | None = None,
+            properties: dict[str, JsonValue] | None = None,
+        ) -> Entity:
+            """Create an entity with an explicit id or derive one from its type and name."""
+            ...
+
+        def iterate(
+            self,
+            *,
+            type: str | None = None,
+            name: str | None = None,
+            limit: int = DEFAULT_PAGE_LIMIT,
+            placeholder: bool | None = None,
+        ) -> Iterator[Entity]:
+            """Yield entities across pages with optional type, name, and placeholder filters."""
+            ...
+
+    class _SyncRelations(_SyncResource, Protocol):
+        def create(
+            self,
+            from_entity: str,
+            type: str,
+            to_entity: str,
+            *,
+            id: str | None = None,
+            properties: Mapping[str, JsonValue] | None = None,
+            event_time: datetime | str | None = None,
+            evidence: Iterable[EvidenceInput] = (),
+            contradiction: ContradictionMode | None = None,
+            placeholders: bool = False,
+        ) -> Relation:
+            """Create a current relation between two entities."""
+            ...
+
+        def iterate(
+            self,
+            *,
+            from_entity: str | None = None,
+            type: str | None = None,
+            to_entity: str | None = None,
+            limit: int = DEFAULT_PAGE_LIMIT,
+            include_invalidated: bool = False,
+        ) -> Iterator[Relation]:
+            """Yield relations across pages with optional relation and endpoint filters."""
+            ...
+
+
 class SyncSelfGraph:
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        self._bind(SelfGraph(*args, **kwargs))
+    """Build and query a knowledge graph through synchronous methods."""
+
+    def __init__(self, store: GraphStore, **kwargs: Unpack[_GraphOptions]) -> None:
+        self._bind(SelfGraph(store, **kwargs))
 
     @classmethod
-    def from_env(cls, **overrides: Any) -> SyncSelfGraph:
+    def from_env(cls, **overrides: Unpack[_ConnectionOptions]) -> SyncSelfGraph:
         """Build a graph from SELFGRAPH_* environment variables.
 
-        @param overrides (Any): GraphSettings fields that take precedence over the environment.
-        @return (SyncSelfGraph): the constructed graph.
+        Args:
+            **overrides: GraphSettings fields that take precedence over the environment.
+
+        Returns:
+            The constructed graph.
         """
         return cls._of(SelfGraph.from_env(**overrides))
 
     @classmethod
-    def connect(cls, **settings: Any) -> SyncSelfGraph:
+    def connect(cls, **settings: Unpack[_ConnectionOptions]) -> SyncSelfGraph:
         """Build a graph from store and LLM settings without importing a store class.
 
-        @param settings (Any): GraphSettings fields such as store, uri, auth, namespace, llm_provider, llm_model.
-        @return (SyncSelfGraph): the constructed graph.
+        Args:
+            **settings: GraphSettings fields such as store, uri, auth, namespace, llm_provider, llm_model.
+
+        Returns:
+            The constructed graph.
         """
         return cls._of(SelfGraph.connect(**settings))
 
@@ -74,8 +152,8 @@ class SyncSelfGraph:
         self._async = graph
         self.store = graph.store
         self.namespace = graph.namespace
-        self.entities = _SyncProxy(graph.entities, self._run)
-        self.relations = _SyncProxy(graph.relations, self._run)
+        self.entities = cast("_SyncEntities", _SyncProxy(graph.entities, self._run))
+        self.relations = cast("_SyncRelations", _SyncProxy(graph.relations, self._run))
         self.preferences = _SyncProxy(graph.preferences, self._run)
         self.decisions = _SyncProxy(graph.decisions, self._run)
         self.maintenance = _SyncProxy(graph.maintenance, self._run)
@@ -91,7 +169,8 @@ class SyncSelfGraph:
         """
         return self._async.schema
 
-    def _run(self, coro):
+    def _run(self, coro: Coroutine[Any, Any, _Result]) -> _Result:
+        """Run a graph operation to completion on the graph's private event loop."""
         with self._loop_lock:
             if self._loop.is_closed():
                 coro.close()
@@ -114,7 +193,7 @@ class SyncSelfGraph:
             thread.join()
             if "error" in out:
                 raise out["error"]
-            return out["value"]
+            return cast(_Result, out["value"])
 
     def initialize(self) -> None:
         return self._run(self._async.initialize())
@@ -133,10 +212,22 @@ class SyncSelfGraph:
                 if not self._loop.is_closed():
                     self._loop.close()
 
-    def run_cypher(self, *args: Any, **kwargs: Any):
-        return self._run(self._async.run_cypher(*args, **kwargs))
+    def run_cypher(self, query: str, params: Mapping[str, JsonValue] | None = None) -> CypherResult:
+        """Run one raw Cypher statement directly against the store."""
+        return self._run(self._async.run_cypher(query, params))
 
-    def retrieve(self, *args: Any, **kwargs: Any):
+    @overload
+    def retrieve(
+        self, query: str, *, entity_ids: None = None, **options: Unpack[_RetrieveOptions]
+    ) -> RetrievalResult: ...
+
+    @overload
+    def retrieve(
+        self, query: None = None, *, entity_ids: list[str], **options: Unpack[_RetrieveOptions]
+    ) -> RetrievalResult: ...
+
+    def retrieve(self, *args: Any, **kwargs: Any) -> RetrievalResult:
+        """Retrieve budgeted context from a query or from starting entity ids."""
         return self._run(self._async.retrieve(*args, **kwargs))
 
     @property

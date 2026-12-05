@@ -4197,7 +4197,7 @@ async function citations(graph: SelfGraph): Promise<unknown> {
     errors: [
       await errorOf(() => g.retrieve("Zoë", { numbered: 0 })),
       await errorOf(() => g.retrieve("Zoë", { numbered: "1" as never })),
-      await errorOf(() => g.checkCitations("x", [{ n: 1 }])),
+      await errorOf(() => g.checkCitations("x", [{ n: 1 }] as never)),
       await errorOf(() => g.checkCitations(null as never, [])),
     ],
   });
@@ -4227,6 +4227,7 @@ async function retrievalEntityIds(graph: SelfGraph): Promise<unknown> {
   const owns = (await g.relations.list({ type: "OWNS" })).items[0]!;
   await g.relations.certify(owns.id, { by: "sre" });
   await g.insert.text("Auth keeps sessions short.", { source_id: "note" });
+  const entityIds = ["Thing:Auth", "thing:auth"] as const;
   const shown = (result: RetrievalResult) => ({
     query: result.query,
     seeds: result.seeds,
@@ -4235,7 +4236,7 @@ async function retrievalEntityIds(graph: SelfGraph): Promise<unknown> {
   });
   return toJsonable({
     results: [
-      shown(await g.retrieve(null, { entity_ids: ["Thing:Auth", "thing:auth"], depth: 1 })),
+      shown(await g.retrieve(null, { entity_ids: entityIds, depth: 1 })),
       shown(await g.retrieve(null, { entity_ids: ["thing:h1", "thing:core"], k: 1, strategy: "ppr" })),
       shown(await g.retrieve(null, { entity_ids: ["thing:db"], as_of: "2025-01-01" })),
     ],

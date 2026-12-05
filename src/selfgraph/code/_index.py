@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from .. import _ops
 from .._serde import L_ENTITY, L_SOURCE_VERSION, decode_entity, now
@@ -231,7 +231,7 @@ class Code:
         self,
         entity_id: str,
         *,
-        direction: str = "in",
+        direction: Literal["in", "out"] = "in",
         types: list[str] | None = None,
         max_depth: int | None = None,
         limit: int = 500,

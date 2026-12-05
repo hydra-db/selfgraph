@@ -6,7 +6,9 @@ import random
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from functools import partial
-from typing import Any
+from typing import Any, Literal, TypedDict, overload
+
+from typing_extensions import Unpack
 
 from . import _ops, tiers
 from ._context import ContextFormat, ContextRenderer, validate_context_format
@@ -17,7 +19,7 @@ from ._export import facts_document, obsidian_vault
 from ._maintenance import inspect, scan_entities, scan_relations
 from ._serde import L_EVIDENCE, L_TRACE, aware, decode_evidence, now
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
-from .citations import check_citations
+from .citations import CitationEvidence, check_citations
 from .code import Code
 from .contradiction import judge_contradictions
 from .errors import (
@@ -56,6 +58,7 @@ from .models import (
     RetrievalResult,
     SearchResult,
     SourceDiff,
+    _NoOptions,
     as_input,
     check_options,
 )
@@ -131,7 +134,74 @@ def _restated(
     return dec.model_copy(update={k: v for k, v in kept.items() if getattr(dec, k) in (None, [])})
 
 
+class _ConnectionOptions(TypedDict, total=False):
+    store: str | None
+    uri: str | None
+    auth: str | tuple[str, str] | None
+    database: str | None
+    namespace: str
+    llm_provider: str | None
+    llm_model: str | None
+    llm_api_key: str | None
+    llm_base_url: str | None
+    llm_timeout: float | str | None
+    llm_concurrency: int | str | None
+    schema: str | Schema | Mapping[str, Any] | None
+    instructions: str | ExtractionInstructions | Mapping[str, Any] | None
+    prompts: str | ExtractionPrompts | Mapping[str, Any] | None
+    schema_mode: SchemaMode | None
+    resolver: ResolverMode | None
+    contradiction: ContradictionMode | None
+    level: tiers.Level | None
+    max_tier: tiers.Level | None
+    read_only: bool | str | None
+
+
+class _GraphOptions(TypedDict, total=False):
+    llm: LLMArg | None
+    llm_tasks: LLMTasks | None
+    instructions: ExtractionInstructions | Mapping[str, Any] | None
+    prompts: ExtractionPrompts | Mapping[str, Any] | None
+    extractor: Extractor | None
+    namespace: str
+    schema: Schema | Mapping[str, Any] | None
+    schema_mode: SchemaMode
+    resolver: EntityResolver | ResolverMode | None
+    contradiction: ContradictionMode | None
+    level: tiers.Level
+    max_tier: tiers.Level
+    extraction: tiers.ExtractionTier | None
+    seeds: tiers.SeedTier | None
+    embedder: EmbedderArg | None
+    rerank: tiers.RerankTier | None
+    reranker: Reranker | None
+    provider: Provider | None
+
+
+class _RetrieveOptions(TypedDict, total=False):
+    strategy: Literal["bfs", "dfs", "ppr"] | None
+    depth: int
+    k: int
+    max_nodes: int
+    budget_tokens: int
+    as_of: datetime | str | None
+    known_at: datetime | str | None
+    seeds: tiers.SeedTier | None
+    skip_hubs: bool
+    numbered: bool | int
+    rerank: tiers.RerankTier | None
+    context_format: ContextFormat | ContextRenderer
+
+
 class SelfGraph:
+    """Build and query a knowledge graph in one namespace.
+
+    Supply a store to choose where the graph lives. Write structured facts or
+    extract facts from text with `insert`. Use `entities` and `relations` for
+    direct lookups, or `retrieve` for context assembled around a question.
+    Use the graph as an async context manager to initialize and close its store.
+    """
+
     def __init__(
         self,
         store: GraphStore,
@@ -154,8 +224,33 @@ class SelfGraph:
         rerank: tiers.RerankTier | None = None,
         reranker: Reranker | None = None,
         provider: Provider | None = None,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> None:
+        """Configure the graph and its defaults for inserts and queries.
+
+        Args:
+            store: Backend that holds the graph.
+            llm: Configuration or client for model-based capabilities.
+            llm_tasks: Per-task model settings, one entry per task with enabled and model; a task without
+                an entry uses llm.
+            instructions: Domain guidance for text extraction.
+            prompts: Templates that override the default extraction prompts.
+            extractor: Custom text extractor.
+            namespace: Logical partition within the store.
+            schema: Entity and relation types used for extraction and validation.
+            schema_mode: How inserts handle facts outside the schema.
+            resolver: Default strategy for matching duplicate entities.
+            contradiction: Default policy for conflicting relations.
+            level: Preset for capability tiers.
+            max_tier: Highest preset tier allowed for each capability.
+            extraction: Override the preset text extraction tier.
+            seeds: Override the preset retrieval seeding tier.
+            embedder: Custom embedder for embedding-enabled tiers.
+            rerank: Override the preset reranking tier.
+            reranker: Custom context reranker.
+            provider: One object with generate, embed, and rerank that supplies llm, embedder, and reranking
+                when those are not given.
+        """
         check_options(
             "SelfGraph",
             options,
@@ -367,22 +462,28 @@ class SelfGraph:
         return tier  # type: ignore[return-value]
 
     @classmethod
-    def from_env(cls, **overrides: Any) -> SelfGraph:
+    def from_env(cls, **overrides: Unpack[_ConnectionOptions]) -> SelfGraph:
         """Build a graph from SELFGRAPH_* environment variables.
 
-        @param overrides (Any): GraphSettings fields that take precedence over the environment.
-        @return (SelfGraph): the constructed graph.
+        Args:
+            overrides: GraphSettings fields that take precedence over the environment.
+
+        Returns:
+            the constructed graph.
         """
         from .runtime import build_graph, settings_from_env
 
         return build_graph(settings_from_env(**overrides))
 
     @classmethod
-    def connect(cls, **settings: Any) -> SelfGraph:
+    def connect(cls, **settings: Unpack[_ConnectionOptions]) -> SelfGraph:
         """Build a graph from store and LLM settings without importing a store class.
 
-        @param settings (Any): GraphSettings fields such as store, uri, namespace, llm_model, and schema.
-        @return (SelfGraph): the constructed graph.
+        Args:
+            settings: GraphSettings fields such as store, uri, namespace, llm_model, and schema.
+
+        Returns:
+            the constructed graph.
         """
         from .runtime import SETTING_KEYS, GraphSettings, build_graph
 
@@ -446,9 +547,12 @@ class SelfGraph:
         backend's physical storage, including internal fields, and what it accepts differs per
         backend; see docs/backends.md.
 
-        @param query (str): the Cypher statement.
-        @param params (Mapping[str, JsonValue] | None): query parameters.
-        @return (CypherResult): the resulting rows and counters.
+        Args:
+            query: the Cypher statement.
+            params: query parameters.
+
+        Returns:
+            the resulting rows and counters.
         """
         if not isinstance(query, str):
             raise ValidationError(f"query must be a string, got {type_name(query)}")
@@ -459,6 +563,16 @@ class SelfGraph:
         await self._ensure_ready()
         return await self.store.run_cypher(query, params)
 
+    @overload
+    async def retrieve(
+        self, query: str, *, entity_ids: None = None, **options: Unpack[_RetrieveOptions]
+    ) -> RetrievalResult: ...
+
+    @overload
+    async def retrieve(
+        self, query: None = None, *, entity_ids: list[str], **options: Unpack[_RetrieveOptions]
+    ) -> RetrievalResult: ...
+
     @traced_method("selfgraph.retrieve", retrieve_attributes)
     @_store_call
     async def retrieve(
@@ -466,7 +580,7 @@ class SelfGraph:
         query: str | None = None,
         *,
         entity_ids: list[str] | None = None,
-        strategy: str | None = None,
+        strategy: Literal["bfs", "dfs", "ppr"] | None = None,
         depth: int = 3,
         k: int = 20,
         max_nodes: int = 200,
@@ -478,33 +592,36 @@ class SelfGraph:
         numbered: bool | int = False,
         rerank: tiers.RerankTier | None = None,
         context_format: ContextFormat | ContextRenderer = "prompt",
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> RetrievalResult:
         """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
         See also search for ranked hits without context, and neighbors for a filtered walk from one entity.
 
-        @param query (str | None): the natural-language query to seed from; give this or entity_ids.
-        @param entity_ids (list[str] | None): the entities to start from instead, each a seed at score 1.0 kept in
-            seeds whatever k is; ids are canonicalized as neighbors does, and a missing one raises NotFoundError.
-        @param strategy (str | None): "bfs" or "dfs" traversal order, "ppr" for personalized PageRank ranking, or
-            None for the level's default.
-        @param depth (int): the maximum number of hops from a seed.
-        @param k (int): the maximum number of seed entities.
-        @param max_nodes (int): the maximum number of entities to collect.
-        @param budget_tokens (int): the assembled-context token budget.
-        @param as_of (datetime | str | None): a point in time to read the graph at on the valid-time axis (relations and
-            preferences valid then, with their entities; naive means UTC), or None for now.
-        @param known_at (datetime | str | None): read only what the graph held at this time: versions, retirements,
-            and certifications written later are left out (naive means UTC). Alone, it also sets as_of.
-        @param seeds (SeedTier | None): how to seed: "bm25", "synonyms" to also expand schema synonyms, "embeddings"
-            to fuse embedder similarity with BM25, or None for the graph's tier.
-        @param skip_hubs (bool): do not walk through hubs, entities with at least 50 relations, other than seeds.
-        @param numbered (bool | int): True to number each context record in its header ("#n") and list it in
-            evidence, or a whole number to start the numbering from.
-        @param rerank (RerankTier | None): reorder the context records before the budget: "off", "lexical" for BM25,
-            "embeddings" for embedder similarity, or None for the graph's tier.
-        @param context_format (ContextFormat | ContextRenderer): a named or caller-supplied renderer.
-        @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
+        Args:
+            query: the natural-language query to seed from; give this or entity_ids.
+            entity_ids: the entities to start from instead, each a seed at score 1.0 kept in
+                seeds whatever k is; ids are canonicalized as neighbors does, and a missing one raises NotFoundError.
+            strategy: "bfs" or "dfs" traversal order, "ppr" for personalized PageRank ranking, or
+                None for the level's default.
+            depth: the maximum number of hops from a seed.
+            k: the maximum number of seed entities.
+            max_nodes: the maximum number of entities to collect.
+            budget_tokens: the assembled-context token budget.
+            as_of: a point in time to read the graph at on the valid-time axis (relations and
+                preferences valid then, with their entities; naive means UTC), or None for now.
+            known_at: read only what the graph held at this time: versions, retirements,
+                and certifications written later are left out (naive means UTC). Alone, it also sets as_of.
+            seeds: how to seed: "bm25", "synonyms" to also expand schema synonyms, "embeddings"
+                to fuse embedder similarity with BM25, or None for the graph's tier.
+            skip_hubs: do not walk through hubs, entities with at least 50 relations, other than seeds.
+            numbered: True to number each context record in its header ("#n") and list it in
+                evidence, or a whole number to start the numbering from.
+            rerank: reorder the context records before the budget: "off", "lexical" for BM25,
+                "embeddings" for embedder similarity, or None for the graph's tier.
+            context_format: a named or caller-supplied renderer.
+
+        Returns:
+            the seeds, the collected subgraph, the assembled context, and the hubs reached.
         """
         check_options(
             "retrieve",
@@ -538,12 +655,11 @@ class SelfGraph:
             raise ValidationError(f"query must be a string, got {type_name(query)}")
         elif not query.strip():
             raise ValidationError("query cannot be empty")
-        if strategy is None:
-            strategy = self._strategy
+        walk_strategy = self._strategy if strategy is None else strategy
         seed_tier = self._seeds if seeds is None else self._seed_tier(seeds)
         rerank_tier = self._rerank if rerank is None else self._rerank_tier(rerank)
-        if not isinstance(strategy, str):
-            raise ValidationError(f"strategy must be a string, got {type_name(strategy)}")
+        if not isinstance(walk_strategy, str):
+            raise ValidationError(f"strategy must be a string, got {type_name(walk_strategy)}")
         for name, value in (("depth", depth), ("k", k), ("max_nodes", max_nodes), ("budget_tokens", budget_tokens)):
             _ops._require_int(name, value)
         depth = int(depth)
@@ -559,7 +675,7 @@ class SelfGraph:
             self,
             query,
             entity_ids=entity_ids,
-            strategy=strategy,
+            strategy=walk_strategy,
             depth=depth,
             k=k,
             max_nodes=max_nodes,
@@ -572,12 +688,15 @@ class SelfGraph:
             context_format=context_format,
         )
 
-    async def check_citations(self, answer: str, evidence: Any) -> CitationReport:
+    async def check_citations(self, answer: str, evidence: CitationEvidence) -> CitationReport:
         """Check an answer's [n] citations against numbered retrieve evidence, without an LLM.
 
-        @param answer (str): the answer, citing context records as [n] or [n, m].
-        @param evidence (Any): the RetrievalResult of retrieve(numbered=True), its JSON, or its evidence list.
-        @return (CitationReport): ok, unknown numbers, uncited sentences, and unsupported cited sentences.
+        Args:
+            answer: the answer, citing context records as [n] or [n, m].
+            evidence: the RetrievalResult of retrieve(numbered=True), its JSON, or its evidence list.
+
+        Returns:
+            ok, unknown numbers, uncited sentences, and unsupported cited sentences.
         """
         return check_citations(answer, evidence)
 
@@ -588,7 +707,7 @@ class SelfGraph:
         query: str,
         *,
         types: list[str] | None = None,
-        kinds: list[str] | None = None,
+        kinds: list[Literal["entity", "passage"]] | None = None,
         k: int = 20,
         seeds: tiers.SeedTier | None = None,
         rerank: tiers.RerankTier | None = None,
@@ -599,15 +718,18 @@ class SelfGraph:
         See also entities.find for identity lookup, retrieve for context, and check_answerable for coverage rather than
         ranked relevance.
 
-        @param query (str): the query.
-        @param types (list[str] | None): keep only entities of these types; with a schema, an alias matches its type.
-        @param kinds (list[str] | None): "entity", "passage", or both (the default).
-        @param k (int): the most hits to return.
-        @param seeds (SeedTier | None): the seeding tier that finds entities, or None for the graph's tier.
-        @param rerank (RerankTier | None): the tier that reorders the hits, or None for the graph's tier.
-        @param as_of (datetime | str | None): read the graph at this valid time, as retrieve does, or None for now.
-        @param known_at (datetime | str | None): read only what the graph held at this time; alone, it also sets as_of.
-        @return (SearchResult): the hits as {kind, id, score, matched, entity or passage}, best first, ties by id, and
+        Args:
+            query: the query.
+            types: keep only entities of these types; with a schema, an alias matches its type.
+            kinds: "entity", "passage", or both (the default).
+            k: the most hits to return.
+            seeds: the seeding tier that finds entities, or None for the graph's tier.
+            rerank: the tier that reorders the hits, or None for the graph's tier.
+            as_of: read the graph at this valid time, as retrieve does, or None for now.
+            known_at: read only what the graph held at this time; alone, it also sets as_of.
+
+        Returns:
+            the hits as {kind, id, score, matched, entity or passage}, best first, ties by id, and
             the tiers that ran.
         """
         if not isinstance(query, str):
@@ -649,25 +771,28 @@ class SelfGraph:
         as_of: datetime | str | None = None,
         known_at: datetime | str | None = None,
         depth: int = 3,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> AnswerabilityReport:
         """Judge, without an LLM, whether the graph holds what a question asks about, before answering from it.
-        See also search for ranked relevance; this checks term coverage and connectivity rather than ranking hits.
+         See also search for ranked relevance; this checks term coverage and connectivity rather than ranking hits.
 
-        Each term of the question (or each given term) is matched against entity names and aliases, then entity
-        types, definitions, relation types, and property and preference keys; a schema term covers a word only when
+         Each term of the question (or each given term) is matched against entity names and aliases, then entity
+         types, definitions, relation types, and property and preference keys; a schema term covers a word only when
         the graph holds something of it. Entities matched by different terms must connect within depth hops, and not
-        only through a hub. The verdict is answerable, partial (some terms missing), uncertain (all covered but not
-        connected, or only through a hub), or not_answerable (nothing covered). With embedding seeds, a report with
-        missing terms carries a note that the check is lexical.
+         only through a hub. The verdict is answerable, partial (some terms missing), uncertain (all covered but not
+         connected, or only through a hub), or not_answerable (nothing covered). With embedding seeds, a report with
+         missing terms carries a note that the check is lexical.
 
-        @param question (str): the question.
-        @param terms (list[str] | None): the phrases to check, such as a model extracted, or None to take each run of
-            question words that spells a stored name, and every other content word.
-        @param as_of (datetime | str | None): judge the graph as it stood at this time (naive means UTC), or None.
-        @param known_at (datetime | str | None): judge only what the graph held at this time; alone, it also sets as_of.
-        @param depth (int): the most hops between matched entities.
-        @return (AnswerabilityReport): the verdict, each term's coverage, the missing terms, and the hub-only pairs.
+         Args:
+             question: the question.
+             terms: the phrases to check, such as a model extracted, or None to take each run of
+                 question words that spells a stored name, and every other content word.
+             as_of: judge the graph as it stood at this time (naive means UTC), or None.
+             known_at: judge only what the graph held at this time; alone, it also sets as_of.
+             depth: the most hops between matched entities.
+
+         Returns:
+             the verdict, each term's coverage, the missing terms, and the hub-only pairs.
         """
         check_options("check_answerable", options, ["terms", "as_of", "known_at", "depth"])
         if not isinstance(question, str) or not question.strip():
@@ -695,7 +820,7 @@ class SelfGraph:
         entity_id: str,
         *,
         depth: int = 1,
-        direction: str = "both",
+        direction: Literal["out", "in", "both"] = "both",
         types: list[str] | None = None,
         limit: int = 100,
         as_of: datetime | str | None = None,
@@ -705,16 +830,19 @@ class SelfGraph:
         See also retrieve(entity_ids=) for budgeted context; this walks from a known entity with direction and relation
         filters.
 
-        @param entity_id (str): the entity to start from.
-        @param depth (int): the most hops, from 1 to 4.
-        @param direction (str): "out" for what it points at, "in" for what points at it, or "both".
-        @param types (list[str] | None): follow only relations of these types; with a schema, an alias matches its
-            type. None follows every type.
-        @param limit (int): the most entities to return, nearest first, then by id.
-        @param as_of (datetime | str | None): walk the relations valid at this time (naive means UTC), as retrieve
-            does, or None for the current ones.
-        @param known_at (datetime | str | None): walk only what the graph held at this time; alone, it also sets as_of.
-        @return (NeighborsResult): the start, each entity reached with its distance, the relations walked, and
+        Args:
+            entity_id: the entity to start from.
+            depth: the most hops, from 1 to 4.
+            direction: "out" for what it points at, "in" for what points at it, or "both".
+            types: follow only relations of these types; with a schema, an alias matches its
+                type. None follows every type.
+            limit: the most entities to return, nearest first, then by id.
+            as_of: walk the relations valid at this time (naive means UTC), as retrieve
+                does, or None for the current ones.
+            known_at: walk only what the graph held at this time; alone, it also sets as_of.
+
+        Returns:
+            the start, each entity reached with its distance, the relations walked, and
             whether limit cut the list; raises NotFoundError when the entity does not exist.
         """
         entity_id = canonical_entity_id(entity_id)
@@ -735,22 +863,25 @@ class SelfGraph:
         to_id: str,
         *,
         max_depth: int = 4,
-        direction: str = "both",
+        direction: Literal["out", "in", "both"] = "both",
         types: list[str] | None = None,
         as_of: datetime | str | None = None,
         known_at: datetime | str | None = None,
     ) -> PathResult:
         """Find one shortest path between two entities; among equal paths, the lowest ids at each step win.
 
-        @param from_id (str): the entity the path starts at.
-        @param to_id (str): the entity it ends at.
-        @param max_depth (int): the most hops, from 1 to 4.
-        @param direction (str): "both" walks relations either way, "out" only the way they point, "in" only against.
-        @param types (list[str] | None): follow only relations of these types; with a schema, an alias matches its
-            type. None follows every type.
-        @param as_of (datetime | str | None): walk the relations valid at this time (naive means UTC), or None for now.
-        @param known_at (datetime | str | None): walk only what the graph held at this time; alone, it also sets as_of.
-        @return (PathResult): the ends, found, and the steps, each a relation, the way it was walked, and the entity it
+        Args:
+            from_id: the entity the path starts at.
+            to_id: the entity it ends at.
+            max_depth: the most hops, from 1 to 4.
+            direction: "both" walks relations either way, "out" only the way they point, "in" only against.
+            types: follow only relations of these types; with a schema, an alias matches its
+                type. None follows every type.
+            as_of: walk the relations valid at this time (naive means UTC), or None for now.
+            known_at: walk only what the graph held at this time; alone, it also sets as_of.
+
+        Returns:
+            the ends, found, and the steps, each a relation, the way it was walked, and the entity it
             reaches; found is false with no steps when no path fits. Raises NotFoundError when an end does not exist.
         """
         from_id, to_id = canonical_entity_id(from_id), canonical_entity_id(to_id)

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from functools import wraps
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 if TYPE_CHECKING:
     from .models import InsertWarning
@@ -12,7 +13,10 @@ _WRITE_WARNINGS: ContextVar[list[InsertWarning] | None] = ContextVar("selfgraph_
 _ACTIVE: ContextVar[dict[int, list[bool]] | None] = ContextVar("selfgraph_execution", default=None)
 
 
-def _store_call(fn):
+_Method = TypeVar("_Method", bound=Callable[..., Awaitable[Any]])
+
+
+def _store_call(fn: _Method) -> _Method:
     """Scope one graph operation so its connection, once it has run a statement, is held until the operation ends."""
 
     @wraps(fn)
@@ -33,4 +37,4 @@ def _store_call(fn):
                 if release is not None:
                     release()
 
-    return run
+    return cast(_Method, run)

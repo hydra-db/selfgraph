@@ -24,6 +24,7 @@ import { inspect, scanEntities, scanRelations } from "./maintenance.js";
 import {
   type AnswerabilityReport,
   asInput,
+  type CitationEvidence,
   type CitationReport,
   type CypherResult,
   type DateTimeInput,
@@ -171,6 +172,14 @@ const asyncDispose: typeof Symbol.asyncDispose =
   (Symbol as { asyncDispose?: typeof Symbol.asyncDispose }).asyncDispose ??
   (Symbol.for("Symbol.asyncDispose") as typeof Symbol.asyncDispose);
 
+/**
+ * Build and query a knowledge graph in one namespace.
+ *
+ * Supply a store to choose where the graph lives. Insert structured facts or
+ * extract facts from text with `insert`. Use `entities` and `relations` for
+ * direct lookups, or `retrieve` for context assembled around a question.
+ * Call `close` when finished with the graph.
+ */
 export class SelfGraph {
   readonly store: GraphStore;
   readonly namespace: string;
@@ -193,6 +202,12 @@ export class SelfGraph {
    *
    * @param store (GraphStore): the graph store.
    * @param options (SelfGraphOptions): the LLM, extraction instructions and prompts, a custom extractor, the namespace, an optional schema, the schema mode, the level that sets every capability's default tier, the max_tier cost cap, per-capability overrides (resolver, contradiction, extraction, seeds, rerank), an embedder for embedding seeds and reranking, and a reranker object that scores context records.
+   */
+  /**
+   * Configure a graph and its defaults for inserts and queries.
+   *
+   * @param store - Backend that holds the graph.
+   * @param options - Namespace, schema, and capability defaults for this graph.
    */
   constructor(store: GraphStore, options: SelfGraphOptions = {}) {
     checkOptions("SelfGraph", options, OPTION_KEYS);
@@ -406,9 +421,9 @@ export class SelfGraph {
    * Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
    * See also search for ranked hits without context, and neighbors for a filtered walk from one entity.
    *
-   * @param query (string | null): the natural-language query to seed from; null to start from options.entity_ids.
-   * @param options (RetrieveOptions): entity_ids (the entities to start from instead of a query, each a seed at score 1 kept in seeds whatever k is; canonicalized as neighbors does, and a missing one throws NotFoundError), strategy ("bfs", "dfs", or "ppr"; the level's by default), seeds ("bm25", "synonyms" to also expand schema synonyms, or "embeddings" to fuse embedder similarity with BM25; the graph's tier by default), depth, k, max_nodes, budget_tokens, and as_of (read on the valid-time axis: relations and preferences valid then, with their entities), known_at (read only what the graph held at that time; alone, it also sets as_of), skip_hubs (do not walk through hubs, entities with at least 50 relations, other than seeds), numbered (true to number each context record in its header ("#n") and list it in evidence, or a whole number to start the numbering from), and rerank ("off", "lexical" for BM25, or "embeddings" for embedder similarity, reordering the context records before the budget and the numbering; the graph's tier by default). The context_format option selects a named or caller-supplied renderer.
-   * @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
+   * @param query - Text to seed retrieval, or null to start from `options.entity_ids`.
+   * @param options - Traversal, time filters, ranking, context budget, and `context_format`, a named or caller-supplied renderer.
+   * @returns Ranked seeds, the collected subgraph, assembled context, and hubs reached.
    */
   async retrieve(query: string | null = null, options: RetrieveOptions = {}): Promise<RetrievalResult> {
     return traced(
@@ -422,11 +437,11 @@ export class SelfGraph {
   /**
    * Check an answer's [n] citations against numbered retrieve evidence, without an LLM.
    *
-   * @param answer (string): the answer, citing context records as [n] or [n, m].
-   * @param evidence (RetrievalResult | unknown): the RetrievalResult of retrieve with numbered, its JSON, or its evidence list.
-   * @return (CitationReport): ok, unknown numbers, uncited sentences, and unsupported cited sentences.
+   * @param answer - The answer, citing context records as [n] or [n, m].
+   * @param evidence - A numbered retrieval result, its JSON, or a list of numbered evidence records.
+   * @returns Unknown numbers, uncited sentences, unsupported cited sentences, and whether the checks passed.
    */
-  async checkCitations(answer: string, evidence: RetrievalResult | unknown): Promise<CitationReport> {
+  async checkCitations(answer: string, evidence: CitationEvidence): Promise<CitationReport> {
     return checkCitations(answer, evidence);
   }
 
