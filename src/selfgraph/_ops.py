@@ -90,6 +90,7 @@ _NO_DELETES = {
 }
 _ENTITY_UPDATE_FIELDS = ("type", "name", "aliases", "external_ids", "properties", "remove_aliases", "remove_properties")
 _RELATION_UPDATE_FIELDS = ("set_properties", "remove_properties", "clear", "event_time", "evidence")
+_ENDPOINT_HINT = "create the entities first, then reference them by id ('type:name')"
 _DECISION_UPDATE_FIELDS = (
     "title",
     "steps",
@@ -2321,10 +2322,9 @@ async def _raise_missing_endpoints(runner: Any, ns: str, from_id: str, to_id: st
     @param to_id (str): destination entity id.
     @return (None): nothing; always raises, naming a close id when one endpoint is missing.
     """
-    hint = "create the entities first, then reference them by id ('type:name')"
-    await _require_endpoints(runner, ns, from_id, to_id, hint)
+    await _require_endpoints(runner, ns, from_id, to_id, _ENDPOINT_HINT)
     raise ValidationError(
-        f"relation endpoints not found (from={from_id!r}, to={to_id!r}); {hint}", code="unknown_reference"
+        f"relation endpoints not found (from={from_id!r}, to={to_id!r}); {_ENDPOINT_HINT}", code="unknown_reference"
     )
 
 
@@ -3380,8 +3380,10 @@ async def upsert_relations(
     A superseded relation is retired in place: its version keeps its revision and gains invalidated_at and
     invalidated_by, so the version list shows exactly the writes that happened. In supersede mode each constrained
     endpoint the batch touches is settled once after the whole batch (see Contradictions.settle): an input older than
-    the relations it conflicts with is written already invalidated. New versions are written before any retirement,
-    so a failed write never leaves an endpoint without its current relation. A new relation starts with the
+    the relations it conflicts with is written already invalidated. The versions go out in one write with every
+    version that is not current ahead of the current ones, so a write cut off part way can leave an endpoint with no
+    current relation, which running the insert again completes, and never with more than max_count. A new relation
+    starts with the
     certifications its input lists, while a stored one keeps its own. A new revision of a certified relation
     is not certified, and a certified_dropped warning says so; the superseded version keeps the certification, ended
     at the write.
@@ -3544,18 +3546,15 @@ async def upsert_relations(
         (writes if key in writes else retires)[key] = gone["props"]
         current[old] = gone
 
-    batches = [
-        [
-            (current[rid]["type"], current[rid]["from_id"], current[rid]["to_id"], props)
-            for (rid, _), props in batch.items()
-        ]
-        for batch in (writes, retires)
+    rows = [
+        (current[rid]["type"], current[rid]["from_id"], current[rid]["to_id"], props)
+        for (rid, _), props in {**retires, **writes}.items()
     ]
-    await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, [row for rows in batches for row in rows])
+    rows.sort(key=lambda row: bool(row[3]["is_current"]))
+    await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     if not dry_run:
-        for rows in batches:
-            if rows:
-                await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
+        if rows:
+            await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
         await _write_evidence(runner, ns, records, created_at)
     if not dry_run and contradiction == "supersede" and moved:
         await resettle_endpoints(runner, ns, [current[rid] for rid in moved], caps, created_at)
@@ -3593,8 +3592,9 @@ async def create_relation(
 
     Creating an invalidated relation again reasserts it as a new current revision with exactly the given properties,
     nothing carried over from the retired one, and adds a "relation_reasserted" warning. Without event_time the
-    effective time is the creation time. The new version is written before any relation it supersedes is retired; in
-    supersede mode one older than the current relations it conflicts with is written already invalidated. A
+    effective time is the creation time. Every relation it supersedes is retired before the new version is written, so
+    a write cut off between them never leaves more than max_count current; in supersede mode one older than the
+    current relations it conflicts with is written already invalidated. A
     reassertion in supersede mode then settles its max_count endpoints again (see resettle_endpoints), as an insert
     that moves the relation does.
 
@@ -3672,9 +3672,10 @@ async def create_relation(
         held = await upsert_placeholders(runner, ns, [from_entity, to_entity], created_at)
         if warnings is not None:
             warnings.extend(map(placeholder_warning, held))
-    rel = await _write_relation_version(runner, ns, from_entity, rtype, to_entity, props)
     if retired:
+        await _require_endpoints(runner, ns, from_entity, to_entity, _ENDPOINT_HINT)
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, retired)
+    rel = await _write_relation_version(runner, ns, from_entity, rtype, to_entity, props)
     await _write_evidence(runner, ns, records, created_at)
     if prior is not None and warnings is not None:
         warnings.append(

@@ -146,6 +146,7 @@ const LIST_FIELDS: readonly string[] = ["alternative_entities", "steps"];
 const STANCES: readonly Stance[] = [...Stance.options].sort();
 const STATUSES: readonly Status[] = [...Status.options].sort();
 const MAX_ID_BYTES = 1024;
+const ENDPOINT_HINT = "create the entities first, then reference them by id ('type:name')";
 
 export const cleanText = (s: string): string => pyStrip(ids.normalizeText(s));
 
@@ -2300,11 +2301,13 @@ async function writeRelationVersion(runner: Runner, ns: string, ends: RelationEn
  * @return (Promise<never>): never; always throws, naming a close id when one endpoint is missing.
  */
 async function throwMissingEndpoints(runner: Runner, ns: string, fromId: string, toId: string): Promise<never> {
-  const hint = "create the entities first, then reference them by id ('type:name')";
-  await requireEndpoints(runner, ns, fromId, toId, hint);
-  throw new ValidationError(`relation endpoints not found (from=${pyRepr(fromId)}, to=${pyRepr(toId)}); ${hint}`, {
-    code: "unknown_reference",
-  });
+  await requireEndpoints(runner, ns, fromId, toId, ENDPOINT_HINT);
+  throw new ValidationError(
+    `relation endpoints not found (from=${pyRepr(fromId)}, to=${pyRepr(toId)}); ${ENDPOINT_HINT}`,
+    {
+      code: "unknown_reference",
+    },
+  );
 }
 
 const revisionOf = (e: EdgeRow): number => Math.trunc(Number(e.props.revision));
@@ -3484,9 +3487,10 @@ function foldRelations(keyed: readonly KeyedRelation[], defaultEventTime: Date |
  * A superseded relation is retired in place: its version keeps its revision and gains invalidated_at and
  * invalidated_by, so the version list shows exactly the writes that happened. In supersede mode each constrained
  * endpoint the batch touches is settled once after the whole batch (see Contradictions.settle): an input older than
- * the relations it conflicts with is written already invalidated. New versions are written before any retirement,
- * so a failed write never leaves an endpoint without its current relation. A new relation starts with the
- * certifications its input lists, while a stored one keeps its own. A new revision of a certified relation is
+ * the relations it conflicts with is written already invalidated. The versions go out in one write with every version
+ * that is not current ahead of the current ones, so a write cut off part way can leave an endpoint with no current
+ * relation, which running the insert again completes, and never with more than max_count. A new relation starts with
+ * the certifications its input lists, while a stored one keeps its own. A new revision of a certified relation is
  * not certified, and a certified_dropped warning says so; the superseded version keeps the certification, ended at the
  * write.
  *
@@ -3654,17 +3658,14 @@ export async function upsertRelations(
     current.set(old, gone);
   }
 
-  const batched = [writes, retires].map((batch): EdgeWrite[] =>
-    [...batch.values()].map(([rid, props]) => {
-      const edge = current.get(rid)!;
-      return [edge.type, edge.from_id, edge.to_id, props];
-    }),
-  );
-  precheckEdges(runner, ns, L_ENTITY, L_ENTITY, batched.flat());
+  const rows = [...retires.values(), ...writes.values()].map(([rid, props]): EdgeWrite => {
+    const edge = current.get(rid)!;
+    return [edge.type, edge.from_id, edge.to_id, props];
+  });
+  rows.sort((a, b) => Number(Boolean(a[3].is_current)) - Number(Boolean(b[3].is_current)));
+  precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
   if (!options.dry_run) {
-    for (const rows of batched) {
-      if (rows.length) await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
-    }
+    if (rows.length) await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
     await writeEvidence(runner, ns, records, createdAt);
   }
   if (!options.dry_run && options.contradiction === "supersede" && moved.size) {
@@ -3705,8 +3706,9 @@ export interface CreateRelationArgs {
  *
  * Creating an invalidated relation again reasserts it as a new current revision with exactly the given properties,
  * nothing carried over from the retired one, and adds a "relation_reasserted" warning. Without event_time the effective
- * time is the creation time. The new version is written before any relation it supersedes is retired; in supersede
- * mode one older than the current relations it conflicts with is written already invalidated. A reassertion in
+ * time is the creation time. Every relation it supersedes is retired before the new version is written, so a write
+ * cut off between them never leaves more than max_count current; in supersede mode one older than the current
+ * relations it conflicts with is written already invalidated. A reassertion in
  * supersede mode then settles its max_count endpoints again (see resettleEndpoints), as an insert that moves the
  * relation does.
  *
@@ -3799,8 +3801,11 @@ export async function createRelation(
     const held = await upsertPlaceholders(runner, ns, [args.from_entity, args.to_entity], createdAt);
     options.warnings?.push(...held.map(placeholderWarning));
   }
+  if (retired.length) {
+    await requireEndpoints(runner, ns, args.from_entity, args.to_entity, ENDPOINT_HINT);
+    await runner.createEdges(ns, L_ENTITY, L_ENTITY, retired);
+  }
   const rel = await writeRelationVersion(runner, ns, ends, written);
-  if (retired.length) await runner.createEdges(ns, L_ENTITY, L_ENTITY, retired);
   await writeEvidence(runner, ns, records, createdAt);
   if (prior !== null) {
     options.warnings?.push(

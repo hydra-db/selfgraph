@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { type GraphStore, HydraDBStore, SelfGraph, StoreError } from "../src/index.js";
 import { independentReads, preferencesAbout } from "../src/ops.js";
 import type { GraphPrimitives } from "../src/protocols.js";
-import { forEachStore, type StoreSpec, uniqueNs } from "./helpers.js";
+import { ANN_AT_ACME, forEachStore, SINGLE_EMPLOYER, type StoreSpec, uniqueNs, worksAt } from "./helpers.js";
 
 const props = (ns: string, id: string) => ({ id, ns, name: id });
 
@@ -207,6 +207,105 @@ function suite(spec: StoreSpec) {
       await store.close?.();
     }
   });
+
+  it.runIf(spec.name === "hydradb")(
+    "never leaves a relation with two current versions when an update of two relations is cut off between statements",
+    async () => {
+      const store: GraphStore = spec.make();
+      const g = new SelfGraph(store, { namespace: uniqueNs("mixed_update") });
+      const queue = store as unknown as {
+        exec: (query: string, params?: { rows?: Record<string, unknown>[] }) => Promise<unknown>;
+      };
+      const real = queue.exec.bind(store);
+      const dated = { from_entity: "t:a", type: "KNOWS", to_entity: "t:b", event_time: "2020-01-01T00:00:00+00:00" };
+      const undated = { from_entity: "t:a", type: "KNOWS", to_entity: "t:c" };
+      try {
+        const entities = ["a", "b", "c"].map((n) => ({ type: "T", name: n, id: `t:${n}` }));
+        const [a, b] = (await g.insert.facts({ entities, relations: [{ ...dated, properties: { k: 1 } }, undated] }))
+          .relations;
+        queue.exec = (query, params) =>
+          (params?.rows ?? []).some((row) => row.sid === b!.id && row.is_current === false)
+            ? Promise.reject(new StoreError("write failed"))
+            : real(query, params);
+        await expect(
+          g.insert.facts({
+            relations: [
+              { ...dated, properties: { k: 2 } },
+              { ...undated, event_time: "2021-01-01T00:00:00+00:00" },
+            ],
+          }),
+        ).rejects.toThrow(StoreError);
+        queue.exec = real;
+        for (const rel of [a!, b!]) {
+          const versions = await store.listEdgeVersions(g.namespace, rel.id);
+          expect(versions.filter((v) => v.props.is_current).length, rel.id).toBeLessThanOrEqual(1);
+        }
+      } finally {
+        queue.exec = real;
+        await g.close();
+      }
+    },
+  );
+
+  it.runIf(spec.name === "hydradb")(
+    "runs a current version after the retirements queued before it and not after other current versions",
+    async () => {
+      const store: GraphStore = spec.make();
+      const g = new SelfGraph(store, {
+        namespace: uniqueNs("retire_first"),
+        schema: SINGLE_EMPLOYER,
+        contradiction: "supersede",
+      });
+      const queue = store as unknown as {
+        exec: (query: string, params?: { rows?: Record<string, unknown>[] }) => Promise<unknown>;
+      };
+      const real = queue.exec.bind(store);
+      try {
+        await g.insert.facts(ANN_AT_ACME);
+        queue.exec = (query, params) =>
+          (params?.rows ?? []).some((row) => row.invalidated_by)
+            ? Promise.reject(new StoreError("write failed"))
+            : real(query, params);
+        await expect(g.insert.facts({ relations: [worksAt("person:ann", "company:globex", 2025)] })).rejects.toThrow(
+          StoreError,
+        );
+        queue.exec = real;
+        const current = (await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.to_entity);
+        expect(current).toEqual(["company:acme"]);
+      } finally {
+        await g.close();
+      }
+      const other = spec.make();
+      const ns = uniqueNs("queue");
+      const writes = other as unknown as { exec: (query: string, params?: unknown) => Promise<unknown> };
+      const exec = writes.exec.bind(other);
+      const seen = { active: 0, peak: 0 };
+      try {
+        writes.exec = async (query, params) => {
+          if (!query.includes("MERGE (a)-[r:")) return exec(query, params);
+          seen.active += 1;
+          seen.peak = Math.max(seen.peak, seen.active);
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            return await exec(query, params);
+          } finally {
+            seen.active -= 1;
+          }
+        };
+        await other.transaction(async (tx) => {
+          for (const node of ["x:a", "x:b"]) await tx.upsertNode(ns, "Source", node, props(ns, node));
+          for (let i = 0; i < 3; i++) {
+            const edge = { id: `e${i}`, ns, revision: 1, is_current: true };
+            await tx.createEdges(ns, "Source", "Source", [["KNOWS", "x:a", "x:b", edge]]);
+          }
+        });
+        expect(seen.peak).toBe(3);
+      } finally {
+        writes.exec = exec;
+        await other.close?.();
+      }
+    },
+  );
 
   it.runIf(spec.name === "hydradb")("applies extra_label to the node", async () => {
     const store: GraphStore = spec.make();
