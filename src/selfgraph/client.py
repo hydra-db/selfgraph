@@ -158,7 +158,8 @@ class _ConnectionOptions(TypedDict, total=False):
 
 
 class _GraphOptions(TypedDict, total=False):
-    llm: LLMConfig | LLMClient | None
+    llm: LLMArg | None
+    llm_tasks: LLMTasks | None
     instructions: ExtractionInstructions | Mapping[str, Any] | None
     prompts: ExtractionPrompts | Mapping[str, Any] | None
     extractor: Extractor | None
@@ -171,9 +172,10 @@ class _GraphOptions(TypedDict, total=False):
     max_tier: tiers.Level
     extraction: tiers.ExtractionTier | None
     seeds: tiers.SeedTier | None
-    embedder: Embedder | None
+    embedder: EmbedderArg | None
     rerank: tiers.RerankTier | None
     reranker: Reranker | None
+    provider: Provider | None
 
 
 class _RetrieveOptions(TypedDict, total=False):
@@ -229,6 +231,8 @@ class SelfGraph:
         Args:
             store: Backend that holds the graph.
             llm: Configuration or client for model-based capabilities.
+            llm_tasks: Per-task model settings, one entry per task with enabled and model; a task without
+                an entry uses llm.
             instructions: Domain guidance for text extraction.
             prompts: Templates that override the default extraction prompts.
             extractor: Custom text extractor.
