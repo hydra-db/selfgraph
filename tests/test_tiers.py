@@ -1,5 +1,17 @@
 import pytest
-from helpers import ANN_ACME_GLOBEX, cli, fresh_graph, mcp_session, run, store_settings, utc, works_at
+from helpers import (
+    ANN_ACME_GLOBEX,
+    FakeLLM,
+    cli,
+    extracting_llm,
+    fresh_graph,
+    kuzu_main,
+    mcp_session,
+    run,
+    store_settings,
+    utc,
+    works_at,
+)
 
 from selfgraph import Schema, ValidationError, ids
 from selfgraph.contradiction import _line
@@ -42,6 +54,91 @@ class Embedder:
     async def embed(self, texts):
         self.calls.append(list(texts))
         return [[1.0, 0.0] if "feline" in t or "Cat" in t else [0.0, 1.0] for t in texts]
+
+
+def test_llm_tasks_route_enabled_passes_and_skip_disabled_passes():
+    default = FakeLLM()
+    entities = extracting_llm([("Person", "Ann")])
+    g = fresh_graph(
+        llm=default,
+        llm_tasks={
+            "entities": {"model": entities},
+            "relations": {"enabled": False},
+            "preferences": {"enabled": False},
+        },
+    )
+    assert [entity.name for entity in run(g.insert.text("Ann is here.")).entities] == ["Ann"]
+    assert [name for name, *_ in entities.calls] == ["_EntitiesOut"]
+    assert [name for name, *_ in default.calls] == ["_DecisionsOut"]
+
+
+def test_llm_tasks_route_judge_and_resolution_overrides():
+    default = FakeLLM()
+    judge = Judge()
+    resolver = FakeLLM({"_SameEntity": {"same": True}})
+    g = fresh_graph(
+        llm=default,
+        resolver="llm",
+        llm_tasks={"resolution": {"model": resolver}, "contradiction": {"enabled": True, "model": judge}},
+    )
+    run(
+        g.insert.facts(
+            {
+                "entities": [*ANN_ACME_GLOBEX, {"type": "Person", "name": "John Smith"}],
+                "relations": [works_at("acme", 2020)],
+            }
+        )
+    )
+    result = run(
+        g.insert.facts(
+            {"entities": [{"type": "Person", "name": "Jon Smyth"}], "relations": [works_at("globex", 2022)]},
+            resolver="llm",
+        )
+    )
+    assert [merge.reason for merge in result.merges] == ["llm"]
+    assert len(resolver.calls) == len(judge.prompts) == 1
+    assert [rel.id for rel in run(g.relations.list()).items] == [GLOBEX]
+    assert default.calls == []
+
+
+def test_llm_tasks_route_distinct_embedding_tasks_and_respect_the_cap():
+    seeds, rerank = Embedder(), Embedder()
+    g = fresh_graph(
+        llm_tasks={"seeds": {"enabled": True, "model": seeds}, "rerank": {"enabled": True, "model": rerank}}
+    )
+    run(g.entities.create("Cat", "Animal"))
+    found = run(g.retrieve("Cat"))
+    assert (found.tiers["seeds"], found.tiers["rerank"]) == ("embeddings", "embeddings")
+    assert len(seeds.calls) == len(rerank.calls) == 2
+    capped = fresh_graph(max_tier="balanced", llm_tasks={"seeds": {"enabled": True, "model": "invalid"}})
+    assert capped.tiers["seeds"] == "bm25"
+
+
+def test_llm_tasks_shorthand_builds_a_batched_embedder(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from selfgraph import build_embedder
+
+    calls = []
+
+    async def embed(*, model, input, **kwargs):
+        calls.append((model, input))
+        return SimpleNamespace(data=[{"index": 1, "embedding": [2]}, {"index": 0, "embedding": [1]}])
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(provider_list=["provider"], aembedding=embed))
+    assert run(build_embedder("provider/vector-model").embed(["a", "b"])) == [[1], [2]]
+    assert calls == [("provider/vector-model", ["a", "b"])]
+
+
+def test_llm_tasks_are_applied_by_cli_and_mcp(monkeypatch, capsys, tmp_path):
+    tasks = '{"resolution":{"enabled":false}}'
+    monkeypatch.setenv("SELFGRAPH_RESOLVER", "llm")
+    assert kuzu_main(tmp_path, "--llm-tasks", tasks, "init") == 0
+    capsys.readouterr()
+    monkeypatch.setenv("SELFGRAPH_LLM_TASKS", tasks)
+    with mcp_session(resolver="llm", llm_tasks=tasks) as server:
+        assert run(server.create_entity("Ann", "Person"))["name"] == "Ann"
 
 
 def test_levels_set_every_default_and_reject_unknown_names(monkeypatch):

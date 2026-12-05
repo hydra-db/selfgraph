@@ -26,6 +26,7 @@ import {
   preferenceEdgeType,
   R_HAS_CHUNK,
 } from "./labels.js";
+import { taskCap } from "./llm/tasks.js";
 import { scanEntities, scanRelations } from "./maintenance.js";
 import type {
   AnswerabilityReport,
@@ -1255,7 +1256,7 @@ async function rerankScores(graph: GraphAccess, tier: string, query: string, tex
     const terms = stemSet(queryTokens);
     scores = docs.map((doc) => bm25(terms, idf, doc, avgdl));
   } else if (tier === "embeddings") {
-    const embedder = graph.tiers.embedder!;
+    const embedder = graph.tiers.rerank_embedder!;
     const [target] = await embed(embedder, [query]);
     const vectors: number[][] = [];
     for (let start = 0; start < texts.length; start += EMBED_BATCH) {
@@ -1499,9 +1500,13 @@ export async function retrieve(
   } else if (!pyStrip(query)) {
     throw new ValidationError("query cannot be empty");
   }
-  const { embedder, max_tier: maxTier } = graph.tiers;
-  const seeds = options.seeds == null ? graph.tiers.seeds : seedTier(options.seeds, embedder, maxTier);
-  const rerank = options.rerank == null ? graph.tiers.rerank : rerankTier(options.rerank, embedder, maxTier);
+  const { embedder, rerank_embedder, llm_tasks, max_tier: maxTier } = graph.tiers;
+  const seeds =
+    options.seeds == null ? graph.tiers.seeds : seedTier(options.seeds, embedder, taskCap(llm_tasks.seeds, maxTier));
+  const rerank =
+    options.rerank == null
+      ? graph.tiers.rerank
+      : rerankTier(options.rerank, rerank_embedder, taskCap(llm_tasks.rerank, maxTier));
   if (options.strategy != null && typeof options.strategy !== "string") {
     throw new ValidationError(`strategy must be a string, got ${typeName(options.strategy)}`);
   }
@@ -1835,9 +1840,13 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
   const k = options.k ?? RETRIEVE_DEFAULTS.k;
   requireInt("k", k);
   if (k < 1) throw new ValidationError(`k must be >= 1, got ${k}`, { field: "k" });
-  const { embedder, max_tier: maxTier } = graph.tiers;
-  const seeds = options.seeds == null ? graph.tiers.seeds : seedTier(options.seeds, embedder, maxTier);
-  const rerank = options.rerank == null ? graph.tiers.rerank : rerankTier(options.rerank, embedder, maxTier);
+  const { embedder, rerank_embedder, llm_tasks, max_tier: maxTier } = graph.tiers;
+  const seeds =
+    options.seeds == null ? graph.tiers.seeds : seedTier(options.seeds, embedder, taskCap(llm_tasks.seeds, maxTier));
+  const rerank =
+    options.rerank == null
+      ? graph.tiers.rerank
+      : rerankTier(options.rerank, rerank_embedder, taskCap(llm_tasks.rerank, maxTier));
   const asOf = ops.parseAsOf(options.as_of, options.known_at);
   const wanted = kinds ?? KINDS;
   return graph.read(async (store, ns) => {

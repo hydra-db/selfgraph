@@ -34,7 +34,8 @@ from .extraction.extractor import LLMExtractor
 from .extraction.prompts import check_prompts
 from .ids import _require_namespace, canonical_entity_id, decision_id, entity_id, type_name
 from .insert import Insert
-from .llm.base import resolve_llm
+from .llm.base import EmbedderArg, LLMArg, build_embedder, resolve_llm
+from .llm.tasks import PASSES, LLMTasks, check_llm_tasks, resolved_passes, task_tier
 from .models import (
     AnswerabilityReport,
     CitationReport,
@@ -48,7 +49,6 @@ from .models import (
     InsertResult,
     InsertWarning,
     JsonValue,
-    LLMConfig,
     NamespaceInfo,
     NeighborsResult,
     PathResult,
@@ -59,7 +59,7 @@ from .models import (
     as_input,
     check_options,
 )
-from .protocols import Embedder, Extractor, GraphStore, LLMClient, Provider, Reranker
+from .protocols import Extractor, GraphStore, Provider, Reranker
 from .provenance import record_source
 from .resolution import (
     EntityResolver,
@@ -136,7 +136,8 @@ class SelfGraph:
         self,
         store: GraphStore,
         *,
-        llm: LLMConfig | LLMClient | None = None,
+        llm: LLMArg | None = None,
+        llm_tasks: LLMTasks | None = None,
         instructions: ExtractionInstructions | Mapping[str, Any] | None = None,
         prompts: ExtractionPrompts | Mapping[str, Any] | None = None,
         extractor: Extractor | None = None,
@@ -149,7 +150,7 @@ class SelfGraph:
         max_tier: tiers.Level = "max",
         extraction: tiers.ExtractionTier | None = None,
         seeds: tiers.SeedTier | None = None,
-        embedder: Embedder | None = None,
+        embedder: EmbedderArg | None = None,
         rerank: tiers.RerankTier | None = None,
         reranker: Reranker | None = None,
         provider: Provider | None = None,
@@ -160,6 +161,7 @@ class SelfGraph:
             options,
             [
                 "llm",
+                "llm_tasks",
                 "instructions",
                 "prompts",
                 "extractor",
@@ -191,16 +193,15 @@ class SelfGraph:
                 llm = provider
             if embedder is None:
                 embedder = provider
-        self._llm = resolve_llm(llm)
-        if level == "max" and max_tier == "max" and self._llm is None:
+        tasks = check_llm_tasks(llm_tasks)
+        self._llm_tasks = tasks
+        default_llm = resolve_llm(llm)
+        if level == "max" and max_tier == "max" and default_llm is None and not tasks:
             raise needs_llm("level 'max'")
-        if embedder is not None and not callable(getattr(embedder, "embed", None)):
-            raise ValidationError(f"embedder must have an embed method, got {type_name(embedder)}")
         if reranker is not None and not callable(getattr(reranker, "score", None)):
             raise ValidationError(f"reranker must have a score method, got {type_name(reranker)}")
         self._level: tiers.Level = level
         self._max_tier: tiers.Level = max_tier
-        self._embedder = embedder
         self._score_context = (
             reranker.score if reranker is not None else provider.rerank if provider is not None else None
         )
@@ -209,24 +210,43 @@ class SelfGraph:
         if extraction is not None:
             tiers.require_tier("extraction", extraction)
         elif extractor is None:
-            extraction = "llm" if self._llm is not None else preset["extraction"]
+            opted_in = default_llm is not None or any(tasks.get(name, {}).get("enabled") is True for name in PASSES)
+            extraction = "llm" if opted_in else preset["extraction"]
         self._extraction = None if extraction is None else tiers.clamp("extraction", extraction, max_tier)
-        if self._extraction == "llm" and self._llm is None:
+        self._llm = default_llm
+        self._passes = resolved_passes(tasks, default_llm) if self._extraction == "llm" and extractor is None else {}
+        if self._extraction == "llm" and extractor is not None and default_llm is None and not tasks:
             raise needs_llm("extraction 'llm'")
+
+        shared_embedder = build_embedder(embedder) if embedder is not None and max_tier == "max" else None
+        self._embedder = self._task_model("seeds", build_embedder, shared_embedder)
+        self._rerank_embedder = self._task_model("rerank", build_embedder, shared_embedder)
+        self._judge_llm = self._task_model("contradiction", resolve_llm, default_llm)
+        self._resolver_llm = self._task_model("resolution", resolve_llm, default_llm)
         if seeds is None:
-            seeds = preset["seeds"] if embedder is not None or preset["seeds"] != "embeddings" else "synonyms"
+            seeds = self._task_default("seeds", preset["seeds"])
+            if seeds == "embeddings" and self._embedder is None and tasks.get("seeds", {}).get("enabled") is not True:
+                seeds = "synonyms"
         self._seeds = self._seed_tier(seeds)
         self._strategy = preset["traversal"]
         if rerank is None and (reranker is not None or (provider is not None and max_tier == "max")):
             self._rerank = "custom"
         else:
             if rerank is None:
-                rerank = preset["rerank"] if embedder is not None or preset["rerank"] != "embeddings" else "lexical"
+                rerank = self._task_default("rerank", preset["rerank"])
+                if (
+                    rerank == "embeddings"
+                    and self._rerank_embedder is None
+                    and tasks.get("rerank", {}).get("enabled") is not True
+                ):
+                    rerank = "lexical"
             self._rerank = self._rerank_tier(rerank)
-        self._resolver_tier, self._resolver = self._resolver_for(preset["resolution"] if resolver is None else resolver)
-        self._contradiction: ContradictionMode = self._contradiction_tier(
-            preset["contradiction"] if contradiction is None else contradiction
-        )
+        if resolver is None:
+            resolver = self._task_default("resolution", preset["resolution"])
+        self._resolver_tier, self._resolver = self._resolver_for(resolver)
+        if contradiction is None:
+            contradiction = self._task_default("contradiction", preset["contradiction"])
+        self._contradiction = self._contradiction_tier(contradiction)
         self._instructions = as_input(ExtractionInstructions, instructions, "instructions")
         self._prompts = as_input(ExtractionPrompts, prompts, "prompts")
         check_prompts(self._prompts)
@@ -245,6 +265,26 @@ class SelfGraph:
         self.insert = Insert(self)
         self.content = self.insert
         self.code = Code(self)
+
+    def _task_model(self, name, resolve, fallback):
+        """Resolve the configured model for an available task.
+
+        @param name (str): the task name.
+        @param resolve (Callable): the model adapter.
+        @param fallback (object): the graph-wide model.
+        @return (object | None): the task model.
+        """
+        task = self._llm_tasks.get(name, {})
+        if self._max_tier != "max" or task.get("enabled") is False:
+            return None
+        model = task.get("model")
+        return fallback if model is None else resolve(model)
+
+    def _task_default(self, name: str, default: str) -> str:
+        return tiers.LADDERS[name][-1] if self._llm_tasks.get(name, {}).get("enabled") is True else default
+
+    def _task_tier(self, name: str, requested: str) -> str:
+        return task_tier(name, requested, self._llm_tasks.get(name, {}).get("enabled"), self._max_tier)
 
     @property
     def schema(self) -> Schema | None:
@@ -283,7 +323,7 @@ class SelfGraph:
         @return (str): the tier to seed with; raises ValidationError for embeddings without an embedder.
         """
         tiers.require_tier("seeds", seeds)
-        tier = tiers.clamp("seeds", str(seeds), self._max_tier)
+        tier = self._task_tier("seeds", str(seeds))
         if tier == "embeddings" and self._embedder is None:
             raise ValidationError(f"seeds 'embeddings' needs an embedder: {EMBEDDER_HINT}", code="embedder_required")
         return tier
@@ -295,8 +335,8 @@ class SelfGraph:
         @return (str): the tier to rerank with; raises ValidationError for embeddings without an embedder.
         """
         tiers.require_tier("rerank", rerank)
-        tier = tiers.clamp("rerank", str(rerank), self._max_tier)
-        if tier == "embeddings" and self._embedder is None:
+        tier = self._task_tier("rerank", str(rerank))
+        if tier == "embeddings" and self._rerank_embedder is None:
             raise ValidationError(
                 f"rerank 'embeddings' needs an embedder: {RERANK_EMBEDDER_HINT}", code="embedder_required"
             )
@@ -310,9 +350,9 @@ class SelfGraph:
         """
         if isinstance(resolver, str):
             require_resolver(resolver)
-            tier = tiers.clamp("resolution", resolver, self._max_tier)
-            return tier, as_resolver(tier, self._llm)
-        return "custom", as_resolver(resolver, self._llm)
+            tier = self._task_tier("resolution", resolver)
+            return tier, as_resolver(tier, self._resolver_llm)
+        return "custom", as_resolver(resolver, self._resolver_llm)
 
     def _contradiction_tier(self, mode: object) -> ContradictionMode:
         """Validate a contradiction mode and lower it to the cost cap.
@@ -321,8 +361,8 @@ class SelfGraph:
         @return (ContradictionMode): the mode to apply; raises ValidationError for llm without an LLM.
         """
         require_contradiction_mode(mode)
-        tier = tiers.clamp("contradiction", str(mode), self._max_tier)
-        if tier == "llm" and self._llm is None:
+        tier = self._task_tier("contradiction", str(mode))
+        if tier == "llm" and self._judge_llm is None:
             raise needs_llm("contradiction 'llm'")
         return tier  # type: ignore[return-value]
 
@@ -951,12 +991,12 @@ class SelfGraph:
             found.clear()
             check = self._schema_check
             judgment = None
-            if judged and self._llm is not None:
+            if judged and self._judge_llm is not None:
                 planned = await _ops.create_relation(
                     tx, self.namespace, **fields, schema_check=check, contradiction=mode, caps=caps, dry_run=True
                 )
                 judgment = await judge_contradictions(
-                    tx, self.namespace, self._llm, [planned], caps, planned.created_at
+                    tx, self.namespace, self._judge_llm, [planned], caps, planned.created_at
                 )
             rel = await _ops.create_relation(
                 tx, self.namespace, **fields, schema_check=check, contradiction=mode, caps=caps, warnings=found
@@ -989,12 +1029,13 @@ class SelfGraph:
         """
         if self._extractor is not None:
             return self._extractor
-        if self._extraction != "llm" or self._llm is None:
+        if self._extraction != "llm":
             from .extraction.basic import NERExtractor
 
             return NERExtractor(engine=self._extraction or "spacy")
         return LLMExtractor(
             self._llm,
+            llm_tasks=self._passes,
             prompts=self._prompts,
             instructions=self._instructions,
             call_prompts=call_prompts,
@@ -1093,7 +1134,7 @@ class SelfGraph:
             await _ops.require_relation_identities(tx, ns, resolved.relations)
             await _ops.require_preference_identities(tx, ns, resolved.preferences)
             judgment = None
-            if judged and self._llm is not None:
+            if judged and self._judge_llm is not None:
                 planned = await _ops.upsert_relations(
                     tx,
                     ns,
@@ -1107,7 +1148,7 @@ class SelfGraph:
                 judgment = await judge_contradictions(
                     tx,
                     ns,
-                    self._llm,
+                    self._judge_llm,
                     planned,
                     caps,
                     created_at,

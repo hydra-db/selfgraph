@@ -18,7 +18,8 @@ import {
   traced,
 } from "./internal/tracing.js";
 import { L_EVIDENCE } from "./labels.js";
-import { type LLMArg, resolveLlm } from "./llm/index.js";
+import { buildEmbedder, type EmbedderArg, type LLMArg, resolveLlm } from "./llm/index.js";
+import { checkLlmTasks, type LLMTasks, PASSES, resolvedPasses, taskCap, taskDefault, taskModel } from "./llm/tasks.js";
 import { inspect, scanEntities, scanRelations } from "./maintenance.js";
 import {
   type AnswerabilityReport,
@@ -126,6 +127,7 @@ const SUGGEST_KEYS = keysOf<SuggestSchemaOptions>({ extend: true, min_count: tru
 
 export interface SelfGraphOptions {
   llm?: LLMArg;
+  llm_tasks?: LLMTasks | null;
   instructions?: ExtractionInstructions | null;
   prompts?: ExtractionPrompts | null;
   extractor?: Extractor | null;
@@ -138,7 +140,7 @@ export interface SelfGraphOptions {
   max_tier?: Level;
   extraction?: ExtractionTier | null;
   seeds?: SeedTier | null;
-  embedder?: Embedder | null;
+  embedder?: EmbedderArg | null;
   rerank?: RerankTier | null;
   reranker?: Reranker | null;
   provider?: Provider | null;
@@ -146,6 +148,7 @@ export interface SelfGraphOptions {
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({
   llm: true,
+  llm_tasks: true,
   instructions: true,
   prompts: true,
   extractor: true,
@@ -208,12 +211,16 @@ export class SelfGraph {
     ) {
       throw new ValidationError("provider must have generate, embed, and rerank methods", { field: "provider" });
     }
+    const tasks = checkLlmTasks(options.llm_tasks);
     const llm = resolveLlm(options.llm ?? provider);
-    if (level === "max" && maxTier === "max" && llm === null) throw needsLlm("level 'max'");
-    const embedder = options.embedder ?? provider;
-    if (embedder !== null && typeof (embedder as { embed?: unknown }).embed !== "function") {
-      throw new ValidationError(`embedder must have an embed method, got ${typeName(embedder)}`);
-    }
+    if (level === "max" && maxTier === "max" && llm === null && !Object.keys(tasks).length)
+      throw needsLlm("level 'max'");
+    const embedderArg = options.embedder ?? provider;
+    const sharedEmbedder = embedderArg != null && maxTier === "max" ? buildEmbedder(embedderArg) : null;
+    const embedder = taskModel(tasks.seeds, maxTier, buildEmbedder, sharedEmbedder);
+    const rerankEmbedder = taskModel(tasks.rerank, maxTier, buildEmbedder, sharedEmbedder);
+    const judgeLlm = taskModel(tasks.contradiction, maxTier, resolveLlm, llm);
+    const resolverLlm = taskModel(tasks.resolution, maxTier, resolveLlm, llm);
     const reranker = options.reranker ?? null;
     if (reranker !== null && typeof (reranker as { score?: unknown }).score !== "function") {
       throw new ValidationError(`reranker must have a score method, got ${typeName(reranker)}`);
@@ -222,22 +229,41 @@ export class SelfGraph {
     const extractor = options.extractor ?? null;
     let extraction: string | null = options.extraction ?? null;
     if (extraction !== null) requireTier("extraction", extraction);
-    else if (extractor === null) extraction = llm !== null ? "llm" : preset.extraction;
+    else if (extractor === null) {
+      extraction = llm !== null || PASSES.some((name) => tasks[name]?.enabled === true) ? "llm" : preset.extraction;
+    }
     if (extraction !== null) extraction = clamp("extraction", extraction, maxTier);
-    if (extraction === "llm" && llm === null) throw needsLlm("extraction 'llm'");
-    this.extraction = extractor !== null ? null : extraction === "spacy" ? "regex" : extraction;
-    const seeds = options.seeds ?? (embedder !== null || preset.seeds !== "embeddings" ? preset.seeds : "synonyms");
-    const seeding = seedTier(seeds, embedder, maxTier);
+    const models = extraction === "llm" && extractor === null ? resolvedPasses(tasks, llm) : undefined;
+    if (extraction === "llm" && extractor !== null && llm === null && !Object.keys(tasks).length) {
+      throw needsLlm("extraction 'llm'");
+    }
+
+    const seedsDefault = embedder === null && preset.seeds === "embeddings" ? "synonyms" : preset.seeds;
+    const rerankDefault = rerankEmbedder === null && preset.rerank === "embeddings" ? "lexical" : preset.rerank;
+    const seeding = seedTier(
+      options.seeds ?? taskDefault(tasks, "seeds", seedsDefault),
+      embedder,
+      taskCap(tasks.seeds, maxTier),
+    );
     const rerank =
       options.rerank == null && (reranker !== null || (provider !== null && maxTier === "max"))
         ? "custom"
         : rerankTier(
-            options.rerank ?? (embedder !== null || preset.rerank !== "embeddings" ? preset.rerank : "lexical"),
-            embedder,
-            maxTier,
+            options.rerank ?? taskDefault(tasks, "rerank", rerankDefault),
+            rerankEmbedder,
+            taskCap(tasks.rerank, maxTier),
           );
-    const [resolution, resolver] = resolverFor(options.resolver ?? (preset.resolution as ResolverMode), llm, maxTier);
-    const contradiction = contradictionTier(options.contradiction ?? preset.contradiction, llm, maxTier);
+    const [resolution, resolver] = resolverFor(
+      options.resolver ?? (taskDefault(tasks, "resolution", preset.resolution) as ResolverMode),
+      resolverLlm,
+      taskCap(tasks.resolution, maxTier),
+    );
+    const contradiction = contradictionTier(
+      options.contradiction ?? taskDefault(tasks, "contradiction", preset.contradiction),
+      judgeLlm,
+      taskCap(tasks.contradiction, maxTier),
+    );
+    this.extraction = extractor !== null ? null : extraction === "spacy" ? "regex" : extraction;
     const instructions = asInput(ExtractionInstructions, options.instructions, "instructions");
     const prompts = asInput(ExtractionPrompts, options.prompts, "prompts");
     checkPrompts(prompts);
@@ -248,11 +274,13 @@ export class SelfGraph {
     this.schema = asSchema(options.schema);
     requireSchemaForMode(schemaMode, this.schema);
     this.graph = new GraphAccess(store, namespace, this.schema, schemaMode, contradiction, {
-      llm,
+      llm: judgeLlm,
+      llm_tasks: tasks,
       max_tier: maxTier,
       seeds: seeding,
       strategy: preset.traversal,
       embedder,
+      rerank_embedder: rerankEmbedder,
       embeddings: new Map(),
       rerank,
       reranker: reranker ?? (provider === null ? null : { score: provider.rerank.bind(provider) }),
@@ -264,6 +292,8 @@ export class SelfGraph {
     this.maintenance = new Maintenance(this.graph);
     this.insert = new Insert(this.graph, {
       llm,
+      passes: models,
+      resolver_llm: resolverLlm,
       resolver,
       resolver_tier: resolution,
       extraction: this.extraction,
@@ -611,6 +641,7 @@ export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null
   try {
     return new SelfGraph(store, {
       llm: buildLlm(settings),
+      llm_tasks: settings.llm_tasks as LLMTasks,
       instructions: settings.instructions as ExtractionInstructions | null,
       prompts: settings.prompts as ExtractionPrompts | null,
       namespace,

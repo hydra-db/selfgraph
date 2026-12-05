@@ -8,6 +8,7 @@ import * as ids from "./ids.js";
 import { comparePy, isPlainObject, pyRepr, pyStrip, utf8 } from "./internal/py.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
 import { L_TRACE } from "./labels.js";
+import { type ExtractionTasks, taskCap } from "./llm/tasks.js";
 import {
   asInput,
   type DateTimeInput,
@@ -170,6 +171,8 @@ function restated(
 
 export interface ExtractionSetup {
   llm: LLMClient | null;
+  passes?: ExtractionTasks;
+  resolver_llm: LLMClient | null;
   instructions: ExtractionInstructions | null;
   prompts: ExtractionPrompts | null;
   extractor: Extractor | null;
@@ -198,6 +201,11 @@ export class Insert {
     private readonly setup: ExtractionSetup,
   ) {}
 
+  private resolverFor(resolver: EntityResolver | ResolverMode): [string, EntityResolver | null] {
+    const { llm_tasks, max_tier } = this.graph.tiers;
+    return resolverFor(resolver, this.setup.resolver_llm, taskCap(llm_tasks.resolution, max_tier));
+  }
+
   /**
    * Choose the extractor for one insert: custom, then LLM when the extraction tier is llm, then the LLM-free fallback.
    *
@@ -215,10 +223,11 @@ export class Insert {
     sourceId: string | null,
     chunking: Chunking,
   ): Extractor {
-    const { extractor, llm, prompts, instructions, extraction } = this.setup;
+    const { extractor, llm, passes, prompts, instructions, extraction } = this.setup;
     if (extractor !== null) return extractor;
-    if (extraction !== "llm" || llm === null) return new NERExtractor();
+    if (extraction !== "llm") return new NERExtractor();
     return new LLMExtractor(llm, {
+      llm_tasks: passes,
       prompts,
       instructions,
       call_prompts: callPrompts,
@@ -259,9 +268,9 @@ export class Insert {
     const mode = schemaMode ?? this.graph.schemaMode;
     requireSchemaMode(mode);
     requireSchemaForMode(mode, activeSchema);
-    const { llm, max_tier: maxTier } = this.graph.tiers;
+    const { llm } = this.graph.tiers;
     const [resolverTier, activeResolver] =
-      resolver === null ? [this.setup.resolver_tier, this.setup.resolver] : resolverFor(resolver, llm, maxTier);
+      resolver === null ? [this.setup.resolver_tier, this.setup.resolver] : this.resolverFor(resolver);
     const { contradiction: conflicts, caps, judged } = this.graph.contradictionFor(contradiction, activeSchema);
     const used: Record<string, string> = {
       ...(extraction !== null && { extraction }),
@@ -493,7 +502,7 @@ export class Insert {
       throw new ValidationError("replace_source needs a source_id: it replaces that source's earlier versions");
     }
     requireJsonMapping("metadata", options.metadata);
-    if (options.resolver != null) resolverFor(options.resolver, this.graph.tiers.llm, this.graph.tiers.max_tier);
+    if (options.resolver != null) this.resolverFor(options.resolver);
     const eventTime = parseTime(options.event_time, "event_time");
     if (!pyStrip(text)) throw new ValidationError("text cannot be empty or whitespace");
     const activeSchema = asSchema(options.schema);
