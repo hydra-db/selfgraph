@@ -56,7 +56,7 @@ embedder.
 
 ## Conventions
 
-- Put docstrings only on functions and methods, in doxygen form: a one-line summary, then `@param <name> (<type>)` and `@return (<type>)`. Do not write module-level or class-level docstrings. Thin pass-through methods take no docstring.
+- Put docstrings only on functions and methods, in doxygen form: a one-line summary, then `@param <name> (<type>)` and `@return (<type>)`. Do not write module-level or class-level docstrings. Thin pass-through methods take no docstring. Exception: classes and methods exported from the public `selfgraph` package may carry a class docstring and `Args:`/`Returns:` sections, so language servers can show them on hover.
 - Do not write narration comments. Keep only functional pragmas such as `# type:`, `# noqa`, and `# pragma`.
 - Do not use em dashes anywhere, in code or prose.
 - Raise every new failure with a code: the class default, or a narrower `code=` (`{ code }` in TypeScript). A new code goes in `ErrorCode` and `HINTS` in `errors.py`, in `HINTS` in `errors.ts`, and in a `docs/errors.md` section; a new insert warning code goes in `WARNING_HINTS` in both SDKs and a warning section there. A hint is the first paragraph of its section, word for word, and `tests/test_errors.py` and `typescript/test/errors.test.ts` name any that drift. A hint says what to fix and leaves turning a check off to the user. Pass `field=` (`{ field }`) when one argument, key, or setting is at fault.
@@ -114,6 +114,6 @@ differ. Never publish by hand.
 - Do not add a runtime dependency to the core beyond `pydantic` and the `neo4j` driver.
 - Do not put logic in a `GraphStore`; keep backend dialects inside the store, not in `_ops`.
 - Do not reintroduce file or row-level structured-data ingestion, a vector store, or a bundled embedding model.
-- Do not add em dashes, module or class docstrings, or narration comments.
+- Do not add em dashes, module docstrings, class docstrings outside the public surface, or narration comments.
 - Do not make an LLM or embedder tier a default, or let a tier change ids or the stored encoding.
 - Do not change one SDK without the other where the two must agree.

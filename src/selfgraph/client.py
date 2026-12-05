@@ -243,6 +243,8 @@ class SelfGraph:
             embedder: Custom embedder for embedding-enabled tiers.
             rerank: Override the preset reranking tier.
             reranker: Custom context reranker.
+            provider: One object with generate, embed, and rerank that supplies llm, embedder, and reranking
+                when those are not given.
         """
         check_options(
             "SelfGraph",
