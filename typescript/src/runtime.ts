@@ -23,6 +23,7 @@ import { blankLexicalTokens } from "./internal/cypherGuard.js";
 import { log } from "./internal/log.js";
 import { comparePy, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES } from "./labels.js";
+import { checkLlmTasks, type LLMTasks } from "./llm/tasks.js";
 import { scanEntities, scanRelations } from "./maintenance.js";
 import {
   asInput,
@@ -73,6 +74,7 @@ export interface GraphSettings {
   namespace: string;
   llm_provider: string | null;
   llm_model: string | null;
+  llm_tasks?: LLMTasks | string | null;
   llm_api_key: string | null;
   llm_api_key_env: string | null;
   llm_base_url: string | null;
@@ -97,6 +99,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   namespace: "default",
   llm_provider: null,
   llm_model: null,
+  llm_tasks: null,
   llm_api_key: null,
   llm_api_key_env: null,
   llm_base_url: null,
@@ -903,8 +906,9 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   llmTimeout(settings.llm_timeout);
   llmConcurrency(settings.llm_concurrency);
   const read_only = readOnlySetting(settings.read_only);
+  const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
   const llm = buildLlm(settings);
-  if (llm === null) {
+  if (llm === null && !Object.keys(tasks).length) {
     const level = (settings.level || "balanced") as Level;
     const cap = (settings.max_tier || "max") as Level;
     if (level === "max" && cap === "max") throw needsLlm("level 'max'");
@@ -925,5 +929,5 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   );
   const prompts = asInput(ExtractionPrompts, jsonSetting(settings.prompts, "prompts"), "prompts");
   checkPrompts(prompts);
-  return { ...settings, schema, instructions, prompts, read_only };
+  return { ...settings, schema, instructions, prompts, read_only, llm_tasks: tasks };
 }

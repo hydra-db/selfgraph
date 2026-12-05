@@ -8,7 +8,8 @@ import { parseIso, toIso } from "../internal/time.js";
 import { traced } from "../internal/tracing.js";
 import { LETTER_CLASS, lower } from "../internal/unicode.js";
 import { EDGE_TYPES, preferenceStanceOf } from "../labels.js";
-import { summarizeError } from "../llm/index.js";
+import { resolveLlm, summarizeError } from "../llm/index.js";
+import { checkLlmTasks, extractionTasks, type LLMTask } from "../llm/tasks.js";
 import {
   Extraction,
   ExtractionInstructions,
@@ -554,6 +555,7 @@ export function assembleExtraction(
 }
 
 export interface LLMExtractorOptions {
+  llm_tasks?: Partial<Record<ObjectType, LLMTask>>;
   prompts?: ExtractionPrompts | null;
   instructions?: ExtractionInstructions | null;
   call_prompts?: ExtractionPrompts | null;
@@ -564,6 +566,7 @@ export interface LLMExtractorOptions {
 }
 
 const OPTION_KEYS = keysOf<LLMExtractorOptions>({
+  llm_tasks: true,
   prompts: true,
   instructions: true,
   call_prompts: true,
@@ -584,6 +587,8 @@ export class WarningSink {
 }
 
 export class LLMExtractor extends WarningSink implements Extractor {
+  private readonly llm: LLMClient | null;
+  private readonly models: Record<ObjectType, LLMClient | null>;
   private readonly catalogs: Partial<Record<ObjectType, string>>;
   private readonly options: LLMExtractorOptions;
   private readonly sourceId: string | null;
@@ -593,15 +598,14 @@ export class LLMExtractor extends WarningSink implements Extractor {
   /**
    * Extract entities, relations, preferences, and decisions from text with an LLM, chunk by chunk.
    *
-   * @param llm (LLMClient): the LLM client.
+   * @param llm (LLMClient | string | null): the default client or model shorthand.
    * @param options (LLMExtractorOptions): client-level and per-call prompts, instructions, and schema guidance.
    */
-  constructor(
-    private readonly llm: LLMClient,
-    options: LLMExtractorOptions = {},
-  ) {
+  constructor(llm: LLMClient | string | null, options: LLMExtractorOptions = {}) {
     super();
     checkOptions("LLMExtractor", options, OPTION_KEYS);
+    this.llm = typeof llm === "string" ? resolveLlm(llm) : llm;
+    this.models = extractionTasks(checkLlmTasks(options.llm_tasks), this.llm);
     this.options = {
       prompts: parseOrThrow(ExtractionPrompts.nullish(), options.prompts, "prompts"),
       instructions: parseOrThrow(ExtractionInstructions.nullish(), options.instructions, "instructions"),
@@ -644,10 +648,11 @@ export class LLMExtractor extends WarningSink implements Extractor {
       checked: z.ZodType<U> = schema as unknown as z.ZodType<U>,
     ) => ({
       kind,
+      model: this.models[kind],
       run: async (text: string) => {
         const [system, user] = this.messages(kind, text);
         const result = await traced("selfgraph.llm", { "selfgraph.llm.task": "extraction" }, () =>
-          this.llm.generate({ system, user, output: schema }),
+          this.models[kind]!.generate({ system, user, output: schema }),
         );
         const parsed = checked.safeParse(result);
         if (!parsed.success) {
@@ -700,10 +705,10 @@ export class LLMExtractor extends WarningSink implements Extractor {
           })),
         ),
       ),
-    ];
+    ].filter(({ model }) => model !== null);
 
     for (const { kind } of steps) this.messages(kind, "");
-    const calls = chunks.flatMap((chunk) => steps.map(({ kind, run }) => ({ chunk, kind, run })));
+    const calls = chunks.flatMap((chunk) => steps.map(({ kind, run, model }) => ({ chunk, kind, run, model })));
     const outcomes: Array<{ apply: (evidence: ChunkEvidence | null) => void } | { error: unknown }> = [];
     let next = 0;
     let fatal: ExtractionError | null = null;
@@ -722,7 +727,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
         );
       }
     };
-    const { concurrency } = this.llm as { concurrency?: unknown };
+    const concurrency = (this.llm as (LLMClient & { concurrency?: unknown }) | null)?.concurrency;
     const chunksAtOnce =
       typeof concurrency === "number" && Number.isSafeInteger(concurrency) && concurrency > 0
         ? concurrency
@@ -732,8 +737,8 @@ export class LLMExtractor extends WarningSink implements Extractor {
 
     const version =
       this.sourceId === null ? null : ids.sourceVersionId(this.sourceId, ids.contentHash(utf8(document.text)));
-    const baseUrl = (this.llm as { base_url?: string | null }).base_url ?? null;
-    calls.forEach(({ chunk, kind }, i) => {
+    calls.forEach(({ chunk, kind, model }, i) => {
+      const baseUrl = (model as { base_url?: string | null }).base_url ?? null;
       const outcome = outcomes[i]!;
       const chunkId = version === null ? null : ids.chunkId(version, chunk.index);
       if ("apply" in outcome) {

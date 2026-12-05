@@ -37,7 +37,7 @@ from ._tracing import traced
 from ._unicode import DECIMAL_CLASS
 from .errors import ExtractionError, NotFoundError, ValidationError, needs_llm
 from .extraction.extractor import _FALLBACK_TYPE
-from .llm.base import resolve_llm
+from .llm.base import LLMArg, resolve_llm
 from .models import (
     DecisionTraceInput,
     DuplicateEntityGroup,
@@ -49,7 +49,6 @@ from .models import (
     Extraction,
     InsertResult,
     InsertWarning,
-    LLMConfig,
     MergeRecord,
     MergeRewrite,
     PreferenceInput,
@@ -547,7 +546,7 @@ class LLMResolver:
 
     def __init__(
         self,
-        llm: LLMConfig | LLMClient,
+        llm: LLMArg,
         *,
         band: tuple[float, float] = _DEFAULT_BAND,
         max_questions: int = _MAX_QUESTIONS,

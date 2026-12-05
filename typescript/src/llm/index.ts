@@ -227,7 +227,11 @@ function recordingFetch(record: (error: unknown) => void): typeof fetch {
  * @param record ((error: unknown) => void): receives each call's connection error, or null.
  * @return (Promise<unknown>): the language model.
  */
-async function resolveModel(config: ParsedLLMConfig, record: (error: unknown) => void): Promise<unknown> {
+async function resolveModel(
+  config: ParsedLLMConfig,
+  record: (error: unknown) => void,
+  embedding = false,
+): Promise<unknown> {
   const provider = config.provider.toLowerCase();
   const prefix = `${config.provider}/`;
   const modelId = config.model.startsWith(prefix) ? config.model.slice(prefix.length) : config.model;
@@ -252,7 +256,16 @@ async function resolveModel(config: ParsedLLMConfig, record: (error: unknown) =>
   );
   const factory = mod[factoryName] as Factory | undefined;
   if (typeof factory !== "function") throw new ExtractionError(`${pkg} does not export ${factoryName}`);
-  const instance = factory(settings) as ((modelId: string) => unknown) & { chat?: (modelId: string) => unknown };
+  const instance = factory(settings) as ((modelId: string) => unknown) & {
+    chat?: (modelId: string) => unknown;
+    embeddingModel?: (modelId: string) => unknown;
+  };
+  if (embedding) {
+    if (typeof instance.embeddingModel !== "function") {
+      throw new ExtractionError("the configured provider does not expose embedding models");
+    }
+    return instance.embeddingModel(modelId);
+  }
   if (provider === "openai" && config.base_url != null && typeof instance.chat === "function") {
     return instance.chat(modelId);
   }
@@ -370,14 +383,62 @@ export function checkLlmConfig(config: LLMConfig): ParsedLLMConfig {
   return parsed;
 }
 
+/** Parse a model shorthand. @param value (string) The shorthand. @return (LLMConfig) The model settings. */
+export function modelShorthand(value: string): LLMConfig {
+  const slash = value.indexOf("/");
+  if (slash < 1 || slash === value.length - 1 || /\s/.test(value) || value.includes("://")) {
+    throw new ValidationError("model shorthand must look like provider/model", {
+      code: "invalid_setting",
+      field: "model",
+    });
+  }
+  return { provider: value.slice(0, slash), model: value };
+}
+
+export type EmbedderArg = Embedder | LLMConfig | string;
+
+/** Build an embedder. @param model (EmbedderArg) The model or embedder. @return (Embedder) The embedder. */
+export function buildEmbedder(model: EmbedderArg): Embedder {
+  if (typeof model === "object" && typeof (model as Embedder)?.embed === "function") return model as Embedder;
+  if (
+    typeof model !== "string" &&
+    (model == null || typeof model !== "object" || !("provider" in model || "model" in model))
+  ) {
+    throw new ValidationError(`embedder must have an embed method, got ${typeName(model)}`);
+  }
+  const config = checkLlmConfig(typeof model === "string" ? modelShorthand(model) : (model as LLMConfig));
+  const embedding = new Lazy(() => resolveModel(config, () => undefined, true));
+  return {
+    async embed(texts: string[]): Promise<number[][]> {
+      const { embedMany } = await loadOptional<{
+        embedMany: (options: Record<string, unknown>) => Promise<{ embeddings: number[][] }>;
+      }>("ai", "embeddings need the optional 'ai' package; npm install ai", ExtractionError);
+      const model = await embedding.get();
+      try {
+        const result = await embedMany({
+          model,
+          values: texts,
+          maxRetries: config.max_retries,
+          abortSignal: config.timeout === null ? undefined : AbortSignal.timeout(config.timeout * 1000),
+        });
+        return result.embeddings;
+      } catch (exc) {
+        throw (
+          fatalError(exc, config) ?? new ExtractionError(`embedding failed: ${summarizeError(exc, config.base_url)}`)
+        );
+      }
+    },
+  };
+}
+
 /**
  * Build an LLM client that routes to any provider through the matching AI SDK package.
  *
- * @param config (LLMConfig): the provider, model, and connection settings.
+ * @param config (LLMConfig | string): the provider, model, and connection settings.
  * @return (LLMClient): the client.
  */
-export function buildLlmClient(config: LLMConfig): LLMClient {
-  const parsed = checkLlmConfig(config);
+export function buildLlmClient(config: LLMConfig | string): LLMClient {
+  const parsed = checkLlmConfig(typeof config === "string" ? modelShorthand(config) : config);
   return new AISDKClient(
     { config: parsed },
     parsed.temperature,
@@ -408,7 +469,7 @@ export function buildProvider(llm: LLMConfig | LLMClient, embedder: Embedder, re
   return provider;
 }
 
-export type LLMArg = LLMConfig | LLMClient | object | null | undefined;
+export type LLMArg = LLMConfig | LLMClient | object | string | null | undefined;
 
 /**
  * Normalise the llm argument: an LLMConfig, an LLMClient, or an AI SDK model object.
@@ -418,6 +479,7 @@ export type LLMArg = LLMConfig | LLMClient | object | null | undefined;
  */
 export function resolveLlm(llm: LLMArg): LLMClient | null {
   if (llm == null) return null;
+  if (typeof llm === "string") return buildLlmClient(llm);
   if (typeof llm === "object" && isLlmClient(llm)) return llm;
   if (isLanguageModel(llm)) {
     const { provider, modelId } = llm as { provider?: unknown; modelId?: unknown };

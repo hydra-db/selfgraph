@@ -23,7 +23,8 @@ from .._serde import EDGE_TYPES, preference_stance_of
 from .._tracing import traced
 from .._unicode import LETTER_CLASS, lower
 from ..errors import ExtractionError, ValidationError
-from ..llm.base import summarize_error
+from ..llm.base import resolve_llm, summarize_error
+from ..llm.tasks import LLMTasks, check_llm_tasks, extraction_models
 from ..models import (
     LLM_CONCURRENCY,
     DecisionTraceInput,
@@ -312,7 +313,7 @@ class _WarningSink:
 class LLMExtractor(_WarningSink):
     def __init__(
         self,
-        llm: LLMClient,
+        llm: LLMClient | str | None,
         *,
         prompts: ExtractionPrompts | None = None,
         instructions: ExtractionInstructions | None = None,
@@ -321,10 +322,12 @@ class LLMExtractor(_WarningSink):
         schema: Schema | None = None,
         source_id: str | None = None,
         chunking: Chunking = "tokens",
+        llm_tasks: LLMTasks | None = None,
     ) -> None:
         check_prompts(prompts)
         check_prompts(call_prompts)
-        self._llm = llm
+        self._llm = resolve_llm(llm) if isinstance(llm, str) else llm
+        self._models = extraction_models(check_llm_tasks(llm_tasks), self._llm)
         self._schema = schema
         self._source_id = source_id
         self._chunking = chunking
@@ -365,6 +368,10 @@ class LLMExtractor(_WarningSink):
             ("decisions", DecisionsOut, raw_decisions),
         ]
 
+        kinds = [entry for entry in kinds if self._models[entry[0]] is not None]
+        if not kinds:
+            return Extraction()
+
         for kind, *_ in kinds:
             self._messages(kind, "")
         concurrency = getattr(self._llm, "concurrency", None)
@@ -380,6 +387,8 @@ class LLMExtractor(_WarningSink):
             return None if version is None else _ids.chunk_id(version, chunk.index)
 
         async def run(chunk, kind: str, schema: type[BaseModel]) -> list | InsertWarning:
+            model = self._models[kind]
+            assert model is not None
             async with gate:
                 if len(chunks) > 1 and kind == kinds[0][0]:
                     _log.info("extracting chunk %d/%d", chunk.index + 1, len(chunks))
@@ -388,7 +397,7 @@ class LLMExtractor(_WarningSink):
                     result = await traced(
                         "selfgraph.llm",
                         {"selfgraph.llm.task": "extraction"},
-                        self._llm.generate(system=system, user=user, output=schema),
+                        model.generate(system=system, user=user, output=schema),
                     )
                     return getattr(_checked_output(result, schema, kind), kind)
                 except ExtractionError:
@@ -398,7 +407,7 @@ class LLMExtractor(_WarningSink):
                         code="extraction_partial_failure",
                         message=(
                             f"{kind} extraction failed on chunk {chunk.index}: "
-                            f"{summarize_error(exc, getattr(self._llm, 'base_url', None))}"
+                            f"{summarize_error(exc, getattr(model, 'base_url', None))}"
                         ),
                         source_id=self._source_id,
                         chunk_id=chunk_id(chunk),

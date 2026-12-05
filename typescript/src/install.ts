@@ -71,7 +71,20 @@ export type Change = {
  * @return (string | undefined): its key, or undefined when none does.
  */
 function secretOf(settings: Record<string, string>): string | undefined {
-  return Object.entries(settings).find(([key, value]) => SECRETS.includes(key) || maskUri(value) !== value)?.[0];
+  for (const [key, value] of Object.entries(settings)) {
+    if (SECRETS.includes(key) || maskUri(value) !== value) return key;
+    if (key !== "llm_tasks" || !value.trimStart().startsWith("{")) continue;
+    const tasks = parseJson(value, " in --llm-tasks", key) as Record<string, unknown>;
+    for (const task of Object.values(tasks)) {
+      const model = isPlainObject(task) ? task.model : null;
+      if (
+        isPlainObject(model) &&
+        (model.api_key || (typeof model.base_url === "string" && maskUri(model.base_url) !== model.base_url))
+      )
+        return key;
+    }
+  }
+  return undefined;
 }
 
 /** Read the packaged skill directory. @return (Record<string, string>): relative paths and text. */
