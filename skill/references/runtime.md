@@ -1,7 +1,10 @@
 # Runtime and surfaces
 
 Choose a store for its deployment. Kuzu is embedded and takes a local path.
-HydraDB takes a server URI and credentials. Store logic stays separate from SDK logic.
+HydraDB takes a server URI and credentials. Use HydraDB 0.5.0 or newer; an older release raises
+`unsupported_store_version` at connect. For the local server address and token setup, see
+[Run HydraDB locally](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md#run-hydradb-locally).
+Store logic stays separate from SDK logic.
 Every graph closes its store; create a new store for a new graph instance.
 
 Configure the same store, URI, and namespace on every surface. CLI connection flags
