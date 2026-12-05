@@ -33,7 +33,7 @@ from selfgraph import (
     neighbors_dot,
     neighbors_mermaid,
 )
-from selfgraph._install import hook_block, merge_hook
+from selfgraph._install import apply_changes, hook_block, merge_hook, plan_install
 from selfgraph._ops import parse_time
 from selfgraph._serde import json_iso
 from selfgraph._tracing import (
@@ -56,11 +56,14 @@ from selfgraph.errors import (
     HINTS,
     SelfGraphError,
     connection_reason,
+    graph_unavailable,
     internal_error,
     mask_uri,
+    read_only_store,
     redact_uri,
     redact_uris,
     surface_hint,
+    unsupported_read,
 )
 from selfgraph.extraction.chunking import chunk_markdown, chunk_text, count_tokens
 from selfgraph.extraction.extractor import (
@@ -72,8 +75,17 @@ from selfgraph.extraction.extractor import (
     _RelOut,
     _StepOut,
 )
+from selfgraph.extraction.prompts import DEFAULT_PROMPTS
 from selfgraph.mcp import server as mcp_server
-from selfgraph.models import PreferenceInput, RelationInput, validation_error
+from selfgraph.models import (
+    EntityMatch,
+    Neighbor,
+    PathStep,
+    PreferenceInput,
+    RelationInput,
+    SearchHit,
+    validation_error,
+)
 from selfgraph.resources._common import encode_cursor
 from selfgraph.retrieval import _tokens
 from selfgraph.runtime import (
@@ -84,6 +96,7 @@ from selfgraph.runtime import (
     _llm_concurrency,
     _llm_timeout,
     _read_only,
+    check_settings,
     dumps,
     namespace_listing,
     parse_json,
@@ -94,6 +107,7 @@ from selfgraph.runtime import (
 )
 from selfgraph.schema import validate_against_schema
 from selfgraph.stores.kuzu import _kuzu_error
+from selfgraph.stores.pg_hydradb import PgHydraDBStore
 from selfgraph.terms import expand_tokens, schema_forms
 
 LENIENT_EVENT_TIMES = [
@@ -402,6 +416,53 @@ def falkor_credentials():
 
 
 LLM_PREFIX_CASES = [["openai", "anthropic/claude"], ["anthropic", "gemini/x"], ["gemini", "google/x"]]
+
+
+def llm_config_errors():
+    """Validate provider fields at config construction. @return (list): error codes and fields."""
+    from selfgraph import LLMConfig
+
+    outcomes = []
+    for provider in ("nonesuch", "NONEsuch"):
+        try:
+            LLMConfig(provider=provider, model="m")
+        except ValidationError as exc:
+            outcomes.append([exc.code, exc.field])
+        else:
+            outcomes.append(None)
+    return outcomes
+
+
+def llm_endpoint_aliases():
+    """Parse canonical and legacy client endpoint fields. @return (list): resolved endpoint values."""
+    from selfgraph import DecisionOut, PreferenceOut, RelationOut, StepOut
+
+    out = []
+    for legacy in (False, True):
+        link = {"from_name": "Ann", "to_name": "Acme"} if legacy else {"from_entity": "Ann", "to_entity": "Acme"}
+        pref = (
+            {"subject_name": "Ann", "value_name": "Tea"} if legacy else {"subject_entity": "Ann", "value_entity": "Tea"}
+        )
+        dec = (
+            {"actor_name": "Ann", "outcome_name": "Tea"} if legacy else {"actor_entity": "Ann", "outcome_entity": "Tea"}
+        )
+        relation = RelationOut(type="WORKS_AT", **link)
+        step = StepOut(type="WORKS_AT", **link)
+        preference = PreferenceOut(key="drink", **pref)
+        decision = DecisionOut(title="Choose tea", **dec)
+        out.append(
+            [
+                relation.from_entity,
+                relation.to_entity,
+                step.from_entity,
+                step.to_entity,
+                preference.subject_entity,
+                preference.value_entity,
+                decision.actor_entity,
+                decision.outcome_entity,
+            ]
+        )
+    return out
 
 
 def llm_prefix_errors():
@@ -945,6 +1006,9 @@ def schema_warnings():
         ],
         "tables": to_jsonable(Schema.from_tables(TABLES, name="sales")),
         "tables_errors": tables_reference_errors(),
+        "entity_type_from_id": to_jsonable(
+            Extraction.model_validate({"entities": [{"id": "Person:Jane Doe", "name": "Jane Doe"}]})
+        ),
         "qualified_tables": to_jsonable(Schema.from_tables([{"name": "sales.users"}, {"name": "support.users"}])),
         "term_forms": to_jsonable(schema_forms(Schema.model_validate(TERMS_SPEC))),
         "shared_term_forms": to_jsonable(schema_forms(Schema.model_validate(SHARED_DEFINITION_SPEC))),
@@ -968,9 +1032,12 @@ def schema_warnings():
             for q in TERM_QUESTIONS
         ],
         "error_hints": HINTS,
+        "extraction_prompts": DEFAULT_PROMPTS.model_dump(),
         "datetime_errors": datetime_errors(),
         "falkor_credentials": falkor_credentials(),
         "llm_prefix_errors": llm_prefix_errors(),
+        "llm_config_errors": llm_config_errors(),
+        "llm_endpoint_aliases": llm_endpoint_aliases(),
         "deep_property_errors": deep_property_errors(),
         "llm_setting_errors": llm_setting_errors(),
         "mcp_read_only": mcp_read_only(),
@@ -1077,7 +1144,61 @@ def code_hooks():
         first = merge_hook(text, blocks[0])
         second = merge_hook(first, blocks[1])
         merged.append([first, second, merge_hook(second, blocks[1]), merge_hook(second, None), merge_hook(text, None)])
-    return {"blocks": blocks, "merged": merged}
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temp:
+        changes = plan_install(
+            ["claude"],
+            user=False,
+            remove=False,
+            command="selfgraph",
+            args=["mcp"],
+            settings={},
+            cwd=Path(temp),
+            home=Path(temp),
+        )
+        skill = changes[1].files
+        path = Path(temp) / ".cursor/mcp.json"
+        path.parent.mkdir()
+        path.write_text('{"mcpServers":{"selfgraph":{"env":{"SELFGRAPH_STORE":"kuzu","SELFGRAPH_URI":"graph.kuzu"}}}}')
+        changes = plan_install(
+            ["cursor"],
+            user=False,
+            remove=False,
+            command="selfgraph",
+            args=["mcp"],
+            settings={"namespace": "second", "llm_api_key_env": "MY_KEY"},
+            cwd=Path(temp),
+            home=Path(temp),
+        )
+        install = {"config": json.loads(changes[0].text), "preview": apply_changes(changes, dry_run=True)}
+        existing_config = {
+            "mcpServers": {
+                "selfgraph": {
+                    "env": {
+                        "SELFGRAPH_LLM_API_KEY": "private-key",
+                        "SELFGRAPH_URI": 'bolt://user:private-"password@host:7687',
+                    }
+                }
+            }
+        }
+        path.write_text(
+            json.dumps(existing_config, separators=(",", ":"))
+            .replace("@", r"\u0040")
+            .replace("API_KEY", r"\u0041PI_KEY")
+        )
+        changes = plan_install(
+            ["cursor"],
+            user=False,
+            remove=False,
+            command="selfgraph",
+            args=["mcp"],
+            settings={"namespace": "second", "llm_api_key_env": "MY_KEY"},
+            cwd=Path(temp),
+            home=Path(temp),
+        )
+        install["credential_preview"] = apply_changes(changes, dry_run=True)
+    return {"blocks": blocks, "merged": merged, "skill": skill, "install": install}
 
 
 def code_ignore():
@@ -1854,7 +1975,7 @@ async def kuzu_read_only():
     root = tempfile.mkdtemp(prefix="sg-conf-ro-")
     path = os.path.join(root, "g.kuzu")
     async with SelfGraph(store=KuzuStore(path)) as graph:
-        await graph.insert.facts(
+        await graph.content.upsert_facts(
             {
                 "entities": [
                     {"id": "person:ann", "type": "Person", "name": "Ann"},
@@ -1994,6 +2115,18 @@ async def _raise_later(exc):
     raise exc
 
 
+DEAD_PG = "postgresql://reader:secret@127.0.0.1:1/app"
+
+
+async def _checked(settings):
+    """Validate settings inside a coroutine, so error_of can await the failure.
+
+    @param settings (GraphSettings): the settings.
+    @return (None): nothing; raises what check_settings raises.
+    """
+    check_settings(settings)
+
+
 async def error_of(call):
     """Await a call that should fail and return its error as the wire fields both SDKs report.
 
@@ -2122,6 +2255,13 @@ async def choice_errors(graph):
         "rel_create_dangling": await error_of(graph.relations.create("person:jane-doe", "KNOWS", "person:ghost")),
         "list_bad_cursor": await error_of(graph.entities.list(cursor="nope")),
         "store_refused": await error_of(SelfGraph(store=Neo4jStore("bolt://127.0.0.1:1")).entities.list()),
+        "read_only_store": await error_of(_raise_later(read_only_store("upsert_node"))),
+        "unsupported_read": await error_of(_raise_later(unsupported_read("list every entity"))),
+        "graph_unavailable": await error_of(_raise_later(graph_unavailable("it's", "is not registered"))),
+        "postgres_write": await error_of(PgHydraDBStore(DEAD_PG, graph="work").upsert_node("n", "Entity", "x", {})),
+        "postgres_scan": await error_of(PgHydraDBStore(DEAD_PG, graph="work").count_nodes_by_ns("Entity")),
+        "postgres_uri": await error_of(_checked(GraphSettings(store="postgres", uri="bolt://u:p@h/db", database="g"))),
+        "postgres_graph": await error_of(_checked(GraphSettings(store="postgres", uri=DEAD_PG))),
         "list_limit_zero": await error_of(graph.entities.list(limit=0)),
         "list_limit_text": await error_of(graph.entities.list(limit="5")),
         "list_limit_float_non_integer": await error_of(graph.entities.list(limit=5.5)),
@@ -3743,8 +3883,16 @@ async def context_boundary(graph):
     assert sum(line.startswith("GRAPH [certified] | ") for line in result.context.splitlines()) == 1
     assert stored.properties == props
     assert result.subgraph.relations[0].properties == props
+    rendered = {}
+    for format in ("prompt", "compact", "markdown", "json"):
+        alternate = await g.retrieve("Ann Acme", budget_tokens=4000, numbered=4, context_format=format)
+        rendered[format] = to_jsonable([alternate.context, alternate.context_records, alternate.evidence])
+    custom = await g.retrieve("Ann Acme", context_format=lambda data: ",".join(data.records[1].labels))
     return {
         "context": result.context,
+        "rendered": rendered,
+        "custom": custom.context,
+        "invalid_format": await error_of(g.retrieve("Ann Acme", context_format="xml")),
         "budgets": [(await g.retrieve("Ann Acme", budget_tokens=b)).context for b in (1, 7, 12, 21, 50, 100)],
         "stored": stored.properties,
         "structured": result.subgraph.relations[0].properties,
@@ -5086,6 +5234,29 @@ async def cut_decision_deletes():
     return out
 
 
+async def provider_capabilities(store):
+    class Provider:
+        async def generate(self, *, system, user, output):
+            fields = {"entities": [{"type": "Thing", "name": name} for name in ("Amber", "Birch")]}
+            return output.model_validate({name: fields.get(name, []) for name in output.model_fields})
+
+        async def embed(self, texts):
+            return [[1.0] for _ in texts]
+
+        async def rerank(self, query, texts):
+            return [1.0 if "Birch" in text else 0.0 for text in texts]
+
+    graph = SelfGraph(store, namespace="provider", provider=Provider(), seeds="embeddings")
+    inserted = await graph.insert.text("A note about two items.")
+    result = await graph.retrieve("signal", numbered=True)
+    return {
+        "extraction": inserted.tiers["extraction"],
+        "tiers": result.tiers,
+        "seeds": [seed.id for seed in result.seeds],
+        "evidence": [item.id for item in result.evidence],
+    }
+
+
 async def determinism():
     """Exercise scalar revisions, nested property rendering, numeric errors, and serialized key order.
 
@@ -5104,13 +5275,52 @@ async def determinism():
         async def extract(self, document):
             return Extraction.model_validate({"entities": []})
 
+    with patch("selfgraph.extraction.basic._nlp", return_value=None):
+        async with SelfGraph(
+            store=KuzuStore(""),
+            extraction="spacy",
+            schema={
+                "entities": [{"name": "Person"}, {"name": "Company"}],
+                "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"]}, "to": {"types": ["Company"]}}],
+            },
+        ) as feedback_graph:
+            empty = (await feedback_graph.retrieve("unmatched")).reason
+            person = await feedback_graph.entities.create("Ada", "Person")
+            company = await feedback_graph.entities.create("Acme", "Company")
+            reversed_relation = await feedback_graph.relations.create(company.id, "WORKS_AT", person.id)
+            preference = await feedback_graph.preferences.create(person.id, "employer", company.id)
+            decision = await feedback_graph.decisions.create("Pick")
+            removed = await feedback_graph.decisions.delete(decision.id)
+            bare = SelfGraph(store=feedback_graph.store, namespace="bare", extraction="spacy")
+            feedback = {
+                "empty": empty,
+                "unmatched": (await feedback_graph.retrieve("unmatched")).reason,
+                "search": (await feedback_graph.search("unmatched")).reason,
+                "matched": (await feedback_graph.retrieve("Ada")).reason,
+                "warnings": to_jsonable(reversed_relation.warnings),
+                "read_warnings": (await feedback_graph.relations.get(reversed_relation.id)).warnings,
+                "clean_warnings": [person.warnings, preference.warnings, decision.warnings, removed.warnings],
+                "tiers": bare.tiers,
+                "insert_tiers": (await bare.insert.text("Ada builds Engines.")).tiers,
+            }
+
     async with SelfGraph(store=KuzuStore(""), level="light") as graph:
         await graph.entities.create("Ada", "Person")
         await graph.entities.create("Engine", "Machine")
         await graph.entities.create("Props", "Thing", properties={"2": "two", "10": "ten"})
         props = {"nested": {"2": [True, 1.0, -0.0], "10": {"z": 1e-7, "a": 1.25}}, "flag": True}
         relation = await graph.relations.create("person:ada", "WORKED_ON", "machine:engine", properties=props)
-        context = (await graph.retrieve("Ada")).context
+        retrieved = await graph.retrieve("Ada")
+        context = retrieved.context
+        seed = retrieved.seeds[0]
+        entity = seed.entity
+        items = [
+            seed,
+            SearchHit(kind="entity", id=entity.id, score=1, entity=entity),
+            Neighbor(entity=entity, distance=1),
+            EntityMatch(entity=entity, score=1, matched="name"),
+            PathStep(entity=entity, relation=relation, direction="in"),
+        ]
         revisions = [relation.revision]
         for flag in [1, 1.0, False, 0, 0.0]:
             changed = await graph.relations.update(relation.id, set_properties={"flag": flag})
@@ -5132,6 +5342,18 @@ async def determinism():
         errors.append(
             await error_of(graph.preferences.create("person:ada", "choice", "machine:engine", strength=float(2**53)))
         )
+        pref = await graph.preferences.create("person:ada", "choice", "machine:engine", strength=0.5)
+        decision = await graph.decisions.create("Pick", summary="kept")
+        kept = [
+            (await graph.preferences.update(pref.id, strength=None, properties={"x": 1})).strength,
+            (await graph.relations.update(relation.id, event_time=None, set_properties={"x": 1})).properties["x"],
+            (await graph.decisions.update(decision.id, summary=None, title="Picked")).summary,
+        ]
+        cleared = [
+            (await graph.preferences.update(pref.id, clear=["strength"])).strength,
+            (await graph.relations.update(relation.id, clear=["x"])).properties.get("x"),
+            (await graph.decisions.update(decision.id, clear=["summary"])).summary,
+        ]
         parameter = await error_of(graph.store.run_cypher("RETURN $x AS x", {"x": {"𐀀": [], "\ue000": {}}}))
         embedder = Embedder()
         embedded = SelfGraph(store=graph.store, level="light", embedder=embedder)
@@ -5145,9 +5367,13 @@ async def determinism():
             await passages.insert.text(text, source_id=source)
         passage_scores = [hit.score for hit in (await passages.search("chargeCard", kinds=["passage"])).hits]
         return {
+            "resource_verbs": [kept, cleared],
+            "write_feedback": feedback,
+            "result_entities": [item.entity.id for item in items],
             "context": context,
             "embedding_seeds": [[seed.id, seed.score] for seed in scores],
             "embedding_texts": embedder.texts,
+            "provider": await provider_capabilities(graph.store),
             "passage_scores": passage_scores,
             "revisions": revisions,
             "errors": errors,

@@ -52,11 +52,11 @@ async def main() -> None:
         await graph.insert.facts(
             {
                 "entities": [
-                    {"id": "person:jane", "type": "Person", "name": "Jane Doe"},
-                    {"id": "company:acme", "type": "Company", "name": "Acme"},
+                    {"type": "Person", "name": "Jane Doe"},
+                    {"type": "Company", "name": "Acme"},
                 ],
                 "relations": [
-                    {"from_entity": "person:jane", "type": "WORKS_AT", "to_entity": "company:acme"},
+                    {"from_entity": "person:jane-doe", "type": "WORKS_AT", "to_entity": "company:acme"},
                 ],
             }
         )
@@ -66,6 +66,9 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+These entities derive the ids `person:jane-doe` and `company:acme` from their
+`type` and `name`. See [Ids](https://github.com/hydra-db/selfgraph/blob/main/docs/resources.md#ids) for the id contract and explicit ids.
 
 With an LLM and a server:
 
@@ -90,7 +93,7 @@ Every capability is a ladder of tiers, and `level` sets them all. The default, `
 | Capability | `light` | `balanced` (default) | `max` |
 |------------|---------|----------------------|-------|
 | Extraction | regex | spaCy, else regex | LLM |
-| Entity resolution | derived ids | name and alias match | LLM-confirmed |
+| Entity resolution | `exact` | `default` | `llm` |
 | Contradictions | warn on schema limits | warn on schema limits | LLM-judged, no schema needed |
 | Retrieval seeds | BM25 | BM25 plus schema synonyms | plus embeddings, with your embedder |
 | Traversal | BFS | BFS | PageRank |
@@ -111,10 +114,16 @@ See [tiers](https://github.com/hydra-db/selfgraph/blob/main/docs/tiers.md).
 
 ## Facts that change
 
-A newer fact can retire an older one. Declare the rule in a schema, or let an LLM judge it with no schema:
+A newer fact can retire an older one. Set `from.max_count: 1` on `WORKS_AT` in the schema
+to keep one employer per person with `supersede`:
 
 ```python
-graph = SelfGraph(store=store, llm=llm, contradiction="llm")
+schema = {
+    "relations": [
+        {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}},
+    ],
+}
+graph = SelfGraph(store=store, schema=schema, contradiction="supersede")
 await graph.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01")
 await graph.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2022-01-01")
 
@@ -122,7 +131,7 @@ await graph.retrieve("where does Ann work")  # Globex
 await graph.retrieve("where does Ann work", as_of="2021-06-01")  # Acme
 ```
 
-Nothing is deleted. The retired relation keeps its history and records what replaced it. See [contradictions](https://github.com/hydra-db/selfgraph/blob/main/docs/schema.md#contradictions). `graph.diff(since, until)` lists what the graph stored between two known times: relations added, revised, retired, and certified, preference versions, decision writes, merges and unmerges, and source versions ([changes between known times](https://github.com/hydra-db/selfgraph/blob/main/docs/retrieval.md#changes-between-known-times)).
+The retired relation keeps its history and records what replaced it. Run the [supersede lesson](https://github.com/hydra-db/selfgraph/blob/main/docs/tutorial/index.md#supersede-an-older-fact) to create the entities and run the full example. See [contradictions](https://github.com/hydra-db/selfgraph/blob/main/docs/schema.md#contradictions). `graph.diff(since, until)` lists what the graph stored between two known times: relations added, revised, retired, and certified, preference versions, decision writes, merges and unmerges, and source versions ([changes between known times](https://github.com/hydra-db/selfgraph/blob/main/docs/retrieval.md#changes-between-known-times)).
 
 ## Ontology
 
@@ -192,17 +201,7 @@ selfgraph --store neo4j --uri bolt://localhost:7687 retrieve "who runs Acme" --c
 
 ## Documentation
 
-- [Install](https://github.com/hydra-db/selfgraph/blob/main/docs/install.md) and [quickstart](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md)
-- [Inserting](https://github.com/hydra-db/selfgraph/blob/main/docs/inserting.md): text, facts, keeping a folder in sync, LLM setup, custom prompts
-- [Tiers](https://github.com/hydra-db/selfgraph/blob/main/docs/tiers.md): the `level` preset and the cost cap
-- [Schema](https://github.com/hydra-db/selfgraph/blob/main/docs/schema.md): types, validation, contradictions, Neo4j interop, Ossie export
-- [Ontology](https://github.com/hydra-db/selfgraph/blob/main/docs/ontology.md): terms, synonyms, grounding a question, drafts from table metadata
-- [Entity resolution](https://github.com/hydra-db/selfgraph/blob/main/docs/resolution.md): merging duplicates
-- [Resources](https://github.com/hydra-db/selfgraph/blob/main/docs/resources.md): entities, relations, preferences, decisions, ids
-- [Code](https://github.com/hydra-db/selfgraph/blob/main/docs/code.md): indexing a codebase, call resolution, and its accuracy
-- [Retrieval](https://github.com/hydra-db/selfgraph/blob/main/docs/retrieval.md) and [maintenance](https://github.com/hydra-db/selfgraph/blob/main/docs/maintenance.md)
-- [Answering safely](https://github.com/hydra-db/selfgraph/blob/main/docs/trust.md): readiness, answerability, hubs, certified facts
-- [Backends](https://github.com/hydra-db/selfgraph/blob/main/docs/backends.md), [CLI](https://github.com/hydra-db/selfgraph/blob/main/docs/cli.md), [MCP](https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md), [errors](https://github.com/hydra-db/selfgraph/blob/main/docs/errors.md), [TypeScript](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md)
+Start with the [documentation index](https://github.com/hydra-db/selfgraph/blob/main/docs/index.md) for concepts, the hands-on tutorial, and API reference for both SDKs.
 
 ## Contributing
 

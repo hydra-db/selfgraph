@@ -17,7 +17,8 @@ const SYSTEM =
   "a liking that became a dislike. Facts that can hold together, such as knowing several people, are not " +
   "contradicted. When unsure, list nothing.";
 
-const Verdict = z.object({ retired: z.array(z.number().int()).default([]) });
+export const Verdict = z.object({ retired: z.array(z.number().int()).default([]) });
+export type Verdict = z.output<typeof Verdict>;
 
 /**
  * Render one fact for the judge.

@@ -234,6 +234,7 @@ export function uniqueNs(prefix: string): string {
 export function storedEntity(fields: Pick<Entity, "id" | "type" | "name"> & Partial<Entity>): Entity {
   const at = new Date("2024-01-01T00:00:00Z");
   return {
+    warnings: [],
     aliases: [],
     external_ids: {},
     properties: {},

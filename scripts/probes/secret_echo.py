@@ -145,6 +145,76 @@ async def _mcp(store_kind, uri, password):
     return text
 
 
+async def _postgres(password):
+    """Open the postgres store with a marker password in its URI on every entry point and capture the failures.
+
+    @param password (str): the marker password.
+    @return (list[tuple[str, str]]): (path, captured text) per entry point.
+    """
+    from urllib.parse import quote
+
+    import selfgraph.mcp.server as srv
+    from selfgraph.cli import main
+    from selfgraph.runtime import GraphSettings, build_graph
+    from selfgraph.stores.pg_hydradb import PgHydraDBStore
+
+    uri = f"postgresql://reader:{quote(password, safe='')}@127.0.0.1:1/app"
+    settings = GraphSettings(store="postgres", uri=uri, database="work")
+    calls = [
+        ("api.direct", lambda: selfgraph_call(PgHydraDBStore(uri, graph="work"))),
+        ("api.settings", lambda: build_graph(settings).entities.get("person:1")),
+        ("mcp", lambda: _postgres_mcp(srv, settings)),
+    ]
+    out = [("cli", await asyncio.to_thread(_postgres_cli, main, uri))]
+    for path, call in calls:
+        buffer = io.StringIO()
+        try:
+            with redirect_stdout(buffer), redirect_stderr(buffer):
+                await call()
+        except Exception as exc:  # noqa: BLE001
+            buffer.write(_chain_text(exc))
+        out.append((path, buffer.getvalue()))
+    return out
+
+
+def _postgres_cli(main, uri):
+    """Run the CLI against the dead postgres store and capture both streams.
+
+    @param main (Callable): the CLI entry point.
+    @param uri (str): the URI with the marker password.
+    @return (str): stdout and stderr.
+    """
+    stdout, stderr = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) for _ in range(2))
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        main(["--store", "postgres", "--uri", uri, "--database", "work", "entity", "get", "person:1"])
+    return _text(stdout) + _text(stderr)
+
+
+def selfgraph_call(store):
+    """Read one entity through a graph over a store.
+
+    @param store (Any): the store.
+    @return (Awaitable): the read.
+    """
+    import selfgraph
+
+    return selfgraph.SelfGraph(store=store).entities.get("person:1")
+
+
+async def _postgres_mcp(srv, settings):
+    """Configure the MCP server for the postgres store and call one tool.
+
+    @param srv (module): the MCP server module.
+    @param settings (GraphSettings): the settings.
+    @return (Any): the tool result, an error payload.
+    """
+    try:
+        await srv.configure(settings)
+        print(await srv.get_entity(id="person:1"))
+    finally:
+        await srv.close()
+
+
 async def run(store_kind):
     """Run every entry point for every marker password and collect any leaks.
 
@@ -154,11 +224,14 @@ async def run(store_kind):
     leaks = []
     for password in PASSWORDS:
         token = password[password.index("TOKEN") : password.index("END") + 3]
+        if store_kind == "postgres":
+            leaks += [(path, password, token) for path, text in await _postgres(password) if token in text]
+            continue
         checks = [
             ("api.direct", await _api_direct(store_kind, DEAD_URI, password)),
             ("api.settings", await _api_settings(store_kind, DEAD_URI, password, embed=False)),
             ("api.uri_embedded", await _api_settings(store_kind, DEAD_URI, password, embed=True)),
-            ("cli", _cli(store_kind, DEAD_URI, password)),
+            ("cli", await asyncio.to_thread(_cli, store_kind, DEAD_URI, password)),
             ("mcp", await _mcp(store_kind, DEAD_URI, password)),
         ]
         for path, text in checks:
@@ -174,10 +247,12 @@ def main(argv=None):
     @return (int): 0 when nothing leaked, 1 otherwise.
     """
     parser = argparse.ArgumentParser(description="Force connection failures with a marker password and grep for it.")
-    parser.add_argument("--store", default="neo4j", choices=["neo4j", "hydradb", "cypher"], help="bolt store kind")
+    stores = ["neo4j", "hydradb", "cypher", "postgres"]
+    parser.add_argument("--store", default="neo4j", choices=stores, help="store kind")
     args = parser.parse_args(argv)
     leaks = asyncio.run(run(args.store))
-    print(f"secret-echo scan: store {args.store}, {len(PASSWORDS)} passwords, 5 paths each")
+    paths = 4 if args.store == "postgres" else 5
+    print(f"secret-echo scan: store {args.store}, {len(PASSWORDS)} passwords, {paths} paths each")
     print("       target is a dead port (127.0.0.1:1); no real server is contacted")
     if leaks:
         for path, password, token in leaks:

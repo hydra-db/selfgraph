@@ -32,7 +32,7 @@ interface DraftRelation {
  * @param name (string): the name, such as sales.invoice_lines or InvoiceLines.
  * @return (string[]): the words.
  */
-function words(name: string): string[] {
+export function words(name: string): string[] {
   return Array.from(spaced(name.slice(name.lastIndexOf(".") + 1)).matchAll(WORD), (m) => lower(m[0]));
 }
 

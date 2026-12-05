@@ -25,6 +25,7 @@ __all__ = [
     "merge_hook",
     "plan_hooks",
     "plan_install",
+    "install_llm",
     "server_command",
 ]
 
@@ -65,6 +66,7 @@ class Change:
     shown: str
     text: str | None
     changed: bool
+    files: Mapping[str, str] | None = None
 
 
 HYDRADB_INSTALL_WARNING = "HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server."
@@ -92,19 +94,28 @@ def _secret(settings: Mapping[str, str]) -> str | None:
     return next((key for key, value in settings.items() if key in _SECRETS or mask_uri(value) != value), None)
 
 
-def _skill_text() -> str:
-    """Read the SKILL.md shipped with the package, or the repository copy in a source checkout.
+def _skill_files() -> dict[str, str]:
+    """Read the packaged skill directory. @return (dict[str, str]): relative paths and text."""
 
-    @return (str): the skill text.
-    """
-    for path in (resources.files("selfgraph") / "SKILL.md", Path(__file__).resolve().parents[2] / "SKILL.md"):
-        if path.is_file():
-            return path.read_text(encoding="utf-8")
-    raise ValidationError("SKILL.md is missing from this install; reinstall selfgraph")
+    def collect(root, prefix=""):
+        return {
+            key: value
+            for path in sorted(root.iterdir(), key=lambda p: p.name)
+            for key, value in (
+                collect(path, prefix + path.name + "/").items()
+                if path.is_dir()
+                else [(prefix + path.name, path.read_text(encoding="utf-8"))]
+            )
+        }
+
+    for path in (resources.files("selfgraph") / "skill", Path(__file__).resolve().parents[2] / "skill"):
+        if (path / "SKILL.md").is_file():
+            return collect(path)
+    raise ValidationError("skill directory is missing from this install; reinstall selfgraph")
 
 
 def _merge(text: str | None, key: str, entry: Mapping[str, Any] | None, shown: str) -> str | None:
-    """Set or remove the selfgraph server in a JSON config, keeping every other key.
+    """Merge or remove the selfgraph server in a JSON config, preserving its existing environment.
 
     @param text (str | None): the file's text, or None when it does not exist.
     @param key (str): the object that holds the servers, such as mcpServers.
@@ -128,7 +139,16 @@ def _merge(text: str | None, key: str, entry: Mapping[str, Any] | None, shown: s
             return text
         del servers[_SERVER]
     else:
-        data[key] = {**(servers or {}), _SERVER: dict(entry)}
+        previous = (servers or {}).get(_SERVER)
+        if previous is None:
+            previous = {}
+        if not isinstance(previous, dict) or not isinstance(previous.get("env", {}), dict):
+            raise ValidationError(f"cannot update {shown!r}: selfgraph and its env must be objects")
+        merged = {**previous, **entry}
+        env = {**previous.get("env", {}), **entry.get("env", {})}
+        if env:
+            merged["env"] = env
+        data[key] = {**(servers or {}), _SERVER: merged}
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
@@ -314,6 +334,32 @@ def _merge_toml(text: str | None, entry: Mapping[str, Any] | None, shown: str) -
             n = blocks.pop()[0]
         blocks.append((n, end))
     block = None if entry is None else _toml_block(entry)
+    preserved = []
+    for index, (first, parts) in enumerate(headers):
+        if entry is None or parts != [*_TOML_TABLE, "env"]:
+            continue
+        end = headers[index + 1][0] if index + 1 < len(headers) else len(lines)
+        while end > first + 1 and quiet[end - 1]:
+            end -= 1
+        n = first + 1
+        while n < end:
+            start = n
+            key = _toml_key(lines[n], len(lines[n]) - len(lines[n].lstrip()))
+            state = {"string": None, "depth": 0}
+            if key is not None:
+                _scan_value(lines[n], key[1] + 1, state)
+                while (state["string"] or state["depth"]) and n + 1 < end:
+                    n += 1
+                    _scan_value(lines[n], 0, state)
+            if key is None or key[0][0] not in entry.get("env", {}):
+                preserved.extend(lines[start : n + 1])
+            n += 1
+    if preserved and block is not None:
+        header = f"[{'.'.join(_TOML_TABLE)}.env]\n"
+        if header in block:
+            block = block.replace(header, header + "".join(preserved), 1)
+        else:
+            block += "\n" + header + "".join(preserved)
     if not blocks:
         if block is None:
             return text
@@ -387,6 +433,7 @@ def plan_install(
     settings: Mapping[str, str],
     cwd: Path,
     home: Path,
+    existing_only: bool = False,
 ) -> list[Change]:
     """Work out every file install would write or remove, reading them all before anything is written.
 
@@ -398,6 +445,7 @@ def plan_install(
     @param settings (Mapping[str, str]): the settings given as flags, written to the entry's env as SELFGRAPH_*.
     @param cwd (Path): the project folder.
     @param home (Path): the user's home folder.
+    @param existing_only (bool): update only entries that already hold this server.
     @return (list[Change]): one change per file, in output order.
     """
     secret = _secret(settings)
@@ -408,10 +456,23 @@ def plan_install(
         if user and "user" not in agent.files:
             raise ValidationError(f"{name} has no user-level config; run install {name} without --global")
         scope = "project" if not user and "project" in agent.files else "user"
+        if existing_only:
+            old = _read(roots[scope] / agent.files[scope], agent.files[scope])
+            if agent.key:
+                data = parse_json(old or "{}")
+                if not isinstance(data, dict) or not isinstance(data.get(agent.key, {}), dict):
+                    raise ValidationError(f"cannot update {agent.files[scope]!r}: server config must be an object")
+                present = _SERVER in data.get(agent.key, {})
+            else:
+                headers, _ = _toml_layout((old or "").splitlines(keepends=True), agent.files[scope])
+                present = any(tuple(parts[:2]) == _TOML_TABLE for _, parts in headers)
+            if not present:
+                continue
         if secret and scope == "project" and not remove:
             raise ValidationError(
                 f"--{secret.replace('_', '-')} holds a credential and {agent.files[scope]} may be committed; pass "
-                f"--global to write the user config, or add SELFGRAPH_{secret.upper()} to the entry's env by hand",
+                "--global to write the user config, or keep the credential in the agent's environment",
+                code="credential_in_project",
                 field=secret,
             )
         entry: dict[str, Any] | None = None
@@ -424,19 +485,76 @@ def plan_install(
             path = roots[scope] / rel
             shown = rel if scope == "project" else f"~/{rel}"
             old = _read(path, shown)
+            files = None
             if rel != _SKILL:
                 new = _merge(old, agent.key, entry, shown) if agent.key else _merge_toml(old, entry, shown)
             elif remove:
                 new = None
+                files = {}
             else:
-                new = _skill_text()
+                files = _skill_files()
+                new = files["SKILL.md"]
             if old is not None or new is not None:
-                changes.append(Change(name, path, shown, new, new != old))
+                changed = new != old or any(
+                    _read(path.parent / key, shown) != value for key, value in (files or {}).items()
+                )
+                changes.append(Change(name, path, shown, new, changed, files))
     return changes
 
 
+def _diff(change: Change) -> list[str]:
+    """Diff a planned file. @param change (Change): plan. @return (list[str]): redacted unified diff."""
+    old_text, new_text = _read(change.path, change.shown) or "", change.text or ""
+    old = old_text.removesuffix("\n").split("\n") if old_text else []
+    new = new_text.removesuffix("\n").split("\n") if new_text else []
+    start, a, b = 0, len(old), len(new)
+    while start < min(a, b) and old[start] == new[start]:
+        start += 1
+    while a > start and b > start and old[a - 1] == new[b - 1]:
+        a -= 1
+        b -= 1
+    if a == b == start:
+        if old_text == new_text:
+            return []
+        start = max(0, start - 1)
+
+    def quoted(match):
+        try:
+            value = json.loads(match[0])
+        except ValueError:
+            return match[0]
+        masked = mask_uri(value)
+        return json.dumps(masked, ensure_ascii=False) if masked != value else match[0]
+
+    def pair(match):
+        try:
+            key = json.loads(match[1])
+        except ValueError:
+            return match[0]
+        return match[1] + match[2] + '"***"' if re.search(r"(?i)(auth|password|token|api_key)$", key) else match[0]
+
+    def mask(line):
+        token = r'"(?:\\.|[^"\\])*"'
+        line = re.sub(f"({token})(\\s*[:=]\\s*)({token})", pair, line)
+        line = re.sub(token, quoted, line)
+        line = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@", r"\1***@", line)
+        value = token + r"|'[^']*'|[^\s,}\]]+"
+        pattern = r"(?i)((?:auth|password|token|api_key)[\"']?\s*[:=]\s*)(" + value + ")"
+        return re.sub(pattern, r'\1"***"', line)
+
+    return [
+        f"--- a/{change.shown}",
+        f"+++ b/{change.shown}",
+        f"@@ -{start + (a > start)},{a - start} +{start + (b > start)},{b - start} @@",
+        *["-" + mask(line) for line in old[start:a]],
+        *(["\\ No newline at end of file"] if a == len(old) and old_text and not old_text.endswith("\n") else []),
+        *["+" + mask(line) for line in new[start:b]],
+        *(["\\ No newline at end of file"] if b == len(new) and new_text and not new_text.endswith("\n") else []),
+    ]
+
+
 def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
-    """Write or remove each changed file, and describe every file in one line.
+    """Write changed files, or print redacted unified diffs for a dry run.
 
     @param changes (Sequence[Change]): the planned changes.
     @param dry_run (bool): describe the changes without writing anything.
@@ -448,9 +566,21 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
         if dry_run and c.changed:
             verb = f"would {'remove' if c.text is None else 'write'}"
         lines.append(f"{c.agent}: {verb} {c.shown}")
+        if dry_run and c.changed:
+            lines.extend(_diff(c))
         if dry_run or not c.changed:
             continue
-        if c.text is None:
+        if c.files is not None:
+            if c.text is None:
+                shutil.rmtree(c.path.parent)
+            else:
+                for rel, text in c.files.items():
+                    target = c.path.parent / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(text, encoding="utf-8")
+                    if rel.startswith("scripts/"):
+                        target.chmod(target.stat().st_mode | 0o111)
+        elif c.text is None:
             c.path.unlink()
             if not any(c.path.parent.iterdir()):
                 c.path.parent.rmdir()
@@ -574,3 +704,15 @@ def apply_hooks(changes: Sequence[Change]) -> list[str]:
         c.path.write_bytes(c.text.encode("utf-8"))
         c.path.chmod(c.path.stat().st_mode | 0o111)
     return lines
+
+
+def install_llm() -> None:
+    """Install the LLM extra into this interpreter. @return (None): nothing."""
+    uv = shutil.which("uv")
+    command = [uv, "pip", "install", "--python", sys.executable] if uv else [sys.executable, "-m", "pip", "install"]
+    try:
+        subprocess.run([*command, "selfgraph[llm]"], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        raise ValidationError(
+            "could not install the LLM extra; check the package installer and retry", code="missing_package"
+        ) from None

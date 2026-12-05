@@ -270,7 +270,10 @@ function suite(spec: StoreSpec) {
     const counts = { ...NO_DELETES };
     for (const eid of ["temp:x", "temp:y"]) {
       const removed = await one.entities.delete(eid);
-      for (const key of Object.keys(counts) as Array<keyof typeof counts>) counts[key] += removed[key];
+      expect(removed.warnings).toEqual([]);
+      for (const key of Object.keys(counts) as Array<keyof typeof counts>) {
+        if (key !== "warnings") counts[key] += removed[key];
+      }
     }
     const batched = open();
     await cascading(batched);
@@ -287,6 +290,7 @@ function suite(spec: StoreSpec) {
     expect(logged).toEqual([expect.stringMatching(/^info: pruned 2 entities and 2 relations/)]);
     expect(done.deleted).toEqual(counts);
     expect(counts).toEqual({
+      warnings: [],
       deleted_entities: 2,
       deleted_relation_versions: 3,
       deleted_decisions: 1,

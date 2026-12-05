@@ -66,7 +66,7 @@ describe("read-only MCP server", () => {
 
   it("lists only the reads, refuses writes as unknown tools, and says it is read-only", async () => {
     const full = await connect(null);
-    expect((await full.listTools()).tools).toHaveLength(55);
+    expect((await full.listTools()).tools).toHaveLength(57);
     expect(full.getInstructions()).toBe(INSTRUCTIONS);
     await full.close();
     const client = await connect("true");

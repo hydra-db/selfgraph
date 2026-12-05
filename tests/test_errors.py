@@ -23,7 +23,9 @@ from selfgraph import (
     SelfGraph,
     StoreError,
     TransientError,
+    ValidationError,
 )
+from selfgraph._install import plan_install
 from selfgraph._serde import decode_entity
 from selfgraph.cli import main
 from selfgraph.errors import (
@@ -43,6 +45,7 @@ from selfgraph.models import as_input
 from selfgraph.resolution import ResolutionDecision
 from selfgraph.runtime import GraphSettings, check_settings, settings_from_env
 from selfgraph.stores.kuzu import _kuzu_error
+from selfgraph.stores.pg_hydradb import PgHydraDBStore
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOCS = (ROOT / "docs" / "errors.md").read_text()
@@ -282,9 +285,21 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     closed_store = HydraDBStore(CLOSED_PORT, auth="token")
     run(closed_store.close())
     hydradb, no_token = HydraDBStore(CLOSED_PORT, auth="token"), HydraDBStore(CLOSED_PORT)
+    postgres = PgHydraDBStore("postgresql://reader:pw@127.0.0.1:1/app", graph="work")
+    denied = type("PostgresError", (Exception,), {"sqlstate": "42501"})("permission denied for table people")
     llm = LLMConfig(provider="openai", model="gpt-4o-mini")
     strict = {"schema": {"entities": [{"name": "Person"}]}, "schema_mode": "strict"}
     triggers = {
+        "credential_in_project": lambda: plan_install(
+            ["cursor"],
+            user=False,
+            remove=False,
+            command="selfgraph",
+            args=["mcp"],
+            settings={"llm_api_key": "private-key"},
+            cwd=tmp_path,
+            home=tmp_path,
+        ),
         "invalid_argument": lambda: g.entities.list(limit=0),
         "unknown_key": lambda: Extraction(entities=[{"name": "A", "type": "Person", "bogus": 1}]),
         "invalid_setting": lambda: check_settings(GraphSettings(store="bogus")),
@@ -334,6 +349,9 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "store_auth_failed": lambda: _raise(no_token._error(DriverError("Neo.ClientError.Security.Unauthorized", ""))),
         "database_not_found": lambda: _raise(hydradb._error(DriverError("", "database does not exist"))),
         "wrong_engine": lambda: _raise(hydradb._error(DriverError("", "unsupported protocol version"))),
+        "read_only_store": lambda: postgres.upsert_node("n", "Entity", "x", {}),
+        "unsupported_read": lambda: postgres.count_nodes_by_ns("Entity"),
+        "graph_unavailable": lambda: _raise(postgres._error(denied)),
         "write_too_large": lambda: hydradb.upsert_node("n", "Entity", "x", {"id": "x", "blob": "x" * 3_000_000}),
         "write_conflict": lambda: _raise(hydradb._error(DriverError("", "transaction conflict"))),
         "store_busy": lambda: _busy_falkordb(monkeypatch).run_cypher("RETURN 1"),
@@ -540,3 +558,14 @@ def test_actionable_error_hints(code, hint):
     assert exc.hint == hint
     assert exc.to_dict()["hint"] == hint
     assert "\n" not in hint
+
+
+def test_a_postgres_password_in_the_uri_query_stays_out_of_errors():
+    store = PgHydraDBStore("postgresql://127.0.0.1:1/app?user=reader&password=s3cr%23et", graph="work")
+    refused = store._error(ConnectionRefusedError(errno.ECONNREFUSED, "refused"))
+    rejected = store._error(type("PgError", (Exception,), {"sqlstate": "28P01"})("password s3cr#et and s3cr%23et"))
+    assert str(refused) == "cannot reach Postgres at 'postgresql://127.0.0.1:1/app': connection refused"
+    assert (rejected.code, str(rejected)) == ("store_auth_failed", "Postgres rejected the login: password *** and ***")
+    with pytest.raises(ValidationError, match="unencoded character") as raw:
+        PgHydraDBStore("postgresql://reader:sec/ret@db/app", graph="work")
+    assert "sec/ret" not in str(raw.value)
