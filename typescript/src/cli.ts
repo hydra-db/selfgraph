@@ -14,6 +14,7 @@ import { checkCitations } from "./citations.js";
 import { SelfGraph } from "./client.js";
 import { SKIPPED_NAMES } from "./code/files.js";
 import { remoteName } from "./code/remote.js";
+import { CONTEXT_FORMATS, type ContextFormat } from "./context.js";
 import { DIAGRAM_FORMATS, type DiagramFormat, neighborsDot, neighborsMermaid } from "./diagram.js";
 import { diffTimeline, diffTimelineView } from "./diff.js";
 import { internalError, NotFoundError, SelfGraphError, surfaceHint, ValidationError, WARNING_HINTS } from "./errors.js";
@@ -1552,6 +1553,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--as-of <iso>", `read the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `read only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .option("--skip-hubs", "do not walk through entities with 50 or more relations")
+    .option("--context-format <name>", `context format: ${CONTEXT_FORMATS.join(", ")}`, "prompt")
     .option("--context-only", "print only the context text, not the JSON result")
     .option("--numbered", "number each context record and list them in evidence")
     .action((words, o, cmd) =>
@@ -1569,6 +1571,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           skip_hubs: o.skipHubs === true,
           numbered: o.numbered === true,
           rerank: o.rerank,
+          context_format: o.contextFormat as ContextFormat,
         });
         return o.contextOnly ? new Text(result.context) : result;
       }),

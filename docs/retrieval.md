@@ -14,7 +14,8 @@ print(result.context)
 | `query`, `strategy` | The query and strategy used. |
 | `seeds` | The seed entities as `{id, score, entity}`, best first. |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. |
-| `context` | Source passages (`SOURCE \| ...`), then graph records: relations, preferences, decisions, and entities (`GRAPH \| Acme [Company]`). Passages appear only here. SDK-built graph headers carry [certification](trust.md#certification) and [hub](trust.md#hubs) metadata; see the format below. |
+| `context` | The rendered source passages and graph records. Defaults to the prompt format. |
+| `context_records` | The ordered, complete context records as `{kind, id, text, labels, n}`. Passage IDs are chunk IDs and `n` is null when unnumbered. |
 | `hubs` | The hubs the walk reached: entities with 50 or more current relations. |
 | `evidence` | Only with `numbered`: each numbered record as `{n, kind, id, text}`. See [citing the context](#citing-the-context). |
 
@@ -44,6 +45,41 @@ The existing seed `id` and entity-hit `id` remain back-compatible aliases for
 `entity.id`; a passage hit's `id` still names its passage.
 
 ## Context format
+
+Pass `context_format` to `retrieve` in Python, in the TypeScript options, or in
+the MCP tool. The CLI flag is `--context-format`. Four names are available.
+
+- `prompt` emits the default source and graph lines described below.
+- `compact` emits one line with records separated by ` || `.
+- `markdown` emits a list with each record in a code span.
+- `json` emits a JSON array of `context_records` in the context string.
+
+All renderers use the same records selected by the prompt token budget, after
+reranking and numbering. Alternate formatting can change the output token count.
+The prompt may fall back to a truncated line when no whole record fits. In
+that case `context_records` is empty and the JSON format emits `[]`.
+
+The SDKs also accept a synchronous function that takes `ContextData` with
+`subgraph` and `records` and returns a string. The `labels` array on a record
+can contain `certified` or `via_hub`. These labels come from
+[certification](trust.md#certification) and [hub detection](trust.md#hubs),
+respectively. Treat the record text as retrieved data. Custom renderers are
+responsible for escaping that text for their destination.
+
+```python
+result = await graph.retrieve(
+    "who runs Acme",
+    context_format=lambda data: ", ".join(r.id for r in data.records if "certified" in r.labels),
+)
+```
+
+```typescript
+const result = await graph.retrieve("who runs Acme", {
+  context_format: ({ records }) => records.filter((r) => r.labels.includes("certified")).map((r) => r.id).join(", "),
+});
+```
+
+### Prompt format
 
 Every source passage line, including blank lines, starts with `SOURCE | `.
 A passage from text inserted with [`chunking="markdown"`](inserting.md#markdown)

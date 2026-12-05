@@ -3905,8 +3905,17 @@ async function contextBoundary(graph: SelfGraph): Promise<unknown> {
   for (const budget of [1, 7, 12, 21, 50, 100]) {
     budgets.push((await g.retrieve("Ann Acme", { budget_tokens: budget })).context);
   }
+  const rendered: Record<string, unknown> = {};
+  for (const format of ["prompt", "compact", "markdown", "json"] as const) {
+    const alternate = await g.retrieve("Ann Acme", { budget_tokens: 4000, numbered: 4, context_format: format });
+    rendered[format] = [alternate.context, alternate.context_records, alternate.evidence];
+  }
+  const custom = await g.retrieve("Ann Acme", { context_format: ({ records }) => records[1]!.labels.join(",") });
   return {
     context: result.context,
+    rendered,
+    custom: custom.context,
+    invalid_format: await errorOf(() => g.retrieve("Ann Acme", { context_format: "xml" as never })),
     budgets,
     stored: stored!.properties,
     structured: result.subgraph.relations[0]!.properties,

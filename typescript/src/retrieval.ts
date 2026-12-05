@@ -1,11 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type GraphAccess, rerankTier, seedTier } from "./access.js";
 import { loadTokenizer } from "./chunking.js";
+import {
+  type ContextFormat,
+  type ContextRenderer,
+  promptLine,
+  renderContext,
+  validateContextFormat,
+} from "./context.js";
 import { NotFoundError, ValidationError } from "./errors.js";
 import { canonicalEntityId, contentHash, normalizeRelType, normalizeText, profileId, wordRuns } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
 import { loads } from "./internal/json.js";
-import { contextPayload } from "./internal/payload.js";
 import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso } from "./internal/time.js";
 import { WORD_CLASS } from "./internal/unicode.js";
@@ -23,7 +29,8 @@ import {
 import { scanEntities, scanRelations } from "./maintenance.js";
 import type {
   AnswerabilityReport,
-  ContextEvidence,
+  ContextLabel,
+  ContextRecord,
   DateTimeInput,
   DecisionTrace,
   Entity,
@@ -1230,8 +1237,6 @@ function displayName(e: Entity): string {
   return e.placeholder ? e.id : e.name;
 }
 
-type ContextLine = [kind: ContextEvidence["kind"], id: string, header: string, text: string];
-
 /**
  * Score texts by relevance to the query with a reranking tier.
  *
@@ -1276,24 +1281,24 @@ async function rerankScores(graph: GraphAccess, tier: string, query: string, tex
  * @param graph (GraphAccess): the graph, with its embedder or reranker.
  * @param tier (string): "lexical", "embeddings", or "custom".
  * @param query (string): the query, or the seed entities' names and aliases.
- * @param records (ContextLine[]): each record's kind, id, header, and text, passages first.
- * @return (ContextLine[]): the records, passages still first, best first, ties in their given order.
+ * @param records (ContextRecord[]): the candidate context records, passages first.
+ * @return (ContextRecord[]): the records, passages still first, best first, ties in their given order.
  */
 async function rerankRecords(
   graph: GraphAccess,
   tier: string,
   query: string,
-  records: ContextLine[],
-): Promise<ContextLine[]> {
-  const texts = records.map(([, , , text]) => text);
+  records: ContextRecord[],
+): Promise<ContextRecord[]> {
+  const texts = records.map((record) => record.text);
   const scores = await rerankScores(graph, tier, query, texts);
-  const section = (i: number): number => (records[i]![0] === "passage" ? 0 : 1);
+  const section = (i: number): number => (records[i]!.kind === "passage" ? 0 : 1);
   const order = records.map((_, i) => i).sort((a, b) => section(a) - section(b) || scores[b]! - scores[a]!);
   return order.map((i) => records[i]!);
 }
 
 /**
- * Fill the token budget with passages, then relations, preferences, decisions, and entities, nearest first.
+ * Select ordered context records under the prompt token budget.
  *
  * @param passages (Iterable<string>): the ranked source passages.
  * @param subgraph (Subgraph): the collected entities, relations, preferences, and decisions.
@@ -1301,36 +1306,34 @@ async function rerankRecords(
  * @param dist (Map<string, number>): entity id to hop distance from the seeds.
  * @param budgetTokens (number): the token budget; the first line that does not fit ends the context, and a first line that does not fit is cut to the budget.
  * @param countTokens ((text: string) => number): the token counter.
- * @param hubs (ReadonlySet<string>): hub entity ids; a relation line through one is marked "(via hub)".
- * @param evidence (ContextEvidence[] | null): when given, number each record that fits in its header ("#n") and append it here; a passage's id is left empty for the caller to fill.
- * @param start (number): the number of the first record.
- * @param rerank (((records: ContextLine[]) => Promise<ContextLine[]>) | null): reorders the records, as [kind, id, header, text], before the budget and the numbering; null keeps them.
- * @return (string): the context text. Certified relations come first among equally close ones and are marked "[certified]". A placeholder gets no line of its own.
+ * @param hubs (ReadonlySet<string>): non-seed hub entity ids to mark on relations.
+ * @param start (number): the first citation number, or 0 to leave the records unnumbered.
+ * @param rerank (((records: ContextRecord[]) => Promise<ContextRecord[]>) | null): reorders the records before the budget and numbering.
+ * @return ([string, ContextRecord[]]): the budgeted prompt and its complete records.
  */
 async function assemble(
-  passages: Iterable<string>,
+  passages: ReadonlyMap<string, string>,
   subgraph: Subgraph,
   names: Map<string, string>,
   dist: Map<string, number>,
   budgetTokens: number,
   countTokens: (text: string) => number,
-  hubs: ReadonlySet<string> = new Set(),
-  evidence: ContextEvidence[] | null = null,
-  start = 1,
-  rerank: ((records: ContextLine[]) => Promise<ContextLine[]>) | null = null,
-): Promise<string> {
+  hubs: ReadonlySet<string>,
+  start: number,
+  rerank: ((records: ContextRecord[]) => Promise<ContextRecord[]>) | null,
+): Promise<[string, ContextRecord[]]> {
   const { entities, relations, preferences, decisions } = subgraph;
   const nameOf = (id: string): string => names.get(id) ?? id;
   const lines: string[] = [];
+  const selected: ContextRecord[] = [];
   let first: string | null = null;
   let used = 0;
   let rounding = 0;
   let boundary = 0;
   let full = false;
-  const add = (payload: string, cap: number, kind: ContextEvidence["kind"], id = "", header = "GRAPH"): boolean => {
-    const n = evidence === null ? null : start + evidence.length;
-    if (n !== null) header += ` #${n}`;
-    const line = kind === "passage" ? contextPayload(payload, header) : `${header} | ${contextPayload(payload)}`;
+  const add = (record: ContextRecord, cap: number): boolean => {
+    const n = start ? start + selected.length : null;
+    const line = promptLine(record, n);
     if (first === null) {
       first = line;
       rounding = countTokens("");
@@ -1343,7 +1346,8 @@ async function assemble(
       return false;
     }
     lines.push(line);
-    if (evidence !== null && n !== null) evidence.push({ n, kind, id, text: payload });
+    record.n = n;
+    selected.push(record);
     used += cost;
     const delta = countTokens(`${line}\n`) - plain;
     boundary = rounding ? Math.max(rounding, delta) : delta;
@@ -1351,7 +1355,13 @@ async function assemble(
   };
 
   const passageCap = Math.floor((budgetTokens * PASSAGE_BUDGET_PERCENT) / 100);
-  let records: ContextLine[] = [...passages].map((p) => ["passage", "", "SOURCE", p]);
+  const record = (
+    kind: ContextRecord["kind"],
+    id: string,
+    text: string,
+    labels: ContextLabel[] = [],
+  ): ContextRecord => ({ kind, id, text, labels, n: null });
+  let records = Array.from(passages, ([text, id]) => record("passage", id, text));
 
   const distOf = distanceIn(dist);
   const relRank = (r: Relation): [number, number, number, number] => {
@@ -1368,17 +1378,17 @@ async function assemble(
     let line = `${nameOf(r.from_entity)} -[${r.type}]-> ${nameOf(r.to_entity)}`;
     const props = formatProps(r.properties);
     if (props) line += ` ${props}`;
-    let header = "GRAPH";
-    if (r.certified_at !== null) header += " [certified]";
-    if (hubs.has(r.from_entity) || hubs.has(r.to_entity)) header += " (via hub)";
-    records.push(["relation", r.id, header, line]);
+    const labels: ContextLabel[] = [];
+    if (r.certified_at !== null) labels.push("certified");
+    if (hubs.has(r.from_entity) || hubs.has(r.to_entity)) labels.push("via_hub");
+    records.push(record("relation", r.id, line, labels));
   }
 
   for (const p of [...preferences].sort((a, b) => distOf(a.subject_entity) - distOf(b.subject_entity))) {
     const verb = preferenceEdgeType(p.stance).toLowerCase();
     let line = `${nameOf(p.subject_entity)} ${verb} ${nameOf(p.value_entity)} (${p.key})`;
     if (p.strength !== null) line += ` [strength ${pyFloatRepr(p.strength)}]`;
-    records.push(["preference", p.id, "GRAPH", line]);
+    records.push(record("preference", p.id, line));
   }
 
   for (const d of decisions) {
@@ -1386,20 +1396,21 @@ async function assemble(
     if (d.outcome_entity) parts.push(`outcome ${nameOf(d.outcome_entity)}`);
     if (d.alternative_entities.length) parts.push(`alternatives ${d.alternative_entities.map(nameOf).join(", ")}`);
     if (d.rationale) parts.push(`rationale ${d.rationale}`);
-    records.push(["decision", d.id, "GRAPH", parts.join("; ")]);
+    records.push(record("decision", d.id, parts.join("; ")));
   }
 
   for (const e of [...entities].sort((a, b) => distOf(a.id) - distOf(b.id))) {
-    if (!e.placeholder) records.push(["entity", e.id, "GRAPH", `${e.name} [${e.type}]`]);
+    if (!e.placeholder) records.push(record("entity", e.id, `${e.name} [${e.type}]`));
   }
   if (rerank !== null && records.length) records = await rerank(records);
   let cut = false;
-  for (const [kind, rid, header, payload] of records) {
-    if (kind === "passage") cut = cut || !add(payload, passageCap, kind, rid, header);
-    else if (!add(payload, budgetTokens, kind, rid, header)) break;
+  for (const item of records) {
+    if (item.kind === "passage") cut = cut || !add(item, passageCap);
+    else if (!add(item, budgetTokens)) break;
   }
 
-  return lines.length || first === null ? lines.join("\n") : truncate(first, budgetTokens, countTokens);
+  const prompt = lines.length || first === null ? lines.join("\n") : truncate(first, budgetTokens, countTokens);
+  return [prompt, selected];
 }
 
 /**
@@ -1437,6 +1448,7 @@ export interface RetrieveOptions {
   skip_hubs?: boolean;
   numbered?: boolean | number;
   rerank?: RerankTier | null;
+  context_format?: ContextFormat | ContextRenderer;
 }
 
 const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
@@ -1452,6 +1464,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
   skip_hubs: true,
   numbered: true,
   rerank: true,
+  context_format: true,
 });
 
 /**
@@ -1519,7 +1532,15 @@ export async function retrieve(
     if (value < least) throw new ValidationError(`${name} must be >= ${least}, got ${value}`, { field: name });
   }
   const opts = { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, numbered, rerank };
-  return flagsPartial(() => graph.read((store, ns) => run(graph, store, ns, query, opts)));
+  const { context_format: format = "prompt" } = options;
+  validateContextFormat(format);
+  const result = await flagsPartial(() => graph.read((store, ns) => run(graph, store, ns, query, opts)));
+  result.context = renderContext(
+    format,
+    { subgraph: result.subgraph, records: result.context_records },
+    result.context,
+  );
+  return result;
 }
 
 interface RunOptions {
@@ -1663,21 +1684,19 @@ async function run(
   hubs = new Set([...hubs].filter((h) => dist.has(h)));
   const seedSet = new Set(seedIds);
   const marked = new Set([...hubs].filter((h) => !seedSet.has(h)));
-  const cited: ContextEvidence[] | null = numbered ? [] : null;
-  const order = rerank === "off" ? null : (records: ContextLine[]) => rerankRecords(graph, rerank, topic, records);
-  const context = await assemble(
-    passages.keys(),
+  const order = rerank === "off" ? null : (records: ContextRecord[]) => rerankRecords(graph, rerank, topic, records);
+  const [context, records] = await assemble(
+    passages,
     subgraph,
     names,
     dist,
     budgetTokens,
     countTokens,
     marked,
-    cited,
     numbered,
     order,
   );
-  for (const record of cited ?? []) if (record.kind === "passage") record.id = passages.get(record.text)!;
+  const evidence = records.flatMap(({ n, kind, id, text }) => (n === null ? [] : [{ n, kind, id, text }]));
 
   const reason = context
     ? null
@@ -1693,7 +1712,8 @@ async function run(
     context,
     tiers: { seeds: seeded, traversal: strategy, rerank },
     hubs: [...hubs].sort(comparePy),
-    ...(cited === null ? {} : { evidence: cited }),
+    context_records: records,
+    ...(numbered ? { evidence } : {}),
   };
 }
 

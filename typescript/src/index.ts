@@ -19,6 +19,7 @@ export {
   type SuggestSchemaOptions,
 } from "./client.js";
 export type { Code, CodeIndexOptions } from "./code/index.js";
+export type { ContextFormat, ContextRenderer } from "./context.js";
 export { Verdict } from "./contradiction.js";
 export { neighborsDot, neighborsMermaid } from "./diagram.js";
 export { diffTimeline } from "./diff.js";
@@ -66,7 +67,10 @@ export {
   type CodeLimits,
   type CodeNotice,
   type CodeSkip,
+  type ContextData,
   type ContextEvidence,
+  type ContextLabel,
+  type ContextRecord,
   type CypherResult,
   type CypherRow,
   DateTimeInput,

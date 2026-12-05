@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, NoReturn, get_args
 
 from . import _ops
+from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, neighbors_dot, neighbors_mermaid
 from ._diff import timeline_view
 from ._install import AGENTS, apply_changes, apply_hooks, install_llm, plan_hooks, plan_install, server_command
@@ -263,6 +264,7 @@ async def _retrieve(graph, args):
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
         rerank=args.rerank,
+        context_format=args.context_format,
     )
     return _Text(result.context) if args.context_only else result
 
@@ -950,6 +952,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     rt.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     rt.add_argument("--skip-hubs", action="store_true", help="do not walk through entities with 50 or more relations")
+    rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
     rt.set_defaults(func=_retrieve)

@@ -12,9 +12,9 @@ from functools import partial, wraps
 from typing import TYPE_CHECKING
 
 from . import _ops
+from ._context import ContextFormat, ContextRenderer, prompt_line, render_context
 from ._maintenance import scan_entities, scan_relations
 from ._ops import AsOf, _paged
-from ._payload import context_payload
 from ._serde import (
     L_CHUNK,
     L_ENTITY,
@@ -35,7 +35,10 @@ from .extraction.chunking import count_tokens
 from .ids import _word_runs, content_hash, normalize_rel_type, normalize_text, profile_id
 from .models import (
     AnswerabilityReport,
+    ContextData,
     ContextEvidence,
+    ContextLabel,
+    ContextRecord,
     DecisionTrace,
     Entity,
     ImpactedEntity,
@@ -1198,22 +1201,22 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
     return scores
 
 
-async def _rerank(graph: SelfGraph, tier: str, query: str, records: list[tuple[str, ...]]) -> list[tuple[str, ...]]:
+async def _rerank(graph: SelfGraph, tier: str, query: str, records: list[ContextRecord]) -> list[ContextRecord]:
     """Reorder the passages among themselves and the graph records among themselves by relevance to the query.
 
     @param graph (SelfGraph): the open graph, with its embedder or reranker.
     @param tier (str): "lexical", "embeddings", or "custom".
     @param query (str): the query, or the seed entities' names and aliases.
-    @param records (list[tuple[str, ...]]): each record's kind, id, header, and text, passages first.
-    @return (list[tuple[str, ...]]): the records, passages still first, best first, ties in their given order.
+    @param records (list[ContextRecord]): the candidate context records, passages first.
+    @return (list[ContextRecord]): the records, passages still first, best first, ties in their given order.
     """
-    scores = await _rerank_scores(graph, tier, query, [record[-1] for record in records])
-    order = sorted(range(len(records)), key=lambda i: (records[i][0] != "passage", -scores[i]))
+    scores = await _rerank_scores(graph, tier, query, [record.text for record in records])
+    order = sorted(range(len(records)), key=lambda i: (records[i].kind != "passage", -scores[i]))
     return [records[i] for i in order]
 
 
 async def _assemble(
-    passages,
+    passages: dict[str, str],
     entities,
     relations,
     preferences,
@@ -1222,13 +1225,12 @@ async def _assemble(
     dist: dict[str, int],
     budget_tokens: int,
     hubs: Collection[str] = (),
-    evidence: list[ContextEvidence] | None = None,
-    start: int = 1,
-    rerank: Callable[[list[tuple[str, ...]]], Awaitable[list[tuple[str, ...]]]] | None = None,
-) -> str:
-    """Serialise passages and the subgraph into text for an LLM, under a token budget, nearest first.
+    start: int = 0,
+    rerank: Callable[[list[ContextRecord]], Awaitable[list[ContextRecord]]] | None = None,
+) -> tuple[str, list[ContextRecord]]:
+    """Select ordered context records under the prompt token budget.
 
-    @param passages (Iterable[str]): source passages to ground the answer, most relevant first.
+    @param passages (dict[str, str]): source passage texts and their chunk ids, most relevant first.
     @param entities (list[Entity]): the collected entities.
     @param relations (list[Relation]): the collected relations.
     @param preferences (list[Preference]): the collected preferences.
@@ -1237,30 +1239,23 @@ async def _assemble(
     @param dist (dict[str, int]): each entity's closeness rank to the query, lower first (hops, or PageRank rank).
     @param budget_tokens (int): the maximum estimated tokens to emit; the first line that does not fit ends the
         context, and a first line that does not fit is cut to the budget.
-    @param hubs (Collection[str]): hub entity ids; a relation line through one is marked "(via hub)".
-    @param evidence (list[ContextEvidence] | None): when given, number each record that fits in its header ("#n")
-        and append it here; a passage's id is left empty for the caller to fill.
-    @param start (int): the number of the first record.
-    @param rerank (Callable | None): reorders the records, as (kind, id, header, text), before the budget and the
-        numbering; None keeps them.
-    @return (str): the assembled context text. Certified relations come first among equally close ones and are
-        marked "[certified]". A placeholder gets no line of its own.
+    @param hubs (Collection[str]): non-seed hub entity ids to mark on relations.
+    @param start (int): the first citation number, or 0 to leave the records unnumbered.
+    @param rerank (Callable | None): reorders the records before the budget and numbering.
+    @return (tuple[str, list[ContextRecord]]): the budgeted prompt and its complete records.
     """
     lines: list[str] = []
+    selected: list[ContextRecord] = []
     first: list[str] = []
     used = 0
     rounding = 0
     boundary = 0
     full = False
 
-    def add(payload: str, cap: int, kind: str, rid: str = "", header: str = "GRAPH") -> bool:
+    def add(record: ContextRecord, cap: int) -> bool:
         nonlocal used, full, rounding, boundary
-        n = start + len(evidence) if evidence is not None else None
-        if n is not None:
-            header += f" #{n}"
-        line = (
-            context_payload(payload, header=header) if kind == "passage" else f"{header} | {context_payload(payload)}"
-        )
+        n = start + len(selected) if start else None
+        line = prompt_line(record, n)
         if not first:
             first.append(line)
             rounding = count_tokens("")
@@ -1272,15 +1267,15 @@ async def _assemble(
             full = cap >= budget_tokens
             return False
         lines.append(line)
-        if evidence is not None and n is not None:
-            evidence.append(ContextEvidence(n=n, kind=kind, id=rid, text=payload))
+        record.n = n
+        selected.append(record)
         used += cost
         delta = count_tokens(line + "\n") - plain
         boundary = max(rounding, delta) if rounding else delta
         return True
 
     passage_cap = budget_tokens * _PASSAGE_BUDGET_PERCENT // 100
-    records = [("passage", "", "SOURCE", p) for p in passages]
+    records = [ContextRecord(kind="passage", id=cid, text=text) for text, cid in passages.items()]
 
     far = len(dist) + 1
 
@@ -1294,12 +1289,12 @@ async def _assemble(
         props = _format_props(r.properties)
         if props:
             line += f" {props}"
-        header = "GRAPH"
+        labels: list[ContextLabel] = []
         if r.certified_at is not None:
-            header += " [certified]"
+            labels.append("certified")
         if r.from_entity in hubs or r.to_entity in hubs:
-            header += " (via hub)"
-        records.append(("relation", r.id, header, line))
+            labels.append("via_hub")
+        records.append(ContextRecord(kind="relation", id=r.id, text=line, labels=labels))
 
     for p in sorted(preferences, key=lambda p: dist.get(p.subject_entity, far)):
         verb = preference_edge_type(p.stance).lower()
@@ -1308,7 +1303,7 @@ async def _assemble(
         line = f"{subject} {verb} {value} ({p.key})"
         if p.strength is not None:
             line += f" [strength {p.strength}]"
-        records.append(("preference", p.id, "GRAPH", line))
+        records.append(ContextRecord(kind="preference", id=p.id, text=line))
 
     for d in decisions:
         parts = [f"Decision: {d.title}"]
@@ -1318,20 +1313,23 @@ async def _assemble(
             parts.append("alternatives " + ", ".join(names.get(a, a) for a in d.alternative_entities))
         if d.rationale:
             parts.append(f"rationale {d.rationale}")
-        records.append(("decision", d.id, "GRAPH", "; ".join(parts)))
+        records.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts)))
 
     entities = sorted(entities, key=lambda e: dist.get(e.id, far))
-    records.extend(("entity", e.id, "GRAPH", f"{e.name} [{e.type}]") for e in entities if not e.placeholder)
+    records.extend(
+        ContextRecord(kind="entity", id=e.id, text=f"{e.name} [{e.type}]") for e in entities if not e.placeholder
+    )
     if rerank is not None and records:
         records = await rerank(records)
     cut = False
-    for kind, rid, header, payload in records:
-        if kind == "passage":
-            cut = cut or not add(payload, passage_cap, kind, header=header)
-        elif not add(payload, budget_tokens, kind, rid, header):
+    for record in records:
+        if record.kind == "passage":
+            cut = cut or not add(record, passage_cap)
+        elif not add(record, budget_tokens):
             break
 
-    return "\n".join(lines) if lines or not first else _truncate(first[0], budget_tokens)
+    prompt = "\n".join(lines) if lines or not first else _truncate(first[0], budget_tokens)
+    return prompt, selected
 
 
 def _truncate(text: str, budget: int) -> str:
@@ -1406,6 +1404,7 @@ async def retrieve(
     skip_hubs: bool = False,
     numbered: int = 0,
     rerank: str = "off",
+    context_format: ContextFormat | ContextRenderer = "prompt",
 ) -> RetrievalResult:
     """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
 
@@ -1438,6 +1437,7 @@ async def retrieve(
     @param numbered (int): the number of the first context record, numbering each one and listing it in evidence,
         or 0 to leave the context unnumbered.
     @param rerank (str): the reranking tier: "off", "lexical", "embeddings", or "custom" for the graph's reranker.
+    @param context_format (ContextFormat | ContextRenderer): a named or caller-supplied renderer.
     @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
     """
     strategy = strategy.lower()
@@ -1509,9 +1509,8 @@ async def retrieve(
         preferences = [p for p in preferences if p.subject_entity in names and p.value_entity in names]
     hubs = {h for h in hubs if h in dist}
     marked = hubs - set(seed_ids)
-    evidence: list[ContextEvidence] | None = [] if numbered else None
     order = None if rerank == "off" else partial(_rerank, graph, rerank, topic)
-    context = await _assemble(
+    prompt, records = await _assemble(
         passages,
         entities,
         relations,
@@ -1521,13 +1520,16 @@ async def retrieve(
         dist,
         budget_tokens,
         marked,
-        evidence,
         numbered,
         order,
     )
-    for record in evidence or ():
-        if record.kind == "passage":
-            record.id = passages[record.text]
+    evidence = (
+        [ContextEvidence(n=r.n, kind=r.kind, id=r.id, text=r.text) for r in records if r.n is not None]
+        if numbered
+        else None
+    )
+    subgraph = Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions)
+    context = render_context(context_format, ContextData(subgraph=subgraph, records=records), prompt)
 
     _log.debug(
         "retrieve %r: %d seeds, %d entities, %d relations, %d passages",
@@ -1548,11 +1550,12 @@ async def retrieve(
         query=query or "",
         strategy=strategy,
         seeds=[RetrievalSeed(id=e.id, score=s, entity=e) for e, s in seeds_scored],
-        subgraph=Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions),
+        subgraph=subgraph,
         context=context,
         tiers={"seeds": seed_tier, "traversal": strategy, "rerank": rerank},
         hubs=sorted(hubs),
         evidence=evidence,
+        context_records=records,
     )
 
 

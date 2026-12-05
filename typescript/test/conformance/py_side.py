@@ -3881,8 +3881,16 @@ async def context_boundary(graph):
     assert sum(line.startswith("GRAPH [certified] | ") for line in result.context.splitlines()) == 1
     assert stored.properties == props
     assert result.subgraph.relations[0].properties == props
+    rendered = {}
+    for format in ("prompt", "compact", "markdown", "json"):
+        alternate = await g.retrieve("Ann Acme", budget_tokens=4000, numbered=4, context_format=format)
+        rendered[format] = to_jsonable([alternate.context, alternate.context_records, alternate.evidence])
+    custom = await g.retrieve("Ann Acme", context_format=lambda data: ",".join(data.records[1].labels))
     return {
         "context": result.context,
+        "rendered": rendered,
+        "custom": custom.context,
+        "invalid_format": await error_of(g.retrieve("Ann Acme", context_format="xml")),
         "budgets": [(await g.retrieve("Ann Acme", budget_tokens=b)).context for b in (1, 7, 12, 21, 50, 100)],
         "stored": stored.properties,
         "structured": result.subgraph.relations[0].properties,

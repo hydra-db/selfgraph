@@ -748,6 +748,21 @@ export interface ContextEvidence {
   text: string;
 }
 
+export type ContextLabel = "certified" | "via_hub";
+
+export interface ContextRecord {
+  kind: ContextEvidence["kind"];
+  id: string;
+  text: string;
+  labels: ContextLabel[];
+  n: number | null;
+}
+
+export interface ContextData {
+  subgraph: Subgraph;
+  records: ContextRecord[];
+}
+
 export interface RetrievalResult {
   reason: string | null;
   query: string;
@@ -758,6 +773,7 @@ export interface RetrievalResult {
   tiers: Record<string, string>;
   hubs: string[];
   evidence?: ContextEvidence[];
+  context_records: ContextRecord[];
   truncated?: boolean;
 }
 
