@@ -329,19 +329,75 @@ jobs:
           SELFGRAPH_TEST_PREBUILT: "1"
           SELFGRAPH_PY: python
 
+  postgres:
+    needs: [python-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["16", "17"]
+    env:
+      PG: ${{ matrix.pg }}
+      HYDRADB_REF: 58390740c6d7f0b2f572b5c0c0170ef59da4a3c5
+      SG_PG_HYDRADB_URI: postgresql://postgres:owner@127.0.0.1:5432/postgres
+      SELFGRAPH_TEST_STORES: kuzu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: extension
+        with:
+          path: ${{ runner.temp }}/pg-hydradb
+          key: pg-hydradb-${{ matrix.pg }}-${{ env.HYDRADB_REF }}-${{ hashFiles('.github/pg-hydradb/Dockerfile') }}
+      - if: steps.extension.outputs.cache-hit != 'true'
+        run: >-
+          docker build --build-arg "PG=$PG" --build-arg "HYDRADB_REF=$HYDRADB_REF"
+          --output "type=local,dest=$RUNNER_TEMP/pg-hydradb" .github/pg-hydradb
+      - run: |
+          docker create --name pg -e POSTGRES_PASSWORD=owner -p 5432:5432 "postgres:$PG-bookworm"
+          docker cp "$RUNNER_TEMP/pg-hydradb/lib/pg_hydradb.so" "pg:/usr/lib/postgresql/$PG/lib/"
+          docker cp "$RUNNER_TEMP/pg-hydradb/extension/." "pg:/usr/share/postgresql/$PG/extension/"
+          docker start pg
+          for i in $(seq 1 30); do docker exec pg pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 2; done
+          docker exec pg psql -U postgres -h 127.0.0.1 -c "SELECT version()"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+          prune-cache: false
+          cache-suffix: postgres
+          cache-dependency-glob: pyproject.toml
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+      - run: uv pip install --system "$(ls dist/*.whl)[dev,kuzu,postgres]"
+      - run: pytest tests/test_pg_hydradb_store.py -v -rs
+        env:
+          KUZU_PATH: ${{ runner.temp }}/selfgraph-kuzu
+      - uses: ./.github/actions/node-deps
+      - run: npx vitest run test/pgHydradbStore.test.ts
+        working-directory: typescript
+        env:
+          SELFGRAPH_TEST_PREBUILT: "1"
+
   backends:
     if: always()
-    needs: [backends-python, backends-typescript]
+    needs: [backends-python, backends-typescript, postgres]
     runs-on: ubuntu-slim
     strategy:
       fail-fast: false
       matrix:
         store: [neo4j, memgraph, falkordb]
     steps:
-      - run: test "$PYTHON_RESULT" = success && test "$TYPESCRIPT_RESULT" = success
+      - run: test "$PYTHON_RESULT" = success && test "$TYPESCRIPT_RESULT" = success && test "$POSTGRES_RESULT" = success
         env:
           PYTHON_RESULT: ${{ needs.backends-python.result }}
           TYPESCRIPT_RESULT: ${{ needs.backends-typescript.result }}
+          POSTGRES_RESULT: ${{ needs.postgres.result }}
 
   typescript:
     if: always()
