@@ -47,6 +47,10 @@ _OTHER_ENGINE_MARKERS = (*_PROTOCOL_MARKERS, "neo.clienterror.database.databasen
 _OTHER_ENGINE_HINT = f"; if this is Neo4j or Memgraph, {OTHER_ENGINE_HINT}"
 _NO_TOKEN = f"HydraDB needs a token: {TOKEN_HINT}"
 _LABEL_KEY = re.compile(r"[A-Za-z0-9_.-]+")
+_MIN_VERSION = (0, 5, 0)
+_SERVER_VERSION = re.compile(
+    r"(?:^| )SlateDBGraph/(([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$"
+)
 
 
 def _transient(lowered: str) -> bool:
@@ -468,11 +472,27 @@ class HydraDBStore(AutoCommitStore):
                 raise failure
 
     async def initialize(self) -> None:
-        """Check the server is reachable and accepts the credentials with one cheap read; nothing is created.
+        """Check connectivity, credentials, and the HydraDB version with one read.
 
-        @return (None): nothing; raises StoreError when the server cannot be reached or rejects the login.
+        @return (None): nothing; raises StoreError on a failed read or an unsupported version.
         """
-        await self._run("MATCH (n:_SgInit) RETURN count(*) AS n")
+        async with self._session() as session:
+            try:
+                result = await session.run("MATCH (n:_SgInit) RETURN count(*) AS n", {})
+                summary = await result.consume()
+            except Exception as exc:  # noqa: BLE001
+                raise self._error(exc) from exc
+        agent = summary.server.agent
+        version = _SERVER_VERSION.search(agent) if isinstance(agent, str) else None
+        if version is None:
+            return
+        numbers = (int(version[2]), int(version[3]), int(version[4]))
+        if numbers < _MIN_VERSION or (numbers == _MIN_VERSION and version[5]):
+            minimum = ".".join(map(str, _MIN_VERSION))
+            raise StoreError(
+                f"HydraDB {version[1]} is unsupported; SelfGraph requires HydraDB {minimum} or newer",
+                code="unsupported_store_version",
+            )
 
     async def close(self) -> None:
         """Close the driver and its connection pool; later calls fail with StoreError."""

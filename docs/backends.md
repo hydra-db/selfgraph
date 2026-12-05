@@ -11,7 +11,7 @@ Neo4jStore("bolt://localhost:7687", auth=("neo4j", "password"))
 CypherStore("bolt://localhost:7687", auth=("user", "password"))
 FalkorDBStore(host="localhost", port=6379)
 KuzuStore("graph.kuzu")
-HydraDBStore("bolt://127.0.0.1:17687", auth=("neo4j", "<token>"))
+HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"))
 ```
 
 | Store | Target | Extra |
@@ -44,8 +44,14 @@ Any other shape raises `ValidationError` when the store is built.
 (`connectionTimeout` and `connectionAcquisitionTimeout` in TypeScript). Pass your
 own driver settings to change them.
 
-**`HydraDBStore`** takes its token bare or in the second slot of a pair. Each
-node or edge row goes in one Bolt message, which HydraDB caps at 2 MiB, so a row
+**`HydraDBStore`** takes its token bare or in the second slot of a pair.
+See [Run HydraDB locally](quickstart.md#run-hydradb-locally) for the address
+and token setup. On initialization, a server that reports a HydraDB version
+below 0.5.0 raises [`unsupported_store_version`](errors.md#unsupported_store_version).
+If the server does not report a recognizable HydraDB version, the connection
+probe still runs.
+
+Each node or edge row goes in one Bolt message, which HydraDB caps at 2 MiB, so a row
 may take at most 2 MiB minus 64 KiB. A larger row raises `StoreError` before
 it is written. Batches are split to stay under the cap.
 
@@ -93,7 +99,7 @@ and the other `SELFGRAPH_*` variables. Every setting is validated when the graph
 is built.
 
 ```python
-SelfGraph.connect(store="hydradb", uri="bolt://127.0.0.1:17687", auth="neo4j:<token>")
+SelfGraph.connect(store="hydradb", uri="bolt://127.0.0.1:7687", auth="neo4j:<token>")
 SelfGraph.connect(store="kuzu", uri="graph.kuzu")
 SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:password")
 ```

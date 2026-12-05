@@ -2,13 +2,27 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable
 from datetime import datetime
-from typing import Any
+from typing import Literal, TypedDict
+
+from typing_extensions import Unpack
 
 from .. import _ops
-from ..models import DecisionTrace, DeleteResult, Page, Status, check_options
+from ..models import DecisionTrace, DeleteResult, Page, Status, _NoOptions, check_options
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Decisions"]
+
+
+class _DecisionUpdate(TypedDict, total=False):
+    title: str
+    steps: list[str]
+    actor_entity: str | None
+    summary: str | None
+    rationale: str | None
+    outcome_entity: str | None
+    alternative_entities: list[str]
+    status: Status
+    event_time: datetime | str | None
 
 
 class Decisions(Resource):
@@ -25,7 +39,7 @@ class Decisions(Resource):
         alternative_entities: Iterable[str] = (),
         status: Status = "completed",
         event_time: datetime | str | None = None,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> DecisionTrace:
         """Create a decision trace; fail if its id exists. Use content.upsert_facts for idempotent upserts.
 
@@ -82,7 +96,7 @@ class Decisions(Resource):
         status: Status | None = None,
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> Page[DecisionTrace]:
         """List matching records in id order.
 
@@ -100,7 +114,7 @@ class Decisions(Resource):
         actor_entity: str | None = None,
         status: Status | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> AsyncIterator[DecisionTrace]:
         """Yield every decision trace across pages, following the list cursor.
 
@@ -112,7 +126,27 @@ class Decisions(Resource):
         check_options("decisions.iterate", options, ["actor_entity", "status", "limit"])
         return paginate(self.list, actor_entity=actor_entity, status=status, limit=limit)
 
-    async def update(self, id: str, *, clear: Iterable[str] = (), **fields: Any) -> DecisionTrace:
+    async def update(
+        self,
+        id: str,
+        *,
+        clear: Iterable[
+            Literal[
+                "actor_entity", "summary", "rationale", "outcome_entity", "alternative_entities", "steps", "event_time"
+            ]
+        ] = (),
+        **fields: Unpack[_DecisionUpdate],
+    ) -> DecisionTrace:
+        """Update a trace while keeping omitted fields.
+
+        Args:
+            id: The trace id.
+            clear: Fields to reset to None or to an empty list.
+            **fields: Changes to the title, status, steps, or other trace fields.
+
+        Returns:
+            The updated trace.
+        """
         _ops._validate_own_id("decision", id)
         return await self._c._write(_ops.update_trace, id, clear=clear, **fields)
 

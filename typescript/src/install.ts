@@ -50,6 +50,8 @@ const AGENT_SPECS: Record<string, Agent> = {
 };
 
 export const AGENTS = Object.keys(AGENT_SPECS);
+export const HYDRADB_INSTALL_WARNING =
+  "HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server.";
 export const SERVER_COMMAND = "npx";
 export const SERVER_ARGS = ["-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk", "selfgraph", "mcp"];
 export const HOOK_COMMAND = ["npx", "--no", "@hydradb/selfgraph"];

@@ -4,10 +4,12 @@ from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
+from typing_extensions import Unpack
+
 from .. import _ops
 from .._serde import now
 from ..errors import NotFoundError
-from ..models import DeleteResult, Evidence, EvidenceInput, JsonValue, Page, Relation, check_options
+from ..models import DeleteResult, Evidence, EvidenceInput, JsonValue, Page, Relation, _NoOptions, check_options
 from ..schema import ContradictionMode, canonical_relation_type
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
@@ -27,7 +29,7 @@ class Relations(Resource):
         evidence: Iterable[EvidenceInput] = (),
         contradiction: ContradictionMode | None = None,
         placeholders: bool = False,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> Relation:
         """Create a relation; fail if its current id exists, except a retired relation is reasserted. Use
         content.upsert_facts for idempotent upserts.
@@ -82,7 +84,7 @@ class Relations(Resource):
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
         include_invalidated: bool = False,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> Page[Relation]:
         """List current relations, optionally filtered by endpoints and type.
 
@@ -118,7 +120,7 @@ class Relations(Resource):
         to_entity: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
         include_invalidated: bool = False,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> AsyncIterator[Relation]:
         """Yield every relation across pages, following the list cursor.
 
@@ -197,7 +199,7 @@ class Relations(Resource):
         )
 
     async def evidence(
-        self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Any
+        self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Unpack[_NoOptions]
     ) -> Page[Evidence]:
         """List the evidence records supporting a relation across all its versions.
 
@@ -210,7 +212,7 @@ class Relations(Resource):
         _ops._validate_own_id("relation", id)
         return await self._page(_ops.list_evidence, id, kind="relation", cursor=cursor, limit=limit)
 
-    async def versions(self, id: str, *, newest_first: bool = True, **options: Any) -> list[Relation]:
+    async def versions(self, id: str, *, newest_first: bool = True, **options: Unpack[_NoOptions]) -> list[Relation]:
         """List every version of a relation, retired ones included.
 
         @param id (str): the relation id.
@@ -226,7 +228,7 @@ class Relations(Resource):
             raise NotFoundError("Relation", id, namespace=self._c.namespace)
         return versions
 
-    async def certify(self, id: str, *, by: str, **options: Any) -> Relation:
+    async def certify(self, id: str, *, by: str, **options: Unpack[_NoOptions]) -> Relation:
         """Mark the current version of a relation as verified, in place, without a new version.
 
         A certified relation stays current when a supersede contradiction or insert.text(replace_source=True) would

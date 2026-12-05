@@ -69,16 +69,27 @@ import {
 } from "./validate.js";
 
 export interface InsertTextOptions {
+  /** Stable id of the source text belongs to. */
   source_id?: string | null;
+  /** Default event time for the extracted facts. */
   event_time?: DateTimeInput | null;
+  /** Extra properties to store on the source. */
   metadata?: JsonObject | null;
+  /** Domain guidance for this extraction. Defaults to the graph guidance. */
   instructions?: ExtractionInstructions | null;
+  /** Template overrides for this extraction. Defaults to the graph templates. */
   prompts?: ExtractionPrompts | null;
+  /** Schema for this insert. Defaults to the graph schema. */
   schema?: Schema | ParsedSchema | null;
+  /** How to handle facts outside the schema. Defaults to the graph mode. */
   schema_mode?: SchemaMode | null;
+  /** Entity matching policy for this insert. Defaults to the graph policy. */
   resolver?: EntityResolver | ResolverMode | null;
+  /** Conflict handling policy for this insert. Defaults to the graph policy. */
   contradiction?: ContradictionMode | null;
+  /** Retire facts that were stated only by earlier versions of this source. */
   replace_source?: boolean;
+  /** Split by token count or by heading. */
   chunking?: Chunking;
 }
 
@@ -467,9 +478,9 @@ export class Insert {
    * the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing deleted, still
    * visible to as_of), and the result's source_diff lists what was kept, added, and retired.
    *
-   * @param text (string): the text to extract from.
-   * @param options (InsertTextOptions): the source id, a default event time, source metadata, per-call instructions or prompts, replace_source, and chunking ("tokens", or "markdown" to split on headings and keep each chunk's section).
-   * @return (InsertResult): what was inserted, with source_diff when replace_source is set.
+   * @param text - Text to extract facts from.
+   * @param options - Source metadata, extraction and schema overrides, and replacement behavior.
+   * @returns The inserted facts and, for replacements, a source diff.
    */
   async text(text: string, options: InsertTextOptions = {}): Promise<InsertResult> {
     return traced(

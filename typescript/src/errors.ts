@@ -65,6 +65,7 @@ export const HINTS = {
     "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
   store_auth_failed:
     "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
+  unsupported_store_version: "Upgrade HydraDB to at least the version named in the error, then reconnect.",
   database_not_found:
     "The database named in the connection settings does not exist on the server. Correct the database name, or ask the user to create that database, then reconnect.",
   wrong_engine:

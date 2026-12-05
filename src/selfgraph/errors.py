@@ -57,6 +57,7 @@ ErrorCode = Literal[
     "store_unreachable",
     "store_locked",
     "store_auth_failed",
+    "unsupported_store_version",
     "database_not_found",
     "wrong_engine",
     "read_only_store",
@@ -202,6 +203,7 @@ HINTS: dict[ErrorCode, str] = {
         "`--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error "
         "reports."
     ),
+    "unsupported_store_version": ("Upgrade HydraDB to at least the version named in the error, then reconnect."),
     "database_not_found": (
         "The database named in the connection settings does not exist on the server. Correct the database "
         "name, or ask the user to create that database, then reconnect."

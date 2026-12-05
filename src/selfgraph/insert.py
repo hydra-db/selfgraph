@@ -5,6 +5,8 @@ from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from typing_extensions import Unpack
+
 from . import _ops
 from ._ops import _require_bool, _require_json_mapping, _require_optional_text, parse_time
 from ._serde import now
@@ -24,6 +26,7 @@ from .models import (
     SourceDiff,
     SyncedSource,
     SyncResult,
+    _NoOptions,
     as_input,
     check_options,
 )
@@ -64,7 +67,7 @@ class Insert:
         contradiction: ContradictionMode | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> InsertResult:
         """Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
 
@@ -72,11 +75,22 @@ class Insert:
         versions of the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing
         deleted, still visible to as_of), and the result's source_diff lists what was kept, added, and retired.
 
-        @param text (str): the text.
-        @param source_id (str | None): the stable id of the source the text comes from.
-        @param replace_source (bool): treat the text as a replacement of source_id's earlier versions.
-        @param chunking (Chunking): "tokens", or "markdown" to split on headings and keep each chunk's section.
-        @return (InsertResult): what was inserted, with source_diff when replace_source is set.
+        Args:
+            text: the text.
+            source_id: the stable id of the source the text comes from.
+            event_time: Default event time for the extracted facts.
+            metadata: Extra properties to store on the source.
+            instructions: Domain guidance for extraction, defaulting to the graph's guidance.
+            prompts: Extraction template overrides, defaulting to the graph's templates.
+            schema: The schema for this call, defaulting to the graph's schema.
+            schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
+            resolver: Entity matching policy, defaulting to the graph's policy.
+            contradiction: Conflict handling policy, defaulting to the graph's policy.
+            replace_source: treat the text as a replacement of source_id's earlier versions.
+            chunking: "tokens", or "markdown" to split on headings and keep each chunk's section.
+
+        Returns:
+            what was inserted, with source_diff when replace_source is set.
         """
         check_options(
             "insert.text",
@@ -169,7 +183,7 @@ class Insert:
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
         chunking: Chunking = "tokens",
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> SyncResult:
         """Sync a set of text sources into the graph, extracting only the sources whose text changed.
 
@@ -177,10 +191,19 @@ class Insert:
         write. Any other source goes through insert.text with replace_source. With remove_missing, every other source
         in the namespace is retired as replace_source would retire it (invalidated_at set, nothing deleted).
 
-        @param sources (Mapping[str, str | None]): each source id with its full text; None leaves that source as it is.
-        @param remove_missing (bool): retire the namespace's sources that sources does not name.
-        @param chunking (Chunking): how a changed source is chunked, as insert.text takes it.
-        @return (SyncResult): each source's status with its insert result or source diff, and every warning.
+        Args:
+            sources: each source id with its full text; None leaves that source as it is.
+            remove_missing: retire the namespace's sources that sources does not name.
+            instructions: Domain guidance for extraction, defaulting to the graph's guidance.
+            prompts: Extraction template overrides, defaulting to the graph's templates.
+            schema: The schema for this call, defaulting to the graph's schema.
+            schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
+            resolver: Entity matching policy, defaulting to the graph's policy.
+            contradiction: Conflict handling policy, defaulting to the graph's policy.
+            chunking: how a changed source is chunked, as insert.text takes it.
+
+        Returns:
+            each source's status with its insert result or source diff, and every warning.
         """
         check_options(
             "insert.sync",
@@ -265,7 +288,7 @@ class Insert:
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
         placeholders: bool = False,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> InsertResult:
         """Merge ready facts into the graph as idempotent upserts.
 
@@ -278,15 +301,20 @@ class Insert:
         placeholder entity instead of failing the batch, and each one is reported as a "placeholder_created"
         warning. A later insert or entities.create of an entity with that id fills it in.
 
-        @param facts (Extraction | Mapping[str, Any]): the facts to merge.
-        @param source_id (str | None): optional source id to attach as provenance.
-        @param event_time (datetime | str | None): the default event time (a datetime or ISO 8601 text) for
-            relations, preferences, and decisions that carry none of their own.
-        @param resolver (EntityResolver | ResolverMode | None): entity resolution for this call, else the graph's.
-        @param contradiction (ContradictionMode | None): how to handle a relation that breaks a schema max_count,
-            or None for the graph's mode.
-        @param placeholders (bool): store a placeholder for each entity reference the graph does not hold yet.
-        @return (InsertResult): the inserted entities, relations, preferences, decisions, and merges.
+        Args:
+            facts: the facts to merge.
+            source_id: optional source id to attach as provenance.
+            event_time: the default event time (a datetime or ISO 8601 text) for
+                relations, preferences, and decisions that carry none of their own.
+            schema: The schema for this call, defaulting to the graph's schema.
+            schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
+            resolver: entity resolution for this call, else the graph's.
+            contradiction: how to handle a relation that breaks a schema max_count,
+                or None for the graph's mode.
+            placeholders: store a placeholder for each entity reference the graph does not hold yet.
+
+        Returns:
+            the inserted entities, relations, preferences, decisions, and merges.
         """
         check_options(
             "insert.facts",

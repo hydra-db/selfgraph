@@ -67,3 +67,50 @@ To build the store and LLM config from settings or environment variables, use
 [From settings](backends.md#from-settings).
 
 Continue with [time-aware reads, superseding facts, and entity resolution](tutorial/index.md).
+
+## Run HydraDB locally
+
+Use HydraDB 0.5.0 or newer. Follow [Run a local node](https://github.com/hydra-db/hydradb/blob/v0.5.0/README.md#run-a-local-node)
+in the HydraDB repository to configure local storage and the token file, then
+start `cargo run --locked --features server-runtime --bin graph-node`.
+The example listens on Bolt at `127.0.0.1:7687`.
+
+In a second shell in the HydraDB checkout, export the token and connection settings.
+
+```bash
+export SELFGRAPH_STORE=hydradb
+export SELFGRAPH_URI=bolt://127.0.0.1:7687
+export SELFGRAPH_AUTH="$(cat .hydradb/auth-token)"
+```
+
+Install the Python SDK with `pip install selfgraph`. Save the snippet as
+`connect.py` and run `python connect.py`.
+
+```python
+import asyncio
+
+from selfgraph import SelfGraph
+
+
+async def main() -> None:
+    async with SelfGraph.from_env():
+        print("Connected to HydraDB")
+
+
+asyncio.run(main())
+```
+
+Install the TypeScript SDK with `npm install @hydradb/selfgraph`. Save the
+snippet as `connect.mjs` and run `node connect.mjs`.
+
+```javascript
+import { SelfGraph } from "@hydradb/selfgraph";
+
+const graph = SelfGraph.fromEnv();
+try {
+  await graph.initialize();
+  console.log("Connected to HydraDB");
+} finally {
+  await graph.close();
+}
+```

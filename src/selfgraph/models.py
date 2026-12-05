@@ -2,7 +2,7 @@ import json
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from types import UnionType
-from typing import Annotated, Any, ClassVar, Generic, Literal, TypeVar, Union, get_args, get_origin
+from typing import Annotated, Any, ClassVar, Generic, Literal, TypedDict, TypeVar, Union, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -199,6 +199,10 @@ def key_hint(key: str, valid: list[str], noun: str = "keys") -> str:
     if 0 < len(valid) <= _LISTED_KEYS:
         hint += f" (valid {noun}: {', '.join(valid)})"
     return hint
+
+
+class _NoOptions(TypedDict):
+    pass
 
 
 def check_options(method: str, given: Iterable[str], allowed: Iterable[str]) -> None:

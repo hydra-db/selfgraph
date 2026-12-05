@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import type { Driver } from "neo4j-driver";
 import { type Chunking, chunkMarkdown, loadTokenizer } from "../../src/chunking.js";
 import { exitCodeFor, kv } from "../../src/cli.js";
 import { assignIds, type FileFacts, fileFacts } from "../../src/code/facts.js";
@@ -67,6 +68,7 @@ import {
   FalkorDBStore,
   fromNeo4jOntology,
   fromTables,
+  HydraDBStore,
   ids,
   KuzuStore,
   Neo4jStore,
@@ -1920,6 +1922,26 @@ const FACTS_TYPE_CASES: unknown[] = [
 
 export const TEXT =
   "Grace Hopper joined Remington Rand. Grace Hopper wrote COBOL. Zoë Ångström met Ada Lovelace in 北京.";
+
+export async function hydradbVersions(): Promise<Array<object | string>> {
+  const fields = [];
+  for (const version of ["0.4.0", "0.5.0-rc.1", "0.5.0", "0.10.0", "unknown"]) {
+    const agent = `Neo4j/5.26.0 compatible - SlateDBGraph/${version}`;
+    const summary = { server: { agent }, counters: { updates: () => ({}) } };
+    const result = Object.assign(Promise.resolve({ summary, records: [] }), { keys: async () => [] });
+    const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: "token" });
+    const driver = (store as unknown as { driver: Driver }).driver;
+    await driver.close();
+    Object.assign(driver, {
+      verifyConnectivity: async () => undefined,
+      session: () => ({ run: () => result, close: async () => undefined }),
+      close: async () => undefined,
+    });
+    await using graph = new SelfGraph(store);
+    fields.push(await errorOf(() => graph.initialize()));
+  }
+  return fields;
+}
 
 /**
  * The exit code each error code gets, so both SDKs compare one table.
@@ -4190,7 +4212,7 @@ async function citations(graph: SelfGraph): Promise<unknown> {
     errors: [
       await errorOf(() => g.retrieve("Zoë", { numbered: 0 })),
       await errorOf(() => g.retrieve("Zoë", { numbered: "1" as never })),
-      await errorOf(() => g.checkCitations("x", [{ n: 1 }])),
+      await errorOf(() => g.checkCitations("x", [{ n: 1 }] as never)),
       await errorOf(() => g.checkCitations(null as never, [])),
     ],
   });
@@ -4220,6 +4242,7 @@ async function retrievalEntityIds(graph: SelfGraph): Promise<unknown> {
   const owns = (await g.relations.list({ type: "OWNS" })).items[0]!;
   await g.relations.certify(owns.id, { by: "sre" });
   await g.insert.text("Auth keeps sessions short.", { source_id: "note" });
+  const entityIds = ["Thing:Auth", "thing:auth"] as const;
   const shown = (result: RetrievalResult) => ({
     query: result.query,
     seeds: result.seeds,
@@ -4228,7 +4251,7 @@ async function retrievalEntityIds(graph: SelfGraph): Promise<unknown> {
   });
   return toJsonable({
     results: [
-      shown(await g.retrieve(null, { entity_ids: ["Thing:Auth", "thing:auth"], depth: 1 })),
+      shown(await g.retrieve(null, { entity_ids: entityIds, depth: 1 })),
       shown(await g.retrieve(null, { entity_ids: ["thing:h1", "thing:core"], k: 1, strategy: "ppr" })),
       shown(await g.retrieve(null, { entity_ids: ["thing:db"], as_of: "2025-01-01" })),
     ],

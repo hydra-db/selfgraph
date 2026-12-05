@@ -44,6 +44,11 @@ back to the regex pass. Install one:
 python -m spacy download en_core_web_sm
 ```
 
+For a HydraDB entry, set `SELFGRAPH_AUTH` in the environment of the process
+that launches the MCP server. If you keep the token in a private file, export
+it with `export SELFGRAPH_AUTH="$(cat ./path/to/token-file)"` before starting
+that process. See [Run HydraDB locally](quickstart.md#run-hydradb-locally).
+
 For TypeScript, run `npm install @hydradb/selfgraph`. See
 [TypeScript](typescript.md#install) for its optional packages.
 

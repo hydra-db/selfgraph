@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
 from functools import partial
-from typing import Any
+from typing import Any, Literal, TypedDict, overload
+
+from typing_extensions import Unpack
 
 from .. import _ops, resolution
 from .. import ids as _ids
@@ -17,12 +19,23 @@ from ..models import (
     MergeRecord,
     Page,
     UnmergeResult,
+    _NoOptions,
     check_options,
 )
 from ..schema import canonical_entity_ref, canonical_entity_type
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Entities"]
+
+
+class _EntityUpdate(TypedDict, total=False):
+    name: str
+    type: str
+    aliases: list[str]
+    external_ids: Mapping[str, str]
+    properties: Mapping[str, JsonValue] | None
+    remove_aliases: list[str]
+    remove_properties: list[str]
 
 
 class Entities(Resource):
@@ -35,21 +48,24 @@ class Entities(Resource):
         aliases: list[str] | None = None,
         external_ids: dict[str, str] | None = None,
         properties: dict[str, JsonValue] | None = None,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> Entity:
         """Create one entity; fail if its id exists, except a placeholder is filled. Use
         content.upsert_facts for idempotent upserts.
 
         A placeholder with the same id becomes this entity, keeping its relations.
 
-        @param name (str): the entity name.
-        @param type (str): the entity type; a schema alias becomes the schema's type name before the id is derived.
-        @param id (str | None): explicit id, else derived as type:name; a prefix naming the type's schema alias
-            becomes the schema type's id form.
-        @param aliases (list[str] | None): alternate names.
-        @param external_ids (dict[str, str] | None): external system ids.
-        @param properties (dict[str, JsonValue] | None): extra properties.
-        @return (Entity): the created entity.
+        Args:
+            name: the entity name.
+            type: the entity type; a schema alias becomes the schema's type name before the id is derived.
+            id: explicit id, else derived as type:name; a prefix naming the type's schema alias
+                becomes the schema type's id form.
+            aliases: alternate names.
+            external_ids: external system ids.
+            properties: extra properties.
+
+        Returns:
+            the created entity.
         """
         check_options("entities.create", options, ["id", "aliases", "external_ids", "properties"])
         schema = self._c.schema
@@ -69,6 +85,7 @@ class Entities(Resource):
         )
 
     async def get(self, id: str) -> Entity | None:
+        """Look up an entity by its id. Return None if the entity is absent."""
         return await _ops.get_entity(await self._c._reader(), self._c.namespace, id)
 
     async def list(
@@ -79,16 +96,19 @@ class Entities(Resource):
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
         placeholder: bool | None = None,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> Page[Entity]:
         """List entities, optionally filtered by type, exact name, and placeholder mark.
 
-        @param type (str | None): filter by type, ignoring letter case; with a schema, an alias matches its type.
-        @param name (str | None): filter by exact name.
-        @param cursor (str | None): the cursor from a previous page, or None to start.
-        @param limit (int): page size.
-        @param placeholder (bool | None): True for placeholders still waiting for their entity, False for the rest.
-        @return (Page[Entity]): entities ordered by id.
+        Args:
+            type: filter by type, ignoring letter case; with a schema, an alias matches its type.
+            name: filter by exact name.
+            cursor: the cursor from a previous page, or None to start.
+            limit: page size.
+            placeholder: True for placeholders still waiting for their entity, False for the rest.
+
+        Returns:
+            entities ordered by id.
         """
         check_options("entities.list", options, ["type", "name", "cursor", "limit", "placeholder"])
         canonical = partial(canonical_entity_type, schema=self._c.schema)
@@ -103,6 +123,22 @@ class Entities(Resource):
             placeholder=placeholder,
         )
 
+    @overload
+    async def find(
+        self, name: str, *, external_id: None = None, type: str | None = None, fuzzy: bool = False, limit: int = 10
+    ) -> list[EntityMatch]: ...
+
+    @overload
+    async def find(
+        self,
+        name: None = None,
+        *,
+        external_id: dict[str, str],
+        type: str | None = None,
+        fuzzy: Literal[False] = False,
+        limit: int = 10,
+    ) -> list[EntityMatch]: ...
+
     async def find(
         self,
         name: str | None = None,
@@ -111,18 +147,21 @@ class Entities(Resource):
         type: str | None = None,
         fuzzy: bool = False,
         limit: int = 10,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> list[EntityMatch]:
         """Look up the entities a name or an external id could mean, by the rules entity resolution merges with.
         See also graph.search for ranked relevance across entities and passages; this resolves identity by name, alias,
         or external id.
 
-        @param name (str | None): the name or alias, matched ignoring letter case; give this or external_id.
-        @param external_id (dict[str, str] | None): one {system: id} pair, matched exactly.
-        @param type (str | None): keep only this type, ignoring letter case; with a schema, an alias matches its type.
-        @param fuzzy (bool): also return names whose similarity reaches the default resolver threshold.
-        @param limit (int): the most matches to return.
-        @return (list[EntityMatch]): each entity with its score and whether its name, an alias, a similar name, or the
+        Args:
+            name: the name or alias, matched ignoring letter case; give this or external_id.
+            external_id: one {system: id} pair, matched exactly.
+            type: keep only this type, ignoring letter case; with a schema, an alias matches its type.
+            fuzzy: also return names whose similarity reaches the default resolver threshold.
+            limit: the most matches to return.
+
+        Returns:
+            each entity with its score and whether its name, an alias, a similar name, or the
             external id matched; highest score first, then by id.
         """
         check_options("entities.find", options, ["external_id", "type", "fuzzy", "limit"])
@@ -160,7 +199,7 @@ class Entities(Resource):
         )
 
     async def evidence(
-        self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Any
+        self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Unpack[_NoOptions]
     ) -> Page[Evidence]:
         """List the evidence records supporting an entity, one per source, version, chunk, and quote.
 
@@ -173,7 +212,7 @@ class Entities(Resource):
         return await self._page(_ops.list_evidence, id, kind="entity", cursor=cursor, limit=limit)
 
     async def merges(
-        self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Any
+        self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Unpack[_NoOptions]
     ) -> Page[MergeRecord]:
         """List the merge records of entities that entity resolution folded into this one.
 
@@ -210,20 +249,23 @@ class Entities(Resource):
         name: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
         placeholder: bool | None = None,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> AsyncIterator[Entity]:
         """Yield every entity across pages, following the list cursor.
 
-        @param type (str | None): filter by type, ignoring letter case; with a schema, an alias matches its type.
-        @param name (str | None): filter by exact name.
-        @param limit (int): the page size per fetch, not a cap; iteration yields every match.
-        @param placeholder (bool | None): True for placeholders still waiting for their entity, False for the rest.
-        @return (AsyncIterator[Entity]): every matching entity.
+        Args:
+            type: filter by type, ignoring letter case; with a schema, an alias matches its type.
+            name: filter by exact name.
+            limit: the page size per fetch, not a cap; iteration yields every match.
+            placeholder: True for placeholders still waiting for their entity, False for the rest.
+
+        Returns:
+            every matching entity.
         """
         check_options("entities.iterate", options, ["type", "name", "limit", "placeholder"])
         return paginate(self.list, type=type, name=name, limit=limit, placeholder=placeholder)
 
-    async def update(self, id: str, **fields: Any) -> Entity:
+    async def update(self, id: str, **fields: Unpack[_EntityUpdate]) -> Entity:
         """Update an entity's fields; scalars replace, collections merge.
 
         The type is part of the id, so a type change is limited to case or spacing that
@@ -238,9 +280,12 @@ class Entities(Resource):
         A type that differs only in case or spacing keeps the stored type; with a schema, a
         type naming a schema type or alias stores the schema's type name.
 
-        @param id (str): the entity id.
-        @param fields (Any): name, type, aliases, external_ids, properties, remove_aliases, remove_properties.
-        @return (Entity): the updated entity.
+        Args:
+            id: the entity id.
+            fields: name, type, aliases, external_ids, properties, remove_aliases, remove_properties.
+
+        Returns:
+            the updated entity.
         """
         self._canonical_type(fields)
         return await self._c._write(_ops.update_entity, id, **self._update_options(), **fields)
@@ -264,7 +309,7 @@ class Entities(Resource):
             return []
         return await self._c._write(_ops.update_entities, pairs, **self._update_options())
 
-    def _canonical_type(self, fields: dict[str, Any]) -> None:
+    def _canonical_type(self, fields: _EntityUpdate | dict[str, Any]) -> None:
         """Rewrite a type naming a schema type or alias in update fields to the schema's type name, in place.
 
         @param fields (dict[str, Any]): the update fields.

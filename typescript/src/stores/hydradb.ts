@@ -51,6 +51,9 @@ const PARALLEL = 32;
 const queuing = new AsyncLocalStorage<object>();
 const HANDSHAKE_RETRIES = 50;
 const HANDSHAKE_JITTER_MS = 25;
+const MIN_VERSION = [0, 5, 0] as const;
+const SERVER_VERSION =
+  /(?:^| )SlateDBGraph\/(([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$/;
 
 const jitter = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, Math.random() * HANDSHAKE_JITTER_MS));
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
@@ -417,7 +420,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   /**
    * A store for HydraDB over Bolt, using integer surrogate keys and auto-commit writes.
    *
-   * @param uri (string): the Bolt URI, e.g. bolt://127.0.0.1:17687.
+   * @param uri (string): the Bolt URI of the server.
    * @param options (HydraDBStoreOptions): auth as [user, token] or a driver token, the database (default "default"), and driver config.
    */
   constructor(uri: string, options: HydraDBStoreOptions = {}) {
@@ -620,16 +623,36 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Open a first pooled connection, retrying the split handshake with jitter, then check the server accepts the credentials with one cheap read; nothing is created.
+   * Check connectivity, credentials, and the HydraDB version with one read.
    */
   async initialize(): Promise<void> {
     this.requireOpen();
+    let agent: string | undefined;
     try {
       await withHandshakeRetry(() => this.driver.verifyConnectivity({ database: this.database }));
+      agent = await withHandshakeRetry(async () => {
+        const session = this.session();
+        try {
+          const { summary } = await session.run("MATCH (n:_SgInit) RETURN count(*) AS n");
+          return summary.server.agent;
+        } finally {
+          await session.close().catch(() => undefined);
+        }
+      });
     } catch (exc) {
+      if (exc instanceof SelfGraphError) throw exc;
       throw this.error(exc);
     }
-    await this._run("MATCH (n:_SgInit) RETURN count(*) AS n");
+    const version = typeof agent === "string" ? SERVER_VERSION.exec(agent) : null;
+    if (version === null) return;
+    const numbers = version.slice(2, 5).map(Number);
+    const firstDifference = MIN_VERSION.findIndex((minimum, index) => numbers[index] !== minimum);
+    if (firstDifference === -1 ? version[5] : numbers[firstDifference]! < MIN_VERSION[firstDifference]!) {
+      throw new StoreError(
+        `HydraDB ${version[1]} is unsupported; SelfGraph requires HydraDB ${MIN_VERSION.join(".")} or newer`,
+        { code: "unsupported_store_version" },
+      );
+    }
   }
 
   async close(): Promise<void> {

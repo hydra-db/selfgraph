@@ -42,9 +42,13 @@ export interface EntityListOptions {
 }
 
 export interface EntityFindOptions {
+  /** One external system and id pair. Use with a null name. */
   external_id?: Record<string, string> | null;
+  /** Restrict matches to this type or schema alias. */
   type?: string | null;
+  /** Include similar names as well as exact matches. */
   fuzzy?: boolean;
+  /** Maximum number of matches, ranked by score. */
   limit?: number;
 }
 

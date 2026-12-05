@@ -3,7 +3,9 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, Literal
+
+from typing_extensions import Unpack
 
 from .. import _maintenance as _m
 from .. import _ops, resolution
@@ -24,6 +26,7 @@ from ..models import (
     PruneResult,
     Relation,
     RenameTypeResult,
+    _NoOptions,
     check_options,
 )
 from ..schema import _relation_index, canonical_entity_type, canonical_relation_type
@@ -54,7 +57,12 @@ def _require_not_future(name: str, at: datetime, action: str) -> None:
 
 class Maintenance(Resource):
     async def decay(
-        self, *, half_life_days: float = 30, now: datetime | str | None = None, dry_run: bool = True, **options: Any
+        self,
+        *,
+        half_life_days: float = 30,
+        now: datetime | str | None = None,
+        dry_run: bool = True,
+        **options: Unpack[_NoOptions],
     ) -> DecayResult:
         """Score every entity and current relation by recency and frequency and store it as relevance.
 
@@ -119,7 +127,7 @@ class Maintenance(Resource):
         relation_types: list[str] | None = None,
         include_certified: bool = False,
         dry_run: bool = True,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> PruneResult:
         """Remove entities and current relations that are below a relevance or older than a time.
 
@@ -245,7 +253,7 @@ class Maintenance(Resource):
         )
         return result
 
-    async def dedupe_relations(self, *, dry_run: bool = True, **options: Any) -> DedupeResult:
+    async def dedupe_relations(self, *, dry_run: bool = True, **options: Unpack[_NoOptions]) -> DedupeResult:
         """Collapse parallel current relations with the same endpoints and type but different ids into one.
 
         The survivor of each group is the lowest id, whichever is newer, and only its version history is
@@ -319,7 +327,7 @@ class Maintenance(Resource):
         return result
 
     async def duplicate_entities(
-        self, *, type: str | None = None, threshold: float = 0.92, limit: int = 100, **options: Any
+        self, *, type: str | None = None, threshold: float = 0.92, limit: int = 100, **options: Unpack[_NoOptions]
     ) -> list[DuplicateEntityGroup]:
         """List groups of stored entities the default resolver would merge, without changing anything.
 
@@ -349,7 +357,13 @@ class Maintenance(Resource):
         )
 
     async def rename_type(
-        self, old: str, new: str, *, kind: str = "entity", dry_run: bool = True, **options: Any
+        self,
+        old: str,
+        new: str,
+        *,
+        kind: Literal["entity", "relation"] = "entity",
+        dry_run: bool = True,
+        **options: Unpack[_NoOptions],
     ) -> RenameTypeResult:
         """Rename an entity or relation type across stored data, moving what has it to the new type and id.
 
@@ -402,14 +416,14 @@ class Maintenance(Resource):
     async def migrate_attributes(
         self,
         type: str,
-        action: str,
+        action: Literal["rename", "drop", "default"],
         *,
         from_key: str | None = None,
         to_key: str | None = None,
         key: str | None = None,
         value: Any = None,
         dry_run: bool = True,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> MigrateAttributesResult:
         """Migrate keys. @param type (str): type. @return (MigrateAttributesResult): plan."""
         check_options("maintenance.migrateAttributes", options, ["from_key", "to_key", "key", "value", "dry_run"])

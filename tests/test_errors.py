@@ -8,6 +8,7 @@ import sys
 import types
 from decimal import InvalidOperation
 from typing import get_args
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers import DriverError, FakeLLM, error_links, new_graph, run, unique_ns
@@ -26,6 +27,7 @@ from selfgraph import (
 )
 from selfgraph._install import plan_install
 from selfgraph._serde import decode_entity
+from selfgraph.cli import main
 from selfgraph.errors import (
     HINTS,
     WARNING_HINTS,
@@ -37,10 +39,11 @@ from selfgraph.errors import (
     internal_error,
 )
 from selfgraph.llm.base import _fatal
+from selfgraph.mcp import server as mcp_server
 from selfgraph.mcp.server import run_cypher
 from selfgraph.models import as_input
 from selfgraph.resolution import ResolutionDecision
-from selfgraph.runtime import GraphSettings, check_settings
+from selfgraph.runtime import GraphSettings, check_settings, settings_from_env
 from selfgraph.stores.kuzu import _kuzu_error
 from selfgraph.stores.pg_hydradb import PgHydraDBStore
 
@@ -187,6 +190,57 @@ def _sections(start, end):
     return {m.group(1): " ".join(m.group(2).split()) for m in found}
 
 
+def _hydradb_server(monkeypatch, agent):
+    driver = MagicMock()
+    driver.close = AsyncMock()
+    result = MagicMock()
+    result.consume = AsyncMock(
+        return_value=types.SimpleNamespace(server=types.SimpleNamespace(agent=agent), counters=None)
+    )
+    driver.session.return_value.__aenter__.return_value.run = AsyncMock(return_value=result)
+    monkeypatch.setattr("selfgraph.stores.hydradb.bolt_driver", lambda *_args, **_kwargs: driver)
+    monkeypatch.setenv("SELFGRAPH_STORE", "hydradb")
+    monkeypatch.setenv("SELFGRAPH_URI", CLOSED_PORT)
+    monkeypatch.setenv("SELFGRAPH_AUTH", "local-test-token")
+
+
+def test_unsupported_hydradb_version_reaches_api_cli_and_mcp(monkeypatch, capsys):
+    _hydradb_server(monkeypatch, "Neo4j/5.26.0 compatible - SlateDBGraph/0.4.0")
+    message = "HydraDB 0.4.0 is unsupported; SelfGraph requires HydraDB 0.5.0 or newer"
+    code = "unsupported_store_version"
+    with pytest.raises(StoreError, match=re.escape(message)) as caught:
+        run(SelfGraph.from_env().initialize())
+    assert caught.value.code == code
+
+    assert main(["entity", "list"]) == 1
+    err = capsys.readouterr().err
+    assert f"error[{code}]: {message}" in err
+    assert caught.value.hint in err
+
+    async def call():
+        await mcp_server.configure(settings_from_env())
+        try:
+            return await mcp_server.build_server().call_tool("get_schema", {})
+        finally:
+            await mcp_server.configure()
+
+    result = run(call())
+    assert result.is_error
+    assert result.structured_content == {**caught.value.to_dict(), "tool": "get_schema"}
+
+
+def test_hydradb_quickstart_python_snippet(monkeypatch, capsys):
+    quickstart = (ROOT / "docs" / "quickstart.md").read_text().split("## Run HydraDB locally")[1]
+    snippet = quickstart.split("```python\n")[1].split("```")[0]
+    for version in ("0.5.0", "0.10.0", "0.5.0+build", "unknown"):
+        _hydradb_server(monkeypatch, f"Neo4j/5.26.0 compatible - SlateDBGraph/{version}")
+        exec(compile(snippet, "docs/quickstart.md", "exec"), {})
+        assert capsys.readouterr().out == "Connected to HydraDB\n"
+    _hydradb_server(monkeypatch, "Neo4j/5.26.0 compatible - SlateDBGraph/0.5.0-rc.1")
+    with pytest.raises(StoreError, match="0.5.0-rc.1"):
+        exec(compile(snippet, "docs/quickstart.md", "exec"), {})
+
+
 def test_every_code_is_documented_and_its_hint_is_the_first_paragraph_of_its_section():
     assert _sections("Codes", "Messages") == HINTS
     assert get_args(ErrorCode) == tuple(HINTS)
@@ -195,6 +249,9 @@ def test_every_code_is_documented_and_its_hint_is_the_first_paragraph_of_its_sec
 
 
 def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
+    with monkeypatch.context() as hydra:
+        _hydradb_server(hydra, "Neo4j/5.26.0 compatible - SlateDBGraph/0.4.0")
+        unsupported = _code(SelfGraph.from_env().initialize)
     g = new_graph(namespace=unique_ns("codes"))
     run(g.insert.facts(PEOPLE))
     run(g.entities.create("Augusta", "Person", aliases=["Augusta Ada"]))
@@ -208,7 +265,10 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     )
     merge_id, moved = merged.merges[0].id, merged.relations[0].id
     run(g.relations.certify(moved, by="test"))
-    codes = {"relation_certified": _code(lambda: g.entities.unmerge(merge_id))}
+    codes = {
+        "relation_certified": _code(lambda: g.entities.unmerge(merge_id)),
+        "unsupported_store_version": unsupported,
+    }
     run(g.relations.uncertify(moved))
     run(g.entities.unmerge(merge_id))
     schema = {"relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}]}

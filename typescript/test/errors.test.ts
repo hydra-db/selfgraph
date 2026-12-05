@@ -3,8 +3,12 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+
+import neo4j, { type Driver } from "neo4j-driver";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+
+import { main } from "../src/cli.js";
 import {
   connectionReason,
   escapeControls,
@@ -30,7 +34,7 @@ import {
 import { planInstall } from "../src/install.js";
 import { Lazy } from "../src/internal/lazy.js";
 import { buildLlmClient } from "../src/llm/index.js";
-import { TOOLS } from "../src/mcp.js";
+import { callTool, configure, TOOLS } from "../src/mcp.js";
 import { parseOrThrow } from "../src/models.js";
 import { checkSettings, settingsFromEnv } from "../src/runtime.js";
 import { decodeEntity } from "../src/serde.js";
@@ -95,6 +99,79 @@ function sections(start: string, end: string): Record<string, string> {
   return Object.fromEntries([...found].map((m) => [m[1]!, m[2]!.split(/\s+/).join(" ").trim()]));
 }
 
+function stubHydraDB(server: { agent: string }) {
+  const summary = { server, counters: { updates: () => ({}) } };
+  const result = Object.assign(Promise.resolve({ summary, records: [] }), { keys: async () => [] });
+  const driver = {
+    verifyConnectivity: async () => undefined,
+    session: () => ({ run: () => result, close: async () => undefined }),
+    close: async () => undefined,
+  } as unknown as Driver;
+  return vi.spyOn(neo4j, "driver").mockReturnValue(driver);
+}
+
+const HYDRA_SETTINGS = { store: "hydradb", uri: CLOSED_PORT, auth: "local-test-token" };
+
+it("surfaces an unsupported HydraDB version through the API, CLI, and MCP", async () => {
+  const driver = stubHydraDB({ agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.4.0" });
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const message = "HydraDB 0.4.0 is unsupported; SelfGraph requires HydraDB 0.5.0 or newer";
+  const code = "unsupported_store_version";
+  try {
+    const graph = SelfGraph.connect(HYDRA_SETTINGS);
+    await expect(graph.initialize()).rejects.toMatchObject({ code, message });
+    await graph.close();
+    const flags = ["--store", "hydradb", "--uri", CLOSED_PORT, "--auth", HYDRA_SETTINGS.auth];
+    expect(await main([...flags, "entity", "list"])).toBe(1);
+    const diagnostic = stderr.mock.calls.flat().join("");
+    expect(diagnostic).toContain(`error[${code}]: ${message}`);
+    expect(diagnostic).toContain(errorLinks(code).hint);
+    await configure(settingsFromEnv(HYDRA_SETTINGS));
+    expect(await callTool("get_schema", {})).toEqual({
+      isError: true,
+      result: expect.objectContaining({
+        ...errorLinks(code),
+        error: message,
+        code,
+        tool: "get_schema",
+        retryable: false,
+      }),
+    });
+  } finally {
+    await configure();
+    stderr.mockRestore();
+    driver.mockRestore();
+  }
+});
+
+it("runs the HydraDB quickstart TypeScript snippet", async () => {
+  const quickstart = readFileSync(new URL("../../docs/quickstart.md", import.meta.url), "utf8");
+  const snippet = quickstart.split("## Run HydraDB locally")[1]!.split("```javascript\n")[1]!.split("```")[0]!;
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const run = new AsyncFunction("SelfGraph", snippet.replace('import { SelfGraph } from "@hydradb/selfgraph";', ""));
+  vi.stubEnv("SELFGRAPH_STORE", "hydradb");
+  vi.stubEnv("SELFGRAPH_URI", CLOSED_PORT);
+  vi.stubEnv("SELFGRAPH_AUTH", HYDRA_SETTINGS.auth);
+  const server = { agent: "Neo4j/5.26.0" };
+  const driver = stubHydraDB(server);
+  try {
+    await run(SelfGraph);
+    for (const version of ["0.5.0", "0.10.0", "0.5.0+build", "unknown"]) {
+      server.agent = `Neo4j/5.26.0 compatible - SlateDBGraph/${version}`;
+      await run(SelfGraph);
+    }
+    expect(log).toHaveBeenCalledTimes(5);
+    expect(log).toHaveBeenLastCalledWith("Connected to HydraDB");
+    server.agent = "Neo4j/5.26.0 compatible - SlateDBGraph/0.5.0-rc.1";
+    await expect(run(SelfGraph)).rejects.toMatchObject({ code: "unsupported_store_version" });
+  } finally {
+    driver.mockRestore();
+    log.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
 it.each(["list", "map"])("reports result depth as a coded error for %s", async (kind) => {
   const { checkResultDepth } = await import("../src/models.js");
   let value: unknown = 1;
@@ -119,6 +196,15 @@ describe("error codes", () => {
   });
 
   it("raises every code from a real call", async () => {
+    const driver = stubHydraDB({ agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.4.0" });
+    const hydra = SelfGraph.connect(HYDRA_SETTINGS);
+    let unsupported: string | null;
+    try {
+      unsupported = await codeOf(() => hydra.initialize());
+    } finally {
+      await hydra.close();
+      driver.mockRestore();
+    }
     const g = open();
     const gs = open({
       schema: { relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }] },
@@ -137,6 +223,7 @@ describe("error codes", () => {
     await g.relations.certify(moved, { by: "test" });
     const codes: Record<string, string | null> = {
       relation_certified: await codeOf(() => g.entities.unmerge(mergeId)),
+      unsupported_store_version: unsupported,
     };
     await g.relations.uncertify(moved);
     await g.entities.unmerge(mergeId);

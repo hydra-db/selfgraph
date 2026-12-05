@@ -82,12 +82,7 @@ class Provider(LLMClient, Embedder, Protocol):
         ...
 
 
-@runtime_checkable
-class GraphStore(Protocol):
-    async def initialize(self) -> None:
-        """Create the ID constraints and any indexes the store needs."""
-        ...
-
+class _GraphTransaction(Protocol):
     async def run_cypher(self, query: str, params: Mapping[str, JsonValue] | None = None) -> CypherResult:
         """Run a single Cypher statement and return its rows.
 
@@ -97,10 +92,17 @@ class GraphStore(Protocol):
         """
         ...
 
-    def transaction(self) -> AbstractAsyncContextManager["GraphStore"]:
+
+@runtime_checkable
+class GraphStore(_GraphTransaction, Protocol):
+    async def initialize(self) -> None:
+        """Create the ID constraints and any indexes the store needs."""
+        ...
+
+    def transaction(self) -> AbstractAsyncContextManager[_GraphTransaction]:
         """Group writes so an insert or relation update is all-or-nothing.
 
-        @return (AbstractAsyncContextManager["GraphStore"]): a context manager
+        @return (AbstractAsyncContextManager[_GraphTransaction]): a context manager
             whose ``run_cypher`` joins the transaction; it commits on clean exit
             and rolls back if the block raises.
         """

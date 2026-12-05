@@ -283,6 +283,10 @@ Another process has the embedded database open. Stop the process holding that da
 
 The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.
 
+#### `unsupported_store_version`
+
+Upgrade HydraDB to at least the version named in the error, then reconnect.
+
 #### `database_not_found`
 
 The database named in the connection settings does not exist on the server. Correct the database name, or ask the user to create that database, then reconnect.
@@ -404,6 +408,7 @@ port, or a non-Bolt URI such as `http://` fails there.
 | No token | `HydraDB needs a token: pass auth=TOKEN to HydraDBStore (or set SELFGRAPH_AUTH)` | `pass --auth TOKEN (or SELFGRAPH_AUTH)` |
 | Protocol mismatch, or a missing database reported by Neo4j or Memgraph | adds `if this is Neo4j or Memgraph, pass store="neo4j" (or store="memgraph")` | adds `pass --store neo4j (or memgraph)` |
 | Missing database on HydraDB | `database 'foo' not found` | `database 'foo' not found` |
+| HydraDB version below 0.5.0 | `unsupported_store_version` names the server version and minimum | Same message and upgrade hint |
 
 **Neo4j and Memgraph.** `initialize()` lists the existing constraints first and
 skips the constraint DDL when they are all in place. Concurrent CLI calls do not

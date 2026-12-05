@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import datetime
-from typing import Any
+
+from typing_extensions import Unpack
 
 from .. import _ops
 from ..errors import NotFoundError
-from ..models import DeleteResult, JsonValue, Page, Preference, Stance, check_options
+from ..models import DeleteResult, JsonValue, Page, Preference, Stance, _NoOptions, check_options
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Preferences"]
@@ -25,7 +26,7 @@ class Preferences(Resource):
         strength: float | None = None,
         properties: Mapping[str, JsonValue] | None = None,
         event_time: datetime | str | None = None,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> Preference:
         """Create a preference; fail if its id exists. Use content.upsert_facts for idempotent upserts.
 
@@ -60,7 +61,7 @@ class Preferences(Resource):
         stance: Stance | None = None,
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> Page[Preference]:
         """List matching records in id order.
 
@@ -85,7 +86,7 @@ class Preferences(Resource):
         key: str | None = None,
         stance: Stance | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
-        **options: Any,
+        **options: Unpack[_NoOptions],
     ) -> AsyncIterator[Preference]:
         """Yield preferences across pages, following the list cursor.
 
@@ -98,7 +99,7 @@ class Preferences(Resource):
         check_options("preferences.iterate", options, ["key", "stance", "limit"])
         return paginate(self.list, subject_entity=subject_entity, key=key, stance=stance, limit=limit)
 
-    async def versions(self, id: str, *, newest_first: bool = True, **options: Any) -> list[Preference]:
+    async def versions(self, id: str, *, newest_first: bool = True, **options: Unpack[_NoOptions]) -> list[Preference]:
         """List every version of a preference, retired ones included.
 
         @param id (str): the preference id.

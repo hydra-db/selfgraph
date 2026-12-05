@@ -174,6 +174,19 @@ def snapshot(*roots):
     return {str(p): p.read_bytes() for root in roots for p in sorted(root.rglob("*")) if p.is_file()}
 
 
+def test_warns_for_hydradb_without_a_token(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    args = (_install.AGENTS[0], "--uri", "bolt://127.0.0.1:7687")
+    code, _, err = install(capsys, *args)
+    assert code == 0
+    assert err == ["warning: HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server."]
+    monkeypatch.setenv("SELFGRAPH_AUTH", "local-test-token")
+    assert install(capsys, *args)[2] == []
+    assert "local-test-token" not in (project / ".mcp.json").read_text()
+    monkeypatch.delenv("SELFGRAPH_AUTH")
+    assert install(capsys, *args, "--remove")[2] == []
+
+
 def test_writes_each_agents_file_shape(capsys, dirs):
     project, home = dirs
     code, out, _ = install(capsys, "claude", "cursor", "vscode", "gemini", "windsurf", "codex")

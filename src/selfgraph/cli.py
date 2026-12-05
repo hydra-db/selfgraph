@@ -17,7 +17,16 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, neighbors_dot, neighbors_mermaid
 from ._diff import timeline_view
-from ._install import AGENTS, apply_changes, apply_hooks, install_llm, plan_hooks, plan_install, server_command
+from ._install import (
+    AGENTS,
+    HYDRADB_INSTALL_WARNING,
+    apply_changes,
+    apply_hooks,
+    install_llm,
+    plan_hooks,
+    plan_install,
+    server_command,
+)
 from .citations import check_citations
 from .code._files import SKIPPED_NAMES
 from .code._remote import remote_name
@@ -65,6 +74,7 @@ from .runtime import (
 )
 from .schema import ContradictionMode, Schema, SchemaMode
 from .schema_codegen import generate_schema_types
+from .stores._cypher import parse_auth
 from .tiers import LADDERS, LEVELS
 
 __all__ = ["main", "build_parser"]
@@ -1619,11 +1629,12 @@ def error_text(exc: SelfGraphError, command: str) -> str:
     return "\n".join(lines)
 
 
-def _install(args: argparse.Namespace, settings: dict[str, str]) -> int:
+def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
     """Add or remove the MCP server in each agent's config and print one line per file.
 
     @param args (argparse.Namespace): the parsed install command.
-    @param settings (dict[str, str]): the settings given as flags that the store does not ignore.
+    @param given (dict[str, str]): the settings given as flags that the store does not ignore.
+    @param settings (GraphSettings): the effective settings, including inherited environment variables.
     @return (int): the process exit code.
     """
     command, server_args = server_command()
@@ -1633,11 +1644,15 @@ def _install(args: argparse.Namespace, settings: dict[str, str]) -> int:
         remove=args.remove,
         command=command,
         args=server_args,
-        settings=settings,
+        settings=given,
         cwd=Path.cwd(),
         home=Path.home(),
     )
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
+    if changes and not args.remove and store_kind(settings) == "hydradb":
+        auth = parse_auth(settings.auth)
+        if auth is None or not auth[1].strip():
+            print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
     return 0
 
 
@@ -1753,7 +1768,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "llm":
             return _enable_llm(args, given)
         if args.command == "install":
-            return _install(args, given)
+            return _install(args, given, settings)
         if args.command == "code" and args.action == "hook":
             return _code_hook(args, given)
         return asyncio.run(_run_with_diagnostics(args, settings))
