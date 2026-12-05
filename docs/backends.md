@@ -308,10 +308,12 @@ You do the setup. Self Graph never changes anything in your database.
    ```dockerfile
    FROM postgres:17-bookworm AS build
    RUN apt-get update && apt-get install -y --no-install-recommends build-essential curl \
-       ca-certificates git pkg-config libclang-dev clang postgresql-server-dev-17
+       ca-certificates pkg-config libclang-dev clang postgresql-server-dev-17
    RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.0
    ENV PATH=/root/.cargo/bin:$PATH
-   RUN git clone --depth 1 https://github.com/hydra-db/hydradb /src
+   ARG HYDRADB_REF=58390740c6d7f0b2f572b5c0c0170ef59da4a3c5
+   RUN mkdir /src && curl -sSfL "https://codeload.github.com/hydra-db/hydradb/tar.gz/${HYDRADB_REF}" \
+       | tar -xz -C /src --strip-components 1
    WORKDIR /src/crates/pg-hydradb
    RUN PGRX_PG_CONFIG_PATH=/usr/lib/postgresql/17/bin/pg_config \
        cargo build --release --locked --no-default-features --features pg17
@@ -330,8 +332,11 @@ You do the setup. Self Graph never changes anything in your database.
    ```
 
    Port 5433 keeps it clear of a Postgres that already runs on this machine.
-   On a server you run yourself, `just pg-install 17` in the hydradb repository
-   installs the extension instead. Hosted Postgres services do not offer
+   `HYDRADB_REF` is hydradb v0.5.0, the commit that CI tests this store with.
+   pg_hydradb 0.1.0 is a preview: to change the commit, drop the graph, build
+   again, and register the graph again. On a server you run yourself,
+   `just pg-install 17` in the hydradb repository at that commit installs the
+   extension instead. Hosted Postgres services do not offer
    pg_hydradb, so use a copy of the tables in a Postgres you control.
 
 2. Register the graph and create a login that can only read. Run this as the
@@ -431,15 +436,24 @@ transaction as the application's write.
 **What is refused.** Every write raises `StoreError` with code `read_only_store`.
 A read that lists or counts every row (`entities.list`, `relations.list`,
 `check_answerable`, `namespaces`, `suggest_schema`) or runs Cypher raises code
-`unsupported_read`; `readiness` reports the graph ready with no counts. A graph that is not registered, is paused for
+`unsupported_read`; `readiness` reports the graph ready with no counts.
+`check_answerable` is refused even when you pass a schema, because it reads every
+entity and relation to judge a question, and this store reads rows only by id,
+by name, or by a walk from known rows. A graph that is not registered, is paused for
 `hydradb.refresh_graph`, or that the login cannot read fails `initialize` with code
-`graph_unavailable`. A query that runs past `statement_timeout` (10 s by default)
+`graph_unavailable`. When a registered table, column, or schema is renamed while
+the store is open, the next read reads the registration again and tries once
+more; if that also fails, it raises `graph_unavailable` and says that the graph
+changed. A query that runs past `statement_timeout` (10 s by default)
 raises `TransientError` with code `store_busy`.
 
 **What the store runs.** Every statement is fixed in the code. Values are always
 bound parameters, and table and column names come only from the pg_hydradb
 registry, quoted. Each connection starts with `default_transaction_read_only=on`
-and the `statement_timeout`, and the pool runs no reset statement. The statements
+and the `statement_timeout`, and the pool runs no reset statement. The URI cannot
+turn these off: the store applies its settings after any `options` in the URI,
+and ignores a `statement_timeout` in the URI. A connection attempt stops after
+60 seconds. The statements
 are:
 
 - reads of `hydradb.graphs`, `hydradb.graph_vertex_tables`, and
@@ -448,7 +462,8 @@ are:
 - `hydradb.reachable_edges(graph, seeds, options)` for one hop at a time;
 - `SELECT <key>, <columns> FROM <registered table> WHERE <key> = ANY(...)`;
 - `SELECT <key>, <name> FROM <registered table> WHERE <name> ILIKE $1 LIMIT $2`,
-  once per table and query word, to find the rows a question names.
+  once per table and query word, to find the rows a question names. Up to
+  `pool_size` (4) of these run at the same time.
 
 The name lookup reads up to `seed_limit` (200) rows per table and word. A
 trigram index makes it fast on a large table:
@@ -463,8 +478,11 @@ with more edges is read partially and the result has `truncated` set to true.
 pg_hydradb still loads every edge of such a row, about 0.5 s for 50,000 edges.
 pg_hydradb refuses walks for a login that row-level security applies to. An edge
 label or kind whose type Self Graph keeps for its own edges (such as `prefers` or
-`has_profile`) fails with `graph_unavailable`; register it under another label. Name
+`has_profile`) fails with `graph_unavailable`; register it under another label. An
+edge row whose kind gives such a type, or no valid type, is left out of reads, and
+the result has `truncated` set to true. Name
 lookups use Postgres `ILIKE`, so a spelling that differs only by full Unicode case
-folding (`ß` and `ss`) is not found. A text
-key is reachable by id only when it is already in id form: lowercase, with no
-spaces. Rows carry no other properties, sources, or history.
+folding (`ß` and `ss`) is not found. A text key that is not already in id form
+(it has capitals, spaces, or a `%`) is percent-escaped in its id: the key
+`ACME Corp` of the `company` label gives `company:%41%43%4d%45%20%43orp`. Use ids
+as reads return them. Rows carry no other properties, sources, or history.

@@ -2193,6 +2193,141 @@ async def _checked(settings):
     check_settings(settings)
 
 
+PG_SECRET_URI = "postgresql://reader:secret@127.0.0.1:1/app?password=p%40ss%zz"
+PG_ERRORS = [
+    ["57014", "canceling statement due to statement timeout"],
+    ["28P01", "login reader:secret@127.0.0.1 failed with p@ss%zz and p%40ss%zz"],
+    ["3D000", 'database "app" does not exist'],
+    ["42501", "permission denied for table people"],
+    ["42P01", 'relation "hydradb.graphs" does not exist'],
+    ["XX000", "unknown graph work"],
+    ["XX000", "graph work needs hydradb.refresh_graph"],
+    ["22P02", "invalid input syntax\nfor type bigint"],
+]
+PG_VERTICES = [
+    {"label": "person", "relname": "people", "key": "id", "key_type": "bigint", "text_columns": ["full_name"]},
+    {"label": "company", "relname": "companies", "key": "slug", "key_type": "text", "text_columns": ["slug", "name"]},
+    {"label": "project", "relname": "projects", "key": "id", "key_type": "uuid", "text_columns": []},
+]
+PG_EDGES = [
+    {"label": "works_at", "relname": "employment", "kind": None},
+    {"label": "ties", "relname": "ties", "kind": "kind"},
+]
+PG_ROWS = {
+    "people": [["1", "Ann Lee"], ["2", None]],
+    "companies": [["ACME Corp", "ACME Corp"], ["acme", "Acme"], ["100%", "Hundred"], ["Chloé", "Chloé"]],
+    "employment": [["10", "1", "ACME Corp", None], ["11", "2", "acme", None]],
+    "ties": [["20", "1", "acme", "advises"], ["21", "2", "acme", "prefers"], ["22", "1", "100%", "---"]],
+}
+PG_WALK = [["works_at", "10"], ["works_at", "11"], ["ties", "20"], ["ties", "21"], ["ties", "22"]]
+
+
+class _PgPool:
+    def __init__(self, vertices):
+        self.vertices, self.patterns = vertices, []
+
+    async def fetch(self, query, *args):
+        """Answer the store's fixed statements from the PG_* fixtures, as asyncpg returns them.
+
+        @param query (str): the statement.
+        @param args (Any): its parameters.
+        @return (list[dict]): the rows.
+        """
+        if "FROM hydradb.graphs" in query:
+            return [{"needs_refresh": None}]
+        if "graph_vertex_tables" in query:
+            return [{"nspname": "s", "readable": True, **row} for row in self.vertices]
+        if "graph_edge_tables" in query:
+            ends = {"source": "a", "source_label": "person", "target": "b", "target_label": "company"}
+            return [
+                {"nspname": "s", "readable": True, "key": "id", "key_type": "bigint", **ends, **e} for e in PG_EDGES
+            ]
+        if "reachable_edges" in query:
+            return [{"truncated": json.dumps(["max_edges"]), "items": json.dumps(PG_WALK)}]
+        table = re.search(r'FROM "s"\."(\w+)"', query).group(1)
+        rows = PG_ROWS[table]
+        if "ILIKE" in query:
+            self.patterns.append([table, args[0]])
+            word = args[0].strip("%").replace("\\", "").lower()
+            return [{"k": r[0], "n": r[1]} for r in rows if r[1] and word in r[1].lower()]
+        keys = {str(k) for k in json.loads(args[0])}
+        if len(rows[0]) == 2:
+            return [{"k": r[0], "n": r[1]} for r in rows if r[0] in keys]
+        return [{"k": r[0], "s": r[1], "t": r[2], "kind": r[3]} for r in rows if r[0] in keys]
+
+
+async def _pg_ready(vertices=PG_VERTICES):
+    """Build a postgres store whose pool answers from the PG_* fixtures, with the registry read.
+
+    @param vertices (list[dict]): the vertex registry rows.
+    @return (PgHydraDBStore): the ready store.
+    """
+    store = PgHydraDBStore(PG_SECRET_URI, graph="work")
+    store._pool = _PgPool(vertices)
+    await store._load_registry()
+    store._ready = True
+    return store
+
+
+async def pg_store():
+    """Drive the postgres store over a fake pool and report what both SDKs must agree on.
+
+    @return (dict): error mapping and redaction, key parsing, ids of escaped keys, the seed-term cap, partial reads,
+        readiness, and the schema draft.
+    """
+    errors = []
+    for ready in (False, True):
+        store = PgHydraDBStore(PG_SECRET_URI, graph="work")
+        store._ready = ready
+        for state, message in PG_ERRORS:
+            exc = type("PostgresError", (Exception,), {"sqlstate": state})(message)
+            failed = store._error(exc)
+            errors.append([ready, state, failed.code, str(failed)])
+    refused = PgHydraDBStore(PG_SECRET_URI, graph="work")._error(ConnectionRefusedError(111, "Connect call failed"))
+    store = await _pg_ready()
+    ids = [
+        "company",
+        "company:",
+        "company:acme",
+        "company:%41%43%4d%45%20%43orp",
+        "company:%61cme",
+        "company:%zz",
+        "company:100%25",
+        "person:12",
+        "person:+1",
+        "person:9223372036854775808",
+        "project:3F2B8C1E-8F5C-4C2A-9D7E-1A2B3C4D5E6F",
+        "project:3f2b8c1e-8f5c-4c2a-9d7e-1a2b3c4d5e6f",
+        "nope:1",
+    ]
+    keys = {p: [str(k) for k in ks] for p, ks in store._keys(store._vertices, ids).items()}
+    graph = SelfGraph(store=store)
+    words = [f"w{i:02d}" for i in range(20, 0, -1)]
+    await store.seed_candidates("default", [*words, "acme", "a%b_c"])
+    seeded = store._pool.patterns[:]
+    found = sorted(p["id"] for p in await store.seed_candidates("default", ["chlo", "corp", "hundred"]))
+    near = await graph.neighbors("person:1")
+    readiness = await graph.readiness()
+    duplicate = await _pg_ready([*PG_VERTICES, {**PG_VERTICES[0], "label": "persons"}])
+    return {
+        "errors": errors,
+        "refused": [refused.code, str(refused)],
+        "keys": keys,
+        "found": found,
+        "seed_patterns": seeded,
+        "neighbors": [
+            near.truncated,
+            sorted([n.entity.id for n in near.neighbors]),
+            sorted(r.id for r in near.relations),
+        ],
+        "relation": to_jsonable(await graph.relations.get("relation:works_at:10")),
+        "readiness": readiness.model_dump(include={"ready", "reachable", "error"}),
+        "draft": to_jsonable(await store.draft_schema()),
+        "duplicate_get": (await duplicate.get_node("default", "Entity", "persons:1"))["name"],
+        "duplicate_draft": await error_of(duplicate.draft_schema()),
+    }
+
+
 async def error_of(call):
     """Await a call that should fail and return its error as the wire fields both SDKs report.
 
@@ -5622,6 +5757,9 @@ async def main():
         return
     if cmd == "kuzu_params":
         json.dump(await kuzu_param_errors(), sys.stdout, sort_keys=True, ensure_ascii=False)
+        return
+    if cmd == "pg_store":
+        json.dump(await pg_store(), sys.stdout, sort_keys=True, ensure_ascii=False, default=str)
         return
     if cmd == "kuzu_open_errors":
         json.dump(await kuzu_open_errors(), sys.stdout, sort_keys=True, ensure_ascii=False)

@@ -2631,6 +2631,165 @@ class Opaque {}
 
 const DEAD_PG = "postgresql://reader:secret@127.0.0.1:1/app";
 
+const PG_SECRET_URI = "postgresql://reader:secret@127.0.0.1:1/app?password=p%40ss%zz";
+const PG_ERRORS: Array<[string, string]> = [
+  ["57014", "canceling statement due to statement timeout"],
+  ["28P01", "login reader:secret@127.0.0.1 failed with p@ss%zz and p%40ss%zz"],
+  ["3D000", 'database "app" does not exist'],
+  ["42501", "permission denied for table people"],
+  ["42P01", 'relation "hydradb.graphs" does not exist'],
+  ["XX000", "unknown graph work"],
+  ["XX000", "graph work needs hydradb.refresh_graph"],
+  ["22P02", "invalid input syntax\nfor type bigint"],
+];
+const PG_VERTICES: Array<Record<string, unknown>> = [
+  { label: "person", relname: "people", key: "id", key_type: "bigint", text_columns: ["full_name"] },
+  { label: "company", relname: "companies", key: "slug", key_type: "text", text_columns: ["slug", "name"] },
+  { label: "project", relname: "projects", key: "id", key_type: "uuid", text_columns: [] },
+];
+const PG_EDGES = [
+  { label: "works_at", relname: "employment", kind: null },
+  { label: "ties", relname: "ties", kind: "kind" },
+];
+const PG_ROWS: Record<string, Array<Array<string | null>>> = {
+  people: [
+    ["1", "Ann Lee"],
+    ["2", null],
+  ],
+  companies: [
+    ["ACME Corp", "ACME Corp"],
+    ["acme", "Acme"],
+    ["100%", "Hundred"],
+    ["Chloé", "Chloé"],
+  ],
+  employment: [
+    ["10", "1", "ACME Corp", null],
+    ["11", "2", "acme", null],
+  ],
+  ties: [
+    ["20", "1", "acme", "advises"],
+    ["21", "2", "acme", "prefers"],
+    ["22", "1", "100%", "---"],
+  ],
+};
+const PG_WALK = [
+  ["works_at", "10"],
+  ["works_at", "11"],
+  ["ties", "20"],
+  ["ties", "21"],
+  ["ties", "22"],
+];
+
+type PgInternals = {
+  pool: unknown;
+  ready: boolean;
+  starting: Promise<void> | null;
+  vertices: Map<string, unknown>;
+  loadRegistry: () => Promise<void>;
+  keys: (tables: Map<string, unknown>, ids: string[]) => Map<string, Array<string | bigint>>;
+};
+
+/**
+ * Build a postgres store whose pool answers from the PG_* fixtures, as node-postgres returns them, with the registry read.
+ *
+ * @param vertices (Array<Record<string, unknown>>): the vertex registry rows.
+ * @return (Promise<{ store: PgHydraDBStore; patterns: string[][] }>): the ready store and the name lookups it sends.
+ */
+async function pgReady(vertices = PG_VERTICES): Promise<{ store: PgHydraDBStore; patterns: string[][] }> {
+  const store = new PgHydraDBStore(PG_SECRET_URI, { graph: "work" });
+  const patterns: string[][] = [];
+  const answer = (query: string, args: unknown[]): Array<Record<string, unknown>> => {
+    if (query.includes("FROM hydradb.graphs")) return [{ needs_refresh: null }];
+    if (query.includes("graph_vertex_tables")) return vertices.map((row) => ({ nspname: "s", readable: true, ...row }));
+    if (query.includes("graph_edge_tables")) {
+      const ends = { source: "a", source_label: "person", target: "b", target_label: "company" };
+      return PG_EDGES.map((e) => ({ nspname: "s", readable: true, key: "id", key_type: "bigint", ...ends, ...e }));
+    }
+    if (query.includes("reachable_edges")) return [{ truncated: ["max_edges"], items: PG_WALK }];
+    const table = /FROM "s"\."(\w+)"/.exec(query)![1]!;
+    const rows = PG_ROWS[table]!;
+    if (query.includes("ILIKE")) {
+      patterns.push([table, args[0] as string]);
+      const word = (args[0] as string)
+        .replace(/^%+|%+$/g, "")
+        .replaceAll("\\", "")
+        .toLowerCase();
+      return rows.filter((r) => r[1]?.toLowerCase().includes(word)).map((r) => ({ k: r[0], n: r[1] }));
+    }
+    const keys = new Set((JSON.parse(args[0] as string) as unknown[]).map(String));
+    const hit = rows.filter((r) => keys.has(r[0]!));
+    if (rows[0]!.length === 2) return hit.map((r) => ({ k: r[0], n: r[1] }));
+    return hit.map((r) => ({ k: r[0], s: r[1], t: r[2], kind: r[3] }));
+  };
+  const internals = store as unknown as PgInternals;
+  internals.pool = { query: async (query: string, args: unknown[]) => ({ rows: answer(query, args) }) };
+  await internals.loadRegistry();
+  internals.ready = true;
+  internals.starting = Promise.resolve();
+  return { store, patterns };
+}
+
+/**
+ * Drive the postgres store over a fake pool and report what both SDKs must agree on.
+ *
+ * @return (Promise<object>): error mapping and redaction, key parsing, ids of escaped keys, the seed-term cap, partial reads, readiness, and the schema draft.
+ */
+export async function pgStore(): Promise<object> {
+  const errors: unknown[] = [];
+  for (const ready of [false, true]) {
+    const store = new PgHydraDBStore(PG_SECRET_URI, { graph: "work" });
+    (store as unknown as PgInternals).ready = ready;
+    for (const [state, message] of PG_ERRORS) {
+      const failed = store.error(Object.assign(new Error(message), { code: state, severity: "ERROR" }));
+      errors.push([ready, state, failed.code, failed.message]);
+    }
+  }
+  const refused = new PgHydraDBStore(PG_SECRET_URI, { graph: "work" }).error(
+    Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:1"), { code: "ECONNREFUSED", errno: -111 }),
+  );
+  const { store, patterns } = await pgReady();
+  const internals = store as unknown as PgInternals;
+  const ids = [
+    "company",
+    "company:",
+    "company:acme",
+    "company:%41%43%4d%45%20%43orp",
+    "company:%61cme",
+    "company:%zz",
+    "company:100%25",
+    "person:12",
+    "person:+1",
+    "person:9223372036854775808",
+    "project:3F2B8C1E-8F5C-4C2A-9D7E-1A2B3C4D5E6F",
+    "project:3f2b8c1e-8f5c-4c2a-9d7e-1a2b3c4d5e6f",
+    "nope:1",
+  ];
+  const keys = Object.fromEntries(
+    [...internals.keys(internals.vertices, ids)].map(([prefix, ks]) => [prefix, ks.map(String)]),
+  );
+  const graph = new SelfGraph(store);
+  const words = Array.from({ length: 20 }, (_, i) => `w${String(20 - i).padStart(2, "0")}`);
+  await store.seedCandidates("default", [...words, "acme", "a%b_c"]);
+  const seeded = patterns.slice();
+  const found = (await store.seedCandidates("default", ["chlo", "corp", "hundred"])).map((p) => p.id as string).sort();
+  const near = await graph.neighbors("person:1");
+  const readiness = await graph.readiness();
+  const duplicate = (await pgReady([...PG_VERTICES, { ...PG_VERTICES[0], label: "persons" }])).store;
+  return {
+    errors,
+    refused: [refused.code, refused.message],
+    keys,
+    found,
+    seed_patterns: seeded,
+    neighbors: [near.truncated, near.neighbors.map((n) => n.entity.id).sort(), near.relations.map((r) => r.id).sort()],
+    relation: toJsonable(await graph.relations.get("relation:works_at:10")),
+    readiness: { ready: readiness.ready, reachable: readiness.reachable, error: readiness.error },
+    draft: toJsonable(await store.draftSchema()),
+    duplicate_get: (await duplicate.getNode("default", "Entity", "persons:1"))!.name,
+    duplicate_draft: await errorOf(() => duplicate.draftSchema()),
+  };
+}
+
 /**
  * Run a call that should fail and return its error as the wire fields both SDKs report.
  *

@@ -17,6 +17,7 @@ import {
   kuzuSchemeErrors,
   kuzuStatements,
   kuzuValues,
+  pgStore,
   pinnedUnicode,
   SUPERSEDE_SCHEMA,
   schemaWarnings,
@@ -25,6 +26,8 @@ import {
   unmerge,
 } from "./conformance/ts_side.js";
 import { tempKuzu, uniqueNs } from "./helpers.js";
+
+const PROJECT_ID = "3f2b8c1e-8f5c-4c2a-9d7e-1a2b3c4d5e6f";
 
 describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
   it("enforces the same minimum HydraDB version in both languages", async () => {
@@ -125,6 +128,18 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       expect(kuzuSchemeErrors()).toEqual(py("kuzu_scheme_errors", "-", "-"));
     },
   );
+
+  it("maps errors, parses ids, seeds, and drafts the same way in the postgres store of both languages", async () => {
+    const result = (await pgStore()) as Record<string, unknown>;
+    expect(result).toEqual(py("pg_store", "-", "-"));
+    expect(result.keys).toEqual({ company: ["", "acme", "ACME Corp", "100%"], person: ["12"], project: [PROJECT_ID] });
+    expect(result.found).toEqual(["company:%41%43%4d%45%20%43orp", "company:%43hlo%c3%a9", "company:100%25"]);
+    expect(result.neighbors).toEqual([
+      true,
+      ["company:%41%43%4d%45%20%43orp", "company:acme"],
+      ["relation:ties:20", "relation:works_at:10"],
+    ]);
+  });
 
   it.skipIf(!live.get("kuzu"))(
     "raises the same code and message when a Kuzu database cannot be opened in both languages",
