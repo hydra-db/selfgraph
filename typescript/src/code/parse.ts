@@ -19,6 +19,8 @@ import { cleanType } from "./resolve.js";
 
 type TreeSitter = typeof import("web-tree-sitter");
 
+const EXITS = ["return_statement", "raise_statement", "throw_statement", "continue_statement", "break_statement"];
+const BLOCKS = ["block", "statement_block"];
 const LIMITS = DATA.excerpts;
 const METHOD_OWNERS = new Set(DATA.method_owners);
 const NAME_TYPES = ["identifier", "simple_identifier", "type_identifier", "word", "object_reference"];
@@ -612,6 +614,58 @@ function isCall(t: LanguageSpec, node: Node): boolean {
 }
 
 /**
+ * Find where a type check holds: the block an if guards with it, or the rest of the block after an exit.
+ *
+ * @param check (Node): the isinstance call or instanceof expression.
+ * @param text (Text): the file text.
+ * @return (Span | null): the region, or null when the check guards no block.
+ */
+function guarded(check: Node, text: Text): Span | null {
+  let node = check;
+  let negated = false;
+  while (node.parent !== null) {
+    const parent = node.parent;
+    const operator = parent.childForFieldName("operator");
+    if (
+      parent.type === "parenthesized_expression" ||
+      (operator !== null && (negated ? ["or", "||"] : ["and", "&&"]).includes(text.node(operator)))
+    ) {
+      node = parent;
+    } else if (
+      ["not_operator", "unary_expression"].includes(parent.type) &&
+      ["not", "!"].includes(parent.child(0)!.type)
+    ) {
+      node = parent;
+      negated = !negated;
+    } else {
+      break;
+    }
+  }
+  const parent = node.parent;
+  if (parent === null || parent.type === "elif_clause") return null;
+  if (parent.type !== "assert_statement" || negated) {
+    const condition = parent.childForFieldName("condition");
+    const body = parent.childForFieldName("consequence");
+    if (condition === null || body === null || condition.id !== node.id) return null;
+    if (!negated) return text.span(body);
+    const tail = BLOCKS.includes(body.type) ? namedChildren(body).filter((c) => c.type !== "comment") : [body];
+    if (parent.type !== "if_statement" || parent.childForFieldName("alternative") !== null) return null;
+    if (!tail.length || !EXITS.includes(tail[tail.length - 1]!.type)) return null;
+  }
+  if (parent.nextNamedSibling === null) return null;
+  const after = text.span(parent.nextNamedSibling);
+  const block = text.span(parent.parent!);
+  return {
+    start: after.start,
+    end: block.end,
+    line: after.line,
+    column: after.column,
+    end_line: block.end_line,
+    end_column: block.end_column,
+  };
+}
+
+/**
  * Describe what a bound expression holds, for type flow: a call, a copied name, or an attribute path.
  *
  * @param t (LanguageSpec): the language tables.
@@ -855,6 +909,12 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
       if (!desc && value !== null) desc = describe(t, value, text);
       bind(kind, text.node(nodes[0]!), desc, text.span(nodes[0]!));
     }
+    const narrow = one("local.narrow");
+    const named = narrow !== null ? cleanType(text.node(one("local.type")!)) : "";
+    const region = named.startsWith("type:") ? guarded(one("local.check")!, text) : null;
+    if (region !== null) bind("narrow", text.node(narrow!), named, region);
+    const typing = one("local.typing");
+    if (typing !== null) bind("typing", "", "", text.span(typing));
     const owner = one("local.owner");
     const ownerSpan = owner !== null ? text.span(owner) : null;
     const index = ownerSpan !== null ? (decls.get(`${ownerSpan.start}:${ownerSpan.end}`) ?? null) : null;

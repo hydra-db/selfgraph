@@ -4,6 +4,7 @@ import {
   codeGraph,
   codeRemoteGraph,
   ENDPOINTS_FIXTURE,
+  NARROW_FIXTURE,
   RESOLVE_FIXTURE,
   SELF_FIXTURE,
   TYPES_FIXTURE,
@@ -80,4 +81,15 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect(fromTs).toEqual(py("code_types", "kuzu", uniqueNs("conf_types_py")));
     expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(12);
   });
+
+  it.skipIf(!live.get("kuzu"))(
+    "kuzu: both languages narrow receivers and resolve conditional imports alike",
+    async () => {
+      const fromTs = (await ts("kuzu", uniqueNs("conf_narrow_ts"), (g) => codeGraph(g, NARROW_FIXTURE))) as {
+        relations: [string, string, string, string, { resolution?: string }][];
+      };
+      expect(fromTs).toEqual(py("code_narrow", "kuzu", uniqueNs("conf_narrow_py")));
+      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(9);
+    },
+  );
 });

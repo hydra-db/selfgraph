@@ -27,8 +27,10 @@
 (assignment left: (identifier) @local.definition.loop right: (subscript value: (_) @local.value))
 (as_pattern (_) @local.value alias: (as_pattern_target (identifier) @local.definition.enter))
 ((call function: (identifier) @_isinstance
-  arguments: (argument_list . (identifier) @local.definition . [(identifier) (attribute)] @local.type .))
+  arguments: (argument_list . (identifier) @local.narrow . [(identifier) (attribute)] @local.type .)) @local.check
   (#eq? @_isinstance "isinstance"))
+((if_statement condition: [(identifier) @_typing (attribute attribute: (identifier) @_typing)] consequence: (block) @local.typing)
+  (#eq? @_typing "TYPE_CHECKING"))
 
 (function_definition return_type: (type) @local.return) @local.owner
 (return_statement (_) @local.result)

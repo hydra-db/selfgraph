@@ -10,6 +10,7 @@ pytest.importorskip("tree_sitter_typescript")
 RESOLVE = Path(__file__).parent / "fixtures" / "code-resolve"
 SELF = Path(__file__).parent / "fixtures" / "code-self"
 TYPES = Path(__file__).parent / "fixtures" / "code-types"
+NARROW = Path(__file__).parent / "fixtures" / "code-narrow"
 NESTED = (
     "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
     "def run(helper, service):\n    service.save()\n    return helper()\n"
@@ -283,6 +284,32 @@ def test_receivers_resolve_through_declared_types_attributes_aliases_and_call_re
         ("CALLS", "function:ts/app.ts:use", "method:ts/app.ts:app.run"): [28, 32],
         ("CALLS", "function:ts/app.ts:use", "method:ts/base.ts:engine.start"): [30, 35, 38],
         ("CALLS", "function:ts/app.ts:use", "method:ts/base.ts:ctor.init"): [36],
+    }
+
+
+def test_type_checks_narrow_receivers_and_conditional_imports_resolve_only_when_they_agree():
+    g = fresh_graph("code-narrow")
+    run(g.code.index(str(NARROW)))
+    found = {
+        (r.type, r.from_entity, r.to_entity): r.properties["lines"]
+        for r in relations(g)
+        if r.type in ("CALLS", "CONSTRUCTS") and r.from_entity.split(":")[1] in ("py/use.py", "ts/use.ts")
+    }
+    assert found == {
+        ("CALLS", "function:py/use.py:guarded", "method:py/shapes.py:square.side"): [23, 27],
+        ("CALLS", "function:py/use.py:asserted", "method:py/shapes.py:shape.area"): [31],
+        ("CALLS", "function:py/use.py:asserted", "method:py/shapes.py:square.area"): [36],
+        ("CONSTRUCTS", "function:py/use.py:asserted", "class:py/shapes.py:shape"): [34],
+        ("CALLS", "function:py/use.py:imported", "function:py/_pure.py:fast"): [52],
+        ("CONSTRUCTS", "function:py/use.py:imported", "class:py/shapes.py:plain"): [55],
+        ("CALLS", "function:py/use.py:imported", "function:py/shapes.py:helper"): [55],
+        ("CALLS", "function:py/use.py:imported", "method:py/shapes.py:square.side"): [56],
+        ("CONSTRUCTS", "function:py/use.py:looped", "class:py/shapes.py:shape"): [63],
+        ("CALLS", "function:ts/use.ts:guarded", "method:ts/shapes.ts:square.side"): [4, 10],
+        ("CALLS", "function:ts/use.ts:guarded", "method:ts/shapes.ts:shape.area"): [6],
+        ("CALLS", "function:ts/use.ts:nested", "method:ts/shapes.ts:square.side"): [17],
+        ("CALLS", "function:ts/use.ts:route", "function:ts/shapes.ts:match"): [23],
+        ("CONSTRUCTS", "function:ts/use.ts:looped", "class:ts/shapes.ts:shape"): [30],
     }
 
 

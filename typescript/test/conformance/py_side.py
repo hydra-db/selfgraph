@@ -1478,6 +1478,7 @@ CODE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".
 RESOLVE_FIXTURE = CODE_FIXTURE + "-resolve"
 ENDPOINTS_FIXTURE = CODE_FIXTURE + "-endpoints"
 TYPES_FIXTURE = CODE_FIXTURE + "-types"
+NARROW_FIXTURE = CODE_FIXTURE + "-narrow"
 SELF_FIXTURE = [os.path.join(CODE_FIXTURE + "-self", name) for name in ("pkg", "web")]
 
 
@@ -5634,6 +5635,8 @@ async def main():
             result = await code_graph(graph, SELF_FIXTURE)
         elif cmd == "code_types":
             result = await code_graph(graph, TYPES_FIXTURE)
+        elif cmd == "code_narrow":
+            result = await code_graph(graph, NARROW_FIXTURE)
         else:
             result = await write(graph) if cmd == "write" else await dump(graph, ns)
     finally:

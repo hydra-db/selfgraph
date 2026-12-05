@@ -15,6 +15,8 @@ from ._resolve import clean_type
 
 __all__ = ["available", "parse_file"]
 
+_EXITS = frozenset({"return_statement", "raise_statement", "throw_statement", "continue_statement", "break_statement"})
+_BLOCKS = ("block", "statement_block")
 _LIMITS = DATA["excerpts"]
 _METHOD_OWNERS = frozenset(DATA["method_owners"])
 _NAME_TYPES = ("identifier", "simple_identifier", "type_identifier", "word", "object_reference")
@@ -627,6 +629,46 @@ def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
     return out
 
 
+def _guarded(check: Any, text: _Text) -> Span | None:
+    """Find where a type check holds: the block an if guards with it, or the rest of the block after an exit.
+
+    @param check (Any): the isinstance call or instanceof expression.
+    @param text (_Text): the file text.
+    @return (Span | None): the region, or None when the check guards no block.
+    """
+    node, negated = check, False
+    while node.parent is not None:
+        parent = node.parent
+        operator = parent.child_by_field_name("operator")
+        if parent.type == "parenthesized_expression" or (
+            operator is not None and text.node(operator) in (("or", "||") if negated else ("and", "&&"))
+        ):
+            node = parent
+        elif parent.type in ("not_operator", "unary_expression") and parent.children[0].type in ("not", "!"):
+            node, negated = parent, not negated
+        else:
+            break
+    parent = node.parent
+    if parent is None or parent.type == "elif_clause":
+        return None
+    if parent.type != "assert_statement" or negated:
+        condition = parent.child_by_field_name("condition")
+        body = parent.child_by_field_name("consequence")
+        if condition is None or body is None or condition.id != node.id:
+            return None
+        if not negated:
+            return text.span(body)
+        tail = [c for c in body.named_children if c.type != "comment"] if body.type in _BLOCKS else [body]
+        if parent.type != "if_statement" or parent.child_by_field_name("alternative") is not None:
+            return None
+        if not tail or tail[-1].type not in _EXITS:
+            return None
+    if parent.next_named_sibling is None:
+        return None
+    after, block = text.span(parent.next_named_sibling), text.span(parent.parent)
+    return Span(after.start, block.end, after.line, after.column, block.end_line, block.end_column)
+
+
 def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model: FileModel, called: Any) -> None:
     """Run a language's resolution queries over a file and keep its scopes, bindings, imports, and bases.
 
@@ -700,6 +742,14 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             if not desc and value is not None:
                 desc = _describe(t, value, text, called)
             out.append(Binding(kind, text.node(nodes[0]), desc, text.span(nodes[0])))
+        narrow = one("local.narrow")
+        named = clean_type(text.node(one("local.type"))) if narrow is not None else ""
+        region = _guarded(one("local.check"), text) if named.startswith("type:") else None
+        if region is not None:
+            out.append(Binding("narrow", text.node(narrow), named, region))
+        typing = one("local.typing")
+        if typing is not None:
+            out.append(Binding("typing", "", "", text.span(typing)))
         owner = one("local.owner")
         index = decls.get((text.span(owner).start, text.span(owner).end)) if owner is not None else None
         returned = one("local.return")

@@ -33,6 +33,7 @@ export function py(
     | "code_endpoints"
     | "code_self"
     | "code_types"
+    | "code_narrow"
     | "pinned_unicode"
     | "kuzu_statements"
     | "kuzu_cut_update"

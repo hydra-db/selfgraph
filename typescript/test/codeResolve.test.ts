@@ -11,6 +11,7 @@ import { freshGraphs, KUZU_SPEC, tempDir } from "./helpers.js";
 const RESOLVE = fileURLToPath(new URL("../../tests/fixtures/code-resolve", import.meta.url));
 const SELF = fileURLToPath(new URL("../../tests/fixtures/code-self", import.meta.url));
 const TYPES = fileURLToPath(new URL("../../tests/fixtures/code-types", import.meta.url));
+const NARROW = fileURLToPath(new URL("../../tests/fixtures/code-narrow", import.meta.url));
 const NESTED =
   "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n" +
   "def run(helper, service):\n    service.save()\n    return helper()\n";
@@ -210,6 +211,36 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
       "CALLS function:ts/app.ts:use method:ts/app.ts:app.run": [28, 32],
       "CALLS function:ts/app.ts:use method:ts/base.ts:engine.start": [30, 35, 38],
       "CALLS function:ts/app.ts:use method:ts/base.ts:ctor.init": [36],
+    });
+  });
+
+  it("narrows receivers by type checks and resolves conditional imports only when they agree", async () => {
+    const g = open();
+    await g.code.index(NARROW);
+    const found = Object.fromEntries(
+      (await relations(g))
+        .filter(
+          (r) =>
+            (r.type === "CALLS" || r.type === "CONSTRUCTS") &&
+            ["py/use.py", "ts/use.ts"].includes(r.from_entity.split(":")[1]!),
+        )
+        .map((r) => [`${r.type} ${r.from_entity} ${r.to_entity}`, r.properties.lines]),
+    );
+    expect(found).toEqual({
+      "CALLS function:py/use.py:guarded method:py/shapes.py:square.side": [23, 27],
+      "CALLS function:py/use.py:asserted method:py/shapes.py:shape.area": [31],
+      "CALLS function:py/use.py:asserted method:py/shapes.py:square.area": [36],
+      "CONSTRUCTS function:py/use.py:asserted class:py/shapes.py:shape": [34],
+      "CALLS function:py/use.py:imported function:py/_pure.py:fast": [52],
+      "CONSTRUCTS function:py/use.py:imported class:py/shapes.py:plain": [55],
+      "CALLS function:py/use.py:imported function:py/shapes.py:helper": [55],
+      "CALLS function:py/use.py:imported method:py/shapes.py:square.side": [56],
+      "CONSTRUCTS function:py/use.py:looped class:py/shapes.py:shape": [63],
+      "CALLS function:ts/use.ts:guarded method:ts/shapes.ts:square.side": [4, 10],
+      "CALLS function:ts/use.ts:guarded method:ts/shapes.ts:shape.area": [6],
+      "CALLS function:ts/use.ts:nested method:ts/shapes.ts:square.side": [17],
+      "CALLS function:ts/use.ts:route function:ts/shapes.ts:match": [23],
+      "CONSTRUCTS function:ts/use.ts:looped class:ts/shapes.ts:shape": [30],
     });
   });
 

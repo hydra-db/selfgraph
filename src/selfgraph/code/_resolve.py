@@ -198,6 +198,8 @@ class _File:
         self.supers: list[str] = self.r.get("super", [])
         self.syms = [_Sym(self, decl) for decl in model.declarations]
         self.order = sorted(self.syms, key=lambda s: (s.decl.span.start, -s.decl.span.end))
+        self.narrows: list[Binding] = []
+        self.typing: list[Binding] = []
         self.starts = [s.decl.span.start for s in self.order]
         whole = len(source.text.rstrip())
         inner = [(a, b) for a, b in model.scopes if a > 0 or b < whole]
@@ -296,6 +298,8 @@ class _Resolver:
                 scope.names.setdefault(self._local(f, b), []).append(("import", b))
             elif b.kind == "star":
                 scope.stars.append(b)
+            elif b.kind in ("narrow", "typing"):
+                (f.narrows if b.kind == "narrow" else f.typing).append(b)
             elif b.kind == "return" and b.owner is not None:
                 f.syms[b.owner].returns = b.value
             elif b.kind == "result":
@@ -375,11 +379,9 @@ class _Resolver:
             sym = _pick(entries, types)
             if sym is not None:
                 return "sym", sym, "scope"
-            for kind, value in entries:
-                if kind == "import":
-                    found = self._import(f, value, types)
-                    if found is not None and not (types and found[0] == "var"):
-                        return found[0], found[1], "import"
+            found = self._imports(f, entries, types)
+            if found is not None and not (types and found[0] == "var"):
+                return found[0], found[1], "import"
             held = [value for kind, value in entries if kind == "var"]
             if held and not types:
                 return "var", (f, held), "scope"
@@ -390,6 +392,22 @@ class _Resolver:
             scope = scope.parent
         found = self._package(f, name)
         return ("sym", found, "scope") if found is not None else None
+
+    def _imports(self, f: _File, entries: list[tuple[str, Any]], types: bool) -> tuple[str, Any] | None:
+        """Resolve the imports one scope binds to a name: the target they agree on, TYPE_CHECKING ones in types.
+
+        @param f (_File): the file.
+        @param entries (list[tuple[str, Any]]): what the scope binds under the name.
+        @param types (bool): whether the name is in a type position.
+        @return (tuple[str, Any] | None): the target, or None when none resolves or they differ.
+        """
+        imports = [value for kind, value in entries if kind == "import"]
+        typed = [b for b in imports if any(r.span.start <= b.span.start < r.span.end for r in f.typing)]
+        if typed and (types or len(typed) == len(entries)):
+            imports = typed
+        elif typed:
+            imports = [b for b in imports if b not in typed]
+        return self._agree([self._import(f, b, types) for b in imports])
 
     def _package(self, f: _File, name: str) -> _Sym | None:
         """Find a top-level declaration in the files a file includes, or that share its package.
@@ -535,9 +553,8 @@ class _Resolver:
         sym = _pick(entries, types)
         if sym is not None:
             return "sym", sym
-        for kind, value in entries:
-            if kind == "import":
-                return self._import(m, value, types)
+        if any(kind == "import" for kind, _ in entries):
+            return self._imports(m, entries, types)
         held = [value for kind, value in entries if kind == "var"]
         if held:
             return "var", (m, held)
@@ -826,6 +843,31 @@ class _Resolver:
             pending.extend(base[0] for base in self._bases(current))
         return None
 
+    def _method(self, cls: _Sym, name: str) -> _Sym | None:
+        """Find what calling an instance's member runs: the nearest method, or the function the nearest attribute holds.
+
+        @param cls (_Sym): the instance's class.
+        @param name (str): the member name.
+        @return (_Sym | None): the member or function, or None when the attribute holds no one function.
+        """
+        seen: list[_Sym] = []
+        pending = [cls]
+        while pending and len(seen) < 64:
+            current = pending.pop(0)
+            if current in seen:
+                continue
+            seen.append(current)
+            member = current.members.get(name)
+            if member is not None:
+                return member
+            held = current.fields.get(name)
+            if held:
+                outcomes = [self._eval(f, b.span.start, b.value, 1) for f, b in held]
+                found = self._declared([b for _, b in held], outcomes) or self._agree(outcomes)
+                return found[1] if found is not None and found[0] == "sym" and found[1].kind in FUNC_KINDS else None
+            pending.extend(base[0] for base in self._bases(current))
+        return None
+
     def _assigned(self, cls: _Sym, name: str) -> bool:
         """Whether a type or one of its bases assigns the attribute, overriding a declared table access.
 
@@ -932,6 +974,34 @@ class _Resolver:
         self.cache[key] = result
         return result
 
+    def _narrowed(self, f: _File, offset: int, name: str, held: list[Binding]) -> tuple[str, Any] | None:
+        """Find the class an isinstance or instanceof check narrows a variable to at a use it guards.
+
+        @param f (_File): the file.
+        @param offset (int): where the variable is used.
+        @param name (str): the variable.
+        @param held (list[Binding]): the bindings the use resolves to.
+        @return (tuple[str, Any] | None): ("obj", class), or None when no check narrows it there.
+        """
+        guards = [b for b in f.narrows if b.name == name and b.span.start <= offset < b.span.end]
+        if not guards:
+            return None
+        guard = max(guards, key=lambda b: b.span.start)
+        at = guard.span.start - 1
+        found = self._lookup(f, at, name)
+        if found is None or found[0] != "var" or found[1][1][0] is not held[0]:
+            return None
+        if any(guard.span.start <= b.span.start < guard.span.end for b in held):
+            return None
+        scope: _Scope | None = self._scope_at(f, offset)
+        outer = self._scope_at(f, at)
+        while scope is not outer:
+            if scope is None or not f.model.source.text.startswith("{", scope.start):
+                return None
+            scope = scope.parent
+        cls = self._type(f, at, guard.value[5:])
+        return ("obj", cls[0]) if cls is not None and cls[0].kind == "class" else None
+
     def _eval(self, f: _File, offset: int, desc: str, depth: int) -> tuple[str, Any] | None:
         """Evaluate a value descriptor written at an offset to what it holds.
 
@@ -965,7 +1035,9 @@ class _Resolver:
             found = self._lookup(f, offset, segs[0])
             if found is None:
                 return None
-            return self._var(*found[1], depth + 1) if found[0] == "var" else (found[0], found[1])
+            if found[0] != "var":
+                return found[0], found[1]
+            return self._narrowed(f, offset, segs[0], found[1][1]) or self._var(*found[1], depth + 1)
         receiver = self._receiver(f, offset, segs[:-1], depth + 1)
         if receiver is not None and receiver[0] == "obj":
             if self._assigned(receiver[1], segs[-1]):
@@ -1040,7 +1112,10 @@ class _Resolver:
                 segs = segs[:1]
             if found is None:
                 return None
-            current = self._var(*found[1], depth + 1) if found[0] == "var" else (found[0], found[1])
+            if found[0] == "var":
+                current = self._narrowed(f, offset, head, found[1][1]) or self._var(*found[1], depth + 1)
+            else:
+                current = (found[0], found[1])
         for seg in segs[1:]:
             if current is None or current[0] not in ("obj", "mod", "sym"):
                 return None
@@ -1100,7 +1175,7 @@ class _Resolver:
             return None
         kind, value = receiver
         if kind == "obj":
-            found = self._find(value, member)
+            found = self._method(value, member)
             return (found, "member") if found is not None else None
         if kind == "super":
             for base in self._supers(value):

@@ -276,6 +276,8 @@ class File {
   readonly syms: Sym[];
   readonly order: Sym[];
   readonly starts: number[];
+  readonly narrows: Binding[] = [];
+  readonly typing: Binding[] = [];
   readonly scopes: Scope[];
   readonly scopeStarts: number[];
   readonly top: Scope;
@@ -444,6 +446,7 @@ class Resolver {
       if (["var", "loop", "enter", "write"].includes(b.kind)) add(scope, b.name, ["var", b]);
       else if (b.kind === "import") add(scope, this.local(f, b), ["import", b]);
       else if (b.kind === "star") scope.stars.push(b);
+      else if (b.kind === "narrow" || b.kind === "typing") (b.kind === "narrow" ? f.narrows : f.typing).push(b);
       else if (b.kind === "return" && b.owner !== null) f.syms[b.owner]!.returns = b.value;
       else if (b.kind === "result") {
         let sym = this.declAt(f, b.span.start);
@@ -526,11 +529,8 @@ class Resolver {
       const entries = hidden && f.r.private_class_scope ? [] : (scope.names.get(name) ?? []);
       const sym = pick(entries, types);
       if (sym !== null) return ["sym", sym, "scope"];
-      for (const [kind, value] of entries) {
-        if (kind !== "import") continue;
-        const found = this.importOf(f, value, types);
-        if (found !== null && !(types && found[0] === "var")) return [...found, "import"] as Found;
-      }
+      const found = this.imports(f, entries, types);
+      if (found !== null && !(types && found[0] === "var")) return [...found, "import"] as Found;
       const held = entries.filter((entry) => entry[0] === "var").map(([, value]) => value as Binding);
       if (held.length && !types) return ["var", [f, held], "scope"];
       for (const star of scope.stars) {
@@ -541,6 +541,24 @@ class Resolver {
     }
     const found = this.packageOf(f, name);
     return found !== null ? ["sym", found, "scope"] : null;
+  }
+
+  /**
+   * Resolve the imports one scope binds to a name: the target they agree on, TYPE_CHECKING ones in types.
+   *
+   * @param f (File): the file.
+   * @param entries (Entry[]): what the scope binds under the name.
+   * @param types (boolean): whether the name is in a type position.
+   * @return (Value | null): the target, or null when none resolves or they differ.
+   */
+  imports(f: File, entries: Entry[], types: boolean): Value | null {
+    let imports = entries.filter(([kind]) => kind === "import").map(([, value]) => value as Binding);
+    const typed = imports.filter((b) =>
+      f.typing.some((r) => r.span.start <= b.span.start && b.span.start < r.span.end),
+    );
+    if (typed.length && (types || typed.length === entries.length)) imports = typed;
+    else if (typed.length) imports = imports.filter((b) => !typed.includes(b));
+    return this.agree(imports.map((b) => this.importOf(f, b, types)));
   }
 
   /**
@@ -702,7 +720,7 @@ class Resolver {
     const entries = m.top.names.get(name) ?? [];
     const sym = pick(entries, types);
     if (sym !== null) return ["sym", sym];
-    for (const [kind, value] of entries) if (kind === "import") return this.importOf(m, value, types);
+    if (entries.some(([kind]) => kind === "import")) return this.imports(m, entries, types);
     const held = entries.filter(([kind]) => kind === "var").map(([, value]) => value as Binding);
     if (held.length) return ["var", [m, held]];
     for (const b of m.model.bindings) {
@@ -1033,6 +1051,37 @@ class Resolver {
   }
 
   /**
+   * Find what calling an instance's member runs: the nearest method, or the function the nearest attribute holds.
+   *
+   * @param cls (Sym): the instance's class.
+   * @param name (string): the member name.
+   * @return (Sym | null): the member or function, or null when the attribute holds no one function.
+   */
+  method(cls: Sym, name: string): Sym | null {
+    const seen: Sym[] = [];
+    const pending = [cls];
+    while (pending.length && seen.length < 64) {
+      const current = pending.shift()!;
+      if (seen.includes(current)) continue;
+      seen.push(current);
+      const member = current.members.get(name);
+      if (member !== undefined) return member;
+      const held = current.fields.get(name);
+      if (held?.length) {
+        const outcomes = held.map(([f, b]) => this.evaluate(f, b.span.start, b.value, 1));
+        const found =
+          this.declared(
+            held.map(([, b]) => b),
+            outcomes,
+          ) ?? this.agree(outcomes);
+        return found !== null && found[0] === "sym" && FUNC_KINDS.has(found[1].kind) ? found[1] : null;
+      }
+      pending.push(...this.basesOf(current).map((base) => base[0]));
+    }
+    return null;
+  }
+
+  /**
    * Whether a type or one of its bases assigns the attribute, overriding a declared table access.
    *
    * @param cls (Sym): the type.
@@ -1151,6 +1200,33 @@ class Resolver {
   }
 
   /**
+   * Find the class an isinstance or instanceof check narrows a variable to at a use it guards.
+   *
+   * @param f (File): the file.
+   * @param offset (number): where the variable is used.
+   * @param name (string): the variable.
+   * @param held (Binding[]): the bindings the use resolves to.
+   * @return (Value | null): ["obj", class], or null when no check narrows it there.
+   */
+  narrowed(f: File, offset: number, name: string, held: Binding[]): Value | null {
+    const guards = f.narrows.filter((b) => b.name === name && b.span.start <= offset && offset < b.span.end);
+    if (!guards.length) return null;
+    const guard = guards.reduce((best, b) => (b.span.start > best.span.start ? b : best));
+    const at = guard.span.start - 1;
+    const found = this.lookup(f, at, name);
+    if (found === null || found[0] !== "var" || found[1][1][0] !== held[0]) return null;
+    if (held.some((b) => guard.span.start <= b.span.start && b.span.start < guard.span.end)) return null;
+    let scope: Scope | null = this.scopeAt(f, offset);
+    const outer = this.scopeAt(f, at);
+    while (scope !== outer) {
+      if (scope === null || f.slice(scope.start, scope.start + 1) !== "{") return null;
+      scope = scope.parent;
+    }
+    const cls = this.type(f, at, guard.value.slice(5));
+    return cls !== null && cls[0].kind === "class" ? ["obj", cls[0]] : null;
+  }
+
+  /**
    * Evaluate a value descriptor written at an offset to what it holds.
    *
    * @param f (File): the file.
@@ -1181,7 +1257,8 @@ class Resolver {
     if (kind === "copy") {
       const found = this.lookup(f, offset, segs[0]!);
       if (found === null) return null;
-      return found[0] === "var" ? this.variable(found[1][0], found[1][1], depth + 1) : ([found[0], found[1]] as Value);
+      if (found[0] !== "var") return [found[0], found[1]] as Value;
+      return this.narrowed(f, offset, segs[0]!, found[1][1]) ?? this.variable(found[1][0], found[1][1], depth + 1);
     }
     const receiver = this.receiver(f, offset, segs.slice(0, -1), depth + 1);
     if (receiver !== null && receiver[0] === "obj") {
@@ -1267,7 +1344,9 @@ class Resolver {
       }
       if (found === null) return null;
       current =
-        found[0] === "var" ? this.variable(found[1][0], found[1][1], depth + 1) : ([found[0], found[1]] as Value);
+        found[0] === "var"
+          ? (this.narrowed(f, offset, head, found[1][1]) ?? this.variable(found[1][0], found[1][1], depth + 1))
+          : ([found[0], found[1]] as Value);
     }
     for (const seg of segs.slice(1)) {
       if (current === null || !["obj", "mod", "sym"].includes(current[0])) return null;
@@ -1337,7 +1416,7 @@ class Resolver {
     if (receiver === null) return null;
     const [kind, value] = receiver;
     if (kind === "obj") {
-      const found = this.find(value, member);
+      const found = this.method(value, member);
       return found !== null ? [found, "member"] : null;
     }
     if (kind === "super") {

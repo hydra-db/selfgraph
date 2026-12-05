@@ -11,6 +11,8 @@
 (for_in_statement left: (identifier) @local.definition.loop right: (_) @local.value)
 (variable_declarator name: (identifier) @local.definition.loop value: (subscript_expression object: (_) @local.value))
 (return_statement (_) @local.result)
+(binary_expression left: (identifier) @local.narrow "instanceof" right: [(identifier) (member_expression)] @local.type)
+  @local.check
 
 (import_statement (import_clause (identifier) @import.default) source: (string (string_fragment) @import.module))
 (import_statement
