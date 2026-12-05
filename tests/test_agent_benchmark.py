@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,103 @@ def test_agent_benchmark_dataset_is_consistent(monkeypatch):
     assert all(r["event_time"] >= dates[r["evidence"][0]["source_id"]] for r in facts["relations"])
 
 
+UNANSWERABLE_TERMS = (
+    "velloran",
+    "revenue",
+    "mobile",
+    "language",
+    "written in",
+    "inc-",
+    "employee",
+    "headcount",
+    "staff",
+)
+
+
+def result_documents(path):
+    return json.loads(path.read_text(encoding="utf-8"))["documents"]
+
+
+def _reserved():
+    facts = json.loads((BENCH / "data" / "facts.json").read_text(encoding="utf-8"))
+    return facts, {name for e in facts["entities"] for name in [e["name"], *e.get("aliases", [])]}
+
+
+def test_agent_benchmark_distractors_are_seeded_disjoint_and_consistent(monkeypatch):
+    harness = _bench(monkeypatch, "harness")
+    distractors = importlib.import_module("distractors")
+    facts, reserved = _reserved()
+    schema = json.loads((BENCH / "data" / "schema.json").read_text(encoding="utf-8"))
+    docs, extra = distractors.generate(200, reserved)
+
+    assert (docs, extra) == distractors.generate(200, reserved) and docs != distractors.generate(200, reserved, 7)[0]
+    assert len(docs) == 200 and len({d for d, _ in docs}) == 200
+    names = [e["name"] for e in extra["entities"]]
+    assert len(names) == len(set(names)) == len({e["id"] for e in extra["entities"]})
+    held = {t for name in reserved for t in distractors._tokens(name)}
+    assert not {t for name in names for t in distractors._tokens(name)} & held
+    corpus = "\n".join(text for _, text in docs).lower()
+    assert not [n for n in reserved if re.search(rf"\b{re.escape(n.lower())}\b", corpus)]
+    assert not [term for term in UNANSWERABLE_TERMS if term in corpus]
+
+    texts = {d: harness.document(d, text) for d, text in docs}
+    assert all(t.title and "2025-01-06" <= t.date <= "2025-08-29" and t.text.startswith("# ") for t in texts.values())
+    by_id = {e["id"]: e for e in extra["entities"]}
+    original = {e["id"] for e in facts["entities"]}
+    types = {e["name"] for e in schema["entities"]}
+    allowed = {(r["type"], f, t) for r in schema["relations"] for f in r["from"]["types"] for t in r["to"]["types"]}
+    for r in extra["relations"]:
+        source = texts[r["evidence"][0]["source_id"]]
+        ends = (by_id[r["from_entity"]], by_id[r["to_entity"]])
+        assert all(e["name"] in source.text for e in ends) and r["event_time"] >= source.date
+        assert (r["type"], ends[0]["type"], ends[1]["type"]) in allowed and not original & {e["id"] for e in ends}
+    assert {e["type"] for e in extra["entities"]} == types
+    moved = [r["from_entity"] for r in extra["relations"] if r["type"] == "MEMBER_OF"]
+    assert len(moved) > len(set(moved))
+
+    few, few_facts = distractors.generate(23, reserved)
+    assert [d for d, _ in few] == [d for d, _ in docs[:23]]
+    cited = {k for r in few_facts["relations"] for k in (r["from_entity"], r["to_entity"])}
+    assert cited == {e["id"] for e in few_facts["entities"]}
+    assert {r["evidence"][0]["source_id"] for r in few_facts["relations"]} == {d for d, _ in few}
+
+
+def test_agent_benchmark_adds_distractors_to_every_condition(tmp_path, monkeypatch):
+    harness = _bench(monkeypatch, "harness")
+    facts, reserved = _reserved()
+    extra_docs, extra = importlib.import_module("distractors").generate(20, reserved)
+    reader = FakeLLM()
+    monkeypatch.setattr(selfgraph.runtime, "_build_llm", lambda s: reader if s.llm_model else None)
+    options = harness.Options("fake/agent", "fake/judge", questions=1, repeats=1, distractors=20)
+    setup = asyncio.run(harness.prepare(options))
+
+    class Unsure:
+        async def complete(self, model, messages, tools):
+            reply = '{"verdict": "correct", "reason": "ok"}' if model == "fake/judge" else "I could not find it."
+            return harness.Reply(reply, [])
+
+    result = asyncio.run(harness.run_benchmark(setup, options, Unsure()))
+
+    assert result["documents"] == 51 and [d.id for d in setup.documents[31:]] == [d for d, _ in extra_docs]
+    assert result["graph"]["counts"]["entities"] == len(facts["entities"]) + len(extra["entities"])
+    assert result["extracted"]["counts"]["sources"] == 51
+    assert result["extracted"]["fidelity"]["gold_entities"] == len(facts["entities"]) + len(extra["entities"])
+    prompts = [user for name, _, user in reader.calls if name == "_EntitiesOut"]
+    assert all(any(text.splitlines()[0] in user for user in prompts) for _, text in extra_docs)
+    assert all(harness.GROUP_PROMPT in p for p in setup.prompts.values())
+    assert (
+        harness.GROUP_PROMPT
+        not in asyncio.run(harness.prepare(harness.Options("a", "b", distractors=0))).prompts["baseline"]
+    )
+
+    tools = harness.DocumentTools([harness.document(f"d{i:03d}", f"# T{i}\nDate: 2025-01-06\n") for i in range(255)])
+    pages = [json.loads(asyncio.run(tools.call("list_documents", {"offset": o}))) for o in (0, 100, 200)]
+    assert [len(p["documents"]) for p in pages] == [100, 100, 55] and pages[1]["documents"][0]["id"] == "d100"
+    assert [(p["total"], p["next_offset"]) for p in pages] == [(255, 100), (255, 200), (255, None)]
+    with pytest.raises(ValueError, match="offset"):
+        asyncio.run(tools.call("list_documents", {"offset": -1}))
+
+
 class ScriptedModel:
     def __init__(self, harness):
         """A chat client that plays a fixed tool-calling script per condition and grades by containment.
@@ -51,6 +149,7 @@ class ScriptedModel:
         """
         self.h = harness
         self.offered = {}
+        self.systems = []
 
     def _reply(self, content=None, call=None, step=0, tokens=(100, 10)):
         calls = [self.h.ToolCall(f"call-{step}", call[0], json.dumps(call[1]))] if call else []
@@ -68,6 +167,7 @@ class ScriptedModel:
             return self._grade(messages)
         names = [t["function"]["name"] for t in tools]
         condition = "graph" if "retrieve" in names else "baseline"
+        self.systems.append(messages[0]["content"])
         self.offered[condition] = names
         question = messages[1]["content"]
         results = [m["content"] for m in messages if m["role"] == "tool"]
@@ -171,11 +271,12 @@ def test_agent_benchmark_runs_every_condition_and_reports(tmp_path, monkeypatch,
         selfgraph.runtime, "_build_llm", lambda s: models.append(s.llm_model) or (reader if s.llm_model else None)
     )
     argv = ["--model", "fake/agent", "--judge", "fake/judge", "--questions", "2", "--results", str(tmp_path)]
-    argv += ["--price", "1,10", "--judge-price", "2,20", "--audit", "4"]
+    argv += ["--price", "1,10", "--judge-price", "2,20", "--audit", "4", "--distractors", "0"]
 
     assert bench.main(argv, client=model) == 0
 
     [path] = tmp_path.glob("*.json")
+    assert result_documents(path) == 31 and "other companies" not in model.systems[0]
     [audit] = tmp_path.glob("*-audit.md")
     assert audit.name == path.stem + "-audit.md"
     rows = [line for line in audit.read_text(encoding="utf-8").splitlines() if line.startswith("| ") and "#" in line]

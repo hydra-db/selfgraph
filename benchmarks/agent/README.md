@@ -5,7 +5,7 @@ the same model on the same questions under three conditions:
 
 | Condition | Tools |
 |-----------|-------|
-| `baseline` | `list_documents`, `read_document`, and `search_documents` (plain text or regex search over lines). |
+| `baseline` | `list_documents` (100 per page, with `total` and `next_offset`), `read_document`, and `search_documents` (plain text or regex search over lines). |
 | `graph` | The same document tools, plus every read-only tool of the SelfGraph MCP server, over the hand-written gold graph `data/facts.json`. |
 | `extracted` | The same tools as `graph`, over a graph SelfGraph extracts from the documents itself with an LLM. |
 
@@ -38,6 +38,10 @@ export <PROVIDER>_API_KEY=...
 python benchmarks/agent/run.py --model provider/model --judge provider/other-model --audit 30
 ```
 
+That is the recommended full run: all three conditions, 3 repeats, the default
+200 distractor documents, a judge from another model family, and 30 runs to
+grade by hand. Run it with `--estimate` first.
+
 | Flag | Default | Effect |
 |------|---------|--------|
 | `--model` | required | The agent model, in litellm form (`provider/model`). |
@@ -45,6 +49,7 @@ python benchmarks/agent/run.py --model provider/model --judge provider/other-mod
 | `--conditions` | `baseline,graph,extracted` | Which conditions to run. |
 | `--questions N` | all | Run the first N questions. |
 | `--repeats N` | 3 | Run every question N times per condition. |
+| `--distractors N` | 200 | Add N generated documents about other companies; 0 gives the original 31. |
 | `--audit N` | off | Write N judged runs, drawn at random, to grade by hand. |
 | `--price IN,OUT` | litellm's cost data | USD per million input and output tokens for `--model`. |
 | `--judge-price IN,OUT` | `--price` for the same model, else litellm's cost data | The same for `--judge`. |
@@ -95,7 +100,15 @@ the average document, and assumes five model calls per run, each resending
 the conversation so far. It grows linearly with `--repeats`. The `extract` row
 assumes four LLM calls per document (entities, relations, preferences, and
 decisions), each with about 1,000 tokens of prompt and schema plus the document,
-and 300 output tokens. Treat it as an order of magnitude. Prices come from
+and 300 output tokens.
+
+Distractors raise the cost. Extraction grows linearly with the documents: the
+default 231 documents cost about seven times the 31 of `--distractors 0`. The
+agent rows of the estimate barely move, since they assume an average document,
+but real runs cost more: list pages and search hits fill up toward the tool
+output limit, and an agent takes more steps to find the right documents. Expect
+the agent conditions to cost noticeably more than the estimate with
+distractors on, and compare runs only at the same `--distractors`. Treat it as an order of magnitude. Prices come from
 `--price` and `--judge-price`, or from litellm's own cost data for the model;
 a row with no price shows `n/a`.
 
@@ -154,8 +167,9 @@ cost are reported apart from the conditions.
 
 ## Dataset
 
-Everything in `data/` describes Velloran, a fictional company. Any resemblance
-to a real company or person is unintended.
+Everything in `data/` describes Velloran, a fictional company, and
+`distractors.py` invents other fictional companies. Any resemblance to a real
+company or person is unintended.
 
 | File | Content |
 |------|---------|
@@ -173,9 +187,32 @@ The questions cover seven kinds: `lookup`, `multi_hop` (2 to 4 hops),
 `connection`, `impact` (what depends on or is affected by something),
 `temporal`, `aggregation`, and `unanswerable`.
 
-The corpus is small enough that the baseline agent can read every document. The
-benchmark measures whether the graph tools help on questions that need several
-documents, history, or corrections, not retrieval over a large corpus.
+The 31 documents total about 11 KB, small enough that the baseline agent can
+read every one, so on their own they cannot show a graph helping with
+retrieval. `distractors.py` adds more: a seeded generator (the same output for
+the same seed and count) writes documents about other fictional companies in the
+same group, ten per company, in the same formats and date range: an org chart, a
+service catalog, a project kickoff, account notes, two incident reports, a team
+chat where someone changes team, an account handover, a new team lead, and a
+project pilot. It writes their gold facts with them, so some facts change over
+time just as Velloran's do. The default 200 documents add about 62 KB, 20
+companies, about 460 entities, and 1,100 relations, more than an agent can read
+within its 12 steps.
+
+Distractors reach every condition the same way: their text goes into the
+document tools and into the `extracted` graph's extraction, and their facts into
+the `graph` gold facts (and so into the fidelity scores). Each title names its
+company, and with distractors on, the system prompt adds that a question is
+about Velloran unless it names another company, so a question such as "List
+every incident" keeps its gold answer.
+
+The generator keeps the questions' gold answers intact. No distractor name
+shares or nearly shares a word with a Velloran name or alias, no distractor
+document mentions any Velloran name or alias, and no distractor fact touches a
+Velloran entity. Distractor text never mentions revenue, employees, a Mobile
+team, a programming language, or an `INC-` incident (incident ids use a company
+prefix, such as `KEL-442`), so the unanswerable questions stay unanswerable.
+`tests/test_agent_benchmark.py` checks each of these.
 
 To add a question, add `{"id", "kind", "question", "answer"}` to
 `data/questions.json`, with every fact a correct answer must contain in
@@ -194,6 +231,7 @@ Fill this in after the first run.
 | Model | |
 | Judge | |
 | Repeats | |
+| Distractors | |
 | Judge and human agreement | |
 
 | Condition | Runs | Accuracy | 95% CI | Correct | Partial | Wrong | Mean s | p95 s | Input tokens | Output tokens | Cost (USD) | Tool calls |

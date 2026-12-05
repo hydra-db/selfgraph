@@ -5,6 +5,7 @@ import asyncio
 import importlib.util
 import json
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -81,6 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
     positive = _flag(lambda t: int(t) if int(t) > 0 else None, "N > 0")
     parser.add_argument("--questions", type=positive, help="first N")
     parser.add_argument("--repeats", type=positive, default=3, help="runs per question and condition (default 3)")
+    parser.add_argument(
+        "--distractors",
+        type=_flag(lambda t: int(t) if int(t) >= 0 else None, "N >= 0"),
+        default=200,
+        help="distractor documents about other companies to add (default 200, 0 for the original corpus)",
+    )
     parser.add_argument("--audit", type=positive, help="write N random judged runs to grade by hand")
     parser.add_argument("--price", type=price, help="INPUT,OUTPUT USD per million tokens for --model")
     parser.add_argument("--judge-price", type=price, help="INPUT,OUTPUT USD per million tokens for --judge")
@@ -127,9 +134,8 @@ def main(argv: list[str] | None = None, client: Any = None) -> int:
     judge_price = args.judge_price or (price if judge == args.model else litellm_price(judge))
     extract = args.extract_model or args.model
     extract_price = args.extract_price or (price if extract == args.model else litellm_price(extract))
-    options = Options(
-        args.model, judge, args.conditions, args.questions, args.repeats, price, judge_price, extract, extract_price
-    )
+    options = Options(args.model, judge, args.conditions, args.questions, args.repeats, args.distractors, price)
+    options = replace(options, judge_price=judge_price, extract_model=extract, extract_price=extract_price)
     problem = check_requirements(options, client is None and not args.estimate)
     if problem:
         print(f"error: {problem}", file=sys.stderr)

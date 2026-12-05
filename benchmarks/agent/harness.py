@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+import distractors
 from scoring import JUDGE_PROMPT, fidelity, judge
 
 from selfgraph.llm.base import _sends_temperature, summarize_error
@@ -20,6 +21,7 @@ STATEFUL_TOOLS = frozenset({"use_namespace"})
 TODAY = "2025-09-01"
 TOOL_OUTPUT_LIMIT = 12000
 SEARCH_HIT_LIMIT = 40
+LIST_LIMIT = 100
 CHARS_PER_TOKEN = 4
 ESTIMATE_STEPS = 5
 ESTIMATE_OUTPUT = 60
@@ -35,6 +37,10 @@ SYSTEM_PROMPT = (
     "to find the answer and answer only from what they return. Facts change over time, so check dates. When two "
     "sources disagree, prefer the newer or more authoritative one and say so. If the documents do not hold the "
     "answer, say that you could not find it instead of guessing. End with a short, direct answer."
+)
+GROUP_PROMPT = (
+    "The archive also holds documents of other companies in the same group, each named in its title. A question is "
+    "about Velloran unless it names another company."
 )
 GRAPH_PROMPT = (
     "A knowledge graph built from the same documents is also available through the SelfGraph tools. Entity ids "
@@ -123,6 +129,7 @@ class Options:
     conditions: tuple[str, ...] = CONDITIONS
     questions: int | None = None
     repeats: int = 3
+    distractors: int = 200
     price: Price | None = None
     judge_price: Price | None = None
     extract_model: str | None = None
@@ -174,12 +181,18 @@ def load_documents() -> list[Document]:
 
     @return (list[Document]): the documents in file name order.
     """
-    documents = []
-    for path in sorted((DATA / "docs").glob("*.md")):
-        text = path.read_text(encoding="utf-8")
-        date = _DATE.search(text)
-        documents.append(Document(path.stem, text.splitlines()[0].lstrip("# "), date.group(1) if date else "", text))
-    return documents
+    return [document(path.stem, path.read_text(encoding="utf-8")) for path in sorted((DATA / "docs").glob("*.md"))]
+
+
+def document(id: str, text: str) -> Document:
+    """Read one document, taking the title from the heading and the date from the Date line.
+
+    @param id (str): the document id.
+    @param text (str): the full text.
+    @return (Document): the document.
+    """
+    date = _DATE.search(text)
+    return Document(id, text.splitlines()[0].lstrip("# "), date.group(1) if date else "", text)
 
 
 def _spec(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -193,8 +206,9 @@ class DocumentTools:
         self.specs = [
             _spec(
                 "list_documents",
-                "List every document with its id, title, and date.",
-                {"type": "object", "properties": {}},
+                f"List the documents with their id, title, and date, up to {LIST_LIMIT} from offset (default 0), "
+                "with the total count and the next page's offset, null on the last page.",
+                {"type": "object", "properties": {"offset": {"type": "integer", "minimum": 0, "default": 0}}},
             ),
             _spec(
                 "read_document",
@@ -217,7 +231,19 @@ class DocumentTools:
         @return (str): the tool output; raises ValueError for a bad argument.
         """
         if name == "list_documents":
-            return json.dumps([{"id": d.id, "title": d.title, "date": d.date} for d in self._documents.values()])
+            offset = arguments.get("offset", 0)
+            if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+                raise ValueError("offset must be a non-negative integer")
+            total = len(self._documents)
+            listed = list(self._documents.values())[offset : offset + LIST_LIMIT]
+            following = offset + LIST_LIMIT
+            return json.dumps(
+                {
+                    "documents": [{"id": d.id, "title": d.title, "date": d.date} for d in listed],
+                    "total": total,
+                    "next_offset": following if following < total else None,
+                }
+            )
         if name == "read_document":
             document = self._documents.get(arguments.get("id", ""))
             if document is None:
@@ -325,12 +351,17 @@ async def prepare(options: Options) -> Setup:
     documents = load_documents()
     questions = json.loads((DATA / "questions.json").read_text(encoding="utf-8"))[: options.questions]
     facts = json.loads((DATA / "facts.json").read_text(encoding="utf-8"))
+    reserved = {name for e in facts["entities"] for name in [e["name"], *e.get("aliases", [])]}
+    extra, extra_facts = distractors.generate(options.distractors, reserved)
+    documents += [document(id, text) for id, text in extra]
+    facts = {**facts, **{key: facts[key] + extra_facts[key] for key in ("entities", "relations")}}
+    system = f"{SYSTEM_PROMPT} {GROUP_PROMPT}" if extra else SYSTEM_PROMPT
     toolboxes = {"baseline": Toolbox(DocumentTools(documents))}
-    prompts = {"baseline": SYSTEM_PROMPT}
+    prompts = {"baseline": system}
     graph = await GraphTools.open() if set(GRAPHS) & set(options.conditions) else None
     for condition in GRAPHS if graph is not None else ():
         toolboxes[condition] = Toolbox(DocumentTools(documents), graph)
-        prompts[condition] = f"{SYSTEM_PROMPT} {GRAPH_PROMPT}\n\n{srv.INSTRUCTIONS}"
+        prompts[condition] = f"{system} {GRAPH_PROMPT}\n\n{srv.INSTRUCTIONS}"
     return Setup(documents, questions, facts, toolboxes, prompts, graph.names if graph else None)
 
 
