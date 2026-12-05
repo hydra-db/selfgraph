@@ -8,6 +8,7 @@ from functools import cache
 from importlib import resources
 from typing import Any
 
+from ..ids import _has_control
 from ..models import CodeNotice
 from ._languages import DATA, LANGUAGES, tables
 from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Request, Route, SourceFile, Span
@@ -34,6 +35,10 @@ _PARAM = re.compile(r"(?a):(\w+)|<(?:\w+:)?(\w+)>")
 _VERB_PATH = re.compile(r"([A-Z]+) +(/.*)", re.S)
 _ORIGIN = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?#]*")
 _UNTIL_QUERY = re.compile(r"[^?#]*")
+_DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)(?![A-Za-z0-9_])")
+_USING = re.compile(
+    r"using[ \t\r\n]+((?:[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*::[ \t\r\n]*)+([A-Za-z_][A-Za-z0-9_]*))[ \t\r\n]*;"
+)
 
 
 @cache
@@ -175,6 +180,18 @@ def _descendant(node: Any, types: tuple[str, ...], depth: int = 0) -> Any:
     return None
 
 
+def _inner(declarator: Any) -> Any:
+    """The declarator a C or C++ declarator wraps: its declarator field, or a reference declarator's operand.
+
+    @param declarator (Any): the declarator node.
+    @return (Any): the wrapped declarator, or None.
+    """
+    inner = declarator.child_by_field_name("declarator")
+    if inner is None and declarator.type == "reference_declarator" and declarator.named_children:
+        inner = declarator.named_children[-1]
+    return inner
+
+
 def _identifier(node: Any) -> Any:
     """Find the node that names a declaration: its name field, its declarator chain, or a leading identifier.
 
@@ -182,6 +199,8 @@ def _identifier(node: Any) -> Any:
     @return (Any): the name node, or None.
     """
     name = node.child_by_field_name("name")
+    while name is not None and name.type == "qualified_identifier" and name.child_by_field_name("name") is not None:
+        name = name.child_by_field_name("name")
     if name is not None:
         return name
     declarator = node.child_by_field_name("declarator")
@@ -197,7 +216,7 @@ def _identifier(node: Any) -> Any:
                 qualified = inner
             if qualified is not None:
                 return qualified
-        declarator = declarator.child_by_field_name("declarator")
+        declarator = _inner(declarator)
     return _first_of(node, _NAME_TYPES)
 
 
@@ -237,10 +256,12 @@ def _owner_type(language: str, node: Any, text: _Text) -> str | None:
         kind = impl.child_by_field_name("type") if impl is not None and impl.type == "impl_item" else None
         found = _last_segment(text.node(kind)) if kind is not None else ""
     elif language in ("c", "cpp"):
-        qualified = _descendant(node.child_by_field_name("declarator"), ("qualified_identifier",))
+        qualified = node.child_by_field_name("name") or node.child_by_field_name("declarator")
+        while qualified is not None and qualified.type != "qualified_identifier":
+            qualified = _inner(qualified)
         if qualified is not None:
-            parts = [part for part in _GENERICS.sub("", text.node(qualified)).split("::") if part]
-            found = parts[-2].strip() if len(parts) > 1 else ""
+            words = _WS.split(_GENERICS.sub("", text.node(qualified)).strip())
+            found = ".".join(part for part in words[-1].split("::")[:-1] if part)
     elif language == "kotlin" and node.type == "function_declaration":
         for i, child in enumerate(node.children):
             if node.field_name_for_child(i) == "name":
@@ -815,6 +836,10 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         region = _guarded(one("local.check"), text) if named.startswith("type:") else None
         if region is not None:
             out.append(Binding("narrow", text.node(narrow), named, region))
+        using = one("local.using")
+        named = _USING.fullmatch(text.node(using)) if using is not None else None
+        if named is not None:
+            out.append(Binding("using", named.group(2), "path:" + _WS.sub("", named.group(1)), text.span(using)))
         typing = one("local.typing")
         if typing is not None:
             out.append(Binding("typing", "", "", text.span(typing)))
@@ -926,6 +951,52 @@ def _table(node: Any, text: _Text, model: FileModel) -> Binding | None:
     return None
 
 
+def _masked(t: dict[str, Any], text: str) -> str:
+    """Blank the macro names a grammar cannot parse, such as an export macro before a class name, keeping offsets.
+
+    @param t (dict[str, Any]): the language tables, whose "macros" patterns capture the names to blank.
+    @param text (str): the file text.
+    @return (str): the text with each captured name replaced by spaces.
+    """
+    for pattern in t.get("macros", []):
+        spans = [m.span(1) for m in re.finditer(pattern, text) if m.group(1).isascii()]
+        for start, end in reversed(spans):
+            text = text[:start] + " " * (end - start) + text[end:]
+    return _unguarded(text) if t.get("preprocessor") else text
+
+
+def _unguarded(text: str) -> str:
+    """Blank the directives of each conditional block that has no else branch, so its body parses as plain code.
+
+    @param text (str): the file text.
+    @return (str): the text with those directive lines, up to any comment, replaced by spaces.
+    """
+    lines = text.split("\n")
+    stack: list[tuple[list[int], bool]] = []
+    blank: list[int] = []
+    i = 0
+    while i < len(lines):
+        span = [i]
+        while lines[span[-1]].rstrip("\r").endswith("\\") and span[-1] + 1 < len(lines):
+            span.append(span[-1] + 1)
+        found = _DIRECTIVE.match(lines[i])
+        word = found.group(1) if found else ""
+        if word.startswith("if"):
+            stack.append((span, False))
+        elif word == "endif" and stack:
+            opened, other = stack.pop()
+            blank.extend([] if other else [*opened, *span])
+        elif word and stack:
+            stack[-1] = (stack[-1][0], True)
+        i = span[-1] + 1
+    for k in blank:
+        line = lines[k]
+        cut = min((at for at in (line.find("//"), line.find("/*")) if at >= 0), default=len(line.rstrip("\r")))
+        if line[:cut].isascii():
+            lines[k] = " " * cut + line[cut:]
+    return "\n".join(lines)
+
+
 def parse_file(source: SourceFile) -> FileModel:
     """Parse one source file into its declarations, module references, call sites, bindings, and syntax notices.
 
@@ -938,7 +1009,7 @@ def parse_file(source: SourceFile) -> FileModel:
     t = tables(source.language)
     data = source.text.encode("utf-8")
     text = _Text(source.text, data)
-    tree = tree_sitter.Parser(lang).parse(data)
+    tree = tree_sitter.Parser(lang).parse(_masked(t, source.text).encode("utf-8"))
     if tree is None:
         raise RuntimeError("the parser returned no tree")
     model = FileModel(source=source, lines=len(text.line_starts))
@@ -983,10 +1054,15 @@ def parse_file(source: SourceFile) -> FileModel:
             if head is not None:
                 heads.add(head.id)
             name = _clean(raw, _LIMITS["callee"])
-            if name:
-                owner = model.declarations[parent] if parent is not None else None
-                owner_type = _owner_type(source.language, node, text) if kind in ("function", "method") else None
-                prefix = ".".join(part for part in (owner.qualified if owner is not None else "", owner_type) if part)
+            owner = model.declarations[parent] if parent is not None and name else None
+            owned = kind in ("function", "method") or source.language in ("c", "cpp")
+            owner_type = _owner_type(source.language, node, text) if name and owned else None
+            prefix = ".".join(part for part in (owner.qualified if owner is not None else "", owner_type) if part)
+            if name and _has_control(prefix + name):
+                line = node.start_point[0] + 1
+                message = f"line {line} declares a name with a control character; the declaration is skipped"
+                model.notices.append(CodeNotice(path=source.source_id, line=line, code="invalid_name", message=message))
+            elif name:
                 if kind == "function" and (owner_type or (owner is not None and owner.kind in _METHOD_OWNERS)):
                     kind = "method"
                 body = text.node(node)

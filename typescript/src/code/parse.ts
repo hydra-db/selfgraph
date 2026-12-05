@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import type { Language, Node, Parser, Query } from "web-tree-sitter";
 import { comparePy, cpLen, PY_WS_CLASS, pyCollapseWs, pyStrip } from "../internal/py.js";
 import type { CodeNotice } from "../models.js";
+import { hasControl } from "../validate.js";
 import {
   type CallSpec,
   DATA,
@@ -43,6 +44,9 @@ const PARAM = /^(?::(\w+)|<(?:\w+:)?(\w+)>)$/;
 const VERB_PATH = /^([A-Z]+) +(\/.*)$/s;
 const ORIGIN = /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\/[^/?#]*/;
 const UNTIL_QUERY = /^[^?#]*/;
+const DIRECTIVE = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)(?![A-Za-z0-9_])/;
+const USING = /^using[ \t\r\n]+((?:[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*::[ \t\r\n]*)+([A-Za-z_][A-Za-z0-9_]*))[ \t\r\n]*;$/;
+const WS_RUN = new RegExp(`[${PY_WS_CLASS}]+`, "u");
 
 const requireFrom = createRequire(import.meta.url);
 let runtime: Promise<TreeSitter> | null = null;
@@ -285,13 +289,31 @@ function descendant(node: Node | null, types: readonly string[], depth = 0): Nod
 }
 
 /**
+ * The declarator a C or C++ declarator wraps: its declarator field, or a reference declarator's operand.
+ *
+ * @param declarator (Node): the declarator node.
+ * @return (Node | null): the wrapped declarator, or null.
+ */
+function inner(declarator: Node): Node | null {
+  const found = declarator.childForFieldName("declarator");
+  if (found === null && declarator.type === "reference_declarator") {
+    const named = namedChildren(declarator);
+    return named[named.length - 1] ?? null;
+  }
+  return found;
+}
+
+/**
  * Find the node that names a declaration: its name field, its declarator chain, or a leading identifier.
  *
  * @param node (Node): the declaration node.
  * @return (Node | null): the name node, or null.
  */
 function identifier(node: Node): Node | null {
-  const name = node.childForFieldName("name");
+  let name = node.childForFieldName("name");
+  while (name !== null && name.type === "qualified_identifier" && name.childForFieldName("name") !== null) {
+    name = name.childForFieldName("name");
+  }
   if (name !== null) return name;
   let declarator = node.childForFieldName("declarator");
   while (declarator !== null) {
@@ -305,7 +327,7 @@ function identifier(node: Node): Node | null {
       }
       if (qualified !== null) return qualified;
     }
-    declarator = declarator.childForFieldName("declarator");
+    declarator = inner(declarator);
   }
   return firstOf(node, NAME_TYPES);
 }
@@ -349,14 +371,14 @@ function ownerType(language: string, node: Node, text: Text): string | null {
     const kind = impl !== null && impl.type === "impl_item" ? impl.childForFieldName("type") : null;
     found = kind !== null ? lastSegment(text.node(kind)) : "";
   } else if (language === "c" || language === "cpp") {
-    const qualified = descendant(node.childForFieldName("declarator"), ["qualified_identifier"]);
+    let qualified = node.childForFieldName("name") ?? node.childForFieldName("declarator");
+    while (qualified !== null && qualified.type !== "qualified_identifier") qualified = inner(qualified);
     if (qualified !== null) {
-      const parts = text
-        .node(qualified)
-        .replace(GENERICS, "")
-        .split("::")
-        .filter((part) => part);
-      found = parts.length > 1 ? pyStrip(parts[parts.length - 2]!) : "";
+      const words = pyStrip(text.node(qualified).replace(GENERICS, "")).split(WS_RUN);
+      found = words[words.length - 1]!.split("::")
+        .slice(0, -1)
+        .filter((part) => part)
+        .join(".");
     }
   } else if (language === "kotlin" && node.type === "function_declaration") {
     const all = node.children;
@@ -997,6 +1019,9 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     const named = narrow !== null ? cleanType(text.node(one("local.type")!)) : "";
     const region = named.startsWith("type:") ? guarded(one("local.check")!, text) : null;
     if (region !== null) bind("narrow", text.node(narrow!), named, region);
+    const using = one("local.using");
+    const used = using !== null ? USING.exec(text.node(using)) : null;
+    if (used !== null) bind("using", used[2]!, `path:${pyCollapseWs(used[1]!, "")}`, text.span(using!));
     const typing = one("local.typing");
     if (typing !== null) bind("typing", "", "", text.span(typing));
     const owner = one("local.owner");
@@ -1128,6 +1153,59 @@ function tableMapping(language: string, node: Node, text: Text, name: string, ow
 }
 
 /**
+ * Blank the macro names a grammar cannot parse, such as an export macro before a class name, keeping offsets.
+ *
+ * @param t (LanguageSpec): the language tables, whose "macros" patterns capture the names to blank.
+ * @param text (string): the file text.
+ * @return (string): the text with each captured name replaced by spaces.
+ */
+function masked(t: LanguageSpec, text: string): string {
+  for (const pattern of t.macros ?? []) {
+    const spans = [...text.matchAll(new RegExp(pattern, "gd"))]
+      .filter((m) => [...m[1]!].every((ch) => ch.charCodeAt(0) < 128))
+      .map((m) => m.indices![1]!);
+    for (const [start, end] of spans.reverse()) text = text.slice(0, start) + " ".repeat(end - start) + text.slice(end);
+  }
+  return t.preprocessor ? unguarded(text) : text;
+}
+
+/**
+ * Blank the directives of each conditional block that has no else branch, so its body parses as plain code.
+ *
+ * @param text (string): the file text.
+ * @return (string): the text with those directive lines, up to any comment, replaced by spaces.
+ */
+function unguarded(text: string): string {
+  const lines = text.split("\n");
+  const stack: [number[], boolean][] = [];
+  const blank: number[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const span = [i];
+    while (
+      lines[span[span.length - 1]!]!.replace(/\r+$/, "").endsWith("\\") &&
+      span[span.length - 1]! + 1 < lines.length
+    ) {
+      span.push(span[span.length - 1]! + 1);
+    }
+    const word = DIRECTIVE.exec(lines[i]!)?.[1] ?? "";
+    if (word.startsWith("if")) stack.push([span, false]);
+    else if (word === "endif" && stack.length) {
+      const [opened, other] = stack.pop()!;
+      if (!other) blank.push(...opened, ...span);
+    } else if (word && stack.length) stack[stack.length - 1]![1] = true;
+    i = span[span.length - 1]! + 1;
+  }
+  for (const k of blank) {
+    const line = lines[k]!;
+    const marks = [line.indexOf("//"), line.indexOf("/*")].filter((at) => at >= 0);
+    const cut = marks.length ? Math.min(...marks) : line.replace(/\r+$/, "").length;
+    if ([...line.slice(0, cut)].every((ch) => ch.charCodeAt(0) < 128)) lines[k] = " ".repeat(cut) + line.slice(cut);
+  }
+  return lines.join("\n");
+}
+
+/**
  * Parse one source file into its declarations, module references, call sites, bindings, and syntax notices.
  *
  * @param source (SourceFile): the file, with its language and text.
@@ -1140,7 +1218,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
   const text = new Text(source.text);
   const parser: Parser = new ParserClass();
   parser.setLanguage(lang);
-  const tree = parser.parse(source.text);
+  const tree = parser.parse(masked(t, source.text));
   try {
     if (tree === null) throw new Error("the parser returned no tree");
     const model: FileModel = {
@@ -1197,10 +1275,15 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
         let kind = declared[0];
         if (declared[2] !== null) heads.add(declared[2].id);
         const name = clean(declared[1], LIMITS.callee);
-        if (name) {
-          const owner = parent !== null ? model.declarations[parent]! : null;
-          const owned = kind === "function" || kind === "method" ? ownerType(source.language, node, text) : null;
-          const prefix = [owner !== null ? owner.qualified : "", owned ?? ""].filter((part) => part).join(".");
+        const owner = parent !== null && name ? model.declarations[parent]! : null;
+        const typed = kind === "function" || kind === "method" || ["c", "cpp"].includes(source.language);
+        const owned = name && typed ? ownerType(source.language, node, text) : null;
+        const prefix = [owner !== null ? owner.qualified : "", owned ?? ""].filter((part) => part).join(".");
+        if (name && hasControl(prefix + name)) {
+          const line = node.startPosition.row + 1;
+          const message = `line ${line} declares a name with a control character; the declaration is skipped`;
+          model.notices.push({ path: source.source_id, line, code: "invalid_name", message });
+        } else if (name) {
           if (kind === "function" && (owned || (owner !== null && METHOD_OWNERS.has(owner.kind)))) kind = "method";
           const body = text.node(node);
           model.declarations.push({

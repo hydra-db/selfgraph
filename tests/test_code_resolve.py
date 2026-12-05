@@ -12,6 +12,7 @@ SELF = Path(__file__).parent / "fixtures" / "code-self"
 TYPES = Path(__file__).parent / "fixtures" / "code-types"
 NARROW = Path(__file__).parent / "fixtures" / "code-narrow"
 CALLBACKS = Path(__file__).parent / "fixtures" / "code-callbacks"
+CPP = Path(__file__).parent / "fixtures" / "code-cpp"
 NESTED = (
     "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
     "def run(helper, service):\n    service.save()\n    return helper()\n"
@@ -504,3 +505,43 @@ def test_nested_names_win_and_variables_or_receivers_stay_call_sites(tmp_path):
         "callsite:m.py:service.save",
         "callsite:m.py:helper",
     }
+
+
+def test_cpp_headers_macros_and_out_of_line_members_resolve_through_their_namespaces():
+    pytest.importorskip("tree_sitter_cpp")
+    pytest.importorskip("tree_sitter_c")
+    g = fresh_graph("code-cpp")
+    result = run(g.code.index(str(CPP)))
+    assert {f.path: f.language for f in result.files}["store/api.h"] == "cpp"
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "CALLS function:src/main.cc:run function:src/table.cc:store.tablename scope",
+        "CALLS function:src/main.cc:run function:store/util.h:clamp scope",
+        "CALLS function:src/main.cc:run method:src/table.cc:store.table.add member",
+        "CALLS function:src/main.cc:run method:src/table.cc:store.table.count member",
+        "CALLS method:src/table.cc:store.table.add method:src/table.cc:store.table.rep.weight member",
+        "CALLS method:src/table.cc:store.table.count function:store/util.h:clamp scope",
+    }
+    assert "IMPORTS file:src/main.cc file:store/api.h path" in resolved(g)
+
+
+def test_a_header_reads_as_cpp_only_beside_cpp_sources(tmp_path):
+    pytest.importorskip("tree_sitter_cpp")
+    pytest.importorskip("tree_sitter_c")
+    for name in ("c", "cpp"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "api.h").write_text("namespace api {\nclass Box {};\n}\n", "utf-8")
+    (tmp_path / "c" / "main.c").write_text("int main(void) { return 0; }\n", "utf-8")
+    (tmp_path / "cpp" / "main.cc").write_text("int main() { return 0; }\n", "utf-8")
+    g = fresh_graph("code-cpp-headers")
+    result = run(g.code.index([str(tmp_path / "c"), str(tmp_path / "cpp")]))
+    assert {f.path: f.language for f in result.files if f.path.endswith(".h")} == {"c/api.h": "c", "cpp/api.h": "cpp"}
+
+
+def test_a_declaration_name_with_a_control_character_is_skipped_with_a_notice():
+    pytest.importorskip("tree_sitter_cpp")
+    from selfgraph.code._model import SourceFile
+    from selfgraph.code._parse import parse_file
+
+    model = parse_file(SourceFile(0, "a.cpp", "a.cpp", "cpp", "void A\x01::f() {}\nvoid g() {}\n"))
+    assert [d.qualified for d in model.declarations] == ["g"]
+    assert ("invalid_name", 1) in {(n.code, n.line) for n in model.notices}

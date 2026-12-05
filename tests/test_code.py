@@ -31,7 +31,7 @@ BY_LANGUAGE = {
     "go": ["struct:go/sample.go:store", "interface:go/sample.go:reader", "method:go/sample.go:store.read"],
     "rust": ["namespace:rust/lib.rs:store", "method:rust/lib.rs:store.store.new", "interface:rust/lib.rs:named"],
     "c": ["function:c/sample.c:add", "struct:c/sample.h:point"],
-    "cpp": ["class:cpp/sample.cpp:shapes.circle", "method:cpp/sample.cpp:circle.scale"],
+    "cpp": ["class:cpp/sample.cpp:shapes.circle", "method:cpp/sample.cpp:shapes.circle.scale"],
     "c_sharp": ["namespace:csharp/sample.cs:fixture", "method:csharp/sample.cs:fixture.sample.greet"],
     "kotlin": ["interface:kotlin/sample.kt:greeter", "method:kotlin/sample.kt:string.shout"],
     "ruby": ["namespace:ruby/sample.rb:fixture", "method:ruby/sample.rb:fixture.sample.build"],

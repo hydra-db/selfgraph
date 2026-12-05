@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { live, PY, py, ts } from "./conformance/helpers.js";
 import {
   CALLBACKS_FIXTURE,
+  CPP_FIXTURE,
   codeGraph,
   codeRemoteGraph,
   ENDPOINTS_FIXTURE,
@@ -93,6 +94,14 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(9);
     },
   );
+
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages resolve C++ headers, macros, and namespaces alike", async () => {
+    const fromTs = (await ts("kuzu", uniqueNs("conf_cpp_ts"), (g) => codeGraph(g, CPP_FIXTURE))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_cpp", "kuzu", uniqueNs("conf_cpp_py")));
+    expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(3);
+  });
 
   it.skipIf(!live.get("kuzu"))("kuzu: both languages type callbacks and destructured names alike", async () => {
     const fromTs = (await ts("kuzu", uniqueNs("conf_callbacks_ts"), (g) => codeGraph(g, CALLBACKS_FIXTURE))) as {

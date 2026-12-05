@@ -240,6 +240,28 @@ def _fits(request: Request, method: str, template: tuple[str, ...]) -> bool:
     return all(t == s or (s != "" and _SLOT.fullmatch(t) is not None) for t, s in zip(template, segs, strict=True))
 
 
+def _dotted(name: str) -> str:
+    """Write a qualified name with dots between its segments.
+
+    @param name (str): the name, with "." or "::" between segments.
+    @return (str): the dotted name.
+    """
+    return name.replace("::", ".")
+
+
+def _join_member(cls: _Sym, sym: _Sym) -> None:
+    """Make a declaration a member of a type, marking the name ambiguous when another file already defines it there.
+
+    @param cls (_Sym): the type.
+    @param sym (_Sym): the member.
+    @return (None): nothing.
+    """
+    held = cls.members.get(sym.name)
+    if held is not None and held.file is not sym.file:
+        cls.clashes.add(sym.name)
+    cls.members[sym.name] = sym
+
+
 def _pick(entries: list[tuple[str, Any]], types: bool) -> Any:
     """The declaration a scope binds under a name: the type in a type position, else the value, so a function or
     constant wins over an interface or type alias of the same name.
@@ -262,6 +284,7 @@ class _Sym:
         self.parent: _Sym | None = None
         self.owner: _Sym | None = None
         self.members: dict[str, _Sym] = {}
+        self.clashes: set[str] = set()
         self.fields: dict[str, list[tuple[_File, Binding]]] = {}
         self.bases: list[tuple[_File, Binding]] = []
         self.returns = ""
@@ -270,6 +293,8 @@ class _Sym:
         self.alias: Binding | None = None
         self.shape: dict[str, str] = {}
         self.mixed: dict[str, _Sym] = {}
+        self.home: _Scope | None = None
+        self.local = False
 
 
 class _Scope:
@@ -295,6 +320,7 @@ class _File:
         self.order = sorted(self.syms, key=lambda s: (s.decl.span.start, -s.decl.span.end))
         self.narrows: list[Binding] = []
         self.typing: list[Binding] = []
+        self.spaces: dict[str, _Sym] = {}
         self.starts = [s.decl.span.start for s in self.order]
         whole = len(source.text.rstrip())
         inner = [(a, b) for a, b in model.scopes if a > 0 or b < whole]
@@ -339,13 +365,15 @@ class _Resolver:
         self.active: set[Any] = set()
         for f in self.files:
             self._index(f)
+            if f.r.get("namespaces"):
+                self._spaced(f)
         for f in self.files:
             for sym in f.syms:
                 if sym.decl.owner_type:
                     found = self._type(f, sym.decl.span.start, sym.decl.owner_type)
                     if found is not None:
                         sym.owner = found[0]
-                        found[0].members[sym.name] = sym
+                        _join_member(found[0], sym)
         for f in self.files:
             for b in f.model.bindings:
                 if b.kind == "field":
@@ -372,7 +400,7 @@ class _Resolver:
             decl = sym.decl
             sym.parent = f.syms[decl.parent] if decl.parent is not None else None
             if sym.parent is not None and sym.parent.kind in TYPE_KINDS:
-                sym.parent.members[sym.name] = sym
+                _join_member(sym.parent, sym)
             own = spans.get((decl.span.start, decl.span.end))
             if own is not None:
                 own.decl = sym
@@ -382,6 +410,7 @@ class _Resolver:
             while scope.parent is not None and scope.start >= decl.span.start and scope.end <= decl.span.end:
                 scope = scope.parent
             scope.names.setdefault(sym.name, []).append(("sym", sym))
+            sym.home = scope
         for b in sorted(f.model.bindings, key=lambda b: b.kind == "write"):
             scope = self._scope_at(f, b.span.start)
             if b.kind == "write":
@@ -389,6 +418,8 @@ class _Resolver:
                     scope = scope.parent
             if b.kind in ("var", "loop", "enter", "write"):
                 scope.names.setdefault(b.name, []).append(("var", b))
+            elif b.kind == "using":
+                scope.names.setdefault(b.name, []).append(("using", b))
             elif b.kind == "import":
                 scope.names.setdefault(self._local(f, b), []).append(("import", b))
             elif b.kind == "star":
@@ -409,6 +440,78 @@ class _Resolver:
                     sym = sym.parent
                 if sym is not None:
                     sym.results.append(b)
+
+    def _spaced(self, f: _File) -> None:
+        """Key a file's declarations that only namespaces enclose by their dotted namespace path and name.
+
+        @param f (_File): the file.
+        @return (None): nothing; fills the file's spaces.
+        """
+        for sym in f.syms:
+            up = sym.parent
+            while up is not None and up.kind == "namespace":
+                up = up.parent
+            if up is None and sym.home is not None and not sym.decl.owner_type:
+                sym.local = sym.home is not f.top and (sym.home.decl is None or sym.home.decl is not sym.parent)
+                f.spaces.setdefault(_dotted(sym.decl.qualified), sym)
+
+    def _namespaces(self, f: _File, offset: int) -> list[str]:
+        """The dotted namespaces that hold an offset, innermost first.
+
+        @param f (_File): the file.
+        @param offset (int): the character offset.
+        @return (list[str]): the namespace paths.
+        """
+        out: list[str] = []
+        sym = self._decl_at(f, offset)
+        while sym is not None:
+            if sym.kind == "namespace":
+                out.append(_dotted(sym.decl.qualified))
+            sym = sym.parent
+        return out
+
+    def _hidden(self, sym: _Sym) -> bool:
+        """Whether only the files that include a declaration's file can name it: static, or bound inside a block or an
+        anonymous namespace.
+
+        @param sym (_Sym): the declaration.
+        @return (bool): True when it is not visible across the whole root.
+        """
+        return sym.local or sym.decl.signature.startswith("static ")
+
+    def _near(self, f: _File, key: str) -> _Sym | None:
+        """Find a namespace member by its dotted path in a file or the files it includes, a global in a C header too.
+
+        @param f (_File): the file the name is used in.
+        @param key (str): the dotted namespace path and name.
+        @return (_Sym | None): the declaration, or None.
+        """
+        for other in [f, *self._reachable(f)]:
+            if other.r.get("namespaces"):
+                hit = other.spaces.get(key)
+            else:
+                hit = self._top_sym(other, key) if "." not in key else None
+            if hit is not None:
+                return hit
+        return None
+
+    def _space(self, f: _File, key: str) -> _Sym | None:
+        """Find a namespace member by its dotted path: in the file, the files it includes, then the one other file that
+        declares it visibly.
+
+        @param f (_File): the file the name is used in.
+        @param key (str): the dotted namespace path and name.
+        @return (_Sym | None): the declaration, or None when none or several other files declare it.
+        """
+        hit = self._near(f, key)
+        if hit is not None:
+            return hit
+        found = [
+            o.spaces[key]
+            for o in self.files
+            if o is not f and o.root == f.root and o.r is f.r and key in o.spaces and not self._hidden(o.spaces[key])
+        ]
+        return found[0] if len(found) == 1 or (found and all(s.kind == "namespace" for s in found)) else None
 
     def _scope_at(self, f: _File, offset: int) -> _Scope:
         """The innermost scope of a file that holds an offset.
@@ -480,6 +583,9 @@ class _Resolver:
             sym = _pick(entries, types)
             if sym is not None:
                 return "sym", sym, "scope"
+            used = self._agree([self._using(f, b, types) for kind, b in entries if kind == "using"])
+            if used is not None:
+                return used[0], used[1], "import"
             found = self._imports(f, entries, types)
             if found is not None and not (types and found[0] == "var"):
                 return found[0], found[1], "import"
@@ -491,8 +597,28 @@ class _Resolver:
                 if found is not None and found[0] != "mod":
                     return found[0], found[1], "import"
             scope = scope.parent
-        found = self._package(f, name)
+        cls = self._class_at(f, offset) if f.r.get("namespaces") else None
+        member = self._find(cls, name) if cls is not None else None
+        if member is not None and member.kind in TYPE_KINDS:
+            return "sym", member, "member"
+        found = self._package(f, name, offset)
         return ("sym", found, "scope") if found is not None else None
+
+    def _using(self, f: _File, b: Binding, types: bool) -> tuple[str, Any] | None:
+        """Resolve a using-declaration to the declaration its qualified name names.
+
+        @param f (_File): the file.
+        @param b (Binding): the using binding, whose value is "path:" and the qualified name.
+        @param types (bool): whether the name is in a type position.
+        @return (tuple[str, Any] | None): ("sym", declaration), or None.
+        """
+        key = ("using", f.sid, b.span.start, types)
+        if key in self.active:
+            return None
+        self.active.add(key)
+        found = self._path(f, b.span.start, self._segments(f, b.value[5:]), types)
+        self.active.discard(key)
+        return found[0] if found is not None and found[0][0] == "sym" else None
 
     def _imports(self, f: _File, entries: list[tuple[str, Any]], types: bool) -> tuple[str, Any] | None:
         """Resolve the imports one scope binds to a name: the target they agree on, TYPE_CHECKING ones in types.
@@ -510,13 +636,26 @@ class _Resolver:
             imports = [b for b in imports if b not in typed]
         return self._agree([self._import(f, b, types) for b in imports])
 
-    def _package(self, f: _File, name: str) -> _Sym | None:
+    def _package(self, f: _File, name: str, offset: int) -> _Sym | None:
         """Find a top-level declaration in the files a file includes, or that share its package.
 
         @param f (_File): the file.
         @param name (str): the name.
+        @param offset (int): where the name is used, which sets the namespaces searched first.
         @return (_Sym | None): the declaration when exactly one file of the package declares it, else None.
         """
+        if f.r.get("namespaces"):
+            held = self._namespaces(f, offset)
+            keys = [*(space + "." + name for space in held), name]
+            for key in keys:
+                hit = self._near(f, key)
+                if hit is not None:
+                    return hit
+            for key in keys:
+                hit = self._space(f, key)
+                if hit is not None:
+                    return hit
+            return None
         if f.m.get("transitive"):
             for other in self._reachable(f):
                 hit = self._top_sym(other, name)
@@ -695,7 +834,7 @@ class _Resolver:
                 return []
             bases = [(f.root, "/".join(parts[: len(parts) - dots + 1]))]
             path = text[dots:].replace(sep, "/")
-        elif relative or text.startswith(("./", "../")) or text in (".", ".."):
+        elif (relative and not m.get("includes")) or text.startswith(("./", "../")) or text in (".", ".."):
             bases = [(f.root, f.dir)]
         elif m:
             segs = [s for s in text.split(sep) if s] if sep != "/" else [text]
@@ -868,15 +1007,18 @@ class _Resolver:
                     rest = segs[k:]
                     break
         for seg in rest:
-            current = self._step(current, seg, types) if current is not None else None
+            current = self._step(current, seg, types, f) if current is not None else None
         return (current, how) if current is not None else None
 
-    def _step(self, current: tuple[str, Any], seg: str, types: bool = False) -> tuple[str, Any] | None:
+    def _step(
+        self, current: tuple[str, Any], seg: str, types: bool = False, f: _File | None = None
+    ) -> tuple[str, Any] | None:
         """Follow one segment of a qualified name from a module, a namespace, or a type.
 
         @param current (tuple[str, Any]): ("sym", declaration) or ("mod", module).
         @param seg (str): the segment.
         @param types (bool): whether the name is in a type position.
+        @param f (_File | None): the file the name is written in, whose includes an open namespace is searched through.
         @return (tuple[str, Any] | None): what it names, or None.
         """
         if current[0] == "mod":
@@ -886,6 +1028,9 @@ class _Resolver:
         sym = current[1]
         if sym.kind in TYPE_KINDS:
             found = self._find(sym, seg)
+            return ("sym", found) if found is not None else None
+        if sym.kind == "namespace" and sym.file.r.get("namespaces"):
+            found = self._space(f or sym.file, _dotted(sym.decl.qualified) + "." + seg)
             return ("sym", found) if found is not None else None
         for child in sym.file.syms:
             if child.parent is sym and child.name == seg:
@@ -964,6 +1109,8 @@ class _Resolver:
                 continue
             seen.append(current)
             bases = self._bases(current)
+            if name in current.clashes:
+                return None
             member = current.members.get(name) or current.mixed.get(name)
             if member is not None and (static is None or member.decl.signature.startswith("static ") == static):
                 return member
@@ -985,6 +1132,8 @@ class _Resolver:
                 continue
             seen.append(current)
             bases = self._bases(current)
+            if name in current.clashes:
+                return None
             member = current.members.get(name) or current.mixed.get(name)
             if member is not None:
                 return member
@@ -995,6 +1144,25 @@ class _Resolver:
                 return found[1] if found is not None and found[0] == "sym" and found[1].kind in FUNC_KINDS else None
             pending.extend(base[0] for base in bases)
         return None
+
+    def _clashed(self, cls: _Sym, name: str) -> bool:
+        """Whether a type or one of its bases defines a member name in more than one file, so a call is ambiguous.
+
+        @param cls (_Sym): the type.
+        @param name (str): the member name.
+        @return (bool): True when the name is ambiguous on the type.
+        """
+        seen: list[_Sym] = []
+        pending = [cls]
+        while pending and len(seen) < 64:
+            current = pending.pop(0)
+            if current in seen:
+                continue
+            seen.append(current)
+            if name in current.clashes:
+                return True
+            pending.extend(base[0] for base in self._bases(current))
+        return False
 
     def _assigned(self, cls: _Sym, name: str) -> bool:
         """Whether a type or one of its bases assigns the attribute, overriding a declared table access.
@@ -1185,7 +1353,7 @@ class _Resolver:
             if self._assigned(receiver[1], segs[-1]):
                 return None
             receiver = ("sym", receiver[1])
-        return self._step(receiver, segs[-1]) if receiver is not None else None
+        return self._step(receiver, segs[-1], False, f) if receiver is not None else None
 
     def _part(self, source: tuple[str, Any] | None, key: str, depth: int) -> tuple[str, Any] | None:
         """Find what one property or position of a value holds, through a spelled-out type or a class attribute.
@@ -1351,6 +1519,10 @@ class _Resolver:
             current = ("super" if head in f.supers else "type" if head == "Self" else "obj", cls)
         else:
             found = self._lookup(f, offset, head)
+            owner = self._class_at(f, offset) if found is None and f.r.get("implicit_fields") else None
+            if owner is not None and self._assigned(owner, head):
+                found = ("obj", owner, "member")
+                segs = [f.selfs[0], *segs]
             if found is None and f.m:
                 path = self._path(f, offset, segs)
                 found = (path[0][0], path[0][1], path[1]) if path is not None else None
@@ -1367,7 +1539,7 @@ class _Resolver:
             if current[0] == "obj":
                 current = self._part(current, seg, depth + 1)
                 continue
-            current = self._step(current, seg)
+            current = self._step(current, seg, False, f)
             if current is not None and current[0] == "var":
                 current = self._var(*current[1], depth + 1)
         if current is not None and current[0] == "sym" and current[1].kind in TYPE_KINDS:
@@ -1433,7 +1605,7 @@ class _Resolver:
         if kind == "type" and f.r.get("static"):
             found = self._find(value, member, static=True)
             return (found, how) if found is not None else None
-        step = self._step(("sym" if kind == "type" else kind, value), member)
+        step = self._step(("sym" if kind == "type" else kind, value), member, False, f)
         return (step[1], how) if step is not None and step[0] == "sym" else None
 
     def _resolve(self, f: _File, offset: int, callee: str, depth: int = 0) -> tuple[_Sym, str] | None:
@@ -1468,6 +1640,8 @@ class _Resolver:
                 member = self._find(cls, name)
                 if member is not None:
                     return member, "member"
+                if self._clashed(cls, name):
+                    return None
             found = self._lookup(f, offset, name)
             if found is not None and found[0] == "var":
                 held = self._var(*found[1], depth + 1)

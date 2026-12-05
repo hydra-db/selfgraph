@@ -12,7 +12,7 @@ from ..errors import ValidationError, mask_uri
 from ..ids import type_name
 from ..models import CodeLimits, CodeNotice, CodeSkip, check_options
 from ._ignore import Rule, ignored, parse_rules
-from ._languages import language_for
+from ._languages import DATA, language_for
 from ._model import SourceFile
 
 __all__ = ["MAX_ROOTS", "SKIPPED_NAMES", "IGNORE_FILES", "Walk", "check_roots", "check_limits", "walk"]
@@ -285,4 +285,24 @@ def walk(
 
     for index, root in enumerate(roots):
         visit(index, root, "", list(extra))
+    _headers(out.files, available)
     return out
+
+
+def _headers(files: list[SourceFile], available: Callable[[str], bool]) -> None:
+    """Read a header as the language that claims it when its root holds that language's sources and it uses its syntax.
+
+    @param files (list[SourceFile]): the files found, whose language is changed in place.
+    @param available (Callable[[str], bool]): reports whether a language's grammar is installed.
+    @return (None): nothing.
+    """
+    for lang in DATA["languages"]:
+        rule = lang.get("headers")
+        if rule is None or not available(lang["id"]):
+            continue
+        syntax = re.compile(rule["syntax"])
+        roots = {f.root for f in files if f.language == lang["id"]}
+        for f in files:
+            ext = f.path[f.path.rfind(".") :].lower()
+            if f.root in roots and f.language == rule["from"] and ext in rule["extensions"] and syntax.search(f.text):
+                f.language = lang["id"]

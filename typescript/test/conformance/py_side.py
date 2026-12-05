@@ -1402,6 +1402,7 @@ CODE_PARSE_FILES = [
         "web/api.js",
         'app.get("/a/:id", show);\nfetch("//h.io/a/1?x#y", { method: "PUT" });\nfetch(`/b`, { method: m });\n',
     ),
+    ("lib/bad.cpp", "void A\x01::f() {}\nclass EXPORT_API B { int x; };\nvoid g() {}\n"),
 ]
 
 
@@ -1480,6 +1481,7 @@ ENDPOINTS_FIXTURE = CODE_FIXTURE + "-endpoints"
 TYPES_FIXTURE = CODE_FIXTURE + "-types"
 NARROW_FIXTURE = CODE_FIXTURE + "-narrow"
 CALLBACKS_FIXTURE = CODE_FIXTURE + "-callbacks"
+CPP_FIXTURE = CODE_FIXTURE + "-cpp"
 SELF_FIXTURE = [os.path.join(CODE_FIXTURE + "-self", name) for name in ("pkg", "web")]
 
 
@@ -5640,6 +5642,8 @@ async def main():
             result = await code_graph(graph, NARROW_FIXTURE)
         elif cmd == "code_callbacks":
             result = await code_graph(graph, CALLBACKS_FIXTURE)
+        elif cmd == "code_cpp":
+            result = await code_graph(graph, CPP_FIXTURE)
         else:
             result = await write(graph) if cmd == "write" else await dump(graph, ns)
     finally:

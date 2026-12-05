@@ -1564,6 +1564,7 @@ const CODE_PARSE_FILES: [string, string][] = [
     "web/api.js",
     'app.get("/a/:id", show);\nfetch("//h.io/a/1?x#y", { method: "PUT" });\nfetch(`/b`, { method: m });\n',
   ],
+  ["lib/bad.cpp", "void A\x01::f() {}\nclass EXPORT_API B { int x; };\nvoid g() {}\n"],
 ];
 
 /**
@@ -1653,6 +1654,7 @@ export const ENDPOINTS_FIXTURE = `${CODE_FIXTURE}-endpoints`;
 export const TYPES_FIXTURE = `${CODE_FIXTURE}-types`;
 export const NARROW_FIXTURE = `${CODE_FIXTURE}-narrow`;
 export const CALLBACKS_FIXTURE = `${CODE_FIXTURE}-callbacks`;
+export const CPP_FIXTURE = `${CODE_FIXTURE}-cpp`;
 export const SELF_FIXTURE = ["pkg", "web"].map((name) => join(`${CODE_FIXTURE}-self`, name));
 
 /**

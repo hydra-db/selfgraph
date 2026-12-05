@@ -69,6 +69,7 @@ export interface ModuleSpec {
   packages?: string[];
   index?: string[];
   transitive?: boolean;
+  includes?: boolean;
 }
 
 export interface ResolveSpec {
@@ -83,12 +84,17 @@ export interface ResolveSpec {
   constructors?: string[];
   field_prefix?: string;
   modules?: ModuleSpec;
+  implicit_fields?: boolean;
+  namespaces?: string;
 }
 
 export interface LanguageSpec {
   id: string;
   name: string;
   extensions: string[];
+  headers?: { from: string; extensions: string[]; syntax: string };
+  macros?: string[];
+  preprocessor?: boolean;
   grammar: GrammarSpec | null;
   tables?: string;
   modules?: string;

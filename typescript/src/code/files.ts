@@ -6,7 +6,7 @@ import { comparePy, isPlainObject, pyRepr } from "../internal/py.js";
 import { CODE_LIMITS, type CodeLimits, type CodeNotice, type CodeSkip } from "../models.js";
 import { checkOptions, requireInt, typeName } from "../validate.js";
 import { ignored, parseRules, type Rule } from "./ignore.js";
-import { languageFor } from "./languages.js";
+import { DATA, languageFor } from "./languages.js";
 import type { SourceFile } from "./model.js";
 
 export const MAX_ROOTS = 8;
@@ -270,5 +270,28 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
     }
   };
   for (let index = 0; index < roots.length; index++) await visit(index, roots[index]!, "", [...extra]);
+  headers(out.files, available);
   return out;
+}
+
+/**
+ * Read a header as the language that claims it when its root holds that language's sources and it uses its syntax.
+ *
+ * @param files (SourceFile[]): the files found, whose language is changed in place.
+ * @param available ((language: string) => boolean): reports whether a language's grammar is installed.
+ * @return (void): nothing.
+ */
+function headers(files: SourceFile[], available: (language: string) => boolean): void {
+  for (const lang of DATA.languages) {
+    const rule = lang.headers;
+    if (rule === undefined || !available(lang.id)) continue;
+    const syntax = new RegExp(rule.syntax);
+    const roots = new Set(files.filter((f) => f.language === lang.id).map((f) => f.root));
+    for (const f of files) {
+      const ext = f.path.slice(f.path.lastIndexOf(".")).toLowerCase();
+      if (roots.has(f.root) && f.language === rule.from && rule.extensions.includes(ext) && syntax.test(f.text)) {
+        f.language = lang.id;
+      }
+    }
+  }
 }

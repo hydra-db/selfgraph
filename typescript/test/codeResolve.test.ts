@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { available } from "../src/code/parse.js";
+import { available, parseFile } from "../src/code/parse.js";
 import type { Relation, SelfGraph } from "../src/index.js";
 import { freshGraphs, KUZU_SPEC, tempDir } from "./helpers.js";
 
@@ -13,6 +13,7 @@ const SELF = fileURLToPath(new URL("../../tests/fixtures/code-self", import.meta
 const TYPES = fileURLToPath(new URL("../../tests/fixtures/code-types", import.meta.url));
 const NARROW = fileURLToPath(new URL("../../tests/fixtures/code-narrow", import.meta.url));
 const CALLBACKS = fileURLToPath(new URL("../../tests/fixtures/code-callbacks", import.meta.url));
+const CPP = fileURLToPath(new URL("../../tests/fixtures/code-cpp", import.meta.url));
 const NESTED =
   "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n" +
   "def run(helper, service):\n    service.save()\n    return helper()\n";
@@ -169,6 +170,47 @@ async function resolved(g: SelfGraph): Promise<string[]> {
     .filter((r) => "resolution" in r.properties)
     .map((r) => [r.type, r.from_entity, r.to_entity, r.properties.resolution].join(" "));
 }
+
+describe.skipIf(!available("cpp") || !available("c"))("C++ call resolution", () => {
+  const open = freshGraphs(KUZU_SPEC, "code_cpp");
+  const roots = tempDir("sg-code-cpp-headers-");
+
+  it("resolves calls through headers, macros, out-of-line members, and split namespaces", async () => {
+    const g = open();
+    const result = await g.code.index(CPP);
+    expect(Object.fromEntries(result.files.map((f) => [f.path, f.language]))["store/api.h"]).toBe("cpp");
+    const lines = await resolved(g);
+    expect(lines.filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual([
+      "CALLS function:src/main.cc:run function:src/table.cc:store.tablename scope",
+      "CALLS function:src/main.cc:run function:store/util.h:clamp scope",
+      "CALLS function:src/main.cc:run method:src/table.cc:store.table.add member",
+      "CALLS function:src/main.cc:run method:src/table.cc:store.table.count member",
+      "CALLS method:src/table.cc:store.table.add method:src/table.cc:store.table.rep.weight member",
+      "CALLS method:src/table.cc:store.table.count function:store/util.h:clamp scope",
+    ]);
+    expect(lines).toContain("IMPORTS file:src/main.cc file:store/api.h path");
+  });
+
+  it("reads a header as C++ only beside C++ sources", async () => {
+    for (const name of ["c", "cpp"]) {
+      mkdirSync(join(roots, name));
+      writeFileSync(join(roots, name, "api.h"), "namespace api {\nclass Box {};\n}\n");
+    }
+    writeFileSync(join(roots, "c", "main.c"), "int main(void) { return 0; }\n");
+    writeFileSync(join(roots, "cpp", "main.cc"), "int main() { return 0; }\n");
+    const g = open();
+    const result = await g.code.index([join(roots, "c"), join(roots, "cpp")]);
+    const headers = result.files.filter((f) => f.path.endsWith(".h")).map((f) => [f.path, f.language]);
+    expect(Object.fromEntries(headers)).toEqual({ "c/api.h": "c", "cpp/api.h": "cpp" });
+  });
+
+  it("skips a declaration whose name holds a control character, with a notice", async () => {
+    const text = "void A\x01::f() {}\nvoid g() {}\n";
+    const model = await parseFile({ root: 0, path: "a.cpp", source_id: "a.cpp", language: "cpp", text });
+    expect(model.declarations.map((d) => d.qualified)).toEqual(["g"]);
+    expect(model.notices.map((n) => [n.code, n.line])).toContainEqual(["invalid_name", 1]);
+  });
+});
 
 describe.skipIf(!available("python") || !available("typescript"))("code call resolution in scope", () => {
   const open = freshGraphs(KUZU_SPEC, "code_scope");

@@ -103,6 +103,12 @@ to check. Git output and URLs are omitted from errors.
 | Solidity | `solidity` | `.sol` | contracts, libraries, interfaces, structs, enums, user types, functions, modifiers | `import` | calls |
 | Julia | `julia` | `.jl` | modules, functions in long and short form (`f(x) = ...`), macros, structs, mutable structs, abstract types | `using`, `import`, `include("file.jl")` | calls, broadcast calls, macro calls |
 
+A `.h` header is read as C++ when its root holds C++ sources and the header uses
+C++ syntax, such as a class, a namespace, or a template. Export and annotation
+macros the grammar cannot parse, such as `class EXPORT Name` or a trailing
+`GUARDED_BY(mu)`, are read as blank space, and so are the directives of an `#if`
+block without an `#else`, so its body parses as plain code.
+
 Swift (`.swift`), Dart (`.dart`), R (`.r`), and SQL (`.sql`) are recognized but
 not parsed yet: no grammar for them is published at one version on both PyPI and
 npm, so the two SDKs could not build the same graph. Their files are skipped with
@@ -382,8 +388,9 @@ count characters in the file, so `text[start_offset:end_offset]` is the quote.
 
 The result lists every file with its `status` (`added`, `updated`, `unchanged`,
 or `removed`, see [Incremental runs](#incremental-runs)), `language`, `source_version`, `entities` and `relations`
-counts, and `source_diff`. `notices` lists syntax errors and unreadable ignore
-files, `ignored` counts the paths the ignore rules excluded, and `skipped` lists
+counts, and `source_diff`. `notices` lists syntax errors, declarations skipped
+because their name holds a control character, and unreadable ignore files,
+`ignored` counts the paths the ignore rules excluded, and `skipped` lists
 each file that was not indexed with its `reason`:
 
 | Skip reason | Meaning |

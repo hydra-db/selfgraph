@@ -47,7 +47,7 @@ type Value =
   | ["shape", Sym];
 type Names = Map<string, [string, File, number, Names] | null>;
 type Found = ["sym", Sym, string] | ["mod", Mod, string] | ["var", Held, string];
-type Entry = ["sym", Sym] | ["import", Binding] | ["var", Binding];
+type Entry = ["sym", Sym] | ["import", Binding] | ["var", Binding] | ["using", Binding];
 
 /**
  * Split on a one-character separator that is not nested in brackets.
@@ -318,6 +318,29 @@ function fits(request: Request, method: string, template: string[]): boolean {
 }
 
 /**
+ * Write a qualified name with dots between its segments.
+ *
+ * @param name (string): the name, with "." or "::" between segments.
+ * @return (string): the dotted name.
+ */
+function dotted(name: string): string {
+  return name.split("::").join(".");
+}
+
+/**
+ * Make a declaration a member of a type, marking the name ambiguous when another file already defines it there.
+ *
+ * @param cls (Sym): the type.
+ * @param sym (Sym): the member.
+ * @return (void): nothing.
+ */
+function joinMember(cls: Sym, sym: Sym): void {
+  const held = cls.members.get(sym.name);
+  if (held !== undefined && held.file !== sym.file) cls.clashes.add(sym.name);
+  cls.members.set(sym.name, sym);
+}
+
+/**
  * The declaration a scope binds under a name: the type in a type position, else the value, so a function or
  * constant wins over an interface or type alias of the same name.
  *
@@ -342,6 +365,7 @@ class Sym {
   parent: Sym | null = null;
   owner: Sym | null = null;
   readonly members = new Map<string, Sym>();
+  readonly clashes = new Set<string>();
   readonly fields = new Map<string, [File, Binding][]>();
   readonly bases: [File, Binding][] = [];
   returns = "";
@@ -350,6 +374,8 @@ class Sym {
   alias: Binding | null = null;
   readonly shape = new Map<string, string>();
   readonly mixed = new Map<string, Sym>();
+  home: Scope | null = null;
+  local = false;
 
   constructor(
     readonly file: File,
@@ -388,6 +414,7 @@ class File {
   readonly starts: number[];
   readonly narrows: Binding[] = [];
   readonly typing: Binding[] = [];
+  readonly spaces = new Map<string, Sym>();
   readonly scopes: Scope[];
   readonly scopeStarts: number[];
   readonly top: Scope;
@@ -496,14 +523,17 @@ class Resolver {
       .sort((a, b) => comparePy(a.source.source_id, b.source.source_id))
       .map((m) => new File(m));
     for (const f of this.files) this.byPath.set(`${f.root}\0${f.path}`, f);
-    for (const f of this.files) this.index(f);
+    for (const f of this.files) {
+      this.index(f);
+      if (f.r.namespaces) this.spaced(f);
+    }
     for (const f of this.files) {
       for (const sym of f.syms) {
         if (!sym.decl.owner_type) continue;
         const found = this.type(f, sym.decl.span.start, sym.decl.owner_type);
         if (found !== null) {
           sym.owner = found[0];
-          found[0].members.set(sym.name, sym);
+          joinMember(found[0], sym);
         }
       }
     }
@@ -536,7 +566,7 @@ class Resolver {
     for (const sym of f.syms) {
       const decl = sym.decl;
       sym.parent = decl.parent !== null ? f.syms[decl.parent]! : null;
-      if (sym.parent !== null && TYPE_KINDS.has(sym.parent.kind)) sym.parent.members.set(sym.name, sym);
+      if (sym.parent !== null && TYPE_KINDS.has(sym.parent.kind)) joinMember(sym.parent, sym);
       const own = spans.get(`${decl.span.start}:${decl.span.end}`);
       if (own !== undefined) own.decl = sym;
       if (decl.owner_type || (sym.kind === "method" && (sym.parent === null || !TYPE_KINDS.has(sym.parent.kind)))) {
@@ -547,6 +577,7 @@ class Resolver {
         scope = scope.parent;
       }
       add(scope, sym.name, ["sym", sym]);
+      sym.home = scope;
     }
     for (const b of [...f.model.bindings].sort((a, b) => Number(a.kind === "write") - Number(b.kind === "write"))) {
       let scope = this.scopeAt(f, b.span.start);
@@ -554,6 +585,7 @@ class Resolver {
         while (scope.parent !== null && !scope.names.has(b.name)) scope = scope.parent;
       }
       if (["var", "loop", "enter", "write"].includes(b.kind)) add(scope, b.name, ["var", b]);
+      else if (b.kind === "using") add(scope, b.name, ["using", b]);
       else if (b.kind === "import") add(scope, this.local(f, b), ["import", b]);
       else if (b.kind === "star") scope.stars.push(b);
       else if (b.kind === "narrow" || b.kind === "typing") (b.kind === "narrow" ? f.narrows : f.typing).push(b);
@@ -567,6 +599,90 @@ class Resolver {
         if (sym !== null) sym.results.push(b);
       }
     }
+  }
+
+  /**
+   * Key a file's declarations that only namespaces enclose by their dotted namespace path and name.
+   *
+   * @param f (File): the file.
+   * @return (void): nothing; fills the file's spaces.
+   */
+  spaced(f: File): void {
+    for (const sym of f.syms) {
+      let up = sym.parent;
+      while (up !== null && up.kind === "namespace") up = up.parent;
+      if (up === null && sym.home !== null && !sym.decl.owner_type) {
+        sym.local = sym.home !== f.top && (sym.home.decl === null || sym.home.decl !== sym.parent);
+        const key = dotted(sym.decl.qualified);
+        if (!f.spaces.has(key)) f.spaces.set(key, sym);
+      }
+    }
+  }
+
+  /**
+   * The dotted namespaces that hold an offset, innermost first.
+   *
+   * @param f (File): the file.
+   * @param offset (number): the character offset.
+   * @return (string[]): the namespace paths.
+   */
+  namespaces(f: File, offset: number): string[] {
+    const out: string[] = [];
+    let sym = this.declAt(f, offset);
+    while (sym !== null) {
+      if (sym.kind === "namespace") out.push(dotted(sym.decl.qualified));
+      sym = sym.parent;
+    }
+    return out;
+  }
+
+  /**
+   * Whether only the files that include a declaration's file can name it: static, or bound inside a block or an
+   * anonymous namespace.
+   *
+   * @param sym (Sym): the declaration.
+   * @return (boolean): true when it is not visible across the whole root.
+   */
+  hidden(sym: Sym): boolean {
+    return sym.local || sym.decl.signature.startsWith("static ");
+  }
+
+  /**
+   * Find a namespace member by its dotted path in a file or the files it includes, a global in a C header too.
+   *
+   * @param f (File): the file the name is used in.
+   * @param key (string): the dotted namespace path and name.
+   * @return (Sym | null): the declaration, or null.
+   */
+  near(f: File, key: string): Sym | null {
+    for (const other of [f, ...this.reachable(f)]) {
+      const hit = other.r.namespaces
+        ? (other.spaces.get(key) ?? null)
+        : key.includes(".")
+          ? null
+          : this.topSym(other, key);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
+
+  /**
+   * Find a namespace member by its dotted path: in the file, the files it includes, then the one other file that
+   * declares it visibly.
+   *
+   * @param f (File): the file the name is used in.
+   * @param key (string): the dotted namespace path and name.
+   * @return (Sym | null): the declaration, or null when none or several other files declare it.
+   */
+  space(f: File, key: string): Sym | null {
+    const hit = this.near(f, key);
+    if (hit !== null) return hit;
+    const found = this.files
+      .filter(
+        (o) => o !== f && o.root === f.root && o.r === f.r && o.spaces.has(key) && !this.hidden(o.spaces.get(key)!),
+      )
+      .map((o) => o.spaces.get(key)!);
+    return found.length === 1 || (found.length && found.every((s) => s.kind === "namespace")) ? found[0]! : null;
   }
 
   /**
@@ -642,6 +758,10 @@ class Resolver {
       const entries = hidden && f.r.private_class_scope ? [] : (scope.names.get(name) ?? []);
       const sym = pick(entries, types);
       if (sym !== null) return ["sym", sym, "scope"];
+      const used = this.agree(
+        entries.filter(([kind]) => kind === "using").map(([, b]) => this.using(f, b as Binding, types)),
+      );
+      if (used !== null) return [...used, "import"] as Found;
       const found = this.imports(f, entries, types);
       if (found !== null && !(types && found[0] === "var")) return [...found, "import"] as Found;
       const held = entries.filter((entry) => entry[0] === "var").map(([, value]) => value as Binding);
@@ -652,8 +772,28 @@ class Resolver {
       }
       scope = scope.parent;
     }
-    const found = this.packageOf(f, name);
+    const cls = f.r.namespaces ? this.classAt(f, offset) : null;
+    const member = cls !== null ? this.find(cls, name) : null;
+    if (member !== null && TYPE_KINDS.has(member.kind)) return ["sym", member, "member"];
+    const found = this.packageOf(f, name, offset);
     return found !== null ? ["sym", found, "scope"] : null;
+  }
+
+  /**
+   * Resolve a using-declaration to the declaration its qualified name names.
+   *
+   * @param f (File): the file.
+   * @param b (Binding): the using binding, whose value is "path:" and the qualified name.
+   * @param types (boolean): whether the name is in a type position.
+   * @return (Value | null): ["sym", declaration], or null.
+   */
+  using(f: File, b: Binding, types: boolean): Value | null {
+    const key = `using\0${f.sid}\0${b.span.start}\0${types}`;
+    if (this.active.has(key)) return null;
+    this.active.add(key);
+    const found = this.path(f, b.span.start, this.segments(f, b.value.slice(5)), types);
+    this.active.delete(key);
+    return found !== null && found[0][0] === "sym" ? found[0] : null;
   }
 
   /**
@@ -679,9 +819,23 @@ class Resolver {
    *
    * @param f (File): the file.
    * @param name (string): the name.
+   * @param offset (number): where the name is used, which sets the namespaces searched first.
    * @return (Sym | null): the declaration when exactly one file of the package declares it, else null.
    */
-  packageOf(f: File, name: string): Sym | null {
+  packageOf(f: File, name: string, offset: number): Sym | null {
+    if (f.r.namespaces) {
+      const held = this.namespaces(f, offset);
+      const keys = [...held.map((space) => `${space}.${name}`), name];
+      for (const key of keys) {
+        const hit = this.near(f, key);
+        if (hit !== null) return hit;
+      }
+      for (const key of keys) {
+        const hit = this.space(f, key);
+        if (hit !== null) return hit;
+      }
+      return null;
+    }
     if (f.m.transitive) {
       for (const other of this.reachable(f)) {
         const hit = this.topSym(other, name);
@@ -875,7 +1029,13 @@ class Resolver {
       }
       bases = [[f.root, parts.slice(0, parts.length - dots + 1).join("/")]];
       path = text.slice(dots).split(sep).join("/");
-    } else if (relative || text.startsWith("./") || text.startsWith("../") || text === "." || text === "..") {
+    } else if (
+      (relative && !m.includes) ||
+      text.startsWith("./") ||
+      text.startsWith("../") ||
+      text === "." ||
+      text === ".."
+    ) {
       bases = [[f.root, f.dir]];
     } else if (Object.keys(m).length) {
       let segs = sep !== "/" ? text.split(sep).filter((s) => s) : [text];
@@ -1081,7 +1241,7 @@ class Resolver {
         }
       }
     }
-    for (const seg of rest) current = current !== null ? this.step(current, seg, types) : null;
+    for (const seg of rest) current = current !== null ? this.step(current, seg, types, f) : null;
     return current !== null ? [current, how] : null;
   }
 
@@ -1091,14 +1251,19 @@ class Resolver {
    * @param current (Value): ["sym", declaration] or ["mod", module].
    * @param seg (string): the segment.
    * @param types (boolean): whether the name is in a type position.
+   * @param f (File | null): the file the name is written in, whose includes an open namespace is searched through.
    * @return (Value | null): what it names, or null.
    */
-  step(current: Value, seg: string, types = false): Value | null {
+  step(current: Value, seg: string, types = false, f: File | null = null): Value | null {
     if (current[0] === "mod") return this.member(current, seg, types);
     if (current[0] !== "sym") return null;
     const sym = current[1] as Sym;
     if (TYPE_KINDS.has(sym.kind)) {
       const found = this.find(sym, seg);
+      return found !== null ? ["sym", found] : null;
+    }
+    if (sym.kind === "namespace" && sym.file.r.namespaces) {
+      const found = this.space(f ?? sym.file, `${dotted(sym.decl.qualified)}.${seg}`);
       return found !== null ? ["sym", found] : null;
     }
     for (const child of sym.file.syms) if (child.parent === sym && child.name === seg) return ["sym", child];
@@ -1184,6 +1349,7 @@ class Resolver {
       if (seen.includes(current)) continue;
       seen.push(current);
       const bases = this.basesOf(current);
+      if (current.clashes.has(name)) return null;
       const member = current.members.get(name) ?? current.mixed.get(name);
       if (member !== undefined && (wantStatic === null || member.decl.signature.startsWith("static ") === wantStatic))
         return member;
@@ -1207,6 +1373,7 @@ class Resolver {
       if (seen.includes(current)) continue;
       seen.push(current);
       const bases = this.basesOf(current);
+      if (current.clashes.has(name)) return null;
       const member = current.members.get(name) ?? current.mixed.get(name);
       if (member !== undefined) return member;
       const held = current.fields.get(name);
@@ -1222,6 +1389,26 @@ class Resolver {
       pending.push(...bases.map((base) => base[0]));
     }
     return null;
+  }
+
+  /**
+   * Whether a type or one of its bases defines a member name in more than one file, so a call is ambiguous.
+   *
+   * @param cls (Sym): the type.
+   * @param name (string): the member name.
+   * @return (boolean): true when the name is ambiguous on the type.
+   */
+  clashed(cls: Sym, name: string): boolean {
+    const seen: Sym[] = [];
+    const pending = [cls];
+    while (pending.length && seen.length < 64) {
+      const current = pending.shift()!;
+      if (seen.includes(current)) continue;
+      seen.push(current);
+      if (current.clashes.has(name)) return true;
+      pending.push(...this.basesOf(current).map((base) => base[0]));
+    }
+    return false;
   }
 
   /**
@@ -1621,16 +1808,22 @@ class Resolver {
       current = [f.supers.includes(head) ? "super" : head === "Self" ? "type" : "obj", cls];
     } else {
       let found = this.lookup(f, offset, head);
-      if (found === null && Object.keys(f.m).length) {
+      const owner = found === null && f.r.implicit_fields ? this.classAt(f, offset) : null;
+      const implied = owner !== null && this.assigned(owner, head);
+      if (implied) segs = [f.selfs[0]!, ...segs];
+      if (found === null && !implied && Object.keys(f.m).length) {
         const path = this.path(f, offset, segs);
         found = path !== null ? ([path[0][0], path[0][1], path[1]] as Found) : null;
         segs = segs.slice(0, 1);
       }
-      if (found === null) return null;
-      current =
-        found[0] === "var"
-          ? (this.narrowed(f, offset, head, found[1][1]) ?? this.variable(found[1][0], found[1][1], depth + 1))
-          : ([found[0], found[1]] as Value);
+      if (implied) current = ["obj", owner!];
+      else if (found === null) return null;
+      else {
+        current =
+          found[0] === "var"
+            ? (this.narrowed(f, offset, head, found[1][1]) ?? this.variable(found[1][0], found[1][1], depth + 1))
+            : ([found[0], found[1]] as Value);
+      }
     }
     for (const seg of segs.slice(1)) {
       if (current === null || !["obj", "mod", "sym"].includes(current[0])) return null;
@@ -1638,7 +1831,7 @@ class Resolver {
         current = this.part(current, seg, depth + 1);
         continue;
       }
-      current = this.step(current, seg);
+      current = this.step(current, seg, false, f);
       if (current !== null && current[0] === "var") current = this.variable(current[1][0], current[1][1], depth + 1);
     }
     if (current !== null && current[0] === "sym" && TYPE_KINDS.has(current[1].kind)) return ["type", current[1]];
@@ -1715,7 +1908,7 @@ class Resolver {
       const found = this.find(value, member, true);
       return found !== null ? [found, how] : null;
     }
-    const step = this.step([kind === "type" ? "sym" : kind, value] as Value, member);
+    const step = this.step([kind === "type" ? "sym" : kind, value] as Value, member, false, f);
     return step !== null && step[0] === "sym" ? [step[1], how] : null;
   }
 
@@ -1746,6 +1939,7 @@ class Resolver {
       if (cls !== null && f.r.implicit) {
         const member = this.find(cls, name);
         if (member !== null) return [member, "member"];
+        if (this.clashed(cls, name)) return null;
       }
       const found = this.lookup(f, offset, name);
       if (found !== null && found[0] === "var") {
