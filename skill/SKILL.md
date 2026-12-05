@@ -52,6 +52,20 @@ asyncio.run(main())
 The heuristic extractor is coarse. Ready facts avoid extraction; LLM extraction is opt-in.
 Run `examples/retrieval.py` for the same workflow against a path you choose.
 
+## Without an LLM key
+
+With no LLM configured, extract the facts yourself instead of relying on the heuristic
+extractor: give entities real types, name the relations, and pass them with the text.
+
+```python
+await graph.insert.text(text, source_id="note", facts={"entities": [...], "relations": [...]})
+```
+
+Nothing is extracted. The text is still stored as the source, so passages, citations, and
+`replace_source` keep working. Evidence that names no `source_id` cites the call's, so
+`{"quote": "..."}` is enough. CLI `selfgraph insert text TEXT --facts FILE`; MCP `upsert_text`
+with `facts`. The facts shape is in `references/writing.md`.
+
 ## Load details when needed
 
 - Writes, schema, CRUD, resolution: `references/writing.md`.

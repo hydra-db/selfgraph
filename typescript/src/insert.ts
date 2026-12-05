@@ -18,6 +18,7 @@ import {
   Extraction,
   ExtractionInstructions,
   ExtractionPrompts,
+  type FactsInput,
   type InsertResult,
   type InsertWarning,
   insertWarning,
@@ -91,6 +92,8 @@ export interface InsertTextOptions {
   replace_source?: boolean;
   /** Split by token count or by heading. */
   chunking?: Chunking;
+  /** Entities, relations, preferences, and decisions to store with the text instead of extracting them; evidence without a source_id cites source_id. */
+  facts?: FactsInput | null;
 }
 
 export interface InsertFactsOptions {
@@ -124,6 +127,7 @@ const TEXT_KEYS = keysOf<InsertTextOptions>({
   contradiction: true,
   replace_source: true,
   chunking: true,
+  facts: true,
 });
 
 export interface SyncOptions {
@@ -520,6 +524,35 @@ export class Insert {
     requireSchemaForMode(options.schema_mode ?? this.graph.schemaMode, activeSchema ?? this.graph.schema);
     const callInstructions = asInput(ExtractionInstructions, options.instructions, "instructions");
     const callPrompts = asInput(ExtractionPrompts, options.prompts, "prompts");
+    if (options.facts != null) {
+      if (callInstructions != null || callPrompts != null) {
+        throw new ValidationError(
+          "instructions and prompts guide extraction, which facts skip; pass one or the other",
+          {
+            field: "facts",
+          },
+        );
+      }
+      return this.apply(
+        parseOrThrow(Extraction, inheritSource(options.facts, options.source_id ?? null), "facts"),
+        {
+          source_id: options.source_id ?? null,
+          parsed_text: text,
+          media_type: "text/plain",
+          metadata: options.metadata ?? null,
+          default_event_time: eventTime,
+          warnings: [],
+          replace_source: replaceSource,
+          chunking,
+        },
+        activeSchema,
+        options.schema_mode ?? null,
+        options.resolver ?? null,
+        options.contradiction ?? null,
+        false,
+        null,
+      );
+    }
     const extractor = this.extractorFor(
       callInstructions,
       callPrompts,
@@ -661,11 +694,11 @@ export class Insert {
    * entity instead of failing the batch, and each one is reported as a "placeholder_created" warning. A later insert
    * or entities.create of an entity with that id fills it in.
    *
-   * @param facts (Extraction): the facts object.
+   * @param facts (FactsInput): the facts object; relation evidence may omit source_id to cite the call's.
    * @param options (InsertFactsOptions): the source id to record provenance under, event_time, the default event time for relations, preferences, and decisions that carry none of their own, and placeholders.
    * @return (InsertResult): what was inserted.
    */
-  async facts(facts: Extraction, options: InsertFactsOptions = {}): Promise<InsertResult> {
+  async facts(facts: FactsInput, options: InsertFactsOptions = {}): Promise<InsertResult> {
     return traced(
       "selfgraph.insert.facts",
       { "selfgraph.namespace": this.graph.namespace },
@@ -677,17 +710,17 @@ export class Insert {
   /**
    * Validate and apply ready facts, as insert.facts does inside its span.
    *
-   * @param facts (Extraction): the facts object.
+   * @param facts (FactsInput): the facts object; relation evidence may omit source_id to cite the call's.
    * @param options (InsertFactsOptions): the insert.facts options.
    * @return (InsertResult): what was inserted.
    */
-  private async applyFacts(facts: Extraction, options: InsertFactsOptions): Promise<InsertResult> {
+  private async applyFacts(facts: FactsInput, options: InsertFactsOptions): Promise<InsertResult> {
     checkOptions("insert.facts", options, FACTS_KEYS);
     requireOptionalText("source_id", options.source_id);
     const placeholders = options.placeholders ?? false;
     requireBool("placeholders", placeholders);
     const eventTime = parseTime(options.event_time, "event_time");
-    const parsed = parseOrThrow(Extraction, facts, "facts");
+    const parsed = parseOrThrow(Extraction, inheritSource(facts, options.source_id ?? null), "facts");
     return this.apply(
       parsed,
       {
@@ -708,4 +741,26 @@ export class Insert {
       placeholders,
     );
   }
+}
+
+/**
+ * Give relation evidence that names no source the call's source_id.
+ *
+ * @param facts (unknown): the facts as given.
+ * @param sourceId (string | null): the call's source id.
+ * @return (unknown): the facts, with each evidence item lacking a source_id citing the call's source.
+ */
+function inheritSource(facts: unknown, sourceId: string | null): unknown {
+  if (sourceId === null || !isPlainObject(facts) || !Array.isArray(facts.relations)) return facts;
+  const relations = facts.relations.map((rel: unknown) =>
+    isPlainObject(rel) && Array.isArray(rel.evidence)
+      ? {
+          ...rel,
+          evidence: rel.evidence.map((ev: unknown) =>
+            isPlainObject(ev) && ev.source_id === undefined ? { ...ev, source_id: sourceId } : ev,
+          ),
+        }
+      : rel,
+  );
+  return { ...facts, relations };
 }

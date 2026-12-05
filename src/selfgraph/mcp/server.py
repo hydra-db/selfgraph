@@ -400,10 +400,13 @@ async def insert_text(
     prompts: dict | None = None,
     replace_source: StrictBool = False,
     chunking: Chunking = "tokens",
+    facts: dict | None = None,
 ) -> dict[str, Any]:
     """Extract and upsert facts from text; insert_text is a compatibility alias of upsert_text. Uses the
-    configured LLM, or with none
-    configured falls back to a built-in LLM-free extractor (coarser). event_time (ISO 8601 or relative such as 7d) is
+    configured LLM; with none configured, extract the entities and relations yourself and pass them as facts,
+    because the built-in LLM-free extractor is coarse. With facts, nothing is extracted, the text is still stored
+    as the source for passages, citations, and replace_source, and evidence without a source_id cites this one,
+    and instructions and prompts must be left out. event_time (ISO 8601 or relative such as 7d) is
     the default valid time for what is extracted; metadata is stored on the source.
 
     Idempotent: ids are derived deterministically from content, so re-inserting the
@@ -432,6 +435,7 @@ async def insert_text(
                 prompts=prompts,
                 replace_source=replace_source,
                 chunking=chunking,
+                facts=facts,
             )
         )
     )
@@ -462,7 +466,8 @@ async def insert_facts(
     is handled: warn keeps both and reports it, supersede retires the older relation. schema (a SelfGraph schema object)
     and schema_mode (off, warn, strict) override the server's for this call. placeholders stores a placeholder entity
     for a reference that is neither in the facts nor in the graph, instead of failing, and reports each one as a
-    placeholder_created warning; inserting an entity with that id later fills it in.
+    placeholder_created warning; inserting an entity with that id later fills it in. Evidence without a source_id
+    cites source_id. To keep the source text for passages and citations, pass it with these facts to insert_text.
     """
     at = parse_time(event_time, "event_time")
     g = await _graph_handle()

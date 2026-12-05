@@ -22,6 +22,7 @@ import {
   type EvidenceInput,
   type ExtractionInstructions,
   type ExtractionPrompts,
+  type FactsInput,
   Stance,
   Status,
   validationError,
@@ -310,8 +311,10 @@ export const TOOLS: Tool[] = [
   tool({
     name: "insert_text",
     description:
-      "Extract and upsert facts from text; insert_text is a compatibility alias of upsert_text. Uses the configured LLM, or with none " +
-      "configured falls back to a built-in LLM-free extractor (coarser). event_time (ISO 8601 or relative such as 7d) is the default " +
+      "Extract and upsert facts from text; insert_text is a compatibility alias of upsert_text. Uses the configured LLM; with none " +
+      "configured, extract the entities and relations yourself and pass them as facts, because the built-in LLM-free extractor " +
+      "is coarse. With facts, nothing is extracted, the text is still stored as the source for passages, citations, and " +
+      "replace_source, and evidence without a source_id cites this one, and instructions and prompts must be left out. event_time (ISO 8601 or relative such as 7d) is the default " +
       "valid time for what is extracted; metadata is stored on the source. Idempotent: ids are derived " +
       "deterministically from content, so re-inserting the same text converges on the same graph instead of " +
       "duplicating it. Safe to retry. resolver (exact, default, fuzzy, or llm) overrides the server's entity " +
@@ -336,6 +339,7 @@ export const TOOLS: Tool[] = [
       prompts: optObj,
       replace_source: z.boolean().default(false),
       chunking: z.enum(CHUNKINGS).default("tokens"),
+      facts: optObj,
     },
     run: async (g, a) =>
       surfaced(
@@ -351,6 +355,7 @@ export const TOOLS: Tool[] = [
           schema_mode: a.schema_mode,
           instructions: a.instructions as ExtractionInstructions | null | undefined,
           prompts: a.prompts as ExtractionPrompts | null | undefined,
+          facts: a.facts as FactsInput | null | undefined,
         }),
       ),
   }),
@@ -371,7 +376,8 @@ export const TOOLS: Tool[] = [
       SCHEMA_ARGS +
       " placeholders stores a placeholder entity for a reference that is neither in the facts nor in the graph, " +
       "instead of failing, and reports each one as a placeholder_created warning; inserting an entity with that id " +
-      "later fills it in.",
+      "later fills it in. Evidence without a source_id cites source_id. To keep the source text for passages and " +
+      "citations, pass it with these facts to insert_text.",
     input: {
       facts: z.record(z.string(), z.any()),
       source_id: optStr,

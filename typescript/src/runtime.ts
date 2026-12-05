@@ -417,10 +417,11 @@ export function readText(path: string): string {
  * Read and parse a JSON file, or stdin when the path is "-".
  *
  * @param path (string): the file path, or "-".
+ * @param field (string | undefined): the argument at fault when the JSON is invalid.
  * @return (unknown): the parsed JSON.
  */
-export function readJson(path: string): unknown {
-  return parseJson(readText(path), ` in ${pyRepr(path)}`);
+export function readJson(path: string, field?: string): unknown {
+  return parseJson(readText(path), ` in ${pyRepr(path)}`, field);
 }
 
 /**

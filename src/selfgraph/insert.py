@@ -67,6 +67,7 @@ class Insert:
         contradiction: ContradictionMode | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
+        facts: Extraction | Mapping[str, Any] | None = None,
         **options: Unpack[_NoOptions],
     ) -> InsertResult:
         """Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
@@ -88,6 +89,8 @@ class Insert:
             contradiction: Conflict handling policy, defaulting to the graph's policy.
             replace_source: treat the text as a replacement of source_id's earlier versions.
             chunking: "tokens", or "markdown" to split on headings and keep each chunk's section.
+            facts: entities, relations, preferences, and decisions to store with the text instead of extracting
+                them; the text is still recorded as the source, and evidence without a source_id cites it.
 
         Returns:
             what was inserted, with source_diff when replace_source is set.
@@ -107,6 +110,7 @@ class Insert:
                 "contradiction",
                 "replace_source",
                 "chunking",
+                "facts",
             ],
         )
         if resolver is not None:
@@ -131,6 +135,26 @@ class Insert:
         )
         instructions = as_input(ExtractionInstructions, instructions, "instructions")
         prompts = as_input(ExtractionPrompts, prompts, "prompts")
+        if facts is not None:
+            if instructions is not None or prompts is not None:
+                raise ValidationError(
+                    "instructions and prompts guide extraction, which facts skip; pass one or the other",
+                    field="facts",
+                )
+            return await self._c._apply_facts(
+                as_input(Extraction, _inherit_source(facts, source_id), "facts"),
+                source_id=source_id,
+                parsed_text=text,
+                media_type="text/plain",
+                metadata=metadata,
+                default_event_time=event_time,
+                schema=active_schema,
+                schema_mode=schema_mode,
+                resolver=resolver,
+                contradiction=contradiction,
+                replace_source=replace_source,
+                chunking=chunking,
+            )
         extractor = self._c._build_extractor(
             instructions, prompts, schema=active_schema, source_id=source_id, chunking=chunking
         )
@@ -303,7 +327,7 @@ class Insert:
 
         Args:
             facts: the facts to merge.
-            source_id: optional source id to attach as provenance.
+            source_id: optional source id to attach as provenance; evidence without a source_id cites it.
             event_time: the default event time (a datetime or ISO 8601 text) for
                 relations, preferences, and decisions that carry none of their own.
             schema: The schema for this call, defaulting to the graph's schema.
@@ -326,7 +350,7 @@ class Insert:
         if facts is None:
             raise ValidationError("invalid facts: expected object")
         return await self._c._apply_facts(
-            as_input(Extraction, facts, "facts"),
+            as_input(Extraction, _inherit_source(facts, source_id), "facts"),
             source_id=source_id,
             parsed_text=None,
             media_type=None,
@@ -341,3 +365,27 @@ class Insert:
 
     upsert_text = text
     upsert_facts = facts
+
+
+def _inherit_source(facts: Any, source_id: str | None) -> Any:
+    """Give relation evidence that names no source the call's source_id.
+
+    @param facts (Any): the facts as given.
+    @param source_id (str | None): the call's source id.
+    @return (Any): the facts, with each evidence item lacking a source_id citing the call's source.
+    """
+    if source_id is None or not isinstance(facts, Mapping) or not isinstance(facts.get("relations"), list | tuple):
+        return facts
+    relations = [
+        {
+            **rel,
+            "evidence": [
+                {**ev, "source_id": source_id} if isinstance(ev, Mapping) and "source_id" not in ev else ev
+                for ev in rel["evidence"]
+            ],
+        }
+        if isinstance(rel, Mapping) and isinstance(rel.get("evidence"), list | tuple)
+        else rel
+        for rel in facts["relations"]
+    ]
+    return {**facts, "relations": relations}

@@ -2429,6 +2429,54 @@ export async function kuzuParamErrors(): Promise<Record<string, object | string>
 }
 
 /**
+ * Insert text with caller facts whose evidence partly names no source, and read them back.
+ *
+ * @return (Promise<object>): the inserted ids and types, the tiers, the relation's evidence, the context, and the guard error.
+ */
+export async function insertWithFacts(): Promise<object> {
+  const text = "Ann Lee leads the Payments team at Acme.";
+  const quote = "Ann Lee leads the Payments team";
+  const facts = {
+    entities: [
+      { type: "Person", name: "Ann Lee" },
+      { type: "Team", name: "Payments" },
+    ],
+    relations: [
+      {
+        from_entity: "person:ann-lee",
+        type: "LEADS",
+        to_entity: "team:payments",
+        evidence: [{ quote }, { source_id: "other", quote }],
+      },
+    ],
+  };
+  const graph = new SelfGraph(new KuzuStore(""));
+  try {
+    await graph.initialize();
+    const inserted = await graph.insert.text(text, { source_id: "doc1", facts });
+    const page = await graph.relations.evidence(inserted.relations[0]!.id);
+    const context = (await graph.retrieve("who leads payments", { numbered: true })).context;
+    let guard: unknown[] | null = null;
+    try {
+      await graph.insert.text(text, { source_id: "doc1", facts, prompts: {} });
+    } catch (exc) {
+      if (!(exc instanceof ValidationError)) throw exc;
+      guard = [exc.code, exc.field, exc.message];
+    }
+    return {
+      entities: inserted.entities.map((entity) => [entity.id, entity.type]),
+      relations: inserted.relations.map((relation) => [relation.id, relation.type]),
+      tiers: inserted.tiers,
+      evidence: page.items.map((ev) => [ev.source_id, ev.source_version, ev.quote ?? null]),
+      context,
+      guard,
+    };
+  } finally {
+    await graph.close();
+  }
+}
+
+/**
  * Read a stored graph back through a read-only store, then open a database with no tables read-only.
  *
  * @return (Promise<object>): the sorted entity ids and retrieval context of the read-only read, the error code of the read on the empty database, and whether a read-write write on it then succeeded.

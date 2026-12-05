@@ -1123,6 +1123,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="the text replaces --source-id's earlier versions: retire relations only they stated",
     )
+    it.add_argument("--facts", help="a facts JSON file to store with the text instead of extracting, or '-' for stdin")
     _add_chunking(it)
     _add_call_overrides(it)
 
@@ -1137,6 +1138,7 @@ def build_parser() -> argparse.ArgumentParser:
                 contradiction=a.call_contradiction,
                 replace_source=a.replace_source,
                 chunking=a.chunking,
+                facts=None if a.facts is None else read_json(a.facts, "facts"),
             )
         )
 

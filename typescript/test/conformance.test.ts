@@ -10,6 +10,7 @@ import {
   determinism,
   exitCodes,
   hydradbVersions,
+  insertWithFacts,
   kuzuOpenErrors,
   kuzuParamErrors,
   kuzuReadOnly,
@@ -50,6 +51,13 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect(result.merged[2]![3]).toBe("#!/bin/sh\necho mine\n");
     expect(result).toEqual(py("code_hooks", "-", "-"));
   });
+
+  it.skipIf(!live.get("kuzu"))(
+    "inserts text with caller facts and inherits the source id the same way in both languages",
+    async () => {
+      expect(await insertWithFacts()).toEqual(py("insert_with_facts", "-", "-"));
+    },
+  );
 
   it.skipIf(!live.get("kuzu"))(
     "rejects empty Kuzu parameters with the same error fields in both languages",

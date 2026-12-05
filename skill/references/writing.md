@@ -36,6 +36,10 @@ await graph.insert.facts(
 )
 ```
 
+To keep the text as the source too, pass the same facts to `insert.text(text, source_id=..., facts=...)`:
+nothing is extracted, and passages, citations, and `replace_source` work as they do for extracted text.
+Relation evidence that names no `source_id` cites the call's `source_id`, in `insert.text` and `insert.facts`.
+
 `await graph.export_facts()` (CLI `selfgraph export facts [FILE]`) returns the namespace's current entities,
 relations (with evidence and `certifications`), preferences, and decisions in this shape, each list ordered by
 id. Inserting it into an empty namespace, with `placeholders=True` when it names placeholders, and exporting

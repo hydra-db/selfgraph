@@ -92,6 +92,7 @@ export {
   Extraction,
   ExtractionInstructions,
   ExtractionPrompts,
+  type FactsInput,
   type GraphDiff,
   type ImpactedEntity,
   type ImpactResult,

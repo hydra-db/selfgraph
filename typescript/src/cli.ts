@@ -42,7 +42,7 @@ import {
   DEFAULT_STANCE,
   DEFAULT_STATUS,
   type EvidenceInput,
-  type Extraction,
+  type FactsInput,
   type InsertResult,
   type JsonObject,
   type NeighborsResult,
@@ -1700,6 +1700,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       [],
     )
     .option("--replace-source", "the text replaces --source-id's earlier versions: retire relations only they stated")
+    .option("--facts <path>", "a facts JSON file to store with the text instead of extracting, or '-' for stdin")
     .addOption(chunkingOption())
     .addOption(callResolver())
     .addOption(contradictionOption())
@@ -1714,6 +1715,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             contradiction: o.contradiction as ContradictionMode | undefined,
             replace_source: o.replaceSource === true,
             chunking: o.chunking,
+            facts: o.facts === undefined ? undefined : (readJson(o.facts, "facts") as FactsInput),
           })
           .then(inserted),
       ),
@@ -1734,7 +1736,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .action((path, o, cmd) =>
       emit(cmd, (g) =>
         g.insert
-          .facts(readJson(path) as Extraction, {
+          .facts(readJson(path) as FactsInput, {
             source_id: o.sourceId,
             event_time: o.eventTime,
             resolver: (o.resolver as ResolverMode | undefined) ?? null,

@@ -377,8 +377,9 @@ pass. `result.warnings` says which ran (`ner_extraction` or `basic_extraction`).
 - The regex pass types every entity `Thing` and links neighbouring names in a
   sentence with `RELATED_TO`.
 
-Both can link the wrong pair. Use an LLM when the graph matters. `instructions`
-and `prompts` are ignored here, with a `prompts_ignored` warning.
+Both can link the wrong pair. Use an LLM when the graph matters, or extract the
+facts yourself and pass them with the text, as [facts with their text](#facts-with-their-text)
+shows. `instructions` and `prompts` are ignored here, with a `prompts_ignored` warning.
 
 ## From facts
 
@@ -422,6 +423,26 @@ CLI `insert facts`, and the MCP `insert_facts` tool give the same errors.
 
 A [schema](schema.md), passed to the graph or to one insert, guides extraction
 and checks what you write.
+
+### Facts with their text
+
+An agent with no `llm` configured can extract the facts itself. Pass them with
+the text in one call:
+
+```python
+result = await graph.insert.text(text, source_id="note", facts=facts)
+```
+
+Nothing is extracted, so `result.tiers` has no `extraction` entry. The text is
+stored as the source, so [retrieval](retrieval.md) returns its passages with
+citations, and `replace_source` retires what only older versions stated. The facts are checked as `insert.facts` checks them: in `strict`
+schema mode a fact outside the schema is rejected rather than dropped.
+`instructions` and `prompts` guide extraction, so passing them with `facts`
+raises `invalid_argument` on the `facts` field. The CLI takes `insert text TEXT
+--facts FILE`, and the MCP `insert_text` tool takes `facts`.
+
+Relation evidence that names no `source_id` cites the call's `source_id`, in
+`insert.text` and `insert.facts`, so `{"quote": "..."}` is enough.
 
 ### References to entities not yet inserted
 

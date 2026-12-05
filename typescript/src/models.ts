@@ -602,6 +602,13 @@ export const Extraction = z.strictObject({
 });
 export type Extraction = DeepReadonly<z.input<typeof Extraction>>;
 export type ParsedExtraction = z.output<typeof Extraction>;
+export type FactsInput = Omit<Extraction, "relations"> & {
+  readonly relations?: ReadonlyArray<
+    Omit<RelationInput, "evidence"> & {
+      readonly evidence?: ReadonlyArray<Omit<EvidenceInput, "source_id"> & { readonly source_id?: string }>;
+    }
+  >;
+};
 
 const DIRECT_PROVIDERS = [
   "anthropic",

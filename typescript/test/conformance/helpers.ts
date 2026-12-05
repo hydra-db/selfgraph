@@ -22,6 +22,7 @@ export function py(
     | "exit_codes"
     | "hydradb_versions"
     | "code_hooks"
+    | "insert_with_facts"
     | "code_ignore"
     | "code_walk"
     | "code_parse"

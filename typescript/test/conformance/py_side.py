@@ -1978,6 +1978,43 @@ async def mcp_argument_errors():
     return errors
 
 
+async def insert_with_facts():
+    """Insert text with caller facts whose evidence partly names no source, and read them back.
+
+    @return (dict): the inserted ids and types, the tiers, the relation's evidence, the context, and the guard error.
+    """
+    text = "Ann Lee leads the Payments team at Acme."
+    quote = "Ann Lee leads the Payments team"
+    facts = {
+        "entities": [{"type": "Person", "name": "Ann Lee"}, {"type": "Team", "name": "Payments"}],
+        "relations": [
+            {
+                "from_entity": "person:ann-lee",
+                "type": "LEADS",
+                "to_entity": "team:payments",
+                "evidence": [{"quote": quote}, {"source_id": "other", "quote": quote}],
+            }
+        ],
+    }
+    async with SelfGraph(KuzuStore("")) as graph:
+        inserted = await graph.insert.text(text, source_id="doc1", facts=facts)
+        page = await graph.relations.evidence(inserted.relations[0].id)
+        context = (await graph.retrieve("who leads payments", numbered=True)).context
+        try:
+            await graph.insert.text(text, source_id="doc1", facts=facts, prompts={})
+            guard = None
+        except ValidationError as exc:
+            guard = [exc.code, exc.field, str(exc)]
+    return {
+        "entities": [[entity.id, entity.type] for entity in inserted.entities],
+        "relations": [[relation.id, relation.type] for relation in inserted.relations],
+        "tiers": inserted.tiers,
+        "evidence": [[ev.source_id, ev.source_version, ev.quote] for ev in page.items],
+        "context": context,
+        "guard": guard,
+    }
+
+
 async def kuzu_param_errors():
     """Bind empty containers that Kuzu cannot type and report the error both SDKs raise.
 
@@ -5451,6 +5488,9 @@ async def main():
         return
     if cmd == "code_hooks":
         json.dump(code_hooks(), sys.stdout, ensure_ascii=False)
+        return
+    if cmd == "insert_with_facts":
+        json.dump(await insert_with_facts(), sys.stdout, ensure_ascii=False)
         return
     if cmd == "code_ignore":
         json.dump(code_ignore(), sys.stdout, ensure_ascii=False)
