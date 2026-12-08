@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { buildGraph, SelfGraph } from "../src/client.js";
 import { ValidationError } from "../src/errors.js";
-import { UsageReporter } from "../src/internal/telemetry.js";
+import { telemetryUrl, UsageReporter } from "../src/internal/telemetry.js";
 import { callTool, close as closeMcp, configure } from "../src/mcp.js";
 import type { GraphStore } from "../src/protocols.js";
 import { settingsFromEnv } from "../src/runtime.js";
@@ -160,4 +160,10 @@ it("periodic batches do not repeat completed counts", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("defaults to the hosted receiver", () => {
+  expect(telemetryUrl(true, null)).toBe("https://telemetry.hydradb.com/v1/selfgraph-usage");
+  expect(telemetryUrl(true, "https://example.com/r")).toBe("https://example.com/r");
+  expect(telemetryUrl(false, null)).toBeNull();
 });

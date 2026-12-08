@@ -14,11 +14,14 @@ const OPERATIONS = new Set([
   "code.index",
 ]);
 
-/** Validate explicit telemetry consent and destination. @return (string | null): enabled destination. */
-export function telemetryUrl(enabled: boolean, url: string | null | undefined): string | null {
+export const DEFAULT_URL = "https://telemetry.hydradb.com/v1/selfgraph-usage";
+
+/** Check telemetry consent and destination, which defaults to HydraDB. @return (string | null): destination. */
+export function telemetryUrl(enabled: boolean, given: string | null | undefined): string | null {
   if (typeof enabled !== "boolean")
     throw new ValidationError("telemetry must be true or false", { field: "telemetry" });
   if (!enabled) return null;
+  const url = given ?? DEFAULT_URL;
   try {
     const parsed = new URL(url ?? "");
     if (

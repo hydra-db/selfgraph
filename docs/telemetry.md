@@ -5,26 +5,23 @@ does not send usage reports unless you explicitly enable it. Setting a receiver
 URL alone does not enable reporting. OpenTelemetry tracing is configured
 separately; its span attributes are never copied into usage reports.
 
-The hosted receiver URL is still a placeholder:
-`https://selfgraph-telemetry.invalid/v1/usage`. It is not a working destination.
-Until a receiver is available, leave reporting off or supply your own receiver.
-Enabling telemetry without a real URL raises `invalid_argument` on
-`telemetry_url`. Placeholder URLs are rejected before any request is made.
+With reporting enabled and no `telemetry_url`, reports go to HydraDB's receiver
+at `https://telemetry.hydradb.com/v1/selfgraph-usage`. Set `telemetry_url` to
+send them to your own receiver instead.
 
 ## Enable or disable
 
-After reviewing the payload below, configure both settings:
+After reviewing the payload below, turn it on:
 
 ```python
-graph = SelfGraph(store, telemetry=True, telemetry_url=receiver_url)
+graph = SelfGraph(store, telemetry=True)
 ```
 
 ```typescript
-const graph = new SelfGraph(store, {
-  telemetry: true,
-  telemetry_url: receiverUrl,
-});
+const graph = new SelfGraph(store, { telemetry: true });
 ```
+
+Add `telemetry_url` to either to use your own receiver.
 
 `SyncSelfGraph` accepts the same Python options. `connect` and `from_env`
 accept them too. CLI flags are `--telemetry true` and `--telemetry-url URL`.

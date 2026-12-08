@@ -17,14 +17,17 @@ OPERATIONS = frozenset(
     ("retrieve", "search", "neighbors", "find_path", "insert.text", "insert.facts", "insert.sync", "code.index")
 )
 INTERVAL = 60
+DEFAULT_URL = "https://telemetry.hydradb.com/v1/selfgraph-usage"
 
 
 def telemetry_url(enabled: bool, url: str | None) -> str | None:
-    """Validate explicit telemetry consent and destination. @return (str | None): enabled destination."""
+    """Check telemetry consent and destination, which defaults to HydraDB. @return (str | None): destination."""
     if not isinstance(enabled, bool):
         raise ValidationError("telemetry must be true or false", field="telemetry")
     if not enabled:
         return None
+    if url is None:
+        url = DEFAULT_URL
     try:
         parsed = urlsplit(url if isinstance(url, str) else "")
         valid = (

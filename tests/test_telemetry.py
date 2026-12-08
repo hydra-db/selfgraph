@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from selfgraph import SelfGraph, SyncSelfGraph, ValidationError
-from selfgraph._telemetry import UsageReporter
+from selfgraph._telemetry import UsageReporter, telemetry_url
 from selfgraph.cli import build_parser
 from selfgraph.runtime import build_graph, settings_from_env
 
@@ -199,3 +199,9 @@ def test_telemetry_periodic_batches_do_not_repeat_completed_counts(monkeypatch):
         assert [set(batch["operations"]) for batch in batches] == [{"retrieve"}, {"search"}]
 
     asyncio.run(check())
+
+
+def test_telemetry_defaults_to_the_hosted_receiver():
+    assert telemetry_url(True, None) == "https://telemetry.hydradb.com/v1/selfgraph-usage"
+    assert telemetry_url(True, "https://example.com/r") == "https://example.com/r"
+    assert telemetry_url(False, None) is None

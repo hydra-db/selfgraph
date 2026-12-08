@@ -47,7 +47,7 @@ or `--contradiction` on an insert or `relation create`) wins after it.
 | `--auth` | `user:password`, or a bare token with user `neo4j`. For `falkordb`, `user:password` or a bare password for the default user; it wins over credentials in the URI. |
 | `--database` | Bolt: database name (default: the server default). FalkorDB: graph name (default `selfgraph`). Postgres: the pg_hydradb graph name, required. |
 | `--namespace` | Graph namespace, default `default`. |
-| `--telemetry`, `--telemetry-url` | [Usage reporting](telemetry.md), off by default. Enable explicitly with `--telemetry true` and a real receiver URL. |
+| `--telemetry`, `--telemetry-url` | [Usage reporting](telemetry.md), off by default. Enable explicitly with `--telemetry true`; `--telemetry-url` picks another receiver. |
 | `--llm-provider`, `--llm-model`, `--llm-api-key`, `--llm-base-url` | LLM settings for `insert text`. A provider-prefixed model such as `openai/gpt-4o-mini` needs no `--llm-provider`. Routers such as `openrouter`, and any `--llm-base-url`, take vendor-prefixed models. |
 | `--llm-timeout` | Seconds to wait for each LLM call, default 120. A positive decimal or exponent number in ASCII digits, such as `30`, `1.5`, or `1e1`; no underscores, no `0x` prefix. |
 | `--llm-concurrency` | Chunks `insert text` extracts at once, default 4, each running four LLM calls. A positive integer in ASCII digits, at most 9007199254740991. Results merge in chunk order. |
