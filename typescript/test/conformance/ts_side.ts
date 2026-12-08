@@ -89,6 +89,7 @@ import { applyChanges, hookBlock, mergeHook, planInstall } from "../../src/insta
 import { casefold } from "../../src/internal/casefold.js";
 import { setLogger } from "../../src/internal/log.js";
 import { comparePy } from "../../src/internal/py.js";
+import { telemetryUrl } from "../../src/internal/telemetry.js";
 import { jsonIso } from "../../src/internal/time.js";
 import {
   insertAttributes,
@@ -649,6 +650,30 @@ function llmSettingErrors(): unknown[] {
   );
 }
 
+/** Check opt-in and URL validation without network access. @return (unknown[]): destinations or errors. */
+function telemetrySettings(): unknown[] {
+  const cases: Array<[boolean, string | null]> = [
+    [false, null],
+    [false, "PRIVATE"],
+    [true, null],
+    [true, "https://example.com/v1/usage"],
+    [true, "http://example.com"],
+    [true, "https://user:PRIVATE@example.com"],
+    [true, "https://example.com/?PRIVATE"],
+    [true, "https://placeholder.invalid/v1/usage"],
+    [true, "http://127.0.0.1:1234/usage"],
+    [true, "https://example.com/\nPRIVATE"],
+  ];
+  return cases.map(([enabled, url]) => {
+    try {
+      return telemetryUrl(enabled, url);
+    } catch (exc) {
+      if (!(exc instanceof ValidationError)) throw exc;
+      return [exc.code, exc.field, exc.message];
+    }
+  });
+}
+
 /**
  * Parse the read_only setting and list the tools a read-only MCP server serves.
  *
@@ -952,6 +977,7 @@ export function schemaWarnings(): {
   llm_setting_errors: unknown[];
   llm_task_settings: unknown[];
   mcp_read_only: { settings: unknown[]; tools: string[] };
+  telemetry_settings: unknown[];
   iso_times: string[];
   relative_times: string[];
   terms_subtypes: unknown[];
@@ -1205,6 +1231,7 @@ export function schemaWarnings(): {
     llm_setting_errors: llmSettingErrors(),
     llm_task_settings: llmTaskSettings(),
     mcp_read_only: mcpReadOnly(),
+    telemetry_settings: telemetrySettings(),
     error_hints: HINTS,
     extraction_prompts: DEFAULT_PROMPTS,
     datetime_errors: ["0001-01-01T00:00:00+01:00", "9999-12-31T23:00:00-02:00"].map((text) => {

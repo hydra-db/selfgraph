@@ -84,8 +84,10 @@ def traced_method(name: str, describe: Callable[[Any], Attributes]) -> Callable[
     def wrap(fn: Any) -> Any:
         @functools.wraps(fn)
         async def run(self: Any, *args: Any, **kwargs: Any) -> Any:
-            namespace = getattr(self, "_c", self).namespace
-            return await traced(name, {"selfgraph.namespace": namespace}, fn(self, *args, **kwargs), describe)
+            graph = getattr(self, "_c", self)
+            call = traced(name, {"selfgraph.namespace": graph.namespace}, fn(self, *args, **kwargs), describe)
+            reporter = graph._telemetry
+            return await call if reporter is None else await reporter.measure(name, call)
 
         return run
 

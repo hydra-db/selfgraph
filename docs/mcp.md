@@ -531,3 +531,6 @@ See [diff semantics and limits](retrieval.md#changes-between-known-times).
 The MCP runtime resolves it at startup, so a committed server entry can reference a key
 without storing its value. `selfgraph llm enable provider/model --api-key-env MY_KEY`
 adds this reference while keeping the existing store and URI.
+
+Usage reporting is separately opt-in and off by default. See [usage telemetry](telemetry.md)
+for `--telemetry true`, `--telemetry-url`, environment settings and the exact payload.

@@ -70,3 +70,6 @@ unchanged.
 Spans carry only the namespace, counts, flags, tier names, the LLM task, and the
 error code. Text, queries, prompts, replies, ids, names, property values, error
 messages, and credentials are never span attributes or events.
+
+Usage reporting is separately opt-in and off by default. See [usage telemetry](telemetry.md)
+for `--telemetry true`, `--telemetry-url`, environment settings and the exact payload.

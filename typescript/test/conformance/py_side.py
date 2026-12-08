@@ -37,6 +37,7 @@ from selfgraph import (
 from selfgraph._install import apply_changes, hook_block, merge_hook, plan_install
 from selfgraph._ops import parse_time
 from selfgraph._serde import json_iso
+from selfgraph._telemetry import telemetry_url
 from selfgraph._tracing import (
     insert_attributes,
     neighbors_attributes,
@@ -587,6 +588,29 @@ def llm_setting_errors():
     return out
 
 
+def telemetry_settings():
+    """Check opt-in and URL validation without network access. @return (list): destinations or errors."""
+    cases = [
+        (False, None),
+        (False, "PRIVATE"),
+        (True, None),
+        (True, "https://example.com/v1/usage"),
+        (True, "http://example.com"),
+        (True, "https://user:PRIVATE@example.com"),
+        (True, "https://example.com/?PRIVATE"),
+        (True, "https://placeholder.invalid/v1/usage"),
+        (True, "http://127.0.0.1:1234/usage"),
+        (True, "https://example.com/\nPRIVATE"),
+    ]
+    result = []
+    for enabled, url in cases:
+        try:
+            result.append(telemetry_url(enabled, url))
+        except ValidationError as exc:
+            result.append([exc.code, exc.field, str(exc)])
+    return result
+
+
 def mcp_read_only():
     """Parse the read_only setting and list the tools a read-only MCP server serves.
 
@@ -1072,6 +1096,7 @@ def schema_warnings():
         "llm_setting_errors": llm_setting_errors(),
         "llm_task_settings": llm_task_settings(),
         "mcp_read_only": mcp_read_only(),
+        "telemetry_settings": telemetry_settings(),
         "iso_times": iso_times(),
         "relative_times": relative_times(),
         "terms_subtypes": [

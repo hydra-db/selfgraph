@@ -18,6 +18,8 @@ from ._execution import _WRITE_WARNINGS, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, scan_entities, scan_relations
 from ._serde import L_EVIDENCE, L_TRACE, aware, decode_evidence, now
+from ._telemetry import UsageReporter
+from ._telemetry import telemetry_url as check_telemetry_url
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
 from .citations import CitationEvidence, check_citations
 from .code import Code
@@ -156,6 +158,8 @@ class _ConnectionOptions(TypedDict, total=False):
     level: tiers.Level | None
     max_tier: tiers.Level | None
     read_only: bool | str | None
+    telemetry: bool | str | None
+    telemetry_url: str | None
 
 
 class _GraphOptions(TypedDict, total=False):
@@ -177,6 +181,8 @@ class _GraphOptions(TypedDict, total=False):
     rerank: tiers.RerankTier | None
     reranker: Reranker | None
     provider: Provider | None
+    telemetry: bool
+    telemetry_url: str | None
 
 
 class _RetrieveOptions(TypedDict, total=False):
@@ -225,6 +231,8 @@ class SelfGraph:
         rerank: tiers.RerankTier | None = None,
         reranker: Reranker | None = None,
         provider: Provider | None = None,
+        telemetry: bool = False,
+        telemetry_url: str | None = None,
         **options: Unpack[_NoOptions],
     ) -> None:
         """Configure the graph and its defaults for inserts and queries.
@@ -251,6 +259,8 @@ class SelfGraph:
             reranker: Custom context reranker.
             provider: One object with generate, embed, and rerank that supplies llm, embedder, and reranking
                 when those are not given.
+            telemetry: Send usage counts only when explicitly True; off by default.
+            telemetry_url: Receiver URL; see docs/telemetry.md for the payload before enabling.
         """
         check_options(
             "SelfGraph",
@@ -274,12 +284,16 @@ class SelfGraph:
                 "rerank",
                 "reranker",
                 "provider",
+                "telemetry",
+                "telemetry_url",
             ],
         )
         _require_namespace(namespace)
         require_schema_mode(schema_mode)
         tiers.require_level("level", level)
         tiers.require_level("max_tier", max_tier)
+        destination = check_telemetry_url(telemetry, telemetry_url)
+        self._telemetry = UsageReporter(destination) if destination is not None else None
         self.store = store
         self.namespace = namespace
         if provider is not None:
@@ -521,9 +535,13 @@ class SelfGraph:
         if self._closed:
             return
         self._closed = True
-        close = getattr(self.store, "close", None)
-        if close is not None:
-            await close()
+        try:
+            close = getattr(self.store, "close", None)
+            if close is not None:
+                await close()
+        finally:
+            if self._telemetry is not None:
+                await self._telemetry.close()
 
     async def __aenter__(self) -> SelfGraph:
         """Initialize the store and return the graph for use in an async with block, closing it when that fails."""

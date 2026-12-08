@@ -130,6 +130,7 @@ export class Code {
         return withRoots([...paths], options.ref, (local, remote) => this.indexRoots(local, options, remote));
       },
       codeIndexAttributes,
+      this.graph.telemetry,
     );
   }
 

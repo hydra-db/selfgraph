@@ -9,6 +9,7 @@ import { canonicalEntityId } from "./ids.js";
 import { Insert } from "./insert.js";
 import { checkCypherLimits } from "./internal/cypherGuard.js";
 import { pyStrip } from "./internal/py.js";
+import { telemetryOwners, telemetryUrl, UsageReporter } from "./internal/telemetry.js";
 import { epochMicros } from "./internal/time.js";
 import {
   neighborsAttributes,
@@ -44,7 +45,7 @@ import {
   type SearchResult,
 } from "./models.js";
 import * as ops from "./ops.js";
-import type { Embedder, Extractor, GraphStore, Provider, Reranker } from "./protocols.js";
+import type { Extractor, GraphStore, Provider, Reranker } from "./protocols.js";
 import { type EntityResolver, type ResolverMode, resolverFor } from "./resolution.js";
 import { pageLimit } from "./resources/common.js";
 import { Decisions, Entities, Maintenance, Preferences, Relations } from "./resources/index.js";
@@ -127,6 +128,8 @@ export interface SuggestSchemaOptions {
 const SUGGEST_KEYS = keysOf<SuggestSchemaOptions>({ extend: true, min_count: true });
 
 export interface SelfGraphOptions {
+  telemetry?: boolean;
+  telemetry_url?: string | null;
   llm?: LLMArg;
   llm_tasks?: LLMTasks | null;
   instructions?: ExtractionInstructions | null;
@@ -148,6 +151,8 @@ export interface SelfGraphOptions {
 }
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({
+  telemetry: true,
+  telemetry_url: true,
   llm: true,
   llm_tasks: true,
   instructions: true,
@@ -300,6 +305,12 @@ export class SelfGraph {
       rerank,
       reranker: reranker ?? (provider === null ? null : { score: provider.rerank.bind(provider) }),
     });
+    const destination = telemetryUrl(
+      options.telemetry === undefined ? false : options.telemetry,
+      options.telemetry_url,
+    );
+    this.graph.telemetry = destination === null ? null : new UsageReporter(destination);
+    telemetryOwners.set(this, this.graph);
     this.entities = new Entities(this.graph);
     this.relations = new Relations(this.graph);
     this.preferences = new Preferences(this.graph);
@@ -431,6 +442,7 @@ export class SelfGraph {
       { "selfgraph.namespace": this.graph.namespace },
       () => retrieve(this.graph, query, options),
       retrieveAttributes,
+      this.graph.telemetry,
     );
   }
 
@@ -493,6 +505,7 @@ export class SelfGraph {
       { "selfgraph.namespace": this.graph.namespace },
       () => search(this.graph, query, options),
       searchAttributes,
+      this.graph.telemetry,
     );
   }
 
@@ -506,7 +519,13 @@ export class SelfGraph {
    */
   async neighbors(entityId: string, options: NeighborsOptions = {}): Promise<NeighborsResult> {
     const run = () => listNeighbors(this.graph, entityId, options);
-    return traced("selfgraph.neighbors", { "selfgraph.namespace": this.graph.namespace }, run, neighborsAttributes);
+    return traced(
+      "selfgraph.neighbors",
+      { "selfgraph.namespace": this.graph.namespace },
+      run,
+      neighborsAttributes,
+      this.graph.telemetry,
+    );
   }
 
   /**
@@ -523,6 +542,7 @@ export class SelfGraph {
       { "selfgraph.namespace": this.graph.namespace },
       () => findPath(this.graph, fromId, toId, options),
       pathAttributes,
+      this.graph.telemetry,
     );
   }
 
@@ -670,6 +690,8 @@ export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null
       contradiction: (settings.contradiction || null) as ContradictionMode | null,
       level: (settings.level || "balanced") as Level,
       max_tier: (settings.max_tier || "max") as Level,
+      telemetry: Boolean(settings.telemetry),
+      telemetry_url: settings.telemetry_url,
     });
   } catch (error) {
     if (reuse === null) store.close?.().catch(() => undefined);
