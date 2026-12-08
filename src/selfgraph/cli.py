@@ -851,6 +851,14 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             },
         ),
         ("--namespace", {"help": "graph namespace (default 'default')"}),
+        (
+            "--telemetry",
+            {
+                "choices": ("true", "false"),
+                "help": "send usage counts to --telemetry-url; off by default; see docs/telemetry.md",
+            },
+        ),
+        ("--telemetry-url", {"help": "usage receiver URL; see docs/telemetry.md before enabling"}),
         ("--llm-provider", {"help": "any litellm provider, e.g. anthropic, openai, ollama"}),
         ("--llm-model", {"help": "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider"}),
         ("--llm-api-key", {}),

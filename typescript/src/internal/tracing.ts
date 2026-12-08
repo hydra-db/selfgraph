@@ -10,6 +10,7 @@ import type {
   SyncResult,
 } from "../models.js";
 import { isMissing } from "./optional.js";
+import type { UsageReporter } from "./telemetry.js";
 
 type Api = typeof import("@opentelemetry/api");
 
@@ -43,6 +44,7 @@ function api(): Promise<Api | null> {
  * @param attributes (Attributes): the attributes known before the call.
  * @param run (() => Promise<T>): the call.
  * @param describe ((result: T) => Attributes): the attributes of its result, counts and tiers only.
+ * @param reporter (UsageReporter | null): optional counter sink; receives no attributes, inputs or results.
  * @return (T): the call's result; an error sets the span status and its code and is thrown unchanged.
  */
 export async function traced<T>(
@@ -50,7 +52,9 @@ export async function traced<T>(
   attributes: Attributes,
   run: () => Promise<T>,
   describe?: (result: T) => Attributes,
+  reporter?: UsageReporter | null,
 ): Promise<T> {
+  if (reporter) return reporter.measure(name, () => traced(name, attributes, run, describe));
   const otel = await api();
   if (otel === null) return run();
   return otel.trace.getTracer("selfgraph").startActiveSpan(name, { attributes }, async (span) => {

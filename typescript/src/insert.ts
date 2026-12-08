@@ -492,6 +492,7 @@ export class Insert {
       { "selfgraph.namespace": this.graph.namespace },
       () => this.extractText(text, options),
       insertAttributes,
+      this.graph.telemetry,
     );
   }
 
@@ -615,6 +616,7 @@ export class Insert {
       { "selfgraph.namespace": this.graph.namespace },
       () => this.syncSources(sources, options),
       syncAttributes,
+      this.graph.telemetry,
     );
   }
 
@@ -704,6 +706,7 @@ export class Insert {
       { "selfgraph.namespace": this.graph.namespace },
       () => this.applyFacts(facts, options),
       insertAttributes,
+      this.graph.telemetry,
     );
   }
 

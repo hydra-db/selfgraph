@@ -8,6 +8,7 @@ import {
 } from "./errors.js";
 import { activeStores, activeWriteWarnings } from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
+import type { UsageReporter } from "./internal/telemetry.js";
 import { sleep } from "./internal/time.js";
 import { type LLMTasks, taskCap } from "./llm/tasks.js";
 import type { InsertWarning } from "./models.js";
@@ -100,6 +101,7 @@ export type GraphOp<T> = (store: GraphPrimitives, ns: string) => Promise<T>;
 export class GraphAccess {
   private readonly ready: Lazy<void>;
   private closed = false;
+  telemetry: UsageReporter | null = null;
 
   /**
    * One namespace of a store, initialized on first use, with reads and retried transactional writes.
@@ -148,7 +150,11 @@ export class GraphAccess {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    await this.store.close?.();
+    try {
+      await this.store.close?.();
+    } finally {
+      await this.telemetry?.close();
+    }
   }
 
   /**

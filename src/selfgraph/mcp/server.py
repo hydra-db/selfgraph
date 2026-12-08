@@ -346,6 +346,7 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
     g = await _graph_handle()
     settings = replace(_settings or settings_from_env(), namespace=namespace)
     switched = build_graph(settings, store=g.store)
+    switched._telemetry = g._telemetry
     selected = _session_graph.get()
     if selected is None:
         _graph, _settings = switched, settings

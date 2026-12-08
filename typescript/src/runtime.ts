@@ -23,6 +23,7 @@ import { blankLexicalTokens } from "./internal/cypherGuard.js";
 import { descriptorPath, realPath } from "./internal/filePath.js";
 import { log } from "./internal/log.js";
 import { comparePy, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pySplit, pyStrip } from "./internal/py.js";
+import { telemetryUrl } from "./internal/telemetry.js";
 import { EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES } from "./labels.js";
 import { checkLlmTasks, type LLMTasks } from "./llm/tasks.js";
 import { scanEntities, scanRelations } from "./maintenance.js";
@@ -90,6 +91,8 @@ export interface GraphSettings {
   level: string | null;
   max_tier: string | null;
   read_only: boolean | string | null;
+  telemetry: boolean | string | null;
+  telemetry_url: string | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
@@ -115,6 +118,8 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   level: null,
   max_tier: null,
   read_only: null,
+  telemetry: null,
+  telemetry_url: null,
 });
 
 const IGNORED_BY_STORE: Record<string, ReadonlyArray<"auth" | "database">> = {
@@ -805,18 +810,19 @@ const READ_ONLY_WORDS = new Map<string, boolean>([
 ]);
 
 /**
- * Parse the MCP read-only setting: a boolean, or 1, true, yes, on, 0, false, no, off in any case.
+ * Parse a boolean runtime setting: a boolean, or 1, true, yes, on, 0, false, no, off in any case.
  *
  * @param value (boolean | string | null): the setting, or null or empty for off.
- * @return (boolean): whether the MCP server serves only the read tools.
+ * @param field (string): the setting to name on invalid input.
+ * @return (boolean): whether the setting is enabled.
  */
-export function readOnlySetting(value: boolean | string | null): boolean {
+export function readOnlySetting(value: boolean | string | null, field = "read_only"): boolean {
   if (value == null || typeof value === "boolean") return value === true;
   const parsed = typeof value === "string" ? READ_ONLY_WORDS.get(pyStrip(value).toLowerCase()) : undefined;
   if (parsed === undefined) {
     throw new ValidationError(
-      `read_only must be true or false (1, true, yes, on, 0, false, no, off), got ${pyRepr(value)}`,
-      { code: "invalid_setting", field: "read_only" },
+      `${field} must be true or false (1, true, yes, on, 0, false, no, off), got ${pyRepr(value)}`,
+      { code: "invalid_setting", field },
     );
   }
   return parsed;
@@ -922,6 +928,8 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   llmTimeout(settings.llm_timeout);
   llmConcurrency(settings.llm_concurrency);
   const read_only = readOnlySetting(settings.read_only);
+  const telemetry = readOnlySetting(settings.telemetry, "telemetry");
+  telemetryUrl(telemetry, settings.telemetry_url);
   const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
   const llm = buildLlm(settings);
   if (llm === null && !Object.keys(tasks).length) {
@@ -945,5 +953,5 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   );
   const prompts = asInput(ExtractionPrompts, jsonSetting(settings.prompts, "prompts"), "prompts");
   checkPrompts(prompts);
-  return { ...settings, schema, instructions, prompts, read_only, llm_tasks: tasks };
+  return { ...settings, schema, instructions, prompts, read_only, llm_tasks: tasks, telemetry };
 }

@@ -177,6 +177,8 @@ type GlobalOptions = {
   contradiction?: string;
   level?: string;
   maxTier?: string;
+  telemetry?: string;
+  telemetryUrl?: string;
 };
 
 const collect = (value: string, prev: string[]): string[] => [...prev, value];
@@ -1190,6 +1192,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); ignored by kuzu",
     )
     .option("--namespace <ns>", `graph namespace (default '${DEFAULT_SETTINGS.namespace}')`)
+    .option("--telemetry <boolean>", "send usage counts to --telemetry-url; off by default; see docs/telemetry.md")
+    .option("--telemetry-url <url>", "usage receiver URL; see docs/telemetry.md before enabling")
     .option("--llm-provider <provider>", "an AI SDK provider, e.g. anthropic, openai, google, ollama")
     .option("--llm-model <model>", "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider")
     .option("--llm-api-key <key>")

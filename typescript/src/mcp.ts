@@ -16,6 +16,7 @@ import { realPath } from "./internal/filePath.js";
 import { Lazy } from "./internal/lazy.js";
 import { loadOptional } from "./internal/optional.js";
 import { PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pyStrip } from "./internal/py.js";
+import { telemetryOwners } from "./internal/telemetry.js";
 import {
   type ContextEvidence,
   DEFAULT_STANCE,
@@ -357,6 +358,7 @@ export const TOOLS: Tool[] = [
       requireNamespace(a.namespace);
       const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace };
       const switched = buildGraph(next, g.store);
+      telemetryOwners.get(switched)!.telemetry = telemetryOwners.get(g)!.telemetry;
       const selected = graphScope.getStore();
       if (selected === undefined) {
         settings = next;

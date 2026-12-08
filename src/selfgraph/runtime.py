@@ -29,6 +29,7 @@ from ._ops import (
     require_changes,
 )
 from ._serde import EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES
+from ._telemetry import telemetry_url
 from ._unicode import casefold
 from .client import SelfGraph
 from .code._remote import checked_source, remote_name
@@ -135,6 +136,8 @@ class GraphSettings:
     level: str | None = None
     max_tier: str | None = None
     read_only: bool | str | None = None
+    telemetry: bool | str | None = None
+    telemetry_url: str | None = None
 
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
@@ -615,20 +618,21 @@ def _llm_concurrency(value: int | str | None) -> int:
     return text
 
 
-def _read_only(value: bool | str | None) -> bool:
-    """Parse the MCP read-only setting: a boolean, or 1, true, yes, on, 0, false, no, off in any case.
+def _read_only(value: bool | str | None, field: str = "read_only") -> bool:
+    """Parse a boolean runtime setting using the existing read-only spellings.
 
     @param value (bool | str | None): the setting, or None or empty for off.
-    @return (bool): whether the MCP server serves only the read tools.
+    @param field (str): the setting to name on invalid input.
+    @return (bool): whether the setting is enabled.
     """
     if value is None or isinstance(value, bool):
         return bool(value)
     text = value.strip().lower() if isinstance(value, str) else None
     if text not in _READ_ONLY_WORDS:
         raise ValidationError(
-            f"read_only must be true or false (1, true, yes, on, 0, false, no, off), got {value!r}",
+            f"{field} must be true or false (1, true, yes, on, 0, false, no, off), got {value!r}",
             code="invalid_setting",
-            field="read_only",
+            field=field,
         )
     return _READ_ONLY_WORDS[text]
 
@@ -721,6 +725,8 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     _llm_timeout(settings.llm_timeout)
     _llm_concurrency(settings.llm_concurrency)
     read_only = _read_only(settings.read_only)
+    telemetry = _read_only(settings.telemetry, "telemetry")
+    telemetry_url(telemetry, settings.telemetry_url)
     tasks = check_llm_tasks(_json_setting(settings.llm_tasks, "llm_tasks"))
     llm = _build_llm(settings)
     if llm is None and not tasks:
@@ -741,7 +747,13 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     prompts = as_input(ExtractionPrompts, _json_setting(settings.prompts, "prompts"), "prompts")
     check_prompts(prompts)
     return replace(
-        settings, schema=schema, instructions=instructions, prompts=prompts, read_only=read_only, llm_tasks=tasks
+        settings,
+        schema=schema,
+        instructions=instructions,
+        prompts=prompts,
+        read_only=read_only,
+        llm_tasks=tasks,
+        telemetry=telemetry,
     )
 
 
@@ -770,6 +782,8 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
             contradiction=settings.contradiction,
             level=settings.level or "balanced",
             max_tier=settings.max_tier or "max",
+            telemetry=bool(settings.telemetry),
+            telemetry_url=settings.telemetry_url,
         )
     except BaseException:
         if owned:
