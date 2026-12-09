@@ -120,7 +120,12 @@ def check_run_limits(timeout: object, max_rows: object, prefix: str = "") -> Non
         raise ValidationError(
             f"{prefix}timeout must be a positive number of seconds, got {timeout!r}", field=f"{prefix}timeout"
         )
-    if type(max_rows) is not int or not 1 <= max_rows <= MAX_SAFE_INTEGER:
+    if (
+        isinstance(max_rows, bool)
+        or not isinstance(max_rows, (int, float))
+        or (isinstance(max_rows, float) and not max_rows.is_integer())
+        or not 1 <= max_rows <= MAX_SAFE_INTEGER
+    ):
         raise ValidationError(
             f"{prefix}max_rows must be a positive integer, got {max_rows!r}", field=f"{prefix}max_rows"
         )

@@ -201,3 +201,13 @@ def test_866_entity_names_with_control_characters_are_rejected(name):
         with pytest.raises(ValidationError) as exc:
             graph.entities.create(name, "T")
         assert str(exc.value) == "entity name cannot contain control or surrogate characters"
+
+
+def test_run_cypher_accepts_a_whole_float_row_cap_like_typescript():
+    from selfgraph._cypher_guard import check_run_limits
+
+    check_run_limits(1, 1.0)
+    check_run_limits(1, 10)
+    for bad in (True, False, 0, 0.0, 1.5, float("inf"), float("nan"), 2**53):
+        with pytest.raises(ValidationError):
+            check_run_limits(1, bad)
