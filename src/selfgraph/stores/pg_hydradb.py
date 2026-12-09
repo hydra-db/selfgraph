@@ -13,6 +13,7 @@ from urllib.parse import unquote, unquote_to_bytes
 
 from .._serde import EDGE_TYPES, L_ENTITY, encode_entity_props, encode_relation_props
 from .._tables import _words, from_tables
+from .._unicode import casefold
 from ..errors import (
     STORE_CLOSED_MESSAGE,
     SetupError,
@@ -290,8 +291,18 @@ class PgHydraDBStore:
         if unknown:
             raise ValidationError(f"names: {unknown[0]!r} is not a vertex label of {self._graph!r}", field="names")
         draft = from_tables([{"name": row["label"]} for row in vertex_rows], self._graph)
-        for row, entity in zip(vertex_rows, draft["entities"], strict=True):
-            entity["synonyms"] = list(dict.fromkeys([*entity["synonyms"], " ".join(_words(row["relname"]))]))
+        plain = [" ".join(_words(row["relname"])) for row in vertex_rows]
+        entities = draft["entities"]
+        drafted = [{casefold(f) for f in (e["name"], *e["synonyms"])} for e in entities]
+        chosen: set[str] = set()
+        for i, (row, entity) in enumerate(zip(vertex_rows, entities, strict=True)):
+            others = chosen.union(*(forms for j, forms in enumerate(drafted) if j != i))
+            shared = others | {casefold(p) for j, p in enumerate(plain) if j != i}
+            qualified = " ".join(_words(f"{row['nspname']}_{row['relname']}"))
+            phrase = plain[i] if casefold(plain[i]) not in shared else qualified
+            if casefold(phrase) not in others:
+                chosen.add(casefold(phrase))
+                entity["synonyms"] = list(dict.fromkeys([*entity["synonyms"], phrase]))
             entity["mappings"] = [{"table": f"{row['nspname']}.{row['relname']}"}]
             texts = row["text_columns"]
             name = self._names.get(row["label"]) or next((c for c in _NAME_COLUMNS if c in texts), None)
@@ -338,7 +349,9 @@ class PgHydraDBStore:
         """Draft a schema from the graph's registration: an entity type per vertex label, a relation per edge label.
 
         Types are named from the labels as Schema.from_tables names tables, with the table as a synonym and a
-        mapping. An edge table with a kind column adds no relation type, since its types are values in its rows.
+        mapping. A table name another type also uses is qualified by its schema, as in hr people, and left out when
+        that clashes too. An edge table with a kind column adds no relation type, since its types are values in its
+        rows.
 
         @return (Schema): the draft schema.
         """
@@ -770,7 +783,7 @@ class PgHydraDBStore:
     async def count_edges_by_ns(self, from_label: str, to_label: str, *, current_only: bool = False) -> dict[str, int]:
         raise unsupported_read("count every row")
 
-    async def run_cypher(self, query: str, params: Mapping[str, Any] | None = None) -> Any:
+    async def run_cypher(self, query: str, params: Mapping[str, Any] | None = None, **limits: Any) -> Any:
         raise unsupported_read("run Cypher")
 
     @asynccontextmanager

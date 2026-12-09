@@ -134,6 +134,20 @@ export function fromIso(value: unknown): Date | null {
   throw new TypeError(`fromIso: argument must be a string, not ${typeof value}`);
 }
 
+let lastNow = 0;
+
+/**
+ * The current UTC time, a microsecond past the last one this process took when the clock has not moved.
+ *
+ * @return (Date): the time, keeping its microseconds for exact re-encoding.
+ */
+export function now(): Date {
+  lastNow = Math.max(Date.now() * 1000, lastNow + 1);
+  const out = new Date(Math.floor(lastNow / 1000));
+  MICROS.set(out, { time: out.getTime(), micro: out.getUTCMilliseconds() * 1000 + (lastNow % 1000) });
+  return out;
+}
+
 /**
  * Wait for a number of milliseconds.
  *

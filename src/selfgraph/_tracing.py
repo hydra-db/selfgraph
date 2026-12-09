@@ -53,7 +53,7 @@ async def traced(
     @param attributes (Attributes): the attributes known before the call.
     @param call (Awaitable[T]): the call to await.
     @param describe (Callable[[T], Attributes] | None): the attributes of its result, counts and tiers only.
-    @return (T): the call's result; an error sets the span status and its code and is raised unchanged.
+    @return (T): the call's result; an error or cancellation sets the span status and its code and is raised unchanged.
     """
     trace = _api()
     if trace is None:
@@ -63,7 +63,7 @@ async def traced(
     ) as span:
         try:
             result = await call
-        except Exception as exc:
+        except BaseException as exc:
             code = exc.code if isinstance(exc, SelfGraphError) else "internal_error"
             span.set_attributes({"selfgraph.error.code": code, "error.type": code})
             span.set_status(trace.Status(trace.StatusCode.ERROR, code))

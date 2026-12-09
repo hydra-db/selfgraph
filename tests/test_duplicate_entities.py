@@ -102,15 +102,17 @@ def test_duplicate_entities_validates_threshold_and_limit(kwargs, field):
 def test_duplicate_entities_refuses_a_similarity_pass_over_max_comparisons():
     g = _graph()
     full = _groups(g)
-    assert _groups(g, max_comparisons=11) == full
+    assert _groups(g, max_comparisons=16) == full
     with pytest.raises(ValidationError) as exc:
-        run(g.maintenance.duplicate_entities(max_comparisons=10))
+        run(g.maintenance.duplicate_entities(max_comparisons=15))
     assert (exc.value.code, exc.value.field) == ("scan_too_large", "max_comparisons")
     assert str(exc.value) == (
-        "duplicate_entities would compare 11 same-type entity pairs, more than max_comparisons 10; "
+        "duplicate_entities would compare 16 same-type name and alias pairs, more than max_comparisons 15; "
         "the largest type 'Person' has 4 entities"
     )
-    assert _groups(g, type="Place", max_comparisons=1) == [(NYC, "alias", 0.95)]
+    assert _groups(g, type="Place", max_comparisons=4) == [(NYC, "alias", 0.95)]
+    with pytest.raises(ValidationError, match="compare 4 same-type name and alias pairs"):
+        run(g.maintenance.duplicate_entities(type="Place", max_comparisons=3))
     assert run(fresh_graph("dupes_empty").maintenance.duplicate_entities(max_comparisons=1)) == []
 
 

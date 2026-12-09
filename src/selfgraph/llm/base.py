@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import asyncio
+import email.utils
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import TypeVar
+from urllib.parse import urlsplit
 
 from ..errors import (
     _DANGLING,
     KEY_SOURCES,
     ExtractionError,
+    SelfGraphError,
     SetupError,
     ValidationError,
+    _connect_failure,
     error_reason,
     mask_uri,
     redact_uri,
@@ -35,6 +41,8 @@ _MISSING_KEY = re.compile(r"missing .*api key|api_key client option must be set|
 _KEY_ENV = {"gemini": "GEMINI_API_KEY or GOOGLE_API_KEY", "google": "GEMINI_API_KEY or GOOGLE_API_KEY"}
 _RERAISED = ("API call failed on attempt", "Max retries exceeded")
 _SUMMARY_LIMIT = 300
+_RETRY_DELAY = 2.0
+_RETRY_AFTER_LIMIT = 60.0
 
 
 def _drop_reraised(record: logging.LogRecord) -> bool:
@@ -104,8 +112,25 @@ def _causes(exc: BaseException) -> Iterator[BaseException]:
         current = last if isinstance(last, BaseException) else current.__cause__
 
 
+def _address(base_url: str | None) -> str:
+    """The host and port a base_url connects to, such as 127.0.0.1:11434.
+
+    @param base_url (str | None): the LLM base_url.
+    @return (str): the host and port, the host alone when the scheme has no default port, or "" without a host.
+    """
+    try:
+        parts = urlsplit(base_url or "")
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme.lower())
+    except ValueError:
+        return ""
+    host = parts.hostname or ""
+    return f"{host}:{port}" if host and port else host
+
+
 def summarize_error(exc: BaseException, base_url: str | None = None) -> str:
     """Summarize an error as ``ErrorType: first line``, unwrapping retries, masking a base_url, and capping the length.
+
+    A refused, reset, or unreachable connection is summarized as its root cause and the base_url's host and port.
 
     @param exc (BaseException): the error.
     @param base_url (str | None): the LLM base_url, whose credentials are masked wherever the provider quotes it.
@@ -115,6 +140,9 @@ def summarize_error(exc: BaseException, base_url: str | None = None) -> str:
     for err in _causes(exc):
         if not getattr(err, "failed_attempts", None):
             break
+    failure = "" if isinstance(err, SelfGraphError) else _connect_failure(err, set())
+    if failure:
+        return f"{failure} {where}" if (where := _address(base_url)) else failure
     line = next((line.strip() for line in _ANSI.sub("", str(err)).splitlines() if line.strip()), "")
     if not line or _DANGLING.search(line):
         line = _ANSI.sub("", error_reason(err))
@@ -162,6 +190,47 @@ def _fatal(exc: BaseException, config: LLMConfig, model: str) -> ExtractionError
                 f"LLM model {model!r} did not return structured output; try another model for extraction",
                 code="invalid_llm_output",
             )
+    return None
+
+
+def _retry_after(headers: Mapping[str, str]) -> float | None:
+    """Read the wait a response asks for from its retry-after-ms or Retry-After header.
+
+    @param headers (Mapping[str, str]): the response headers.
+    @return (float | None): the wait in seconds, or None when neither header holds a time.
+    """
+    if (ms := headers.get("retry-after-ms")) is not None:
+        try:
+            return float(ms) / 1000
+        except ValueError:
+            pass
+    value = headers.get("retry-after")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        parsed = email.utils.parsedate_tz(value)
+        return None if parsed is None else email.utils.mktime_tz(parsed) - time.time()
+
+
+def _retry_delay(exc: BaseException, attempt: int) -> float | None:
+    """Pick the wait before retrying a server 408, a 409, a 429 or a 5xx, honouring the provider's Retry-After.
+
+    @param exc (BaseException): the raised error.
+    @param attempt (int): the zero-based number of the attempt that failed.
+    @return (float | None): the wait in seconds, or None when the error is not retryable.
+    """
+    backoff = _RETRY_DELAY * 2**attempt
+    for err in _causes(exc):
+        status = getattr(err, "status_code", None)
+        headers = getattr(err, "litellm_response_headers", None) or getattr(
+            getattr(err, "response", None), "headers", None
+        )
+        if not isinstance(status, int) or not (status in (409, 429) or status >= 500 or (status == 408 and headers)):
+            continue
+        wait = _retry_after({k.lower(): v for k, v in headers.items()}) if headers else None
+        return wait if wait is not None and wait >= 0 and (wait < _RETRY_AFTER_LIMIT or wait < backoff) else backoff
     return None
 
 
@@ -221,6 +290,7 @@ class _UnifiedLLMClient:
         self.base_url = config.base_url
         prefixed = config.model.lower().startswith(f"{config.provider.lower()}/")
         self._model = config.model if prefixed else f"{config.provider}/{config.model}"
+        self.model_id = self._model
         family = self._model.split("/", 1)[0].lower()
         mode = instructor.Mode.JSON if family in _JSON_MODE_PROVIDERS else instructor.Mode.TOOLS
         if mode is instructor.Mode.TOOLS and _rejects_forced_tools(self._model):
@@ -239,24 +309,27 @@ class _UnifiedLLMClient:
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": user})
-        kwargs = {"max_retries": self._config.max_retries, "drop_params": True}
+        kwargs = {"max_retries": self._config.max_retries, "num_retries": 0, "drop_params": True}
         if _sends_temperature(self._model):
             kwargs["temperature"] = self._config.temperature
         if self._config.api_key is not None:
-            kwargs["api_key"] = self._config.api_key
+            kwargs["api_key"] = self._config.api_key.get_secret_value()
         if self._config.base_url is not None:
             kwargs["api_base"] = self._config.base_url
         if self._config.timeout is not None:
             kwargs["timeout"] = self._config.timeout
-        try:
-            return await self._client.chat.completions.create(
-                model=self._model, messages=messages, response_model=output, **kwargs
-            )
-        except Exception as exc:
-            fatal = _fatal(exc, self._config, self._model)
-            if fatal is not None:
-                raise fatal from exc
-            raise
+        for attempt in range(self._config.max_retries + 1):
+            try:
+                return await self._client.chat.completions.create(
+                    model=self._model, messages=messages, response_model=output, **kwargs
+                )
+            except Exception as exc:
+                fatal = _fatal(exc, self._config, self._model)
+                if fatal is not None:
+                    raise fatal from exc
+                if attempt == self._config.max_retries or (delay := _retry_delay(exc, attempt)) is None:
+                    raise
+                await asyncio.sleep(delay)
 
 
 def model_shorthand(value: str) -> LLMConfig:
@@ -274,6 +347,7 @@ def model_shorthand(value: str) -> LLMConfig:
 class _LibraryEmbedder:
     def __init__(self, config: LLMConfig) -> None:
         self._config = config
+        self.model = config.model
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         """Embed a batch of texts.
@@ -289,11 +363,12 @@ class _LibraryEmbedder:
                 code="missing_package",
             ) from exc
         config = self._config
+        key = None if config.api_key is None else config.api_key.get_secret_value()
         prefix = f"{config.provider}/"
         model = config.model if config.model.lower().startswith(prefix.lower()) else f"{prefix}{config.model}"
         try:
             response = await aembedding(
-                model=model, input=texts, api_key=config.api_key, api_base=config.base_url, timeout=config.timeout
+                model=model, input=texts, api_key=key, api_base=config.base_url, timeout=config.timeout
             )
             return [item["embedding"] for item in sorted(response.data, key=lambda item: item["index"])]
         except Exception as exc:  # noqa: BLE001

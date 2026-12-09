@@ -630,6 +630,21 @@ export class LLMExtractor extends WarningSink implements Extractor {
     return render(template, text, instruction, objectType);
   }
 
+  /**
+   * Describe what decides this extractor's output: each pass's model id and its prompts around the text.
+   *
+   * @return (Record<string, unknown>): each pass's model id and rendered prompts, or null for a disabled pass.
+   */
+  settings(): Record<string, unknown> {
+    return Object.fromEntries(
+      Object.entries(this.models).map(([kind, model]) => {
+        if (model === null) return [kind, null];
+        const id = (model as { model_id?: unknown }).model_id;
+        return [kind, { model: typeof id === "string" ? id : null, prompts: this.messages(kind as ObjectType, "") }];
+      }),
+    );
+  }
+
   async extract(document: ParsedDocument): Promise<ParsedExtraction> {
     this.warnings = [];
     await loadTokenizer();

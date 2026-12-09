@@ -10,6 +10,7 @@ for _path in (os.path.join(_ROOT, "src"), os.path.join(_ROOT, "tests")):
 
 if worker := os.environ.get("PYTEST_XDIST_WORKER"):
     os.environ["KUZU_PATH"] = f"{os.environ.get('KUZU_PATH') or '/tmp/selfgraph_kuzu_test'}-{worker}"
+    os.environ["SQLITE_PATH"] = f"{os.environ.get('SQLITE_PATH') or '/tmp/selfgraph_sqlite_test.db'}-{worker}"
 
 from helpers import (  # noqa: E402
     CYPHER_URI,
@@ -19,6 +20,7 @@ from helpers import (  # noqa: E402
     HYDRADB_URI,
     KUZU_PATH,
     NEO4J_URI,
+    SQLITE_PATH,
     TEST_STORE,
     neo4j_auth,
 )
@@ -69,6 +71,16 @@ def _wipe_kuzu():
     store._conn.execute("MATCH (n:N) DETACH DELETE n")
 
 
+def _wipe_sqlite():
+    import sqlite3
+
+    conn = sqlite3.connect(SQLITE_PATH)
+    for table in ("edges", "nodes"):
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    conn.commit()
+    conn.close()
+
+
 def _wipe_falkordb():
     from falkordb import FalkorDB
 
@@ -84,6 +96,8 @@ def _wipe_falkordb():
 def _wipe_store():
     if TEST_STORE == "kuzu":
         _wipe_kuzu()
+    elif TEST_STORE == "sqlite":
+        _wipe_sqlite()
     elif TEST_STORE == "falkordb":
         _wipe_falkordb()
     elif TEST_STORE == "hydradb":

@@ -2,13 +2,13 @@ import type { GraphAccess } from "../access.js";
 import { ValidationError } from "../errors.js";
 import { isPlainObject, pyRepr, pyStrip } from "../internal/py.js";
 import { lower } from "../internal/unicode.js";
-import { type Evidence, EvidenceInput, type Page, parseOrThrow } from "../models.js";
+import { type Evidence, EvidenceInput, type InsertWarning, insertWarning, type Page, parseOrThrow } from "../models.js";
 import { evidenceFromInputs } from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
 import { hasControl, keysOf, requireInt, typeName } from "../validate.js";
 
 const MAX_OFFSET = 2 ** 31;
-const MAX_LIMIT = 1000;
+export const MAX_PAGE_LIMIT = 1000;
 export const DEFAULT_PAGE_LIMIT = 50;
 
 /**
@@ -133,12 +133,29 @@ export function pageLimit(options: PageOptions): number {
   const limit: unknown = options.limit ?? DEFAULT_PAGE_LIMIT;
   requireInt("limit", limit);
   if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
-  if (limit > MAX_LIMIT) throw new ValidationError(`limit must be <= ${MAX_LIMIT}, got ${limit}`, { field: "limit" });
+  if (limit > MAX_PAGE_LIMIT)
+    throw new ValidationError(`limit must be <= ${MAX_PAGE_LIMIT}, got ${limit}`, { field: "limit" });
   return limit;
 }
 
 export abstract class Resource {
   constructor(protected readonly graph: GraphAccess) {}
+
+  /**
+   * Check a new type against the schema: warn when it is not declared, or fail in strict mode.
+   *
+   * @param kind (string): "entity" or "relation".
+   * @param type (string): the new type.
+   * @param declared (boolean): whether the schema declares it.
+   * @param field (string): the argument at fault in strict mode.
+   * @return (InsertWarning[]): an unknown_entity_type or unknown_relation_type warning, or none.
+   */
+  protected typeWarnings(kind: string, type: string, declared: boolean, field: string): InsertWarning[] {
+    if (declared || this.graph.schemaMode === "off") return [];
+    const message = `${kind} type ${pyRepr(type)} is not in the schema`;
+    if (this.graph.schemaMode === "strict") throw new ValidationError(message, { code: "schema_violation", field });
+    return [insertWarning(`unknown_${kind}_type`, message)];
+  }
 
   /**
    * Fetch one page: validate the limit (1 to 1000) and cursor, read limit + 1 rows, and set the next cursor; the extra row only signals a next page.

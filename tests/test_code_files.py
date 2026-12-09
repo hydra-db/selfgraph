@@ -84,3 +84,18 @@ def test_roots_are_checked_and_prefixed(tmp_path):
     ):
         with pytest.raises(ValidationError, match=message):
             check_roots(roots)
+
+
+def test_a_nested_go_mod_or_cargo_toml_the_walk_cannot_use_gives_a_notice(tmp_path):
+    files = {"go.mod": "", "go/go.mod": "", "rust/Cargo.toml": "", "web/package.json": "", "main.py": ""}
+    out = scan(tmp_path, files)
+    assert [(n.path, n.code) for n in out.notices] == [
+        ("go/go.mod", "nested_project_file"),
+        ("rust/Cargo.toml", "nested_project_file"),
+    ]
+    assert out.notices[0].message == (
+        "go.mod is read only at the top of a root, so imports through it are not resolved; "
+        "index go as a root of its own"
+    )
+    assert [n.path for n in scan(tmp_path, {}, languages=["rust"]).notices] == ["rust/Cargo.toml"]
+    assert scan(tmp_path, {}, languages=["python"]).notices == []

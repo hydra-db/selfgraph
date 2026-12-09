@@ -53,6 +53,7 @@ class Relations(Resource):
         check_options(
             "relations.create", options, ["id", "properties", "event_time", "evidence", "contradiction", "placeholders"]
         )
+        await self._c._ensure_ready()
         return await self._c._create_relation(
             contradiction,
             from_entity=from_entity,
@@ -100,6 +101,7 @@ class Relations(Resource):
             "relations.list", options, ["from_entity", "type", "to_entity", "cursor", "limit", "include_invalidated"]
         )
         _ops._require_bool("include_invalidated", include_invalidated)
+        await self._c._ensure_ready()
         rtype = canonical_relation_type(type, self._c.schema) if isinstance(type, str) and type.strip() else type
         return await self._page(
             _ops.list_relations,
@@ -159,6 +161,7 @@ class Relations(Resource):
         _ops._validate_own_id("relation", id)
         _ops._require_list("clear", clear)
         _ops._require_list("remove_properties", remove_properties)
+        await self._c._ensure_ready()
         return await self._c._write(
             _ops.update_relation,
             id,
@@ -190,6 +193,7 @@ class Relations(Resource):
                 change["evidence"] = _ops.evidence_from_inputs(change["evidence"])
         if not pairs:
             return []
+        await self._c._ensure_ready()
         return await self._c._write(
             _ops.update_relations,
             pairs,
@@ -250,6 +254,7 @@ class Relations(Resource):
         @return (Relation): the stored version after removing certification and settling endpoint limits.
         """
         _ops._validate_own_id("relation", id)
+        await self._c._ensure_ready()
         mode, caps = self._c._contradiction_for(None, self._c._schema)
         return await self._c._write(
             _ops.certify_relation, id, None, now(), "supersede" if mode == "llm" else mode, caps
@@ -259,9 +264,11 @@ class Relations(Resource):
         """Delete a relation, all its versions, and any decision trace that uses it as a step.
 
         @param id (str): the relation id.
-        @return (DeleteResult): counts of relation versions and decisions removed, and relations restored.
+        @return (DeleteResult): counts of relation versions and decisions removed, and relations restored, with a
+            certified_deleted warning for each certified relation removed.
         """
         _ops._validate_own_id("relation", id)
+        await self._c._ensure_ready()
         return DeleteResult(**await self._c._write(_ops.delete_relation, id, self._c._caps()))
 
     async def delete_many(self, ids: list[str]) -> DeleteResult:
@@ -271,11 +278,13 @@ class Relations(Resource):
         every delete, so a relation that an earlier delete would restore and a later one deletes is not restored.
 
         @param ids (list[str]): the relation ids.
-        @return (DeleteResult): counts of relation versions and decisions removed, and relations restored.
+        @return (DeleteResult): counts of relation versions and decisions removed, and relations restored, with a
+            certified_deleted warning for each certified relation removed.
         """
         _ops._require_list("ids", ids)
         for rid in ids:
             _ops._validate_own_id("relation", rid)
         if not ids:
             return DeleteResult()
+        await self._c._ensure_ready()
         return DeleteResult(**await self._c._write(_ops.delete_relations, list(ids), self._c._caps()))

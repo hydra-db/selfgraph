@@ -44,10 +44,11 @@ breaking change.
   true only for a `TransientError`.
 - `docs`: a link to the code's section below, at the installed release (tag
   `v<version>` for Python, `ts-v<version>` for TypeScript).
-- `agent_guide`: the same section in the copy of this page installed with the
-  package, readable without a network:
-  `site-packages/selfgraph/errors.md#<code>` for Python,
-  `node_modules/@hydradb/selfgraph/errors.md#<code>` for TypeScript. The
+- `agent_guide`: the absolute path of the same section in the copy of this page
+  installed with the package, readable without a network:
+  `<site-packages>/selfgraph/errors.md#<code>` for Python,
+  `<node_modules>/@hydradb/selfgraph/errors.md#<code>` for TypeScript. Run from
+  a source checkout, it points at the checkout's `docs/errors.md`. The
   package also installs `skill/SKILL.md` with task-specific references and examples.
 - `to_dict()` (TypeScript `toJSON()`): the fields above with the message and
   class name, as the MCP server returns them. `field` is left out when there
@@ -72,7 +73,10 @@ links, and an [MCP error result](mcp.md#errors) carries them as fields.
 
 #### `invalid_argument`
 
-An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range; for times, use an ISO 8601 value such as `2024-01-02T03:04:05Z` within years 1 to 9999.
+An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.
+
+A time takes an ISO 8601 value such as `2024-01-02T03:04:05Z` within years 1
+to 9999, and the message says so when a time is at fault.
 
 Remote code fetch or ref failures, including missing git, use `invalid_argument`
 with `field="roots"`. Install git and check the repository, ref, and git access.
@@ -106,8 +110,8 @@ SDK's `embedder` option. Do not switch to another tier unless the user asks.
 #### `schema_required`
 
 Strict schema mode, exporting the schema, or suggesting what it lacks needs a
-schema. Pass one: the `schema` option, or `--schema`. Do not switch to schema
-mode `warn` unless the user asks.
+schema. Pass one: the `schema` option, `--schema`, or a schema stored in the
+namespace. Do not switch to schema mode `warn` unless the user asks.
 
 #### `schema_violation`
 
@@ -140,6 +144,18 @@ check cannot read.
 `run_cypher` runs a single read. Write through the typed tools instead. Do not
 reword the query to get a write past the guard.
 
+#### `remote_code_disabled`
+
+This MCP server does not fetch remote git URLs. Index a directory inside the
+server's working directory instead, or ask the user to restart the server with
+`--allow-remote-code` or `SELFGRAPH_ALLOW_REMOTE_CODE=1`.
+
+`index_code` raises it with `field="paths"` for an `http://`, `https://`,
+`ssh://`, or `git://` URL or an SSH path such as `git@example.test:team/app.git`,
+before git runs, unless the server was started with
+[the opt-in](mcp.md#indexing-code). `file:` URLs inside the working directory
+are local and stay allowed. The SDK and CLI `code index` are not affected.
+
 #### `cypher_query_limit`
 
 Shorten the Cypher statement or reduce its delimiter nesting before trying again.
@@ -147,9 +163,19 @@ Shorten the Cypher statement or reduce its delimiter nesting before trying again
 Raw Cypher is limited to 65,536 UTF-8 bytes and 32 nested delimiters. The
 error identifies which limit the `query` exceeded.
 
+#### `cypher_run_limit`
+
+The raw Cypher query ran past its `timeout` or returned more rows than its `max_rows` cap, so it was stopped. Narrow it with a WHERE filter, a LIMIT, or an aggregate, then run it again. Ask the user before you raise `timeout` or `max_rows`.
+
+`run_cypher` runs each query with a timeout of 30 seconds and a cap of
+10,000 rows unless the graph's `cypher_timeout` and `cypher_max_rows`
+options or the call's own `timeout` and `max_rows` set others. The `field` is `timeout` or `max_rows`, naming the limit that stopped
+the query. See [backends](backends.md#raw-cypher-limits) for which stores
+apply the timeout.
+
 #### `scan_too_large`
 
-The duplicate scan would compare more same-type entity pairs than
+The duplicate scan would compare more same-type name and alias pairs than
 `max_comparisons` allows, so it did not start. Pass `type` to scan one type and
 the types it may merge with. Ask the user before you raise `max_comparisons`:
 the scan time grows with the square of the largest type's size.
@@ -158,6 +184,17 @@ the scan time grows with the square of the largest type's size.
 compare more pairs than `max_comparisons`. The MCP tool
 `maintenance_duplicate_entities` sets `max_comparisons` to 1,000,000 by
 default. See [duplicate_entities](maintenance.md#duplicate_entities).
+
+#### `delete_limit`
+
+The prune would remove more entities and relations than `max_delete` allows, so it removed nothing. Review its dry run and narrow the criteria, such as an earlier `older_than` or `types`. Ask the user before you raise `max_delete`.
+
+An applied `maintenance.prune` raises it when its plan's `entity_ids` and
+`relation_ids` together number more than `max_delete`, before any delete. A
+dry run never raises it. The CLI flag is `--max-delete N`, and a failed prune
+exits nonzero. A [scheduled run](maintenance.md#schedule) that hits it deletes
+nothing that time, logs the failure, and runs again on time. See
+[prune](maintenance.md#prune).
 
 ### Graph state
 
@@ -205,6 +242,11 @@ See [certification](trust.md#certification) for what certification protects.
 
 The relation was invalidated (superseded or retired). Act on its current
 version. Create it again only when the facts say it holds again.
+
+#### `preference_invalidated`
+
+The preference was superseded by its opposite stance. Act on the current
+preference. Create it again only when the facts say it holds again.
 
 #### `merge_reverted`
 
@@ -301,6 +343,12 @@ The connection to the backend failed. Check the host, port, and reason in the me
 
 Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.
 
+#### `store_migration_required`
+
+An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now SQLite. Run `selfgraph migrate` to copy the graph into SQLite with its history, or set the store to `kuzu` to keep using that file. Do not delete the Kuzu file.
+
+No store is set, this project's default SQLite file does not exist, and its default Kuzu file does. SelfGraph refuses to start an empty SQLite graph beside it ([switching from Kuzu](backends.md#switching-from-kuzu)).
+
 #### `store_auth_failed`
 
 The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.
@@ -319,11 +367,11 @@ The server does not match the configured store backend. Check which engine is ru
 
 #### `read_only_store`
 
-This store reads tables that the application owns, so it refuses every write. Change the rows through the application; the next read sees them.
+This store is read-only, so it refuses every write. A Postgres store reads tables the application owns: change the rows through the application. A Kuzu database opens read-only when `read_only` is set or another process holds it: stop that process, then open the store again to write.
 
 #### `unsupported_read`
 
-This store reads rows only by id, by a name match, or by a walk from known rows. Use retrieve, entities.get, neighbors, or find_path instead of a call that lists every row or runs Cypher.
+This store has no Cypher engine, or reads rows only by id, by a name match, or by a walk from known rows. Use retrieve, entities.get, neighbors, or find_path instead of a call that lists every row or runs Cypher.
 
 #### `graph_unavailable`
 
@@ -491,6 +539,17 @@ ids. Nothing to fix unless the older fact still holds.
 `relations.create` recreated a relation a contradiction retired, as its next
 revision. Nothing to fix if the fact holds again.
 
+#### `preference_superseded`
+
+An opposite stance on the same subject, key, and value retired a preference. The
+message names both ids. Nothing to fix unless the older stance still holds.
+
+#### `preference_value_changed`
+
+A preference gave a subject's key a new value, and the preferences with other
+values stay current. Decide which holds; delete the older preference if the new
+value replaces it.
+
 #### `dropped_off_schema`
 
 In strict mode, `insert.text` dropped an extracted item that breaks the schema
@@ -517,6 +576,11 @@ would have retired it. Ask the user whether the certification still holds.
 A write changed a certified relation, so its new revision is not certified. Ask
 the user to certify it again if it should be.
 
+#### `certified_deleted`
+
+A delete removed a certified relation. Ask the user whether the fact still
+holds, and create and certify it again if it does.
+
 #### `fact_retired_by_source`
 
 A replaced source no longer states a relation, so the relation was retired.
@@ -527,6 +591,16 @@ Nothing to fix if the source changed on purpose.
 With `placeholders`, a reference named an entity the graph did not hold, so a
 placeholder was stored under that id. Insert or create the entity with that id
 to fill it in.
+
+#### `rows_folded`
+
+Differing entity or relation rows in one insert share an id, so they were
+stored as one and later properties won. Give each row its own `id` to keep them
+apart, or merge the rows yourself.
+
+`insert.facts` adds one per shared id. Rows that are exactly equal fold without
+a warning. A relation's derived id comes from its endpoints and type, so two
+stints at one company need their own ids.
 
 #### `extraction_partial_failure`
 
@@ -566,12 +640,33 @@ still extracted.
 
 #### `source_skipped`
 
-`sync` skipped a file that is not valid UTF-8, is empty, holds a NUL character,
-or cannot be read, and left its source as it is. Save the file as UTF-8 text, or
-narrow `--glob` to leave it out.
+`sync` skipped a directory or file that cannot be read, or a file that is not
+valid UTF-8 or holds a NUL character, and left its sources as they are. Fix its
+permissions or save the file as UTF-8 text, or narrow `--glob` to leave a file
+out.
+
+A directory that cannot be read is skipped with every file under it, and
+`--remove-missing` retires nothing in that run.
 
 The MCP `sync_folder` tool also skips a linked file that leads outside the
 server's working directory.
+
+#### `source_failed`
+
+`insert.sync` could not sync a source, so it was left as it is and
+`remove_missing` retired nothing in that call. The message names the source and
+the failure. Sync again once the cause is fixed.
+
+The source gets the status `failed`, and the sources after it still run.
+
+#### `grammar_missing`
+
+`code.index` parsed no file, because no grammar is installed for the languages of
+the files it found. Install them with `pip install "selfgraph[code]"` in Python,
+or `web-tree-sitter` and the grammar packages of your languages in TypeScript.
+
+The files are listed in `skipped` with the reason `grammar_missing` and keep what
+an earlier run indexed for them.
 
 #### `credential_file_readable`
 

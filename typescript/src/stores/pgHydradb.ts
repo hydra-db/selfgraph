@@ -17,6 +17,7 @@ import {
   ValidationError,
 } from "../errors.js";
 import { normalizeRelType, slug } from "../ids.js";
+import { casefold } from "../internal/casefold.js";
 import { loadOptional } from "../internal/optional.js";
 import { comparePy, pyRepr } from "../internal/py.js";
 import { EDGE_TYPES, L_ENTITY } from "../labels.js";
@@ -447,6 +448,9 @@ export class PgHydraDBStore implements GraphStore {
       vertexRows.map((row) => ({ name: row.label })),
       { name: this.graph },
     );
+    const plain = vertexRows.map((row) => words(row.relname as string).join(" "));
+    const drafted = draft.entities.map((e) => [e.name, ...e.synonyms].map(casefold));
+    const chosen = new Set<string>();
     const entities = draft.entities.map((entity, i) => {
       const row = vertexRows[i]!;
       const texts = row.text_columns as string[];
@@ -462,7 +466,13 @@ export class PgHydraDBStore implements GraphStore {
       }
       const table = describe(row, entity.name, { name });
       vertices.set(table.prefix, table);
-      const synonyms = [...new Set([...entity.synonyms, words(row.relname as string).join(" ")])];
+      const others = new Set([...chosen, ...drafted.filter((_, j) => j !== i).flat()]);
+      const shared = new Set([...others, ...plain.filter((_, j) => j !== i).map(casefold)]);
+      const qualified = words(`${row.nspname}_${row.relname}`).join(" ");
+      const phrase = shared.has(casefold(plain[i]!)) ? qualified : plain[i]!;
+      const fresh = !others.has(casefold(phrase));
+      if (fresh) chosen.add(casefold(phrase));
+      const synonyms = [...new Set([...entity.synonyms, ...(fresh ? [phrase] : [])])];
       return { name: entity.name, synonyms, mappings: [{ table: `${row.nspname}.${row.relname}` }] };
     });
     const relations = new Map<string, { type: string; from: { types: string[] }; to: { types: string[] } }>();
@@ -496,8 +506,9 @@ export class PgHydraDBStore implements GraphStore {
   /**
    * Draft a schema from the graph's registration: an entity type per vertex label, a relation per edge label.
    *
-   * Types are named from the labels as fromTables names tables, with the table as a synonym and a mapping. An edge
-   * table with a kind column adds no relation type, since its types are values in its rows.
+   * Types are named from the labels as fromTables names tables, with the table as a synonym and a mapping. A table
+   * name another type also uses is qualified by its schema, as in hr people, and left out when that clashes too. An
+   * edge table with a kind column adds no relation type, since its types are values in its rows.
    * @return (ParsedSchema): the draft schema.
    */
   async draftSchema(): Promise<ParsedSchema> {

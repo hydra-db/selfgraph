@@ -43,7 +43,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       languages: unknown[];
     };
     expect(fromTs).toEqual(py("code", "kuzu", uniqueNs("conf_code_py")));
-    expect([fromTs.entities.length, fromTs.languages.length]).toEqual([203, 19]);
+    expect([fromTs.entities.length, fromTs.languages.length]).toEqual([204, 19]);
     expect([...new Set(fromTs.second.files.map((f) => f.status))]).toEqual(["unchanged"]);
   });
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -9,15 +10,18 @@ import re
 import stat
 import sys
 import threading
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
 from ._cypher_guard import blank_lexical_tokens
+from ._glob import ANY, DIRS, NAME_STAR, PATH_STAR, Glob, Token
+from ._glob import literal as glob_literal
 from ._maintenance import scan_entities, scan_relations
 from ._ops import (
     DECISION_CLEARABLE,
@@ -28,7 +32,7 @@ from ._ops import (
     parse_time,
     require_changes,
 )
-from ._serde import EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES
+from ._serde import EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES, json_iso
 from ._unicode import casefold
 from .client import SelfGraph
 from .code._remote import checked_source, remote_name
@@ -46,7 +50,15 @@ from .errors import (
     surface_hint,
 )
 from .extraction.prompts import check_prompts
-from .ids import _MAX_JSON_DEPTH, MAX_SAFE_INTEGER, _require_clean_json, _require_namespace, _unstorable
+from .ids import (
+    _MAX_JSON_DEPTH,
+    MAX_SAFE_INTEGER,
+    _has_control,
+    _is_blank,
+    _require_clean_json,
+    _require_namespace,
+    _unstorable,
+)
 from .llm.tasks import LLMTasks, check_llm_tasks
 from .models import (
     LLM_CONCURRENCY,
@@ -67,7 +79,7 @@ from .models import (
 )
 from .protocols import GraphStore
 from .resolution import require_resolver
-from .schema import Schema, as_schema, require_contradiction_mode, require_schema_for_mode, require_schema_mode
+from .schema import Schema, as_schema, require_contradiction_mode, require_schema_mode
 from .stores._cypher import parse_auth
 from .tiers import PRESETS, clamp, require_level
 
@@ -88,18 +100,22 @@ __all__ = [
     "DECISION_CLEARABLE",
     "PREFERENCE_CLEARABLE",
     "surfaced",
+    "scheduled_prune",
+    "maintain",
     "blank_lexical_tokens",
     "bind_params",
     "ignored_settings",
     "cypher_names",
     "checked_cypher",
     "namespace_listing",
+    "migrate_kuzu",
 ]
 
 _log = logging.getLogger("selfgraph")
 
-STORES = ("neo4j", "cypher", "memgraph", "hydradb", "falkordb", "postgres", "kuzu")
-_IGNORED_BY_STORE = {"kuzu": ("auth", "database"), "postgres": ("auth",)}
+STORES = ("neo4j", "cypher", "memgraph", "hydradb", "falkordb", "postgres", "kuzu", "sqlite")
+_FILE_STORES = ("kuzu", "sqlite")
+_IGNORED_BY_STORE = {"kuzu": ("auth", "database"), "sqlite": ("auth", "database"), "postgres": ("auth",)}
 _POSTGRES_SCHEMES = ("postgres", "postgresql")
 _FALKOR_SCHEMES = ("redis", "rediss", "falkor", "falkors")
 _FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL"
@@ -108,6 +124,9 @@ _READ_ONLY_WORDS = {
     **dict.fromkeys(("1", "true", "yes", "on"), True),
     **dict.fromkeys(("", "0", "false", "no", "off"), False),
 }
+TOOL_PROFILES = ("core", "write", "admin", "all")
+SCHEDULED_PRUNE = {"orphaned": True, "retired_before": "30d"}
+_PRUNE_CRITERIA = ("min_relevance", "older_than", "orphaned", "retired_before")
 _Hinted = TypeVar("_Hinted", InsertResult, SyncResult, CodeIndexResult, PruneResult)
 
 
@@ -135,6 +154,9 @@ class GraphSettings:
     level: str | None = None
     max_tier: str | None = None
     read_only: bool | str | None = None
+    pin_namespace: bool | str | None = None
+    allow_remote_code: bool | str | None = None
+    tools: str | None = None
 
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
@@ -337,6 +359,8 @@ async def checked_cypher(graph: SelfGraph, query: str, params: Mapping[str, Any]
     try:
         result = await graph.run_cypher(query, params)
     except StoreError as exc:
+        if exc.code == "cypher_run_limit":
+            raise
         notes = await _cypher_notes(graph, query)
         if notes:
             raise type(exc)(f"{exc}; {'; '.join(notes)}", code=exc.code) from exc
@@ -381,6 +405,33 @@ def surfaced(result: _Hinted) -> _Hinted:
     return result
 
 
+def scheduled_prune(options: Mapping[str, Any]) -> dict[str, Any]:
+    """The prune arguments of a scheduled maintenance run: the given ones, or with no criterion set, orphans and the
+    history retired over 30 days ago added to them.
+
+    @param options (Mapping[str, Any]): graph.maintenance.prune arguments.
+    @return (dict[str, Any]): the arguments each run passes to prune.
+    """
+    if any(options.get(key) is not None and options.get(key) is not False for key in _PRUNE_CRITERIA):
+        return dict(options)
+    return {**options, **SCHEDULED_PRUNE}
+
+
+async def maintain(graph: SelfGraph, prune: Mapping[str, Any]) -> str:
+    """Run one scheduled maintenance pass, a prune, and describe it in one line.
+
+    @param graph (SelfGraph): the open graph.
+    @param prune (Mapping[str, Any]): the prune arguments, from scheduled_prune.
+    @return (str): the counts of entities, relations, and retired versions the prune removed, or would on a dry run.
+    """
+    result = surfaced(await graph.maintenance.prune(**prune))
+    line = (
+        f"prune dry_run={str(result.dry_run).lower()} entities={len(result.entity_ids)} "
+        f"relations={len(result.relation_ids)} retired_versions={sum(result.retired_versions.values())}"
+    )
+    return line if result.note is None else f"{line}; {result.note}"
+
+
 def present(**fields: Any) -> dict[str, Any]:
     """Keep the fields that are not None, so only those reach an SDK update.
 
@@ -391,12 +442,12 @@ def present(**fields: Any) -> dict[str, Any]:
 
 
 def store_kind(settings: GraphSettings) -> str:
-    """The store name the settings resolve to: the named store, else hydradb with a URI, else kuzu.
+    """The store name the settings resolve to: the named store, else hydradb with a URI, else sqlite.
 
     @param settings (GraphSettings): the resolved store configuration.
     @return (str): the lowercase store name.
     """
-    return (settings.store or ("hydradb" if settings.uri else "kuzu")).lower()
+    return (settings.store or ("hydradb" if settings.uri else "sqlite")).lower()
 
 
 def ignored_settings(settings: GraphSettings) -> list[str]:
@@ -531,24 +582,49 @@ def _falkor_store(uri: str, settings: GraphSettings) -> GraphStore:
     )
 
 
+def _default_store_path(kind: str = "kuzu") -> str:
+    """The default embedded store file: one per project, the nearest folder up to home holding .git, else this folder.
+
+    @param kind (str): the embedded store, kuzu or sqlite, which names the file extension.
+    @return (str): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when
+        the project is the home folder or the filesystem root.
+    """
+    home = os.path.expanduser("~")
+    top = os.path.realpath(home)
+    root = here = os.path.realpath(os.getcwd())
+    while not os.path.exists(os.path.join(root, ".git")) and root != top and os.path.dirname(root) != root:
+        root = os.path.dirname(root)
+    if not os.path.exists(os.path.join(root, ".git")):
+        root = here
+    if root == top or os.path.dirname(root) == root:
+        return os.path.join(home, ".selfgraph", f"default.{kind}")
+    digest = hashlib.sha256(root.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+    return os.path.join(home, ".selfgraph", "projects", f"{os.path.basename(root)}-{digest}.{kind}")
+
+
 def _build_store(settings: GraphSettings) -> GraphStore:
     kind = store_kind(settings)
     for key in ignored_settings(settings):
         _log.warning("%s is ignored by store %s", key, kind)
     if kind == "kuzu":
-        from .stores.kuzu import KuzuStore
+        from .stores.kuzu import KuzuStore, _open_here
 
-        path = settings.uri or os.path.join(os.path.expanduser("~"), ".selfgraph", "default.kuzu")
-        try:
-            return KuzuStore(path)
-        except StoreError as exc:
-            if settings.store or exc.code != "missing_package":
-                raise
-            raise ValidationError(
-                "no store configured, so SelfGraph defaults to the embedded Kuzu backend, which needs the kuzu "
-                'extra: pip install "selfgraph[kuzu]", or set SELFGRAPH_STORE and SELFGRAPH_URI for a server',
-                code="missing_package",
-            ) from exc
+        path = os.path.expanduser(settings.uri or _default_store_path())
+        if _switch(settings.read_only) and os.path.exists(path) and not _open_here(path):
+            return KuzuStore(path, read_only=True)
+        return KuzuStore(path)
+    if kind == "sqlite":
+        from .stores.sqlite import SQLiteStore
+
+        path, kuzu = settings.uri or _default_store_path(kind), _default_store_path()
+        if not settings.store and not os.path.exists(path) and os.path.exists(kuzu):
+            raise StoreError(
+                f"no store is set, so SelfGraph now uses SQLite at {path!r}, but this project's graph is in the Kuzu "
+                f"file {kuzu!r}; run selfgraph migrate to copy it into SQLite, or {STORE_KUZU_HINT}",
+                code="store_migration_required",
+                field="store",
+            )
+        return SQLiteStore(path)
     if kind in ("neo4j", "cypher", "memgraph"):
         from .stores.cypher import CypherStore, Neo4jStore
 
@@ -563,6 +639,58 @@ def _build_store(settings: GraphSettings) -> GraphStore:
     from .stores.hydradb import HydraDBStore
 
     return HydraDBStore(settings.uri, auth=settings.auth, database=settings.database)
+
+
+def _remove_sqlite(path: str, suffixes: tuple[str, ...] = ("", "-wal", "-shm")) -> None:
+    """Delete a SQLite file and its WAL sidecars, skipping any that are missing.
+
+    @param path (str): the database file.
+    @param suffixes (tuple[str, ...]): the suffixes to delete, the main file being "".
+    @return (None): nothing.
+    """
+    for suffix in suffixes:
+        with suppress(FileNotFoundError):
+            os.remove(path + suffix)
+
+
+async def migrate_kuzu(source: str | None = None, target: str | None = None) -> dict[str, Any]:
+    """Copy every namespace of a Kuzu file, history included, into an empty SQLite file through snapshots.
+
+    @param source (str | None): the Kuzu file, default this project's.
+    @param target (str | None): the SQLite file, default this project's.
+    @return (dict[str, Any]): the two paths and the nodes and edges written per namespace.
+    """
+    from .stores.kuzu import KuzuStore
+    from .stores.sqlite import SQLiteStore
+
+    source = os.path.abspath(os.path.expanduser(source or _default_store_path()))
+    target = os.path.abspath(os.path.expanduser(target or _default_store_path("sqlite")))
+    if not os.path.exists(source):
+        raise ValidationError(f"there is no Kuzu graph at {source!r}; pass --from with its path", field="from")
+    if os.path.exists(target):
+        async with SelfGraph(store=SQLiteStore(target)) as existing:
+            if await existing.namespaces():
+                raise ValidationError(
+                    f"cannot migrate into {target!r}: it already holds data; pass --to with a new file", field="to"
+                )
+    work = target + ".migrating"
+    _remove_sqlite(work)
+    sqlite = SelfGraph(store=SQLiteStore(work))
+    try:
+        async with SelfGraph(store=KuzuStore(source)) as kuzu:
+            copied = []
+            for info in await kuzu.namespaces():
+                rows = await SelfGraph(store=kuzu.store, namespace=info.namespace).export_snapshot()
+                into = SelfGraph(store=sqlite.store, namespace=info.namespace)
+                copied.append({"namespace": info.namespace, **await into.import_snapshot(rows)})
+    except BaseException:
+        await sqlite.close()
+        _remove_sqlite(work)
+        raise
+    await sqlite.close()
+    _remove_sqlite(target, ("-wal", "-shm"))
+    os.replace(work, target)
+    return {"from": source, "to": target, "namespaces": copied}
 
 
 _LLM_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
@@ -615,22 +743,52 @@ def _llm_concurrency(value: int | str | None) -> int:
     return text
 
 
-def _read_only(value: bool | str | None) -> bool:
-    """Parse the MCP read-only setting: a boolean, or 1, true, yes, on, 0, false, no, off in any case.
+def _switch(value: bool | str | None, field: str = "read_only") -> bool:
+    """Parse an on or off setting such as read_only: a boolean, or 1, true, yes, on, 0, false, no, off in any case.
 
     @param value (bool | str | None): the setting, or None or empty for off.
-    @return (bool): whether the MCP server serves only the read tools.
+    @param field (str): the setting's name for the error.
+    @return (bool): whether the switch is on.
     """
     if value is None or isinstance(value, bool):
         return bool(value)
     text = value.strip().lower() if isinstance(value, str) else None
     if text not in _READ_ONLY_WORDS:
         raise ValidationError(
-            f"read_only must be true or false (1, true, yes, on, 0, false, no, off), got {value!r}",
+            f"{field} must be true or false (1, true, yes, on, 0, false, no, off), got {value!r}",
             code="invalid_setting",
-            field="read_only",
+            field=field,
         )
     return _READ_ONLY_WORDS[text]
+
+
+def _pinned_namespace(settings: GraphSettings) -> bool:
+    """Whether the MCP server keeps to its starting namespace: pin_namespace when set, else read_only.
+
+    @param settings (GraphSettings): the settings.
+    @return (bool): True when the server is pinned.
+    """
+    if settings.pin_namespace is None or (
+        isinstance(settings.pin_namespace, str) and not settings.pin_namespace.strip()
+    ):
+        return _switch(settings.read_only)
+    return _switch(settings.pin_namespace, "pin_namespace")
+
+
+def _tool_profile(value: str | None) -> str:
+    """Parse the MCP tool profile setting: core, write, admin, or all in any case.
+
+    @param value (str | None): the setting, or None or empty for core.
+    @return (str): the profile whose tools the MCP server serves.
+    """
+    text = value.strip().lower() if isinstance(value, str) else value
+    if text is None or text == "":
+        return "core"
+    if text not in TOOL_PROFILES:
+        raise ValidationError(
+            f"tools must be one of core, write, admin, all, got {value!r}", code="invalid_setting", field="tools"
+        )
+    return text
 
 
 def _build_llm(settings: GraphSettings) -> LLMConfig | None:
@@ -700,7 +858,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
             code="invalid_setting",
             field="store",
         )
-    if kind != "kuzu":
+    if kind not in _FILE_STORES:
         if not settings.uri:
             address = {"falkordb": _FALKOR_ADDRESS, "postgres": "a postgresql:// URI"}.get(kind, "a Bolt URI")
             raise ValidationError(
@@ -720,7 +878,10 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
         require_resolver(settings.resolver)
     _llm_timeout(settings.llm_timeout)
     _llm_concurrency(settings.llm_concurrency)
-    read_only = _read_only(settings.read_only)
+    read_only = _switch(settings.read_only)
+    pin_namespace = _pinned_namespace(settings)
+    allow_remote_code = _switch(settings.allow_remote_code, "allow_remote_code")
+    tools = _tool_profile(settings.tools)
     tasks = check_llm_tasks(_json_setting(settings.llm_tasks, "llm_tasks"))
     llm = _build_llm(settings)
     if llm is None and not tasks:
@@ -734,14 +895,21 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
         if clamp("contradiction", settings.contradiction or preset["contradiction"], cap) == "llm":
             raise needs_llm("contradiction 'llm'")
     schema = as_schema(_json_setting(settings.schema, "schema"))
-    require_schema_for_mode(settings.schema_mode, schema)
     instructions = as_input(
         ExtractionInstructions, _json_setting(settings.instructions, "instructions"), "instructions"
     )
     prompts = as_input(ExtractionPrompts, _json_setting(settings.prompts, "prompts"), "prompts")
     check_prompts(prompts)
     return replace(
-        settings, schema=schema, instructions=instructions, prompts=prompts, read_only=read_only, llm_tasks=tasks
+        settings,
+        schema=schema,
+        instructions=instructions,
+        prompts=prompts,
+        read_only=read_only,
+        pin_namespace=pin_namespace,
+        allow_remote_code=allow_remote_code,
+        tools=tools,
+        llm_tasks=tasks,
     )
 
 
@@ -798,13 +966,15 @@ def _close_unused(store: GraphStore) -> None:
     closing.join()
 
 
-async def namespace_listing(graph: SelfGraph) -> dict[str, Any]:
+async def namespace_listing(graph: SelfGraph, pinned: bool = False) -> dict[str, Any]:
     """The namespaces of the graph's store with their counts, and the one the graph reads and writes.
 
     @param graph (SelfGraph): the graph.
+    @param pinned (bool): list only the graph's own namespace, hiding the others.
     @return (dict[str, Any]): active, the graph's namespace, and namespaces, the store's non-empty ones.
     """
-    return {"active": graph.namespace, "namespaces": to_jsonable(await graph.namespaces())}
+    held = [n for n in await graph.namespaces() if not pinned or n.namespace == graph.namespace]
+    return {"active": graph.namespace, "namespaces": to_jsonable(held)}
 
 
 async def current_relation(graph: SelfGraph, rid: str, hint: str) -> Relation | None:
@@ -827,11 +997,12 @@ async def current_relation(graph: SelfGraph, rid: str, hint: str) -> Relation | 
     raise NotFoundError("Relation", rid, f"{invalidated_note(latest)}; {hint}")
 
 
-def code_roots(paths: list[str] | None, tool: str = "index_code") -> list[str]:
+def code_roots(paths: list[str] | None, tool: str = "index_code", allow_remote: bool = False) -> list[str]:
     """Resolve the directories an MCP index_code or sync_folder call names, keeping them inside the working directory.
 
     @param paths (list[str] | None): directories relative to the working directory, or None for the directory itself.
     @param tool (str): the tool name the error messages start with.
+    @param allow_remote (bool): whether index_code may fetch network git URLs.
     @return (list[str]): the real paths; raises ValidationError when the working directory is the home or filesystem
         root, or a path leads outside it.
     """
@@ -846,6 +1017,13 @@ def code_roots(paths: list[str] | None, tool: str = "index_code") -> list[str]:
         if tool == "index_code":
             path = checked_source(path)
             if remote_name(path) is not None:
+                if not allow_remote and not path.lower().startswith("file:"):
+                    raise ValidationError(
+                        f"{tool} fetches remote git URLs only when the server is started with --allow-remote-code; "
+                        f"{mask_uri(path)!r} is a remote URL",
+                        code="remote_code_disabled",
+                        field="paths",
+                    )
                 roots.append(path)
                 continue
         real = os.path.realpath(os.path.join(base, path))
@@ -884,41 +1062,65 @@ def code_summary(result: CodeIndexResult) -> dict[str, Any]:
 SYNC_GLOBS = ("**/*.md", "**/*.txt")
 
 
-def sync_glob(pattern: str) -> re.Pattern[str]:
+_SYNC_TOKENS = {"**/": DIRS, "**": (PATH_STAR,), "*": (NAME_STAR,), "?": (ANY,)}
+
+
+def sync_glob(pattern: str) -> Glob:
     """Compile a glob over slash-separated relative paths: ** spans directories, * and ? stay within one name.
 
     @param pattern (str): the glob, such as notes/?.txt.
-    @return (re.Pattern[str]): the pattern, for fullmatch.
+    @return (Glob): the glob, for fullmatch.
     """
-    parts = re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
-    tokens = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
-    return re.compile("".join(tokens.get(part, re.escape(part)) for part in parts), re.DOTALL)
+    tokens: list[Token] = []
+    i = 0
+    while i < len(pattern):
+        part = next((part for part in _SYNC_TOKENS if pattern.startswith(part, i)), pattern[i])
+        tokens += _SYNC_TOKENS.get(part, (glob_literal(part),))
+        i += len(part)
+    return Glob(tokens)
 
 
-def scan_folder(folder: Path, globs: list[re.Pattern[str]]) -> dict[str, tuple[int, int]]:
-    """Find the files under a folder whose relative path matches a glob, skipping hidden directories.
+@dataclass
+class FolderScan:
+    found: dict[str, tuple[int, int]] = field(default_factory=dict)
+    kept: set[str] = field(default_factory=set)
+    failed: list[str] = field(default_factory=list)
+    unreadable: list[str] = field(default_factory=list)
+
+
+def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
+    """Find the files under a folder whose relative path matches a glob, skipping hidden and unreadable directories.
 
     @param folder (Path): the folder.
-    @param globs (list[re.Pattern[str]]): the compiled globs.
-    @return (dict[str, tuple[int, int]]): each relative path, with forward slashes, and its mtime and size.
+    @param globs (list[Glob]): the compiled globs.
+    @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other
+        entry still on disk; each matched entry that could not be read; and each directory that could not be read.
     """
-    found: dict[str, tuple[int, int]] = {}
+    scan = FolderScan()
     pending = [(folder, "")]
     while pending:
         directory, prefix = pending.pop()
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                path = prefix + entry.name
-                if entry.is_dir(follow_symlinks=False):
-                    if not entry.name.startswith("."):
-                        pending.append((Path(entry.path), f"{path}/"))
-                elif entry.is_file() and any(glob.fullmatch(path) for glob in globs):
-                    try:
-                        stat = entry.stat()
-                    except OSError:
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    path = prefix + entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if not entry.name.startswith("."):
+                            pending.append((Path(entry.path), f"{path}/"))
                         continue
-                    found[path] = (stat.st_mtime_ns, stat.st_size)
-    return found
+                    info = None
+                    if any(glob.fullmatch(path) for glob in globs):
+                        try:
+                            info = entry.stat()
+                        except OSError:
+                            scan.failed.append(path)
+                    if info is not None and stat.S_ISREG(info.st_mode):
+                        scan.found[path] = (info.st_mtime_ns, info.st_size)
+                    else:
+                        scan.kept.add(path)
+        except OSError:
+            scan.unreadable.append(prefix or "./")
+    return scan
 
 
 def _opened_path(fd: int) -> str:
@@ -983,8 +1185,6 @@ def _source_text(folder: Path, path: str, inside: str | None) -> tuple[str | Non
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None, "it is not valid UTF-8 text"
-    if not text.strip():
-        return None, "it is empty"
     if _unstorable(text):
         return None, "it holds a NUL character"
     return text, None
@@ -993,31 +1193,42 @@ def _source_text(folder: Path, path: str, inside: str | None) -> tuple[str | Non
 async def sync_files(
     graph: SelfGraph,
     folder: Path,
-    paths: Iterable[str],
+    scan: FolderScan,
     changed: Collection[str],
     *,
     inside: str | None = None,
     **options: Any,
 ) -> SyncResult:
-    """Sync the changed files of a folder, leaving the others as they are.
+    """Sync the changed files of a folder, leaving the others and every file still on disk as they are.
 
     @param graph (SelfGraph): the open graph.
     @param folder (Path): the synced folder.
-    @param paths (Iterable[str]): every file found, by relative path.
+    @param scan (FolderScan): the folder's scan.
     @param changed (Collection[str]): the files to read and sync.
     @param inside (str | None): the real directory a linked file must lead into, or None to follow any link.
-    @param options (Any): remove_missing, resolver, contradiction, and chunking for insert.sync.
-    @return (SyncResult): the result, with a source_skipped warning per file that could not be read as text.
+    @param options (Any): remove_missing, resolver, contradiction, chunking, and force for insert.sync; remove_missing
+        retires nothing when a directory could not be read.
+    @return (SyncResult): the result, with a source_skipped warning per directory or file that could not be read.
     """
-    sources: dict[str, str | None] = {}
-    skipped: list[InsertWarning] = []
-    for path in sorted(paths):
+    if scan.unreadable:
+        options["remove_missing"] = False
+    kept = scan.kept if options.get("remove_missing") is True else ()
+    sources: dict[str, str | None] = dict.fromkeys(p for p in kept if not _is_blank(p) and not _has_control(p))
+    skipped = [
+        InsertWarning(code="source_skipped", message=f"{path} was skipped: it cannot be read")
+        for path in sorted(scan.unreadable)
+    ]
+    skipped += [
+        InsertWarning(code="source_skipped", message=f"{path} was skipped: it cannot be read", source_id=path)
+        for path in sorted(scan.failed)
+    ]
+    for path in sorted(scan.found):
         text, reason = _source_text(folder, path, inside) if path in changed else (None, None)
         sources[path] = text
         if reason is not None:
             message = f"{path} was skipped: {reason}"
             skipped.append(InsertWarning(code="source_skipped", message=message, source_id=path))
-    result = await graph.insert.sync(sources, **options)
+    result = await graph.insert.sync(sources, folder=os.path.realpath(folder), **options)
     result.warnings[:0] = skipped
     return result
 
@@ -1034,6 +1245,8 @@ def to_jsonable(obj: Any) -> Any:
         return obj
     if isinstance(obj, BaseModel):
         return to_jsonable(obj.model_dump(mode="json", by_alias=True))
+    if isinstance(obj, datetime):
+        return json_iso(obj)
     if isinstance(obj, dict):
         return {k: to_jsonable(v) for k, v in obj.items()}
     if isinstance(obj, list | tuple):

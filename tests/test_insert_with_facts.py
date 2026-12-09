@@ -79,4 +79,5 @@ def test_cli_and_mcp_take_facts_with_the_text(tmp_path, capsys):
     assert sorted(entity["type"] for entity in inserted["entities"]) == ["Person", "Team"]
     with mcp_session() as server:
         result = run(server.insert_text(TEXT, source_id="doc1", facts=FACTS))
-        assert [relation["type"] for relation in result["relations"]] == ["LEADS"]
+        [relation_id] = result["relations"]
+        assert run(server.get_relation(relation_id))["type"] == "LEADS"

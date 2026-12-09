@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { STORE_CLOSED_MESSAGE, StoreError, ValidationError } from "../errors.js";
+import type { CypherLimits } from "../internal/cypherGuard.js";
 import { comparePy, pyRepr, pyStrip } from "../internal/py.js";
-import { L_ENTITY } from "../labels.js";
+import { L_EDGE_KEY, L_ENTITY, LABELS } from "../labels.js";
 import type { CypherResult, CypherRow, JsonValue } from "../models.js";
 import { batches } from "../ops.js";
 import {
@@ -36,6 +37,7 @@ export const WRITE_COUNTER_NAMES: ReadonlyArray<readonly [CounterName, string]> 
   ["propertiesSet", "properties_set"],
 ];
 
+export const CONNECT_TIMEOUT = 10;
 const WRITE_BATCH = 500;
 const INTERNAL_PROPERTIES: ReadonlySet<string> = new Set(["_lock", "_keys"]);
 
@@ -230,7 +232,19 @@ abstract class CypherRunner {
    */
   protected abstract _run(query: string, params?: Record<string, unknown> | null): Promise<CypherResult>;
 
-  async runCypher(query: string, params?: Record<string, JsonValue> | null): Promise<CypherResult> {
+  /**
+   * Run one raw Cypher statement (backend-specific escape hatch); a store without a query timeout ignores it, and the graph checks max_rows on the result.
+   *
+   * @param query (string): the statement.
+   * @param params (Record<string, JsonValue> | null): the query parameters.
+   * @param _limits (CypherLimits): timeout and max_rows, applied by stores that support them.
+   * @return (CypherResult): the rows.
+   */
+  async runCypher(
+    query: string,
+    params?: Record<string, JsonValue> | null,
+    _limits: CypherLimits = {},
+  ): Promise<CypherResult> {
     return this._run(query, params);
   }
 
@@ -266,6 +280,7 @@ type AbstractConstructor<T> = abstract new (...args: any[]) => T;
 
 export interface AutoCommit {
   readonly lockRefreshesReads: boolean;
+  readonly isolatesProcesses: boolean;
   lockNode(ns: string, label: string, id: string): Promise<void>;
   transaction<T>(this: GraphPrimitives, fn: (tx: GraphPrimitives) => Promise<T>): Promise<T>;
   writeQueueKey(): object;
@@ -282,6 +297,7 @@ const writeQueues = new WeakMap<object, Promise<unknown>>();
 export function autoCommit<B extends AbstractConstructor<object>>(Base: B): B & AbstractConstructor<AutoCommit> {
   abstract class AutoCommitted extends Base implements AutoCommit {
     readonly lockRefreshesReads = false;
+    readonly isolatesProcesses: boolean = false;
 
     async lockNode(_ns: string, _label: string, _id: string): Promise<void> {}
 
@@ -309,6 +325,8 @@ export function autoCommit<B extends AbstractConstructor<object>>(Base: B): B & 
 }
 
 export abstract class AutoCommitStore extends autoCommit(CypherRunner) {}
+
+const EDGE_KEYS_DONE = { id: "backfilled", ns: "" };
 
 export abstract class CypherPrimitives extends CypherRunner implements GraphPrimitives {
   protected readonly nodePageMaps: boolean = false;
@@ -404,6 +422,11 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     rows: readonly EdgeWrite[],
   ): Promise<void> {
     for (const [, , , props] of rows) requireKeys(props);
+    await this.writeEdgeKeys(
+      ns,
+      fromLabel,
+      rows.map(([, fromId, , props]) => [fromId, props]),
+    );
     const keyed = rows.map(([type, fromId, toId, props]) => {
       const row = { f: fromId, t: toId, rid: props.id ?? null, rev: props.revision ?? null, props };
       return [[type, "id" in props && "revision" in props], row] as const;
@@ -457,29 +480,79 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     return countsByNs(res.rows);
   }
 
+  /** Write the missing EdgeKey nodes of edges stored before edge keys once, then a marker so later opens skip it. */
+  protected async backfillEdgeKeys(): Promise<void> {
+    const done = await this._run(`MATCH (k:${L_EDGE_KEY} {id:$id, ns:$ns}) RETURN k.id AS id`, EDGE_KEYS_DONE);
+    if (done.rows.length) return;
+    for (const label of LABELS) {
+      await this._run(
+        `MATCH (a:${label})-[r]->() WHERE r.id IS NOT NULL AND r.ns IS NOT NULL ` +
+          "WITH DISTINCT r.id AS rid, r.ns AS ns, a.id AS src " +
+          `MERGE (k:${L_EDGE_KEY} {id: rid, ns: ns}) ON CREATE SET k.label = $label, k.src = src`,
+        { label },
+      );
+    }
+    await this._run(`MERGE (k:${L_EDGE_KEY} {id:$id, ns:$ns})`, EDGE_KEYS_DONE);
+  }
+
+  /**
+   * Delete the EdgeKey nodes of deleted edges.
+   *
+   * @param ns (string): namespace.
+   * @param ids (readonly unknown[]): the deleted edge ids.
+   */
+  private async dropEdgeKeys(ns: string, ids: readonly unknown[]): Promise<void> {
+    if (ids.length) await this._run(`MATCH (k:${L_EDGE_KEY}) WHERE k.ns = $ns AND k.id IN $ids DELETE k`, { ns, ids });
+  }
+
+  /**
+   * Detach-delete the matching nodes, then the EdgeKey nodes of the edges they touched.
+   *
+   * @param ns (string): namespace.
+   * @param label (string): node label.
+   * @param where (string): the condition on n.
+   * @param params (Props): the condition's parameters.
+   * @param counted (boolean): return the deleted count from the delete statement itself.
+   * @return (Promise<number>): the number deleted when counted, else 0.
+   */
+  private async detachDelete(
+    ns: string,
+    label: string,
+    where: string,
+    params: Props,
+    counted: boolean,
+  ): Promise<number> {
+    const edges = await this._run(
+      `MATCH (n:${label})-[r]-() WHERE ${where} AND r.id IS NOT NULL RETURN DISTINCT r.id AS id`,
+      params,
+    );
+    const res = await this._run(
+      `MATCH (n:${label}) WHERE ${where} DETACH DELETE n${counted ? " RETURN count(n) AS n" : ""}`,
+      params,
+    );
+    await this.dropEdgeKeys(
+      ns,
+      edges.rows.map((r) => r.id),
+    );
+    return counted ? toCount(res.rows) : 0;
+  }
+
   async deleteNode(ns: string, label: string, id: string): Promise<void> {
-    await this._run(`MATCH (n:${label} {id:$id, ns:$ns}) DETACH DELETE n`, { id, ns });
+    await this.deleteNodes(ns, label, [id]);
   }
 
   async deleteNodes(ns: string, label: string, ids: readonly string[]): Promise<void> {
-    if (ids.length)
-      await this._run(`MATCH (n:${label}) WHERE n.ns = $ns AND n.id IN $ids DETACH DELETE n`, { ns, ids });
+    if (ids.length) await this.detachDelete(ns, label, "n.ns = $ns AND n.id IN $ids", { ns, ids }, false);
   }
 
   async deleteNodesBy(ns: string, label: string, equals: Props): Promise<number> {
     const where = ["n.ns = $ns"];
     const params: Props = { ns };
     whereEquals("n", equals, where, params);
-    if (this.countedNodeDelete) {
-      const result = await this._run(
-        `MATCH (n:${label}) WHERE ${where.join(" AND ")} DETACH DELETE n RETURN count(n) AS n`,
-        params,
-      );
-      return toCount(result.rows);
-    }
+    if (this.countedNodeDelete) return this.detachDelete(ns, label, where.join(" AND "), params, true);
     const count = await this._run(`MATCH (n:${label}) WHERE ${where.join(" AND ")} RETURN count(n) AS n`, params);
     const n = toCount(count.rows);
-    if (n) await this._run(`MATCH (n:${label}) WHERE ${where.join(" AND ")} DETACH DELETE n`, params);
+    if (n) await this.detachDelete(ns, label, where.join(" AND "), params, false);
     return n;
   }
 
@@ -493,6 +566,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     props: Props,
   ): Promise<boolean> {
     requireKeys(props);
+    await this.writeEdgeKeys(ns, fromLabel, [[fromId, props]]);
     const match = `MATCH (a:${fromLabel} {id:$from, ns:$ns}), (b:${toLabel} {id:$to, ns:$ns}) `;
     const params: Record<string, unknown> = { from: fromId, to: toId, ns, props };
     let write: string;
@@ -509,20 +583,67 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     return res.rows.length > 0;
   }
 
+  /**
+   * Record the source node of each edge id in an EdgeKey node, so a by-id read seeks it instead of a scan.
+   *
+   * @param ns (string): namespace.
+   * @param fromLabel (string): source node label.
+   * @param rows (readonly [string, Props][]): [source id, edge properties] pairs; edges without an id are skipped.
+   */
+  private async writeEdgeKeys(
+    ns: string,
+    fromLabel: string,
+    rows: readonly (readonly [string, Props])[],
+  ): Promise<void> {
+    const sources = new Map<unknown, string>();
+    for (const [fromId, props] of rows) if ((props.id ?? null) !== null) sources.set(props.id, fromId);
+    for (const [, batch] of writeBatches([...sources].map(([rid, f]) => [null, { rid, f }] as const))) {
+      await this._run(
+        `UNWIND $rows AS row MERGE (k:${L_EDGE_KEY} {id: row.rid, ns: $ns}) SET k.label = $fl, k.src = row.f`,
+        { rows: batch, ns, fl: fromLabel },
+      );
+    }
+  }
+
+  /**
+   * Read an edge id's source node from its EdgeKey node, so a by-id statement expands only that node.
+   *
+   * @param ns (string): namespace.
+   * @param id (string): edge id.
+   * @return (Promise<[string, Record<string, unknown>] | null>): the edge pattern and its parameters, or null when no edge has that id.
+   */
+  private async byId(ns: string, id: string): Promise<[string, Record<string, unknown>] | null> {
+    const res = await this._run(`MATCH (k:${L_EDGE_KEY} {id:$id, ns:$ns}) RETURN k.label AS label, k.src AS src`, {
+      id,
+      ns,
+    });
+    const row = res.rows[0];
+    if (!row) return null;
+    return [
+      `(a:${quoteLabel(row.label as string)} {id:$src, ns:$ns})-[r {id:$id, ns:$ns}]->(b)`,
+      { id, ns, src: row.src },
+    ];
+  }
+
   async getCurrentEdge(ns: string, id: string): Promise<EdgeRow | null> {
+    const found = await this.byId(ns, id);
+    if (found === null) return null;
+    const [pattern, params] = found;
     const res = await this._run(
-      "MATCH (a)-[r {id:$id, ns:$ns}]->(b) WHERE r.is_current = true " +
-        "RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t LIMIT 1",
-      { id, ns },
+      `MATCH ${pattern} WHERE r.is_current = true RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t LIMIT 1`,
+      params,
     );
     const row = res.rows[0];
     return row ? edgeRow(row) : null;
   }
 
   async listEdgeVersions(ns: string, id: string): Promise<EdgeRow[]> {
+    const found = await this.byId(ns, id);
+    if (found === null) return [];
+    const [pattern, params] = found;
     const res = await this._run(
-      "MATCH (a)-[r {id:$id, ns:$ns}]->(b) RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t ORDER BY r.revision",
-      { id, ns },
+      `MATCH ${pattern} RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t ORDER BY r.revision`,
+      params,
     );
     return res.rows.map(edgeRow);
   }
@@ -557,11 +678,18 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
 
   async updateCurrentEdge(ns: string, id: string, props: Props): Promise<void> {
     requireKeys(props);
-    await this._run("MATCH ()-[r {id:$id, ns:$ns}]->() WHERE r.is_current = true SET r += $props", { id, ns, props });
+    const found = await this.byId(ns, id);
+    if (found === null) return;
+    const [pattern, params] = found;
+    await this._run(`MATCH ${pattern} WHERE r.is_current = true SET r += $props`, { ...params, props });
   }
 
   async deleteEdges(ns: string, id: string): Promise<number> {
-    const res = await this._run("MATCH ()-[r {id:$id, ns:$ns}]->() DELETE r RETURN count(r) AS n", { id, ns });
+    const found = await this.byId(ns, id);
+    if (found === null) return 0;
+    const [pattern, params] = found;
+    const res = await this._run(`MATCH ${pattern} DELETE r RETURN count(r) AS n`, params);
+    await this._run(`MATCH (k:${L_EDGE_KEY} {id:$id, ns:$ns}) DELETE k`, { id, ns });
     return toCount(res.rows);
   }
 
@@ -641,7 +769,13 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
   }
 
   async deleteEdgesTouchingByType(ns: string, label: string, id: string, type: string): Promise<void> {
-    await this._run(`MATCH (t:${label} {id:$id, ns:$ns}) MATCH (x)-[e:${type}]-(t) DELETE e`, { id, ns });
+    const match = `MATCH (t:${label} {id:$id, ns:$ns}) MATCH (x)-[e:${type}]-(t) `;
+    const edges = await this._run(`${match}WHERE e.id IS NOT NULL RETURN DISTINCT e.id AS id`, { id, ns });
+    await this._run(`${match}DELETE e`, { id, ns });
+    await this.dropEdgeKeys(
+      ns,
+      edges.rows.map((r) => r.id),
+    );
   }
 }
 

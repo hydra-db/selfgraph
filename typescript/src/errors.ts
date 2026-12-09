@@ -1,9 +1,12 @@
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { version } from "../package.json";
 import { pyRepr } from "./internal/py.js";
 
 export const HINTS = {
   invalid_argument:
-    "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range; for times, use an ISO 8601 value such as `2024-01-02T03:04:05Z` within years 1 to 9999.",
+    "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.",
   unknown_key:
     "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
   credential_in_project:
@@ -15,7 +18,7 @@ export const HINTS = {
   embedder_required:
     "The `embeddings` seeds or rerank tier needs an embedder. Pass one with the SDK's `embedder` option. Do not switch to another tier unless the user asks.",
   schema_required:
-    "Strict schema mode, exporting the schema, or suggesting what it lacks needs a schema. Pass one: the `schema` option, or `--schema`. Do not switch to schema mode `warn` unless the user asks.",
+    "Strict schema mode, exporting the schema, or suggesting what it lacks needs a schema. Pass one: the `schema` option, `--schema`, or a schema stored in the namespace. Do not switch to schema mode `warn` unless the user asks.",
   schema_violation:
     "The write contains facts that do not match the strict schema. Correct the types, properties, endpoints, or relation counts identified in the message and retry the write. Ask the user before changing the schema or its mode.",
   immutable_identity:
@@ -28,6 +31,8 @@ export const HINTS = {
     "A certified relation blocks the change. Certification is a person's sign-off, so ask the user before uncertifying it. Do not uncertify it yourself to make the call pass.",
   relation_invalidated:
     "The relation was invalidated (superseded or retired). Act on its current version. Create it again only when the facts say it holds again.",
+  preference_invalidated:
+    "The preference was superseded by its opposite stance. Act on the current preference. Create it again only when the facts say it holds again.",
   merge_reverted: "The merge was already reverted. There is nothing left to undo.",
   invalid_cursor:
     "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
@@ -35,9 +40,15 @@ export const HINTS = {
     "A custom entity resolver returned a bad decision. Return a `ResolutionDecision` whose target is one of the offered entities, with a confidence and a reason.",
   read_only_query:
     "`run_cypher` runs a single read. Write through the typed tools instead. Do not reword the query to get a write past the guard.",
+  remote_code_disabled:
+    "This MCP server does not fetch remote git URLs. Index a directory inside the server's working directory instead, or ask the user to restart the server with `--allow-remote-code` or `SELFGRAPH_ALLOW_REMOTE_CODE=1`.",
   cypher_query_limit: "Shorten the Cypher statement or reduce its delimiter nesting before trying again.",
+  cypher_run_limit:
+    "The raw Cypher query ran past its `timeout` or returned more rows than its `max_rows` cap, so it was stopped. Narrow it with a WHERE filter, a LIMIT, or an aggregate, then run it again. Ask the user before you raise `timeout` or `max_rows`.",
   scan_too_large:
-    "The duplicate scan would compare more same-type entity pairs than `max_comparisons` allows, so it did not start. Pass `type` to scan one type and the types it may merge with. Ask the user before you raise `max_comparisons`: the scan time grows with the square of the largest type's size.",
+    "The duplicate scan would compare more same-type name and alias pairs than `max_comparisons` allows, so it did not start. Pass `type` to scan one type and the types it may merge with. Ask the user before you raise `max_comparisons`: the scan time grows with the square of the largest type's size.",
+  delete_limit:
+    "The prune would remove more entities and relations than `max_delete` allows, so it removed nothing. Review its dry run and narrow the criteria, such as an earlier `older_than` or `types`. Ask the user before you raise `max_delete`.",
   missing_package: "An optional package is not installed. Run the install command in the message, or ask the user to.",
   outdated_package:
     "An optional package is older than SelfGraph needs. Run the upgrade command in the message, or ask the user to.",
@@ -67,6 +78,8 @@ export const HINTS = {
     "The connection to the backend failed. Check the host, port, and reason in the message, verify the server is running and reachable from this process, and correct the address or network access before retrying.",
   store_locked:
     "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
+  store_migration_required:
+    "An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now SQLite. Run `selfgraph migrate` to copy the graph into SQLite with its history, or set the store to `kuzu` to keep using that file. Do not delete the Kuzu file.",
   store_auth_failed:
     "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
   unsupported_store_version: "Upgrade HydraDB to at least the version named in the error, then reconnect.",
@@ -75,9 +88,9 @@ export const HINTS = {
   wrong_engine:
     "The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.",
   read_only_store:
-    "This store reads tables that the application owns, so it refuses every write. Change the rows through the application; the next read sees them.",
+    "This store is read-only, so it refuses every write. A Postgres store reads tables the application owns: change the rows through the application. A Kuzu database opens read-only when `read_only` is set or another process holds it: stop that process, then open the store again to write.",
   unsupported_read:
-    "This store reads rows only by id, by a name match, or by a walk from known rows. Use retrieve, entities.get, neighbors, or find_path instead of a call that lists every row or runs Cypher.",
+    "This store has no Cypher engine, or reads rows only by id, by a name match, or by a walk from known rows. Use retrieve, entities.get, neighbors, or find_path instead of a call that lists every row or runs Cypher.",
   graph_unavailable:
     "The pg_hydradb graph is not registered, is paused, or this login cannot read its tables. Do what the message says, or ask the database owner to register the graph, refresh it, or grant SELECT.",
   write_too_large:
@@ -108,6 +121,10 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
     "In `supersede` mode, a newer relation retired this one. The message names both ids. Nothing to fix unless the older fact still holds.",
   relation_reasserted:
     "`relations.create` recreated a relation a contradiction retired, as its next revision. Nothing to fix if the fact holds again.",
+  preference_superseded:
+    "An opposite stance on the same subject, key, and value retired a preference. The message names both ids. Nothing to fix unless the older stance still holds.",
+  preference_value_changed:
+    "A preference gave a subject's key a new value, and the preferences with other values stay current. Decide which holds; delete the older preference if the new value replaces it.",
   dropped_off_schema:
     "In strict mode, `insert.text` dropped an extracted item that breaks the schema or references a dropped one. The item was not stored; insert it as facts that match the schema if it matters.",
   entity_merged:
@@ -118,10 +135,14 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
     "A certified relation stayed current where a contradiction or a replaced source would have retired it. Ask the user whether the certification still holds.",
   certified_dropped:
     "A write changed a certified relation, so its new revision is not certified. Ask the user to certify it again if it should be.",
+  certified_deleted:
+    "A delete removed a certified relation. Ask the user whether the fact still holds, and create and certify it again if it does.",
   fact_retired_by_source:
     "A replaced source no longer states a relation, so the relation was retired. Nothing to fix if the source changed on purpose.",
   placeholder_created:
     "With `placeholders`, a reference named an entity the graph did not hold, so a placeholder was stored under that id. Insert or create the entity with that id to fill it in.",
+  rows_folded:
+    "Differing entity or relation rows in one insert share an id, so they were stored as one and later properties won. Give each row its own `id` to keep them apart, or merge the rows yourself.",
   extraction_partial_failure:
     "Some extraction calls or items failed, and the rest was inserted. The message names the failure, the source, and the chunk. Insert that chunk again once the cause is fixed.",
   dropped_reserved_relation:
@@ -135,12 +156,30 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   caseless_script:
     "The built-in regex extractor finds names by their capital letters, so it skipped text in a script without them, such as Chinese, Japanese, Arabic, or Hindi. Configure an LLM to extract names from that text.",
   source_skipped:
-    "`sync` skipped a file that is not valid UTF-8, is empty, holds a NUL character, or cannot be read, and left its source as it is. Save the file as UTF-8 text, or narrow `--glob` to leave it out.",
+    "`sync` skipped a directory or file that cannot be read, or a file that is not valid UTF-8 or holds a NUL character, and left its sources as they are. Fix its permissions or save the file as UTF-8 text, or narrow `--glob` to leave a file out.",
+  source_failed:
+    "`insert.sync` could not sync a source, so it was left as it is and `remove_missing` retired nothing in that call. The message names the source and the failure. Sync again once the cause is fixed.",
+  grammar_missing:
+    '`code.index` parsed no file, because no grammar is installed for the languages of the files it found. Install them with `pip install "selfgraph[code]"` in Python, or `web-tree-sitter` and the grammar packages of your languages in TypeScript.',
   credential_file_readable:
     "A user config file that holds a credential can be read by other users on this machine. Run `chmod 600` on the file the warning names.",
 };
 const DOCS_URL = `https://github.com/hydra-db/selfgraph/blob/ts-v${version}/docs/errors.md`;
-const AGENT_GUIDE = "node_modules/@hydradb/selfgraph/errors.md";
+let agentGuide: string | undefined;
+
+/**
+ * Find the copy of the errors page installed with the package, or the checkout's when running from source.
+ *
+ * @return (string): the absolute path of errors.md.
+ */
+function agentGuideFile(): string {
+  if (agentGuide === undefined) {
+    const root = dirname(dirname(fileURLToPath(import.meta.url)));
+    const paths = [join(root, "errors.md"), join(root, "..", "docs", "errors.md")];
+    agentGuide = paths.find((path) => existsSync(path)) ?? paths[0]!;
+  }
+  return agentGuide;
+}
 
 type ErrorFields = {
   error: string;
@@ -201,10 +240,10 @@ export class SelfGraphError extends Error {
   /**
    * The same docs section in the copy installed with the package, readable without a network.
    *
-   * @return (string): the path, relative to the project root.
+   * @return (string): the absolute path, with the code's section.
    */
   get agentGuide(): string {
-    return `${AGENT_GUIDE}#${this.code}`;
+    return `${agentGuideFile()}#${this.code}`;
   }
 
   /**

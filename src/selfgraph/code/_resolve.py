@@ -1203,6 +1203,8 @@ class _Resolver:
                 segs = segs or [posixpath.splitext(k)[0] for k in (own or marks if len(own or marks) == 1 else [])]
             path = "/".join(segs)
             for where in search if anchor is None else []:
+                if where == "ancestors" and segs and segs[0] in m.get("stdlib", []):
+                    continue
                 if where == "ancestors":
                     parts = f.dir.split("/") if f.dir else []
                     bases.extend((f.root, "/".join(parts[:i])) for i in range(len(parts), -1, -1))

@@ -9,6 +9,12 @@ import { parseAsOf } from "../src/ops.js";
 import { parseTime } from "../src/validate.js";
 import { forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
 
+const clock = vi.hoisted(() => ({ now: null as (() => Date) | null }));
+vi.mock("../src/internal/time.js", async (original) => {
+  const time = await original<typeof import("../src/internal/time.js")>();
+  return { ...time, now: () => clock.now?.() ?? time.now() };
+});
+
 const AT = new Date("2026-01-15T12:00:00Z");
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -39,7 +45,7 @@ const PEOPLE = {
 };
 
 /**
- * Make each new Date() a step later than the last, so two reads in one call would disagree.
+ * Make each new Date() and each SDK clock read a step later than the last, so two reads in one call would disagree.
  *
  * @param start (number): the first time, in epoch milliseconds.
  * @param step (number): how far each later read moves, in milliseconds.
@@ -54,6 +60,7 @@ function steppingClock(start = AT.getTime(), step = HOUR): void {
     }
   }
   vi.stubGlobal("Date", Stepping);
+  clock.now = () => new Stepping();
 }
 
 /**
@@ -85,6 +92,7 @@ async function cli(args: string[]): Promise<{ code: number; out: string; err: st
 }
 
 afterEach(() => {
+  clock.now = null;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });

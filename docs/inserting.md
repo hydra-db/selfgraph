@@ -79,8 +79,15 @@ print(result.source_diff)  # kept, added, and retired relation ids
 - The older versions are marked replaced, so retrieval stops quoting their
   passages, except when reading `as_of` a time before the replacement.
 - Each retired relation adds a `fact_retired_by_source` warning. Entities are
-  never retired; one left with no facts shows up in
-  [readiness](trust.md#readiness) as `orphan_entity`.
+  never deleted; one left with no facts shows up in
+  [readiness](trust.md#readiness) as `orphan_entity`. When all its evidence is
+  from replaced versions and no current relation names it, `search` and
+  `retrieve` no longer seed from it (see [seeding](retrieval.md#seeding-tiers)).
+- A retired relation the new text states again comes back as its next
+  revision, under `contradiction="supersede"` too. There, a relation the new
+  text states that a retired relation had displaced at a `max_count` endpoint
+  comes back as well, so text that goes from A to B and back to A ends with A
+  current.
 
 `replace_source` needs a `source_id`. Preferences carry no evidence, so they are
 not retired.
@@ -107,10 +114,11 @@ Each source gets one status:
 
 | Status | When | Cost |
 |--------|------|------|
-| `unchanged` | The source's only current version has exactly this text. Versions are content-addressed, so this takes a hash and one read. | No extraction and no writes. |
+| `unchanged` | The source's only current version has exactly this text, is complete, and was extracted with the same extraction settings. Versions are content-addressed, so this takes a hash and two reads. | No extraction and no writes. |
 | `added` | The source has no current version. | One `insert.text` with `replace_source`. |
-| `updated` | The source has a current version with other text. | One `insert.text` with `replace_source`, which retires what the new text no longer says. |
-| `removed` | `remove_missing` is set, and the mapping does not name a source the namespace holds. | Its relations are retired. Nothing is extracted. |
+| `updated` | The source has a current version with other text, or an incomplete one, or one with this text extracted with other settings, or `force` is set. | One `insert.text` with `replace_source`, which retires what the new text or extraction no longer says. |
+| `removed` | The text is empty, or `remove_missing` is set and the mapping does not name a source an earlier sync with the same `folder` wrote. | Its relations are retired. Nothing is extracted. |
+| `failed` | Syncing the source raised, for example when extraction failed. | It is left as it is. |
 
 - Every entry has `source_id`, `status`, and `source_version`. An `added` or
   `updated` entry also has the `InsertResult` as `result` and its
@@ -124,17 +132,43 @@ Each source gets one status:
   and retrieval stops quoting the source's passages. A relation that another
   source, hand-added evidence, or a certification keeps current stays current.
   Syncing the source again adds it back.
-- `remove_missing` looks at every source in the namespace, including those
-  written by `insert.text` or `insert.facts` with a `source_id`. Keep a synced
-  folder in its own namespace when the graph holds other sources.
+- An empty text, or one of only whitespace, retires its source the same way,
+  as a file emptied in place would.
+- Each sync stores its `folder` on the sources it names, and `remove_missing`
+  looks only at the sources an earlier sync with the same `folder` stored.
+  Sources written by `insert.text`, `insert.facts`, or `code.index`, and those of
+  another folder, stay as they are. Leaving `folder` out is a folder of its own.
+  [`selfgraph sync`](cli.md#sync) passes the folder's real path.
 - A `None` (`null` in TypeScript) text leaves its source as it is: it is not
   extracted, and `remove_missing` does not retire it.
+- A version is incomplete when a chunk's extraction call failed, as an
+  `extraction_partial_failure` warning with a `chunk_id` reports. The next sync
+  extracts the whole text again, so the failed chunks are retried, and a run
+  with no failed chunk marks the version complete.
 - Sources run one at a time in source id order, each in its own transaction. If
-  a sync stops partway, run it again: the sources it finished are unchanged.
+  a sync stops partway, run it again: the sources it finished are unchanged, and
+  a source whose write failed is written again in full, since its new version is
+  linked, its extraction fingerprint stored, and its incomplete mark cleared,
+  only after every other write.
+- A source that fails gets the status `failed` and a
+  [`source_failed`](errors.md#source_failed) warning, and the sources after it
+  still run. When any source failed, `remove_missing` retires nothing in that
+  call, so a failure never retires a source by mistake.
 - The mapping is checked before any write. Each key must be a non-empty source
-  id, and each text non-empty, without NUL characters, or `None`.
+  id, and each text a string without NUL characters, or `None`.
 - `sync` also takes `instructions`, `prompts`, `schema`, `schema_mode`,
   `resolver`, and `contradiction`, passed to each `insert.text`.
+- Each extracted source version stores `extraction_fingerprint`, a digest of the
+  extraction settings: the tier (`regex`, `spacy`, `llm`, or `custom`), the
+  chunking, and with an LLM each pass's model id and its prompts with the
+  instructions and schema catalog filled in. Changing any of them, such as
+  moving from `regex` to an LLM, makes the next sync extract an unchanged text
+  again as `updated`, and what the new extraction no longer yields is retired.
+  A version written by `insert.facts`, or by `insert.text` with `facts`, has no
+  fingerprint, so the next sync extracts it.
+- A client of your own has no model id, and a custom `extractor` counts as
+  one setting, so a change inside either is not seen. Pass `force=True`
+  (`{ force: true }` in TypeScript) to extract every given source again.
 
 From the command line, [`selfgraph sync`](cli.md#sync) syncs a folder of `.md`
 and `.txt` files once, or keeps watching it. An agent runs the same sync with the
@@ -158,10 +192,16 @@ The API key comes from one of:
   (`--llm-api-key` on the command line);
 - the provider's own variable, such as `GEMINI_API_KEY`.
 
+`LLMConfig` holds `api_key` as a `SecretStr`, so printing, dumping, or logging the
+config shows `**********`. Read the key in clear with `config.api_key.get_secret_value()`
+(`config.api_key.getSecretValue()` on a parsed config in TypeScript).
+A JSON dump holds only the mask, so loading it back fails with `invalid_argument`
+on `api_key`; pass the real key again.
+
 | `LLMConfig` option | Default | CLI and MCP |
 |--------------------|---------|-------------|
 | `temperature` | 0 | |
-| `max_retries` | 3 | |
+| `max_retries` | 3 retries of a reply that does not parse, and of a 408, 409, 429 or 5xx response for every provider. A 408 is retried only when the server sent it; reaching `timeout` is not retried. A retry waits for the provider's `retry-after-ms` or `Retry-After` when it asks for under 60 seconds, else backs off 2, 4, 8 seconds and so on. | |
 | `timeout` | 120 seconds per LLM call. `None` waits indefinitely. | `--llm-timeout` |
 | `concurrency` | 4 chunks at once, each running four calls. | `--llm-concurrency` |
 
@@ -358,7 +398,11 @@ graph = SelfGraph(
 
 - Each template needs `system`, `user`, and `version`, or raises
   `ValidationError`.
-- `user` must contain `{text}`.
+- `user` must contain `{text}`. Wrap it in a `"""` fence, as the defaults do.
+  When the text has a run of three or more `"`, every `"""` in `user` becomes
+  a fence one quote longer than the longest run, so the text cannot close its
+  fence and pass the rest off as instructions. The built-in prompts also tell
+  the model that the fenced text is data, not instructions.
 - `{instructions}` is replaced by the matching `instructions` entry. Without the
   placeholder, the entry is appended.
 - Any other `{word}` placeholder raises `PromptTemplateError` when the graph or
@@ -410,6 +454,12 @@ A relation can list `certifications`, each `{by, at, until}`, as an
 relation the insert creates, and the last one is the [mark](trust.md#certification)
 in force when it has no `until`. A relation already in the graph keeps its own;
 use `relations.certify` to mark it.
+
+Rows of one call that share an id are stored as one, with later properties
+winning, and the result reports a `rows_folded` warning per shared id whose rows
+differ. An entity's id comes from its type and name, and a relation's from its
+endpoints and type, so two `WORKS_AT` stints between the same pair fold unless
+each row has its own `id`.
 
 `event_time` (CLI `--event-time`) is the default for relations, preferences, and
 decisions that carry none. Time arguments take a datetime, ISO 8601 text, or a
@@ -583,10 +633,9 @@ and `sync`, `chunking` on the MCP `insert_text` and `sync_folder` tools) chunk t
 
 The default `"tokens"` writes the same chunks, ids, and offsets as before, with no
 `section`. Any other value raises `ValidationError` on `chunking`. Chunk ids hang
-off the content-addressed version, so text already stored keeps its chunks: `sync`
-reports it `unchanged`, and inserting the same text again with the other chunking
-overwrites chunks by index and leaves any extra ones. Give it another `source_id`
-instead.
+off the content-addressed version, so syncing or inserting the same text again
+with the other chunking overwrites chunks by index and leaves any extra ones. Give
+it another `source_id` instead.
 
 ## Unknown keys
 
@@ -602,8 +651,9 @@ Use `graph.content.upsert_text(text)` to extract and upsert text and
 `graph.content.upsert_facts(facts)` for idempotent ready-fact upserts in either SDK.
 `graph.insert.text` and `graph.insert.facts` remain compatibility aliases.
 The CLI uses `selfgraph upsert text` and `selfgraph upsert facts`, with `insert`
-as a compatibility alias. MCP exposes `upsert_text` and `upsert_facts`, keeping
-`insert_text` and `insert_facts` as compatibility aliases.
+as a compatibility alias. MCP serves `insert_text` and `insert_facts` in every
+[tool profile](mcp.md#tool-profiles), and their aliases `upsert_text` and
+`upsert_facts` only with `--tools all`.
 
 `create` fails when the id exists. Entity creation fills a placeholder, and
 relation creation reasserts a retired relation as a new version. Use the facts

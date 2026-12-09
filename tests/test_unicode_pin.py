@@ -23,9 +23,9 @@ def test_characters_added_in_unicode_14_0_and_15_0_stay_in_ids_on_every_python()
     assert ids.normalize_rel_type("Ꟁ") == "Ꟁ"
 
 
-def test_final_sigma_lowercases_the_same_way_in_ids():
-    assert ids.entity_id("Person", "ΟΔΥΣΣΕΥΣ") == "person:οδυσσευς"
-    assert ids.entity_id("Person", "ΑΣ ΣΑ") == "person:ας-σα"
+def test_final_sigma_casefolds_to_sigma_in_ids():
+    assert ids.entity_id("Person", "ΟΔΥΣΣΕΥΣ") == ids.entity_id("Person", "Οδυσσευς") == "person:οδυσσευσ"
+    assert ids.entity_id("Person", "ΑΣ ΣΑ") == "person:ασ-σα"
 
 
 @pytest.mark.parametrize("char", AFTER_15_0)

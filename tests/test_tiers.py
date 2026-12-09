@@ -7,13 +7,14 @@ from helpers import (
     fresh_graph,
     kuzu_main,
     mcp_session,
+    new_graph,
     run,
     store_settings,
     utc,
     works_at,
 )
 
-from selfgraph import Schema, ValidationError, ids
+from selfgraph import Schema, StoreError, ValidationError, ids
 from selfgraph.contradiction import _line
 from selfgraph.retrieval import _format_props
 from selfgraph.runtime import build_graph
@@ -705,6 +706,48 @@ def test_embedding_seeding_fuses_with_bm25_and_embeds_each_entity_once():
     assert len(embedder.calls) == calls + 1 and embedder.calls[-1] == ["feline"]
     with pytest.raises(ValidationError, match="embedder must have an embed method"):
         fresh_graph("tier", embedder=object())
+
+
+def test_embedding_seeding_stores_vectors_and_reembeds_only_changed_text():
+    first = Embedder()
+    g = fresh_graph("tier", embedder=first, seeds="embeddings")
+    run(g.insert.facts({"entities": [{"type": "Animal", "name": "Cat"}, {"type": "Animal", "name": "Dog"}]}))
+    run(g.retrieve("feline"))
+    assert sorted(t for call in first.calls[1:] for t in call) == ["Cat Animal", "Dog Animal"]
+    second = Embedder()
+    reopened = new_graph(store=g.store, namespace=g.namespace, embedder=second, seeds="embeddings")
+    assert [s.id for s in run(reopened.retrieve("feline")).seeds] == ["animal:cat"]
+    assert second.calls == [["feline"]]
+    run(reopened.entities.update("animal:dog", aliases=["Hound"]))
+    third = Embedder()
+    again = new_graph(store=g.store, namespace=g.namespace, embedder=third, seeds="embeddings")
+    run(again.retrieve("feline"))
+    assert third.calls == [["feline"], ["Dog Animal Hound"]]
+    third.model = "other/model"
+    third.calls.clear()
+    run(new_graph(store=g.store, namespace=g.namespace, embedder=third, seeds="embeddings").retrieve("feline"))
+    assert sorted(t for call in third.calls[1:] for t in call) == ["Cat Animal", "Dog Animal Hound"]
+    run(g.entities.delete("animal:cat"))
+    assert run(g.store.get_node(g.namespace, "EntityEmbedding", ids.embedding_id("animal:cat"))) is None
+    assert run(g.store.get_node(g.namespace, "EntityEmbedding", ids.embedding_id("animal:dog"))) is not None
+
+
+def test_embedding_seeding_keeps_vectors_in_memory_when_the_store_refuses_them(monkeypatch):
+    embedder = Embedder()
+    g = fresh_graph("tier", embedder=embedder, seeds="embeddings")
+    run(g.insert.facts({"entities": [{"type": "Animal", "name": "Cat"}]}))
+
+    refused = []
+
+    async def refuse(ns, label, rows, **kwargs):
+        refused.append(label)
+        raise StoreError("refused", code="read_only_store")
+
+    monkeypatch.setattr(g.store, "upsert_nodes", refuse)
+    assert [s.id for s in run(g.retrieve("feline")).seeds] == ["animal:cat"]
+    assert [s.id for s in run(g.retrieve("feline")).seeds] == ["animal:cat"]
+    assert embedder.calls == [["feline"], ["Cat Animal"], ["feline"]]
+    assert refused == ["EntityEmbedding"]
 
 
 def test_embedding_seeding_rejects_mismatched_dimensions_and_can_retry():

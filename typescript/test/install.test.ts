@@ -1,15 +1,17 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { beforeAll, describe, expect, it } from "vitest";
@@ -26,19 +28,32 @@ import {
   SERVER_COMMAND,
 } from "../src/install.js";
 import { setLogger } from "../src/internal/log.js";
-import { buildLlm, DEFAULT_SETTINGS, SETTING_KEYS } from "../src/runtime.js";
+import { servedTools, TOOLS } from "../src/mcp.js";
+import { buildLlm, DEFAULT_SETTINGS, SETTING_KEYS, version } from "../src/runtime.js";
 import { buildCli, runCli, tempDir } from "./helpers.js";
 
 const skillPath = fileURLToPath(new URL("../../skill/SKILL.md", import.meta.url));
-const SKILL = readFileSync(
-  existsSync(skillPath) ? skillPath : fileURLToPath(new URL("../../SKILL.md", import.meta.url)),
-  "utf8",
-);
+const skillFile = existsSync(skillPath) ? skillPath : fileURLToPath(new URL("../../SKILL.md", import.meta.url));
+const SKILL = readFileSync(join(dirname(skillFile), "typescript/SKILL.md"), "utf8");
+const MEMORY = readFileSync(join(dirname(skillFile), "references/memory.md"), "utf8");
+const READ_ONLY_MEMORY = readFileSync(join(dirname(skillFile), "references/memory-read-only.md"), "utf8");
 
 const NATIVE_READER = ["darwin", "win32"].includes(process.platform);
 const KUZU_ARGS = [...SERVER_ARGS.slice(0, -2), "-p", "kuzu", "selfgraph", "mcp"];
-const TOML = `[mcp_servers.selfgraph]\ncommand = "npx"\nargs = [${KUZU_ARGS.map((a) => JSON.stringify(a)).join(", ")}]\n`;
-const entry = { command: SERVER_COMMAND, args: KUZU_ARGS };
+const toml = (args: string[]) =>
+  `[mcp_servers.selfgraph]\ncommand = "npx"\nargs = [${args.map((a) => JSON.stringify(a)).join(", ")}]\n`;
+const TOML = toml(SERVER_ARGS);
+const entry = { command: SERVER_COMMAND, args: SERVER_ARGS };
+const kuzuEntry = { command: SERVER_COMMAND, args: KUZU_ARGS };
+
+/**
+ * List every file and folder under a folder, relative to it, with forward slashes.
+ *
+ * @param root (string): the folder.
+ * @return (string[]): the sorted paths.
+ */
+const tree = (root: string): string[] =>
+  (readdirSync(root, { recursive: true }) as string[]).map((p) => p.split(sep).join("/")).sort();
 
 it("installs, repairs, and removes the skill directory", () => {
   const where = dirs();
@@ -46,8 +61,10 @@ it("installs, repairs, and removes the skill directory", () => {
   expect(install(where, ["claude", "--dry-run"]).code).toBe(0);
   expect(existsSync(target)).toBe(false);
   expect(install(where, ["claude"]).code).toBe(0);
-  for (const rel of ["references/retrieval.md", "examples/retrieval.py", "scripts/readiness.sh"])
+  for (const rel of ["references/retrieval.md", "scripts/readiness.sh"])
     expect(existsSync(join(target, rel))).toBe(true);
+  for (const rel of ["examples", "typescript", "references/memory-read-only.md"])
+    expect(existsSync(join(target, rel))).toBe(false);
   if (process.platform !== "win32") expect(statSync(join(target, "scripts/readiness.sh")).mode & 0o111).toBeTruthy();
   const reference = join(target, "references/retrieval.md");
   const text = readFileSync(reference, "utf8");
@@ -213,7 +230,7 @@ it("resolves a named key at runtime and installs the capability launch packages"
   };
   process.env.MY_KEY = "private-key";
   try {
-    expect(buildLlm(settings)?.api_key).toBe("private-key");
+    expect(buildLlm(settings)?.api_key?.getSecretValue()).toBe("private-key");
   } finally {
     delete process.env.MY_KEY;
   }
@@ -321,9 +338,9 @@ it("warns for HydraDB without a token", () => {
 
 describe("selfgraph install", () => {
   it.each([
-    [[], {}, KUZU_ARGS],
+    [[], {}, SERVER_ARGS],
     [["--store", "kuzu", "--uri", "./g.kuzu"], {}, KUZU_ARGS],
-    [[], { SELFGRAPH_STORE: "neo4j", SELFGRAPH_URI: "bolt://127.0.0.1:7687" }, KUZU_ARGS],
+    [[], { SELFGRAPH_STORE: "falkordb", SELFGRAPH_URI: "127.0.0.1:6379" }, SERVER_ARGS],
     [["--store", "neo4j", "--uri", "bolt://127.0.0.1:7687"], {}, SERVER_ARGS],
     [
       ["--store", "falkordb", "--uri", "127.0.0.1:6379"],
@@ -357,6 +374,92 @@ describe("selfgraph install", () => {
     expect(entryEnv('{"s": []}', "s")).toEqual({});
   });
 
+  for (const flags of [[], ["--read-only"], ["--tools", "write"], ["--tools", "all", "--read-only"]]) {
+    it(`writes instructions that name only the tools it serves with ${flags.join(" ") || "no flags"}`, () => {
+      const where = dirs();
+      expect(install(where, ["claude", "codex", ...flags]).code).toBe(0);
+      const profile = flags.includes("--tools") ? flags[1] : "core";
+      const served = new Set(servedTools(flags.includes("--read-only"), profile).map((tool) => tool.name));
+      const names = new Set(TOOLS.map((tool) => tool.name));
+      const texts = Object.entries(snapshot(join(where.project, ".claude/skills/selfgraph")))
+        .filter(([path]) => path.endsWith(".md"))
+        .map(([, text]) => text);
+      texts.push(readFileSync(join(where.project, "AGENTS.md"), "utf8"));
+      const named = texts.flatMap((text) => [...text.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]!));
+      expect(named).toContain("retrieve");
+      expect(named.filter((word) => names.has(word) && !served.has(word))).toEqual([]);
+      const skill = readFileSync(join(where.project, ".claude/skills/selfgraph/SKILL.md"), "utf8");
+      expect([skill.includes("@hydradb/selfgraph"), /pip install|selfgraph\[|from selfgraph/.test(skill)]).toEqual([
+        true,
+        false,
+      ]);
+    });
+  }
+
+  it("takes and keeps --tools and --read-only, and pins its own version over an unversioned package", () => {
+    const where = dirs();
+    const path = join(where.project, ".mcp.json");
+    const args = ["-y", "-p", "@hydradb/selfgraph", "selfgraph", "mcp", "--read-only", "--tools", "write"];
+    const entry = { command: "npx", args, timeout: 90, env: { V: "x" } };
+    writeFileSync(path, JSON.stringify({ mcpServers: { selfgraph: entry } }));
+    const server = () => JSON.parse(readFileSync(path, "utf8")).mcpServers.selfgraph;
+    expect(SERVER_ARGS).toContain(`@hydradb/selfgraph@${version}`);
+    expect(install(where, ["claude"]).code).toBe(0);
+    expect(server()).toEqual({ ...entry, type: "stdio", args: [...SERVER_ARGS, "--tools", "write", "--read-only"] });
+    const memory = join(where.project, ".claude/skills/selfgraph/references/memory.md");
+    expect(readFileSync(memory, "utf8")).toBe(READ_ONLY_MEMORY);
+    expect(install(where, ["claude", "--tools", "Admin"]).code).toBe(0);
+    expect(server().args).toEqual([...SERVER_ARGS, "--tools", "admin", "--read-only"]);
+    expect(install(where, ["claude"]).out[0]).toBe("claude: unchanged .mcp.json");
+    expect(install(where, ["codex", "--tools", "write", "--read-only"]).code).toBe(0);
+    const toml = readFileSync(join(where.project, ".codex/config.toml"), "utf8");
+    expect(toml).toContain(
+      `${SERVER_ARGS.map((a) => JSON.stringify(a)).join(", ")}, "--tools", "write", "--read-only"]`,
+    );
+    expect(readFileSync(join(where.project, "AGENTS.md"), "utf8")).toContain(READ_ONLY_MEMORY);
+    expect(install(where, ["codex"]).out[0]).toBe("codex: unchanged .codex/config.toml");
+    expect(install(where, ["claude", "--tools", "full"]).code).toBe(2);
+  });
+
+  it("takes a new --tools and --read-only over an existing codex entry", () => {
+    const where = dirs();
+    const path = join(where.project, ".codex/config.toml");
+    const agents = join(where.project, "AGENTS.md");
+    const quoted = (args: string[]) => `args = [${args.map((a) => JSON.stringify(a)).join(", ")}]`;
+    expect(install(where, ["codex", "--tools", "write"]).code).toBe(0);
+    expect(readFileSync(path, "utf8")).toContain(quoted([...SERVER_ARGS, "--tools", "write"]));
+    expect(install(where, ["codex", "--tools", "admin"]).out[0]).toBe("codex: wrote .codex/config.toml");
+    expect(readFileSync(path, "utf8")).toContain(quoted([...SERVER_ARGS, "--tools", "admin"]));
+    expect(readFileSync(agents, "utf8")).not.toContain(READ_ONLY_MEMORY);
+    expect(install(where, ["codex", "--read-only"]).code).toBe(0);
+    expect(readFileSync(path, "utf8")).toContain(quoted([...SERVER_ARGS, "--tools", "admin", "--read-only"]));
+    expect(readFileSync(agents, "utf8")).toContain(READ_ONLY_MEMORY);
+  });
+
+  it("reads multi-line and literal codex args, takes the last --tools, and rejects args it cannot read", () => {
+    const where = dirs();
+    const path = join(where.project, ".codex/config.toml");
+    mkdirSync(dirname(path));
+    const args = SERVER_ARGS.map((a) => `  '${a}',\n`).join("");
+    writeFileSync(
+      path,
+      `[mcp_servers.selfgraph]\ncommand = 'npx'\nargs = [\n${args}  '--tools', "write", # profile\n  '''--tools=admin''',\n  "--read-only",\n]\n`,
+    );
+    expect(install(where, ["codex"]).code).toBe(0);
+    const want = [...SERVER_ARGS, "--tools", "admin", "--read-only"];
+    expect(readFileSync(path, "utf8")).toContain(`args = [${want.map((a) => JSON.stringify(a)).join(", ")}]`);
+    expect(readFileSync(join(where.project, "AGENTS.md"), "utf8")).toContain(READ_ONLY_MEMORY);
+    writeFileSync(path, "[mcp_servers.selfgraph]\ncommand = 'npx'\nargs = ['mcp', 1]\n");
+    const before = snapshot(where.project);
+    const res = install(where, ["codex"]);
+    expect([res.code, res.out, res.err[0]]).toEqual([
+      2,
+      [],
+      "error[invalid_setting]: cannot update '.codex/config.toml': mcp_servers.selfgraph args is not an array of strings; fix or remove it",
+    ]);
+    expect(snapshot(where.project)).toEqual(before);
+  });
+
   it("adds the store package of each existing entry on a flagless rerun and keeps llm enable packages", () => {
     const where = dirs();
     const llm = llmServerArgs({ ...DEFAULT_SETTINGS, llm_provider: "openai", llm_model: "gpt-4o-mini" });
@@ -365,6 +468,7 @@ describe("selfgraph install", () => {
     const dashed = [...SERVER_ARGS.slice(0, -2), "--", "selfgraph", "mcp"];
     const custom = ["-y", "@hydradb/selfgraph@0.2.2", "mcp"];
     const falkor = { SELFGRAPH_STORE: "falkordb", SELFGRAPH_URI: "127.0.0.1:6379" };
+    const kuzu = { SELFGRAPH_STORE: "kuzu" };
     const postgres = { SELFGRAPH_STORE: "postgres", SELFGRAPH_URI: "postgresql://h/db", SELFGRAPH_DATABASE: "g" };
     const tomlEnv = (env: Record<string, string>) =>
       Object.entries(env)
@@ -373,34 +477,32 @@ describe("selfgraph install", () => {
     mkdirSync(join(where.project, ".cursor"));
     mkdirSync(join(where.project, ".codex"));
     for (const [before, env, after] of [
-      [SERVER_ARGS, {}, KUZU_ARGS],
-      [llm, {}, plus(llm, "kuzu")],
-      [pinned, {}, pinned],
-      [dashed, {}, [...SERVER_ARGS.slice(0, -2), "-p", "kuzu", "--", "selfgraph", "mcp"]],
+      [SERVER_ARGS, {}, SERVER_ARGS],
+      [SERVER_ARGS, kuzu, KUZU_ARGS],
+      [llm, kuzu, plus(llm, "kuzu")],
+      [pinned, kuzu, pinned],
+      [dashed, kuzu, [...SERVER_ARGS.slice(0, -2), "-p", "kuzu", "--", "selfgraph", "mcp"]],
       [custom, {}, custom],
-      [[...SERVER_ARGS, "--read-only"], {}, [...KUZU_ARGS, "--read-only"]],
+      [[...SERVER_ARGS, "--read-only"], kuzu, [...KUZU_ARGS, "--read-only"]],
       [
         ["-y", "--", "selfgraph", "--store", "kuzu", "mcp"],
         {},
-        ["-y", "-p", "kuzu", "--", "selfgraph", "--store", "kuzu", "mcp"],
+        [...SERVER_ARGS.slice(0, -2), "-p", "kuzu", "--", "selfgraph", "--store", "kuzu", "mcp"],
       ],
+      [["-y", "-p", custom[1], "selfgraph", "mcp"], kuzu, KUZU_ARGS.with(2, custom[1])],
       [KUZU_ARGS, falkor, plus(SERVER_ARGS, "falkordb")],
       [
         [...pinned, "--read-only"],
         { SELFGRAPH_STORE: "neo4j", SELFGRAPH_URI: "bolt://h:7687" },
         [...SERVER_ARGS, "--read-only"],
       ],
-      [plus(llm, "falkordb"), {}, plus(llm, "kuzu")],
+      [plus(llm, "falkordb"), kuzu, plus(llm, "kuzu")],
       [
         [...plus(SERVER_ARGS, "falkordb").slice(0, -1), "--store", "falkordb", "--uri", "h:6379", "mcp"],
         {},
         [...plus(SERVER_ARGS, "falkordb").slice(0, -1), "--store", "falkordb", "--uri", "h:6379", "mcp"],
       ],
-      [
-        ["--cache", "/tmp/c", "-y", "selfgraph", "mcp"],
-        {},
-        ["--cache", "/tmp/c", "-y", "-p", "kuzu", "selfgraph", "mcp"],
-      ],
+      [["--cache", "/tmp/c", "-y", "selfgraph", "mcp"], kuzu, ["--cache", "/tmp/c", ...KUZU_ARGS]],
       [SERVER_ARGS, { SELFGRAPH_STORE: "__proto__", SELFGRAPH_URI: "bolt://h:7687" }, SERVER_ARGS],
       [SERVER_ARGS, { SELFGRAPH_STORE: "constructor", SELFGRAPH_URI: "bolt://h:7687" }, SERVER_ARGS],
       [SERVER_ARGS, falkor, plus(SERVER_ARGS, "falkordb")],
@@ -423,10 +525,10 @@ describe("selfgraph install", () => {
       );
     }
     for (const [prior, before, after] of [
-      [{}, SERVER_ARGS, plus(llm, "kuzu")],
+      [kuzu, SERVER_ARGS, plus(llm, "kuzu")],
       [falkor, SERVER_ARGS, plus(llm, "falkordb")],
-      [{}, pinned, [...llm.slice(0, -2), "-p", "kuzu@0.11.3", "selfgraph", "mcp"]],
-      [{}, plus(SERVER_ARGS, "falkordb"), plus(llm, "kuzu")],
+      [kuzu, pinned, [...llm.slice(0, -2), "-p", "kuzu@0.11.3", "selfgraph", "mcp"]],
+      [kuzu, plus(SERVER_ARGS, "falkordb"), plus(llm, "kuzu")],
     ] as Array<[Record<string, string>, string[], string[]]>) {
       const config = { mcpServers: { selfgraph: { command: SERVER_COMMAND, args: before, env: prior } } };
       writeFileSync(join(where.project, ".cursor/mcp.json"), JSON.stringify(config));
@@ -452,10 +554,15 @@ describe("selfgraph install", () => {
       "claude: wrote .mcp.json",
       "claude: wrote .claude/skills/selfgraph/SKILL.md",
       "cursor: wrote .cursor/mcp.json",
+      "cursor: wrote .cursor/rules/selfgraph.mdc",
       "vscode: wrote .vscode/mcp.json",
+      "vscode: wrote .github/copilot-instructions.md",
       "gemini: wrote .gemini/settings.json",
+      "gemini: wrote GEMINI.md",
       "windsurf: wrote ~/.codeium/windsurf/mcp_config.json",
+      "windsurf: wrote ~/.codeium/windsurf/memories/global_rules.md",
       "codex: wrote .codex/config.toml",
+      "codex: wrote AGENTS.md",
       "Restart or reload the agent to pick up the change.",
     ]);
     const stdio = { type: "stdio", ...entry };
@@ -497,37 +604,189 @@ describe("selfgraph install", () => {
       theme: "dark",
       mcpServers: {
         other: { command: "other", args: ["x"] },
-        selfgraph: { type: "stdio", ...entry, env: { SELFGRAPH_STORE: "kuzu" } },
+        selfgraph: { type: "stdio", ...kuzuEntry, env: { SELFGRAPH_STORE: "kuzu" } },
       },
     });
     expect(readFileSync(join(where.project, ".codex/config.toml"), "utf8")).toBe(
-      `${CODEX}\n${TOML}\n[mcp_servers.selfgraph.env]\nSELFGRAPH_STORE = "kuzu"\n`,
+      `${CODEX}\n${toml(KUZU_ARGS)}\n[mcp_servers.selfgraph.env]\nSELFGRAPH_STORE = "kuzu"\n`,
     );
-    const unchanged = ["cursor: unchanged .cursor/mcp.json", "codex: unchanged .codex/config.toml"];
+    const unchanged = [
+      "cursor: unchanged .cursor/mcp.json",
+      "cursor: unchanged .cursor/rules/selfgraph.mdc",
+      "codex: unchanged .codex/config.toml",
+      "codex: unchanged AGENTS.md",
+    ];
     expect(install(where, ["--store", "kuzu"]).out).toEqual(unchanged);
     expect(snapshot(where.project)).toEqual(first);
 
     expect(install(where, ["--remove"]).out).toEqual([
       "cursor: wrote .cursor/mcp.json",
+      "cursor: removed .cursor/rules/selfgraph.mdc",
       "codex: wrote .codex/config.toml",
+      "codex: removed AGENTS.md",
       "Restart or reload the agent to pick up the change.",
     ]);
     expect(json(join(where.project, ".cursor/mcp.json"))).toEqual(cursor);
     expect(readFileSync(join(where.project, ".codex/config.toml"), "utf8")).toBe(CODEX);
-    expect(install(where, ["--remove"]).out).toEqual(unchanged);
+    expect(install(where, ["--remove"]).out).toEqual(unchanged.filter((_, i) => i % 2 === 0));
   });
+
+  for (const [agent, rel, head] of [
+    ["codex", "AGENTS.md", ""],
+    ["gemini", "GEMINI.md", ""],
+    ["vscode", ".github/copilot-instructions.md", ""],
+    ["cursor", ".cursor/rules/selfgraph.mdc", "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n"],
+  ] as const) {
+    it(`adds, replaces, and removes only the memory block in ${rel}`, () => {
+      const where = dirs();
+      const path = join(where.project, rel);
+      const block = `<!-- >>> selfgraph memory >>> -->\n${MEMORY}<!-- <<< selfgraph memory <<< -->\n`;
+      expect(install(where, [agent]).code).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(head + block);
+      expect(install(where, [agent, "--remove"]).code).toBe(0);
+      expect(() => readFileSync(path, "utf8")).toThrow();
+      const mine = "# Rules\n\nUse tabs.\n";
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `${mine}\nMore rules.`);
+      expect(install(where, [agent]).code).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(`${mine}\nMore rules.\n${block}`);
+      writeFileSync(path, `${mine}${block.replace("selfgraph`", "old`")}\nMore rules.\n`);
+      expect(install(where, [agent]).out[1]).toBe(`${agent}: wrote ${rel}`);
+      expect(readFileSync(path, "utf8")).toBe(`${mine}${block}\nMore rules.\n`);
+      expect(install(where, [agent, "--remove"]).code).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(`${mine}\nMore rules.\n`);
+    });
+  }
 
   it("removes the Claude Code skill", () => {
     const where = dirs();
     install(where, ["claude"]);
     const res = install(where, ["claude", "--remove"]);
     expect(res.out.slice(0, 2)).toEqual([
-      "claude: wrote .mcp.json",
+      "claude: removed .mcp.json",
       "claude: removed .claude/skills/selfgraph/SKILL.md",
     ]);
-    expect(json(join(where.project, ".mcp.json"))).toEqual({ mcpServers: {} });
-    expect(existsSync(join(where.project, ".claude/skills/selfgraph"))).toBe(false);
+    expect(tree(where.project)).toEqual([".claude"]);
   });
+
+  it("deletes files and only the skill folders that --remove leaves empty", () => {
+    const where = dirs();
+    for (const folder of [".claude", ".cursor", ".vscode", ".gemini", ".codex", ".github/workflows"])
+      mkdirSync(join(where.project, folder), { recursive: true });
+    writeFileSync(join(where.project, ".github/workflows/ci.yml"), "on: push\n");
+    mkdirSync(join(where.home, ".codeium/windsurf/memories"), { recursive: true });
+    expect(install(where, []).code).toBe(0);
+    expect(install(where, ["windsurf", "--global"]).code).toBe(0);
+    const folders = [...["references/", "scripts/", ""].map((f) => `selfgraph/${f}`), ""];
+    const before = tree(where.project);
+    const dry = install(where, ["--remove", "--dry-run"]);
+    expect(dry.out.filter((line) => line.endsWith("/"))).toEqual(
+      folders.map((f) => `claude: would remove .claude/skills/${f}`),
+    );
+    expect(tree(where.project)).toEqual(before);
+    const res = install(where, ["--remove"]);
+    expect(res.out.filter((line) => line.endsWith("/"))).toEqual(
+      folders.map((f) => `claude: removed .claude/skills/${f}`),
+    );
+    expect(install(where, ["windsurf", "--global", "--remove"]).code).toBe(0);
+    const kept = [".claude", ".codex", ".cursor", ".cursor/rules", ".gemini", ".github", ".github/workflows"];
+    expect(tree(where.project)).toEqual([...kept, ".github/workflows/ci.yml", ".vscode"]);
+    expect(tree(where.home)).toEqual([".codeium", ".codeium/windsurf", ".codeium/windsurf/memories"]);
+  });
+
+  it("keeps user content on --remove", () => {
+    const where = dirs();
+    writeFileSync(join(where.project, ".mcp.json"), '{"other": 1}\n');
+    mkdirSync(join(where.project, ".codex"));
+    writeFileSync(join(where.project, ".codex/config.toml"), "  \n");
+    install(where, ["claude"]);
+    const mine = ["examples/code.py", "my-notes.md", "references/memory-read-only.md", "typescript/SKILL.md"];
+    for (const rel of mine) {
+      mkdirSync(dirname(join(where.project, ".claude/skills/selfgraph", rel)), { recursive: true });
+      writeFileSync(join(where.project, ".claude/skills/selfgraph", rel), "mine\n");
+    }
+    const res = install(where, ["claude", "--remove"]);
+    expect(res.code).toBe(0);
+    expect(res.out[0]).toBe("claude: wrote .mcp.json");
+    expect(res.out).not.toContain("claude: removed .claude/skills/selfgraph/");
+    expect(json(join(where.project, ".mcp.json"))).toEqual({ other: 1, mcpServers: {} });
+    expect(tree(join(where.project, ".claude/skills/selfgraph")).filter((p) => p.includes("."))).toEqual(mine);
+    expect(install(where, ["codex", "--remove"]).out).toEqual(["codex: unchanged .codex/config.toml"]);
+    expect(readFileSync(join(where.project, ".codex/config.toml"), "utf8")).toBe("  \n");
+  });
+
+  it("keeps symlinks on --remove", () => {
+    const where = dirs();
+    const shared = dirname(where.home);
+    const links = {
+      ".claude/skills": "skills",
+      ".github": "github",
+      ".cursor/mcp.json": "mcp.json",
+      ".codex/config.toml": "t",
+    };
+    for (const [link, name] of Object.entries(links)) {
+      mkdirSync(dirname(join(where.project, link)), { recursive: true });
+      symlinkSync(join(shared, name), join(where.project, link));
+    }
+    mkdirSync(join(shared, "skills"));
+    mkdirSync(join(shared, "github"));
+    mkdirSync(join(where.project, ".vscode"));
+    const agents = ["claude", "vscode", "cursor", "codex"];
+    expect(install(where, agents).code).toBe(0);
+    const res = install(where, [...agents, "--remove"]);
+    expect(res.code).toBe(0);
+    expect(res.out).toEqual(
+      expect.arrayContaining([
+        "cursor: wrote .cursor/mcp.json",
+        "codex: wrote .codex/config.toml",
+        "vscode: removed .github/copilot-instructions.md",
+        "claude: removed .claude/skills/selfgraph/",
+      ]),
+    );
+    expect(res.out).not.toContain("claude: removed .claude/skills/");
+    for (const link of Object.keys(links)) expect(lstatSync(join(where.project, link)).isSymbolicLink()).toBe(true);
+    expect(json(join(shared, "mcp.json"))).toEqual({ mcpServers: {} });
+    expect(readFileSync(join(shared, "t"), "utf8").trim()).toBe("");
+    expect(readdirSync(join(shared, "skills"))).toEqual([]);
+    expect(readdirSync(join(shared, "github"))).toEqual([]);
+  });
+
+  it("leaves a symlinked skill folder alone on --remove", () => {
+    const where = dirs();
+    const shared = join(dirname(where.home), "shared");
+    mkdirSync(shared);
+    mkdirSync(join(where.project, ".claude/skills"), { recursive: true });
+    symlinkSync(shared, join(where.project, ".claude/skills/selfgraph"));
+    expect(install(where, ["claude"]).code).toBe(0);
+    const before = tree(shared);
+    const res = install(where, ["claude", "--remove"]);
+    expect(res.code).toBe(0);
+    expect(res.out[1]).toBe("claude: unchanged .claude/skills/selfgraph/SKILL.md");
+    expect(tree(shared)).toEqual(before);
+    expect(lstatSync(join(where.project, ".claude/skills/selfgraph")).isSymbolicLink()).toBe(true);
+  });
+
+  for (const [agent, rel, head] of [
+    ["gemini", "GEMINI.md", "# my notes\n"],
+    ["cursor", ".cursor/rules/selfgraph.mdc", ""],
+  ] as const) {
+    it(`finds a memory block with CRLF line endings in ${rel}`, () => {
+      const where = dirs();
+      const path = join(where.project, rel);
+      mkdirSync(dirname(path), { recursive: true });
+      if (head) writeFileSync(path, head);
+      expect(install(where, [agent]).code).toBe(0);
+      const crlf = readFileSync(path, "utf8").replaceAll("\n", "\r\n");
+      writeFileSync(path, crlf);
+      expect(install(where, [agent]).out[1]).toBe(`${agent}: unchanged ${rel}`);
+      writeFileSync(path, crlf.replace("selfgraph`", "old`"));
+      expect(install(where, [agent]).out[1]).toBe(`${agent}: wrote ${rel}`);
+      expect(readFileSync(path, "utf8")).toBe(crlf);
+      expect(crlf.split(">>> selfgraph memory").length).toBe(2);
+      expect(install(where, [agent, "--remove"]).code).toBe(0);
+      expect(existsSync(path) ? readFileSync(path, "utf8") : null).toBe(head ? "# my notes\r\n" : null);
+    });
+  }
 
   it("writes nothing on --dry-run", () => {
     const where = dirs();
@@ -538,6 +797,7 @@ describe("selfgraph install", () => {
       "claude: would write .mcp.json",
       "claude: would write .claude/skills/selfgraph/SKILL.md",
       "gemini: would write .gemini/settings.json",
+      "gemini: would write GEMINI.md",
       "Dry run: nothing was written.",
     ]);
     expect(snapshot(where.project, where.home)).toEqual({});
@@ -563,10 +823,13 @@ describe("selfgraph install", () => {
       "claude",
       "claude",
       "vscode",
+      "vscode",
     ]);
     expect(install(where, ["--dry-run", "--global"]).out.filter((line) => line.includes(": would "))).toEqual([
       "gemini: would write ~/.gemini/settings.json",
+      "gemini: would write ~/.gemini/GEMINI.md",
       "windsurf: would write ~/.codeium/windsurf/mcp_config.json",
+      "windsurf: would write ~/.codeium/windsurf/memories/global_rules.md",
     ]);
   });
 
@@ -824,7 +1087,7 @@ describe("selfgraph install", () => {
     expect(json(join(where.project, ".gemini/settings.json"))).toEqual({
       mcpServers: {
         selfgraph: {
-          ...entry,
+          ...kuzuEntry,
           env: { SELFGRAPH_STORE: "kuzu", SELFGRAPH_URI: "graph.kuzu", SELFGRAPH_NAMESPACE: "team" },
         },
       },

@@ -64,8 +64,15 @@ and HydraDB look them up in a key index. Neo4j, Memgraph, and FalkorDB filter an
 internal `_keys` list on each entity inside the database, which still visits
 every entity of the namespace but returns only the matches. A fuzzy, LLM, or
 custom resolver reads every stored entity once per insert, in id-ordered pages,
-with no cap. Memory then grows with the number of compatible entities, since the
-resolver is handed all of them.
+with no cap. A custom resolver is handed every compatible entity, so memory grows
+with their number. The built-in resolvers are handed a shortlist instead: the
+entities that share a folded name, alias, or external id with the candidate,
+plus, for `fuzzy` and `llm`, the same-type entities whose name or an alias could
+reach the lowest similarity the resolver acts on (`threshold`, or the band's low
+bound).
+A name can reach it only when it shares a content word with the candidate or
+enough characters for Jaro-Winkler to get there, so the shortlist never drops a
+merge the full list would make, and similarity is scored only for those names.
 
 ## DefaultResolver
 
@@ -77,7 +84,7 @@ the first signal that fires:
 | The candidate's id equals the entity's id. | 1.0 | `id` |
 | The candidate and the entity share an external id key with the same value. Keys and values are never blank: inserts, `create`, and `update` reject them. | 1.0 | `external_id` |
 | Any of the candidate's name and aliases matches the entity's name or one of its aliases, after NFC normalization and case folding. | 0.95 | `alias` |
-| Same type, and the lexical similarity of the names reaches `threshold`. Only with `fuzzy=True`. | the score | `similarity` |
+| Same type, and the lexical similarity of a candidate name or alias and an entity name or alias reaches `threshold`. Only with `fuzzy=True`. | the best score | `similarity` |
 
 The highest confidence wins. A tie goes to the lexicographically smallest id. A
 name match and an alias match score the same. So a candidate with alias `Jane`,
@@ -89,6 +96,18 @@ case-folded names, and the Jaccard overlap of their content tokens.
 
 With `fuzzy=True` an entity can also merge into one earlier in the same insert
 (`within_batch`). Without it, only stored entities are targets.
+
+Fuzzy clusters do not depend on insert order. When a candidate matches more than
+one same-type entity, it merges into the strongest. After the insert writes, the
+other matches merge into that survivor too, as
+[`entities.merge`](#merging-stored-entities-by-hand) would, each with its own
+record (with the reason and confidence of its match) and `entity_merged`
+warning in `result.merges` and `result.warnings`, naming the insert's
+`source_id`. Each such merge happens as its match joins the two groups. So
+`Micrsft`, `Microsft`, and `Mikrosft`, where only neighbours are similar, end as
+one entity in every order; only the survivor's id depends on it. Two groups whose external ids clash, or a
+match whose group has a certified relation, stay apart. A candidate that a
+strict schema drops merges nothing.
 
 ### Names that never merge by similarity
 
@@ -269,7 +288,9 @@ res = await graph.entities.merge("company:acme", "company:acme-widgets")
 graph exactly as a resolver merge does. The survivor keeps its id, name, type,
 and values. The absorbed entity adds its name and aliases as aliases, fills
 missing external ids and properties, and its current relations, preferences,
-decisions, and evidence move to the survivor. It returns an `InsertResult` with
+decisions, and evidence move to the survivor. A moved relation the survivor
+already has keeps the survivor's properties, and the absorbed one fills only
+missing keys. It returns an `InsertResult` with
 the survivor, the moved objects, the record, and the `entity_merged` and
 `merge_self_loop` warnings.
 
@@ -279,7 +300,8 @@ off, as `unmerge` writes them back.
 
 - Both entities must exist (`NotFoundError`) and differ (`ValidationError`).
 - Their types must be compatible as for a resolver merge: the same, or related
-  through the schema's `parent` or aliases (`ValidationError`).
+  through the schema's `parent` or aliases (`ValidationError`). To fix an
+  entity stored under the wrong type, use [`entities.retype`](resources.md#changing-an-entitys-type) first.
 - The survivor cannot be a [placeholder](inserting.md#references-to-entities-not-yet-inserted),
   since writing into it would fill it. A placeholder can be absorbed.
 - A certified relation of the absorbed entity is refused, as `unmerge` refuses one.

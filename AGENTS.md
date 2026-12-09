@@ -93,7 +93,8 @@ SelfGraph builds and reads graphs through typed lookups, traversal, and raw
 Cypher. A vector store, GraphRAG, English-to-Cypher, file parsing, and row-level
 structured input are out of scope for the core. Do not add them or their
 dependencies to the core. Embeddings are allowed only as a seeding tier over a
-caller-supplied `Embedder`: the SDK ships no embedding model and stores no vectors.
+caller-supplied `Embedder`: the SDK ships no embedding model, and stores only the
+entity vectors that seeding reuses, never a vector store or index.
 Schema drafts read table metadata the caller passes, or a store's own catalog and registry (such as the pg_hydradb tables that `PgHydraDBStore.draft_schema` reads). A draft never reads user rows.
 
 ## Commits

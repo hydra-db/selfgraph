@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ids, KuzuStore, type Readiness, SelfGraph } from "../src/index.js";
 import { KUZU, live, mask, PY, py, specs, ts } from "./conformance/helpers.js";
@@ -23,13 +24,20 @@ import {
   pinnedUnicode,
   SUPERSEDE_SCHEMA,
   schemaWarnings,
+  sqliteRead,
+  sqliteRows,
+  sqliteWrite,
+  storedSchemaBytes,
   supersede,
+  syncGlobs,
+  termFolding,
   tokenChunks,
   unmerge,
 } from "./conformance/ts_side.js";
-import { tempKuzu, uniqueNs } from "./helpers.js";
+import { tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
 const PROJECT_ID = "3f2b8c1e-8f5c-4c2a-9d7e-1a2b3c4d5e6f";
+const SQLITE_DIR = tempDir("selfgraph-conf-sqlite-");
 
 describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
   it("enforces the same minimum HydraDB version in both languages", async () => {
@@ -42,6 +50,22 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       "accepted",
       "accepted",
     ]);
+  });
+
+  it.skipIf(!live.get("sqlite"))("writes byte-identical SQLite files that the other SDK reads", async () => {
+    const [tsPath, pyPath] = [join(SQLITE_DIR, "ts.sqlite"), join(SQLITE_DIR, "py.sqlite")];
+    await sqliteWrite(tsPath);
+    const result = py("sqlite_files", tsPath, pyPath) as Record<string, unknown>;
+    expect(result.py_rows).toEqual(sqliteRows(tsPath));
+    expect(sqliteRows(pyPath)).toEqual(result.py_rows);
+    expect(await sqliteRead(pyPath)).toEqual(result.py_reads_ts);
+    expect(result.py_reads_ts).toMatchObject({
+      nodes: [{ id: "t:a" }, { id: "t:b" }],
+      edges: [
+        { type: "KNOWS", props: { note: "replaced", revision: 2, is_current: false } },
+        { type: "LIKES", props: { tags: ["x", { y: 1 }] } },
+      ],
+    });
   });
 
   it.skipIf(!live.get("kuzu"))("keeps scalar and rendering determinism identical in both SDKs", async () => {
@@ -189,6 +213,11 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     },
   );
 
+  it("stores the same schema JSON bytes in both languages", async () => {
+    const result = await storedSchemaBytes();
+    expect(result).toEqual(py("stored_schema", "-", "-"));
+  });
+
   it.skipIf(!live.get("kuzu"))(
     "reads a stored graph read-only and survives a failed read-only open the same way in both languages",
     async () => {
@@ -213,6 +242,12 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     const result = codeIgnore();
     expect(result.languages.slice(0, 3)).toEqual(["python", "typescript", "tsx"]);
     expect(result).toEqual(py("code_ignore", "-", "-"));
+  });
+
+  it("matches sync globs the same in both languages, without backtracking", () => {
+    const result = syncGlobs();
+    expect(result[5]).toEqual([true, false]);
+    expect(result).toEqual(py("sync_globs", "-", "-"));
   });
 
   it("walks a code tree into the same files, skips, notices and errors in both languages", async () => {
@@ -242,6 +277,34 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect(pinned.entity_ids.slice(0, 4)).toEqual(["person:王", "company:王", "person:王", "company:王"]);
     expect(pinned).toEqual(py("pinned_unicode", "-", "-"));
   });
+
+  it.skipIf(!live.get("kuzu"))(
+    "folds accents, pairs CJK characters, and skips dates in questions the same way in both languages",
+    async () => {
+      const result = await termFolding();
+      expect(result.tokens[1]).toContain("火箭");
+      expect(result.hits[0]!.map((hit) => hit[0])).toEqual(["entity", "passage"]);
+      expect(result.hits[10]!.map((hit) => hit[1])).toEqual(["drink:thé", expect.any(String)]);
+      expect(result.tokens[4]).toEqual(["мой", "дом", "мои", "книги", "the", "a", "la", "menthe"]);
+      expect((result.answerable as Array<{ missing: string[] }>).map((r) => r.missing)).toEqual([
+        [],
+        [],
+        ["zurich"],
+        [],
+        ["june"],
+        ["founded", "sun"],
+        ["fly", "boeing", "747"],
+        [],
+        ["founded", "sun"],
+        ["use", "windows", "95", "98"],
+        ["apollo", "11"],
+        [],
+        [],
+        ["2025"],
+      ]);
+      expect(result).toEqual(py("term_folding", "-", "-"));
+    },
+  );
 
   it("gives every error code the same CLI exit code in both languages", () => {
     expect(exitCodes()).toEqual(py("exit_codes", "-", "-"));
@@ -289,7 +352,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       one({ a: "9007199254740993" }),
       one({ 1: "9007199254740993" }),
       one("9007199254740993"),
-      { rows: [{ w: { pk: 1, big: "9007199254740993", u: 1.5, _label: "W", _id: { offset: 0, table: 7 } } }] },
+      { rows: [{ w: { pk: 1, big: "9007199254740993", u: 1.5, _label: "W", _id: { offset: 0, table: 8 } } }] },
       one(1.5),
     ]);
     expect(fromTs.wide.map((outcome) => (outcome as { code: string }).code)).toEqual(

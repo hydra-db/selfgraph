@@ -82,6 +82,8 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(contains.sort()).toEqual(["function:a.py:new", "function:d.py:keep"]);
     const old = (await g.relations.list({ to_entity: "function:a.py:old", include_invalidated: true })).items;
     expect(old.map((r) => r.invalidated_at !== null)).toEqual([true]);
+    const hits = (await g.search("old keep", { kinds: ["entity"] })).hits.map((h) => h.id);
+    expect(hits).toEqual(["function:d.py:keep"]);
     rmSync(join(root, "d.py"));
     const kept = await g.code.index(root, { remove_missing: false });
     expect(statuses(kept)).toEqual({});

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { canonicalEntityId } from "../src/ids.js";
 import { entityId, type LLMClient } from "../src/index.js";
 import { freshGraphs, KUZU_SPEC } from "./helpers.js";
 
@@ -42,9 +43,31 @@ it("484 spells + and # inside and around names", () => {
   expect(entityId("Company", "Google+ Inc.")).toBe("company:google-plus");
   expect(entityId("Company", "The Disney+ Co")).toBe("company:disney-plus");
   expect(entityId("Company", "AT&T")).toBe("company:at-t");
-  expect(entityId("Person", "Bob \u{1f600}")).toBe("person:bob");
+  expect(entityId("Person", "Bob \u{1f600}")).toBe("person:bob-\u{1f600}");
   expect(entityId("Thing", "\u{1f600}")).toBe("thing:\u{1f600}");
-  expect(entityId("Thing", "\uff0b")).toBe("thing:\uff0b");
+  expect(entityId("Thing", "\uff0b")).toBe("thing:plus");
+});
+
+it("861 gives compatibility and case variants of a name one id", () => {
+  for (const [a, b] of [
+    ["\uff21\uff43\uff4d\uff45 Inc.", "Acme Inc."],
+    ["Stra\u00dfe", "STRASSE"],
+    ["\u0130stanbul", "istanbul"],
+  ]) {
+    expect(entityId("Company", a!)).toBe(entityId("Company", b!));
+  }
+});
+
+it("861 keeps symbol runs as words of a derived id", () => {
+  expect(entityId("Person", "\u{1f469}\u200d\u{1f4bb} dev")).toBe("person:\u{1f469}\u{1f4bb}-dev");
+  expect(entityId("Person", "\u{1f469}\u200d\u{1f4bb}dev")).toBe("person:\u{1f469}\u{1f4bb}-dev");
+  expect(entityId("Person", "dev")).toBe("person:dev");
+  expect(entityId("Thing", "$100")).toBe("thing:$-100");
+  expect([entityId("Company", "Acme\u2122"), entityId("Company", "ACME\u00ae")]).toEqual([
+    "company:acme",
+    "company:acme",
+  ]);
+  expect(canonicalEntityId("Person:Stra\u00dfe")).toBe("person:strasse");
 });
 
 it("484 keeps each relation on its own language through insert.facts", async () => {

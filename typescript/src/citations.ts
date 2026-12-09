@@ -86,7 +86,7 @@ function terms(sentence: string): string[] {
  *
  * @param answer (string): the answer, citing context records as [n] or [n, m].
  * @param evidence (RetrievalResult | unknown): the numbered RetrievalResult, its JSON, or its evidence list.
- * @return (CitationReport): ok, the cited numbers not in the evidence, the sentences with no citation, and the cited sentences with numbers or names that none of their cited records hold.
+ * @return (CitationReport): ok (false for an answer with no words), the cited numbers not in the evidence, the sentences with no citation, and the cited sentences with numbers or names that none of their cited records hold.
  */
 export function checkCitations(answer: string, evidence: RetrievalResult | unknown): CitationReport {
   if (typeof answer !== "string") {
@@ -96,11 +96,13 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
   const unknown = new Set<number>();
   const uncited: string[] = [];
   const unsupported: UnsupportedSentence[] = [];
+  let answered = false;
   for (const sentence of sentences(answer)) {
     const numbers = [...sentence.matchAll(MARKERS)].flatMap((m) => m[0].match(/[0-9]+/g)!.map(Number));
     const cited = [...new Set(numbers)].sort((a, b) => a - b);
     for (const n of cited) if (!texts.has(n)) unknown.add(n);
     if (!wordRuns(sentence.replace(MARKERS, " ")).length) continue;
+    answered = true;
     if (!cited.length) {
       uncited.push(sentence);
       continue;
@@ -110,7 +112,7 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
     if (missing.length) unsupported.push({ sentence, cited, missing });
   }
   return {
-    ok: !(unknown.size || uncited.length || unsupported.length),
+    ok: answered && !(unknown.size || uncited.length || unsupported.length),
     unknown: [...unknown].sort((a, b) => a - b),
     uncited,
     unsupported,

@@ -126,6 +126,15 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
           });
         }
         for (const ops of [pyOps, tsOps]) {
+          const folded = (ops as { rows_folded: Record<string, string[][]> }).rows_folded;
+          expect(Object.fromEntries(Object.entries(folded).map(([name, ws]) => [name, ws.length]))).toEqual({
+            bool_int: 1,
+            nested: 1,
+            evidence_only: 0,
+            explicit_id: 0,
+          });
+        }
+        for (const ops of [pyOps, tsOps]) {
           const exported = (ops as { export_facts: { first: unknown; second: unknown } }).export_facts;
           expect(exported.second, "an export inserts back to the same facts").toEqual(exported.first);
         }

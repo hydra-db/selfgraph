@@ -262,7 +262,7 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        store: [neo4j, memgraph, falkordb]
+        store: [neo4j, memgraph, falkordb, sqlite]
         shard: [1, 2, 3, 4]
     services:
       neo4j:
@@ -312,7 +312,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        store: [neo4j, memgraph, falkordb]
+        store: [neo4j, memgraph, falkordb, sqlite]
         shard: [1, 2]
     services:
       neo4j:
@@ -428,7 +428,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        store: [neo4j, memgraph, falkordb]
+        store: [neo4j, memgraph, falkordb, sqlite]
     steps:
       - run: test "$PYTHON_RESULT" = success && test "$TYPESCRIPT_RESULT" = success && test "$POSTGRES_RESULT" = success
         env:

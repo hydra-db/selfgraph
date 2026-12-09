@@ -251,6 +251,18 @@ def test_invalid_schema_and_mode_raise_validation_error():
             "entities[1].aliases[0]: 'STRASSE' is already a name or alias of entity type 'Straße'",
         ),
         (
+            {"entities": [{"name": "Statute", "synonyms": ["law"]}, {"name": "Regulation", "synonyms": ["Law"]}]},
+            "entities[1].synonyms[0]: 'Law' is already a name, alias, or synonym of entity type 'Statute'",
+        ),
+        (
+            {"entities": [{"name": "Drug", "synonyms": ["patient"]}, {"name": "Patient"}]},
+            "entities[0].synonyms[0]: 'patient' is already a name, alias, or synonym of entity type 'Patient'",
+        ),
+        (
+            {"entities": [{"name": "Company", "aliases": ["org"]}, {"name": "Team", "synonyms": ["Org"]}]},
+            "entities[1].synonyms[0]: 'Org' is already a name, alias, or synonym of entity type 'Company'",
+        ),
+        (
             {"relations": [{"type": "WORKS_AT"}, {"type": "OWNS", "aliases": ["works at"]}]},
             "relations[1].aliases[0]: 'works at' is already a name or alias of relation type 'WORKS_AT'",
         ),
@@ -709,7 +721,7 @@ def test_insert_checks_merged_properties_and_treats_none_as_missing_for_required
             }
         )
     )
-    assert seeded.warnings == []
+    assert [w.code for w in seeded.warnings] == ["rows_folded"]
 
     extended = run(
         strict.insert.facts(
@@ -785,7 +797,7 @@ def test_insert_checks_merged_properties_and_treats_none_as_missing_for_required
             }
         )
     )
-    assert folded_rel.warnings == []
+    assert [w.code for w in folded_rel.warnings] == ["rows_folded"]
     assert folded_rel.relations[0].properties == {"role": "mentor", "since": 2021}
 
     resolved_res = run(
@@ -813,7 +825,6 @@ def test_strict_mode_needs_a_schema(tmp_path, capsys):
         lambda: new_graph(schema_mode="strict"),
         lambda: run(g.insert.facts({"entities": []}, schema_mode="strict")),
         lambda: run(g.insert.text("Jane met Bob.", schema_mode="strict")),
-        lambda: srv.run_stdio(store_settings(schema_mode="strict")),
     ):
         with pytest.raises(ValidationError, match="^schema_mode 'strict' needs a schema$"):
             call()

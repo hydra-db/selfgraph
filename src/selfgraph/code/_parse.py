@@ -376,7 +376,7 @@ def _callee(spec: dict[str, Any] | None, node: Any, text: _Text) -> str:
     if target is None:
         named = node.named_children
         target = named[0] if named else None
-    if target is None:
+    if target is None or (spec is not None and target.type not in spec.get("types", [target.type])):
         return ""
     if spec is not None and target.type in spec.get("prefix", []):
         target = target.child_by_field_name("argument") or target

@@ -12,7 +12,10 @@ BLOCK = re.compile(r"^( *)```python\n(.*?)^\1```", re.M | re.S)
 FENCE = re.compile(r"^( *)```.*?^\1```", re.M | re.S)
 
 
-EXPECTED = {"README.md#facts-that-change": ["company:globex", "company:acme"]}
+EXPECTED = {
+    "README.md#facts-that-change": ["company:globex", "company:acme"],
+    "docs/retrieval.md#raw-cypher": ["[{'n': 1}]"],
+}
 
 
 def programs():

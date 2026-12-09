@@ -11,6 +11,8 @@ import {
   ids,
   type LLMClient,
   type Schema,
+  SelfGraph,
+  StoreError,
   ValidationError,
 } from "../src/index.js";
 import { comparePy, pySplitLines } from "../src/internal/py.js";
@@ -54,6 +56,7 @@ class Judge implements LLMClient {
 
 class FakeEmbedder implements Embedder {
   readonly calls: string[][] = [];
+  model?: string;
 
   async embed(texts: string[]): Promise<number[][]> {
     this.calls.push([...texts]);
@@ -595,6 +598,48 @@ function suite(spec: StoreSpec): void {
     expect(embedder.calls).toHaveLength(calls + 1);
     expect(embedder.calls.at(-1)).toEqual(["feline"]);
     expect(() => open({ embedder: {} as never })).toThrow(/embedder must have an embed method/);
+  });
+
+  it("embedding seeding stores vectors and re-embeds only changed text", async () => {
+    const first = new FakeEmbedder();
+    const g = open({ embedder: first, seeds: "embeddings" });
+    const reopen = (embedder: FakeEmbedder): SelfGraph =>
+      new SelfGraph(g.store, { namespace: g.namespace, embedder, seeds: "embeddings" });
+    await g.insert.facts({
+      entities: [
+        { type: "Animal", name: "Cat" },
+        { type: "Animal", name: "Dog" },
+      ],
+    });
+    await g.retrieve("feline");
+    expect(first.calls.slice(1).flat().sort()).toEqual(["Cat Animal", "Dog Animal"]);
+    const second = new FakeEmbedder();
+    expect((await reopen(second).retrieve("feline")).seeds.map((s) => s.id)).toEqual(["animal:cat"]);
+    expect(second.calls).toEqual([["feline"]]);
+    await g.entities.update("animal:dog", { aliases: ["Hound"] });
+    const third = new FakeEmbedder();
+    await reopen(third).retrieve("feline");
+    expect(third.calls).toEqual([["feline"], ["Dog Animal Hound"]]);
+    third.model = "other/model";
+    third.calls.length = 0;
+    await reopen(third).retrieve("feline");
+    expect(third.calls.slice(1).flat().sort()).toEqual(["Cat Animal", "Dog Animal Hound"]);
+    await g.entities.delete("animal:cat");
+    expect(await g.store.getNode(g.namespace, "EntityEmbedding", ids.embeddingId("animal:cat"))).toBeNull();
+    expect(await g.store.getNode(g.namespace, "EntityEmbedding", ids.embeddingId("animal:dog"))).not.toBeNull();
+  });
+
+  it("embedding seeding keeps vectors in memory when the store refuses them", async () => {
+    const embedder = new FakeEmbedder();
+    const g = open({ embedder, seeds: "embeddings" });
+    await g.insert.facts({ entities: [{ type: "Animal", name: "Cat" }] });
+    const refuse = vi
+      .spyOn(g.store, "upsertNodes")
+      .mockRejectedValue(new StoreError("refused", { code: "read_only_store" }));
+    expect((await g.retrieve("feline")).seeds.map((s) => s.id)).toEqual(["animal:cat"]);
+    expect((await g.retrieve("feline")).seeds.map((s) => s.id)).toEqual(["animal:cat"]);
+    expect(embedder.calls).toEqual([["feline"], ["Cat Animal"], ["feline"]]);
+    expect(refuse.mock.calls.map(([, label]) => label)).toEqual(["EntityEmbedding"]);
   });
 
   it("embedding seeding rejects mismatched dimensions and can retry", async () => {

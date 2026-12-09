@@ -74,7 +74,7 @@ unchanged.
 | `SelfGraph(store, level="light", max_tier="balanced", embedder=e)`, `graph.tiers` | `new SelfGraph(store, { level: "light", max_tier: "balanced", embedder: e })`, `graph.tiers` |
 | `schema.to_ossie()` | `toOssie(schema)` |
 | `(await graph.diff(since)).timeline()` | `diffTimeline(await graph.diff(since))` |
-| `graph.check_answerable(q, terms=[...])`, `graph.readiness()`, `graph.namespaces()`, `graph.export_obsidian()`, `graph.export_facts()`, `graph.suggest_schema(extend=True)` | `graph.checkAnswerable(q, { terms: [...] })`, `graph.readiness()`, `graph.namespaces()`, `graph.exportObsidian()`, `graph.exportFacts()`, `graph.suggestSchema({ extend: true })` |
+| `graph.check_answerable(q, terms=[...])`, `graph.readiness()`, `graph.namespaces()`, `graph.export_obsidian()`, `graph.export_facts()`, `graph.export_snapshot()`, `graph.import_snapshot(rows)`, `graph.drop_namespace()`, `graph.suggest_schema(extend=True)` | `graph.checkAnswerable(q, { terms: [...] })`, `graph.readiness()`, `graph.namespaces()`, `graph.exportObsidian()`, `graph.exportFacts()`, `graph.exportSnapshot()`, `graph.importSnapshot(rows)`, `graph.dropNamespace()`, `graph.suggestSchema({ extend: true })` |
 | `graph.relations.certify(id, by="hr")` | `graph.relations.certify(id, { by: "hr" })` |
 
 `await using` needs TypeScript 5.2+ or Node 24+. In plain JavaScript on Node 20
@@ -88,9 +88,8 @@ inside `properties` removes that key. The `steps`, `alternative_entities`, and
 **Updates.** An omitted field keeps its value. `null` behaves as `None` does in
 Python:
 
-- On a decision, `null` clears a field.
-- On a relation or preference, `null` keeps the value. Remove a preference field
-  by naming it in `clear`.
+- On a decision, relation, or preference, `null` keeps the value. Remove a
+  decision or preference field by naming it in `clear`.
 
 ## Differences
 
@@ -114,8 +113,10 @@ Python:
   `extraction: "spacy"` is accepted and runs as `"regex"`, and `graph.tiers.extraction`
   reads `"regex"` wherever Python reads `"spacy"` (the balanced level, for one).
 - Token counting uses js-tiktoken once `loadTokenizer()` has loaded it. It
-  returns `{ countTokens, chunkText }`. `setTokenizer(encoder)` uses your encoder,
-  or `null` for the character estimate. `chunkMarkdown` uses the same tokenizer,
+  returns `{ countTokens, chunkText, exact }`. Without js-tiktoken, `exact` is
+  `false`, counts and chunks use the character estimate and differ from Python
+  with tiktoken, and the first load logs one warning. `setTokenizer(encoder)`
+  uses your encoder, or `null` for the character estimate. `chunkMarkdown` uses the same tokenizer,
   and a `tokens` chunk has no `section` key where Python's `Chunk.section` is `None`.
 
 **Lifecycle.**
@@ -128,6 +129,7 @@ Python:
 
 **Other.**
 
+- `SQLiteStore` needs Node 22.13 or later ([SQLite](backends.md#sqlite)).
 - Warnings go through `setLogger`, not Python's `logging`
   ([logging](errors.md#warnings-and-logging)).
 - `FalkorDBStore(host, port, options)` accepts only `graph`, `username`,

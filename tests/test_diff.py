@@ -1,7 +1,9 @@
+from datetime import datetime, timezone
+
 import pytest
 from helpers import create_entities, employment_graph, fresh_graph, instant, run
 
-from selfgraph import ValidationError
+from selfgraph import ValidationError, _serde
 
 
 def test_diff_tracks_insert_revision_and_supersede_by_known_time():
@@ -27,6 +29,28 @@ def test_diff_tracks_insert_revision_and_supersede_by_known_time():
     assert {r.id for r in run(g.relations.list(include_invalidated=True)).items} == {acme.id, globex.id}
 
 
+@pytest.mark.parametrize("first, second", [("company:acme", "company:globex"), ("company:globex", "company:acme")])
+def test_writes_within_one_clock_tick_order_by_when_they_ran(monkeypatch, first, second):
+    frozen = datetime.now(timezone.utc)
+
+    class Frozen(type):
+        def __instancecheck__(cls, value):
+            return isinstance(value, datetime)
+
+    class Clock(datetime, metaclass=Frozen):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(_serde, "datetime", Clock)
+    g = employment_graph("diff", contradiction="supersede")
+    until = run(g.diff("1900-01-01")).until
+    older = run(g.relations.create("person:ann", "WORKS_AT", first))
+    newer = run(g.relations.create("person:ann", "WORKS_AT", second))
+    assert [(v.is_current, v.invalidated_by) for v in run(g.relations.versions(older.id))] == [(False, newer.id)]
+    assert sorted(r.id for r in run(g.diff(until)).relations_added) == sorted([older.id, newer.id])
+
+
 def test_diff_entities_empty_window_validation_and_namespace():
     g = fresh_graph("diff")
     start = instant()
@@ -34,7 +58,7 @@ def test_diff_entities_empty_window_validation_and_namespace():
     end = instant()
     d = run(g.diff(start.isoformat(), end))
     assert [e.id for e in d.entities_created] == ["person:ann", "person:bob"]
-    assert d.limitations == ["Deletes and entity edits are not visible."]
+    assert d.limitations == ["Entity edits are not visible."]
     assert d.relations_added == d.relations_retired == d.relations_revised == []
     assert run(g.diff(end, end)).entities_created == []
     assert run(fresh_graph("other").diff(start, end)).entities_created == []
@@ -100,7 +124,7 @@ def test_diff_cli_and_mcp(capsys):
         assert cli(g, [*flags, "--json"], capsys) == expected
         run(dispatch(g, build_parser().parse_args(flags)))
         summary = capsys.readouterr().out
-        assert "Note: Deletes and entity edits are not visible." in summary
+        assert "Note: Entity edits are not visible." in summary
         assert "+ entity person:ann" in summary
         assert f"* certified relation {rel.id} revision 1" in summary
         assert f"+ preference {pref.id} revision 1: person:ann tool -> tool:anvil" in summary
@@ -126,7 +150,7 @@ def test_diff_sync():
         d = g.diff(start, end)
         assert d.entities_created == [entity]
         assert d.relations_added == d.relations_revised == d.relations_retired == []
-        assert d.limitations == ["Deletes and entity edits are not visible."]
+        assert d.limitations == ["Entity edits are not visible."]
 
 
 def test_diff_pages_entities_and_skips_internal_edges():
@@ -638,7 +662,7 @@ def test_timeline_on_the_cli_and_mcp(capsys):
         assert cli(g, [*flags, "--timeline", "--json"], capsys) == to_jsonable(d.timeline())
         run(dispatch(g, build_parser().parse_args([*flags, "--timeline"])))
         lines = capsys.readouterr().out.splitlines()
-        assert lines[1] == "Note: Deletes and entity edits are not visible."
+        assert lines[1] == "Note: Entity edits are not visible."
         assert lines[2:] == [
             f"{d.entities_created[0].created_at.isoformat()} entity_created tool:anvil",
             f"{rel.created_at.isoformat()} relation_added {rel.id} revision 1",
@@ -654,3 +678,58 @@ def test_timeline_on_the_cli_and_mcp(capsys):
             }
         )
         assert run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil")) == to_jsonable(d)
+
+
+def test_diff_reports_deleted_pruned_and_deduped_entities_and_relations(capsys):
+    from helpers import cli
+
+    from selfgraph.cli import build_parser, dispatch
+
+    g = fresh_graph("diff-deleted")
+    create_entities(g, "Person:Ann", "Person:Bob", "Company:Acme", "Temp:Old")
+    works = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    knows = run(g.relations.create("person:ann", "KNOWS", "person:bob"))
+    likes = run(g.relations.create("person:bob", "LIKES", "company:acme"))
+    for rid in ("relation:x1", "relation:x2"):
+        run(g.relations.create("person:bob", "KNOWS", "company:acme", id=rid))
+    start = instant()
+    run(g.relations.delete(knows.id))
+    run(g.entities.delete("person:ann"))
+    run(g.maintenance.prune(older_than=start, types=["Temp"], dry_run=False))
+    run(g.maintenance.prune(older_than=start, relation_types=["LIKES"], dry_run=False))
+    run(g.maintenance.dedupe_relations(dry_run=False))
+    end = instant()
+    d = run(g.diff(start, end))
+    assert [(t.id, t.kind, t.type, t.cause) for t in d.entities_deleted] == [
+        ("person:ann", "entity", "Person", "delete"),
+        ("temp:old", "entity", "Temp", "prune"),
+    ]
+    assert {t.id: (t.cause, t.from_entity, t.type, t.to_entity) for t in d.relations_deleted} == {
+        knows.id: ("delete", "person:ann", "KNOWS", "person:bob"),
+        works.id: ("delete", "person:ann", "WORKS_AT", "company:acme"),
+        likes.id: ("prune", "person:bob", "LIKES", "company:acme"),
+        "relation:x2": ("dedupe", "person:bob", "KNOWS", "company:acme"),
+    }
+    assert [t.id for t in d.relations_deleted] == sorted(t.id for t in d.relations_deleted)
+    assert all(start < t.deleted_at <= end for t in [*d.entities_deleted, *d.relations_deleted])
+    assert d.limitations == ["Entity edits are not visible."]
+    events = d.timeline()
+    changes = [e.change for e in events]
+    assert (changes.count("entity_deleted"), changes.count("relation_deleted")) == (2, 4)
+    assert [e.record for e in events if e.change.endswith("_deleted")] == sorted(
+        [*d.entities_deleted, *d.relations_deleted], key=lambda t: (t.deleted_at, t.kind != "entity", t.id)
+    )
+    bob = run(g.diff(start, end, entity="person:bob"))
+    assert bob.entities_deleted == []
+    assert {t.id for t in bob.relations_deleted} == {knows.id, likes.id, "relation:x2"}
+    before = run(g.diff(start - (end - start), start))
+    assert before.entities_deleted == before.relations_deleted == []
+    paged = run(g.diff(start, end, limit=1))
+    assert len(paged.entities_deleted) + len(paged.relations_deleted) <= 1 and paged.next_cursor is not None
+    flags = ["diff", "--since", start.isoformat(), "--until", end.isoformat()]
+    assert len(cli(g, [*flags, "--json"], capsys)["relations_deleted"]) == 4
+    run(dispatch(g, build_parser().parse_args(flags)))
+    summary = capsys.readouterr().out
+    assert "x entity person:ann (delete)" in summary
+    assert "x relation relation:x2 (dedupe): person:bob -[KNOWS]-> company:acme" in summary
+    assert "2 entities deleted, 4 relations deleted" in summary

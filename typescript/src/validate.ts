@@ -5,6 +5,8 @@ import { comparePy, cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.
 import { parseIso, toIso } from "./internal/time.js";
 
 const FORMAT = new RegExp(`[${FORMAT_CLASS}]`, "gu");
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ids and quotes must not hold control characters
+const CONTROL = /[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u;
 
 export const MAX_JSON_DEPTH = 64;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -47,11 +49,7 @@ export function isUnstorable(text: string): boolean {
  * @return (boolean): true when a control or surrogate character is present.
  */
 export function hasControl(text: string): boolean {
-  for (const ch of text) {
-    const cp = ch.codePointAt(0)!;
-    if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff)) return true;
-  }
-  return false;
+  return CONTROL.test(text);
 }
 
 /**
@@ -374,6 +372,25 @@ const RELATIVE_MS = { m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 } a
  */
 export function isRelativeTime(value: unknown): boolean {
   return typeof value === "string" && RELATIVE_TIME.test(value);
+}
+
+/**
+ * Read an interval written like a relative time, from 1m to 2w, such as 30m, 6h, or 1d, as seconds.
+ *
+ * @param value (unknown): the interval text.
+ * @param field (string): the parameter name, for the error.
+ * @return (number): the seconds.
+ */
+export function parseInterval(value: unknown, field: string): number {
+  const match = typeof value === "string" ? RELATIVE_TIME.exec(value) : null;
+  const ms = match ? Number(match[1]) * RELATIVE_MS[match[2] as keyof typeof RELATIVE_MS] : 0;
+  if (!(ms > 0 && ms <= RELATIVE_MS.w * 2)) {
+    throw new ValidationError(
+      `invalid ${field}: ${pyRepr(value)} is not an interval from 1m to 2w such as 30m, 6h, or 1d`,
+      { field },
+    );
+  }
+  return ms / 1000;
 }
 
 export function parseTime(value: string, field: string, at?: Date | null, relative?: boolean): Date;

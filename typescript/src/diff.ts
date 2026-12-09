@@ -1,6 +1,6 @@
 import { comparePy } from "./internal/py.js";
 import { epochMicros, fromIso, parseIso, toIso } from "./internal/time.js";
-import { L_ENTITY, L_MERGE, L_PROFILE, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
+import { L_ENTITY, L_MERGE, L_PROFILE, L_SOURCE_VERSION, L_TOMBSTONE, L_TRACE } from "./labels.js";
 import {
   type Certification,
   type DecisionTrace,
@@ -10,11 +10,11 @@ import {
   type TimelineChange,
   type TimelineEvent,
 } from "./models.js";
-import { decodeTraces, edgesAt, keyset, preferenceOf, relationOf } from "./ops.js";
+import { decodeTraces, edgesAt, preferenceOf, relationOf, scanNodes } from "./ops.js";
 import type { GraphPrimitives, Props } from "./protocols.js";
 import { decodeMerges } from "./resolution.js";
 import { cursorText, encodeCursor } from "./resources/common.js";
-import { decodeEntity, decodeSourceVersion } from "./serde.js";
+import { decodeEntity, decodeSourceVersion, decodeTombstone } from "./serde.js";
 
 const order = (a: { id: string; revision: number }, b: { id: string; revision: number }): number =>
   comparePy(a.id, b.id) || a.revision - b.revision;
@@ -37,7 +37,7 @@ const ownCertifications = (relation: Relation): Certification[] =>
  * @return (AsyncGenerator<Props[]>): each non-empty page of node properties.
  */
 function nodes(runner: GraphPrimitives, ns: string, label: string): AsyncGenerator<Props[]> {
-  return keyset((after, limit) => runner.matchNodes(ns, label, { id_gt: after, limit }));
+  return scanNodes(runner, ns, label);
 }
 
 /**
@@ -109,7 +109,9 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
     entities_merged: [],
     entities_unmerged: [],
     source_versions_added: [],
-    limitations: ["Deletes and entity edits are not visible."],
+    entities_deleted: [],
+    relations_deleted: [],
+    limitations: ["Entity edits are not visible."],
     next_cursor: null,
   };
   const within = (stamp: Date | null): boolean =>
@@ -143,6 +145,13 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
   for await (const page of nodes(runner, ns, L_SOURCE_VERSION)) {
     result.source_versions_added.push(...page.map(decodeSourceVersion).filter((v) => within(v.created_at)));
   }
+  for await (const page of nodes(runner, ns, L_TOMBSTONE)) {
+    for (const tombstone of page.map(decodeTombstone)) {
+      if (within(tombstone.deleted_at)) {
+        (tombstone.kind === "entity" ? result.entities_deleted : result.relations_deleted).push(tombstone);
+      }
+    }
+  }
   for (const versions of [
     result.relations_added,
     result.relations_revised,
@@ -154,6 +163,9 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
     versions.sort(order);
   }
   result.entities_created.sort((a, b) => comparePy(a.id, b.id));
+  for (const tombstones of [result.entities_deleted, result.relations_deleted]) {
+    tombstones.sort((a, b) => comparePy(a.id, b.id) || epochMicros(a.deleted_at) - epochMicros(b.deleted_at));
+  }
   return result;
 }
 
@@ -173,7 +185,7 @@ function decisionEntities(trace: DecisionTrace): Set<string | null> {
  *
  * @param result (GraphDiff): the diff of the whole namespace, filtered in place.
  * @param entityId (string): the canonical entity id.
- * @return (GraphDiff): the same diff, holding only the entity's own creation and the relations, preferences, decisions, and merges that name it.
+ * @return (GraphDiff): the same diff, holding only the entity's own creation and delete and the relations, preferences, decisions, and merges that name it.
  */
 export function aboutEntity(result: GraphDiff, entityId: string): GraphDiff {
   const relation = (r: Relation) => r.from_entity === entityId || r.to_entity === entityId;
@@ -181,6 +193,10 @@ export function aboutEntity(result: GraphDiff, entityId: string): GraphDiff {
     [p.subject_entity, p.value_entity, p.about_entity].includes(entityId);
   const merge = (m: GraphDiff["entities_merged"][number]) => m.survivor_id === entityId || m.absorbed_id === entityId;
   result.entities_created = result.entities_created.filter((e) => e.id === entityId);
+  result.entities_deleted = result.entities_deleted.filter((t) => t.id === entityId);
+  result.relations_deleted = result.relations_deleted.filter(
+    (t) => t.from_entity === entityId || t.to_entity === entityId,
+  );
   result.relations_added = result.relations_added.filter(relation);
   result.relations_retired = result.relations_retired.filter(relation);
   result.relations_revised = result.relations_revised.filter(relation);
@@ -223,6 +239,8 @@ export function diffTimeline(diff: GraphDiff): TimelineEvent[] {
     entity_merged: timed(diff.entities_merged, (m) => m.created_at),
     entity_unmerged: timed(diff.entities_unmerged, (m) => m.reverted_at),
     source_version_added: timed(diff.source_versions_added, (v) => v.created_at),
+    entity_deleted: timed(diff.entities_deleted, (t) => t.deleted_at),
+    relation_deleted: timed(diff.relations_deleted, (t) => t.deleted_at),
   };
   return TIMELINE_CHANGES.flatMap((change) => when[change].map((e) => ({ ...e, change }))).sort(compareEvents);
 }

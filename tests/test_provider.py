@@ -13,11 +13,15 @@ class StubProvider:
         return [[1.0] for _ in texts]
 
     async def rerank(self, query, texts):
+        self.reranks = getattr(self, "reranks", 0) + 1
         return [1.0 if query == "signal" and "Birch" in text else 0.0 for text in texts]
 
 
+@pytest.mark.parametrize(
+    "options", [{"level": "max"}, {"seeds": "embeddings", "llm_tasks": {"rerank": {"enabled": True}}}]
+)
 @pytest.mark.parametrize("adapted", [False, True])
-def test_one_provider_drives_extraction_embedding_seeds_and_reranking(adapted):
+def test_one_provider_drives_extraction_embedding_seeds_and_reranking(adapted, options):
     stub = StubProvider()
 
     class Scorer:
@@ -26,7 +30,7 @@ def test_one_provider_drives_extraction_embedding_seeds_and_reranking(adapted):
 
     provider = build_provider(stub, stub, Scorer()) if adapted else stub
     assert isinstance(provider, Provider)
-    graph = fresh_graph("provider", provider=provider, seeds="embeddings")
+    graph = fresh_graph("provider", provider=provider, **options)
     inserted = run(graph.insert.text("A note about two items."))
     assert sorted(entity.name for entity in inserted.entities) == ["Amber", "Birch"]
     found = run(graph.retrieve("signal", numbered=True))
@@ -51,3 +55,12 @@ def test_provider_respects_the_cost_cap_and_specific_overrides(monkeypatch):
     assert [capped.tiers[key] for key in ("extraction", "seeds", "rerank")] == ["regex", "bm25", "lexical"]
     graph = fresh_graph("provider", provider=stub, llm=stub, rerank="off", seeds="bm25")
     assert [graph.tiers[key] for key in ("extraction", "seeds", "rerank")] == ["llm", "bm25", "off"]
+
+
+@pytest.mark.parametrize("options", [{}, {"level": "balanced"}, {"seeds": "embeddings"}])
+def test_provider_does_not_switch_on_reranking(options):
+    stub = StubProvider()
+    graph = fresh_graph("provider", provider=stub, **options)
+    run(graph.insert.text("A note about two items."))
+    found = run(graph.retrieve("Amber"))
+    assert (graph.tiers["rerank"], found.tiers["rerank"], getattr(stub, "reranks", 0)) == ("off", "off", 0)

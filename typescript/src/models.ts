@@ -183,6 +183,9 @@ export interface Preference {
   event_time: Date | null;
   created_at: Date;
   is_current: boolean;
+  invalidated_at: Date | null;
+  invalidated_by: string | null;
+  invalidated_known_at: Date | null;
 }
 
 export interface DecisionStep {
@@ -269,6 +272,16 @@ export interface SourceVersion {
   created_at: Date;
 }
 
+export interface Tombstone {
+  id: string;
+  kind: "entity" | "relation";
+  type: string;
+  cause: "delete" | "prune" | "dedupe";
+  deleted_at: Date;
+  from_entity: string | null;
+  to_entity: string | null;
+}
+
 export const TIMELINE_CHANGES = [
   "entity_created",
   "relation_added",
@@ -283,13 +296,15 @@ export const TIMELINE_CHANGES = [
   "entity_merged",
   "entity_unmerged",
   "source_version_added",
+  "entity_deleted",
+  "relation_deleted",
 ] as const;
 export type TimelineChange = (typeof TIMELINE_CHANGES)[number];
 
 export interface TimelineEvent {
   at: Date;
   change: TimelineChange;
-  record: Entity | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion;
+  record: Entity | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone;
 }
 
 export interface GraphDiff {
@@ -308,6 +323,8 @@ export interface GraphDiff {
   entities_merged: MergeRecord[];
   entities_unmerged: MergeRecord[];
   source_versions_added: SourceVersion[];
+  entities_deleted: Tombstone[];
+  relations_deleted: Tombstone[];
   limitations: string[];
   next_cursor: string | null;
 }
@@ -326,7 +343,7 @@ export interface InsertResult {
   source_diff: SourceDiff | null;
 }
 
-export type SyncStatus = "unchanged" | "added" | "updated" | "removed";
+export type SyncStatus = "unchanged" | "added" | "updated" | "removed" | "failed";
 
 export interface SyncedSource {
   source_id: string;
@@ -432,6 +449,8 @@ export interface PruneResult {
   certified: string[];
   /** The live merge records a removed entity takes with it, whose unmerge is then lost. */
   merge_ids: string[];
+  /** Each relation that keeps its newest version with how many older versions retired_before removes. */
+  retired_versions: Record<string, number>;
   /** The delete counts; absent on a dry run. */
   deleted?: DeleteResult;
   note: string | null;
@@ -473,6 +492,16 @@ export interface RenameTypeResult {
   decisions: number;
   /** The new ids that are already stored; an apply with any fails before writing. */
   conflicts: string[];
+  warnings: InsertWarning[];
+}
+
+export interface RetypeResult {
+  entity: Entity;
+  old_id: string;
+  old_type: string;
+  relations: number;
+  preferences: number;
+  decisions: number;
   warnings: InsertWarning[];
 }
 
@@ -688,11 +717,46 @@ function requireProvider(config: { provider: string; base_url?: string | null })
   });
 }
 
+const MASK = "**********";
+const inspectCustom = Symbol.for("nodejs.util.inspect.custom");
+
+export class SecretStr {
+  readonly #value: string;
+
+  constructor(value: string) {
+    this.#value = value;
+  }
+
+  /** Read the secret in clear. @return (string): the secret. */
+  getSecretValue(): string {
+    return this.#value;
+  }
+
+  toString(): string {
+    return MASK;
+  }
+
+  toJSON(): string {
+    return MASK;
+  }
+
+  [inspectCustom](): string {
+    return `SecretStr('${MASK}')`;
+  }
+}
+
+const optSecret = nullable(
+  z
+    .preprocess((v: string | SecretStr) => (v instanceof SecretStr ? v.getSecretValue() : v), z.string())
+    .refine((v) => v !== MASK, "the masked placeholder is not a key; pass the real key")
+    .transform((v) => new SecretStr(v)),
+);
+
 export const LLMConfig = z
   .strictObject({
     provider: z.string(),
     model: z.string(),
-    api_key: optString,
+    api_key: optSecret,
     base_url: optString,
     temperature: z.number().default(LLM_DEFAULTS.temperature),
     max_retries: z.number().int().min(0).default(LLM_DEFAULTS.max_retries),
@@ -1058,13 +1122,11 @@ function choices(values: readonly unknown[]): string {
  * @return (string): the message, such as "field required" or "expected string".
  */
 function issueMessage(issue: z.core.$ZodIssue, value: unknown): string {
-  if (issue.code === "invalid_type") {
-    let at: unknown = value;
-    for (const part of issue.path)
-      at = isPlainObject(at) || Array.isArray(at) ? (at as Record<PropertyKey, unknown>)[part as string] : undefined;
-    if (at === undefined && issue.path.length) return "field required";
-    return `expected ${JSON_TYPES[issue.expected] ?? issue.expected}`;
-  }
+  let at: unknown = value;
+  for (const part of issue.path)
+    at = isPlainObject(at) || Array.isArray(at) ? (at as Record<PropertyKey, unknown>)[part as string] : undefined;
+  if (at === undefined && issue.path.length && issue.code !== "custom") return "field required";
+  if (issue.code === "invalid_type") return `expected ${JSON_TYPES[issue.expected] ?? issue.expected}`;
   if (issue.code === "invalid_value") return `expected ${choices(issue.values)}`;
   if (
     (issue.code === "too_small" || issue.code === "too_big") &&

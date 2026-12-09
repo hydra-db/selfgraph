@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, afterEach, describe, expect, vi } from "vitest";
 import { version } from "../package.json";
-import { type ErrorCode, HINTS } from "../src/errors.js";
+import { type ErrorCode, HINTS, SelfGraphError } from "../src/errors.js";
 import {
   CypherStore,
   type Entity,
@@ -16,6 +16,7 @@ import {
   Neo4jStore,
   SelfGraph,
   type SelfGraphOptions,
+  SQLiteStore,
   setLogger,
 } from "../src/index.js";
 import type { GraphStore } from "../src/protocols.js";
@@ -45,7 +46,7 @@ export function tempDir(prefix: string): string {
 const HOLD_LOCK = `
 const mod = await import("kuzu");
 const kuzu = mod.default ?? mod;
-const db = new kuzu.Database(process.env.KUZU_HOLD);
+const db = new kuzu.Database(process.env.KUZU_HOLD, 0, true, process.env.KUZU_HOLD_READ_ONLY === "1");
 await new kuzu.Connection(db).init();
 console.log("ready");
 setInterval(() => {}, 1000);
@@ -55,12 +56,13 @@ setInterval(() => {}, 1000);
  * Hold a Kuzu database open in another process, so a second open of the path fails on the file lock.
  *
  * @param path (string): the database path.
+ * @param readOnly (boolean): hold it read-only, which lets other processes open it read-only too.
  * @return (Promise<() => Promise<void>>): ends the process and so frees the lock.
  */
-export async function holdKuzuLock(path: string): Promise<() => Promise<void>> {
+export async function holdKuzuLock(path: string, readOnly = false): Promise<() => Promise<void>> {
   const child = spawn(process.execPath, ["--input-type=module", "-e", HOLD_LOCK], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
-    env: { ...process.env, KUZU_HOLD: path },
+    env: { ...process.env, KUZU_HOLD: path, KUZU_HOLD_READ_ONLY: readOnly ? "1" : "0" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   await new Promise<void>((resolve, reject) => {
@@ -109,6 +111,7 @@ export function tempKuzu(prefix: string): string {
 }
 
 const KUZU_PATH = tempKuzu("selfgraph-ts-kuzu-");
+const SQLITE_PATH = join(tempDir("selfgraph-ts-sqlite-"), "graph.sqlite");
 
 export const STORE_SPECS: StoreSpec[] = [
   {
@@ -131,6 +134,11 @@ export const STORE_SPECS: StoreSpec[] = [
     name: "kuzu",
     transactional: false,
     make: () => new KuzuStore(KUZU_PATH, { buffer_pool_size: 128 << 20 }),
+  },
+  {
+    name: "sqlite",
+    transactional: true,
+    make: () => new SQLiteStore(SQLITE_PATH),
   },
   {
     name: "hydradb",
@@ -483,7 +491,7 @@ export function errorLinks(code: ErrorCode): { hint: string; docs: string; agent
   return {
     hint: HINTS[code],
     docs: `https://github.com/hydra-db/selfgraph/blob/ts-v${version}/docs/errors.md#${code}`,
-    agent_guide: `node_modules/@hydradb/selfgraph/errors.md#${code}`,
+    agent_guide: `${new SelfGraphError().agentGuide.split("#")[0]}#${code}`,
   };
 }
 

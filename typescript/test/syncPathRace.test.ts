@@ -4,7 +4,7 @@ import { join, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SelfGraph } from "../src/client.js";
 import { descriptorPath, realPath } from "../src/internal/filePath.js";
-import { syncFiles } from "../src/runtime.js";
+import { type FolderScan, syncFiles } from "../src/runtime.js";
 
 const hooks = vi.hoisted(() => ({
   afterResolve: (_path: unknown) => {},
@@ -44,6 +44,12 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const WINDOWS = process.platform === "win32";
 const roots: string[] = [];
+const scanOf = (paths: string[]): FolderScan => ({
+  found: new Map(paths.map((path) => [path, ""])),
+  kept: new Set(),
+  failed: [],
+  unreadable: [],
+});
 afterEach(() => {
   hooks.afterResolve = () => {};
   hooks.afterOpen = () => {};
@@ -82,13 +88,13 @@ it.each(["file", "parent", "opened-parent", "verified-parent"])(
     const initial = await syncFiles(
       graph,
       root,
-      ["link.md", "outside.md"],
+      scanOf(["link.md", "outside.md"]),
       new Set(["link.md", "outside.md"]),
       {},
       root,
     );
     expect(initial.warnings.filter((w) => w.source_id === "link.md")).toEqual([]);
-    expect(sync).toHaveBeenLastCalledWith({ "link.md": text, "outside.md": null }, {});
+    expect(sync).toHaveBeenLastCalledWith({ "link.md": text, "outside.md": null }, { folder: root });
     let swapped = false;
     const descriptors: number[] = [];
     const swap = () => {
@@ -121,11 +127,11 @@ it.each(["file", "parent", "opened-parent", "verified-parent"])(
       if (phase === "verified-parent" && !swapped) swap();
     };
     const path = `notes/${name}`;
-    await syncFiles(graph, root, [path], new Set([path]), {}, root + (process.platform === "win32" ? sep : ""));
+    await syncFiles(graph, root, scanOf([path]), new Set([path]), {}, root + (process.platform === "win32" ? sep : ""));
     expect(swapped).toBe(true);
     expect(sync).toHaveBeenLastCalledWith(
       { [path]: ["opened-parent", "verified-parent"].includes(phase) ? text : null },
-      {},
+      { folder: root },
     );
     for (const fd of descriptors) expect(() => fs.fstatSync(fd)).toThrow();
   },
@@ -141,6 +147,6 @@ it.skipIf(!WINDOWS)("keeps distinct Unicode directories outside the allowed root
   fs.symlinkSync(join(outside, "note.md"), join(root, "link.md"), "file");
   const sync = vi.fn(async () => ({ warnings: [] }));
   const graph = { insert: { sync } } as unknown as SelfGraph;
-  await syncFiles(graph, root, ["link.md"], new Set(["link.md"]), {}, realPath(root));
-  expect(sync).toHaveBeenCalledWith({ "link.md": null }, {});
+  await syncFiles(graph, root, scanOf(["link.md"]), new Set(["link.md"]), {}, realPath(root));
+  expect(sync).toHaveBeenCalledWith({ "link.md": null }, { folder: realPath(root) });
 });

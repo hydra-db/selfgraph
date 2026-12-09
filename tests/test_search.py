@@ -45,6 +45,23 @@ def test_cli_and_mcp_search_print_the_hits(tmp_path, capsys):
     assert [h["id"] for h in out["hits"]] == ["function:billing.chargecard"]
 
 
+def test_search_folds_accents_and_finds_cjk_words():
+    g = fresh_graph("search")
+    none = {"entities": [], "relations": []}
+    run(g.insert.text("José works at Café Münster in Zürich.", source_id="fr", facts=none))
+    run(g.insert.text("安妮在阿克米公司工作。他们生产火箭。", source_id="zh", facts=none))
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Bob Café"}]}))
+    for query in ("cafe", "Café", "CAFE"):
+        assert [(h.kind, h.matched) for h in run(g.search(query)).hits] == [("entity", ["cafe"]), ("passage", ["cafe"])]
+    for query in ("jose", "zurich", "火箭", "安妮"):
+        assert [h.kind for h in run(g.search(query)).hits] == ["passage"]
+    run(g.insert.facts({"entities": [{"type": "Drink", "name": "Thé"}]}))
+    assert [h.id for h in run(g.search("thé")).hits] == ["drink:thé"]
+    run(g.insert.text("Мой дом.", source_id="ru", facts=none))
+    assert [h.kind for h in run(g.search("мой")).hits] == ["passage"]
+    assert run(g.search("мои")).hits == []
+
+
 def test_search_ranks_entities_and_passages_with_code_aware_words():
     g = code_graph()
     found = run(g.search("charge card", types=["function", "File"]))

@@ -181,6 +181,19 @@ export function schemaForms(
 }
 
 /**
+ * Report whether a question holds every word of a schema form, ignoring a plain plural ending.
+ *
+ * @param form (string): the name, alias, or synonym.
+ * @param stems (ReadonlySet<string>): the question's content tokens, each stemmed.
+ * @param tokenize (Tokenize): splits text into content tokens.
+ * @return (boolean): true when the form has words and each is among the stems.
+ */
+export function spells(form: string, stems: ReadonlySet<string>, tokenize: Tokenize): boolean {
+  const words = [...tokenize(form)].map(stem);
+  return words.length > 0 && words.every((w) => stems.has(w));
+}
+
+/**
  * Add the words of each entity type and its subtypes when a question names the type or a definition.
  *
  * A definition adds the words of every entity type that declares it and those types' subtypes.
@@ -206,8 +219,7 @@ export function expandTokens(
     for (const types of names.values()) for (const owner of types) add(form, owner);
   }
   for (const [form, types] of named) {
-    const words = [...tokenize(form)].map(stem);
-    if (!words.length || !words.every((w) => stems.has(w))) continue;
+    if (!spells(form, stems, tokenize)) continue;
     for (const entity of schema.entities) {
       if ([...lineage(entity, index)].some((t) => types.has(t.name))) {
         for (const token of tokenize(entity.name)) out.add(token);

@@ -1,23 +1,53 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { ValidationError } from "../errors.js";
 import { MAX_ROOTS } from "./files.js";
 
-const git = promisify(execFile);
 const HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir="];
+const LOW_SPEED = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"];
+export const GIT_TIMEOUT = 300;
+
+class GitTimeout extends Error {}
 
 /** Build a git environment that ignores external config and transport rewrites. @return (NodeJS.ProcessEnv): the process environment with system and global config disabled. */
 function gitEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  return { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
+}
+
+/** Run one git command with no terminal, killing it and every helper it started when it outlives the timeout. @param args (string[]): the git arguments. @param timeout (number): the seconds git may run. @return (Promise<void>): resolves when git exits with status 0. */
+function runGit(args: string[], timeout: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const group = process.platform !== "win32";
+    const child = spawn("git", args, { env: gitEnv(), stdio: "ignore", detached: group, windowsHide: true });
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      try {
+        if (group && child.pid) process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    }, timeout * 1000);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      if (expired) reject(new GitTimeout());
+      else if (code === 0) resolve();
+      else reject(new Error(`git exited with status ${code}`));
+    });
+  });
 }
 
 /** Report whether a real path is the working directory or sits under it. @param path (string): a real path. @param base (string): the real working directory. @return (boolean): true when path is base or a descendant of base. */
-function inside(path: string, base: string): boolean {
+export function inside(path: string, base: string): boolean {
   return path === base || path.startsWith(base.replace(/[\\/]+$/, "") + sep);
 }
 
@@ -77,11 +107,12 @@ export function remoteName(root: string): string | null {
   return name;
 }
 
-/** Fetch remote roots for one run and always remove them. @param roots (string[]): local paths or git URLs. @param ref (string | null): branch, tag or commit. @param run (function): indexing callback. @return (Promise<T>): the callback result. */
+/** Fetch remote roots for one run and always remove them. @param roots (string[]): local paths or git URLs. @param ref (string | null): branch, tag or commit. @param run (function): indexing callback. @param timeout (number): the seconds each git command may run. @return (Promise<T>): the callback result. */
 export async function withRoots<T>(
   roots: string[],
   ref: string | null | undefined,
   run: (paths: string[], remote: Map<string, string>) => Promise<T>,
+  timeout: number = GIT_TIMEOUT,
 ): Promise<T> {
   if (!roots.length || roots.length > MAX_ROOTS) {
     throw new ValidationError(`code index takes between 1 and ${MAX_ROOTS} root directories, got ${roots.length}`);
@@ -109,13 +140,20 @@ export async function withRoots<T>(
         for (const [opts, args] of [
           [HARDENING, ["init", "--quiet", path]],
           [
-            [...HARDENING, ...transport],
+            [...HARDENING, ...transport, ...LOW_SPEED],
             ["-C", path, "fetch", "--quiet", "--depth", "1", "--", roots[index]!, ref ?? "HEAD"],
           ],
           [HARDENING, ["-C", path, "checkout", "--quiet", "--detach", "FETCH_HEAD"]],
         ] as [string[], string[]][])
-          await git("git", [...opts, ...args], { env: gitEnv() });
-      } catch {
+          await runGit([...opts, ...args], timeout);
+      } catch (error) {
+        if (error instanceof GitTimeout) {
+          throw new ValidationError(
+            `cannot fetch remote code root: git did not finish within ${timeout} seconds; check that the host is ` +
+              "reachable and serves the repository",
+            { field: "roots" },
+          );
+        }
         throw new ValidationError(
           "cannot fetch remote code root; install git and check the repository, ref, and git access",
           { field: "roots" },

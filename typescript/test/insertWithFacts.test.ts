@@ -114,9 +114,8 @@ it("takes facts with the text through the CLI and MCP", async () => {
   try {
     const { result, isError } = await callTool("insert_text", { text: TEXT, source_id: "doc1", facts: FACTS });
     expect(isError).toBe(false);
-    expect((result as { relations: Array<{ type: string }> }).relations.map((relation) => relation.type)).toEqual([
-      "LEADS",
-    ]);
+    const [relationId] = (result as { relations: string[] }).relations;
+    expect(((await callTool("get_relation", { id: relationId })).result as { type: string }).type).toBe("LEADS");
   } finally {
     await close();
   }

@@ -146,6 +146,39 @@ it("readiness lints each display column without a trigram index with the index t
   await store.close();
 });
 
+it("a table name two schemas share is a synonym only with its schema", async () => {
+  const vertices = [
+    { label: "employee", nspname: "hr", relname: "people", key: "id", key_type: "bigint", text_columns: [] },
+    { label: "customer", nspname: "sales", relname: "people", key: "id", key_type: "bigint", text_columns: [] },
+    { label: "project", relname: "projects", key: "id", key_type: "uuid", text_columns: [] },
+    { label: "x", nspname: "public", relname: "hr_people", key: "id", key_type: "bigint", text_columns: [] },
+  ];
+  const answer = (query: string): Record<string, unknown>[] => {
+    if (query.includes("FROM hydradb.graphs")) return [{ needs_refresh: null }];
+    if (query.includes("graph_vertex_tables")) return vertices.map((r) => ({ nspname: "s", readable: true, ...r }));
+    return [];
+  };
+  const store = new PgHydraDBStore("postgresql://reader:secret@127.0.0.1:1/app", { graph: "work" });
+  const internals = store as unknown as {
+    pool: unknown;
+    ready: boolean;
+    starting: Promise<void>;
+    loadRegistry: () => Promise<void>;
+  };
+  internals.pool = { query: async (query: string) => ({ rows: answer(query) }), end: async () => {} };
+  await internals.loadRegistry();
+  internals.ready = true;
+  internals.starting = Promise.resolve();
+  const schema = await store.draftSchema();
+  expect(schema.entities.map((e) => [e.name, e.synonyms])).toEqual([
+    ["Employee", ["employee", "hr people"]],
+    ["Customer", ["customer", "sales people"]],
+    ["Project", ["project", "projects"]],
+    ["X", ["x", "public hr people"]],
+  ]);
+  await store.close();
+});
+
 describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
   let name = "";
   let reader = "";
@@ -231,6 +264,7 @@ describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
     expect(await codeOf(() => g.entities.create("Eve", "Person"))).toBe("read_only_store");
     expect(await codeOf(() => g.insert.facts({ entities: [{ type: "Person", name: "Eve" }] }))).toBe("read_only_store");
     expect(await codeOf(() => g.store.upsertNode("default", "Entity", "person:9", {}))).toBe("read_only_store");
+    expect(await codeOf(() => g.dropNamespace())).toBe("read_only_store");
     expect(await codeOf(() => g.entities.list())).toBe("unsupported_read");
     expect(await codeOf(() => g.runCypher("MATCH (n) RETURN n"))).toBe("unsupported_read");
     const grants = await owner(

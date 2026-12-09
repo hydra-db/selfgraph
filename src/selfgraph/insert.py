@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from datetime import datetime
 from functools import partial
@@ -9,12 +10,13 @@ from typing_extensions import Unpack
 
 from . import _ops
 from ._ops import _require_bool, _require_json_mapping, _require_optional_text, parse_time
-from ._serde import now
+from ._serde import L_SOURCE_VERSION, now
 from ._tracing import insert_attributes, sync_attributes, traced_method
 from .errors import ExtractionError, SelfGraphError, ValidationError
 from .extraction.chunking import Chunking, require_chunking
 from .extraction.extractor import LLMExtractor
 from .ids import _require_str, _unstorable, content_hash, source_version_id, type_name
+from .llm.base import summarize_error
 from .models import (
     Extraction,
     ExtractionInstructions,
@@ -51,7 +53,6 @@ class Insert:
         except Exception as exc:  # noqa: BLE001
             raise ExtractionError(f"extraction failed: {exc}") from exc
 
-    @traced_method("selfgraph.insert.text", insert_attributes)
     async def text(
         self,
         text: str,
@@ -113,6 +114,48 @@ class Insert:
                 "facts",
             ],
         )
+        return await self._text(
+            text,
+            source_id=source_id,
+            event_time=event_time,
+            metadata=metadata,
+            instructions=instructions,
+            prompts=prompts,
+            schema=schema,
+            schema_mode=schema_mode,
+            resolver=resolver,
+            contradiction=contradiction,
+            replace_source=replace_source,
+            chunking=chunking,
+            facts=facts,
+        )
+
+    @traced_method("selfgraph.insert.text", insert_attributes)
+    async def _text(
+        self,
+        text: str,
+        *,
+        source_id: str | None = None,
+        event_time: datetime | str | None = None,
+        metadata: dict[str, JsonValue] | None = None,
+        instructions: ExtractionInstructions | Mapping[str, Any] | None = None,
+        prompts: ExtractionPrompts | Mapping[str, Any] | None = None,
+        schema: Schema | Mapping[str, Any] | None = None,
+        schema_mode: SchemaMode | None = None,
+        resolver: EntityResolver | ResolverMode | None = None,
+        contradiction: ContradictionMode | None = None,
+        replace_source: bool = False,
+        chunking: Chunking = "tokens",
+        facts: Extraction | Mapping[str, Any] | None = None,
+        restated: bool = False,
+    ) -> InsertResult:
+        """Validate, extract, and write one text, as insert.text does inside its span.
+
+        @param text (str): the text.
+        @param restated (bool): the text restates its whole source, so replace_source retires what it no longer
+            yields even when the text is unchanged; every other parameter is insert.text's.
+        @return (InsertResult): what was inserted.
+        """
         if resolver is not None:
             self._c._resolver_for(resolver)
         if not isinstance(text, str):
@@ -128,6 +171,7 @@ class Insert:
         event_time = parse_time(event_time, "event_time")
         if not text.strip():
             raise ValidationError("text cannot be empty or whitespace")
+        await self._c._ensure_ready()
         active_schema = as_schema(schema)
         require_schema_for_mode(
             self._c._schema_mode if schema_mode is None else schema_mode,
@@ -170,6 +214,7 @@ class Insert:
                     message="instructions and prompts apply only to LLM extraction, and no LLM is configured",
                 )
             )
+        tier = self._tier(extractor)
         return await self._c._apply_facts(
             facts,
             source_id=source_id,
@@ -183,16 +228,22 @@ class Insert:
             resolver=resolver,
             contradiction=contradiction,
             extracted=True,
-            extraction=(
-                "custom"
-                if self._c._extractor is not None
-                else "llm"
-                if isinstance(extractor, LLMExtractor)
-                else getattr(extractor, "tier", "custom")
-            ),
+            extraction=tier,
             replace_source=replace_source,
+            restated=restated,
             chunking=chunking,
+            fingerprint=_fingerprint(extractor, tier, chunking),
         )
+
+    def _tier(self, extractor: Any) -> str:
+        """Name the extraction tier an extractor runs: custom for a caller's own, llm, or the NER engine.
+
+        @param extractor (Any): the extractor of the insert.
+        @return (str): the tier.
+        """
+        if self._c._extractor is not None:
+            return "custom"
+        return "llm" if isinstance(extractor, LLMExtractor) else getattr(extractor, "tier", "custom")
 
     @traced_method("selfgraph.insert.sync", sync_attributes)
     async def sync(
@@ -200,6 +251,7 @@ class Insert:
         sources: Mapping[str, str | None],
         *,
         remove_missing: bool = False,
+        folder: str | None = None,
         instructions: ExtractionInstructions | Mapping[str, Any] | None = None,
         prompts: ExtractionPrompts | Mapping[str, Any] | None = None,
         schema: Schema | Mapping[str, Any] | None = None,
@@ -207,17 +259,24 @@ class Insert:
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
         chunking: Chunking = "tokens",
+        force: bool = False,
         **options: Unpack[_NoOptions],
     ) -> SyncResult:
-        """Sync a set of text sources into the graph, extracting only the sources whose text changed.
+        """Sync a set of text sources into the graph, extracting only the sources whose text or extraction changed.
 
-        A source whose only current version already has this exact text is unchanged and costs no extraction and no
-        write. Any other source goes through insert.text with replace_source. With remove_missing, every other source
-        in the namespace is retired as replace_source would retire it (invalidated_at set, nothing deleted).
+        A source whose only current version already has this exact text, extracted with the same extraction settings
+        (extractor, model, prompts, instructions, schema, and chunking), is unchanged and costs no extraction and no
+        write, unless a chunk of that version failed extraction and marked it incomplete. Any other source goes through
+        insert.text with replace_source; one whose text is unchanged restates the source, so what the new extraction no
+        longer yields is retired. An empty text, or one of only whitespace, retires its source as replace_source would
+        retire it (invalidated_at set, nothing deleted). With remove_missing, every other source an earlier sync with
+        the same folder wrote is retired the same way. A source that raises is reported as failed with a
+        source_failed warning, the rest still run, and remove_missing then retires nothing.
 
         Args:
-            sources: each source id with its full text; None leaves that source as it is.
-            remove_missing: retire the namespace's sources that sources does not name.
+            sources: each source id with its full text, empty to retire it; None leaves that source as it is.
+            remove_missing: retire the sources an earlier sync with the same folder wrote that sources does not name.
+            folder: the folder the sources come from, which scopes remove_missing; None is a folder of its own.
             instructions: Domain guidance for extraction, defaulting to the graph's guidance.
             prompts: Extraction template overrides, defaulting to the graph's templates.
             schema: The schema for this call, defaulting to the graph's schema.
@@ -225,6 +284,7 @@ class Insert:
             resolver: Entity matching policy, defaulting to the graph's policy.
             contradiction: Conflict handling policy, defaulting to the graph's policy.
             chunking: how a changed source is chunked, as insert.text takes it.
+            force: extract every given source again, even when its text and extraction settings are unchanged.
 
         Returns:
             each source's status with its insert result or source diff, and every warning.
@@ -234,6 +294,7 @@ class Insert:
             options,
             [
                 "remove_missing",
+                "folder",
                 "instructions",
                 "prompts",
                 "schema",
@@ -241,16 +302,24 @@ class Insert:
                 "resolver",
                 "contradiction",
                 "chunking",
+                "force",
             ],
         )
         if not isinstance(sources, Mapping):
             raise ValidationError(f"sources must be a mapping of source id to text, got {type_name(sources)}")
         _require_bool("remove_missing", remove_missing)
+        if folder is not None:
+            _require_str("folder", folder)
+        _require_bool("force", force)
         require_chunking(chunking)
         for source_id, text in sources.items():
             _require_str("source_id", source_id)
-            if text is not None and (not isinstance(text, str) or _unstorable(text) or not text.strip()):
-                raise ValidationError(f"sources[{source_id!r}] must be non-empty text without NUL characters")
+            if text is not None and (not isinstance(text, str) or _unstorable(text)):
+                raise ValidationError(f"sources[{source_id!r}] must be text without NUL characters")
+        instructions = as_input(ExtractionInstructions, instructions, "instructions")
+        prompts = as_input(ExtractionPrompts, prompts, "prompts")
+        extractor = self._c._build_extractor(instructions, prompts, schema=as_schema(schema), chunking=chunking)
+        fingerprint = _fingerprint(extractor, self._tier(extractor), chunking)
         ns = self._c.namespace
         synced: list[SyncedSource] = []
         warnings: list[InsertWarning] = []
@@ -258,23 +327,37 @@ class Insert:
             text = sources[source_id]
             if text is None:
                 continue
+            if not text.strip():
+                await self._remove(source_id, synced, warnings)
+                continue
             version = source_version_id(source_id, content_hash(text.encode("utf-8")))
-            current = await _ops.current_versions(await self._c._reader(), ns, source_id)
-            if current == [version]:
+            reader = await self._c._reader()
+            current = await _ops.current_versions(reader, ns, source_id)
+            stored = await reader.get_node(ns, L_SOURCE_VERSION, version) or {}
+            same = current == [version]
+            fresh = not stored.get("incomplete") and stored.get("extraction_fingerprint") == fingerprint
+            if same and fresh and not force:
                 synced.append(SyncedSource(source_id=source_id, status="unchanged", source_version=version))
                 continue
-            result = await self.text(
-                text,
-                source_id=source_id,
-                instructions=instructions,
-                prompts=prompts,
-                schema=schema,
-                schema_mode=schema_mode,
-                resolver=resolver,
-                contradiction=contradiction,
-                replace_source=True,
-                chunking=chunking,
-            )
+            try:
+                result = await self._text(
+                    text,
+                    source_id=source_id,
+                    instructions=instructions,
+                    prompts=prompts,
+                    schema=schema,
+                    schema_mode=schema_mode,
+                    resolver=resolver,
+                    contradiction=contradiction,
+                    replace_source=True,
+                    chunking=chunking,
+                    restated=same,
+                )
+            except Exception as exc:  # noqa: BLE001
+                synced.append(SyncedSource(source_id=source_id, status="failed"))
+                message = f"{source_id} failed: {summarize_error(exc)}"
+                warnings.append(InsertWarning(code="source_failed", message=message, source_id=source_id))
+                continue
             status = "updated" if current else "added"
             synced.append(
                 SyncedSource(
@@ -286,19 +369,31 @@ class Insert:
                 )
             )
             warnings.extend(result.warnings)
-        if remove_missing:
-            for source_id in await _ops.source_ids(await self._c._reader(), ns):
-                if source_id in sources:
-                    continue
-                at = now()
-                removed = await self._c._in_tx(partial(_ops.remove_source, ns=ns, source_id=source_id, at=at, known=at))
-                if removed is None:
-                    continue
-                retired, notes = removed
-                diff = SourceDiff(retired=retired)
-                synced.append(SyncedSource(source_id=source_id, status="removed", source_diff=diff))
-                warnings.extend(w.model_copy(update={"source_id": source_id}) for w in notes)
+        key = folder or ""
+        for source in [s for s in synced if s.status != "removed"]:
+            await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_id=source.source_id, folder=key))
+        if remove_missing and not any(s.status == "failed" for s in synced):
+            for source_id in await _ops.source_ids(await self._c._reader(), ns, key):
+                if source_id not in sources:
+                    await self._remove(source_id, synced, warnings)
         return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
+
+    async def _remove(self, source_id: str, synced: list[SyncedSource], warnings: list[InsertWarning]) -> None:
+        """Retire a source as replace_source would, with a removed status and its warnings when a version was current.
+
+        @param source_id (str): the source id.
+        @param synced (list[SyncedSource]): the sync's statuses, appended to.
+        @param warnings (list[InsertWarning]): the sync's warnings, appended to.
+        @return (None): nothing.
+        """
+        at = now()
+        ns = self._c.namespace
+        removed = await self._c._in_tx(partial(_ops.remove_source, ns=ns, source_id=source_id, at=at, known=at))
+        if removed is None:
+            return
+        retired, notes = removed
+        synced.append(SyncedSource(source_id=source_id, status="removed", source_diff=SourceDiff(retired=retired)))
+        warnings.extend(w.model_copy(update={"source_id": source_id}) for w in notes)
 
     @traced_method("selfgraph.insert.facts", insert_attributes)
     async def facts(
@@ -365,6 +460,20 @@ class Insert:
 
     upsert_text = text
     upsert_facts = facts
+
+
+def _fingerprint(extractor: Any, tier: str, chunking: Chunking) -> str:
+    """Digest the extraction settings that decide what a source yields, so a change to them reads as a change.
+
+    @param extractor (Any): the extractor of the insert.
+    @param tier (str): the extraction tier it runs.
+    @param chunking (Chunking): how the text is chunked.
+    @return (str): the digest.
+    """
+    settings: dict[str, Any] = {"chunking": chunking, "extraction": tier}
+    if isinstance(extractor, LLMExtractor):
+        settings["passes"] = extractor.settings()
+    return content_hash(json.dumps(settings, sort_keys=True).encode("utf-8"))
 
 
 def _inherit_source(facts: Any, source_id: str | None) -> Any:

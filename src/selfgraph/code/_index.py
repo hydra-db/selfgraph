@@ -30,7 +30,7 @@ from ..retrieval import followed
 from ..retrieval import impact as _impact
 from ._facts import assign_ids, file_facts
 from ._files import check_limits, check_roots, walk
-from ._languages import LANGUAGES
+from ._languages import LANGUAGES, language_for
 from ._model import FileModel, ProjectModel, ResolvedEdge, SourceFile
 from ._parse import available, parse_file
 from ._remote import prepared_roots
@@ -44,6 +44,7 @@ __all__ = ["Code", "PARSE_WORKERS"]
 PARSE_WORKERS = max(1, min(4, os.cpu_count() or 1))
 IMPACT_TYPES = ("CALLS", "CONSTRUCTS")
 _CONFIG_BYTES = 262_144
+_KEPT_SKIPS = frozenset({"not_selected", "no_grammar", "grammar_missing"})
 
 
 def _strings(name: str, value: Any) -> list[str] | None:
@@ -139,7 +140,8 @@ class Code:
             for every language with an installed grammar.
         @param ignore (Sequence[str] | None): extra ignore patterns in .gitignore syntax, applied at each root.
         @param limits (CodeLimits | Mapping[str, Any] | None): bounds on files, bytes, entries, entities, and relations.
-        @param remove_missing (bool): retire the files indexed before that this run did not index.
+        @param remove_missing (bool): retire the files indexed before that this run did not index, except the ones
+            skipped for their language or grammar.
         @param ref (str | None): the branch, tag or commit to fetch for remote roots.
         @return (CodeIndexResult): each file's status, the skipped files with reasons, the notices, and the warnings.
         """
@@ -215,9 +217,22 @@ class Code:
                 )
         files, warnings = await self._write(facts)
         if remove_missing:
-            removed, notes = await self._remove({model.source.source_id for model in models})
+            kept = {model.source.source_id for model in models} | {s.path for s in skipped if s.reason in _KEPT_SKIPS}
+            removed, notes = await self._remove(kept)
             files.extend(removed)
             warnings.extend(notes)
+        missing = sorted(
+            {language_for(s.path.rpartition("/")[2])["name"] for s in skipped if s.reason == "grammar_missing"}
+        )
+        if missing and not models:
+            warnings.append(
+                InsertWarning(
+                    code="grammar_missing",
+                    message=f"no file was parsed because no grammar is installed for {', '.join(missing)}; install "
+                    'them with pip install "selfgraph[code]" in Python, or npm install web-tree-sitter and the '
+                    "grammar packages of your languages in TypeScript",
+                )
+            )
         return CodeIndexResult(
             roots=[remote.get(path, path) for path in real],
             files=sorted(files, key=lambda f: f.path),
@@ -253,6 +268,7 @@ class Code:
         entity_id = canonical_entity_id(entity_id)
         if direction not in ("in", "out"):
             raise ValidationError(f"direction must be one of in, out, got {direction!r}", field="direction")
+        await self._c._ensure_ready()
         follow = followed(direction, list(IMPACT_TYPES) if types is None else types, self._c.schema)
         if max_depth is not None:
             _ops._require_int("max_depth", max_depth)
@@ -323,9 +339,9 @@ class Code:
         return files, warnings
 
     async def _remove(self, kept: set[str]) -> tuple[list[CodeFile], list[InsertWarning]]:
-        """Retire the sources of indexed files that this run did not index.
+        """Retire the sources of indexed files that this run did not index or keep.
 
-        @param kept (set[str]): the source ids this run indexed.
+        @param kept (set[str]): the source ids this run indexed or skipped for their language or grammar.
         @return (tuple[list[CodeFile], list[InsertWarning]]): a removed status per retired file, and the warnings.
         """
         reader = await self._c._reader()

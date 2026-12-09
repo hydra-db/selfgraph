@@ -96,8 +96,8 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
         evidence: the numbered RetrievalResult, its JSON, or its evidence list.
 
     Returns:
-        ok, the cited numbers not in the evidence, the sentences with no citation, and the cited
-        sentences with numbers or names that none of their cited records hold.
+        ok (False for an answer with no words), the cited numbers not in the evidence, the sentences with no
+        citation, and the cited sentences with numbers or names that none of their cited records hold.
     """
     if not isinstance(answer, str):
         raise ValidationError(f"answer must be a string, got {type_name(answer)}", field="answer")
@@ -105,11 +105,13 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
     unknown: set[int] = set()
     uncited: list[str] = []
     unsupported: list[UnsupportedSentence] = []
+    answered = False
     for sentence in _sentences(answer):
         cited = sorted({int(n) for marker in _MARKERS.findall(sentence) for n in re.findall("[0-9]+", marker)})
         unknown.update(n for n in cited if n not in texts)
         if not _word_runs(_MARKERS.sub(" ", sentence)):
             continue
+        answered = True
         if not cited:
             uncited.append(sentence)
             continue
@@ -118,5 +120,8 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
         if missing:
             unsupported.append(UnsupportedSentence(sentence=sentence, cited=cited, missing=missing))
     return CitationReport(
-        ok=not (unknown or uncited or unsupported), unknown=sorted(unknown), uncited=uncited, unsupported=unsupported
+        ok=answered and not (unknown or uncited or unsupported),
+        unknown=sorted(unknown),
+        uncited=uncited,
+        unsupported=unsupported,
     )

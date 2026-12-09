@@ -236,7 +236,7 @@ async function resolveModel(
   const prefix = `${config.provider}/`;
   const modelId = config.model.startsWith(prefix) ? config.model.slice(prefix.length) : config.model;
   const settings: Record<string, unknown> = { fetch: recordingFetch(record) };
-  if (config.api_key != null) settings.apiKey = config.api_key;
+  if (config.api_key != null) settings.apiKey = config.api_key.getSecretValue();
   else if (provider === "google" || provider === "gemini") {
     const fallback = GOOGLE_KEY_ENV.map((name) => process.env[name]).find(Boolean);
     if (fallback) settings.apiKey = fallback;
@@ -350,6 +350,17 @@ class AISDKClient implements LLMClient {
   }
 
   /**
+   * The provider and model this client calls, which the extraction fingerprint records.
+   *
+   * @return (string): the provider/model id.
+   */
+  get model_id(): string {
+    if (!("config" in this.source)) return `${this.source.provider}/${this.source.modelId}`;
+    const { provider, model } = this.source.config;
+    return model.toLowerCase().startsWith(`${provider.toLowerCase()}/`) ? model : `${provider}/${model}`;
+  }
+
+  /**
    * The configured base_url, for masking it out of a provider's error text.
    *
    * @return (string | null): the base_url, or null when none is set or the client wraps a prebuilt model.
@@ -456,6 +467,7 @@ export function buildEmbedder(model: EmbedderArg): Embedder {
   const config = checkLlmConfig(typeof model === "string" ? modelShorthand(model) : (model as LLMConfig));
   const embedding = new Lazy(() => resolveModel(config, () => undefined, true));
   return {
+    model: config.model,
     async embed(texts: string[]): Promise<number[][]> {
       const { embedMany } = await loadOptional<{
         embedMany: (options: Record<string, unknown>) => Promise<{ embeddings: number[][] }>;

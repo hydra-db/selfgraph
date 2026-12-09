@@ -419,16 +419,17 @@ def test_reinserting_the_same_text_keeps_the_version_as_first_stored():
     assert "SOURCE | Ann joined Acme." in lines(g, utc(2021))
 
 
-def test_known_at_quotes_a_passage_only_once_its_evidence_was_recorded():
+def test_known_at_quotes_an_entity_passage_once_its_evidence_was_recorded_and_a_text_match_once_stored():
     names = Names()
     g = fresh_graph("asof", extractor=names)
-    run(g.entities.create("Bob", "Person"))
+    bob = run(g.entities.create("Bob", "Person")).id
     run(g.insert.text("Ann met Bob.", source_id="note"))
     learned = instant()
     names.names = ["Ann", "Bob"]
     run(g.insert.text("Ann met Bob.", source_id="note"))
-    assert "Ann met Bob." in run(g.retrieve("Bob")).context
-    assert "Ann met Bob." not in run(g.retrieve("Bob", known_at=learned)).context
+    assert "Ann met Bob." in run(g.retrieve(entity_ids=[bob])).context
+    assert "Ann met Bob." not in run(g.retrieve(entity_ids=[bob], known_at=learned)).context
+    assert "Ann met Bob." in run(g.retrieve("Bob", known_at=learned)).context
 
 
 def test_known_at_keeps_the_retirement_a_late_middle_fact_corrected():
@@ -522,3 +523,30 @@ def test_from_iso_reads_stored_times_with_the_parse_time_grammar():
     assert from_iso("2024-01-01T00:00:59.1Z") == datetime(2024, 1, 1, 0, 0, 59, 100000, tzinfo=timezone.utc)
     assert from_iso("2024-01-01T00:00:00") == utc(2024)
     assert from_iso("2024-01-01 05:30+05:30") == utc(2024)
+
+
+def test_entity_property_edits_read_as_of_and_known_at():
+    g = fresh_graph("asof")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "Engineer"}}]}))
+    first = instant()
+    run(g.entities.update("person:ann", properties={"title": "CTO"}))
+    second = instant()
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "CEO"}}]}))
+    third = instant()
+    run(g.maintenance.migrate_attributes("Person", "rename", from_key="title", to_key="role", dry_run=False))
+    run(g.maintenance.decay(dry_run=False))
+    run(g.maintenance.rename_type("Person", "Human", dry_run=False))
+
+    def props(**at):
+        result = run(g.retrieve("Ann", **at))
+        assert result.seeds[0].entity.properties == result.subgraph.entities[0].properties
+        return result.subgraph.entities[0].properties
+
+    assert props(as_of=first) == {"title": "Engineer"}
+    assert props(as_of=second) == {"title": "CTO"}
+    assert "Ann [Human] {title=CTO}" in run(g.retrieve("Ann", as_of=second)).context
+    assert props(as_of=third) == {"title": "CEO"}
+    assert props() == {"role": "CEO"}
+    assert props(as_of=third, known_at=first) == {"title": "Engineer"}
+    assert run(g.neighbors("human:ann", as_of=first)).start.properties == {"title": "Engineer"}
+    assert run(g.search("Ann", as_of=second)).hits[0].entity.properties == {"title": "CTO"}

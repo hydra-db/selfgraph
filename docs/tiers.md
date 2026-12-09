@@ -48,9 +48,11 @@ never raises. The CLI and the MCP server run them at startup and exit with code 
 ## Rules
 
 **No silent escalation.** Passing `llm=` makes the LLM tiers available. It does
-not switch them on. The one exception is extraction: `insert.text` uses the LLM
-when one is passed, at any level. Pass `extraction="regex"` or `"spacy"` to keep
-it off.
+not switch them on. Passing `provider=` makes its reranker available the same
+way: retrieval calls `provider.rerank` only where reranking would otherwise run
+`embeddings`, such as `level="max"`. The one exception is extraction:
+`insert.text` uses the LLM when one is passed, at any level. Pass
+`extraction="regex"` or `"spacy"` to keep it off.
 
 **Cascade.** A higher tier runs the lower ones first and takes only what they
 could not decide. The `llm` resolver asks the model only about names in a middle
@@ -126,11 +128,12 @@ balanced ceiling, even when a per-call option asks for its model-backed tier.
 | `entities`, `relations`, `preferences`, `decisions` | One per chunk per enabled pass. Disabling two yields two calls per chunk. At the default concurrency of four, two enabled passes allow up to eight calls in flight. |
 | `resolution` | At most three per candidate by default, only for unresolved matches in the similarity band. An explicit resolver can set `max_questions`. |
 | `contradiction` | At most one per new or changed relation with eligible rivals, and zero for unchanged relations. |
-| `seeds` | One query embedding plus batches of up to 64 stale or uncached entity texts per scanned page. |
+| `seeds` | One query embedding plus batches of up to 64 entity texts with no stored vector for the current text and model per scanned page. |
 | `rerank` | One query embedding plus batches of up to 64 candidate context records whenever embedding reranking runs. |
 
-These counts apply per SDK attempt. The underlying libraries may retry
-requests or split an embedding batch to meet a provider's limit.
+These counts apply per SDK attempt. An LLM call that gets a 408, 409, 429 or
+5xx response is retried up to `max_retries` times, and the underlying libraries
+may split an embedding batch to meet a provider's limit.
 
 ## Which tier ran
 

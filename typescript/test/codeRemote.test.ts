@@ -1,13 +1,24 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { withRoots } from "../src/code/remote.js";
 import { callTool, close, configure } from "../src/mcp.js";
-import { codeRoots, DEFAULT_SETTINGS } from "../src/runtime.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
+import { codeRoots, DEFAULT_SETTINGS, settingsFromEnv } from "../src/runtime.js";
+import {
+  buildCli,
+  CLI,
+  forEachStore,
+  freshGraphs,
+  runCli,
+  type StoreSpec,
+  tempDir,
+  tempKuzu,
+  uniqueNs,
+} from "./helpers.js";
 
 vi.mock("node:fs/promises", { spy: true });
 
@@ -196,6 +207,117 @@ function suite(spec: StoreSpec): void {
     expect(codeRoots([url])).toEqual([pathToFileURL(realpathSync(root)).href]);
     expect(() => codeRoots([".."])).toThrow();
     expect(codeRoots([url], "sync_folder")).not.toEqual([url]);
+  });
+
+  it("times out a fetch from a host that accepts and never replies", async () => {
+    const held: Socket[] = [];
+    const server = createServer((socket) => held.push(socket));
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as { port: number };
+    const started = Date.now();
+    try {
+      await expect(withRoots([`http://127.0.0.1:${port}/sample.git`], null, async () => 0, 1)).rejects.toMatchObject({
+        code: "invalid_argument",
+        field: "roots",
+        message:
+          "cannot fetch remote code root: git did not finish within 1 seconds; check that the host is reachable " +
+          "and serves the repository",
+      });
+      expect(Date.now() - started).toBeLessThan(15_000);
+    } finally {
+      for (const socket of held) socket.destroy();
+      await new Promise((done) => server.close(done));
+    }
+  });
+
+  it("refuses remote MCP index_code URLs unless the server opts in", async () => {
+    const closed = createServer();
+    await new Promise<void>((done) => closed.listen(0, "127.0.0.1", done));
+    const { port } = closed.address() as { port: number };
+    await new Promise((done) => closed.close(done));
+    const remote = [`http://127.0.0.1:${port}/sample.git`, "git@127.0.0.1:team/sample.git"];
+    const shown = [`'${remote[0]}'`, "'***@127.0.0.1:team/sample.git'"];
+    await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("remote_optin") });
+    const created = vi.mocked(fsPromises.mkdtemp);
+    created.mockClear();
+    try {
+      for (const [index, path] of remote.entries()) {
+        const result = await callTool("index_code", { paths: [path] });
+        expect(result.isError).toBe(true);
+        expect(result.result).toMatchObject({
+          code: "remote_code_disabled",
+          field: "paths",
+          error: `index_code fetches remote git URLs only when the server is started with --allow-remote-code; ${shown[index]} is a remote URL`,
+        });
+      }
+      expect(created).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+    for (const allowed of [true, "1"]) {
+      await configure({
+        ...DEFAULT_SETTINGS,
+        store: "kuzu",
+        uri,
+        namespace: uniqueNs("remote_optin"),
+        allow_remote_code: allowed,
+      });
+      try {
+        const result = await callTool("index_code", { paths: [remote[0]!] });
+        expect(result.isError).toBe(true);
+        expect(result.result).toMatchObject({ code: "invalid_argument", field: "roots" });
+        expect((result.result as { error: string }).error).toContain("cannot fetch remote code root");
+      } finally {
+        await close();
+      }
+    }
+  });
+
+  it("reads the allow_remote_code setting from the CLI flag and the environment", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+    const closed = createServer();
+    await new Promise<void>((done) => closed.listen(0, "127.0.0.1", done));
+    const { port } = closed.address() as { port: number };
+    await new Promise((done) => closed.close(done));
+    const codes: unknown[] = [];
+    for (const flags of [[], ["--allow-remote-code"]]) {
+      const client = new Client({ name: "test", version: "0" });
+      const args = [
+        CLI,
+        "--store",
+        "kuzu",
+        "--uri",
+        tempKuzu("sg-remote-optin-cli-"),
+        "mcp",
+        "--tools",
+        "all",
+        ...flags,
+      ];
+      const env = { ...process.env, SELFGRAPH_ALLOW_REMOTE_CODE: "" } as Record<string, string>;
+      await client.connect(new StdioClientTransport({ command: process.execPath, args, cwd: dirname(root), env }));
+      try {
+        const result = await client.callTool({
+          name: "index_code",
+          arguments: { paths: [`http://127.0.0.1:${port}/sample.git`] },
+        });
+        codes.push((result.structuredContent as { code?: string } | undefined)?.code);
+      } finally {
+        await client.close();
+      }
+    }
+    expect(codes).toEqual(["remote_code_disabled", "invalid_argument"]);
+    const bad = runCli(["--store", "kuzu", "--uri", uri, "mcp"], {
+      env: { SELFGRAPH_ALLOW_REMOTE_CODE: "maybe" },
+    });
+    expect(bad.code).toBe(2);
+    expect(bad.err).toContain("allow_remote_code must be true or false");
+    vi.stubEnv("SELFGRAPH_ALLOW_REMOTE_CODE", "yes");
+    try {
+      expect(settingsFromEnv().allow_remote_code).toBe("yes");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("rejects refs for local roots and invalid refs", async () => {

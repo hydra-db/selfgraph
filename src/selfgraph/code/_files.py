@@ -40,6 +40,7 @@ SKIPPED_NAMES = frozenset(
     }
 )
 IGNORE_FILES = (".gitignore", ".selfgraphignore")
+_NESTED_CONFIGS = {"go.mod": "go", "Cargo.toml": "rust"}
 _GENERATED = re.compile(r"(?:\.min\.[cm]?js|\.d\.[cm]?ts|\.generated\.[jt]sx?)$", re.IGNORECASE)
 _IGNORE_FILE_BYTES = 65_536
 _LIMIT_KEYS = tuple(CodeLimits.model_fields)
@@ -232,6 +233,16 @@ def walk(
             if not stat.S_ISREG(info.st_mode):
                 continue
             source_id = prefix + child
+            reader = _NESTED_CONFIGS.get(name)
+            if rel and reader is not None and (languages is None or reader in languages):
+                out.notices.append(
+                    CodeNotice(
+                        path=source_id,
+                        code="nested_project_file",
+                        message=f"{name} is read only at the top of a root, so imports through it are not resolved; "
+                        f"index {prefix + rel} as a root of its own",
+                    )
+                )
             lang = language_for(name)
             if lang is None:
                 _skip(out, source_id, "unsupported", "no language is indexed for this file type")

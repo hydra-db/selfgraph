@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -11,14 +12,21 @@ import {
   splitScheme,
   ValidationError,
 } from "../errors.js";
-import { BLANK, blankLexicalTokens } from "../internal/cypherGuard.js";
+import {
+  BLANK,
+  blankLexicalTokens,
+  type CypherLimits,
+  cypherRowsError,
+  cypherTimeoutError,
+  timeoutMs,
+} from "../internal/cypherGuard.js";
 import { activeStores } from "../internal/execution.js";
 import { Lazy } from "../internal/lazy.js";
-import { loadOptional } from "../internal/optional.js";
+import { isMissing, loadOptional } from "../internal/optional.js";
 import { comparePy, pyJsonDumps, pyRepr, pyStr } from "../internal/py.js";
 import { L_ENTITY } from "../labels.js";
 import { type CypherResult, type CypherRow, checkResultDepth, type JsonValue } from "../models.js";
-import { batches } from "../ops.js";
+import { batches, PAGE } from "../ops.js";
 import {
   type CountEdgesOptions,
   DEFAULT_MATCH_LIMIT,
@@ -53,13 +61,19 @@ const SCHEMA = [
   "CREATE REL TABLE IF NOT EXISTS R(FROM N TO N, sid STRING, ns STRING, etype STRING, " +
     "is_current BOOLEAN, revision INT64, doc STRING)",
   "CREATE NODE TABLE IF NOT EXISTS K(pk STRING, ns STRING, key STRING, eid STRING, PRIMARY KEY(pk))",
+  "CREATE NODE TABLE IF NOT EXISTS E(pk STRING, src STRING, PRIMARY KEY(pk))",
 ];
+const EDGE_KEYS_DONE = "";
+const BACKFILL_EDGE_KEYS =
+  "MATCH (a:N)-[r:R]->(:N) WHERE r.sid IS NOT NULL AND r.ns IS NOT NULL " +
+  "WITH DISTINCT concat(r.ns, $sep, r.sid) AS k, a.pk AS src MERGE (e:E {pk: k}) ON CREATE SET e.src = src";
 const SEEK_BATCH = 256;
 
 interface KuzuQueryResult {
   getAll(): Promise<Array<Record<string, unknown>>>;
   getColumnNames(): Promise<string[]> | string[];
   getColumnDataTypes(): Promise<string[]> | string[];
+  getNumTuples(): number;
   close?(): void;
 }
 
@@ -76,6 +90,8 @@ interface KuzuConnection {
     params: Record<string, unknown>,
   ): Promise<KuzuQueryResult | KuzuQueryResult[]>;
   close?(): Promise<void> | void;
+  setQueryTimeout(timeoutInMs: number): void;
+  _connection?: { setQueryTimeout(timeoutInMs: number): void };
 }
 
 export interface KuzuStoreOptions {
@@ -124,6 +140,7 @@ const DATABASE_OPTIONS = new Map<string | symbol, KuzuDatabaseOptions>();
 const OPEN_STORES = new Map<string | symbol, number>();
 const WRITE_QUEUES = new Map<string | symbol, object>();
 const PATH_QUEUES = new Map<string | symbol, Promise<unknown>>();
+const OPENING = new Map<string | symbol, Promise<unknown>>();
 const MAX_SKIP = 10_000_000;
 const RECONNECT_EVERY = 500;
 const DEFAULT_CHECKPOINT_THRESHOLD = 16 * 1024 ** 2;
@@ -200,13 +217,23 @@ function requireTypedParams(params: Record<string, unknown> | null | undefined):
  * @param path (string): the path.
  * @return (string): the database path used to open and cache the store.
  */
-function databasePath(path: string): string {
+export function databasePath(path: string): string {
   if (path === "" || path === ":memory:") return path;
   return resolve(
     path === "~" || path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\"))
       ? join(homedir(), path.slice(1))
       : path,
   );
+}
+
+/**
+ * Report whether this process already holds the Kuzu database at a path.
+ *
+ * @param path (string): the database path.
+ * @return (boolean): true when a store in this process has it open.
+ */
+export function openHere(path: string): boolean {
+  return DATABASES.has(databasePath(path));
 }
 
 /**
@@ -224,6 +251,25 @@ const SCHEME_STORES: Record<string, string> = {
 };
 
 /**
+ * Create the directory a Kuzu database path sits in.
+ *
+ * @param path (string): the database path.
+ * @return (void): nothing; throws StoreError with code invalid_setting when the directory cannot be created.
+ */
+function makeParent(path: string): void {
+  const parent = dirname(path);
+  try {
+    mkdirSync(parent, { recursive: true });
+  } catch (exc) {
+    const reason = (exc as NodeJS.ErrnoException).code ?? (exc as Error).name;
+    throw new StoreError(
+      `could not open Kuzu database ${pyRepr(path)}: cannot create directory ${pyRepr(parent)} (${reason})`,
+      { code: "invalid_setting", field: "uri", cause: exc },
+    );
+  }
+}
+
+/**
  * Map a Kuzu error to a StoreError, adding what to do for the lock and mmap failures.
  *
  * @param exc (unknown): the Kuzu error.
@@ -239,6 +285,12 @@ export function kuzuError(exc: unknown, prefix: string): StoreError {
       `${prefix}: another process (an MCP server or script) has this Kuzu database open; Kuzu allows one process at a time`,
       { cause: exc, code: "store_locked" },
     );
+  }
+  if (detail.includes("Cannot execute write operations in a read-only database")) {
+    return new StoreError(`${prefix}: this Kuzu database is open read-only and refuses writes`, {
+      cause: exc,
+      code: "read_only_store",
+    });
   }
   let message = `${prefix}: ${detail}`;
   if (detail.includes("Buffer manager exception: Mmap for size")) {
@@ -279,6 +331,25 @@ function kuzuVersion(kuzu: KuzuModule): unknown {
   }
 }
 
+const MISSING_KUZU =
+  "the 'kuzu' package is required for KuzuStore; npm install kuzu, or add -p kuzu to the npx arguments";
+
+/**
+ * Load the kuzu package now and refuse a missing or old one, as the Python store does when it is constructed.
+ *
+ * @return (void): nothing; throws StoreError with code missing_package or outdated_package.
+ */
+function checkKuzuPackage(): void {
+  let kuzu: KuzuModule;
+  try {
+    kuzu = createRequire(import.meta.url)("kuzu") as KuzuModule;
+  } catch (exc) {
+    if (isMissing(exc, "kuzu")) throw new StoreError(MISSING_KUZU, { code: "missing_package", cause: exc });
+    throw exc;
+  }
+  checkKuzuVersion(kuzuVersion(kuzu));
+}
+
 const pk = (ns: string, id: string): string => `${ns}\x00${id}`;
 
 /**
@@ -299,7 +370,8 @@ function readable(rows: CypherRow[]): NodeRow[] {
 
 const jv = (value: unknown): string => pyJsonDumps(value, { ensureAscii: false, default: pyStr });
 
-const BY_SID = "MATCH (a:N)-[r:R]->(b:N) WHERE r.ns = $ns AND r.sid = $sid";
+const BY_SID = "MATCH (a:N {pk:$src})-[r:R]->(b:N) WHERE r.ns = $ns AND r.sid = $sid";
+const MERGE_EDGE_KEY = " WITH a, row, row.k AS k MERGE (e:E {pk: k}) SET e.src = a.pk";
 const UPSERT_NODES =
   "UNWIND $rows AS row WITH row, row.pk AS k MERGE (n:N {pk: k}) " +
   "SET n.id = row.id, n.ns = $ns, n.label = $label, n.doc = row.doc";
@@ -319,7 +391,14 @@ const MERGE_EDGES =
 const CREATE_EDGES =
   "CREATE (a)-[r:R {sid: CAST(row.sid AS STRING), ns: $ns, etype: row.et, is_current: CAST(row.isc AS BOOL), " +
   "revision: CAST(row.rev AS INT64), doc: row.doc}]->(b)";
-const WRITES = new Set([UPSERT_NODES, UPSERT_NEW_NODES, MERGE_KEYS, EDGE_ROWS + MERGE_EDGES, EDGE_ROWS + CREATE_EDGES]);
+const WRITES = new Set([
+  UPSERT_NODES,
+  UPSERT_NEW_NODES,
+  MERGE_KEYS,
+  EDGE_ROWS + MERGE_EDGES + MERGE_EDGE_KEY,
+  EDGE_ROWS + CREATE_EDGES + MERGE_EDGE_KEY,
+  EDGE_ROWS + CREATE_EDGES,
+]);
 const BOTH_WAYS = ["(x:N {pk:$pk})-[r:R]->(o:N)", "(o:N)-[r:R]->(x:N {pk:$pk})"];
 
 function intLiteral(n: number): number {
@@ -375,14 +454,11 @@ function whereDocAnyOf(
 
 export class KuzuStore extends AutoCommitStore implements GraphStore {
   readonly queryLabels: readonly string[] = ["N", "R"];
+  override readonly isolatesProcesses = true;
   private readonly path: string;
   private readonly cacheKey: string | symbol;
   private readonly conn = new Lazy<KuzuConnection>(async () => {
-    const mod = await loadOptional<KuzuModule & { default?: KuzuModule }>(
-      "kuzu",
-      "the 'kuzu' package is required for KuzuStore; npm install kuzu, or add -p kuzu to the npx arguments",
-      StoreError,
-    );
+    const mod = await loadOptional<KuzuModule & { default?: KuzuModule }>("kuzu", MISSING_KUZU, StoreError);
     const kuzu = mod.default ?? mod;
     checkKuzuVersion(kuzuVersion(kuzu));
     const o = this.options;
@@ -393,9 +469,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       read_only: o.read_only ?? false,
       max_db_size: o.max_db_size ?? MAX_DB_SIZE_DEFAULT,
     };
-    let db = DATABASES.get(this.cacheKey);
-    if (db === undefined) {
-      mkdirSync(dirname(this.path), { recursive: true });
+    const openDatabase = (): KuzuDatabase => {
       const checkpointThreshold =
         typeof this.cacheKey === "string" && options.buffer_pool_size > 0
           ? Math.min(
@@ -403,8 +477,9 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
               Math.max(1, Math.floor(options.buffer_pool_size / CHECKPOINT_POOL_DIVISOR)),
             )
           : -1;
+      let opened: KuzuDatabase;
       try {
-        db = new kuzu.Database(
+        opened = new kuzu.Database(
           this.path,
           options.buffer_pool_size,
           options.compression,
@@ -416,8 +491,15 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       } catch (exc) {
         throw kuzuError(exc, opening);
       }
-      DATABASES.set(this.cacheKey, db);
+      DATABASES.set(this.cacheKey, opened);
       DATABASE_OPTIONS.set(this.cacheKey, options);
+      return opened;
+    };
+    let db = DATABASES.get(this.cacheKey);
+    const created = db === undefined;
+    if (db === undefined) {
+      makeParent(this.path);
+      db = openDatabase();
     } else {
       const open = DATABASE_OPTIONS.get(this.cacheKey);
       const diffs = (Object.keys(options) as (keyof KuzuDatabaseOptions)[])
@@ -430,16 +512,37 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       }
     }
     OPEN_STORES.set(this.cacheKey, (OPEN_STORES.get(this.cacheKey) ?? 0) + 1);
-    this.connect = () => new kuzu.Connection(db);
-    try {
+    this.connect = () => new kuzu.Connection(db as KuzuDatabase);
+    const init = async (): Promise<KuzuConnection> => {
       const conn = this.connect();
       await conn.init().catch((exc) => {
         throw kuzuError(exc, opening);
       });
       return conn;
+    };
+    const connected = init().catch(async (exc: StoreError) => {
+      if (o.read_only !== undefined || exc.code !== "store_locked") throw exc;
+      if (created) {
+        await KuzuStore.closeCachedDatabase(this.cacheKey).catch(() => undefined);
+        options.read_only = true;
+        db = openDatabase();
+      } else {
+        await OPENING.get(this.cacheKey);
+        const current = DATABASES.get(this.cacheKey);
+        if (current === undefined || current === db) throw exc;
+        db = current;
+      }
+      return init();
+    });
+    const settled = connected.catch(() => undefined);
+    if (created) OPENING.set(this.cacheKey, settled);
+    try {
+      return await connected;
     } catch (exc) {
       await KuzuStore.releaseStore(this.cacheKey).catch(() => undefined);
       throw exc;
+    } finally {
+      if (OPENING.get(this.cacheKey) === settled) OPENING.delete(this.cacheKey);
     }
   });
   private connect!: () => KuzuConnection;
@@ -499,9 +602,26 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     }
     this.path = databasePath(path);
     this.cacheKey = this.path === "" || this.path === ":memory:" ? Symbol() : this.path;
+    checkKuzuPackage();
+    if (!DATABASES.has(this.cacheKey)) makeParent(this.path);
   }
 
-  private async exec(query: string, params?: Record<string, unknown> | null, raw = false): Promise<CypherResult> {
+  /**
+   * Run one statement on the shared connection, setting the query timeout for it alone and checking the row cap before any row is read.
+   *
+   * @param query (string): the statement.
+   * @param params (Record<string, unknown> | null): its parameters.
+   * @param raw (boolean): the statement is a caller's raw Cypher.
+   * @param limits (CypherLimits): timeout, the seconds it may run, and max_rows, the most rows it may return.
+   * @return (CypherResult): the rows.
+   */
+  private async exec(
+    query: string,
+    params?: Record<string, unknown> | null,
+    raw = false,
+    limits: CypherLimits = {},
+  ): Promise<CypherResult> {
+    const { timeout, max_rows } = limits;
     let conn = await this.conn.get();
     const box = activeStores.getStore()?.get(this);
     const pinned = this.leases > 0;
@@ -520,15 +640,28 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       this.leases += 1;
     }
     this.raw ||= raw;
-    const res =
-      params && Object.keys(params).length
-        ? await conn.execute(await conn.prepare(query), params)
-        : await conn.query(query);
+    let res: KuzuQueryResult | KuzuQueryResult[];
+    if (timeout != null) {
+      await conn.init();
+      conn.setQueryTimeout(timeoutMs(timeout));
+    }
+    try {
+      res =
+        params && Object.keys(params).length
+          ? await conn.execute(await conn.prepare(query), params)
+          : await conn.query(query);
+    } catch (exc) {
+      if (timeout != null && errorMessage(exc) === "Interrupted.") throw cypherTimeoutError(timeout, exc);
+      throw exc;
+    } finally {
+      if (timeout != null) conn._connection?.setQueryTimeout(0);
+    }
     if (Array.isArray(res)) {
       for (const r of res) r.close?.();
       throw new StoreError(MULTI_STATEMENT);
     }
     try {
+      if (max_rows != null && res.getNumTuples() > max_rows) throw cypherRowsError(max_rows);
       const columns = await res.getColumnNames();
       const types = await res.getColumnDataTypes();
       const all = await res.getAll();
@@ -570,10 +703,15 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     return (await now()) === first;
   }
 
-  override async runCypher(query: string, params?: Record<string, JsonValue> | null): Promise<CypherResult> {
+  override async runCypher(
+    query: string,
+    params?: Record<string, JsonValue> | null,
+    limits: CypherLimits = {},
+  ): Promise<CypherResult> {
     if (nonEmptyStatements(query) > 1) throw new StoreError(MULTI_STATEMENT);
     requireTypedParams(params);
-    return this._run(query, params, true);
+    await this.flushWrites();
+    return this.executeQuery(query, params, true, limits);
   }
 
   /**
@@ -596,10 +734,11 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     query: string,
     params?: Record<string, unknown> | null,
     raw = false,
+    limits: CypherLimits = {},
   ): Promise<CypherResult> {
     this.requireOpen();
     try {
-      return await this.onPath(() => this.exec(query, params, raw));
+      return await this.onPath(() => this.exec(query, params, raw, limits));
     } catch (exc) {
       if (exc instanceof SelfGraphError) throw exc;
       throw kuzuError(exc, "Kuzu query failed");
@@ -656,6 +795,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     await this.conn.get();
     if (DATABASE_OPTIONS.get(this.cacheKey)?.read_only) return;
     for (const stmt of SCHEMA) await this._run(stmt);
+    await this.backfillEdgeKeys();
     if (toCount((await this._run("MATCH (k:K) RETURN count(*) AS n")).rows)) return;
     let after = "";
     for (;;) {
@@ -670,6 +810,13 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
         await this.mergeKeys(ns, readable(page.rows.filter((r) => r.ns === ns)));
       }
     }
+  }
+
+  /** Write the missing edge keys of edges stored before the key table once, then a marker so later opens skip it. */
+  private async backfillEdgeKeys(): Promise<void> {
+    if ((await this._run("MATCH (e:E {pk:$pk}) RETURN e.pk AS pk", { pk: EDGE_KEYS_DONE })).rows.length) return;
+    await this._run(BACKFILL_EDGE_KEYS, { sep: "\x00" });
+    await this._run("MERGE (e:E {pk:$pk}) SET e.src = $pk", { pk: EDGE_KEYS_DONE });
   }
 
   /**
@@ -888,6 +1035,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
         f: pk(ns, fromId),
         t: pk(ns, toId),
         sid: props.id ?? null,
+        k: (props.id ?? null) === null ? null : pk(ns, String(props.id)),
         et: type,
         isc: props.is_current ?? null,
         rev: props.revision ?? null,
@@ -896,7 +1044,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       return [[row.sid === null, row.rev === null, row.isc === null], row] as const;
     });
     for (const [[noSid, noRev], batch] of writeBatches(keyed)) {
-      const write = noSid || noRev ? CREATE_EDGES : MERGE_EDGES;
+      const write = (noSid || noRev ? CREATE_EDGES : MERGE_EDGES) + (noSid ? "" : MERGE_EDGE_KEY);
       await this._run(EDGE_ROWS + write, { rows: batch, ns, fl: fromLabel, tl: toLabel });
     }
   }
@@ -995,6 +1143,52 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     return docs(res.rows);
   }
 
+  /**
+   * Yield every node of one label in id order, read by one query instead of one query per page.
+   *
+   * @param ns (string): the namespace.
+   * @param label (string): the node label.
+   * @param page (number): the most rows per page.
+   * @return (AsyncGenerator<Props[]>): each non-empty page of node properties.
+   */
+  async *iterNodes(ns: string, label: string, page = PAGE): AsyncGenerator<Props[]> {
+    const res = await this._run(
+      "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label " +
+        "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id",
+      { ns, label },
+    );
+    yield* batches(docs(res.rows), page);
+  }
+
+  /**
+   * Yield every edge between two labels in id order, read by one query instead of one query per page.
+   *
+   * @param ns (string): the namespace.
+   * @param options (Pick<MatchEdgesOptions, "from_label" | "to_label" | "current_only">): the labels, and true for current versions only.
+   * @param page (number): the most rows per page.
+   * @return (AsyncGenerator<EdgeRow[]>): each non-empty page of edge rows, ordered as matchEdges orders them.
+   */
+  async *iterEdges(
+    ns: string,
+    options: Pick<MatchEdgesOptions, "from_label" | "to_label" | "current_only">,
+    page = PAGE,
+  ): AsyncGenerator<EdgeRow[]> {
+    const where = ["r.ns = $ns", "a.label = $fl"];
+    const params: Props = { ns, fl: options.from_label };
+    if (options.to_label != null) {
+      where.push("b.label = $tl");
+      params.tl = options.to_label;
+    }
+    if (options.current_only) where.push("r.is_current = true");
+    const res = await this._run(
+      `MATCH (a:N)-[r:R]->(b:N) WHERE ${where.join(" AND ")} ` +
+        "RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, a.id AS fa, b.id AS tb, r.etype AS et " +
+        "ORDER BY r.sid, r.revision, a.id, b.id, r.etype",
+      params,
+    );
+    yield* batches(res.rows.map(edgeRow), page);
+  }
+
   async countNodesByNs(label: string): Promise<Map<string, number>> {
     const res = await this._run("MATCH (n:N) WHERE n.label = $label RETURN n.ns AS ns, count(*) AS n", { label });
     return countsByNs(res.rows);
@@ -1019,7 +1213,16 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
 
   async deleteNodes(ns: string, label: string, ids: readonly string[]): Promise<void> {
     if (!ids.length) return;
-    await this._run("MATCH (n:N) WHERE n.pk IN $pks DETACH DELETE n", { pks: ids.map((id) => pk(ns, id)) });
+    const pks = ids.map((id) => pk(ns, id));
+    const edges = await this._run(
+      "MATCH (n:N)-[r:R]-(:N) WHERE n.pk IN $pks AND r.sid IS NOT NULL RETURN DISTINCT r.sid AS sid",
+      { pks },
+    );
+    await this._run("MATCH (n:N) WHERE n.pk IN $pks DETACH DELETE n", { pks });
+    await this.dropEdgeKeys(
+      ns,
+      edges.rows.map((r) => r.sid as string),
+    );
     if (label === L_ENTITY) await this.dropKeys(ns, ids);
   }
 
@@ -1050,7 +1253,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     requireKeys(props);
     const sid = props.id ?? null;
     const rev = props.revision ?? null;
-    const params = {
+    const params: Props = {
       f: pk(ns, fromId),
       t: pk(ns, toId),
       sid,
@@ -1060,27 +1263,48 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       rev,
       doc: jv(props),
     };
-    const write =
+    let write =
       sid !== null && rev !== null
         ? "MERGE (a)-[r:R {sid:$sid, ns:$ns, revision:$rev}]->(b) SET r.etype=$et, r.is_current=$isc, r.doc=$doc"
         : "CREATE (a)-[r:R {sid:$sid, ns:$ns, etype:$et, is_current:$isc, revision:$rev, doc:$doc}]->(b)";
+    if (sid !== null) {
+      write += " WITH a MERGE (e:E {pk:$k}) SET e.src = a.pk";
+      params.k = pk(ns, String(sid));
+    }
     await this._run(`MATCH (a:N {pk:$f}), (b:N {pk:$t}) ${write}`, params);
     return true;
   }
 
+  /**
+   * Read an edge id's source node from the edge key table, so a by-id statement expands only that node.
+   *
+   * @param ns (string): namespace.
+   * @param id (string): edge id.
+   * @return (Promise<Props | null>): the parameters of a BY_SID statement, or null when no edge has that id.
+   */
+  private async bySid(ns: string, id: string): Promise<Props | null> {
+    const res = await this._run("MATCH (e:E {pk:$pk}) RETURN e.src AS src", { pk: pk(ns, id) });
+    const row = res.rows[0];
+    return row ? { ns, sid: id, src: row.src } : null;
+  }
+
   async getCurrentEdge(ns: string, id: string): Promise<EdgeRow | null> {
+    const params = await this.bySid(ns, id);
+    if (params === null) return null;
     const res = await this._run(
       `${BY_SID} AND r.is_current = true RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, a.id AS fa, b.id AS tb, r.etype AS et`,
-      { ns, sid: id },
+      params,
     );
     const row = res.rows[0];
     return row ? edgeRow(row) : null;
   }
 
   async listEdgeVersions(ns: string, id: string): Promise<EdgeRow[]> {
+    const params = await this.bySid(ns, id);
+    if (params === null) return [];
     const res = await this._run(
       `${BY_SID} RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, a.id AS fa, b.id AS tb, r.etype AS et, r.revision AS rev ORDER BY rev`,
-      { ns, sid: id },
+      params,
     );
     return res.rows.map(edgeRow);
   }
@@ -1125,9 +1349,10 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   async updateCurrentEdge(ns: string, id: string, props: Props): Promise<void> {
     requireKeys(props);
     const merged = await mergedCurrentEdge(this, ns, id, props);
-    if (merged === null) return;
+    const params = await this.bySid(ns, id);
+    if (merged === null || params === null) return;
     const assignments = ["r.doc = $doc"];
-    const params: Props = { ns, sid: id, doc: jv(merged) };
+    params.doc = jv(merged);
     for (const field of ["is_current", "revision"]) {
       if (Object.hasOwn(props, field)) {
         assignments.push(`r.${field} = $${field}`);
@@ -1137,14 +1362,12 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     await this._run(`${BY_SID} AND r.is_current = true SET ${assignments.join(", ")}`, params);
   }
 
-  private async countEdges(ns: string, id: string): Promise<number> {
-    const res = await this._run(`${BY_SID} RETURN count(*) AS n`, { ns, sid: id });
-    return toCount(res.rows);
-  }
-
   async deleteEdges(ns: string, id: string): Promise<number> {
-    const n = await this.countEdges(ns, id);
-    if (n) await this._run(`${BY_SID} DELETE r`, { ns, sid: id });
+    const params = await this.bySid(ns, id);
+    if (params === null) return 0;
+    const n = toCount((await this._run(`${BY_SID} RETURN count(*) AS n`, params)).rows);
+    if (n) await this._run(`${BY_SID} DELETE r`, params);
+    await this._run("MATCH (e:E {pk:$pk}) DELETE e", { pk: pk(ns, id) });
     return n;
   }
 
@@ -1240,9 +1463,28 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     return docs(res.rows);
   }
 
+  /**
+   * Delete the edge keys of deleted edges.
+   *
+   * @param ns (string): namespace.
+   * @param sids (readonly string[]): the deleted edge ids.
+   */
+  private async dropEdgeKeys(ns: string, sids: readonly string[]): Promise<void> {
+    const pks = [...new Set(sids)].sort(comparePy).map((sid) => pk(ns, sid));
+    if (pks.length) await this._run("MATCH (e:E) WHERE e.pk IN $pks DELETE e", { pks });
+  }
+
   async deleteEdgesTouchingByType(ns: string, _label: string, id: string, type: string): Promise<void> {
+    const params = { pk: pk(ns, id), ns, et: type };
+    const sids: string[] = [];
     for (const pattern of BOTH_WAYS) {
-      await this._run(`MATCH ${pattern} WHERE r.ns = $ns AND r.etype = $et DELETE r`, { pk: pk(ns, id), ns, et: type });
+      const res = await this._run(
+        `MATCH ${pattern} WHERE r.ns = $ns AND r.etype = $et AND r.sid IS NOT NULL RETURN DISTINCT r.sid AS sid`,
+        params,
+      );
+      sids.push(...res.rows.map((r) => r.sid as string));
+      await this._run(`MATCH ${pattern} WHERE r.ns = $ns AND r.etype = $et DELETE r`, params);
     }
+    await this.dropEdgeKeys(ns, sids);
   }
 }

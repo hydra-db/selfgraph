@@ -41,7 +41,7 @@ namespace.
 | `ref` | remote default branch | Branch, tag or commit for every remote root; rejected when all roots are local. |
 | `languages` | every language whose grammar is installed | Language ids to index, such as `["python", "typescript"]`. Files of other languages are skipped as `not_selected`. |
 | `ignore` | none | Extra patterns in `.gitignore` syntax, applied at each root after its `.gitignore` and `.selfgraphignore` files. |
-| `remove_missing` | `True` | Retire the files indexed before that this run did not index. See [Incremental runs](#incremental-runs). |
+| `remove_missing` | `True` | Retire the files indexed before that this run did not index, except the ones skipped for their language or grammar. See [Incremental runs](#incremental-runs). |
 | `limits` | `files` 5000, `file_bytes` 1 MiB, `total_bytes` 50 MiB, `entries` 200000, `entities` 200000, `relations` 500000 | Bounds on the run. Pass only the ones to change. A file over `file_bytes` is skipped; going over any other bound raises before anything is written. |
 
 ## Remote repositories
@@ -71,6 +71,13 @@ depth 1, and checks it out without submodules. This works for branch names, tags
 and commit SHAs. The temporary directory is removed after success or failure.
 The project is never run, built, or installed. Git must be installed; authentication
 uses the user's existing git configuration. There is no checkout cache.
+
+Git never prompts for credentials (`GIT_TERMINAL_PROMPT=0`). Each git command
+gets 300 seconds, and an HTTP fetch that moves under 1000 bytes a second for 60
+seconds stops. A command that runs out of time is killed with every helper it
+started, and the call raises `invalid_argument` with `field="roots"` and a message
+saying git did not finish in time. The MCP server fetches remote roots only when
+it is [started with the opt-in](mcp.md#indexing-code).
 
 Remote source paths always start with the last URL path segment without `.git`,
 so `app.git` produces `app/src/main.py` even for a single root. Result `roots`
@@ -163,7 +170,9 @@ An import that names a file inside the roots links the two files with `IMPORTS`,
 or `REEXPORTS` for a re-export, and `resolution` is `path`. The file is found the
 way the language finds it: Python reads leading dots and packages with their
 `__init__.py`, JavaScript and TypeScript try the usual extensions and `index`
-files.
+files. A plain Python import of a standard library module, such as `import json`,
+is looked up only at the top of the roots, never next to the importing file, so
+a sibling `json.py` inside a package does not capture it.
 
 A call is linked to a declaration only when the scopes around it determine the
 target: a plain name such as `helper()` resolves to the nearest declaration of
@@ -171,7 +180,8 @@ that name in an enclosing scope, and `resolution` is `scope`. When the nearest
 binding is an import, such as `from a import helper` or
 `import make, { Widget } from "./widget"`, the call follows it to the
 declaration that file binds at its top level, through re-exports and
-`export *`, and `resolution` is `import`. A name bound to a variable in a
+`export *`, and `resolution` is `import`. A Python decorator is a call too:
+`@logged` calls `logged` the way `@deco_arg(3)` calls `deco_arg`. A name bound to a variable in a
 nearer scope resolves only when every assignment to it there names the same
 declaration, as in `f = helper`. A parameter and a name neither declared nor
 imported stay call sites only. Every call keeps its `CALL_SITE` either way.
@@ -234,7 +244,9 @@ TypeScript and JavaScript, `paths` and `baseUrl` in a `tsconfig.json` or
 `jsconfig.json` map aliases such as `@lib/*`, and the `name` in a
 `package.json` maps that package to its `source`, `module`, or `main` file, so
 roots indexed together resolve across each other. These project files are
-read only at the top of each root, and never run.
+read only at the top of each root, and never run. A `go.mod` or `Cargo.toml`
+deeper in a root, as in a monorepo indexed from its top, is not read and gives a
+`nested_project_file` notice; index its folder as a root of its own.
 
 A plain name that no enclosing scope or import binds is looked up in the
 language's package, with `resolution` `scope`:
@@ -417,7 +429,8 @@ count characters in the file, so `text[start_offset:end_offset]` is the quote.
 The result lists every file with its `status` (`added`, `updated`, `unchanged`,
 or `removed`, see [Incremental runs](#incremental-runs)), `language`, `source_version`, `entities` and `relations`
 counts, and `source_diff`. `notices` lists syntax errors, declarations skipped
-because their name holds a control character, and unreadable ignore files,
+because their name holds a control character, unreadable ignore files, and
+nested `go.mod` and `Cargo.toml` files that resolution does not read,
 `ignored` counts the paths the ignore rules excluded, and `skipped` lists
 each file that was not indexed with its `reason`:
 
@@ -448,20 +461,25 @@ Run `graph.code.index` again after an edit and only what changed is written:
   it no longer states are retired.
 - A new file is `added`.
 - With `remove_missing` (the default), a file indexed before that this run did
-  not index, because it was deleted, renamed, or is now ignored or skipped, is
+  not index, because it was deleted, renamed, ignored, or skipped as
+  `too_large`, `binary`, `not_utf8`, `unreadable`, or `unparsable`, is
   `removed`: its source is retired like a replaced source with no facts. Its
-  entities stay, but no current relation reaches them through it.
+  entities stay, but no current relation reaches them through it, and `search`
+  and `retrieve` no longer seed from one that nothing else still states.
+- A file this run skipped as `not_selected`, `no_grammar`, or `grammar_missing`
+  keeps what an earlier run indexed for it, since its text was not read.
 
 A renamed file shows as `removed` under its old path and `added` under its new
 one. Nothing is deleted, so [`diff`](retrieval.md#changes-between-known-times)
 and `as_of` still show the old code. Pass `remove_missing=False` to index part of
-a codebase, such as one language, without retiring the rest.
+a codebase, such as one folder, without retiring the rest.
 
 From the command line, `selfgraph code index DIR --watch` indexes again each time
 a file changes ([CLI](cli.md#code-index)), and `selfgraph code hook install`
 writes git hooks that index again after each commit, merge, and checkout
 ([CLI](cli.md#code-hook-install)). The MCP `index_code` tool runs the same
-index on local directories inside the server's working directory or remote git URLs ([MCP](mcp.md#indexing-code)).
+index on local directories inside the server's working directory or, when the server is started with
+`--allow-remote-code`, remote git URLs ([MCP](mcp.md#indexing-code)).
 
 ## Several roots
 
@@ -485,7 +503,8 @@ Hidden files and folders, dependency and build folders such as `node_modules`,
 `vendor`, and `target`, and symbolic links are never read. Neither are paths
 matched by a `.gitignore` or `.selfgraphignore` file in a root or below it, or by
 the `ignore` option: the last matching pattern wins, `!` keeps a path again, and
-a file under an ignored directory cannot be kept again.
+a file under an ignored directory cannot be kept again. Patterns are matched without backtracking, so
+a long line of `*` wildcards costs time linear in the path length.
 
 ## Grammars
 
@@ -529,7 +548,10 @@ versions above, for example:
 npm install web-tree-sitter@0.25.10 tree-sitter-typescript@0.23.2 tree-sitter-javascript@0.25.0
 ```
 
-A missing grammar package skips its files as `grammar_missing`. Resolving
+A missing grammar package skips its files as `grammar_missing`. When no file is
+parsed because of that, the result also carries a
+[`grammar_missing`](errors.md#grammar_missing) warning with the install command.
+Resolving
 TypeScript and TSX also reads the scope queries the JavaScript grammar package
 ships, so install `tree-sitter-javascript` alongside `tree-sitter-typescript`;
 without it, TypeScript files are still indexed but fewer of their calls resolve.

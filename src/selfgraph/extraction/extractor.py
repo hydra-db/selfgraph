@@ -350,6 +350,21 @@ class LLMExtractor(_WarningSink):
             instruction = f"{instruction}\n\n{catalog}" if instruction else catalog
         return render(template, text=text, instructions=instruction, name=object_type)
 
+    def settings(self) -> dict[str, Any]:
+        """Describe what decides this extractor's output: each pass's model id and its prompts around the text.
+
+        @return (dict[str, Any]): each pass's model id and rendered prompts, or None for a disabled pass.
+        """
+        return {
+            kind: None
+            if model is None
+            else {
+                "model": model_id if isinstance(model_id := getattr(model, "model_id", None), str) else None,
+                "prompts": list(self._messages(kind, "")),
+            }
+            for kind, model in self._models.items()
+        }
+
     async def extract(self, document: ParsedDocument) -> Extraction:
         self._warnings = []
         chunks = chunk_by(document.text, self._chunking)

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import errno
+import functools
 import json
 import re
 import socket
 import unicodedata
+from pathlib import Path
 from typing import Any, Literal
 
 __all__ = [
@@ -36,12 +38,16 @@ ErrorCode = Literal[
     "unknown_reference",
     "relation_certified",
     "relation_invalidated",
+    "preference_invalidated",
     "merge_reverted",
     "invalid_cursor",
     "invalid_resolver_decision",
     "read_only_query",
+    "remote_code_disabled",
     "cypher_query_limit",
+    "cypher_run_limit",
     "scan_too_large",
+    "delete_limit",
     "missing_package",
     "outdated_package",
     "not_found",
@@ -58,6 +64,7 @@ ErrorCode = Literal[
     "store_closed",
     "store_unreachable",
     "store_locked",
+    "store_migration_required",
     "store_auth_failed",
     "unsupported_store_version",
     "database_not_found",
@@ -73,8 +80,7 @@ ErrorCode = Literal[
 HINTS: dict[ErrorCode, str] = {
     "invalid_argument": (
         "An argument, input field, or option has an invalid value. Use the message and `field` to locate it "
-        "and supply the required type, format, or range; for times, use an ISO 8601 value such as "
-        "`2024-01-02T03:04:05Z` within years 1 to 9999."
+        "and supply the required type, format, or range."
     ),
     "unknown_key": (
         "The call does not accept the key or option named in the message. Rename it to the `did you mean` "
@@ -100,7 +106,8 @@ HINTS: dict[ErrorCode, str] = {
     ),
     "schema_required": (
         "Strict schema mode, exporting the schema, or suggesting what it lacks needs a schema. Pass one: the "
-        "`schema` option, or `--schema`. Do not switch to schema mode `warn` unless the user asks."
+        "`schema` option, `--schema`, or a schema stored in the namespace. Do not switch to schema mode `warn` "
+        "unless the user asks."
     ),
     "schema_violation": (
         "The write contains facts that do not match the strict schema. Correct the types, properties, "
@@ -130,6 +137,10 @@ HINTS: dict[ErrorCode, str] = {
         "The relation was invalidated (superseded or retired). Act on its current version. Create it again "
         "only when the facts say it holds again."
     ),
+    "preference_invalidated": (
+        "The preference was superseded by its opposite stance. Act on the current preference. Create it again only "
+        "when the facts say it holds again."
+    ),
     "merge_reverted": "The merge was already reverted. There is nothing left to undo.",
     "invalid_cursor": (
         "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then "
@@ -143,11 +154,25 @@ HINTS: dict[ErrorCode, str] = {
         "`run_cypher` runs a single read. Write through the typed tools instead. Do not reword the query to "
         "get a write past the guard."
     ),
+    "remote_code_disabled": (
+        "This MCP server does not fetch remote git URLs. Index a directory inside the server's working directory "
+        "instead, or ask the user to restart the server with `--allow-remote-code` or `SELFGRAPH_ALLOW_REMOTE_CODE=1`."
+    ),
     "cypher_query_limit": "Shorten the Cypher statement or reduce its delimiter nesting before trying again.",
+    "cypher_run_limit": (
+        "The raw Cypher query ran past its `timeout` or returned more rows than its `max_rows` cap, so it was "
+        "stopped. Narrow it with a WHERE filter, a LIMIT, or an aggregate, then run it again. Ask the user before "
+        "you raise `timeout` or `max_rows`."
+    ),
     "scan_too_large": (
-        "The duplicate scan would compare more same-type entity pairs than `max_comparisons` allows, so it did "
+        "The duplicate scan would compare more same-type name and alias pairs than `max_comparisons` allows, so it did "
         "not start. Pass `type` to scan one type and the types it may merge with. Ask the user before you raise "
         "`max_comparisons`: the scan time grows with the square of the largest type's size."
+    ),
+    "delete_limit": (
+        "The prune would remove more entities and relations than `max_delete` allows, so it removed nothing. "
+        "Review its dry run and narrow the criteria, such as an earlier `older_than` or `types`. Ask the user "
+        "before you raise `max_delete`."
     ),
     "missing_package": (
         "An optional package is not installed. Run the install command in the message, or ask the user to."
@@ -208,6 +233,11 @@ HINTS: dict[ErrorCode, str] = {
         "different database path, then open the store again. Do not delete database files to release the "
         "lock."
     ),
+    "store_migration_required": (
+        "An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now SQLite. Run "
+        "`selfgraph migrate` to copy the graph into SQLite with its history, or set the store to `kuzu` to keep "
+        "using that file. Do not delete the Kuzu file."
+    ),
     "store_auth_failed": (
         "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, "
         "`--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error "
@@ -223,12 +253,14 @@ HINTS: dict[ErrorCode, str] = {
         "configured host and port, then correct the `store` setting or server address before reconnecting."
     ),
     "read_only_store": (
-        "This store reads tables that the application owns, so it refuses every write. Change the rows through "
-        "the application; the next read sees them."
+        "This store is read-only, so it refuses every write. A Postgres store reads tables the application owns: "
+        "change the rows through the application. A Kuzu database opens read-only when `read_only` is set or "
+        "another process holds it: stop that process, then open the store again to write."
     ),
     "unsupported_read": (
-        "This store reads rows only by id, by a name match, or by a walk from known rows. Use retrieve, "
-        "entities.get, neighbors, or find_path instead of a call that lists every row or runs Cypher."
+        "This store has no Cypher engine, or reads rows only by id, by a name match, or by a walk from known "
+        "rows. Use retrieve, entities.get, neighbors, or find_path instead of a call that lists every row or runs "
+        "Cypher."
     ),
     "graph_unavailable": (
         "The pg_hydradb graph is not registered, is paused, or this login cannot read its tables. Do what the "
@@ -285,6 +317,14 @@ WARNING_HINTS: dict[str, str] = {
         "`relations.create` recreated a relation a contradiction retired, as its next revision. Nothing to "
         "fix if the fact holds again."
     ),
+    "preference_superseded": (
+        "An opposite stance on the same subject, key, and value retired a preference. The message names both ids. "
+        "Nothing to fix unless the older stance still holds."
+    ),
+    "preference_value_changed": (
+        "A preference gave a subject's key a new value, and the preferences with other values stay current. Decide "
+        "which holds; delete the older preference if the new value replaces it."
+    ),
     "dropped_off_schema": (
         "In strict mode, `insert.text` dropped an extracted item that breaks the schema or references a "
         "dropped one. The item was not stored; insert it as facts that match the schema if it matters."
@@ -304,6 +344,10 @@ WARNING_HINTS: dict[str, str] = {
         "A write changed a certified relation, so its new revision is not certified. Ask the user to certify "
         "it again if it should be."
     ),
+    "certified_deleted": (
+        "A delete removed a certified relation. Ask the user whether the fact still holds, and create and certify it "
+        "again if it does."
+    ),
     "fact_retired_by_source": (
         "A replaced source no longer states a relation, so the relation was retired. Nothing to fix if the "
         "source changed on purpose."
@@ -311,6 +355,10 @@ WARNING_HINTS: dict[str, str] = {
     "placeholder_created": (
         "With `placeholders`, a reference named an entity the graph did not hold, so a placeholder was stored under "
         "that id. Insert or create the entity with that id to fill it in."
+    ),
+    "rows_folded": (
+        "Differing entity or relation rows in one insert share an id, so they were stored as one and later "
+        "properties won. Give each row its own `id` to keep them apart, or merge the rows yourself."
     ),
     "extraction_partial_failure": (
         "Some extraction calls or items failed, and the rest was inserted. The message names the failure, the "
@@ -334,8 +382,18 @@ WARNING_HINTS: dict[str, str] = {
         "them, such as Chinese, Japanese, Arabic, or Hindi. Configure an LLM to extract names from that text."
     ),
     "source_skipped": (
-        "`sync` skipped a file that is not valid UTF-8, is empty, holds a NUL character, or cannot be read, and "
-        "left its source as it is. Save the file as UTF-8 text, or narrow `--glob` to leave it out."
+        "`sync` skipped a directory or file that cannot be read, or a file that is not valid UTF-8 or holds a NUL "
+        "character, and left its sources as they are. Fix its permissions or save the file as UTF-8 text, or narrow "
+        "`--glob` to leave a file out."
+    ),
+    "source_failed": (
+        "`insert.sync` could not sync a source, so it was left as it is and `remove_missing` retired nothing in that "
+        "call. The message names the source and the failure. Sync again once the cause is fixed."
+    ),
+    "grammar_missing": (
+        "`code.index` parsed no file, because no grammar is installed for the languages of the files it found. "
+        'Install them with `pip install "selfgraph[code]"` in Python, or `web-tree-sitter` and the grammar packages '
+        "of your languages in TypeScript."
     ),
     "credential_file_readable": (
         "A user config file that holds a credential can be read by other users on this machine. Run `chmod 600` on "
@@ -343,7 +401,19 @@ WARNING_HINTS: dict[str, str] = {
     ),
 }
 DOCS_URL = "https://github.com/hydra-db/selfgraph/blob/v{version}/docs/errors.md"
-AGENT_GUIDE = "site-packages/selfgraph/errors.md"
+
+
+@functools.cache
+def _agent_guide() -> str:
+    """Find the copy of the errors page installed with the package, or the checkout's when running from source.
+
+    @return (str): the absolute path of errors.md.
+    """
+    here = Path(__file__).resolve().parent
+    for path in (here / "errors.md", here.parents[1] / "docs" / "errors.md"):
+        if path.is_file():
+            return str(path)
+    return str(here / "errors.md")
 
 
 class SelfGraphError(Exception):
@@ -393,9 +463,9 @@ class SelfGraphError(Exception):
     def agent_guide(self) -> str:
         """The same docs section in the copy installed with the package, readable without a network.
 
-        @return (str): the path, relative to the Python environment.
+        @return (str): the absolute path, with the code's section.
         """
-        return f"{AGENT_GUIDE}#{self.code}"
+        return f"{_agent_guide()}#{self.code}"
 
     def to_dict(self) -> dict[str, Any]:
         """The error as JSON-ready fields, as the MCP server returns it.

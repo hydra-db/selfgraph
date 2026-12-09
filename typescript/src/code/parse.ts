@@ -489,7 +489,7 @@ function callee(spec: CallSpec | null, node: Node, text: Text): string {
     if (target !== null) break;
   }
   target ??= namedChildren(node)[0] ?? null;
-  if (target === null) return "";
+  if (target === null || (spec?.types !== undefined && !spec.types.includes(target.type))) return "";
   if (spec?.prefix?.includes(target.type)) target = target.childForFieldName("argument") ?? target;
   let name = text.node(target);
   const receiver =

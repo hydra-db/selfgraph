@@ -5,7 +5,7 @@ import json
 import re
 import tempfile
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -273,12 +273,13 @@ class GraphTools:
 
     @classmethod
     async def open(cls) -> GraphTools:
-        """Build the MCP server in process and keep the tools it marks read-only, except ones that change state.
+        """Build the MCP server in process with every tool and keep the read-only ones, except ones that change state.
 
         @return (GraphTools): the graph tools, with the server's own descriptions and schemas.
         """
         from selfgraph.mcp import server as srv
 
+        srv._settings = replace(srv._settings or srv.settings_from_env(), tools="all")
         server = srv.build_server()
         tools = await server.list_tools()
         return cls(

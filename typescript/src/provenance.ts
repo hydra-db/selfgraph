@@ -8,11 +8,11 @@ import type { GraphPrimitives, NodeRow } from "./protocols.js";
 import { evidenceOf } from "./serde.js";
 
 /**
- * Write the source, content-addressed version, and chunk structure and return the source version with its base evidence.
+ * Write the source, content-addressed version, and chunks, leaving the version unlinked until linkVersion.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
- * @param args ({ source_id: string; parsed_text: string; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking }): the source id, parsed text, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, and "markdown" chunking to split on headings and store each chunk's section.
+ * @param args ({ source_id: string; parsed_text: string; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean }): the source id, parsed text, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, and whether a chunk failed extraction, which marks the version incomplete until linkVersion.
  * @return ([string, Evidence[]]): the source version id and the base evidence.
  */
 export async function recordSource(
@@ -26,6 +26,7 @@ export async function recordSource(
     created_at: Date;
     event_time?: Date | null;
     chunking?: Chunking;
+    incomplete?: boolean;
   },
 ): Promise<[string, Evidence[]]> {
   const { source_id: sourceId, parsed_text: text } = args;
@@ -33,7 +34,9 @@ export async function recordSource(
   const sourceNode = ids.sourceNodeId(sourceId);
 
   await runner.upsertNode(ns, L_SOURCE, sourceNode, { id: sourceNode, ns, source_id: sourceId });
-  if ((await runner.getNode(ns, L_SOURCE_VERSION, sv)) === null) {
+  const incomplete = args.incomplete ?? false;
+  const stored = await runner.getNode(ns, L_SOURCE_VERSION, sv);
+  if (stored === null) {
     await runner.upsertNode(ns, L_SOURCE_VERSION, sv, {
       id: sv,
       ns,
@@ -42,13 +45,11 @@ export async function recordSource(
       created_at: toIso(args.created_at),
       event_time: toIso(args.event_time),
       metadata_json: pyJsonDumps(args.metadata ?? {}, { sortKeys: true, default: pyStr }),
+      ...(incomplete ? { incomplete: true } : {}),
     });
+  } else if (incomplete && !stored.incomplete) {
+    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, { ...stored, incomplete: true });
   }
-  await runner.createEdge(ns, R_HAS_VERSION, L_SOURCE, sourceNode, L_SOURCE_VERSION, sv, {
-    ns,
-    id: childEdgeId(R_HAS_VERSION, sv),
-    revision: 1,
-  });
 
   await loadTokenizer();
   const chunks: NodeRow[] = chunkBy(text, args.chunking ?? "tokens").map((chunk) => {
@@ -75,4 +76,39 @@ export async function recordSource(
   );
 
   return [sv, [evidenceOf({ source_id: sourceId, source_version: sv, chunk_id: null })]];
+}
+
+/**
+ * Stamp and link a recorded version to its source as the insert's last writes, so a failed insert is retried.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the stable id of the source.
+ * @param version (string): the source version id recordSource returned.
+ * @param fingerprint (string | null): the extraction settings that produced the facts, stored on the version when set.
+ * @param incomplete (boolean): a chunk failed extraction; false clears the incomplete mark a failed chunk left.
+ */
+export async function linkVersion(
+  runner: GraphPrimitives,
+  ns: string,
+  sourceId: string,
+  version: string,
+  fingerprint: string | null = null,
+  incomplete = false,
+): Promise<void> {
+  const stored = await runner.getNode(ns, L_SOURCE_VERSION, version);
+  const changes = {
+    ...(fingerprint === null || stored?.extraction_fingerprint === fingerprint
+      ? {}
+      : { extraction_fingerprint: fingerprint }),
+    ...(stored?.incomplete && !incomplete ? { incomplete: null } : {}),
+  };
+  if (stored !== null && Object.keys(changes).length) {
+    await runner.upsertNode(ns, L_SOURCE_VERSION, version, { ...stored, ...changes });
+  }
+  await runner.createEdge(ns, R_HAS_VERSION, L_SOURCE, ids.sourceNodeId(sourceId), L_SOURCE_VERSION, version, {
+    ns,
+    id: childEdgeId(R_HAS_VERSION, version),
+    revision: 1,
+  });
 }

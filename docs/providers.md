@@ -12,8 +12,10 @@ and its retrieval output types.
 
 All three methods are async. `provider` supplies the LLM for extraction and
 any LLM tiers you select. Choose `seeds="embeddings"` or `level="max"` to
-use embedding seeds. Retrieval uses the provider's scorer by default when
-`max_tier` is `"max"`. An explicit `rerank` tier takes precedence. Passing
+use embedding seeds. The provider's scorer is available but not switched on:
+retrieval calls `rerank` only where reranking would otherwise run `embeddings`,
+such as `level="max"`, and reports the tier as `custom`. Other levels keep
+reranking off. An explicit `rerank` tier takes precedence. Passing
 `llm`, `embedder`, or `reranker` overrides the corresponding capability.
 
 ## Configure the chat endpoint
@@ -63,6 +65,7 @@ endpoints for retrieval. It assumes the same gateway implements these routes.
 - `POST /v1/rerank` with `{"query": "...", "texts": ["..."]}` and returns `{"scores": [0.9]}`.
 
 The adapter turns the existing scorer's `score` method into `Provider.rerank`.
+The example enables the `rerank` task so retrieval calls it.
 Use your gateway's request and response shapes in the adapter methods.
 
 Reuse `chat` from the Python example.
@@ -81,7 +84,7 @@ def post(path, payload):
         f"{chat.base_url}/{path}",
         data=json.dumps(payload).encode(),
         headers={
-            "Authorization": f"Bearer {chat.api_key}",
+            "Authorization": f"Bearer {chat.api_key.get_secret_value()}",
             "Content-Type": "application/json",
         },
     )
@@ -99,7 +102,7 @@ class GatewayRetrieval:
 
 retrieval = GatewayRetrieval()
 provider = build_provider(chat, retrieval, retrieval)
-graph = SelfGraph(store, provider=provider, seeds="embeddings")
+graph = SelfGraph(store, provider=provider, seeds="embeddings", llm_tasks={"rerank": {"enabled": True}})
 ```
 
 Reuse `chat` from the TypeScript example.
@@ -138,7 +141,11 @@ const retrieval = {
   },
 };
 const provider = buildProvider(chat, retrieval, retrieval);
-const graph = new SelfGraph(store, { provider, seeds: "embeddings" });
+const graph = new SelfGraph(store, {
+  provider,
+  seeds: "embeddings",
+  llm_tasks: { rerank: { enabled: true } },
+});
 ```
 
 For a gateway with its own generation API, implement `generate`, `embed`,

@@ -386,7 +386,7 @@ def test_surface_variants_that_share_an_id_are_one_relation_not_a_conflict():
         {"type": "Company", "name": "Acme Inc"},
     ]
     result = run(g.insert.facts({"entities": ents, "relations": [works_at("acme"), works_at("acme")]}))
-    assert result.warnings == [] and {r.id for r in result.relations} == {ACME}
+    assert [w.code for w in result.warnings] == ["rows_folded"] and {r.id for r in result.relations} == {ACME}
 
 
 def test_a_child_type_with_the_same_name_is_a_different_entity_without_resolution():
@@ -612,6 +612,8 @@ def test_deleting_the_relation_that_superseded_another_restores_it():
         newest, retired = run(g.relations.versions(ACME))
         assert (newest.revision, newest.is_current, newest.invalidated_by) == (2, True, None)
         assert (newest.event_time, retired.invalidated_by) == (utc(2020), GLOBEX)
+        tombstone = next(t for t in run(g.diff("1900-01-01")).relations_deleted if t.id == GLOBEX)
+        assert tombstone.deleted_at == newest.created_at
         assert {r.id for r in run(g.retrieve("Ann", as_of=utc(2024))).subgraph.relations} == {ACME}
         assert run(g.relations.delete(ACME)).restored_relations == 0
 
@@ -1059,3 +1061,56 @@ def test_parallel_relations_retire_at_the_earliest_end_whatever_the_arrival_orde
     batch = capped_graph(from_max, to_max)
     insert(batch, *rels)
     assert retirements(arrived) == retirements(batch)
+
+
+def _note(g, company, version, **kwargs):
+    """Replace source "note" with text stating one WORKS_AT relation of Ann, or none.
+
+    @param g (SelfGraph): the graph.
+    @param company (str | None): the company Ann works at, or None for no relation.
+    @param version (int): a number that makes each text a new version.
+    @param kwargs (dict): extra insert.text options.
+    @return (InsertResult): the insert result.
+    """
+    facts = {"entities": PEOPLE, "relations": [works_at(company)] if company else []}
+    text = f"Ann works at {company} v{version}."
+    return run(g.insert.text(text, source_id="note", replace_source=True, facts=facts, **kwargs))
+
+
+def _current(g):
+    return [r.id for r in run(g.relations.list()).items]
+
+
+@pytest.mark.parametrize("schema", [None, SPEC])
+def test_source_restating_an_earlier_relation_brings_it_back_under_supersede(schema):
+    g = fresh_graph("contra", schema=schema, contradiction="supersede")
+    _note(g, "acme", 0)
+    _note(g, "globex", 1)
+    res = _note(g, "acme", 2)
+    assert res.source_diff.added == [ACME]
+    assert [(r.id, r.is_current) for r in res.relations] == [(ACME, True)]
+    assert _current(g) == [ACME]
+
+
+@pytest.mark.parametrize("schema", [None, SPEC])
+def test_source_restating_a_relation_before_its_retirement_leaves_it_retired(schema):
+    g = fresh_graph("contra", schema=schema, contradiction="supersede")
+    _note(g, "acme", 0, event_time=utc(2020, 1))
+    _note(g, "globex", 1, event_time=utc(2020, 6))
+    res = _note(g, "acme", 2, event_time=utc(2019, 1))
+    assert [(r.id, r.is_current) for r in res.relations] == [(ACME, False)]
+    assert _current(g) == []
+
+
+def test_replaced_source_brings_back_only_the_displaced_relations_it_states():
+    g = fresh_graph("contra", schema=SPEC, contradiction="supersede")
+    _note(g, "acme", 0, event_time=utc(2020, 3))
+    res = _note(g, "globex", 1, event_time=utc(2020, 1))
+    assert [(r.id, r.is_current) for r in res.relations] == [(GLOBEX, True)]
+    assert _current(g) == [GLOBEX]
+
+    g = fresh_graph("contra", schema=SPEC, contradiction="supersede")
+    _note(g, "acme", 0)
+    _note(g, "globex", 1)
+    _note(g, None, 2)
+    assert _current(g) == []

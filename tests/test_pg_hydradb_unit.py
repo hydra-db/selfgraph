@@ -145,3 +145,27 @@ def test_readiness_lints_each_display_column_without_a_trigram_index_with_the_in
         }
     ]
     run(store.close())
+
+
+def test_a_table_name_two_schemas_share_is_a_synonym_only_with_its_schema():
+    catalog = _Catalog()
+    catalog.VERTICES = [
+        {"label": "employee", "nspname": "hr", "relname": "people", "key": "id", "key_type": "bigint"},
+        {"label": "customer", "nspname": "sales", "relname": "people", "key": "id", "key_type": "bigint"},
+        {"label": "project", "relname": "projects", "key": "id", "key_type": "uuid"},
+        {"label": "x", "nspname": "public", "relname": "hr_people", "key": "id", "key_type": "bigint"},
+    ]
+    for row in catalog.VERTICES:
+        row["text_columns"] = []
+    store = PgHydraDBStore(URI, graph="work")
+    store._pool = catalog
+    run(store._load_registry())
+    store._ready = True
+    schema = run(store.draft_schema())
+    assert [(e.name, e.synonyms) for e in schema.entities] == [
+        ("Employee", ["employee", "hr people"]),
+        ("Customer", ["customer", "sales people"]),
+        ("Project", ["project", "projects"]),
+        ("X", ["x", "public hr people"]),
+    ]
+    run(store.close())

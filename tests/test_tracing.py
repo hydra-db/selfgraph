@@ -1,3 +1,4 @@
+import asyncio
 import sys
 
 import pytest
@@ -153,3 +154,31 @@ def test_nothing_is_traced_or_fails_without_the_api(spans, monkeypatch):
     finally:
         _tracing._api.cache_clear()
     assert spans.get_finished_spans() == ()
+
+
+class SlowLLM:
+    async def generate(self, *, system, user, output):
+        await asyncio.sleep(5)
+
+
+def test_a_cancelled_or_timed_out_insert_marks_its_spans_as_errors(spans):
+    g = fresh_graph("trace", llm=SlowLLM())
+
+    async def timed_out():
+        await asyncio.wait_for(g.insert.text("Alice Smith works at Acme Corp."), 0.2)
+
+    async def cancelled():
+        task = asyncio.ensure_future(g.insert.text("Bob Jones works at Beta Inc."))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        await task
+
+    for call in (timed_out, cancelled):
+        spans.clear()
+        with pytest.raises((asyncio.TimeoutError, asyncio.CancelledError)):
+            run(call())
+        names = [s.name for s in spans.get_finished_spans()]
+        assert "selfgraph.insert.text" in names and "selfgraph.llm" in names
+        for span in spans.get_finished_spans():
+            assert span.status.status_code == trace.StatusCode.ERROR
+            assert span.attributes["selfgraph.error.code"] == "internal_error"

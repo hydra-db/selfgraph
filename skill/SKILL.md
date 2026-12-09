@@ -2,7 +2,8 @@
 name: selfgraph
 description: >-
   Build and read a versioned knowledge graph from text with SelfGraph.
-  Use for graph memory, typed facts, source passages, traversal, and code indexing.
+  Use for graph memory, typed facts, source passages, traversal, and code indexing,
+  and as long-term memory for a coding agent through the MCP server.
 ---
 
 # SelfGraph
@@ -11,10 +12,12 @@ Use the Python or TypeScript API. Calls are async; Python also has `SyncSelfGrap
 Keep one namespace per tenant. Every read and write stays inside its namespace.
 Ids are deterministic. `insert.facts` upserts idempotently; `create` fails for an
 existing record, except that entity placeholders can be filled and retired relations reasserted.
+To use the MCP server as your memory (when to recall, what to save), read `references/memory.md`.
 
 ## Setup
 
-Install `selfgraph[kuzu]` for an embedded store, and `selfgraph[llm]` for extraction.
+The default store is embedded SQLite, with no extra package (TypeScript needs Node 22.13 or later).
+Install `selfgraph[kuzu]` and pass `--store kuzu` for embedded Kuzu, and `selfgraph[llm]` for extraction.
 Configure the store and namespace before writing. `selfgraph init` checks the connection.
 `selfgraph install` adds the MCP server and this directory to a supported agent config.
 Use `selfgraph readiness` to check reachability and graph contents. The helper
@@ -31,7 +34,7 @@ Use `selfgraph readiness` to check reachability and graph contents. The helper
 - `check_answerable`: check whether the graph holds the question's terms.
 
 Answer from returned context. With numbered retrieval, cite `[n]` and check the answer
-with `check_citations`. Missing evidence means the graph cannot support the answer.
+with `graph.check_citations(answer, result)`. Missing evidence means the graph cannot support the answer.
 
 ## End to end
 
@@ -64,8 +67,7 @@ await graph.insert.text(text, source_id="note", facts={"entities": [...], "relat
 
 Nothing is extracted. The text is still stored as the source, so passages, citations, and
 `replace_source` keep working. Evidence that names no `source_id` cites the call's, so
-`{"quote": "..."}` is enough. CLI `selfgraph insert text TEXT --facts FILE`; MCP `upsert_text`
-with `facts`. The facts shape is in `references/writing.md`.
+`{"quote": "..."}` is enough. CLI `selfgraph insert text TEXT --facts FILE`. The facts shape is in `references/writing.md`.
 
 ## Load details when needed
 

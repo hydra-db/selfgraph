@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["context_payload"]
+__all__ = ["context_payload", "quote_fence"]
 
 
 def context_payload(text: str, *, header: str | None = None) -> str:
@@ -26,3 +26,14 @@ def context_payload(text: str, *, header: str | None = None) -> str:
         for row in re.split(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", text)
     ]
     return "\n".join(f"{header} | {row}" for row in rendered) if header else "\\n".join(rendered)
+
+
+def quote_fence(text: str, mark: str, minimum: int) -> str:
+    """A fence of ``mark`` repeated past the longest run of it in ``text``, so the text cannot close it.
+
+    @param text (str): the content the fence wraps.
+    @param mark (str): the single fence character.
+    @param minimum (int): the shortest fence.
+    @return (str): the fence.
+    """
+    return mark * max(minimum, 1 + max(map(len, re.findall(f"{re.escape(mark)}+", text)), default=0))

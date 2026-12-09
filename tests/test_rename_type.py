@@ -1,8 +1,8 @@
 import pytest
 from helpers import cli, employment_graph, fresh_graph, mcp_session, run, works_at
 
-from selfgraph import ConflictError, EvidenceInput, ValidationError
-from selfgraph.ids import decision_id, preference_id, relation_id
+from selfgraph import ConflictError, EvidenceInput, NotFoundError, ValidationError
+from selfgraph.ids import decision_id, embedding_id, preference_id, relation_id
 
 
 def test_rename_relation_type_keeps_versions_evidence_steps_and_retirements(capsys):
@@ -118,3 +118,91 @@ def test_rename_type_conflicts_schema_and_validation(capsys):
         assert run(srv.maintenance_rename_type("Person", "User"))["entities"] == 1
         assert run(srv.maintenance_rename_type("Person", "User", dry_run=False))["dry_run"] is False
         assert run(srv.get_entity("user:ann"))["type"] == "User"
+
+
+def _state(g):
+    """Everything a retype could touch, keyed so a full undo compares equal.
+
+    @param g (SelfGraph): the graph.
+    @return (dict): entities, relation versions with evidence, preferences, decisions, and merge records.
+    """
+    entities = run(g.entities.list(limit=1000)).items
+    relations = run(g.relations.list(include_invalidated=True, limit=1000)).items
+    return {
+        "entities": [e.model_dump() for e in entities],
+        "merges": [m.model_dump() for e in entities for m in run(g.entities.merges(e.id)).items],
+        "relations": {
+            r.id: (
+                [v.model_dump() for v in run(g.relations.versions(r.id))],
+                [ev.model_dump() for ev in run(g.relations.evidence(r.id)).items],
+            )
+            for r in relations
+        },
+        "preferences": [p.model_dump() for p in run(g.preferences.list("person:ann")).items],
+        "decisions": [d.model_dump() for d in run(g.decisions.list()).items],
+    }
+
+
+def test_retype_moves_one_entity_and_retyping_back_undoes_it(capsys):
+    g, first = _staffed()
+    before = _state(g)
+    done = run(g.entities.retype("Company:Acme", "Employer"))
+    assert (done.entity.id, done.entity.type, done.old_id, done.old_type) == (
+        "employer:acme",
+        "Employer",
+        "company:acme",
+        "Company",
+    )
+    assert (done.relations, done.preferences, done.decisions) == (2, 1, 1)
+    assert [w.code for w in done.warnings] == ["unknown_entity_type"]
+    assert run(g.entities.get("company:acme")) is None and run(g.relations.get(first.id)) is None
+    assert run(g.entities.get("company:globex")).type == "Company"
+    moved = relation_id("person:ann", "WORKS_AT", "employer:acme")
+    versions = run(g.relations.versions(moved, newest_first=False))
+    assert [(v.revision, v.properties) for v in versions] == [(1, {}), (2, {"role": "dev"})]
+    assert [e.source_id for e in run(g.relations.evidence(moved)).items] == ["s1"]
+    own = run(g.relations.get("relation:own"))
+    assert (own.from_entity, own.to_entity) == ("company:globex", "employer:acme")
+    assert run(g.preferences.list("person:ann")).items[0].about_entity == "employer:acme"
+    assert run(g.decisions.get(decision_id("employer:acme", "Join"))).steps[0].relation_id == moved
+    assert [m.absorbed_id for m in run(g.entities.merges("employer:acme")).items] == ["company:acme-corp"]
+    back = run(g.entities.retype(done.entity.id, done.old_type))
+    assert (back.entity.id, back.old_id, back.relations) == ("company:acme", "employer:acme", 2)
+    assert _state(g) == before
+
+    run(g.entities.create("Globex", "Startup"))
+    with pytest.raises(ConflictError, match="company:globex"):
+        run(g.entities.retype("startup:globex", "Company"))
+    assert run(g.entities.get("startup:globex")) is not None
+    with pytest.raises(NotFoundError, match="did you mean 'company:acme'"):
+        run(g.entities.retype("company:acmee", "Employer"))
+    with pytest.raises(ValidationError) as err:
+        run(g.entities.retype("company:acme", "Relation"))
+    assert "reserved" in str(err.value)
+    vector = embedding_id("startup:initech")
+    row = {"id": vector, "entity_id": "startup:initech", "key": "k", "vector": [1.0]}
+    run(g.store.upsert_nodes(g.namespace, "EntityEmbedding", [(vector, row)]))
+    out = cli(g, ["entity", "retype", "startup:initech", "Company"], capsys)
+    assert (out["entity"]["id"], out["old_type"], out["relations"]) == ("company:initech", "Startup", 1)
+    assert run(g.store.get_node(g.namespace, "EntityEmbedding", vector)) is None
+    with mcp_session("rn") as srv:
+        run(srv.create_entity("Paris", "Person"))
+        assert run(srv.retype_entity("person:paris", "City"))["entity"]["id"] == "city:paris"
+        assert run(srv.get_entity("city:paris"))["type"] == "City"
+
+
+@pytest.mark.parametrize("rename", [False, True])
+def test_unmerge_after_retype_retires_the_moved_relation(rename):
+    g = fresh_graph("rn")
+    for name in ("acme", "acme-corp"):
+        run(g.entities.create(name, "Company", id=f"company:{name}"))
+    run(g.entities.create("Bob", "Person"))
+    run(g.relations.create("person:bob", "WORKS_AT", "company:acme-corp"))
+    [merge] = run(g.entities.merge("company:acme", "company:acme-corp")).merges
+    if rename:
+        run(g.maintenance.rename_type("Company", "Org", dry_run=False))
+    else:
+        run(g.entities.retype("company:acme", "Org"))
+    run(g.entities.unmerge(merge.id))
+    current = {(r.from_entity, r.type, r.to_entity) for r in run(g.relations.list(limit=100)).items}
+    assert current == {("person:bob", "WORKS_AT", "company:acme-corp")}

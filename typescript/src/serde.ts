@@ -13,6 +13,7 @@ import {
   type SourceVersion,
   type Stance,
   type Status,
+  type Tombstone,
 } from "./models.js";
 import type { Props } from "./protocols.js";
 
@@ -234,6 +235,9 @@ export function decodePreference(
       event_time: fromIso(props.event_time),
       created_at: date(props.created_at),
       is_current: Boolean(props.is_current),
+      invalidated_at: fromIso(props.invalidated_at),
+      invalidated_by: optStr(props.invalidated_by),
+      invalidated_known_at: fromIso(props.invalidated_known_at),
     };
   } catch {
     throw storedDataError(props);
@@ -286,6 +290,28 @@ export function decodeTrace(props: Props, steps: DecisionStep[]): DecisionTrace 
       event_time: fromIso(props.event_time),
       created_at: date(props.created_at),
       updated_at: date(props.updated_at),
+    };
+  } catch {
+    throw storedDataError(props);
+  }
+}
+
+/**
+ * Rebuild the record of a deleted entity or relation from its stored node.
+ *
+ * @param props (Props): the tombstone node.
+ * @return (Tombstone): the tombstone, keyed by the deleted id.
+ */
+export function decodeTombstone(props: Props): Tombstone {
+  try {
+    return {
+      id: str(props.target_id),
+      kind: str(props.kind) as Tombstone["kind"],
+      type: str(props.type),
+      cause: str(props.cause) as Tombstone["cause"],
+      deleted_at: date(props.deleted_at),
+      from_entity: optStr(props.from_entity),
+      to_entity: optStr(props.to_entity),
     };
   } catch {
     throw storedDataError(props);

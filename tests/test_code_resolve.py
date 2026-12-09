@@ -367,6 +367,31 @@ def test_receivers_resolve_through_the_types_variables_fields_and_returns_hold()
     assert loop == {"lines": [11, 14, 15], "resolution": "member"}
 
 
+def test_a_stdlib_import_skips_a_same_named_sibling_and_a_bare_decorator_is_called(tmp_path):
+    files = {
+        "pk/__init__.py": "",
+        "pk/json.py": "def dumps(x):\n    return x\n",
+        "pk/imp.py": "def reload(x):\n    return x\n",
+        "pk/helpers.py": "def dumps(x):\n    return x\n",
+        "pk/a.py": "import json\nimport imp\nimport helpers\n\n\ndef only_stdlib():\n    return json.dumps({}), helpers.dumps(1)\n",
+        "decorators.py": "def logged(f):\n    return f\n\n\ndef deco_arg(n):\n    return n\n",
+        "tasks.py": "from decorators import logged, deco_arg\n\n\n@logged\ndef task():\n    return 1\n\n\n"
+        "@deco_arg(3)\ndef task2():\n    return 2\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, "utf-8")
+    g = fresh_graph("code-stdlib-decorators")
+    run(g.code.index(str(tmp_path)))
+    assert resolved(g) == {
+        "IMPORTS file:pk/a.py file:pk/helpers.py path",
+        "CALLS function:pk/a.py:only_stdlib function:pk/helpers.py:dumps import",
+        "IMPORTS file:tasks.py file:decorators.py path",
+        "CALLS file:tasks.py function:decorators.py:logged import",
+        "CALLS file:tasks.py function:decorators.py:deco_arg import",
+    }
+
+
 def test_a_variable_whose_bindings_disagree_stays_a_call_site(tmp_path):
     (tmp_path / "m.py").write_text(AMBIGUOUS, encoding="utf-8")
     g = fresh_graph("code-flow-ambiguous")

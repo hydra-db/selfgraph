@@ -1,6 +1,17 @@
-import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  type Dirent,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { SelfGraph } from "./client.js";
 import { checkedSource, remoteName } from "./code/remote.js";
 import {
@@ -21,6 +32,7 @@ import type { SyncOptions } from "./insert.js";
 import { casefold } from "./internal/casefold.js";
 import { blankLexicalTokens } from "./internal/cypherGuard.js";
 import { descriptorPath, realPath } from "./internal/filePath.js";
+import { ANY, DIRS, Glob, literal, NAME_STAR, PATH_STAR, type Token } from "./internal/glob.js";
 import { log } from "./internal/log.js";
 import { comparePy, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES } from "./labels.js";
@@ -40,6 +52,7 @@ import {
   LLM_DEFAULTS,
   LLMConfig,
   type NamespaceInfo,
+  type ParsedLLMConfig,
   type PruneResult,
   type Relation,
   type SyncResult,
@@ -47,22 +60,25 @@ import {
 import { invalidatedNote } from "./ops.js";
 import type { GraphStore } from "./protocols.js";
 import { requireResolver } from "./resolution.js";
-import {
-  asSchema,
-  type ParsedSchema,
-  requireContradictionMode,
-  requireSchemaForMode,
-  requireSchemaMode,
-  type Schema,
-} from "./schema.js";
+import type { PruneOptions } from "./resources/maintenance.js";
+import { asSchema, type ParsedSchema, requireContradictionMode, requireSchemaMode, type Schema } from "./schema.js";
 import { parseAuth } from "./stores/bolt.js";
 import { CypherStore, Neo4jStore } from "./stores/cypher.js";
 import { FalkorDBStore } from "./stores/falkordb.js";
 import { HydraDBStore } from "./stores/hydradb.js";
-import { KuzuStore } from "./stores/kuzu.js";
+import { databasePath, KuzuStore, openHere } from "./stores/kuzu.js";
 import { PgHydraDBStore } from "./stores/pgHydradb.js";
+import { SQLiteStore } from "./stores/sqlite.js";
 import { clamp, type Level, PRESETS, requireLevel } from "./tiers.js";
-import { checkOptions, isUnstorable, MAX_JSON_DEPTH, requireCleanJson, requireNamespace } from "./validate.js";
+import {
+  checkOptions,
+  hasControl,
+  isBlank,
+  isUnstorable,
+  MAX_JSON_DEPTH,
+  requireCleanJson,
+  requireNamespace,
+} from "./validate.js";
 
 export { version } from "../package.json";
 export { parseTime } from "./validate.js";
@@ -90,6 +106,9 @@ export interface GraphSettings {
   level: string | null;
   max_tier: string | null;
   read_only: boolean | string | null;
+  pin_namespace: boolean | string | null;
+  allow_remote_code: boolean | string | null;
+  tools: string | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
@@ -115,10 +134,14 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   level: null,
   max_tier: null,
   read_only: null,
+  pin_namespace: null,
+  allow_remote_code: null,
+  tools: null,
 });
 
 const IGNORED_BY_STORE: Record<string, ReadonlyArray<"auth" | "database">> = {
   kuzu: ["auth", "database"],
+  sqlite: ["auth", "database"],
   postgres: ["auth"],
 };
 const FALKOR_SCHEMES = ["redis", "rediss", "falkor", "falkors"];
@@ -131,10 +154,15 @@ export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
  * The namespaces of the graph's store with their counts, and the one the graph reads and writes.
  *
  * @param graph (SelfGraph): the graph.
+ * @param pinned (boolean): list only the graph's own namespace, hiding the others.
  * @return ({ active: string; namespaces: NamespaceInfo[] }): active, the graph's namespace, and namespaces, the store's non-empty ones.
  */
-export async function namespaceListing(graph: SelfGraph): Promise<{ active: string; namespaces: NamespaceInfo[] }> {
-  return { active: graph.namespace, namespaces: await graph.namespaces() };
+export async function namespaceListing(
+  graph: SelfGraph,
+  pinned = false,
+): Promise<{ active: string; namespaces: NamespaceInfo[] }> {
+  const held = (await graph.namespaces()).filter((n) => !pinned || n.namespace === graph.namespace);
+  return { active: graph.namespace, namespaces: held };
 }
 
 /**
@@ -164,9 +192,14 @@ export async function currentRelation(graph: SelfGraph, id: string, hint: string
  *
  * @param paths (readonly string[] | null | undefined): directories relative to the working directory, or null for the directory itself.
  * @param tool (string): the tool name the error messages start with.
+ * @param allowRemote (boolean): whether index_code may fetch network git URLs.
  * @return (string[]): the real paths; throws ValidationError when the working directory is the home or filesystem root, or a path leads outside it.
  */
-export function codeRoots(paths: readonly string[] | null | undefined, tool = "index_code"): string[] {
+export function codeRoots(
+  paths: readonly string[] | null | undefined,
+  tool = "index_code",
+  allowRemote = false,
+): string[] {
   const base = realPath(process.cwd());
   if (base === realPath(homedir()) || dirname(base) === base) {
     throw new ValidationError(
@@ -177,7 +210,16 @@ export function codeRoots(paths: readonly string[] | null | undefined, tool = "i
   return (paths ?? ["."]).map((path) => {
     if (tool === "index_code") {
       path = checkedSource(path);
-      if (remoteName(path) !== null) return path;
+      if (remoteName(path) !== null) {
+        if (!allowRemote && !path.toLowerCase().startsWith("file:")) {
+          throw new ValidationError(
+            `${tool} fetches remote git URLs only when the server is started with --allow-remote-code; ` +
+              `${pyRepr(maskUri(path))} is a remote URL`,
+            { code: "remote_code_disabled", field: "paths" },
+          );
+        }
+        return path;
+      }
     }
     let real = resolve(base, path);
     try {
@@ -216,51 +258,79 @@ export function codeSummary(result: CodeIndexResult): Record<string, unknown> {
 
 export const SYNC_GLOBS = ["**/*.md", "**/*.txt"];
 
+const SYNC_TOKENS = new Map<string, readonly Token[]>([
+  ["**/", DIRS],
+  ["**", [PATH_STAR]],
+  ["*", [NAME_STAR]],
+  ["?", [ANY]],
+]);
+
 /**
  * Compile a glob over slash-separated relative paths: ** spans directories, * and ? stay within one name.
  *
  * @param pattern (string): the glob, such as notes/?.txt.
- * @return (RegExp): the pattern, anchored at both ends.
+ * @return (Glob): the glob, for test.
  */
-export function globPattern(pattern: string): RegExp {
-  const tokens = new Map([
-    ["**/", "(?:.*/)?"],
-    ["**", ".*"],
-    ["*", "[^/]*"],
-    ["?", "[^/]"],
-  ]);
-  const parts = pattern.split(/(\*\*\/|\*\*|\*|\?)/);
-  const body = parts.map((part) => tokens.get(part) ?? part.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")).join("");
-  return new RegExp(`^(?:${body})$`, "su");
+export function globPattern(pattern: string): Glob {
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < pattern.length) {
+    const part =
+      [...SYNC_TOKENS.keys()].find((key) => pattern.startsWith(key, i)) ??
+      String.fromCodePoint(pattern.codePointAt(i)!);
+    tokens.push(...(SYNC_TOKENS.get(part) ?? [literal(part)]));
+    i += part.length;
+  }
+  return new Glob(tokens);
+}
+
+export interface FolderScan {
+  found: Map<string, string>;
+  kept: Set<string>;
+  failed: string[];
+  unreadable: string[];
 }
 
 /**
- * Find the files under a folder whose relative path matches a glob, skipping hidden directories.
+ * Find the files under a folder whose relative path matches a glob, skipping hidden and unreadable directories.
  *
  * @param folder (string): the folder.
- * @param globs (RegExp[]): the compiled globs.
- * @return (Map<string, string>): each relative path, with forward slashes, and its mtime and size.
+ * @param globs (Glob[]): the compiled globs.
+ * @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other entry still on disk; each matched entry that could not be read; and each directory that could not be read.
  */
-export function scanFolder(folder: string, globs: RegExp[]): Map<string, string> {
-  const found = new Map<string, string>();
+export function scanFolder(folder: string, globs: Glob[]): FolderScan {
+  const scan: FolderScan = { found: new Map(), kept: new Set(), failed: [], unreadable: [] };
   const pending: Array<[string, string]> = [[folder, ""]];
   while (pending.length) {
     const [directory, prefix] = pending.pop()!;
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      scan.unreadable.push(prefix || "./");
+      continue;
+    }
+    for (const entry of entries) {
       const path = prefix + entry.name;
       const full = join(directory, entry.name);
       if (entry.isDirectory()) {
         if (!entry.name.startsWith(".")) pending.push([full, `${path}/`]);
         continue;
       }
-      if (!globs.some((glob) => glob.test(path))) continue;
-      try {
-        const stat = statSync(full, { bigint: true });
-        if (stat.isFile()) found.set(path, `${stat.mtimeNs}:${stat.size}`);
-      } catch {}
+      let stamp: string | null = null;
+      if (globs.some((glob) => glob.test(path))) {
+        try {
+          const stat = statSync(full, { bigint: true });
+          if (stat.isFile()) stamp = `${stat.mtimeNs}:${stat.size}`;
+        } catch {
+          scan.failed.push(path);
+        }
+      }
+      if (stamp === null) scan.kept.add(path);
+      else scan.found.set(path, stamp);
     }
   }
-  return found;
+  return scan;
 }
 
 /**
@@ -305,40 +375,51 @@ async function sourceText(
   } catch {
     return [null, "it is not valid UTF-8 text"];
   }
-  if (!pyStrip(text)) return [null, "it is empty"];
   if (isUnstorable(text)) return [null, "it holds a NUL character"];
   return [text, null];
 }
 
 /**
- * Sync the changed files of a folder, leaving the others as they are.
+ * Sync the changed files of a folder, leaving the others and every file still on disk as they are.
  *
  * @param graph (SelfGraph): the open graph.
  * @param folder (string): the synced folder.
- * @param paths (Iterable<string>): every file found, by relative path.
+ * @param scan (FolderScan): the folder's scan.
  * @param changed (ReadonlySet<string>): the files to read and sync.
- * @param options (SyncOptions): remove_missing, resolver, contradiction, and chunking for insert.sync.
+ * @param options (SyncOptions): remove_missing, resolver, contradiction, chunking, and force for insert.sync; remove_missing retires nothing when a directory could not be read.
  * @param inside (string | null): the real directory a linked file must lead into, or null to follow any link.
- * @return (SyncResult): the result, with a source_skipped warning per file that could not be read as text.
+ * @return (SyncResult): the result, with a source_skipped warning per directory or file that could not be read.
  */
 export async function syncFiles(
   graph: SelfGraph,
   folder: string,
-  paths: Iterable<string>,
+  scan: FolderScan,
   changed: ReadonlySet<string>,
   options: SyncOptions,
   inside: string | null = null,
 ): Promise<SyncResult> {
+  const removeMissing = scan.unreadable.length ? { remove_missing: false } : {};
   const sources: Record<string, string | null> = Object.create(null);
-  const skipped: InsertWarning[] = [];
-  for (const path of [...paths].sort(comparePy)) {
+  if (!scan.unreadable.length && options.remove_missing === true) {
+    for (const path of scan.kept) if (!isBlank(path) && !hasControl(path)) sources[path] = null;
+  }
+  const skipped: InsertWarning[] = [
+    ...[...scan.unreadable]
+      .sort(comparePy)
+      .map((path) => insertWarning("source_skipped", `${path} was skipped: it cannot be read`)),
+    ...[...scan.failed].sort(comparePy).map((path) => ({
+      ...insertWarning("source_skipped", `${path} was skipped: it cannot be read`),
+      source_id: path,
+    })),
+  ];
+  for (const path of [...scan.found.keys()].sort(comparePy)) {
     const [text, reason] = changed.has(path) ? await sourceText(folder, path, inside) : [null, null];
     sources[path] = text;
     if (reason !== null) {
       skipped.push({ ...insertWarning("source_skipped", `${path} was skipped: ${reason}`), source_id: path });
     }
   }
-  const result = await graph.insert.sync(sources, options);
+  const result = await graph.insert.sync(sources, { ...options, ...removeMissing, folder: realPath(folder) });
   result.warnings.unshift(...skipped);
   return result;
 }
@@ -356,6 +437,38 @@ export function surfaced<T extends InsertResult | SyncResult | CodeIndexResult |
     result.note = surfaceHint(result.note);
   }
   return result;
+}
+
+export const SCHEDULED_PRUNE: Readonly<PruneOptions> = Object.freeze({ orphaned: true, retired_before: "30d" });
+const PRUNE_CRITERIA = ["min_relevance", "older_than", "orphaned", "retired_before"] as const;
+
+/**
+ * The prune arguments of a scheduled maintenance run: the given ones, or with no criterion set, orphans and the history retired over 30 days ago added to them.
+ *
+ * @param options (PruneOptions): graph.maintenance.prune arguments.
+ * @return (PruneOptions): the arguments each run passes to prune.
+ */
+export function scheduledPrune(options: PruneOptions): PruneOptions {
+  const given = PRUNE_CRITERIA.some(
+    (key) => options[key] !== undefined && options[key] !== null && options[key] !== false,
+  );
+  return given ? { ...options } : { ...options, ...SCHEDULED_PRUNE };
+}
+
+/**
+ * Run one scheduled maintenance pass, a prune, and describe it in one line.
+ *
+ * @param graph (SelfGraph): the open graph.
+ * @param prune (PruneOptions): the prune arguments, from scheduledPrune.
+ * @return (Promise<string>): the counts of entities, relations, and retired versions the prune removed, or would on a dry run.
+ */
+export async function maintain(graph: SelfGraph, prune: PruneOptions): Promise<string> {
+  const result = surfaced(await graph.maintenance.prune(prune));
+  const versions = Object.values(result.retired_versions).reduce((sum, n) => sum + n, 0);
+  const line =
+    `prune dry_run=${result.dry_run} entities=${result.entity_ids.length} ` +
+    `relations=${result.relation_ids.length} retired_versions=${versions}`;
+  return result.note === null ? line : `${line}; ${result.note}`;
 }
 
 /**
@@ -555,7 +668,7 @@ export async function checkedCypher(
   try {
     result = await graph.runCypher(query, params);
   } catch (exc) {
-    if (!(exc instanceof StoreError)) throw exc;
+    if (!(exc instanceof StoreError) || exc.code === "cypher_run_limit") throw exc;
     const notes = await cypherNotes(graph, query);
     if (notes.length) {
       const Same = exc.constructor as typeof StoreError;
@@ -701,16 +814,17 @@ function requirePostgres(uri: string, database: string | null): void {
   }
 }
 
-export const STORES: readonly string[] = [...Object.keys(SERVER_STORES), "kuzu"];
+const FILE_STORES: readonly string[] = ["kuzu", "sqlite"];
+export const STORES: readonly string[] = [...Object.keys(SERVER_STORES), ...FILE_STORES];
 
 /**
- * The store name the settings resolve to: the named store, else hydradb with a URI, else kuzu.
+ * The store name the settings resolve to: the named store, else hydradb with a URI, else sqlite.
  *
  * @param settings (GraphSettings): the resolved store configuration.
  * @return (string): the lowercase store name.
  */
 export function storeKind(settings: GraphSettings): string {
-  return (settings.store || (settings.uri ? "hydradb" : "kuzu")).toLowerCase();
+  return (settings.store || (settings.uri ? "hydradb" : "sqlite")).toLowerCase();
 }
 
 /**
@@ -760,7 +874,24 @@ function requireStoreUri(kind: string, uri: string | null): void {
 }
 
 /**
- * Construct the store the settings name without connecting; unnamed, a URI means HydraDB and no URI an embedded Kuzu file under ~/.selfgraph.
+ * The default embedded store file: one per project, the nearest folder up to home holding .git, else this folder.
+ *
+ * @param kind (string): the embedded store, kuzu or sqlite, which names the file extension.
+ * @return (string): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when the project is the home folder or the filesystem root.
+ */
+export function defaultStorePath(kind = "kuzu"): string {
+  const top = existsSync(homedir()) ? realPath(homedir()) : resolve(homedir());
+  const here = realPath(process.cwd());
+  let root = here;
+  while (!existsSync(join(root, ".git")) && root !== top && dirname(root) !== root) root = dirname(root);
+  if (!existsSync(join(root, ".git"))) root = here;
+  if (root === top || dirname(root) === root) return join(homedir(), ".selfgraph", `default.${kind}`);
+  const digest = createHash("sha256").update(root).digest("hex").slice(0, 12);
+  return join(homedir(), ".selfgraph", "projects", `${basename(root)}-${digest}.${kind}`);
+}
+
+/**
+ * Construct the store the settings name without connecting; unnamed, a URI means HydraDB and no URI an embedded SQLite file for this project under ~/.selfgraph.
  *
  * @param settings (GraphSettings): the resolved store configuration.
  * @return (GraphStore): the store.
@@ -769,7 +900,22 @@ export function buildStore(settings: GraphSettings): GraphStore {
   const kind = storeKind(settings);
   for (const key of ignoredSettings(settings)) log(`${key} is ignored by store ${kind}`);
   if (kind === "kuzu") {
-    return new KuzuStore(settings.uri || join(homedir(), ".selfgraph", "default.kuzu"));
+    const path = settings.uri || defaultStorePath();
+    return switchSetting(settings.read_only) && existsSync(databasePath(path)) && !openHere(path)
+      ? new KuzuStore(path, { read_only: true })
+      : new KuzuStore(path);
+  }
+  if (kind === "sqlite") {
+    const path = settings.uri || defaultStorePath(kind);
+    const kuzu = defaultStorePath();
+    if (!settings.store && !existsSync(path) && existsSync(kuzu)) {
+      throw new StoreError(
+        `no store is set, so SelfGraph now uses SQLite at ${pyRepr(path)}, but this project's graph is in the Kuzu ` +
+          `file ${pyRepr(kuzu)}; run selfgraph migrate to copy it into SQLite, or ${STORE_KUZU_HINT}`,
+        { code: "store_migration_required", field: "store" },
+      );
+    }
+    return new SQLiteStore(path);
   }
   const server = SERVER_STORES[kind];
   if (server === undefined) throw unknownStore(settings);
@@ -805,21 +951,57 @@ const READ_ONLY_WORDS = new Map<string, boolean>([
 ]);
 
 /**
- * Parse the MCP read-only setting: a boolean, or 1, true, yes, on, 0, false, no, off in any case.
+ * Parse an MCP switch such as read_only: a boolean, or 1, true, yes, on, 0, false, no, off in any case.
  *
  * @param value (boolean | string | null): the setting, or null or empty for off.
- * @return (boolean): whether the MCP server serves only the read tools.
+ * @param field (string): the setting's name for the error.
+ * @return (boolean): whether the switch is on.
  */
-export function readOnlySetting(value: boolean | string | null): boolean {
+export function switchSetting(value: boolean | string | null, field = "read_only"): boolean {
   if (value == null || typeof value === "boolean") return value === true;
   const parsed = typeof value === "string" ? READ_ONLY_WORDS.get(pyStrip(value).toLowerCase()) : undefined;
   if (parsed === undefined) {
     throw new ValidationError(
-      `read_only must be true or false (1, true, yes, on, 0, false, no, off), got ${pyRepr(value)}`,
-      { code: "invalid_setting", field: "read_only" },
+      `${field} must be true or false (1, true, yes, on, 0, false, no, off), got ${pyRepr(value)}`,
+      { code: "invalid_setting", field },
     );
   }
   return parsed;
+}
+
+/**
+ * Whether the MCP server keeps to its starting namespace: pin_namespace when set, else read_only.
+ *
+ * @param settings (GraphSettings): the settings.
+ * @return (boolean): true when the server is pinned.
+ */
+export function pinnedNamespace(settings: GraphSettings): boolean {
+  if (
+    settings.pin_namespace == null ||
+    (typeof settings.pin_namespace === "string" && pyStrip(settings.pin_namespace) === "")
+  )
+    return switchSetting(settings.read_only);
+  return switchSetting(settings.pin_namespace, "pin_namespace");
+}
+
+export const TOOL_PROFILES = ["core", "write", "admin", "all"] as const;
+
+/**
+ * Parse the MCP tool profile setting: core, write, admin, or all in any case.
+ *
+ * @param value (string | null): the setting, or null or empty for core.
+ * @return (string): the profile whose tools the MCP server serves.
+ */
+export function toolsSetting(value: string | null): string {
+  const text = typeof value === "string" ? pyStrip(value).toLowerCase() : value;
+  if (text == null || text === "") return "core";
+  if (!(TOOL_PROFILES as readonly unknown[]).includes(text)) {
+    throw new ValidationError(`tools must be one of core, write, admin, all, got ${pyRepr(value)}`, {
+      code: "invalid_setting",
+      field: "tools",
+    });
+  }
+  return text as string;
 }
 
 /**
@@ -845,9 +1027,9 @@ export function llmConcurrency(value: number | string | null): number {
  * The LLM configuration the settings name, or null when none is set.
  *
  * @param settings (GraphSettings): the resolved LLM configuration.
- * @return (LLMConfig | null): the LLM configuration.
+ * @return (ParsedLLMConfig | null): the LLM configuration.
  */
-export function buildLlm(settings: GraphSettings): LLMConfig | null {
+export function buildLlm(settings: GraphSettings): ParsedLLMConfig | null {
   if (
     settings.llm_api_key_env != null &&
     (typeof settings.llm_api_key_env !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(settings.llm_api_key_env))
@@ -912,7 +1094,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   }
   const kind = storeKind(settings);
   if (!STORES.includes(kind)) throw unknownStore(settings);
-  if (kind !== "kuzu") requireStoreUri(kind, settings.uri);
+  if (!FILE_STORES.includes(kind)) requireStoreUri(kind, settings.uri);
   if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   requireSchemaMode(settings.schema_mode || "warn");
   requireLevel("level", settings.level || "balanced");
@@ -921,7 +1103,10 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   if (settings.resolver != null) requireResolver(settings.resolver);
   llmTimeout(settings.llm_timeout);
   llmConcurrency(settings.llm_concurrency);
-  const read_only = readOnlySetting(settings.read_only);
+  const read_only = switchSetting(settings.read_only);
+  const pin_namespace = pinnedNamespace(settings);
+  const allow_remote_code = switchSetting(settings.allow_remote_code, "allow_remote_code");
+  const tools = toolsSetting(settings.tools);
   const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
   const llm = buildLlm(settings);
   if (llm === null && !Object.keys(tasks).length) {
@@ -937,7 +1122,6 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
     }
   }
   const schema = asSchema(jsonSetting<Schema | ParsedSchema>(settings.schema, "schema"));
-  requireSchemaForMode(settings.schema_mode, schema);
   const instructions = asInput(
     ExtractionInstructions,
     jsonSetting(settings.instructions, "instructions"),
@@ -945,5 +1129,15 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   );
   const prompts = asInput(ExtractionPrompts, jsonSetting(settings.prompts, "prompts"), "prompts");
   checkPrompts(prompts);
-  return { ...settings, schema, instructions, prompts, read_only, llm_tasks: tasks };
+  return {
+    ...settings,
+    schema,
+    instructions,
+    prompts,
+    read_only,
+    pin_namespace,
+    allow_remote_code,
+    tools,
+    llm_tasks: tasks,
+  };
 }

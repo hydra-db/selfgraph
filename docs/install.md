@@ -11,8 +11,8 @@ To install the command in its own environment, use `uv tool` or `pipx`. Neither
 installs extras unless you name them:
 
 ```bash
-uv tool install "selfgraph[llm,mcp,kuzu]"
-pipx install "selfgraph[llm,mcp,kuzu]"
+uv tool install "selfgraph[llm,mcp]"
+pipx install "selfgraph[llm,mcp]"
 ```
 
 To add the MCP server to an agent such as Claude Code or Cursor, run
@@ -26,7 +26,7 @@ To add the MCP server to an agent such as Claude Code or Cursor, run
 | `ner` | LLM-free extraction with spaCy. | spaCy entity types without an LLM. |
 | `tokenizer` | Token-aware chunking and budgets through tiktoken. | Exact token counts. Without it, counts are estimated. |
 | `falkordb` | The FalkorDB backend. | `--store falkordb`. |
-| `kuzu` | The embedded Kuzu backend. | `--store kuzu`, and the default store. |
+| `kuzu` | The embedded Kuzu backend. | `--store kuzu`, and `selfgraph migrate` from a Kuzu graph. The default SQLite store needs no extra. |
 | `mcp` | The MCP server. | `selfgraph mcp`. |
 | `code` | Source code parsing with tree-sitter grammars at pinned versions. | `graph.code.index` ([Code](code.md)). |
 | `otel` | The OpenTelemetry API. | Spans for inserts, retrieval, and LLM calls ([Tracing](tracing.md)). |

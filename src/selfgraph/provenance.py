@@ -29,8 +29,9 @@ async def record_source(
     created_at: datetime,
     event_time: datetime | None = None,
     chunking: Chunking = "tokens",
+    incomplete: bool = False,
 ) -> tuple[str, list[Evidence]]:
-    """Write the source, content-addressed version, and chunks; return the version id and its base evidence.
+    """Write the source, content-addressed version, and chunks, leaving the version unlinked until link_version.
 
     @param runner (Any): the graph runner used to write nodes and relationships.
     @param ns (str): the namespace the source belongs to.
@@ -41,13 +42,15 @@ async def record_source(
     @param created_at (datetime): the insert timestamp; content stored before keeps every field of its first insert.
     @param event_time (datetime | None): when the content took effect, stored on the version node when set.
     @param chunking (Chunking): "tokens", or "markdown" to split on headings and store each chunk's section.
+    @param incomplete (bool): a chunk failed extraction, so the version is marked incomplete until link_version.
     @return (tuple[str, list[Evidence]]): the source version id and one source-level evidence (chunk_id None).
     """
     sv = _ids.source_version_id(source_id, _ids.content_hash(parsed_text.encode("utf-8")))
     source_node = _ids.source_node_id(source_id)
 
     await runner.upsert_node(ns, L_SOURCE, source_node, {"id": source_node, "ns": ns, "source_id": source_id})
-    if await runner.get_node(ns, L_SOURCE_VERSION, sv) is None:
+    stored = await runner.get_node(ns, L_SOURCE_VERSION, sv)
+    if stored is None:
         await runner.upsert_node(
             ns,
             L_SOURCE_VERSION,
@@ -60,17 +63,11 @@ async def record_source(
                 "created_at": to_iso(created_at),
                 "event_time": to_iso(event_time),
                 "metadata_json": json.dumps(metadata or {}, sort_keys=True, default=str),
+                **({"incomplete": True} if incomplete else {}),
             },
         )
-    await runner.create_edge(
-        ns,
-        R_HAS_VERSION,
-        L_SOURCE,
-        source_node,
-        L_SOURCE_VERSION,
-        sv,
-        {"ns": ns, "id": child_edge_id(R_HAS_VERSION, sv), "revision": 1},
-    )
+    elif incomplete and not stored.get("incomplete"):
+        await runner.upsert_node(ns, L_SOURCE_VERSION, sv, {**stored, "incomplete": True})
 
     chunks = []
     for chunk in chunk_by(parsed_text, chunking):
@@ -98,3 +95,37 @@ async def record_source(
     )
 
     return sv, [Evidence(source_id=source_id, source_version=sv, chunk_id=None)]
+
+
+async def link_version(
+    runner: Any, ns: str, source_id: str, version: str, fingerprint: str | None = None, incomplete: bool = False
+) -> None:
+    """Stamp and link a recorded version to its source as the insert's last writes, so a failed insert is retried.
+
+    @param runner (Any): the graph runner used to write the relationship.
+    @param ns (str): the namespace the source belongs to.
+    @param source_id (str): the stable id of the source.
+    @param version (str): the source version id record_source returned.
+    @param fingerprint (str | None): the extraction settings that produced the facts, stored on the version when set.
+    @param incomplete (bool): a chunk failed extraction; False clears the incomplete mark a failed chunk left.
+    """
+    stored = await runner.get_node(ns, L_SOURCE_VERSION, version) or {}
+    changes = {
+        **(
+            {}
+            if fingerprint in (None, stored.get("extraction_fingerprint"))
+            else {"extraction_fingerprint": fingerprint}
+        ),
+        **({"incomplete": None} if stored.get("incomplete") and not incomplete else {}),
+    }
+    if stored and changes:
+        await runner.upsert_node(ns, L_SOURCE_VERSION, version, {**stored, **changes})
+    await runner.create_edge(
+        ns,
+        R_HAS_VERSION,
+        L_SOURCE,
+        _ids.source_node_id(source_id),
+        L_SOURCE_VERSION,
+        version,
+        {"ns": ns, "id": child_edge_id(R_HAS_VERSION, version), "revision": 1},
+    )

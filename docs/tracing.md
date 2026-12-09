@@ -62,7 +62,8 @@ Span names and attribute keys are the same in both SDKs.
 
 A call that fails sets the span status to error with the [error code](errors.md)
 as its description, and sets `selfgraph.error.code` and `error.type` to that code.
-An error without a SelfGraph code is `internal_error`. The error is raised
+An error without a SelfGraph code is `internal_error`, and so is a call that is
+cancelled or times out, such as under `asyncio.wait_for`. The error is raised
 unchanged.
 
 ## What is never recorded

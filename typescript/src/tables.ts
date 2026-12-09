@@ -133,6 +133,7 @@ export function draftTables(
   for (const [i, table] of (tables as Array<Record<string, unknown>>).entries()) {
     const tableName = table.name as string;
     const etype = names.get(tableName)!;
+    const qualified = etype === typeNameOf(tableName) ? tableName : tableName.replaceAll(".", "_");
     const properties: unknown[] = [];
     const columns = table.columns;
     if (columns != null && !Array.isArray(columns)) {
@@ -179,7 +180,7 @@ export function draftTables(
     entities.push({
       name: etype,
       description: table.description ?? null,
-      synonyms: [...new Set([words(tableName).join(" "), words(etype).join(" ")])],
+      synonyms: [...new Set([words(qualified).join(" "), words(etype).join(" ")])],
       properties,
       mappings: [{ table: tableName }],
     });

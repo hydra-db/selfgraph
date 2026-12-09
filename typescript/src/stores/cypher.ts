@@ -1,11 +1,13 @@
-import type { Config, Driver, Session, Transaction } from "neo4j-driver";
+import type { Driver, Session, Transaction } from "neo4j-driver";
 
 import { errorMessage, SelfGraphError, StoreError, TransientError } from "../errors.js";
+import { type CypherLimits, cypherTimeoutError, timeoutMs } from "../internal/cypherGuard.js";
 import { sleep } from "../internal/time.js";
 import { LABELS } from "../labels.js";
-import type { CypherResult } from "../models.js";
+import type { CypherResult, JsonValue } from "../models.js";
 import type { GraphPrimitives, GraphStore, Props } from "../protocols.js";
 import {
+  type BoltDriverConfig,
   type BoltStoreOptions,
   boltError,
   errorCode,
@@ -120,7 +122,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
   constructor(uri: string, options: CypherStoreOptions = {}) {
     super();
     const { auth, database, ...config } = options;
-    const withQuietNotifications: Config = {
+    const withQuietNotifications: BoltDriverConfig = {
       notificationFilter: { minimumSeverityLevel: "OFF" },
       ...config,
     };
@@ -134,16 +136,44 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
     return this.database ? this.driver.session({ database: this.database }) : this.driver.session();
   }
 
-  protected async _run(query: string, params?: Record<string, unknown> | null): Promise<CypherResult> {
+  /**
+   * Run one statement in an auto-commit transaction, with the Bolt transaction timeout when one is given.
+   *
+   * @param query (string): the statement.
+   * @param params (Record<string, unknown> | null): its parameters.
+   * @param timeout (number | null): seconds the transaction may run, or null for the server default.
+   * @return (CypherResult): the rows.
+   */
+  protected async _run(
+    query: string,
+    params?: Record<string, unknown> | null,
+    timeout: number | null = null,
+  ): Promise<CypherResult> {
     const session = this.session();
     try {
-      return await recordsToResult(session.run(query, toBoltParams(params)));
+      const config = timeout === null ? undefined : { timeout: timeoutMs(timeout) };
+      return await recordsToResult(session.run(query, toBoltParams(params), config));
     } catch (exc) {
       if (exc instanceof SelfGraphError) throw exc;
+      if (
+        timeout !== null &&
+        (errorCode(exc).includes("TransactionTimedOut") ||
+          errorMessage(exc).toLowerCase().includes("transaction timeout"))
+      ) {
+        throw cypherTimeoutError(timeout, exc);
+      }
       throw translateCypherError(exc, this.uri, this.database);
     } finally {
       await session.close().catch(() => undefined);
     }
+  }
+
+  override async runCypher(
+    query: string,
+    params?: Record<string, JsonValue> | null,
+    limits: CypherLimits = {},
+  ): Promise<CypherResult> {
+    return this._run(query, params, limits.timeout ?? null);
   }
 
   /**
@@ -188,7 +218,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
     return null;
   }
 
-  /** Create the id and namespace uniqueness constraints on every graph-schema label unless they exist, retrying lost races. */
+  /** Create the uniqueness constraints unless they exist, retrying lost races, then backfill edge keys; a busy store skips both. */
   async initialize(): Promise<void> {
     this.requireOpen();
     this.memgraph = false;
@@ -233,6 +263,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
         }
       }
     }
+    await this.backfillEdgeKeys();
   }
 
   /**

@@ -5,10 +5,10 @@ res = await graph.insert.text(text, source_id="doc1", metadata={"url": "..."}, e
 ```
 
 To keep a set of texts in step, such as a folder of notes, `await graph.insert.sync({"notes/a.md": text, ...},
-remove_missing=True)` extracts only the sources whose text changed. Each entry in `result.sources` is
+remove_missing=True)` extracts only the sources whose text or extraction settings changed (`force=True`
+extracts them all again). Each entry in `result.sources` is
 `unchanged`, `added`, `updated`, or `removed`; a removed source's relations are retired as `replace_source`
-retires them, and nothing is deleted. CLI `selfgraph sync DIR [--watch]`, MCP `sync_folder` (only inside the
-server's working directory). See `docs/inserting.md`. Pass `chunking="markdown"` to either call to split
+retires them, and nothing is deleted. CLI `selfgraph sync DIR [--watch]`. See `docs/inserting.md`. Pass `chunking="markdown"` to either call to split
 markdown on its headings: each chunk keeps its heading path as `section`, and `retrieve()` shows it as a
 `SOURCE | [section: ...]` line atop the passage.
 
@@ -108,7 +108,7 @@ keeps both with a `contradiction` warning, `"supersede"` retires the oldest curr
 `invalidated_at`, and `invalidated_by`; `relations.get` returns `None` for it and `relations.list` hides it
 unless `include_invalidated=True`; creating it again reasserts it (ranking details in `docs/schema.md`).
 
-`await graph.suggest_schema(extend=False, min_count=1)` (CLI `selfgraph schema suggest`, MCP `suggest_schema`)
+`await graph.suggest_schema(extend=False, min_count=1)` (CLI `selfgraph schema suggest`)
 drafts a schema from the stored entity types, their properties with inferred types and `required` flags, and
 each relation type's endpoint types, leaving out placeholders. `extend=True` returns only what the graph
 schema does not declare yet.

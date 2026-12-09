@@ -105,6 +105,7 @@ def test_writes_and_full_scans_are_refused_with_a_code(work):
     assert _code(lambda: g.entities.create("Eve", "Person")) == "read_only_store"
     assert _code(lambda: g.insert.facts({"entities": [{"type": "Person", "name": "Eve"}]})) == "read_only_store"
     assert _code(lambda: g.store.upsert_node("default", "Entity", "person:9", {})) == "read_only_store"
+    assert _code(lambda: g.drop_namespace()) == "read_only_store"
     assert _code(lambda: g.entities.list()) == "unsupported_read"
     assert _code(lambda: g.run_cypher("MATCH (n) RETURN n")) == "unsupported_read"
     grants = run(_owner("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee = $1", work[0]))

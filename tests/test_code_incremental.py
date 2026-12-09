@@ -67,6 +67,7 @@ def test_edit_rename_and_delete_retire_what_the_files_no_longer_contain(tmp_path
     assert contains == {"function:a.py:new", "function:d.py:keep"}
     old = run(g.relations.list(to_entity="function:a.py:old", include_invalidated=True)).items
     assert [r.invalidated_at is not None for r in old] == [True]
+    assert [h.id for h in run(g.search("old keep", kinds=["entity"])).hits] == ["function:d.py:keep"]
     (root / "d.py").unlink()
     kept = run(g.code.index(str(root), remove_missing=False))
     assert statuses(kept) == {} and run(g.relations.list(to_entity="function:d.py:keep")).items
@@ -109,3 +110,35 @@ def test_mcp_index_code_reads_only_inside_the_working_directory(tmp_path, monkey
             monkeypatch.chdir(base)
             with pytest.raises(ValidationError, match="which is the home or filesystem root here"):
                 run(srv.index_code())
+
+
+def test_only_a_language_or_grammar_skip_keeps_its_index_and_a_run_without_grammars_warns(tmp_path, monkeypatch):
+    root = tree(tmp_path, {"a.py": "def a():\n    b()\n\n\ndef b():\n    pass\n"})
+    g = fresh_graph("code-skip")
+    run(g.code.index(str(root)))
+    before = len(run(g.relations.list(limit=100)).items)
+    other = run(g.code.index(str(root), languages=["go"]))
+    assert [(s.path, s.reason) for s in other.skipped] == [("a.py", "not_selected")]
+    assert (statuses(other), other.warnings) == ({}, [])
+    monkeypatch.setattr("selfgraph.code._index.available", lambda language: False)
+    bare = run(g.code.index(str(root)))
+    assert [(s.path, s.reason) for s in bare.skipped] == [("a.py", "grammar_missing")] and statuses(bare) == {}
+    assert [(w.code, w.message) for w in bare.warnings] == [
+        (
+            "grammar_missing",
+            'no file was parsed because no grammar is installed for Python; install them with pip install "selfgraph'
+            '[code]" in Python, or npm install web-tree-sitter and the grammar packages of your languages in TypeScript',
+        )
+    ]
+    monkeypatch.undo()
+    assert len(run(g.relations.list(limit=100)).items) == before > 0
+    (root / "a.py").unlink()
+    assert statuses(run(g.code.index(str(root)))) == {"a.py": "removed"}
+    tree(root, {"b.py": "def b():\n    c()\n\n\ndef c():\n    pass\n", "d.py": "def d():\n    pass\n"})
+    run(g.code.index(str(root)))
+    (root / "b.py").write_text("def e():\n    pass\n" + "#" * 200, encoding="utf-8")
+    (root / "d.py").write_bytes(b"\x00\x01\x02")
+    changed = run(g.code.index(str(root), limits={"file_bytes": 100}))
+    assert sorted((s.path, s.reason) for s in changed.skipped) == [("b.py", "too_large"), ("d.py", "binary")]
+    assert statuses(changed) == {"b.py": "removed", "d.py": "removed"}
+    assert run(g.relations.list(limit=100)).items == []

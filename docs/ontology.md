@@ -54,9 +54,11 @@ report.verdict  # "partial"
 Types, definitions, and relation types match by name, alias, and synonym,
 ignoring case and a plain plural ending, so `employers` matches `Company`
 through the synonym `employer`. A multi-word form such as `staff size` is one
-term. A match through a certified term is marked `certified`. A term counts
-only when the graph holds something of it, here the company Acme; a term only
-the schema names is `schema_only` and counts as missing.
+term. Two entity types cannot share a synonym, and a synonym cannot be another
+type's name or alias: the schema is rejected, as it is for aliases. A match
+through a certified term is marked `certified`. A term counts only when the
+graph holds something of it, here the company Acme; a term only the schema
+names is `schema_only` and counts as missing.
 
 Schema synonyms also widen [retrieval seeding](retrieval.md#seeding-tiers).
 
@@ -82,7 +84,7 @@ schema = Schema.from_tables(
 
 | Input | Becomes |
 |-------|---------|
-| A table | An entity type in singular PascalCase (`InvoiceLine`), with the table name as a synonym and a mapping to the table. |
+| A table | An entity type in singular PascalCase (`InvoiceLine`), with the table name as a synonym and a mapping to the table. Two tables whose names give the same type keep their schema in the type and the synonym, so `sales.users` becomes `SalesUser` with the synonym `sales users`. |
 | A column | A property with the nearest type, `required` when `nullable` is `False`. |
 | A column with `references` | A relation type `HAS_<COLUMN>` to the referenced table's type, with `from.max_count` 1. The `id` word is dropped from the name. |
 

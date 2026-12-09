@@ -1,5 +1,5 @@
 import type { z } from "zod";
-
+import type { CypherLimits } from "./internal/cypherGuard.js";
 import type { CypherResult, Extraction, InsertWarning, JsonValue, ParsedDocument } from "./models.js";
 
 export type Props = Record<string, unknown>;
@@ -75,6 +75,7 @@ export type EmbeddingVectors = number[][];
 export type RerankScores = number[];
 
 export interface Embedder {
+  model?: string;
   /**
    * Return one vector per text, in order, all of one length.
    *
@@ -108,7 +109,15 @@ export interface Provider extends LLMClient, Embedder {
 
 export interface GraphPrimitives {
   readonly parallelReads?: number;
-  runCypher(query: string, params?: Record<string, JsonValue> | null): Promise<CypherResult>;
+  /**
+   * Run a single Cypher statement and return its rows, stopping it at the timeout or row cap the store supports.
+   *
+   * @param query (string): the Cypher statement.
+   * @param params (Record<string, JsonValue> | null): the query parameters.
+   * @param limits (CypherLimits): timeout, the seconds it may run, and max_rows, the most rows it may return.
+   * @return (Promise<CypherResult>): the rows.
+   */
+  runCypher(query: string, params?: Record<string, JsonValue> | null, limits?: CypherLimits): Promise<CypherResult>;
   getNode(ns: string, label: string, id: string): Promise<Props | null>;
   nodeExists(ns: string, label: string, id: string): Promise<boolean>;
   /**
@@ -122,6 +131,7 @@ export interface GraphPrimitives {
   lockAndGetNode?(ns: string, label: string, id: string): Promise<Props | null>;
   lockNodes?(ns: string, label: string, ids: readonly string[]): Promise<void>;
   readonly lockRefreshesReads?: boolean;
+  readonly isolatesProcesses?: boolean;
   upsertNode(ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions): Promise<void>;
   /**
    * Merge many nodes of one label by id and set their properties, optionally adding a second label to each.
@@ -191,6 +201,28 @@ export interface GraphPrimitives {
   deleteEdges(ns: string, id: string): Promise<number>;
   deleteEdgesFrom?(ns: string, ids: readonly string[], sources: readonly string[]): Promise<number>;
   matchEdges(ns: string, options: MatchEdgesOptions): Promise<EdgeRow[]>;
+  /**
+   * Yield every node of one label in id order, for a store that reads them in one query instead of one per page.
+   *
+   * @param ns (string): the namespace.
+   * @param label (string): the node label.
+   * @param page (number): the most rows per page.
+   * @return (AsyncIterable<Props[]>): each non-empty page of node properties.
+   */
+  iterNodes?(ns: string, label: string, page?: number): AsyncIterable<Props[]>;
+  /**
+   * Yield every edge between two labels in matchEdges id order, for a store that reads them in one query.
+   *
+   * @param ns (string): the namespace.
+   * @param options (Pick<MatchEdgesOptions, "from_label" | "to_label" | "current_only">): the labels, and true for current versions only.
+   * @param page (number): the most rows per page.
+   * @return (AsyncIterable<EdgeRow[]>): each non-empty page of edge rows.
+   */
+  iterEdges?(
+    ns: string,
+    options: Pick<MatchEdgesOptions, "from_label" | "to_label" | "current_only">,
+    page?: number,
+  ): AsyncIterable<EdgeRow[]>;
   /**
    * Count the edges between two node labels in each namespace.
    *

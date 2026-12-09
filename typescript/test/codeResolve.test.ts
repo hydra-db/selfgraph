@@ -584,6 +584,33 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     });
   });
 
+  it("skips a same-named sibling for a stdlib import and calls a bare decorator", async () => {
+    const stdlib = tempDir("sg-code-stdlib-");
+    const files: Record<string, string> = {
+      "pk/__init__.py": "",
+      "pk/json.py": "def dumps(x):\n    return x\n",
+      "pk/imp.py": "def reload(x):\n    return x\n",
+      "pk/helpers.py": "def dumps(x):\n    return x\n",
+      "pk/a.py":
+        "import json\nimport imp\nimport helpers\n\n\ndef only_stdlib():\n    return json.dumps({}), helpers.dumps(1)\n",
+      "decorators.py": "def logged(f):\n    return f\n\n\ndef deco_arg(n):\n    return n\n",
+      "tasks.py":
+        "from decorators import logged, deco_arg\n\n\n@logged\ndef task():\n    return 1\n\n\n" +
+        "@deco_arg(3)\ndef task2():\n    return 2\n",
+    };
+    mkdirSync(join(stdlib, "pk"), { recursive: true });
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(stdlib, name), text);
+    const g = open();
+    await g.code.index(stdlib);
+    expect((await resolved(g)).sort()).toEqual([
+      "CALLS file:tasks.py function:decorators.py:deco_arg import",
+      "CALLS file:tasks.py function:decorators.py:logged import",
+      "CALLS function:pk/a.py:only_stdlib function:pk/helpers.py:dumps import",
+      "IMPORTS file:pk/a.py file:pk/helpers.py path",
+      "IMPORTS file:tasks.py file:decorators.py path",
+    ]);
+  });
+
   it("keeps a call on a variable whose bindings disagree as a call site", async () => {
     writeFileSync(join(flow, "m.py"), AMBIGUOUS);
     const g = open();

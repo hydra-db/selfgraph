@@ -6,7 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ValidationError } from "../src/errors.js";
 import { DEFAULT_SETTINGS } from "../src/index.js";
-import { runHttp } from "../src/mcp.js";
+import { httpOptions, runHttp } from "../src/mcp.js";
 import { CLI, tempKuzu } from "./helpers.js";
 
 const FACTS = {
@@ -58,15 +58,74 @@ function post(url: string, headers: Record<string, string>): Promise<[number, st
 }
 
 /**
+ * Send one JSON-RPC message the way an MCP client does and return the status, session id, and body.
+ *
+ * @param url (string): the endpoint.
+ * @param body (unknown): the JSON-RPC message.
+ * @param session (string | undefined): the session id to send, if any.
+ * @param method (string): the HTTP method.
+ * @return (Promise<[number, string | undefined, string]>): the status, the mcp-session-id header, and the response text.
+ */
+function rpc(
+  url: string,
+  body: unknown,
+  session?: string,
+  method = "POST",
+): Promise<[number, string | undefined, string]> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    authorization: "Bearer s3cret",
+    ...(session === undefined ? {} : { "mcp-session-id": session, "mcp-protocol-version": "2025-06-18" }),
+  };
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method, headers }, (res) => {
+      let text = "";
+      res.on("data", (chunk) => {
+        text += chunk;
+      });
+      res.on("end", () => resolve([res.statusCode ?? 0, res.headers["mcp-session-id"] as string | undefined, text]));
+    });
+    req.on("error", reject);
+    req.end(method === "POST" ? JSON.stringify(body) : undefined);
+  });
+}
+
+const INITIALIZE = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } },
+};
+const PING = { jsonrpc: "2.0", id: 2, method: "ping" };
+const NOT_FOUND = '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Session not found"}}';
+const TOO_MANY = '{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Too many open sessions"}}';
+
+/**
+ * Open a session with a bare initialize request and return its id.
+ *
+ * @param url (string): the endpoint.
+ * @return (Promise<string>): the session id.
+ */
+async function openSession(url: string): Promise<string> {
+  const [status, session] = await rpc(url, INITIALIZE);
+  expect(status).toBe(200);
+  return session!;
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
  * Open one MCP session over HTTP with the bearer token and call tools in order.
  *
  * @param url (string): the endpoint.
  * @param calls ([string, Record<string, unknown>][]): the tool names and arguments.
+ * @param token (string): the bearer token to send.
  * @return (Promise<Record<string, unknown>[]>): each call's structured content.
  */
-async function sessionCalls(url: string, calls: [string, Record<string, unknown>][]) {
+async function sessionCalls(url: string, calls: [string, Record<string, unknown>][], token = "s3cret") {
   const client = new Client({ name: "test", version: "0" });
-  const headers = { Authorization: "Bearer s3cret" };
+  const headers = { Authorization: `Bearer ${token}` };
   await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }));
   const out: Record<string, unknown>[] = [];
   for (const [name, args] of calls) {
@@ -114,6 +173,114 @@ describe("MCP over HTTP", () => {
     } finally {
       await server.close();
     }
+  });
+
+  it("expires an idle session, closes it, and answers its id as the Python server does", async () => {
+    vi.stubEnv("SELFGRAPH_MCP_TOKEN", "s3cret");
+    const server = await runHttp(settings, { port: await freePort() }, { idleMs: 300, maxSessions: 10 });
+    try {
+      const session = await openSession(server.url);
+      expect((await rpc(server.url, PING, session))[0]).toBe(200);
+      await pause(700);
+      expect(await rpc(server.url, PING, session)).toEqual([404, undefined, NOT_FOUND]);
+      expect(await rpc(server.url, PING, "no-such-session")).toEqual([404, undefined, NOT_FOUND]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps a session that stays active past the idle timeout", async () => {
+    vi.stubEnv("SELFGRAPH_MCP_TOKEN", "s3cret");
+    const server = await runHttp(settings, { port: await freePort() }, { idleMs: 400, maxSessions: 10 });
+    try {
+      const session = await openSession(server.url);
+      for (let beat = 0; beat < 6; beat++) {
+        await pause(150);
+        expect((await rpc(server.url, PING, session))[0]).toBe(200);
+      }
+      await pause(800);
+      expect(await rpc(server.url, PING, session)).toEqual([404, undefined, NOT_FOUND]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a new session over the cap with 503 until one closes", async () => {
+    vi.stubEnv("SELFGRAPH_MCP_TOKEN", "s3cret");
+    const server = await runHttp(settings, { port: await freePort() }, { idleMs: 60_000, maxSessions: 2 });
+    try {
+      const first = await openSession(server.url);
+      const second = await openSession(server.url);
+      expect(await rpc(server.url, INITIALIZE)).toEqual([503, undefined, TOO_MANY]);
+      expect((await rpc(server.url, PING, second))[0]).toBe(200);
+      expect((await rpc(server.url, null, first, "DELETE"))[0]).toBe(200);
+      expect(await rpc(server.url, PING, first)).toEqual([404, undefined, NOT_FOUND]);
+      await openSession(server.url);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("always needs a token on loopback and logs refusals, with a token given or made", async () => {
+    vi.stubEnv("SELFGRAPH_MCP_TOKEN", "");
+    const lines: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    try {
+      for (const fixed of [null, "fixed-token"]) {
+        lines.length = 0;
+        const server = await runHttp(settings, { port: await freePort(), token: fixed ?? undefined });
+        try {
+          const shown = lines.join("");
+          const banner = shown.match(
+            /^selfgraph mcp: serving (\S+); no token was set, so every request must send 'Authorization: Bearer ([A-Za-z0-9_-]{43})'; set a fixed token with --token or SELFGRAPH_MCP_TOKEN\n$/,
+          );
+          if (fixed === null) expect(banner?.[1]).toBe(server.url);
+          else
+            expect(shown).toBe(
+              `selfgraph mcp: serving ${server.url}; every request must send the bearer token from --token or SELFGRAPH_MCP_TOKEN\n`,
+            );
+          const token = fixed ?? banner![2]!;
+          lines.length = 0;
+          expect(await post(server.url, {})).toEqual([401, '{"error":"a valid bearer token is required"}']);
+          expect(lines).toEqual([
+            "selfgraph mcp: refused a request from 127.0.0.1 with 401: a valid bearer token is required\n",
+          ]);
+          expect((await sessionCalls(server.url, [["list_namespaces", {}]], token))[0]!.active).toBe("default");
+        } finally {
+          await server.close();
+        }
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("refuses a short token only off loopback", () => {
+    vi.stubEnv("SELFGRAPH_MCP_TOKEN", "");
+    const error = (() => {
+      try {
+        return httpOptions({ host: "0.0.0.0", token: "a" });
+      } catch (exc) {
+        return exc;
+      }
+    })();
+    expect(error).toBeInstanceOf(ValidationError);
+    expect(error).toMatchObject({
+      code: "invalid_setting",
+      field: "token",
+      message:
+        "host '0.0.0.0' is not a loopback address, so the token must be at least 16 characters, got 1; pass a " +
+        "random one, such as the output of openssl rand -hex 32",
+    });
+    expect(httpOptions({ host: "127.0.0.1", token: "a" })).toEqual({ host: "127.0.0.1", port: 8765, token: "a" });
+    expect(httpOptions({ host: "0.0.0.0", port: "8765", token: "x".repeat(16) })).toEqual({
+      host: "0.0.0.0",
+      port: 8765,
+      token: "x".repeat(16),
+    });
   });
 
   it.each(["SIGINT", "SIGTERM"] as const)("keeps the CLI server up until %s, then closes it", async (signal) => {

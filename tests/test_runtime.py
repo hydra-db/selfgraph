@@ -103,8 +103,6 @@ def test_llm_tiers_fail_before_version_and_mcp(monkeypatch, capsys):
     ):
         assert main(args) == 2
         assert message in capsys.readouterr().err
-    assert main(["--schema-mode", "strict", "version"]) == 2
-    assert "schema_mode 'strict' needs a schema" in capsys.readouterr().err
     assert main(["--level", "max", "--max-tier", "light", "version"]) == 0
     capsys.readouterr()
     llm = ["--llm-provider", "openai", "--llm-model", "gpt-4o-mini"]
@@ -251,7 +249,7 @@ def test_blank_namespace_rejected_unset_defaults(monkeypatch):
 
 
 def test_store_kind():
-    assert store_kind(GraphSettings()) == "kuzu"
+    assert store_kind(GraphSettings()) == "sqlite"
     assert store_kind(GraphSettings(uri="bolt://x:1")) == "hydradb"
     assert store_kind(GraphSettings(store="Neo4j", uri="bolt://x:1")) == "neo4j"
 
@@ -272,6 +270,7 @@ def test_falkordb_settings_pass_credentials_and_graph():
 
     def built(**over):
         store = build_graph(GraphSettings(store="falkordb", **over)).store
+        assert store._client_kwargs.pop("socket_connect_timeout") == 10.0
         return store._host, store._port, store._graph_name, store._client_kwargs
 
     assert built(uri="db:6390") == ("db", 6390, "selfgraph", {})

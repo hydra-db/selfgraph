@@ -74,6 +74,21 @@ it("raises when a limit is exceeded and rejects bad limits", async () => {
   expect([limitsOf(null), limitsOf({ files: 3 })]).toEqual([CODE_LIMITS, { ...CODE_LIMITS, files: 3 }]);
 });
 
+it("gives a notice for a nested go.mod or Cargo.toml the walk cannot use", async () => {
+  const root = fresh();
+  const files = { "go.mod": "", "go/go.mod": "", "rust/Cargo.toml": "", "web/package.json": "", "main.py": "" };
+  const out = await scan(root, files);
+  expect(out.notices.map((n) => [n.path, n.code])).toEqual([
+    ["go/go.mod", "nested_project_file"],
+    ["rust/Cargo.toml", "nested_project_file"],
+  ]);
+  expect(out.notices[0]!.message).toBe(
+    "go.mod is read only at the top of a root, so imports through it are not resolved; index go as a root of its own",
+  );
+  expect((await scan(root, {}, null, { languages: ["rust"] })).notices.map((n) => n.path)).toEqual(["rust/Cargo.toml"]);
+  expect((await scan(root, {}, null, { languages: ["python"] })).notices).toEqual([]);
+});
+
 it("checks and prefixes roots", async () => {
   const dir = fresh();
   const [one, two, twin] = [join(dir, "one"), join(dir, "x", "two"), join(dir, "y", "one")];

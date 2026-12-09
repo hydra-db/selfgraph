@@ -255,7 +255,7 @@ export function entityIndex(schema: ParsedSchema): Map<string, ParsedEntityType>
 }
 
 /**
- * Find the first inconsistency in a schema: a duplicate type, an alias of another type, an unknown or cyclic parent,
+ * Find the first inconsistency in a schema: a duplicate type, an alias or synonym of another type, an unknown or cyclic parent,
  * an unknown endpoint type, or a bad count.
  *
  * @param schema (z.output<typeof SchemaObject>): the schema.
@@ -279,6 +279,19 @@ function schemaProblem(schema: z.output<typeof SchemaObject>): [Array<string | n
         return [
           ["entities", i, "aliases", j],
           `${pyRepr(alias)} is already a name or alias of entity type ${pyRepr(schema.entities[owner]?.name)}`,
+        ];
+      }
+    }
+  }
+  for (const [i, entity] of schema.entities.entries()) {
+    for (const [j, synonym] of entity.synonyms.entries()) {
+      const key = casefold(synonym);
+      if (!owners.has(key)) owners.set(key, i);
+      const owner = owners.get(key) as number;
+      if (owner !== i) {
+        return [
+          ["entities", i, "synonyms", j],
+          `${pyRepr(synonym)} is already a name, alias, or synonym of entity type ${pyRepr(schema.entities[owner]?.name)}`,
         ];
       }
     }

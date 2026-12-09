@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache, wraps
 from typing import Any
@@ -15,6 +16,7 @@ from .models import (
     Preference,
     Relation,
     SourceVersion,
+    Tombstone,
 )
 
 _ISO_TIME = re.compile(
@@ -32,6 +34,10 @@ L_CHUNK = "Chunk"
 L_EVIDENCE = "Evidence"
 L_MERGE = "EntityMerge"
 L_MERGE_ENTRY = "EntityMergeEntry"
+L_TOMBSTONE = "Tombstone"
+L_EMBEDDING = "EntityEmbedding"
+L_SCHEMA = "GraphSchema"
+L_EDGE_KEY = "EdgeKey"
 ABOUT_DROPPED = "about_dropped"
 
 R_HAS_PROFILE = "HAS_PROFILE"
@@ -46,7 +52,22 @@ R_CONSIDERED = "CONSIDERED"
 R_HAS_VERSION = "HAS_VERSION"
 R_HAS_CHUNK = "HAS_CHUNK"
 
-LABELS = (L_ENTITY, L_PROFILE, L_TRACE, L_STEP, L_SOURCE, L_SOURCE_VERSION, L_CHUNK, L_EVIDENCE, L_MERGE, L_MERGE_ENTRY)
+LABELS = (
+    L_ENTITY,
+    L_PROFILE,
+    L_TRACE,
+    L_STEP,
+    L_SOURCE,
+    L_SOURCE_VERSION,
+    L_CHUNK,
+    L_EVIDENCE,
+    L_MERGE,
+    L_MERGE_ENTRY,
+    L_TOMBSTONE,
+    L_EMBEDDING,
+    L_SCHEMA,
+    L_EDGE_KEY,
+)
 EDGE_TYPES = frozenset(
     {
         R_HAS_PROFILE,
@@ -95,8 +116,18 @@ def child_edge_id(edge_type: str, child_id: str) -> str:
     return f"{edge_type.replace('_', '').lower()}:{child_id}"
 
 
+_LAST_NOW = [datetime.min.replace(tzinfo=timezone.utc)]
+_NOW_LOCK = threading.Lock()
+
+
 def now() -> datetime:
-    return datetime.now(timezone.utc)
+    """The current UTC time, a microsecond past the last one this process took when the clock has not moved.
+
+    @return (datetime): the aware UTC time.
+    """
+    with _NOW_LOCK:
+        _LAST_NOW[0] = max(datetime.now(timezone.utc), _LAST_NOW[0] + timedelta(microseconds=1))
+        return _LAST_NOW[0]
 
 
 def aware(dt: datetime) -> datetime:
@@ -391,6 +422,9 @@ def decode_preference(props: dict[str, Any], *, value_entity: str, profile_id: s
         event_time=from_iso(props.get("event_time")),
         created_at=from_iso(props["created_at"]),
         is_current=bool(props["is_current"]),
+        invalidated_at=from_iso(props.get("invalidated_at")),
+        invalidated_by=props.get("invalidated_by"),
+        invalidated_known_at=from_iso(props.get("invalidated_known_at")),
     )
 
 
@@ -457,4 +491,22 @@ def decode_source_version(props: dict[str, Any]) -> SourceVersion:
         metadata=_loads(props.get("metadata_json"), {}),
         event_time=from_iso(props.get("event_time")),
         created_at=from_iso(props["created_at"]),
+    )
+
+
+@_stored_decode
+def decode_tombstone(props: dict[str, Any]) -> Tombstone:
+    """Rebuild the record of a deleted entity or relation from its stored node.
+
+    @param props (dict[str, Any]): the tombstone node.
+    @return (Tombstone): the tombstone, keyed by the deleted id.
+    """
+    return Tombstone(
+        id=props["target_id"],
+        kind=props["kind"],
+        type=props["type"],
+        cause=props["cause"],
+        deleted_at=from_iso(props["deleted_at"]),
+        from_entity=props.get("from_entity"),
+        to_entity=props.get("to_entity"),
     )

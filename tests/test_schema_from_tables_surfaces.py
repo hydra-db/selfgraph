@@ -21,7 +21,8 @@ TABLES = [
 
 def assert_draft(draft):
     assert [entity["name"] for entity in draft["entities"]] == ["Order", "Customer"]
-    assert draft["entities"][0]["properties"][0] == {
+    prop = draft["entities"][0]["properties"][0]
+    assert {**prop, "description": prop.get("description")} == {
         "name": "amount",
         "type": "float",
         "required": True,
@@ -61,7 +62,7 @@ def test_mcp_from_tables_is_registered_and_drafts_without_connection(read_only, 
         pytest.fail("drafting opened a connection")
 
     monkeypatch.setattr(srv, "_graph_handle", no_connection)
-    monkeypatch.setattr(srv, "_settings", srv.settings_from_env(read_only=read_only))
+    monkeypatch.setattr(srv, "_settings", srv.settings_from_env(read_only=read_only, tools="all"))
     server = srv.build_server()
     tools = {tool.name: tool for tool in run(server.list_tools())}
     assert tools["draft_schema_from_tables"].annotations.model_dump(by_alias=True)["readOnlyHint"]

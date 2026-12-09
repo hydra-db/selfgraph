@@ -14,7 +14,8 @@ import pytest
 
 import selfgraph
 from selfgraph import Neo4jStore, SelfGraph
-from selfgraph.errors import HINTS
+from selfgraph.client import _UNISOLATED_WARNED
+from selfgraph.errors import HINTS, _agent_guide
 
 
 def _env(*names, default=None):
@@ -34,17 +35,20 @@ HYDRADB = TEST_STORE == "hydradb"
 CYPHER = TEST_STORE in ("cypher", "memgraph")
 FALKORDB = TEST_STORE == "falkordb"
 KUZU = TEST_STORE == "kuzu"
-RAW_CYPHER = not (HYDRADB or KUZU)
+SQLITE = TEST_STORE == "sqlite"
+RAW_CYPHER = not (HYDRADB or KUZU or SQLITE)
 AUTO_COMMIT = HYDRADB or KUZU or FALKORDB
 NEO4J_URI = _env("SG_NEO4J_URI", "NEO4J_URI", default="bolt://127.0.0.1:7687")
 CYPHER_URI = _env("SG_MEMGRAPH_URI", "CYPHER_URI", default="bolt://127.0.0.1:7688")
 FALKOR_HOST = _env("FALKOR_HOST", default="localhost")
 FALKOR_PORT = int(_env("SG_FALKOR_PORT", "FALKOR_PORT", default="6380"))
 KUZU_PATH = _env("KUZU_PATH", default="/tmp/selfgraph_kuzu_test")
+SQLITE_PATH = _env("SQLITE_PATH", default="/tmp/selfgraph_sqlite_test.db")
 HYDRADB_URI = _env("SG_HYDRADB_URI", "HYDRADB_URI", default="bolt://127.0.0.1:17687")
 HYDRADB_TOKEN = _env("SG_HYDRADB_TOKEN", "HYDRADB_TOKEN", default="local-dev-auth-token-32-characters-long")
 skip_on_falkordb = pytest.mark.skipif(FALKORDB, reason="raw Cypher delete semantics are Neo4j dialect")
 skip_on_generic = pytest.mark.skipif(not RAW_CYPHER, reason="raw Cypher is the Neo4j dialect, not a generic backend")
+skip_without_cypher = pytest.mark.skipif(SQLITE, reason="the sqlite store has no Cypher engine")
 WORKS_AT_SPEC = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
     "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}],
@@ -114,9 +118,15 @@ def make_store():
         from selfgraph import KuzuStore
 
         store = KuzuStore(KUZU_PATH)
+    elif SQLITE:
+        from selfgraph import SQLiteStore
+
+        store = SQLiteStore(SQLITE_PATH)
     else:
         store = Neo4jStore(NEO4J_URI, auth=neo4j_auth())
     OPEN_STORES.append(store)
+    if getattr(store, "isolates_processes", True) is False:
+        _UNISOLATED_WARNED[id(store)] = store
     return store
 
 
@@ -131,6 +141,8 @@ def store_settings(**over):
         return GraphSettings(store="falkordb", uri=f"{FALKOR_HOST}:{FALKOR_PORT}", **over)
     if KUZU:
         return GraphSettings(store="kuzu", uri=KUZU_PATH, **over)
+    if SQLITE:
+        return GraphSettings(store="sqlite", uri=SQLITE_PATH, **over)
     return GraphSettings(store="neo4j", uri=NEO4J_URI, auth=_auth_str(), **over)
 
 
@@ -351,7 +363,7 @@ def error_links(code: str) -> dict[str, str]:
     return {
         "hint": HINTS[code],
         "docs": f"https://github.com/hydra-db/selfgraph/blob/v{selfgraph.__version__}/docs/errors.md#{code}",
-        "agent_guide": f"site-packages/selfgraph/errors.md#{code}",
+        "agent_guide": f"{_agent_guide()}#{code}",
     }
 
 
@@ -383,6 +395,7 @@ def mcp_session(prefix: str = "mcp", **over) -> Iterator[Any]:
 
     run(srv.close())
     over.setdefault("namespace", unique_ns(prefix))
+    over.setdefault("tools", "all")
     run(srv.configure(store_settings(**over)))
     try:
         yield srv

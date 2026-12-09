@@ -7,9 +7,16 @@ import { factsDocument, obsidianVault } from "./export.js";
 import { checkPrompts } from "./extraction/prompts.js";
 import { canonicalEntityId } from "./ids.js";
 import { Insert } from "./insert.js";
-import { checkCypherLimits } from "./internal/cypherGuard.js";
+import {
+  CYPHER_MAX_ROWS,
+  CYPHER_TIMEOUT,
+  type CypherLimits,
+  checkCypherLimits,
+  checkRunLimits,
+  cypherRowsError,
+} from "./internal/cypherGuard.js";
 import { pyStrip } from "./internal/py.js";
-import { epochMicros } from "./internal/time.js";
+import { epochMicros, now } from "./internal/time.js";
 import {
   neighborsAttributes,
   pathAttributes,
@@ -72,13 +79,13 @@ import {
   asSchema,
   type ContradictionMode,
   type ParsedSchema,
-  requireSchemaForMode,
   requireSchemaMode,
   type Schema,
   type SchemaMode,
   suggestFromGraph,
 } from "./schema.js";
 import { decodeEvidence } from "./serde.js";
+import { checkSnapshot, dropRows, restoreRows, type SnapshotRow, snapshotRows } from "./snapshot.js";
 import {
   clamp,
   type ExtractionTier,
@@ -145,6 +152,8 @@ export interface SelfGraphOptions {
   rerank?: RerankTier | null;
   reranker?: Reranker | null;
   provider?: Provider | null;
+  cypher_timeout?: number;
+  cypher_max_rows?: number;
 }
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({
@@ -166,7 +175,10 @@ const OPTION_KEYS = keysOf<SelfGraphOptions>({
   rerank: true,
   reranker: true,
   provider: true,
+  cypher_timeout: true,
+  cypher_max_rows: true,
 });
+const CYPHER_KEYS = keysOf<CypherLimits>({ timeout: true, max_rows: true });
 
 const asyncDispose: typeof Symbol.asyncDispose =
   (Symbol as { asyncDispose?: typeof Symbol.asyncDispose }).asyncDispose ??
@@ -191,11 +203,11 @@ export class SelfGraph {
   readonly insert: Insert;
   readonly content: Insert;
   readonly code: Code;
-  readonly schema: ParsedSchema | null;
   private readonly graph: GraphAccess;
   private readonly level: Level;
   private readonly extraction: string | null;
   private readonly resolution: string;
+  private readonly cypherLimits: readonly [number, number];
 
   /**
    * A knowledge graph over any GraphStore, initialized lazily on first use.
@@ -219,6 +231,11 @@ export class SelfGraph {
     const maxTier = options.max_tier ?? "max";
     requireLevel("level", level);
     requireLevel("max_tier", maxTier);
+    const cypherLimits = [
+      options.cypher_timeout ?? CYPHER_TIMEOUT,
+      options.cypher_max_rows ?? CYPHER_MAX_ROWS,
+    ] as const;
+    checkRunLimits(...cypherLimits, "cypher_");
     const provider = options.provider ?? null;
     if (
       provider !== null &&
@@ -261,7 +278,9 @@ export class SelfGraph {
       taskCap(tasks.seeds, maxTier),
     );
     const rerank =
-      options.rerank == null && (reranker !== null || (provider !== null && maxTier === "max"))
+      options.rerank == null &&
+      (reranker !== null ||
+        (provider !== null && rerankEmbedder !== null && taskDefault(tasks, "rerank", preset.rerank) === "embeddings"))
         ? "custom"
         : rerankTier(
             options.rerank ?? taskDefault(tasks, "rerank", rerankDefault),
@@ -283,12 +302,12 @@ export class SelfGraph {
     const prompts = asInput(ExtractionPrompts, options.prompts, "prompts");
     checkPrompts(prompts);
     this.level = level;
+    this.cypherLimits = cypherLimits;
     this.resolution = resolution;
     this.store = store;
     this.namespace = namespace;
-    this.schema = asSchema(options.schema);
-    requireSchemaForMode(schemaMode, this.schema);
-    this.graph = new GraphAccess(store, namespace, this.schema, schemaMode, contradiction, {
+    const schema = asSchema(options.schema);
+    this.graph = new GraphAccess(store, namespace, schema, schemaMode, contradiction, {
       llm: judgeLlm,
       llm_tasks: tasks,
       max_tier: maxTier,
@@ -318,6 +337,15 @@ export class SelfGraph {
     });
     this.content = this.insert;
     this.code = new Code(this.graph, this.insert);
+  }
+
+  /**
+   * The graph-level schema: the one passed, else the namespace's stored schema once the graph has touched the store.
+   *
+   * @return (ParsedSchema | null): the schema, or null when none is set.
+   */
+  get schema(): ParsedSchema | null {
+    return this.graph.schema;
   }
 
   /**
@@ -378,18 +406,29 @@ export class SelfGraph {
   }
 
   /**
-   * Run one raw Cypher statement subject to size and nesting limits, without restricting writes or namespaces.
+   * Run one raw Cypher statement subject to size, nesting, time, and row limits, without restricting writes or namespaces; a query that runs past timeout or returns more than max_rows rows throws StoreError with code cypher_run_limit.
    *
    * @param query (string): the Cypher statement.
    * @param params (Record<string, JsonValue> | null): the query parameters.
+   * @param options (CypherLimits): timeout, the seconds the query may run, and max_rows, the most rows it may return; each defaults to the graph's cypher_timeout or cypher_max_rows.
    * @return (CypherResult): the rows and counters.
    */
-  async runCypher(query: string, params?: Record<string, JsonValue> | null): Promise<CypherResult> {
+  async runCypher(
+    query: string,
+    params?: Record<string, JsonValue> | null,
+    options: CypherLimits = {},
+  ): Promise<CypherResult> {
     if (typeof query !== "string") throw new ValidationError(`query must be a string, got ${typeName(query)}`);
     checkCypherLimits(query);
     if (!pyStrip(query)) throw new ValidationError("query cannot be empty");
     requireJsonMapping("params", params, false);
-    return this.graph.read((store) => store.runCypher(query, params));
+    checkOptions("run_cypher", options, CYPHER_KEYS);
+    const timeout = options.timeout ?? this.cypherLimits[0];
+    const max_rows = options.max_rows ?? this.cypherLimits[1];
+    checkRunLimits(timeout, max_rows);
+    const result = await this.graph.read((store) => store.runCypher(query, params, { timeout, max_rows }));
+    if (result.rows.length > max_rows) throw cypherRowsError(max_rows);
+    return result;
   }
 
   /**
@@ -398,11 +437,11 @@ export class SelfGraph {
    * @param since (DateTimeInput): exclusive lower bound, with no offset read as UTC.
    * @param until (DateTimeInput | null): inclusive upper bound, or now.
    * @param options (DiffOptions): entity, to keep only the changes that involve this entity id; limit, the most changes in one page (1 to 1000) in timeline order; cursor, the next_cursor of a previous page of the same window and entity, whose until applies when until is null, and whose since and until replace a relative since or until so every page keeps one window.
-   * @return (GraphDiff): entities created; relations added, revised, retired, certified, and uncertified; preferences added and revised; decisions created and updated; merges and unmerges; source versions added; next_cursor when a later page holds more.
+   * @return (GraphDiff): entities created; relations added, revised, retired, certified, and uncertified; preferences added and revised; decisions created and updated; merges and unmerges; source versions added; entities and relations deleted; next_cursor when a later page holds more.
    */
   async diff(since: DateTimeInput, until?: DateTimeInput | null, options: DiffOptions = {}): Promise<GraphDiff> {
     checkOptions("diff", options, DIFF_KEYS);
-    const at = new Date();
+    const at = now();
     const start = parseTime(since, "since", at);
     const given = options.cursor != null && isRelativeTime(until) ? null : parseTime(until, "until", at);
     if (start === null) throw new ValidationError("since is required");
@@ -535,12 +574,13 @@ export class SelfGraph {
    */
   async readiness(): Promise<Readiness> {
     const base = { store: this.store.constructor.name, namespace: this.namespace };
-    const hasSchema = this.schema !== null;
+    let hasSchema = this.schema !== null;
     let counts: ReadinessCounts;
     let lint: LintIssue[];
     let indexes: LintIssue[] = [];
     try {
       [counts, lint] = await this.graph.read(async (store, ns) => {
+        hasSchema = this.schema !== null;
         indexes = await indexLint(store);
         return inspect(store, ns, this.schema);
       });
@@ -583,6 +623,7 @@ export class SelfGraph {
     requireBool("extend", extend);
     requireInt("min_count", minCount);
     if (minCount < 1) throw new ValidationError(`min_count must be >= 1, got ${minCount}`, { field: "min_count" });
+    await this.graph.ensureReady();
     if (extend && this.schema === null) {
       throw new ValidationError("extend needs a graph schema to compare against", { code: "schema_required" });
     }
@@ -625,6 +666,43 @@ export class SelfGraph {
         await ops.scan((skip, limit) => ops.listTraces(store, ns, { skip, limit })),
       );
     });
+  }
+
+  /**
+   * Export every stored row of the namespace, for a backup that importSnapshot restores in full.
+   *
+   * Unlike exportFacts, the snapshot keeps retired relation versions, sources with their versions and passages, evidence, merge records, profiles, and decisions, each with its stored timestamps, so a restored graph answers as_of, known_at, and passage search as the original did.
+   *
+   * @return (SnapshotRow[]): a header row, then a row per node and per edge, JSON-ready.
+   */
+  async exportSnapshot(): Promise<SnapshotRow[]> {
+    return this.graph.read((store, ns) => snapshotRows(store, ns));
+  }
+
+  /**
+   * Restore an exportSnapshot into this graph's namespace, which must hold no data.
+   *
+   * Rows are written as stored, with their ids, versions, and timestamps; nothing is extracted, merged, or validated against the schema. The namespace may differ from the one the snapshot was exported from. The snapshot's stored schema is restored and adopted only when this graph has none.
+   *
+   * @param rows (SnapshotRow[]): the rows exportSnapshot returned.
+   * @return ({ nodes: number; edges: number }): the nodes and edges written.
+   */
+  async importSnapshot(rows: SnapshotRow[]): Promise<{ nodes: number; edges: number }> {
+    const checked = checkSnapshot(rows);
+    const written = await this.graph.write((tx, ns) => restoreRows(tx, ns, checked));
+    if (this.schema === null) await this.graph.loadSchema();
+    return written;
+  }
+
+  /**
+   * Delete all rows of the namespace, tombstones and schema included, in one transaction on transactional stores.
+   *
+   * @return ({ nodes: number }): the nodes deleted.
+   */
+  async dropNamespace(): Promise<{ nodes: number }> {
+    const dropped = await this.graph.write((tx, ns) => dropRows(tx, ns));
+    this.graph.schemaUnsaved = this.schema !== null;
+    return dropped;
   }
 
   /**

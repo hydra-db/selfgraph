@@ -87,7 +87,7 @@ def test_update_rejects_unknown_options_and_type_changes_but_keeps_a_case_only_t
         ValidationError, match=r"^unknown option 'nmae' for entities.update; did you mean 'name'\? \(valid options: "
     ):
         run(g.entities.update("person:jane-doe", nmae="Jane"))
-    with pytest.raises(ValidationError, match=r"^type is part of the id 'person:jane-doe'; create a new entity"):
+    with pytest.raises(ValidationError, match=r"^type is part of the id 'person:jane-doe'; use entities.retype"):
         run(g.entities.update("person:jane-doe", type="Human"))
     assert run(g.entities.update("person:jane-doe", type="person")).type == "Person"
     assert run(g.entities.update("person:jane-doe", type=" PERSON ")).type == "Person"

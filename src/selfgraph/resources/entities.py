@@ -6,6 +6,7 @@ from typing import Any, Literal, TypedDict, overload
 
 from typing_extensions import Unpack
 
+from .. import _maintenance as _m
 from .. import _ops, resolution
 from .. import ids as _ids
 from ..errors import ValidationError
@@ -18,6 +19,7 @@ from ..models import (
     JsonValue,
     MergeRecord,
     Page,
+    RetypeResult,
     UnmergeResult,
     _NoOptions,
     check_options,
@@ -68,6 +70,7 @@ class Entities(Resource):
             the created entity.
         """
         check_options("entities.create", options, ["id", "aliases", "external_ids", "properties"])
+        await self._c._ensure_ready()
         schema = self._c.schema
         if isinstance(type, str):
             type = _ops._clean_text(type)
@@ -111,6 +114,7 @@ class Entities(Resource):
             entities ordered by id.
         """
         check_options("entities.list", options, ["type", "name", "cursor", "limit", "placeholder"])
+        await self._c._ensure_ready()
         canonical = partial(canonical_entity_type, schema=self._c.schema)
         return await self._page(
             _ops.list_entities,
@@ -186,6 +190,7 @@ class Entities(Resource):
         _ops._require_int("limit", limit)
         if limit < 1:
             raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
+        await self._c._ensure_ready()
         canonical = partial(canonical_entity_type, schema=self._c.schema)
         return await resolution.find_entities(
             await self._c._reader(),
@@ -232,6 +237,7 @@ class Entities(Resource):
         @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and
             the entity_merged and merge_self_loop warnings.
         """
+        await self._c._ensure_ready()
         return await self._c._write(resolution.merge_entities, survivor_id, absorbed_id, self._c.schema)
 
     async def unmerge(self, merge_id: str) -> UnmergeResult:
@@ -240,7 +246,38 @@ class Entities(Resource):
         @param merge_id (str): the merge record id, from entities.merges or InsertResult.merges.
         @return (UnmergeResult): the reverted record, the recreated entity, the survivor, and what moved back.
         """
+        await self._c._ensure_ready()
         return await self._c._write(resolution.unmerge, merge_id, self._c._caps())
+
+    async def retype(self, id: str, type: str) -> RetypeResult:
+        """Give one entity a new type and the id type:<name part>, keeping its relations and their history.
+
+        Its relations move with every version; relation, preference, and decision ids derived from it are derived
+        again; its evidence, profile, decision links, and the merge records it survived follow, as
+        maintenance.rename_type moves a whole type. A new id that is already stored raises ConflictError before
+        writing. Retyping the new id back to old_type undoes it. With a schema, an alias becomes its type name, and
+        a type the schema does not declare gives an unknown_entity_type warning, or fails in strict mode; the entity
+        is checked against its new type's properties as entities.create checks it.
+
+        Args:
+            id: the entity id.
+            type: the new type.
+
+        Returns:
+            the entity under its new id, its old id and type, the relations, preferences, and decisions that moved,
+            and schema warnings.
+        """
+        _ops._require_text("type", type)
+        await self._c._ensure_ready()
+        schema = self._c.schema
+        type = canonical_entity_type(_ops._clean_text(type), schema)
+        _ops._validate_entity_identity(_ids.entity_id(type, type), type, type)
+        declared = schema is None or type in {t.name for t in schema.entities}
+        warnings = self._type_warnings("entity", type, declared, "type")
+        check = self._c._schema_check if schema is not None and declared else None
+        result = await self._c._write(_m.retype_entity, id, type, check)
+        result.warnings = [*warnings, *result.warnings]
+        return result
 
     def iterate(
         self,
@@ -269,8 +306,8 @@ class Entities(Resource):
         """Update an entity's fields; scalars replace, collections merge.
 
         The type is part of the id, so a type change is limited to case or spacing that
-        keeps the id's type prefix; anything else raises ValidationError. Create a new
-        entity to change its type.
+        keeps the id's type prefix; anything else raises ValidationError. Use retype to
+        change it.
 
         This is a read-modify-write, serialized per entity on the transactional backends
         (Neo4j, Memgraph). The auto-commit backends (HydraDB, Kuzu, FalkorDB) run one
@@ -287,6 +324,7 @@ class Entities(Resource):
         Returns:
             the updated entity.
         """
+        await self._c._ensure_ready()
         self._canonical_type(fields)
         return await self._c._write(_ops.update_entity, id, **self._update_options(), **fields)
 
@@ -301,6 +339,7 @@ class Entities(Resource):
             aliases, external_ids, properties, remove_aliases, remove_properties).
         @return (list[Entity]): the updated entities, in the order given.
         """
+        await self._c._ensure_ready()
         pairs = _ops._split_updates(updates)
         for _, fields in pairs:
             check_options("entities.updateMany", fields, _ops._ENTITY_UPDATE_FIELDS)
@@ -332,8 +371,10 @@ class Entities(Resource):
         """Delete an entity, its relations, and any decision trace that references it.
 
         @param id (str): the entity id.
-        @return (DeleteResult): counts of entities, relation versions, and decisions removed.
+        @return (DeleteResult): counts of entities, relation versions, and decisions removed, with a certified_deleted
+            warning for each certified relation removed.
         """
+        await self._c._ensure_ready()
         return DeleteResult(**await self._c._write(_ops.delete_entity, id, self._c._caps()))
 
     async def delete_many(self, ids: list[str]) -> DeleteResult:
@@ -342,10 +383,12 @@ class Entities(Resource):
         Ids that are not stored are skipped, so the counts say what was removed.
 
         @param ids (list[str]): the entity ids.
-        @return (DeleteResult): counts of entities, relation versions, and decisions removed, summed over the batch.
+        @return (DeleteResult): counts of entities, relation versions, and decisions removed, summed over the batch,
+            with a certified_deleted warning for each certified relation removed.
         """
         _ops._require_list("ids", ids)
         eids = [_ids.canonical_entity_id(eid) for eid in ids]
         if not eids:
             return DeleteResult()
+        await self._c._ensure_ready()
         return DeleteResult(**await self._c._write(_ops.delete_entities, eids, self._c._caps()))

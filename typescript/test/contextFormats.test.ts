@@ -1,11 +1,88 @@
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { DEFAULT_SETTINGS, type RetrieveOptions } from "../src/index.js";
+import { countTokens, DEFAULT_SETTINGS, type RetrieveOptions } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, tempDir, tempKuzu } from "./helpers.js";
 
 await forEachStore("context formats", (spec) => {
   const open = freshGraphs(spec, "context_formats");
+  it("renders entity aliases and properties within the budget", async () => {
+    const graph = open();
+    await graph.insert.facts({
+      entities: [{ type: "Person", name: "Ann", aliases: ["Annie"], properties: { title: "CTO" } }],
+    });
+    const line = "Ann [Person] (aka Annie) {title=CTO}";
+    expect((await graph.retrieve("what is Ann's title")).context).toBe(`GRAPH | ${line}`);
+    const json = await graph.retrieve("what is Ann's title", { context_format: "json" });
+    expect(JSON.parse(json.context)).toEqual([{ kind: "entity", id: "person:ann", text: line, labels: [], n: null }]);
+    const tight = await graph.retrieve("what is Ann's title", { budget_tokens: 5 });
+    expect(countTokens(tight.context)).toBeLessThanOrEqual(5);
+    expect(tight.context_records).toEqual([]);
+    const trimmed = await graph.retrieve("what is Ann's title", { budget_tokens: 16, context_format: "markdown" });
+    expect([trimmed.context, trimmed.context_records, trimmed.reason]).toEqual(["", [], "no_visible_context"]);
+  });
+
+  it("keeps every built-in format within the budget", async () => {
+    const graph = open();
+    const people = Array.from({ length: 60 }, (_, i) => ({
+      type: "Person",
+      name: `Person ${i}`,
+      properties: { title: "engineer" },
+    }));
+    await graph.insert.facts({
+      entities: [{ type: "Company", name: "Acme" }, ...people],
+      relations: people.map((_, i) => ({
+        from_entity: `person:person-${i}`,
+        type: "WORKS_AT",
+        to_entity: "company:acme",
+      })),
+    });
+    for (const budget of [100, 500]) {
+      for (const format of ["prompt", "compact", "markdown", "json"] as const) {
+        const result = await graph.retrieve("who works at Acme", {
+          budget_tokens: budget,
+          numbered: true,
+          context_format: format,
+        });
+        expect(countTokens(result.context), `${format} ${budget}`).toBeLessThanOrEqual(budget);
+        expect(result.evidence?.map((e) => e.n)).toEqual(result.context_records.map((r) => r.n));
+        expect(result.context_records.length).toBeGreaterThan(0);
+      }
+      const structured = await graph.retrieve("who works at Acme", { budget_tokens: budget, context_format: "json" });
+      expect(JSON.parse(structured.context)).toEqual(structured.context_records);
+    }
+  });
+
+  it("keeps the best seed record under a tight budget", async () => {
+    const graph = open();
+    const text =
+      "NaviOS data is encrypted at rest with keys held in Orbitly's key vault. The security lead is Rashid Haddad, " +
+      "who joined from Lumen Optics. Rashid Haddad runs the annual SOC 2 audit with the firm Aldermere Audit.";
+    const others = [
+      ["Company", "Orbitly"],
+      ["Company", "Lumen Optics"],
+      ["Company", "Aldermere Audit"],
+      ["Certification", "SOC 2"],
+      ["Software", "NaviOS"],
+    ].map(([type, name]) => ({ type: type!, name: name! }));
+    const links = [
+      ["person:rashid-haddad", "WORKS_AT", "company:orbitly"],
+      ["person:rashid-haddad", "FORMERLY_AT", "company:lumen-optics"],
+      ["person:rashid-haddad", "RUNS_AUDIT", "certification:soc-2"],
+      ["company:aldermere-audit", "AUDITS", "company:orbitly"],
+      ["software:navios", "PROTECTED_BY", "certification:soc-2"],
+    ];
+    await graph.insert.text(text, {
+      source_id: "security",
+      facts: {
+        entities: [{ type: "Person", name: "Rashid Haddad", properties: { title: "Security Lead" } }, ...others],
+        relations: links.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
+      },
+    });
+    const lines = (await graph.retrieve("who is the security lead", { budget_tokens: 120 })).context.split("\n");
+    expect(lines[1]).toBe("GRAPH | Rashid Haddad [Person] {title=Security Lead}");
+  });
+
   it("renders the same records and trust labels in every format", async () => {
     const graph = open();
     const names = ["Ada", ...Array.from({ length: 49 }, (_, i) => `Leaf ${i}`)];

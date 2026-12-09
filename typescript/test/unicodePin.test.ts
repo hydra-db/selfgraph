@@ -12,12 +12,13 @@ describe("ids and tokens use the Unicode 15.0 tables whatever Node runs", () => 
     expect(ids.normalizeRelType(`works${char}at`)).toBe("WORKS_AT");
   });
 
-  it("keeps the characters added in Unicode 14.0 and 15.0 and lowercases a final sigma like Python", () => {
+  it("keeps the characters added in Unicode 14.0 and 15.0 and casefolds a final sigma like Python", () => {
     expect(ids.entityId("Person", "王\u{31350}\u{2ebf0}")).toBe("person:王\u{31350}");
     expect(ids.entityId("Person", "\u{2c2f}")).toBe("person:\u{2c5f}");
     expect(ids.normalizeRelType("\u{a7c0}")).toBe("\u{a7c0}");
-    expect(ids.entityId("Person", "ΟΔΥΣΣΕΥΣ")).toBe("person:οδυσσευς");
-    expect(ids.entityId("Person", "ΑΣ ΣΑ")).toBe("person:ας-σα");
+    expect(ids.entityId("Person", "ΟΔΥΣΣΕΥΣ")).toBe("person:οδυσσευσ");
+    expect(ids.entityId("Person", "Οδυσσευς")).toBe("person:οδυσσευσ");
+    expect(ids.entityId("Person", "ΑΣ ΣΑ")).toBe("person:ασ-σα");
   });
 
   it.each(AFTER_15_0)("seeds retrieval the same with %s, added after Unicode 15.0", async (char) => {

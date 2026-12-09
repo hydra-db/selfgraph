@@ -476,6 +476,41 @@ def test_repeated_relation_id_joins_the_evidence_of_every_input():
         }
 
 
+FOLD_TYPED = [("Flag", True), ("Flag", 1), ("Nest", [True]), ("Nest", [1])]
+
+
+def test_924_rows_folded_in_one_call_are_reported():
+    g = fresh_graph("fold")
+    dups = [
+        {"type": "Person", "name": "Dup", "properties": {"a": 1}},
+        {"type": "Person", "name": "Dup", "properties": {"a": 2}},
+        {"type": "Person", "name": "dup"},
+        *({"type": "Person", "name": name, "properties": {"x": x}} for name, x in FOLD_TYPED),
+    ]
+    stints = [{**FOLD_RELATION, "event_time": when} for when in (EARLY, LATE)]
+    res = run(g.insert.facts({"entities": [*FOLD_ENTITIES["entities"], *dups], "relations": stints}))
+    rid = relation_id("person:ann", "LIKES", "food:pasta")
+    assert [(w.code, w.message) for w in res.warnings] == [
+        ("rows_folded", "3 entity rows share id 'person:dup' and were stored as one; later properties win"),
+        *(
+            ("rows_folded", f"2 entity rows share id {eid!r} and were stored as one; later properties win")
+            for eid in ("person:flag", "person:nest")
+        ),
+        (
+            "rows_folded",
+            f"2 relation rows share id {rid!r} and were stored as one; give each row its own id to keep them apart",
+        ),
+    ]
+    split = [{**stint, "id": f"relation:stint-{n}"} for n, stint in enumerate(stints)]
+    cited = [
+        {**FOLD_RELATION, "id": rid, "evidence": [{"source_id": "doc-0", "quote": "q 0"}]},
+        {**FOLD_RELATION, "evidence": [{"source_id": "doc-1", "quote": "q 1"}]},
+    ]
+    anns = [{"type": "Person", "name": "Ann", "id": "person:ann"}, {"type": "Person", "name": "Ann"}]
+    res = run(g.insert.facts({"entities": anns, "relations": [*split, *cited]}))
+    assert (res.warnings, len(res.relations)) == ([], 3)
+
+
 REPEATED_PREFERENCES = [
     pytest.param(None, [{"strength": 1.0}, {"strength": 0.1}], [(1, 0.1, None, {})], id="last-strength-wins"),
     pytest.param(

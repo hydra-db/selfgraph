@@ -12,16 +12,14 @@ and `EXTENDS` and `IMPLEMENTS` from a type to its bases, and `EXPOSES` from an H
 endpoint it matches, each with evidence quoting the file. Ids look like `file:<path>` and
 `function:<path>:<qualified name>`. Each file is a source: a rerun writes only changed files (`unchanged`
 costs nothing), and `remove_missing` retires deleted ones. CLI `selfgraph code index DIR... [--watch]` (and
-`selfgraph code hook install [DIR...]` to reindex on each commit, merge, and checkout), MCP `index_code`
-(local roots inside the server's working directory or remote git URLs). Remote roots accept `ref` in both SDKs
+`selfgraph code hook install [DIR...]` to reindex on each commit, merge, and checkout). Remote roots accept `ref` in both SDKs
 and MCP, or `--ref` on the CLI, fetch a fresh depth 1 checkout, prefix sources with the repository name, and
 clean up after indexing. MCP resolves file URLs before fetching and rejects sources outside its working
 directory, including symlink and `.git` pointer escapes. SDK and CLI file URLs remain user controlled. Local
 roots never fetch; `--watch` requires local roots. Walk it with `neighbors` and `find_path`. For the impact of
 a change, `graph.code.impact(id)` follows `CALLS` and `CONSTRUCTS` inward to a fixpoint, past the 4 hop cap
 (`direction="out"` for callees, `types`, `max_depth`, `limit` 500, `as_of`, `known_at`); `reached` lists
-`{entity, distance, via}` nearest first, then by id. CLI `selfgraph code impact ID [--out] [--depth N]`, MCP
-`code_impact`. See `docs/code.md`.
+`{entity, distance, via}` nearest first, then by id. CLI `selfgraph code impact ID [--out] [--depth N]`. See `docs/code.md`.
 
 Recognized literal model declarations also produce `Table` entities and `MAPS`, `READS`, `WRITES` relations.
 Table access uses exact convention names and resolved receivers; see `docs/code.md` for supported conventions.

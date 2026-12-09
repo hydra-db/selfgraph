@@ -1,11 +1,15 @@
 import os
+import socket
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
 from helpers import fresh_graph, run
 
 from selfgraph import ValidationError
+from selfgraph.code import _remote
 from selfgraph.code._remote import prepared_roots
 from selfgraph.runtime import code_roots
 
@@ -87,7 +91,7 @@ def test_remote_fetch_failures_are_coded_and_do_not_leak_credentials(repository,
 def test_remote_mcp_roots_preserve_urls_and_local_containment(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     url = "https://example.test/org/sample.git"
-    assert code_roots([url]) == [url]
+    assert code_roots([url], allow_remote=True) == [url]
     assert code_roots(["."]) == [os.path.realpath(tmp_path)]
     with pytest.raises(ValidationError):
         code_roots([".."])
@@ -123,6 +127,12 @@ def test_cli_and_mcp_forward_remote_refs_and_reject_remote_watch(repository, cap
         assert run(server.get_entity("function:sample/app.py:first"))["name"] == "first"
 
 
+@pytest.fixture
+def no_git(monkeypatch):
+    monkeypatch.setattr(_remote, "_git_env", lambda: pytest.fail("git ran before containment"))
+
+
+@pytest.mark.usefixtures("no_git")
 def test_mcp_rejects_local_source_whose_git_points_outside(tmp_path, monkeypatch):
     work = tmp_path / "work"
     work.mkdir()
@@ -133,7 +143,6 @@ def test_mcp_rejects_local_source_whose_git_points_outside(tmp_path, monkeypatch
     inside.mkdir()
     (inside / ".git").write_text(f"gitdir: {outside}/.git\n")
     monkeypatch.chdir(work)
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("git ran before containment"))
     with pytest.raises(ValidationError, match="local code repository must resolve inside") as caught:
         code_roots([inside.as_uri()])
     assert (caught.value.code, caught.value.field) == ("invalid_argument", "roots")
@@ -183,7 +192,7 @@ def test_mcp_rejects_outside_file_sources_before_any_fetch(repository, monkeypat
     monkeypatch.chdir(outside)
     assert run(fresh_graph("remote-boundary").code.index(root.as_uri())).files
     monkeypatch.chdir(root)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("git ran before containment"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: pytest.fail("git ran before containment"))
     urls = [outside.as_uri(), "file:../outside.git", f"file:{root}/../outside.git", (root / "escape.git").as_uri()]
     with mcp_session(prefix="remote-boundary-mcp") as server:
         for url in urls:
@@ -192,3 +201,89 @@ def test_mcp_rejects_outside_file_sources_before_any_fetch(repository, monkeypat
             assert (error.value.code, error.value.field) == ("invalid_argument", "roots")
             with pytest.raises(ValidationError, match="local code repository must resolve inside"):
                 run(server.index_code(paths=[root.as_uri(), url]))
+
+
+@pytest.fixture
+def silent_host():
+    listener = socket.create_server(("127.0.0.1", 0))
+    held = []
+    stop = threading.Event()
+
+    def accept():
+        listener.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                held.append(listener.accept()[0])
+            except OSError:
+                continue
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join()
+        for connection in held:
+            connection.close()
+        listener.close()
+
+
+def test_remote_fetch_from_a_silent_host_times_out(silent_host):
+    async def exercise():
+        async with prepared_roots([f"http://127.0.0.1:{silent_host}/sample.git"], None, timeout=1):
+            pytest.fail("the fetch succeeded")
+
+    started = time.monotonic()
+    with pytest.raises(ValidationError) as caught:
+        run(exercise())
+    assert time.monotonic() - started < 15
+    assert (caught.value.code, caught.value.field) == ("invalid_argument", "roots")
+    assert str(caught.value) == (
+        "cannot fetch remote code root: git did not finish within 1 seconds; check that the host is reachable "
+        "and serves the repository"
+    )
+
+
+def test_mcp_index_code_refuses_remote_urls_unless_the_server_opts_in(tmp_path, monkeypatch):
+    from helpers import mcp_session
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SELFGRAPH_ALLOW_REMOTE_CODE", raising=False)
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        port = closed.getsockname()[1]
+    remote = [f"http://127.0.0.1:{port}/sample.git", "git@127.0.0.1:team/sample.git"]
+    shown = [repr(remote[0]), "'***@127.0.0.1:team/sample.git'"]
+    with mcp_session(prefix="remote-optin") as server, monkeypatch.context() as patched:
+        patched.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("git ran without the opt-in"))
+        for url, text in zip(remote, shown, strict=True):
+            with pytest.raises(ValidationError) as caught:
+                run(server.index_code(paths=[url]))
+            assert (caught.value.code, caught.value.field) == ("remote_code_disabled", "paths")
+            assert str(caught.value) == (
+                "index_code fetches remote git URLs only when the server is started with --allow-remote-code; "
+                f"{text} is a remote URL"
+            )
+    for allowed in (True, "1"):
+        with mcp_session(prefix="remote-optin", allow_remote_code=allowed) as server:
+            with pytest.raises(ValidationError, match="cannot fetch remote code root") as caught:
+                run(server.index_code(paths=[remote[0]]))
+            assert caught.value.code == "invalid_argument"
+
+
+def test_cli_mcp_allow_remote_code_flag_and_bad_variable(capsys, monkeypatch):
+    import selfgraph.mcp.server as srv
+    from selfgraph.cli import main
+
+    monkeypatch.delenv("SELFGRAPH_ALLOW_REMOTE_CODE", raising=False)
+    seen = []
+    monkeypatch.setattr(srv, "run_stdio", seen.append)
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", "--allow-remote-code"]) == 0
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
+    assert [s.allow_remote_code for s in seen] == [True, False]
+    monkeypatch.setenv("SELFGRAPH_ALLOW_REMOTE_CODE", "yes")
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
+    assert seen[-1].allow_remote_code is True
+    monkeypatch.setenv("SELFGRAPH_ALLOW_REMOTE_CODE", "maybe")
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 2
+    assert "error[invalid_setting]: allow_remote_code must be true or false" in capsys.readouterr().err

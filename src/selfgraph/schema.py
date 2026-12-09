@@ -236,8 +236,9 @@ class Schema(TopInputModel):
     def _check_consistency(self) -> "Schema":
         """Reject a schema whose types contradict each other, naming the first problem by its path.
 
-        @return (Schema): the schema; raises ValueError on a duplicate name, an alias of another type, an unknown
-            or cyclic parent, an endpoint type that is no entity type name or alias, or an impossible endpoint count.
+        @return (Schema): the schema; raises ValueError on a duplicate name, an alias or synonym of another type, an
+            unknown or cyclic parent, an endpoint type that is no entity type name or alias, or an impossible endpoint
+            count.
         """
         names: set[str] = set()
         for i, entity in enumerate(self.entities):
@@ -252,6 +253,15 @@ class Schema(TopInputModel):
                     raise _consistency_error(
                         ("entities", i, "aliases", j),
                         f"{alias!r} is already a name or alias of entity type {self.entities[owner].name!r}",
+                    )
+        for i, entity in enumerate(self.entities):
+            for j, synonym in enumerate(entity.synonyms):
+                owner = owners.setdefault(casefold(synonym), i)
+                if owner != i:
+                    other = self.entities[owner].name
+                    raise _consistency_error(
+                        ("entities", i, "synonyms", j),
+                        f"{synonym!r} is already a name, alias, or synonym of entity type {other!r}",
                     )
         index = _entity_index(self)
         for i, entity in enumerate(self.entities):

@@ -3,12 +3,14 @@ import {
   type DateTimeInput,
   DEFAULT_STANCE,
   type DeleteResult,
+  type InsertWarning,
   type JsonObject,
   type Page,
   type Preference,
   type Stance,
 } from "../models.js";
 import * as ops from "../ops.js";
+import { warnSchema } from "../schema.js";
 import { checkOptions, keysOf, parseTime, requireBool } from "../validate.js";
 import { paginate, Resource, VERSIONS_KEYS } from "./common.js";
 
@@ -63,7 +65,9 @@ function splitArgs<O extends object>(
 
 export class Preferences extends Resource {
   /**
-   * Create a preference; fail if its id exists. Use content.upsert_facts for idempotent upserts.
+   * Create a preference; fail if its id exists, except one its opposite stance retired is reasserted.
+   *
+   * The preference retires its current opposite stance on the same subject, key, and value with a "preference_superseded" warning, and gets a "preference_value_changed" warning when the subject's key holds other values with the same stance. Use content.upsert_facts for idempotent upserts.
    *
    * @param subjectEntity (string): the subject entity id.
    * @param key (string): the preference dimension, e.g. "database".
@@ -80,8 +84,10 @@ export class Preferences extends Resource {
     checkOptions("preferences.create", options, CREATE_KEYS);
     const stance = options.stance ?? DEFAULT_STANCE;
     const eventTime = parseTime(options.event_time, "event_time");
-    return this.graph.write((tx, ns) =>
-      ops.createPreference(tx, ns, {
+    const warnings: InsertWarning[] = [];
+    const pref = await this.graph.write((tx, ns) => {
+      warnings.length = 0;
+      const fields = {
         subject_entity: subjectEntity,
         key,
         value_entity: valueEntity,
@@ -91,8 +97,12 @@ export class Preferences extends Resource {
         strength: options.strength,
         properties: options.properties ?? null,
         event_time: eventTime,
-      }),
-    );
+      };
+      return ops.createPreference(tx, ns, fields, warnings);
+    });
+    pref.warnings.push(...warnings);
+    warnSchema(warnings);
+    return pref;
   }
 
   async get(id: string): Promise<Preference | null> {

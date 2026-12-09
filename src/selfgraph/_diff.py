@@ -12,10 +12,12 @@ from ._serde import (
     L_MERGE,
     L_PROFILE,
     L_SOURCE_VERSION,
+    L_TOMBSTONE,
     L_TRACE,
     aware,
     decode_entity,
     decode_source_version,
+    decode_tombstone,
     from_iso,
     to_iso,
 )
@@ -34,7 +36,7 @@ def _nodes(runner: Any, ns: str, label: str) -> AsyncIterator[list[dict[str, Any
     @param label (str): the node label.
     @return (AsyncIterator[list[dict[str, Any]]]): each non-empty page of node properties.
     """
-    return _ops._keyset(lambda after, limit: runner.match_nodes(ns, label, order_by="id", id_gt=after, limit=limit))
+    return _ops.scan_nodes(runner, ns, label)
 
 
 def _own(relation: Relation) -> list[Certification]:
@@ -117,6 +119,11 @@ async def graph_diff(runner: Any, ns: str, since: datetime, until: datetime) -> 
                 result.entities_unmerged.append(record)
     async for page in _nodes(runner, ns, L_SOURCE_VERSION):
         result.source_versions_added += [v for v in map(decode_source_version, page) if within(v.created_at)]
+    async for page in _nodes(runner, ns, L_TOMBSTONE):
+        for tombstone in map(decode_tombstone, page):
+            if within(tombstone.deleted_at):
+                target = result.entities_deleted if tombstone.kind == "entity" else result.relations_deleted
+                target.append(tombstone)
     for versions in (
         result.relations_added,
         result.relations_revised,
@@ -127,6 +134,8 @@ async def graph_diff(runner: Any, ns: str, since: datetime, until: datetime) -> 
     ):
         versions.sort(key=lambda v: (v.id, v.revision))
     result.entities_created.sort(key=lambda e: e.id)
+    for tombstones in (result.entities_deleted, result.relations_deleted):
+        tombstones.sort(key=lambda t: (t.id, aware(t.deleted_at)))
     return result
 
 
@@ -135,10 +144,12 @@ def about_entity(result: GraphDiff, entity_id: str) -> GraphDiff:
 
     @param result (GraphDiff): the diff of the whole namespace, filtered in place.
     @param entity_id (str): the canonical entity id.
-    @return (GraphDiff): the same diff, holding only the entity's own creation and the relations, preferences,
-        decisions, and merges that name it.
+    @return (GraphDiff): the same diff, holding only the entity's own creation and delete and the relations,
+        preferences, decisions, and merges that name it.
     """
     result.entities_created = [e for e in result.entities_created if e.id == entity_id]
+    result.entities_deleted = [t for t in result.entities_deleted if t.id == entity_id]
+    result.relations_deleted = [t for t in result.relations_deleted if entity_id in (t.from_entity, t.to_entity)]
     for name in ("added", "retired", "revised", "certified", "uncertified"):
         key = f"relations_{name}"
         setattr(result, key, [r for r in getattr(result, key) if entity_id in (r.from_entity, r.to_entity)])
@@ -194,6 +205,8 @@ def timeline(diff: GraphDiff) -> list[TimelineEvent]:
         "entity_merged": timed(diff.entities_merged, lambda m: m.created_at),
         "entity_unmerged": timed(diff.entities_unmerged, lambda m: m.reverted_at),
         "source_version_added": timed(diff.source_versions_added, lambda v: v.created_at),
+        "entity_deleted": timed(diff.entities_deleted, lambda t: t.deleted_at),
+        "relation_deleted": timed(diff.relations_deleted, lambda t: t.deleted_at),
     }
     events = [
         TimelineEvent(at=at, change=change, record=record) for change in TIMELINE_CHANGES for at, record in when[change]

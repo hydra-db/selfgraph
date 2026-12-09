@@ -5,6 +5,7 @@ import { ValidationError } from "../errors.js";
 import { contentHash, sourceVersionId } from "../ids.js";
 import type { Insert } from "../insert.js";
 import { comparePy, pyRepr, utf8 } from "../internal/py.js";
+import { now } from "../internal/time.js";
 import { codeIndexAttributes, traced } from "../internal/tracing.js";
 import { L_ENTITY, L_SOURCE_VERSION } from "../labels.js";
 import {
@@ -24,7 +25,7 @@ import { decodeEntity } from "../serde.js";
 import { checkOptions, keyHint, keysOf, requireBool, typeName } from "../validate.js";
 import { assignIds, type FileFacts, fileFacts } from "./facts.js";
 import { checkRoots, limitsOf, walk } from "./files.js";
-import { LANGUAGES } from "./languages.js";
+import { LANGUAGES, languageFor } from "./languages.js";
 import type { FileModel, ResolvedEdge } from "./model.js";
 import { available, parseFile } from "./parse.js";
 import { withRoots } from "./remote.js";
@@ -39,6 +40,7 @@ export interface CodeIndexOptions {
 }
 
 const CONFIG_BYTES = 262_144;
+const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing"]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ref: true,
   languages: true,
@@ -114,7 +116,7 @@ export class Code {
    * Each file is a source whose id is its path relative to its root (prefixed with the root's directory name when there are several roots). A file whose facts and text are unchanged since the last run costs no write. A changed file replaces its source, so what it no longer states is retired. The project is never run, built, or installed.
    *
    * @param roots (string | readonly string[]): up to eight local directories or remote git URLs.
-   * @param options (CodeIndexOptions): ref selects a remote branch, tag or commit; the language ids to index (null for every language with an installed grammar), extra ignore patterns in .gitignore syntax applied at each root, bounds on files, bytes, entries, entities, and relations, and remove_missing to retire the files indexed before that this run did not index (default true).
+   * @param options (CodeIndexOptions): ref selects a remote branch, tag or commit; the language ids to index (null for every language with an installed grammar), extra ignore patterns in .gitignore syntax applied at each root, bounds on files, bytes, entries, entities, and relations, and remove_missing to retire the files indexed before that this run did not index, except the ones skipped for their language or grammar (default true).
    * @return (CodeIndexResult): each file's status, the skipped files with reasons, the notices, and the warnings.
    */
   async index(roots: string | readonly string[], options: CodeIndexOptions = {}): Promise<CodeIndexResult> {
@@ -192,9 +194,30 @@ export class Code {
     }
     const [files, warnings] = await this.write(facts);
     if (removeMissing) {
-      const [removed, notes] = await this.remove(new Set(models.map((model) => model.source.source_id)));
+      const kept = new Set([
+        ...models.map((model) => model.source.source_id),
+        ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path),
+      ]);
+      const [removed, notes] = await this.remove(kept);
       files.push(...removed);
       warnings.push(...notes);
+    }
+    const missing = [
+      ...new Set(
+        skipped.filter((s) => s.reason === "grammar_missing").map((s) => languageFor(s.path.split("/").pop()!)!.name),
+      ),
+    ].sort(comparePy);
+    if (missing.length && !models.length) {
+      warnings.push({
+        code: "grammar_missing",
+        message:
+          `no file was parsed because no grammar is installed for ${missing.join(", ")}; install them with ` +
+          'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter and the grammar packages of ' +
+          "your languages in TypeScript",
+        source_id: null,
+        chunk_id: null,
+        merge_id: null,
+      });
     }
     return {
       roots: real.map((path) => remote.get(path) ?? path),
@@ -291,9 +314,9 @@ export class Code {
   }
 
   /**
-   * Retire the sources of indexed files that this run did not index.
+   * Retire the sources of indexed files that this run did not index or keep.
    *
-   * @param kept (Set<string>): the source ids this run indexed.
+   * @param kept (Set<string>): the source ids this run indexed or skipped for their language or grammar.
    * @return ([CodeFile[], InsertWarning[]]): a removed status per retired file, and the warnings.
    */
   private async remove(kept: Set<string>): Promise<[CodeFile[], InsertWarning[]]> {
@@ -305,7 +328,7 @@ export class Code {
     for (const entity of listed) {
       const path = entity.properties.path;
       if (typeof path !== "string" || kept.has(path) || !Object.hasOwn(entity.properties, "digest")) continue;
-      const at = new Date();
+      const at = now();
       const removed = await this.graph.write((tx, ns) => ops.removeSource(tx, ns, path, at, at));
       if (removed === null) continue;
       const [retired, notes] = removed;

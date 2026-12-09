@@ -31,7 +31,7 @@ import {
 } from "../errors.js";
 import { isPlainObject, pyRepr } from "../internal/py.js";
 import { type CypherResult, checkResultDepth, type JsonValue } from "../models.js";
-import { type CounterName, graphProperties, WRITE_COUNTER_NAMES } from "./cypherPrimitives.js";
+import { CONNECT_TIMEOUT, type CounterName, graphProperties, WRITE_COUNTER_NAMES } from "./cypherPrimitives.js";
 
 const COUNTER_NAMES: ReadonlyArray<readonly [CounterName, string]> = [
   ...WRITE_COUNTER_NAMES,
@@ -41,7 +41,6 @@ const COUNTER_NAMES: ReadonlyArray<readonly [CounterName, string]> = [
 
 export type BoltAuth = string | readonly [string, string] | AuthToken | null | undefined;
 
-const BOLT_CONNECT_TIMEOUT_MS = 10_000;
 const AUTH_MARKERS = ["security.unauthorized", "security.unauthenticated", "autherror", "authentication failure"];
 const MISSING_DB_MARKERS = [
   "databasenotfound",
@@ -61,7 +60,12 @@ const SYNTAX_MARKERS = ["syntax", "parsing error", "parse error"];
 const BOLT_SCHEMES = ["bolt", "bolt+s", "bolt+ssc", "neo4j", "neo4j+s", "neo4j+ssc"];
 const DETAIL_CHARS = 120;
 
-export interface BoltStoreOptions extends Config {
+export interface BoltDriverConfig extends Omit<Config, "connectionTimeout" | "connectionAcquisitionTimeout"> {
+  connectionTimeout?: number;
+  connectionAcquisitionTimeout?: number;
+}
+
+export interface BoltStoreOptions extends BoltDriverConfig {
   auth?: BoltAuth;
   database?: string | null;
 }
@@ -188,10 +192,10 @@ export function parseAuth(auth: unknown, defaultUser = "neo4j"): [string, string
  *
  * @param uri (string): the Bolt URI.
  * @param auth (BoltAuth): "user:password", a bare token (user neo4j), a [user, password] pair, a driver token, or null.
- * @param config (Config): extra driver config; connectionTimeout and connectionAcquisitionTimeout default to 10 s.
+ * @param config (BoltDriverConfig): extra driver config; connectionTimeout and connectionAcquisitionTimeout are in seconds and default to 10.
  * @return (Driver): the driver.
  */
-export function openDriver(uri: string, auth: BoltAuth, config: Config): Driver {
+export function openDriver(uri: string, auth: BoltAuth, config: BoltDriverConfig): Driver {
   requireEncodedUserinfo(uri);
   const scheme = splitScheme(uri)[0].toLowerCase();
   if (scheme && !BOLT_SCHEMES.includes(scheme)) {
@@ -202,11 +206,12 @@ export function openDriver(uri: string, auth: BoltAuth, config: Config): Driver 
   }
   const pair = isPlainObject(auth) && typeof auth.scheme === "string" ? null : parseAuth(auth);
   const token = pair === null ? (auth as AuthToken | undefined) || undefined : neo4j.auth.basic(pair[0], pair[1]);
+  const { connectionTimeout = CONNECT_TIMEOUT, connectionAcquisitionTimeout = CONNECT_TIMEOUT, ...rest } = config;
   try {
     return neo4j.driver(uri, token, {
-      connectionTimeout: BOLT_CONNECT_TIMEOUT_MS,
-      connectionAcquisitionTimeout: BOLT_CONNECT_TIMEOUT_MS,
-      ...config,
+      ...rest,
+      connectionTimeout: connectionTimeout * 1000,
+      connectionAcquisitionTimeout: connectionAcquisitionTimeout * 1000,
     });
   } catch (exc) {
     throw new StoreError(

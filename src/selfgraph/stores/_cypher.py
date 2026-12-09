@@ -10,7 +10,7 @@ from typing import Any
 from neo4j.graph import Node, Path, Relationship
 
 from .._ops import _batches
-from .._serde import L_ENTITY, decode_entity
+from .._serde import L_EDGE_KEY, L_ENTITY, LABELS, decode_entity
 from ..errors import (
     STORE_CLOSED_MESSAGE,
     StoreError,
@@ -27,7 +27,7 @@ from ..ids import quote_label, quote_reltype, require_identifier
 from ..models import CypherResult, JsonValue, check_options
 from ..resolution import match_keys
 
-BOLT_CONNECT_TIMEOUT = 10.0
+CONNECT_TIMEOUT = 10.0
 _WRITE_BATCH = 500
 _BOLT_DRIVER_OPTIONS = (
     "auth",
@@ -148,8 +148,8 @@ def bolt_driver(uri: str, auth: Any, *, store: str = "the store", **kwargs: Any)
             f"{mask_uri(uri)!r} is not a Bolt URI; use bolt://host:port", code="invalid_setting", field="uri"
         )
     logging.getLogger("neo4j.io").addFilter(_DECODE_ERROR_LOG_FILTER)
-    kwargs.setdefault("connection_timeout", BOLT_CONNECT_TIMEOUT)
-    kwargs.setdefault("connection_acquisition_timeout", BOLT_CONNECT_TIMEOUT)
+    kwargs.setdefault("connection_timeout", CONNECT_TIMEOUT)
+    kwargs.setdefault("connection_acquisition_timeout", CONNECT_TIMEOUT)
     try:
         return AsyncGraphDatabase.driver(uri, auth=auth, **kwargs)
     except Exception as exc:  # noqa: BLE001
@@ -387,11 +387,20 @@ class CypherRunner:
         if self._closed:
             raise StoreError(STORE_CLOSED_MESSAGE, code="store_closed")
 
-    async def run_cypher(self, query: str, params: Mapping[str, JsonValue] | None = None) -> CypherResult:
-        """Run one raw Cypher statement (backend-specific escape hatch).
+    async def run_cypher(
+        self,
+        query: str,
+        params: Mapping[str, JsonValue] | None = None,
+        *,
+        timeout: float | None = None,
+        max_rows: int | None = None,
+    ) -> CypherResult:
+        """Run one raw Cypher statement (backend-specific escape hatch); a store without a query timeout ignores it.
 
         @param query (str): the statement.
         @param params (Mapping[str, JsonValue] | None): query parameters.
+        @param timeout (float | None): seconds it may run, applied by stores that support one.
+        @param max_rows (int | None): most rows it may return, which the graph checks on the result.
         @return (CypherResult): the rows.
         """
         return await self._run(query, params)
@@ -399,6 +408,7 @@ class CypherRunner:
 
 class AutoCommitStore(CypherRunner):
     lock_refreshes_reads = False
+    isolates_processes = False
 
     async def lock_node(self, ns: str, label: str, id: str) -> None:
         """No-op: writes are already serialized per store by transaction, so a read after it sees nothing new.
@@ -472,6 +482,9 @@ async def records_to_result(result) -> CypherResult:
     summary = await result.consume()
     counters = {name: getattr(summary.counters, name, 0) for name in _COUNTER_NAMES}
     return CypherResult(columns=keys, rows=rows, counters={k: v for k, v in counters.items() if v})
+
+
+_EDGE_KEYS_DONE = {"id": "backfilled", "ns": ""}
 
 
 class CypherPrimitives(CypherRunner):
@@ -583,6 +596,7 @@ class CypherPrimitives(CypherRunner):
         """
         for *_, props in rows:
             require_keys(props)
+        await self._write_edge_keys(ns, from_label, [(from_id, props) for _, from_id, _, props in rows])
         batches = write_batches(
             (
                 (type, "id" in props and "revision" in props),
@@ -696,6 +710,53 @@ class CypherPrimitives(CypherRunner):
         )
         return counts_by_ns(res.rows)
 
+    async def _backfill_edge_keys(self) -> None:
+        """Write the missing EdgeKey nodes of edges stored before edge keys once, then a marker so later opens skip it.
+
+        @return (None): nothing.
+        """
+        if (await self._run(f"MATCH (k:{L_EDGE_KEY} {{id:$id, ns:$ns}}) RETURN k.id AS id", _EDGE_KEYS_DONE)).rows:
+            return
+        for label in LABELS:
+            await self._run(
+                f"MATCH (a:{label})-[r]->() WHERE r.id IS NOT NULL AND r.ns IS NOT NULL "
+                "WITH DISTINCT r.id AS rid, r.ns AS ns, a.id AS src "
+                f"MERGE (k:{L_EDGE_KEY} {{id: rid, ns: ns}}) ON CREATE SET k.label = $label, k.src = src",
+                {"label": label},
+            )
+        await self._run(f"MERGE (k:{L_EDGE_KEY} {{id:$id, ns:$ns}})", _EDGE_KEYS_DONE)
+
+    async def _drop_edge_keys(self, ns: str, ids: list[str]) -> None:
+        """Delete the EdgeKey nodes of deleted edges.
+
+        @param ns (str): namespace.
+        @param ids (list[str]): the deleted edge ids.
+        @return (None): nothing.
+        """
+        if ids:
+            await self._run(
+                f"MATCH (k:{L_EDGE_KEY}) WHERE k.ns = $ns AND k.id IN $ids DELETE k", {"ns": ns, "ids": ids}
+            )
+
+    async def _detach_delete(self, ns: str, label: str, where: str, params: dict[str, Any], *, counted: bool) -> int:
+        """Detach-delete the matching nodes, then the EdgeKey nodes of the edges they touched.
+
+        @param ns (str): namespace.
+        @param label (str): node label.
+        @param where (str): the condition on n.
+        @param params (dict[str, Any]): the condition's parameters.
+        @param counted (bool): return the deleted count from the delete statement itself.
+        @return (int): the number deleted when counted, else 0.
+        """
+        edges = await self._run(
+            f"MATCH (n:{label})-[r]-() WHERE {where} AND r.id IS NOT NULL RETURN DISTINCT r.id AS id", params
+        )
+        res = await self._run(
+            f"MATCH (n:{label}) WHERE {where} DETACH DELETE n" + (" RETURN count(n) AS n" if counted else ""), params
+        )
+        await self._drop_edge_keys(ns, [r["id"] for r in edges.rows])
+        return count_of(res.rows) if counted else 0
+
     async def delete_node(self, ns: str, label: str, id: str) -> None:
         """Detach-delete a node and its edges.
 
@@ -703,7 +764,7 @@ class CypherPrimitives(CypherRunner):
         @param label (str): node label.
         @param id (str): node id.
         """
-        await self._run(f"MATCH (n:{label} {{id:$id, ns:$ns}}) DETACH DELETE n", {"id": id, "ns": ns})
+        await self.delete_nodes(ns, label, [id])
 
     async def delete_nodes(self, ns: str, label: str, ids: list[str]) -> None:
         """Detach-delete many nodes by id in one statement.
@@ -713,9 +774,7 @@ class CypherPrimitives(CypherRunner):
         @param ids (list[str]): node ids; unknown ones are skipped.
         """
         if ids:
-            await self._run(
-                f"MATCH (n:{label}) WHERE n.ns = $ns AND n.id IN $ids DETACH DELETE n", {"ns": ns, "ids": ids}
-            )
+            await self._detach_delete(ns, label, "n.ns = $ns AND n.id IN $ids", {"ns": ns, "ids": ids}, counted=False)
 
     async def delete_nodes_by(self, ns: str, label: str, *, equals: dict) -> int:
         """Detach-delete nodes matching exact property values.
@@ -729,14 +788,11 @@ class CypherPrimitives(CypherRunner):
         params: dict[str, Any] = {"ns": ns}
         where_equals("n", equals, where, params)
         if self._counted_node_delete:
-            result = await self._run(
-                f"MATCH (n:{label}) WHERE {' AND '.join(where)} DETACH DELETE n RETURN count(n) AS n", params
-            )
-            return count_of(result.rows)
+            return await self._detach_delete(ns, label, " AND ".join(where), params, counted=True)
         count = await self._run(f"MATCH (n:{label}) WHERE {' AND '.join(where)} RETURN count(n) AS n", params)
         n = count_of(count.rows)
         if n:
-            await self._run(f"MATCH (n:{label}) WHERE {' AND '.join(where)} DETACH DELETE n", params)
+            await self._detach_delete(ns, label, " AND ".join(where), params, counted=False)
         return n
 
     async def create_edge(
@@ -761,6 +817,7 @@ class CypherPrimitives(CypherRunner):
         @return (bool): True when both endpoints were found and the edge created.
         """
         require_keys(props)
+        await self._write_edge_keys(ns, from_label, [(from_id, props)])
         match = f"MATCH (a:{from_label} {{id:$from, ns:$ns}}), (b:{to_label} {{id:$to, ns:$ns}}) "
         params: dict[str, Any] = {"from": from_id, "to": to_id, "ns": ns, "props": props}
         if "id" in props and "revision" in props:
@@ -775,6 +832,37 @@ class CypherPrimitives(CypherRunner):
         res = await self._run(match + write, params)
         return bool(res.rows)
 
+    async def _write_edge_keys(self, ns: str, from_label: str, rows: list[tuple[str, dict]]) -> None:
+        """Record the source node of each edge id in an EdgeKey node, so a by-id read seeks it instead of a scan.
+
+        @param ns (str): namespace.
+        @param from_label (str): source node label.
+        @param rows (list[tuple[str, dict]]): (source id, edge properties) pairs; edges without an id are skipped.
+        @return (None): nothing.
+        """
+        sources = {props["id"]: from_id for from_id, props in rows if props.get("id") is not None}
+        for _, batch in write_batches((None, {"rid": rid, "f": f}) for rid, f in sources.items()):
+            await self._run(
+                f"UNWIND $rows AS row MERGE (k:{L_EDGE_KEY} {{id: row.rid, ns: $ns}}) SET k.label = $fl, k.src = row.f",
+                {"rows": batch, "ns": ns, "fl": from_label},
+            )
+
+    async def _by_id(self, ns: str, id: str) -> tuple[str, dict] | None:
+        """Read an edge id's source node from its EdgeKey node, so a by-id statement expands only that node.
+
+        @param ns (str): namespace.
+        @param id (str): edge id.
+        @return (tuple[str, dict] | None): the edge pattern and its parameters, or None when no edge has that id.
+        """
+        res = await self._run(
+            f"MATCH (k:{L_EDGE_KEY} {{id:$id, ns:$ns}}) RETURN k.label AS label, k.src AS src", {"id": id, "ns": ns}
+        )
+        if not res.rows:
+            return None
+        row = res.rows[0]
+        pattern = f"(a:{quote_label(row['label'])} {{id:$src, ns:$ns}})-[r {{id:$id, ns:$ns}}]->(b)"
+        return pattern, {"id": id, "ns": ns, "src": row["src"]}
+
     async def get_current_edge(self, ns: str, id: str) -> dict | None:
         """Fetch the current version of an edge by id.
 
@@ -782,10 +870,13 @@ class CypherPrimitives(CypherRunner):
         @param id (str): edge id.
         @return (dict | None): a map with props, from_id, to_id, type, or None.
         """
+        found = await self._by_id(ns, id)
+        if found is None:
+            return None
+        pattern, params = found
         res = await self._run(
-            "MATCH (a)-[r {id:$id, ns:$ns}]->(b) WHERE r.is_current = true "
-            "RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t LIMIT 1",
-            {"id": id, "ns": ns},
+            f"MATCH {pattern} WHERE r.is_current = true RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t LIMIT 1",
+            params,
         )
         return _edge_row(res.rows[0]) if res.rows else None
 
@@ -796,10 +887,12 @@ class CypherPrimitives(CypherRunner):
         @param id (str): edge id.
         @return (list[dict]): maps with props, from_id, to_id, type.
         """
+        found = await self._by_id(ns, id)
+        if found is None:
+            return []
+        pattern, params = found
         res = await self._run(
-            "MATCH (a)-[r {id:$id, ns:$ns}]->(b) "
-            "RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t ORDER BY r.revision",
-            {"id": id, "ns": ns},
+            f"MATCH {pattern} RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t ORDER BY r.revision", params
         )
         return [_edge_row(r) for r in res.rows]
 
@@ -837,10 +930,10 @@ class CypherPrimitives(CypherRunner):
         @param props (dict): properties to set.
         """
         require_keys(props)
-        await self._run(
-            "MATCH ()-[r {id:$id, ns:$ns}]->() WHERE r.is_current = true SET r += $props",
-            {"id": id, "ns": ns, "props": props},
-        )
+        found = await self._by_id(ns, id)
+        if found is not None:
+            pattern, params = found
+            await self._run(f"MATCH {pattern} WHERE r.is_current = true SET r += $props", {**params, "props": props})
 
     async def count_edges(self, ns: str, id: str) -> int:
         """Count the versions of an edge by id.
@@ -849,8 +942,11 @@ class CypherPrimitives(CypherRunner):
         @param id (str): edge id.
         @return (int): the number of versions.
         """
-        res = await self._run("MATCH ()-[r {id:$id, ns:$ns}]->() RETURN count(r) AS n", {"id": id, "ns": ns})
-        return count_of(res.rows)
+        found = await self._by_id(ns, id)
+        if found is None:
+            return 0
+        pattern, params = found
+        return count_of((await self._run(f"MATCH {pattern} RETURN count(r) AS n", params)).rows)
 
     async def delete_edges(self, ns: str, id: str) -> int:
         """Delete every version of an edge by id.
@@ -859,7 +955,12 @@ class CypherPrimitives(CypherRunner):
         @param id (str): edge id.
         @return (int): the number deleted.
         """
-        res = await self._run("MATCH ()-[r {id:$id, ns:$ns}]->() DELETE r RETURN count(r) AS n", {"id": id, "ns": ns})
+        found = await self._by_id(ns, id)
+        if found is None:
+            return 0
+        pattern, params = found
+        res = await self._run(f"MATCH {pattern} DELETE r RETURN count(r) AS n", params)
+        await self._run(f"MATCH (k:{L_EDGE_KEY} {{id:$id, ns:$ns}}) DELETE k", {"id": id, "ns": ns})
         return count_of(res.rows)
 
     async def match_edges(
@@ -965,7 +1066,7 @@ class CypherPrimitives(CypherRunner):
         @param id (str): node id.
         @param type (str): edge type to delete.
         """
-        await self._run(
-            f"MATCH (t:{label} {{id:$id, ns:$ns}}) MATCH (x)-[e:{type}]-(t) DELETE e",
-            {"id": id, "ns": ns},
-        )
+        match = f"MATCH (t:{label} {{id:$id, ns:$ns}}) MATCH (x)-[e:{type}]-(t) "
+        edges = await self._run(match + "WHERE e.id IS NOT NULL RETURN DISTINCT e.id AS id", {"id": id, "ns": ns})
+        await self._run(match + "DELETE e", {"id": id, "ns": ns})
+        await self._drop_edge_keys(ns, [r["id"] for r in edges.rows])

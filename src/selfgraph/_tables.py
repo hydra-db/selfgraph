@@ -86,7 +86,8 @@ def from_tables(tables: Sequence[Mapping[str, Any]], name: str | None = None) ->
     relations: dict[str, dict[str, Any]] = {}
     for i, table in enumerate(tables):
         etype = names[table["name"]]
-        phrase = " ".join(_words(table["name"]))
+        qualified = table["name"] if etype == _type_name(table["name"]) else table["name"].replace(".", "_")
+        phrase = " ".join(_words(qualified))
         properties = []
         columns = table.get("columns")
         if columns is not None and (isinstance(columns, str | Mapping) or not isinstance(columns, Sequence)):

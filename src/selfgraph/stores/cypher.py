@@ -7,9 +7,12 @@ from contextlib import asynccontextmanager, suppress
 from functools import partial
 from typing import Any
 
+from neo4j import Query
+
+from .._cypher_guard import cypher_timeout_error, timeout_ms
 from .._serde import LABELS
 from ..errors import SelfGraphError, StoreError, TransientError
-from ..models import CypherResult
+from ..models import CypherResult, JsonValue
 from ._cypher import CypherPrimitives, bolt_driver, bolt_error, query_error, records_to_result, syntax_detail
 
 __all__ = ["CypherStore", "Neo4jStore"]
@@ -155,7 +158,13 @@ class CypherStore(CypherPrimitives):
             return self._driver.session(database=self._database)
         return self._driver.session()
 
-    async def _run(self, query: str, params: Mapping[str, Any] | None = None) -> CypherResult:
+    async def _run(self, query: str | Query, params: Mapping[str, Any] | None = None) -> CypherResult:
+        """Run one statement in an auto-commit transaction; a Query carries its own transaction timeout.
+
+        @param query (str | Query): the statement, or a Query with a timeout.
+        @param params (Mapping[str, Any] | None): its parameters.
+        @return (CypherResult): the rows.
+        """
         self._require_open()
         try:
             async with self._session() as session:
@@ -165,6 +174,35 @@ class CypherStore(CypherPrimitives):
             raise
         except Exception as exc:  # noqa: BLE001
             raise _translate_cypher_error(exc, self._uri, self._database) from exc
+
+    async def run_cypher(
+        self,
+        query: str,
+        params: Mapping[str, JsonValue] | None = None,
+        *,
+        timeout: float | None = None,
+        max_rows: int | None = None,
+    ) -> CypherResult:
+        """Run one raw statement in an auto-commit transaction with the Bolt transaction timeout.
+
+        @param query (str): the statement.
+        @param params (Mapping[str, JsonValue] | None): its parameters.
+        @param timeout (float | None): seconds the transaction may run, or None for the server default.
+        @param max_rows (int | None): most rows it may return, which the graph checks on the result.
+        @return (CypherResult): the rows.
+        """
+        if timeout is None:
+            return await self._run(query, params)
+        try:
+            return await self._run(Query(query, timeout=timeout_ms(timeout) / 1000), params)
+        except StoreError as exc:
+            cause = exc.__cause__
+            if (
+                "TransactionTimedOut" in str(getattr(cause, "code", "") or "")
+                or "transaction timeout" in str(cause).lower()
+            ):
+                raise cypher_timeout_error(timeout) from exc
+            raise
 
     async def _list_constraints(self) -> list[dict]:
         """List the existing constraints in the engine's own dialect, trying each SHOW form the engines accept.
@@ -208,7 +246,7 @@ class CypherStore(CypherPrimitives):
         return None
 
     async def initialize(self) -> None:
-        """Create the id and namespace uniqueness constraints on the versioned node labels unless they exist."""
+        """Create the uniqueness constraints unless they exist, then backfill edge keys; a busy store skips both."""
         self._require_open()
         self._memgraph = False
         constraints_exist = await self._constraints_exist()
@@ -250,6 +288,7 @@ class CypherStore(CypherPrimitives):
                     if attempt == _INIT_RETRIES - 1:
                         raise
                     await asyncio.sleep(_INIT_BASE_DELAY * 2**attempt)
+        await self._backfill_edge_keys()
 
     async def _initialize_indexes(self) -> None:
         """Create missing Memgraph lookup indexes, retrying exclusive-access conflicts.

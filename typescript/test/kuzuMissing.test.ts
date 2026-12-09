@@ -6,9 +6,9 @@ import { buildCli, runCli, tempDir } from "./helpers.js";
 beforeAll(buildCli);
 
 it("names npm install and the npx package flag when the kuzu package is missing", () => {
-  const hooks = pathToFileURL(join(import.meta.dirname, "fixtures/noKuzu.mjs")).href;
+  const hooks = pathToFileURL(join(import.meta.dirname, "fixtures/missingPackage.mjs")).href;
   const res = runCli(["--store", "kuzu", "--uri", join(tempDir("sg-no-kuzu-"), "g.kuzu"), "entity", "list"], {
-    env: { NODE_OPTIONS: `--import ${hooks}` },
+    env: { NODE_OPTIONS: `--import ${hooks}`, SG_MISSING_PACKAGE: "kuzu" },
   });
   expect([res.code, res.err.split("\n")[0]]).toEqual([
     1,

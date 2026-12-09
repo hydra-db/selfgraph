@@ -90,7 +90,10 @@ describe.skipIf(!neo4jUp)("built MCP server over stdio", () => {
   it("lists the tools and serves calls", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
-    const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, ...GLOBAL, "mcp"] });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [CLI, ...GLOBAL, "mcp", "--tools", "all"],
+    });
     const client = new Client({ name: "e2e", version: "0" });
     await client.connect(transport);
     try {

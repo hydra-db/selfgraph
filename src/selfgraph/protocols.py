@@ -83,11 +83,20 @@ class Provider(LLMClient, Embedder, Protocol):
 
 
 class _GraphTransaction(Protocol):
-    async def run_cypher(self, query: str, params: Mapping[str, JsonValue] | None = None) -> CypherResult:
-        """Run a single Cypher statement and return its rows.
+    async def run_cypher(
+        self,
+        query: str,
+        params: Mapping[str, JsonValue] | None = None,
+        *,
+        timeout: float | None = None,
+        max_rows: int | None = None,
+    ) -> CypherResult:
+        """Run a single Cypher statement and return its rows, stopping it at the timeout or row cap the store supports.
 
         @param query (str): the Cypher statement to run.
         @param params (Mapping[str, JsonValue] | None): query parameters.
+        @param timeout (float | None): seconds the statement may run, or None for no limit.
+        @param max_rows (int | None): most rows it may return, or None for no cap.
         @return (CypherResult): the resulting rows.
         """
         ...

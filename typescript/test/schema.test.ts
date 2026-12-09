@@ -7,7 +7,6 @@ import { buildGraph } from "../src/client.js";
 import { toOssie } from "../src/export.js";
 import { relationId } from "../src/ids.js";
 import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, toNeo4jOntology, ValidationError } from "../src/index.js";
-import { runStdio } from "../src/mcp.js";
 import { EntityInput, Extraction, parseOrThrow } from "../src/models.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { asSchema, renderSchemaCatalog, Schema, validateAgainstSchema } from "../src/schema.js";
@@ -286,6 +285,38 @@ describe("Schema.parse and asSchema", () => {
     expect(() => asSchema(spec as Schema)).toThrow(
       expect.objectContaining({ name: "ValidationError", message: `invalid schema: ${message}` }),
     );
+  });
+
+  it("rejects a synonym that is another type's name, alias, or synonym", () => {
+    const clashes: Array<[Schema, string]> = [
+      [
+        {
+          entities: [
+            { name: "Statute", synonyms: ["law"] },
+            { name: "Regulation", synonyms: ["Law"] },
+          ],
+        },
+        "entities[1].synonyms[0]: 'Law' is already a name, alias, or synonym of entity type 'Statute'",
+      ],
+      [
+        { entities: [{ name: "Drug", synonyms: ["patient"] }, { name: "Patient" }] },
+        "entities[0].synonyms[0]: 'patient' is already a name, alias, or synonym of entity type 'Patient'",
+      ],
+      [
+        {
+          entities: [
+            { name: "Company", aliases: ["org"] },
+            { name: "Team", synonyms: ["Org"] },
+          ],
+        },
+        "entities[1].synonyms[0]: 'Org' is already a name, alias, or synonym of entity type 'Company'",
+      ],
+    ];
+    for (const [spec, message] of clashes) {
+      expect(() => asSchema(spec)).toThrow(
+        expect.objectContaining({ name: "ValidationError", message: `invalid schema: ${message}` }),
+      );
+    }
   });
 
   it.each([
@@ -699,10 +730,9 @@ describe("schema through the client", () => {
       /schema_mode/,
     );
     const message = /^schema_mode 'strict' needs a schema$/;
-    expect(memory({ schema_mode: "strict" })).toThrow(message);
+    await expect(memory({ schema_mode: "strict" })().initialize()).rejects.toThrow(message);
     await expect(open().insert.facts({ entities: [] }, { schema_mode: "strict" })).rejects.toThrow(message);
     await expect(open().insert.text("Jane met Bob.", { schema_mode: "strict" })).rejects.toThrow(message);
-    await expect(runStdio({ ...DEFAULT_SETTINGS, store: "kuzu", schema_mode: "strict" })).rejects.toThrow(message);
   });
 
   it("loads the schema setting from a file or an object", async () => {
@@ -965,7 +995,7 @@ describe("schema through the client", () => {
         },
       ],
     });
-    expect(seeded.warnings).toEqual([]);
+    expect(seeded.warnings.map((w) => w.code)).toEqual(["rows_folded"]);
 
     const extended = await strict.insert.facts({
       entities: [{ type: "Person", name: "Jane", properties: { city: "SF" } }],
@@ -1028,7 +1058,7 @@ describe("schema through the client", () => {
         },
       ],
     });
-    expect(foldedRel.warnings).toEqual([]);
+    expect(foldedRel.warnings.map((w) => w.code)).toEqual(["rows_folded"]);
     expect(foldedRel.relations[0]?.properties).toEqual({ role: "mentor", since: 2021 });
 
     const resolvedRes = await strict.insert.facts({

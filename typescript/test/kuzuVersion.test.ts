@@ -52,10 +52,9 @@ describe("kuzu version check", () => {
     expect(() => checkKuzuVersion(version)).not.toThrow();
   });
 
-  it("refuses an old kuzu when the store opens, before it creates the database", async () => {
+  it("refuses an old kuzu when the store is built, before it creates the database", async () => {
     const path = join(root, "old", "graph.kuzu");
-    const store = new KuzuStore(path);
-    const error = await withKuzuVersion("0.11.2", () => store.initialize()).catch((exc: unknown) => exc);
+    const error = await withKuzuVersion("0.11.2", async () => new KuzuStore(path)).catch((exc: unknown) => exc);
     expect(error).toBeInstanceOf(StoreError);
     expect((error as StoreError).code).toBe("outdated_package");
     expect((error as StoreError).message).toContain("found 0.11.2");

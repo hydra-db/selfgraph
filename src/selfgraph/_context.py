@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from typing import Literal, get_args
 
 from pydantic import TypeAdapter
 
-from ._payload import context_payload
+from ._payload import context_payload, quote_fence
 from .errors import ValidationError
+from .extraction.chunking import count_tokens
 from .models import ContextData, ContextRecord
 
 __all__ = ["ContextFormat", "ContextRenderer"]
@@ -55,7 +55,7 @@ def _markdown_line(record: ContextRecord) -> str:
     @return (str): Markdown list item.
     """
     text = prompt_line(record, record.n, multiline=False)
-    fence = "`" * (1 + max(map(len, re.findall(r"`+", text)), default=0))
+    fence = quote_fence(text, "`", 1)
     return f"- {fence} {text} {fence}"
 
 
@@ -81,3 +81,32 @@ def render_context(renderer: ContextFormat | ContextRenderer, data: ContextData,
     if not isinstance(rendered, str):
         raise ValidationError("context renderer must return a string", field="context_format")
     return rendered
+
+
+def fit_context(
+    renderer: ContextFormat | ContextRenderer, data: ContextData, prompt: str, budget: int
+) -> tuple[str, list[ContextRecord]]:
+    """Render admitted context, keeping the longest prefix of records whose built-in rendering fits the budget.
+
+    @param renderer (ContextFormat | ContextRenderer): chosen renderer.
+    @param data (ContextData): subgraph and admitted records.
+    @param prompt (str): cached budgeted prompt text.
+    @param budget (int): the token budget.
+    @return (tuple[str, list[ContextRecord]]): the rendered context and the records it holds.
+    """
+    records = data.records
+
+    def render(m: int) -> str:
+        return render_context(renderer, ContextData(subgraph=data.subgraph, records=records[:m]), prompt)
+
+    text = render(len(records))
+    if renderer == "prompt" or callable(renderer) or count_tokens(text) <= budget:
+        return text, records
+    lo, hi = 0, len(records) - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if count_tokens(render(mid)) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return render(lo), records[:lo]

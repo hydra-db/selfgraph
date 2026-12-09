@@ -1118,7 +1118,7 @@ def test_cli_and_mcp_resolver_merges_and_unmerge(capsys, tmp_path):
     with mcp_session("resmcp") as srv:
         run(srv.insert_facts({"entities": [ROBERT]}))
         res = run(srv.insert_facts({"entities": [BOB]}, resolver="default"))
-        merge_id = res["merges"][0]["id"]
+        merge_id = res["merges"][0]
         assert [w["code"] for w in res["warnings"]] == ["entity_merged"]
         assert [m["id"] for m in run(srv.entity_merges(ROBERT_ID))["items"]] == [merge_id]
         assert run(srv.unmerge_entity(merge_id))["entity"]["id"] == BOB_ID

@@ -30,6 +30,7 @@ export const SKIPPED_NAMES: ReadonlySet<string> = new Set([
   "__pycache__",
 ]);
 export const IGNORE_FILES = [".gitignore", ".selfgraphignore"] as const;
+const NESTED_CONFIGS: Record<string, string> = { "go.mod": "go", "Cargo.toml": "rust" };
 const GENERATED = /(?:\.min\.[cm]?js|\.d\.[cm]?ts|\.generated\.[jt]sx?)$/i;
 const IGNORE_FILE_BYTES = 65_536;
 const LIMIT_KEYS = Object.keys(CODE_LIMITS);
@@ -206,6 +207,15 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
       }
       if (!info.isFile()) continue;
       const sourceId = prefix + child;
+      const reader = Object.hasOwn(NESTED_CONFIGS, name) ? NESTED_CONFIGS[name]! : null;
+      if (rel && reader !== null && (languages === null || languages.includes(reader))) {
+        notice(
+          sourceId,
+          "nested_project_file",
+          `${name} is read only at the top of a root, so imports through it are not resolved; ` +
+            `index ${prefix + rel} as a root of its own`,
+        );
+      }
       const lang = languageFor(name);
       if (lang === null) {
         skip(sourceId, "unsupported", "no language is indexed for this file type");

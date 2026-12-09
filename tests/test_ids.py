@@ -118,8 +118,8 @@ def test_a_derived_id_with_a_lowercased_dotted_capital_i_canonicalizes_to_itself
 
 def test_names_without_combining_marks_keep_their_ids():
     assert ids.entity_id("Person", "Zoe\u0308 A\u030angstro\u0308m") == ids.entity_id("Person", "Zoë Ångström")
-    assert ids.entity_id("Person", "Bob \U0001f600") == "person:bob"
-    assert ids.entity_id("Person", "Bob \u2764\ufe0f") == "person:bob"
+    assert ids.entity_id("Person", "Bob \U0001f600") == "person:bob-\U0001f600"
+    assert ids.entity_id("Person", "Bob \u2764\ufe0f") == "person:bob-\u2764"
     assert ids.entity_id("Thing", "1\ufe0f\u20e3 first") == "thing:1-first"
     assert ids.entity_id("Company", "Acme, Inc.") == "company:acme"
     assert ids.normalize_rel_type("Works-At!!") == "WORKS_AT"
@@ -161,9 +161,26 @@ def test_plus_and_sharp_inside_and_around_names():
     assert ids.entity_id("Company", "Google+ Inc.") == "company:google-plus"
     assert ids.entity_id("Company", "The Disney+ Co") == "company:disney-plus"
     assert ids.entity_id("Company", "AT&T") == "company:at-t"
-    assert ids.entity_id("Person", "Bob 😀") == "person:bob"
+    assert ids.entity_id("Person", "Bob 😀") == "person:bob-😀"
     assert ids.entity_id("Thing", "😀") == "thing:😀"
-    assert ids.entity_id("Thing", "＋") == "thing:＋"
+    assert ids.entity_id("Thing", "＋") == "thing:plus"
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [("Ａｃｍｅ Inc.", "Acme Inc."), ("Straße", "STRASSE"), ("İstanbul", "istanbul")],
+)
+def test_compatibility_and_case_variants_of_a_name_share_an_id(a, b):
+    assert ids.entity_id("Company", a) == ids.entity_id("Company", b)
+
+
+def test_symbol_runs_stay_words_of_a_derived_id():
+    assert ids.entity_id("Person", "👩\u200d💻 dev") == "person:👩💻-dev"
+    assert ids.entity_id("Person", "👩\u200d💻dev") == "person:👩💻-dev"
+    assert ids.entity_id("Person", "dev") == "person:dev"
+    assert ids.entity_id("Thing", "$100") == "thing:$-100"
+    assert ids.entity_id("Company", "Acme™") == ids.entity_id("Company", "ACME®") == "company:acme"
+    assert ids.canonical_entity_id("Person:Straße") == ids.entity_id("Person", "STRASSE") == "person:strasse"
 
 
 def test_combining_marks_follow_one_pinned_table():

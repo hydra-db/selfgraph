@@ -19,7 +19,7 @@ To cite, pass `numbered=True`: each context record gets `#n` in its header (`GRA
 `result.evidence` lists `{n, kind, id, text}`. Have the model cite `[n]`, then `await
 graph.check_citations(answer, result)` returns `ok`, `unknown` numbers, `uncited` sentences, and `unsupported`
 cited sentences with the numbers or capitalized names their records lack. No LLM. CLI: `retrieve --numbered`,
-`check-citations ANSWER_FILE --evidence FILE`; MCP: `retrieve` `numbered`, `check_citations`.
+`check-citations ANSWER_FILE --evidence FILE`; MCP: `retrieve` `numbered`.
 
 `strategy` is `"bfs"`, `"dfs"`, or `"ppr"` (personalized PageRank). `depth` is hops from each seed, `k` the
 max seeds, and `max_nodes` caps the subgraph; `budget_tokens` trims only `result.context`. MCP `retrieve` leaves out

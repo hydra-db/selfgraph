@@ -9,36 +9,45 @@ import json
 import logging
 import os
 import re
+import secrets
+import sys
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 from types import FunctionType
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_type_hints
 from urllib.parse import urlsplit
 from weakref import WeakKeyDictionary
 
 from pydantic import BeforeValidator, Field, StrictBool, create_model
 from pydantic import ValidationError as PydanticValidationError
-from pydantic_core import core_schema
+from pydantic_core import PydanticCustomError, core_schema
 
+from .._context import ContextFormat
 from .._cypher_guard import _BLANK, blank_lexical_tokens, check_cypher_limits
 from .._diff import timeline_view
+from .._ops import parse_interval
 from ..citations import check_citations as _check_citations
 from ..client import SelfGraph
 from ..errors import WARNING_HINTS, SelfGraphError, ValidationError, internal_error, surface_hint
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _require_namespace, type_name
+from ..llm.base import summarize_error
 from ..models import ContextEvidence, Stance, Status, check_options, validation_error
 from ..resolution import ResolverMode
-from ..resources._common import DEFAULT_PAGE_LIMIT
+from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
+from ..retrieval import MAX_DEPTH
 from ..runtime import (
     _PARAM_REF,
     DECISION_CLEARABLE,
     PREFERENCE_CLEARABLE,
     SYNC_GLOBS,
+    TOOL_PROFILES,
     GraphSettings,
-    _read_only,
+    _pinned_namespace,
+    _switch,
+    _tool_profile,
     bind_params,
     build_graph,
     check_settings,
@@ -46,11 +55,14 @@ from ..runtime import (
     code_roots,
     code_summary,
     current_relation,
+    maintain,
     namespace_listing,
+    parse_json,
     parse_time,
     present,
     require_changes,
     scan_folder,
+    scheduled_prune,
     settings_from_env,
     surfaced,
     sync_files,
@@ -58,6 +70,7 @@ from ..runtime import (
     to_jsonable,
 )
 from ..schema import ContradictionMode, Schema, SchemaMode
+from ..tiers import RerankTier, SeedTier
 
 __all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS"]
 
@@ -85,6 +98,7 @@ _WORD_OR_NUMBER = re.compile(
 )
 _READ_OPENERS = re.compile(r"(MATCH|OPTIONAL|WITH|UNWIND|RETURN|SHOW|EXPLAIN|PROFILE)\b", re.IGNORECASE)
 _LEADING_BLANK = re.compile(r"^[\s\x00]+")
+_MIN_TOKEN = 16
 
 
 def _mask_cypher_names(query: str) -> str:
@@ -112,17 +126,38 @@ def _is_blocked_query(query: str) -> bool:
     return any(head and _READ_OPENERS.match(head) is None for head in heads)
 
 
-def _json_result(result: Any, *, error: bool = False) -> Any:
-    """Send a result as one JSON text content alongside its structured form: an object as is, else {"result": ...}.
+_VERBATIM_FIELDS = {"run_cypher": ("rows",)}
+
+
+def compact(value: Any, keep: tuple[str, ...] = ()) -> Any:
+    """Drop every null, empty list, and empty object field from the objects in a JSON value, keeping list items.
+
+    @param value (Any): the JSON-ready value.
+    @param keep (tuple[str, ...]): top-level fields sent as they are, such as run_cypher's query rows.
+    @return (Any): the value without null or empty fields.
+    """
+    if isinstance(value, dict):
+        kept = ((key, item if key in keep else compact(item)) for key, item in value.items())
+        return {key: item for key, item in kept if key in keep or item not in (None, [], {})}
+    if isinstance(value, list):
+        return [compact(item) for item in value]
+    return value
+
+
+def _json_result(result: Any, *, error: bool = False, wrap: bool = False, keep: tuple[str, ...] = ()) -> Any:
+    """Send a result as one compact JSON text content alongside its structured form, without null or empty fields.
 
     @param result (Any): the JSON-ready result.
     @param error (bool): whether the call failed.
+    @param wrap (bool): put an object in {"result": ...} too, as for any other value.
+    @param keep (tuple[str, ...]): top-level fields sent as they are.
     @return (CallToolResult): the tool result.
     """
     from mcp.types import CallToolResult
 
-    text = json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False)
-    structured = result if isinstance(result, dict) else {"result": result}
+    result = compact(result, keep)
+    text = json.dumps(result, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    structured = result if isinstance(result, dict) and not wrap else {"result": result}
     return CallToolResult.model_validate(
         {"content": [{"type": "text", "text": text}], "structuredContent": structured, "isError": error}
     )
@@ -161,12 +196,13 @@ def _with_warning_hints(result: dict[str, Any], hinted: set[str]) -> dict[str, A
 
 
 def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str]) -> Callable[..., Awaitable[Any]]:
-    """Wrap a tool so an error fails the call with a structured error result and a null or list result is sent as JSON.
+    """Wrap a tool so an error fails the call with a structured error result and every result is sent as compact JSON.
 
     @param fn (Callable[..., Awaitable[Any]]): the tool coroutine to wrap.
     @param hinted (set[str]): the codes the server's session has seen.
     @return (Callable[..., Awaitable[Any]]): the wrapped tool.
     """
+    wrap = get_type_hints(fn).get("return", dict[str, Any]) != dict[str, Any]
 
     @functools.wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -178,9 +214,8 @@ def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str]) -> Callable[..., 
             uri = _settings.uri if _settings is not None else None
             base_url = _settings.llm_base_url if _settings is not None else None
             return _error_result(internal_error(exc, uri, base_url), fn.__name__, hinted)
-        if result is None or isinstance(result, list):
-            return _json_result(result)
-        return _with_warning_hints(result, hinted) if isinstance(result, dict) else result
+        hinted_result = _with_warning_hints(result, hinted) if isinstance(result, dict) else result
+        return _json_result(hinted_result, wrap=wrap, keep=_VERBATIM_FIELDS.get(fn.__name__, ()))
 
     return wrapper
 
@@ -211,11 +246,25 @@ def _json_number(value: Any) -> Any:
     return value
 
 
-Number = Annotated[float, BeforeValidator(_json_number)]
-OptNumber = Annotated[float | None, BeforeValidator(lambda v: v if v is None else _json_number(v))]
-Integer = Annotated[int, Field(ge=-MAX_SAFE_INTEGER, le=MAX_SAFE_INTEGER), BeforeValidator(_json_number)]
-PositiveInteger = Annotated[int, Field(ge=1, le=MAX_SAFE_INTEGER), BeforeValidator(_json_number)]
-NonNegativeInteger = Annotated[int, Field(ge=0, le=MAX_SAFE_INTEGER), BeforeValidator(_json_number)]
+def _safe_integer(value: Any) -> Any:
+    """Reject a number outside the safe integer range before a tighter bound, as the TypeScript server does.
+
+    @param value (Any): the argument value.
+    @return (Any): the value; raises a bound error when it is beyond +/-MAX_SAFE_INTEGER.
+    """
+    _json_number(value)
+    if value < -MAX_SAFE_INTEGER:
+        raise PydanticCustomError("greater_than_equal", "must be >= {ge}", {"ge": -MAX_SAFE_INTEGER})
+    if value > MAX_SAFE_INTEGER:
+        raise PydanticCustomError("less_than_equal", "must be <= {le}", {"le": MAX_SAFE_INTEGER})
+    return value
+
+
+PositiveInteger = Annotated[int, Field(ge=1, le=MAX_SAFE_INTEGER), BeforeValidator(_safe_integer)]
+NonNegativeInteger = Annotated[int, Field(ge=0, le=MAX_SAFE_INTEGER), BeforeValidator(_safe_integer)]
+PageLimit = Annotated[int, Field(ge=1, le=MAX_PAGE_LIMIT), BeforeValidator(_safe_integer)]
+Hops = Annotated[int, Field(ge=1, le=MAX_DEPTH), BeforeValidator(_safe_integer)]
+Fraction = Annotated[float, Field(ge=0, le=1), BeforeValidator(_json_number)]
 DUPLICATE_SCAN_PAIRS = 1_000_000
 
 
@@ -333,7 +382,7 @@ async def suggest_schema(
 async def list_namespaces() -> dict[str, Any]:
     """List the namespaces in the store that hold data, each a separate graph, with its entity and current relation
     counts. active is the namespace the other tools read and write; use_namespace switches it."""
-    return await namespace_listing(await _graph_handle())
+    return await namespace_listing(await _graph_handle(), _pinned_namespace(_settings or settings_from_env()))
 
 
 async def use_namespace(namespace: str) -> dict[str, Any]:
@@ -400,7 +449,8 @@ async def check_answerable(
     )
 
 
-_INSERT_LISTS = ("entities", "relations", "preferences", "decisions", "warnings", "merges")
+_INSERT_RECORDS = ("entities", "relations", "preferences", "decisions", "merges")
+_INSERT_LISTS = (*_INSERT_RECORDS, "warnings")
 _SOURCE_DIFF_LISTS = ("kept", "added", "retired")
 
 
@@ -424,18 +474,19 @@ def _first_warnings(warnings: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def bounded_insert(data: dict[str, Any], full_result: bool = False) -> dict[str, Any]:
-    """Cut each list of an insert result to one page for an MCP reply, and count every list.
+    """Reduce each insert record to its id for an MCP reply, cut each list to one page, and count every list.
 
     @param data (dict[str, Any]): the insert result as JSON.
     @param full_result (bool): return the result as is.
-    @return (dict[str, Any]): the result with each list cut to DEFAULT_PAGE_LIMIT items (warnings keep one per code),
-        counts of each full list, and truncated true when a list was cut.
+    @return (dict[str, Any]): the result with the first DEFAULT_PAGE_LIMIT ids of each record list, the first
+        warnings (one per code), counts of each full list, and truncated true when a list was cut.
     """
     if full_result:
         return data
     counts: dict[str, Any] = {key: len(data[key]) for key in _INSERT_LISTS}
-    for key in _INSERT_LISTS:
-        data[key] = _first_warnings(data[key]) if key == "warnings" else data[key][:DEFAULT_PAGE_LIMIT]
+    for key in _INSERT_RECORDS:
+        data[key] = [record["id"] for record in data[key][:DEFAULT_PAGE_LIMIT]]
+    data["warnings"] = _first_warnings(data["warnings"])
     truncated = any(len(data[key]) < counts[key] for key in _INSERT_LISTS)
     diff = data["source_diff"]
     if diff is not None:
@@ -478,9 +529,9 @@ async def insert_text(
     the new content of that source: relations only its older versions stated are retired, and source_diff lists
     the kept, added, and retired relation ids. chunking markdown splits the stored text on headings and keeps each
     chunk's section, which retrieve shows above its passages.
-    The reply keeps the first 50 items of each list (entities, relations, preferences, decisions, merges, warnings with
-    at least one of each code, and source_diff's kept, added, and retired), counts every list in counts, and sets
-    truncated when a list was cut; full_result returns every record.
+    The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50
+    warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every
+    list in counts, and sets truncated when a list was cut; full_result returns every full record.
     """
     g = await _graph_handle()
     data = to_jsonable(
@@ -533,9 +584,9 @@ async def insert_facts(
     for a reference that is neither in the facts nor in the graph, instead of failing, and reports each one as a
     placeholder_created warning; inserting an entity with that id later fills it in. Evidence without a source_id
     cites source_id. To keep the source text for passages and citations, pass it with these facts to insert_text.
-    The reply keeps the first 50 items of each list (entities, relations, preferences, decisions, merges, warnings with
-    at least one of each code, and source_diff's kept, added, and retired), counts every list in counts, and sets
-    truncated when a list was cut; full_result returns every record.
+    The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50
+    warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every
+    list in counts, and sets truncated when a list was cut; full_result returns every full record.
     """
     at = parse_time(event_time, "event_time")
     g = await _graph_handle()
@@ -569,12 +620,14 @@ async def index_code(
     base with EXTENDS, or IMPLEMENTS for an interface it implements. A route registered with a literal path links its
     handler to an Endpoint with EXPOSES, and a client call to a literal URL links its caller to the one Endpoint it
     matches with REQUESTS. paths are directories inside the server's working directory (default: the working directory
-    itself) or remote git URLs, and ref selects the branch, tag or commit to fetch for a remote root; nothing outside
-    the working directory is read, and the project is never run or built. Unchanged files cost no write. languages
-    limits the run to these language ids. remove_missing retires the files indexed before that this run did not index.
-    Returns counts by status, the files that changed, and the skipped files and notices.
+    itself) or, when the server allows it, remote git URLs, and ref selects the branch, tag or commit to fetch for a
+    remote root; nothing outside the working directory is read, and the project is never run or built. Unchanged
+    files cost no write. languages limits the run to these language ids. remove_missing retires the files indexed
+    before that this run did not index, except the ones skipped for their language or grammar. Returns counts by
+    status, the files that changed, and the skipped files and notices.
     """
-    roots = code_roots(paths)
+    allowed = _switch((_settings or settings_from_env()).allow_remote_code, "allow_remote_code")
+    roots = code_roots(paths, allow_remote=allowed)
     g = await _graph_handle()
     return code_summary(
         surfaced(await g.code.index(roots, languages=languages, remove_missing=remove_missing, ref=ref))
@@ -588,37 +641,46 @@ async def sync_folder(
     resolver: ResolverMode | None = None,
     contradiction: ContradictionMode | None = None,
     chunking: Chunking = "tokens",
+    force: StrictBool = False,
+    full_result: StrictBool = False,
 ) -> dict[str, Any]:
     """Sync a folder of text files into the graph, as the CLI's selfgraph sync does: each file is a source whose id is
-    its path relative to directory, and only the files whose text changed are extracted again. directory is inside the
-    server's working directory; nothing outside it is read, and a linked file that leads outside it is skipped. globs
-    picks the files (default **/*.md and **/*.txt; ** spans directories, hidden directories are skipped). remove_missing
-    retires every other source in the namespace, so relations only it stated are invalidated. resolver and
-    contradiction override the server's for this call. chunking markdown splits each changed file on headings, as
-    insert_text does. Returns each source's status (added, updated, unchanged,
-    removed) with its insert result or source diff, and every warning, with a source_skipped warning per file that
-    could not be read as text.
+    its path relative to directory, and only the files whose text or extraction settings changed are extracted again.
+    directory is inside the server's working directory; nothing outside it is read, and a linked file that leads
+    outside it is skipped. globs picks the files (default **/*.md and **/*.txt; ** spans directories, hidden
+    directories are skipped). remove_missing retires the sources an earlier sync of directory wrote for files now gone,
+    whatever globs matches, so relations only they stated are invalidated; it retires nothing when a subdirectory cannot
+    be read. resolver and contradiction override the server's for this call.
+    chunking markdown splits each changed file on headings, as insert_text does. force extracts every file again.
+    Returns each source's status (added, updated, unchanged, removed) with its insert result or source diff, and every
+    warning, with a source_skipped warning per file that could not be read as text. Each insert result is cut as
+    insert_text's is; full_result returns every full record.
     """
     folder = Path(code_roots([directory], "sync_folder")[0])
     if not folder.is_dir():
         raise ValidationError(f"{directory!r} is not a directory", field="directory")
-    found = scan_folder(folder, [sync_glob(pattern) for pattern in globs or SYNC_GLOBS])
+    scan = scan_folder(folder, [sync_glob(pattern) for pattern in globs or SYNC_GLOBS])
     g = await _graph_handle()
     options = {
         "remove_missing": remove_missing,
         "resolver": resolver,
         "contradiction": contradiction,
         "chunking": chunking,
+        "force": force,
     }
-    result = await sync_files(g, folder, found, found.keys(), inside=os.path.realpath(os.getcwd()), **options)
-    return to_jsonable(surfaced(result))
+    result = await sync_files(g, folder, scan, scan.found.keys(), inside=os.path.realpath(os.getcwd()), **options)
+    data = to_jsonable(surfaced(result))
+    for source in data["sources"]:
+        if source["result"] is not None:
+            source["result"] = bounded_insert(source["result"], full_result)
+    return data
 
 
 async def code_impact(
     entity_id: str,
-    direction: str = "in",
+    direction: Literal["in", "out"] = "in",
     types: list[str] | None = None,
-    max_depth: Integer | None = None,
+    max_depth: PositiveInteger | None = None,
     limit: PositiveInteger = 500,
     as_of: str | None = None,
     known_at: str | None = None,
@@ -669,7 +731,7 @@ async def get_entity(id: str) -> dict[str, Any] | None:
 async def list_entities(
     type: str | None = None,
     name: str | None = None,
-    limit: Integer = DEFAULT_PAGE_LIMIT,
+    limit: PageLimit = DEFAULT_PAGE_LIMIT,
     cursor: str | None = None,
     placeholder: StrictBool | None = None,
 ) -> dict[str, Any]:
@@ -695,14 +757,14 @@ async def find_entities(
     return to_jsonable(await g.entities.find(name, external_id=external_id, type=type, fuzzy=fuzzy, limit=limit))
 
 
-async def entity_evidence(id: str, limit: Integer = DEFAULT_PAGE_LIMIT, cursor: str | None = None) -> dict[str, Any]:
+async def entity_evidence(id: str, limit: PageLimit = DEFAULT_PAGE_LIMIT, cursor: str | None = None) -> dict[str, Any]:
     """List the evidence (source, version, chunk, quote, offsets, confidence) supporting an entity. Paged via
     next_cursor."""
     g = await _graph_handle()
     return to_jsonable(await g.entities.evidence(id, limit=limit, cursor=cursor))
 
 
-async def entity_merges(id: str, limit: Integer = DEFAULT_PAGE_LIMIT, cursor: str | None = None) -> dict[str, Any]:
+async def entity_merges(id: str, limit: PageLimit = DEFAULT_PAGE_LIMIT, cursor: str | None = None) -> dict[str, Any]:
     """List the merge records of entities that entity resolution folded into this entity: the absorbed input,
     reason, confidence, added aliases, and rewritten references. Paged via next_cursor."""
     g = await _graph_handle()
@@ -724,6 +786,14 @@ async def unmerge_entity(merge_id: str) -> dict[str, Any]:
     return to_jsonable(await g.entities.unmerge(merge_id))
 
 
+async def retype_entity(id: str, type: str) -> dict[str, Any]:
+    """Give one entity a new type and the id type:<name part>: its relations move with every version, and its
+    evidence, preferences, and decisions follow. Returns the entity, old_id, and old_type; retype_entity with the
+    new id and old_type undoes it."""
+    g = await _graph_handle()
+    return to_jsonable(await g.entities.retype(id, type))
+
+
 async def update_entity(
     id: str,
     name: str | None = None,
@@ -735,7 +805,7 @@ async def update_entity(
     remove_properties: list[str] | None = None,
 ) -> dict[str, Any]:
     """Update an entity. aliases/properties/external_ids merge in; remove_aliases/remove_properties drop keys.
-    type can change only its case or spacing (the type is part of the id)."""
+    type can change only its case or spacing (the type is part of the id); use retype_entity for a new type."""
     g = await _graph_handle()
     fields = present(
         name=name,
@@ -800,7 +870,7 @@ async def list_relations(
     from_entity: str | None = None,
     type: str | None = None,
     to_entity: str | None = None,
-    limit: Integer = DEFAULT_PAGE_LIMIT,
+    limit: PageLimit = DEFAULT_PAGE_LIMIT,
     cursor: str | None = None,
     include_invalidated: StrictBool = False,
 ) -> dict[str, Any]:
@@ -861,7 +931,9 @@ async def relation_versions(id: str, newest_first: StrictBool = True) -> list[di
     return to_jsonable(await g.relations.versions(id, newest_first=newest_first))
 
 
-async def relation_evidence(id: str, limit: Integer = DEFAULT_PAGE_LIMIT, cursor: str | None = None) -> dict[str, Any]:
+async def relation_evidence(
+    id: str, limit: PageLimit = DEFAULT_PAGE_LIMIT, cursor: str | None = None
+) -> dict[str, Any]:
     """List the evidence (source, version, chunk, quote, offsets, confidence) supporting a relationship across all
     its versions. Paged via next_cursor."""
     g = await _graph_handle()
@@ -881,12 +953,12 @@ async def create_preference(
     stance: Stance = "preference",
     id: str | None = None,
     about_entity: str | None = None,
-    strength: OptNumber = None,
+    strength: Fraction | None = None,
     properties: dict | None = None,
     event_time: str | None = None,
 ) -> dict[str, Any]:
-    """Create a preference; fail if its id exists. Use upsert_facts for idempotent upserts. Stance:
-    preference|disinterest.
+    """Create a preference; fail if its id exists. It retires its opposite stance on the same value. Use
+    upsert_facts for idempotent upserts. Stance: preference|disinterest.
     Omit id to derive one; a manual id must start with 'preference:'. event_time (ISO 8601 or relative such as 7d)
     is when the preference became true."""
     g = await _graph_handle()
@@ -909,7 +981,7 @@ async def list_preferences(
     subject_entity: str | None = None,
     key: str | None = None,
     stance: Stance | None = None,
-    limit: Integer = DEFAULT_PAGE_LIMIT,
+    limit: PageLimit = DEFAULT_PAGE_LIMIT,
     cursor: str | None = None,
 ) -> dict[str, Any]:
     """List current preferences, optionally scoped to one subject entity. Paged via next_cursor."""
@@ -925,7 +997,7 @@ async def preference_versions(id: str, newest_first: StrictBool = True) -> list[
 
 async def update_preference(
     id: str,
-    strength: OptNumber = None,
+    strength: Fraction | None = None,
     properties: dict | None = None,
     remove_properties: list[str] | None = None,
     event_time: str | None = None,
@@ -1036,7 +1108,7 @@ async def get_decision(id: str) -> dict[str, Any] | None:
 async def list_decisions(
     actor_entity: str | None = None,
     status: Status | None = None,
-    limit: Integer = DEFAULT_PAGE_LIMIT,
+    limit: PageLimit = DEFAULT_PAGE_LIMIT,
     cursor: str | None = None,
 ) -> dict[str, Any]:
     """List decision traces, optionally filtered by actor and/or status."""
@@ -1071,18 +1143,18 @@ async def run_cypher(query: str, params: dict | None = None) -> dict[str, Any]:
 async def retrieve(
     query: str | None = None,
     entity_ids: list[str] | None = None,
-    strategy: str | None = None,
+    strategy: Literal["bfs", "dfs", "ppr"] | None = None,
     depth: NonNegativeInteger = 3,
     k: PositiveInteger = 20,
     max_nodes: PositiveInteger = 200,
     budget_tokens: PositiveInteger = 3000,
     as_of: str | None = None,
     known_at: str | None = None,
-    seeds: str | None = None,
+    seeds: SeedTier | None = None,
     skip_hubs: StrictBool = False,
     numbered: StrictBool = False,
-    rerank: str | None = None,
-    context_format: str = "prompt",
+    rerank: RerankTier | None = None,
+    context_format: ContextFormat = "prompt",
     include_subgraph: StrictBool = False,
 ) -> dict[str, Any]:
     """Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking.
@@ -1133,10 +1205,10 @@ async def check_citations(answer: str) -> dict[str, Any]:
 async def search(
     query: str,
     types: list[str] | None = None,
-    kinds: list[str] | None = None,
+    kinds: list[Literal["entity", "passage"]] | None = None,
     k: PositiveInteger = 20,
-    seeds: str | None = None,
-    rerank: str | None = None,
+    seeds: SeedTier | None = None,
+    rerank: RerankTier | None = None,
     as_of: str | None = None,
     known_at: str | None = None,
 ) -> dict[str, Any]:
@@ -1152,8 +1224,8 @@ async def search(
 
 async def neighbors(
     entity_id: str,
-    depth: PositiveInteger = 1,
-    direction: str = "both",
+    depth: Hops = 1,
+    direction: Literal["out", "in", "both"] = "both",
     types: list[str] | None = None,
     limit: PositiveInteger = 100,
     as_of: str | None = None,
@@ -1180,8 +1252,8 @@ async def neighbors(
 async def find_path(
     from_id: str,
     to_id: str,
-    max_depth: PositiveInteger = 4,
-    direction: str = "both",
+    max_depth: Hops = 4,
+    direction: Literal["out", "in", "both"] = "both",
     types: list[str] | None = None,
     as_of: str | None = None,
     known_at: str | None = None,
@@ -1205,7 +1277,9 @@ async def find_path(
 
 
 async def maintenance_decay(
-    half_life_days: Number = 30, now: str | None = None, dry_run: StrictBool = True
+    half_life_days: Annotated[float, Field(gt=0), BeforeValidator(_json_number)] = 30,
+    now: str | None = None,
+    dry_run: StrictBool = True,
 ) -> dict[str, Any]:
     """Score every entity and current relation by recency (half-life decay from its latest timestamp) and
     frequency (sources, plus degree for entities) and store it as relevance, without a new version. Never
@@ -1217,19 +1291,28 @@ async def maintenance_decay(
 
 
 async def maintenance_prune(
-    min_relevance: OptNumber = None,
+    min_relevance: Fraction | None = None,
     older_than: str | None = None,
     types: list[str] | None = None,
     relation_types: list[str] | None = None,
+    orphaned: StrictBool = False,
+    retired_before: str | None = None,
     include_certified: StrictBool = False,
+    max_delete: NonNegativeInteger | None = None,
     dry_run: StrictBool = True,
 ) -> dict[str, Any]:
     """Remove entities and relations below min_relevance (set by maintenance_decay) and/or last touched
     before older_than (ISO 8601 or relative such as 7d); types narrows entities and relation_types relations (given only
-    one, the other kind is not matched). Needs min_relevance or older_than. Certified relations and the entities they
+    one, the other kind is not matched). orphaned keeps only entities nothing references. retired_before also drops
+    relation versions retired before that time (retired_versions counts them per relation). A relation, current or
+    retired, last touched at or after older_than keeps both its endpoints; newer preferences and decisions still go
+    with their entities. Needs min_relevance,
+    older_than, orphaned, or retired_before. Certified relations and the entities they
     connect are kept (listed in certified) unless include_certified is true; merge_ids lists merge records whose unmerge
     a removal would lose. Dry run by default: returns the plan; pass dry_run false to delete, which cascades like
-    delete_entity."""
+    delete_entity. With max_delete, an apply whose plan lists more entities and relations than that fails with
+    delete_limit and removes nothing; it does not count cascaded preference versions, decisions, or evidence. Ask the
+    user before raising it."""
     g = await _graph_handle()
     cutoff = parse_time(older_than, "older_than")
     result = await g.maintenance.prune(
@@ -1237,7 +1320,10 @@ async def maintenance_prune(
         older_than=cutoff,
         types=types,
         relation_types=relation_types,
+        orphaned=orphaned,
+        retired_before=parse_time(retired_before, "retired_before"),
         include_certified=include_certified,
+        max_delete=max_delete,
         dry_run=dry_run,
     )
     return to_jsonable(surfaced(result))
@@ -1253,7 +1339,7 @@ async def maintenance_dedupe_relations(dry_run: StrictBool = True) -> dict[str, 
 
 async def maintenance_migrate_attributes(
     type: str,
-    action: str,
+    action: Literal["default", "drop", "rename"],
     from_key: str | None = None,
     to_key: str | None = None,
     key: str | None = None,
@@ -1276,7 +1362,7 @@ async def maintenance_migrate_attributes(
 
 
 async def maintenance_rename_type(
-    old: str, new: str, kind: str = "entity", dry_run: StrictBool = True
+    old: str, new: str, kind: Literal["entity", "relation"] = "entity", dry_run: StrictBool = True
 ) -> dict[str, Any]:
     """Rename an entity type: every entity of type old (ignoring case) takes type new and id new:<name part>, and its
     relations (every version), preferences, decisions, evidence, and merge records move to the new id. With kind
@@ -1289,7 +1375,7 @@ async def maintenance_rename_type(
 
 async def maintenance_duplicate_entities(
     type: str | None = None,
-    threshold: Number = 0.92,
+    threshold: Annotated[float, Field(gt=0, le=1), BeforeValidator(_json_number)] = 0.92,
     limit: PositiveInteger = 100,
     max_comparisons: PositiveInteger | None = DUPLICATE_SCAN_PAIRS,
 ) -> list[dict[str, Any]]:
@@ -1314,10 +1400,10 @@ async def graph_diff(
     until: str | None = None,
     entity: str | None = None,
     timeline: StrictBool = False,
-    limit: Integer | None = DEFAULT_PAGE_LIMIT,
+    limit: PageLimit | None = DEFAULT_PAGE_LIMIT,
     cursor: str | None = None,
 ) -> dict[str, Any]:
-    """List the history stored in the known-time window (since, until]; deletes and entity edits are not visible.
+    """List the history stored in the known-time window (since, until], deletes included; entity edits are not visible.
     entity keeps only the changes that involve that entity id, for what changed about it. timeline returns since,
     until, events (each {at, change, record}, oldest first), limitations and next_cursor instead of the lists.
     limit (default 50, also when null) pages the changes in timeline order; pass next_cursor back as cursor, with
@@ -1369,6 +1455,7 @@ TOOLS = [
     entity_merges,
     merge_entities,
     unmerge_entity,
+    retype_entity,
     update_entity,
     delete_entity,
     create_relation,
@@ -1431,6 +1518,39 @@ _READ_ONLY = frozenset(
         "maintenance_duplicate_entities",
     }
 )
+_CORE = frozenset(
+    {
+        "check_readiness",
+        "check_answerable",
+        "find_entities",
+        "retrieve",
+        "search",
+        "neighbors",
+        "find_path",
+        "insert_facts",
+        "insert_text",
+        "graph_diff",
+        "list_namespaces",
+        "use_namespace",
+    }
+)
+_ADMIN = frozenset(
+    {
+        "draft_schema_from_tables",
+        "suggest_schema",
+        "certify_relation",
+        "uncertify_relation",
+        "run_cypher",
+        "maintenance_decay",
+        "maintenance_prune",
+        "maintenance_dedupe_relations",
+        "maintenance_rename_type",
+        "maintenance_migrate_attributes",
+        "maintenance_duplicate_entities",
+    }
+)
+_ALIASES = frozenset({"upsert_text", "upsert_facts"})
+_NAMESPACE_ESCAPES = frozenset({"use_namespace", "run_cypher"})
 _DESTRUCTIVE = frozenset(
     {"maintenance_prune", "maintenance_dedupe_relations", "maintenance_rename_type", "maintenance_migrate_attributes"}
 )
@@ -1479,16 +1599,31 @@ def _annotations(name: str) -> dict[str, bool]:
     return {"destructiveHint": destructive, "idempotentHint": name.startswith("delete_") or name in _IDEMPOTENT}
 
 
-def _served_tools(read_only: bool) -> list[Callable[..., Awaitable[Any]]]:
-    """The tools a server registers: every tool, or in read-only mode the reads plus use_namespace.
+def _profile_rank(name: str) -> int:
+    """The index in TOOL_PROFILES of the smallest profile that serves a tool.
+
+    @param name (str): the tool name.
+    @return (int): 0 for core, 1 for write, 2 for admin, 3 for the aliases only all serves.
+    """
+    return 0 if name in _CORE else 3 if name in _ALIASES else 2 if name in _ADMIN else 1
+
+
+def _served_tools(read_only: bool, tools: str = "core", pinned: bool = False) -> list[Callable[..., Awaitable[Any]]]:
+    """The tools a server registers: the profile's, only its reads plus use_namespace when read-only, and when pinned
+    to its namespace neither use_namespace nor run_cypher, which reads every namespace.
 
     @param read_only (bool): whether the server is read-only.
+    @param tools (str): the tool profile: core, write, admin, or all.
+    @param pinned (bool): whether the server keeps to its starting namespace.
     @return (list[Callable[..., Awaitable[Any]]]): the tool functions, in TOOLS order.
     """
+    rank = TOOL_PROFILES.index(tools)
     return [
         fn
         for fn in TOOLS
-        if not read_only or "readOnlyHint" in _annotations(fn.__name__) or fn.__name__ == "use_namespace"
+        if _profile_rank(fn.__name__) <= rank
+        and (not read_only or "readOnlyHint" in _annotations(fn.__name__) or fn.__name__ == "use_namespace")
+        and not (pinned and fn.__name__ in _NAMESPACE_ESCAPES)
     ]
 
 
@@ -1579,14 +1714,15 @@ def _check_tool_name(server: Any, hinted: set[str]) -> None:
 
 
 def build_server(name: str = "selfgraph"):
-    """Create an MCP server with every tool, or only the reads in read-only mode. Requires selfgraph[mcp].
+    """Create an MCP server with the configured profile's tools, only its reads when read-only. Requires selfgraph[mcp].
 
     @param name (str): the server name.
     @return (MCPServer | FastMCP): the server.
     """
     from .. import __version__
 
-    read_only = _read_only((_settings or settings_from_env()).read_only)
+    settings = _settings or settings_from_env()
+    read_only = _switch(settings.read_only)
     instructions = READ_ONLY_INSTRUCTIONS if read_only else INSTRUCTIONS
     server_class = _server_class()
     if "version" in inspect.signature(server_class).parameters:
@@ -1597,7 +1733,7 @@ def build_server(name: str = "selfgraph"):
     logging.getLogger("mcp").setLevel(logging.WARNING)
     options = inspect.signature(server.tool).parameters
     hinted: set[str] = set()
-    for fn in _served_tools(read_only):
+    for fn in _served_tools(read_only, _tool_profile(settings.tools), _pinned_namespace(settings)):
         kwargs: dict[str, Any] = {"structured_output": True} if "structured_output" in options else {}
         if "annotations" in options:
             from mcp.types import ToolAnnotations
@@ -1609,13 +1745,85 @@ def build_server(name: str = "selfgraph"):
     return server
 
 
-def run_stdio(settings: GraphSettings | None = None) -> None:
+def _schedule(settings: GraphSettings, every: str | None, prune: str | None) -> tuple[float, dict[str, Any]] | None:
+    """Check the background maintenance options, falling back to SELFGRAPH_MAINTENANCE_EVERY and _PRUNE.
+
+    @param settings (GraphSettings): the checked backend settings.
+    @param every (str | None): the interval between runs, or None to read the environment.
+    @param prune (str | None): the maintenance_prune arguments as a JSON object, or None to read the environment.
+    @return (tuple[float, dict[str, Any]] | None): the seconds between runs and the prune arguments, or None for no
+        background maintenance.
+    """
+    every = os.environ.get("SELFGRAPH_MAINTENANCE_EVERY") if every is None else every
+    if not every:
+        return None
+    seconds = parse_interval(every, "maintenance_every")
+    prune = os.environ.get("SELFGRAPH_MAINTENANCE_PRUNE") if prune is None else prune
+    options = parse_json(prune, " in maintenance_prune", "maintenance_prune") if prune else {}
+    if not isinstance(options, dict):
+        raise ValidationError(
+            "maintenance_prune must be a JSON object", code="invalid_setting", field="maintenance_prune"
+        )
+    check_options("maintenance_prune", options, inspect.signature(maintenance_prune).parameters)
+    if options.get("dry_run") is False and _switch(settings.read_only):
+        raise ValidationError(
+            "a read-only server cannot apply maintenance; drop dry_run false from maintenance_prune",
+            code="invalid_setting",
+            field="maintenance_prune",
+        )
+    return seconds, scheduled_prune(options)
+
+
+async def _maintain(every: float, prune: dict[str, Any]) -> None:
+    """Run maintenance now and then every interval, printing a line per run, or its failure, on stderr.
+
+    @param every (float): the seconds between runs.
+    @param prune (dict[str, Any]): the prune arguments.
+    @return (None): nothing; runs until cancelled.
+    """
+    while True:
+        try:
+            line = await maintain(await _graph_handle(), prune)
+        except Exception as exc:  # noqa: BLE001
+            line = f"maintenance failed: {summarize_error(exc)}"
+        print(f"selfgraph mcp: {line}", file=sys.stderr, flush=True)
+        await asyncio.sleep(every)
+
+
+async def _maintained(serve: Callable[[], Awaitable[Any]], schedule: tuple[float, dict[str, Any]] | None) -> None:
+    """Serve until the transport stops, running background maintenance meanwhile and cancelling it on shutdown.
+
+    @param serve (Callable[[], Awaitable[Any]]): starts the transport and returns when it stops.
+    @param schedule (tuple[float, dict[str, Any]] | None): the seconds between runs and the prune arguments, or None.
+    @return (None): nothing.
+    """
+    task = None if schedule is None else asyncio.create_task(_maintain(*schedule))
+    try:
+        await serve()
+    finally:
+        if task is not None:
+            task.cancel()
+            await asyncio.wait([task])
+
+
+def run_stdio(
+    settings: GraphSettings | None = None,
+    *,
+    maintenance_every: str | None = None,
+    maintenance_prune: str | None = None,
+) -> None:
     """Configure the backend and serve the tools over stdio (blocks).
 
     @param settings (GraphSettings | None): the backend settings, or None to read the environment.
+    @param maintenance_every (str | None): prune in the background now and then every interval, such as 6h, or None
+        to read SELFGRAPH_MAINTENANCE_EVERY; unset means never.
+    @param maintenance_prune (str | None): the maintenance_prune arguments of each run as a JSON object, or None to
+        read SELFGRAPH_MAINTENANCE_PRUNE; with no criterion, orphans and history retired over 30d ago, planned only.
     """
-    asyncio.run(configure(check_settings(settings or settings_from_env())))
-    build_server().run()
+    checked = check_settings(settings or settings_from_env())
+    schedule = _schedule(checked, maintenance_every, maintenance_prune)
+    asyncio.run(configure(checked))
+    asyncio.run(_maintained(build_server().run_stdio_async, schedule))
 
 
 def _is_loopback(name: str | None) -> bool:
@@ -1669,6 +1877,13 @@ def _http_options(host: str, port: int | str, token: str | None) -> tuple[str, i
             code="invalid_setting",
             field="token",
         )
+    if token is not None and len(token) < _MIN_TOKEN and not _is_loopback(host):
+        raise ValidationError(
+            f"host {host!r} is not a loopback address, so the token must be at least {_MIN_TOKEN} characters, got "
+            f"{len(token)}; pass a random one, such as the output of openssl rand -hex 32",
+            code="invalid_setting",
+            field="token",
+        )
     return host, number, token
 
 
@@ -1690,12 +1905,12 @@ def _http_refusal(headers: dict[str, str], loopback: bool, token: str | None) ->
     return None
 
 
-def _guarded(app: Any, loopback: bool, token: str | None) -> Any:
-    """Wrap an ASGI app so each HTTP request passes the Host, Origin, and token checks first.
+def _guarded(app: Any, loopback: bool, token: str) -> Any:
+    """Wrap an ASGI app so each HTTP request passes the Host, Origin, and token checks first, logging each refusal.
 
     @param app (Any): the MCP ASGI app.
     @param loopback (bool): whether the server is bound to a loopback host.
-    @param token (str | None): the bearer token the server needs, or None.
+    @param token (str): the bearer token the server needs.
     @return (Any): the guarded ASGI app.
     """
     from starlette.responses import JSONResponse
@@ -1706,6 +1921,8 @@ def _guarded(app: Any, loopback: bool, token: str | None) -> Any:
             refusal = _http_refusal(headers, loopback, token)
             if refusal is not None:
                 status, message = refusal
+                client = (scope.get("client") or ("unknown",))[0]
+                print(f"selfgraph mcp: refused a request from {client} with {status}: {message}", file=sys.stderr)
                 extra = {"WWW-Authenticate": "Bearer"} if status == 401 else None
                 return await JSONResponse({"error": message}, status, extra)(scope, receive, send)
         await app(scope, receive, send)
@@ -1713,36 +1930,77 @@ def _guarded(app: Any, loopback: bool, token: str | None) -> Any:
     return guarded
 
 
-async def _serve_http(settings: GraphSettings, host: str, port: int, token: str | None) -> None:
-    """Serve the tools over streamable HTTP at /mcp until interrupted, then close the graph.
+def _http_banner(host: str, port: int, token: str | None) -> tuple[str, str]:
+    """The bearer token every request must send, a fresh random one when none was set, and the startup line naming
+    the endpoint and how requests authenticate.
+
+    @param host (str): the address the server binds.
+    @param port (int): the port.
+    @param token (str | None): the token from --token or SELFGRAPH_MCP_TOKEN, or None.
+    @return (tuple[str, str]): the token and the line.
+    """
+    bare = host.removeprefix("[").removesuffix("]")
+    try:
+        shown = f"[{bare}]" if ipaddress.ip_address(bare).version == 6 else host
+    except ValueError:
+        shown = host
+    url = f"selfgraph mcp: serving http://{shown}:{port}/mcp; "
+    if token is not None:
+        return token, f"{url}every request must send the bearer token from --token or SELFGRAPH_MCP_TOKEN"
+    made = secrets.token_urlsafe(32)
+    return made, (
+        f"{url}no token was set, so every request must send 'Authorization: Bearer {made}'; "
+        "set a fixed token with --token or SELFGRAPH_MCP_TOKEN"
+    )
+
+
+async def _serve_http(
+    settings: GraphSettings, host: str, port: int, token: str | None, schedule: tuple[float, dict[str, Any]] | None
+) -> None:
+    """Serve the tools over streamable HTTP at /mcp until interrupted, announcing the endpoint once on stderr.
 
     @param settings (GraphSettings): the checked backend settings.
     @param host (str): the address to bind.
     @param port (int): the port.
-    @param token (str | None): the bearer token the server needs, or None.
+    @param token (str | None): the bearer token the server needs, or None to make one.
+    @param schedule (tuple[float, dict[str, Any]] | None): the background maintenance, or None.
     @return (None): nothing.
     """
     import uvicorn
     from mcp.server.transport_security import TransportSecuritySettings
 
+    token, line = _http_banner(host, port, token)
     await configure(settings)
     security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     app = _guarded(build_server().streamable_http_app(transport_security=security), _is_loopback(host), token)
     try:
-        await uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning")).serve()
+        server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+        print(line, file=sys.stderr, flush=True)
+        await _maintained(server.serve, schedule)
     finally:
         await close()
 
 
 def run_http(
-    settings: GraphSettings | None = None, *, host: str = "127.0.0.1", port: int | str = 8765, token: str | None = None
+    settings: GraphSettings | None = None,
+    *,
+    host: str = "127.0.0.1",
+    port: int | str = 8765,
+    token: str | None = None,
+    maintenance_every: str | None = None,
+    maintenance_prune: str | None = None,
 ) -> None:
     """Configure the backend and serve the tools over streamable HTTP at /mcp (blocks).
 
     @param settings (GraphSettings | None): the backend settings, or None to read the environment.
     @param host (str): the address to bind; a host that is not loopback needs a token.
     @param port (int | str): the port.
-    @param token (str | None): the bearer token every request must send, or None to read SELFGRAPH_MCP_TOKEN.
+    @param token (str | None): the bearer token every request must send, or None to read SELFGRAPH_MCP_TOKEN; with
+        neither on a loopback host, a random token is made and printed once on stderr.
+    @param maintenance_every (str | None): as for run_stdio.
+    @param maintenance_prune (str | None): as for run_stdio.
     """
     checked = check_settings(settings or settings_from_env())
-    asyncio.run(_serve_http(checked, *_http_options(host, port, token)))
+    host, number, token = _http_options(host, port, token)
+    schedule = _schedule(checked, maintenance_every, maintenance_prune)
+    asyncio.run(_serve_http(checked, host, number, token, schedule))

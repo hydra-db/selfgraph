@@ -1491,6 +1491,7 @@ class Resolver {
       }
       path = segs.join("/");
       for (const where of anchor === null ? search : []) {
+        if (where === "ancestors" && segs.length && (m.stdlib ?? []).includes(segs[0]!)) continue;
         if (where === "ancestors") {
           const parts = f.dir ? f.dir.split("/") : [];
           for (let i = parts.length; i >= 0; i--) bases.push([f.root, parts.slice(0, i).join("/")]);

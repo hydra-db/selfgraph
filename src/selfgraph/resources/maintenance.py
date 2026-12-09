@@ -21,7 +21,6 @@ from ..models import (
     DeleteResult,
     DuplicateEntityGroup,
     Entity,
-    InsertWarning,
     MigrateAttributesResult,
     PruneResult,
     Relation,
@@ -125,23 +124,34 @@ class Maintenance(Resource):
         older_than: datetime | str | None = None,
         types: list[str] | None = None,
         relation_types: list[str] | None = None,
+        orphaned: bool = False,
+        retired_before: datetime | str | None = None,
         include_certified: bool = False,
+        max_delete: int | None = None,
         dry_run: bool = True,
         **options: Unpack[_NoOptions],
     ) -> PruneResult:
-        """Remove entities and current relations that are below a relevance or older than a time.
+        """Remove entities and current relations that are below a relevance, older than a time, or orphaned.
 
-        Every given criterion must hold. An item never scored by decay has no relevance and never
-        matches min_relevance. types narrows the entities to these entity types and relation_types the
-        relations to these relation types; neither is a criterion on its own. Given only one of them, the
-        other kind is not matched directly, so types alone removes no relation except those of a removed
-        entity, and relation_types alone removes no entity. Removal goes through the normal deletes, so a
-        removed entity takes its relations, evidence, preferences, and decisions with it; those cascaded
-        relations are listed too. Only current relations are matched: a relation a contradiction invalidated stays
-        as history unless its entity is removed, which deletes every version. Removal runs in batches
-        of up to 1000 ids per transaction. A certified relation, and each entity it connects, is kept and listed in
-        certified unless include_certified is set. merge_ids lists the live merge records a removed entity takes with
-        it, whose unmerge is then lost.
+        Every given criterion among min_relevance, older_than, and orphaned must hold. orphaned matches entities that no
+        current relation, current preference, decision, live merge record, or evidence record references, and no
+        relation directly. retired_before also compacts history on its own: a relation a contradiction retired before
+        that time is deleted with every version, and every other relation loses each older version whose successor was
+        written before it, keeping its newest version. An item never scored by decay has no relevance and never matches
+        min_relevance. With older_than, a relation version, current or retired, whose latest timestamp is not before it
+        keeps both its endpoints, so a newer relation is never removed through an old entity; this covers relations
+        only, and newer preferences and decisions still go with their old entities. types narrows the entities to these
+        entity types and relation_types the relations to these relation types; neither is a criterion on its own. Given
+        only one of them, the other kind is not matched directly, so types alone removes no relation except those of a
+        removed entity, and relation_types alone removes no entity. Removal goes through the normal deletes, so a
+        removed entity takes its relations, evidence, preferences, and decisions with it; those cascaded relations,
+        current or retired, are listed too. Without retired_before only current relations are matched: a relation a
+        contradiction invalidated stays as history unless its entity is removed. Removal runs in batches of up to 1000
+        ids per transaction. A certified relation, and each entity it connects, is kept and listed in certified unless
+        include_certified is set. merge_ids lists the live merge records a removed entity takes with it, whose unmerge
+        is then lost. With max_delete, an applied prune whose plan removes more entities and relations than that fails
+        with delete_limit before it deletes anything; it counts the planned entities and relations, not cascaded
+        preference versions, decisions, or evidence.
 
         @param min_relevance (float | None): remove items whose relevance is below this.
         @param older_than (datetime | str | None): remove items whose latest timestamp is before this; at most one
@@ -149,16 +159,31 @@ class Maintenance(Resource):
         @param types (list[str] | None): only consider entities of these types, ignoring letter case; with a
             schema, an alias matches its type.
         @param relation_types (list[str] | None): only consider relations of these types.
+        @param orphaned (bool): remove only entities nothing references.
+        @param retired_before (datetime | str | None): remove relation versions retired before this; at most one
+            minute ahead.
         @param include_certified (bool): also remove certified relations and the entities they connect.
+        @param max_delete (int | None): the most entities and relations an applied prune may remove, at least 0, or
+            None for no bound.
         @param dry_run (bool): list what would be removed without removing it; True by default.
         @return (PruneResult): the entity and relation ids removed, or that would be, the certified relations kept,
-            the merge records lost, and delete counts (no deleted block on a dry run); with min_relevance and nothing
-            scored yet, a note says to run decay first.
+            how many versions each trimmed relation loses, the merge records lost, and delete counts (no deleted block
+            on a dry run); with min_relevance and nothing scored yet, a note says to run decay first.
         """
         check_options(
             "maintenance.prune",
             options,
-            ["min_relevance", "older_than", "types", "relation_types", "include_certified", "dry_run"],
+            [
+                "min_relevance",
+                "older_than",
+                "types",
+                "relation_types",
+                "orphaned",
+                "retired_before",
+                "include_certified",
+                "max_delete",
+                "dry_run",
+            ],
         )
         if min_relevance is not None:
             _m.require_number("min_relevance", min_relevance, upper=1)
@@ -166,14 +191,30 @@ class Maintenance(Resource):
         cutoff = None if older_than is None else aware(older_than)
         if cutoff is not None:
             _require_not_future("older_than", cutoff, "prune removes items older than")
+        retired_before = _ops.parse_time(retired_before, "retired_before")
+        before = None if retired_before is None else aware(retired_before)
+        if before is not None:
+            _require_not_future("retired_before", before, "prune removes versions retired before")
         for name, value in (("types", types), ("relation_types", relation_types)):
             if value is not None:
                 _ops._require_list(name, value)
+        _ops._require_bool("orphaned", orphaned)
         _ops._require_bool("include_certified", include_certified)
         _ops._require_bool("dry_run", dry_run)
-        if min_relevance is None and older_than is None:
-            raise ValidationError("prune needs min_relevance or older_than; types and relation_types only narrow them")
+        if max_delete is not None:
+            _ops._require_int("max_delete", max_delete)
+            if max_delete < 0:
+                raise ValidationError(
+                    f"max_delete must be >= 0, got {_ids.number_text(max_delete)}", field="max_delete"
+                )
+        current = min_relevance is not None or older_than is not None or orphaned
+        if not current and before is None:
+            raise ValidationError(
+                "prune needs min_relevance, older_than, orphaned, or retired_before; "
+                "types and relation_types only narrow them"
+            )
         narrowed = types is not None or relation_types is not None
+        await self._c._ensure_ready()
         type_key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=self._c.schema))
         entity_types = {type_key(t) for t in types or ()} if narrowed else None
         rel_types = (
@@ -183,7 +224,7 @@ class Maintenance(Resource):
         )
 
         def matches(relevance: float | None, stamps: tuple, kind: str, allowed: set[str] | None) -> bool:
-            if allowed is not None and kind not in allowed:
+            if not current or (allowed is not None and kind not in allowed):
                 return False
             if min_relevance is not None and (relevance is None or relevance >= min_relevance):
                 return False
@@ -193,19 +234,25 @@ class Maintenance(Resource):
             return matches(e.relevance, (e.created_at, e.updated_at), type_key(e.type), entity_types)
 
         def relation_matches(r: Relation) -> bool:
-            return matches(r.relevance, (r.created_at, r.event_time), r.type, rel_types)
+            return not orphaned and matches(r.relevance, (r.created_at, r.event_time), r.type, rel_types)
+
+        def recent(r: Relation) -> bool:
+            return cutoff is not None and _m.epoch_ms(_m.latest((r.created_at, r.event_time))) >= _m.epoch_ms(cutoff)
 
         ns = self._c.namespace
         reader = await self._c._reader()
         relations = await _m.scan_relations(reader, ns)
         entities = await _m.scan_entities(reader, ns)
-        hit = {e.id for e in entities if entity_matches(e)}
+        used = await _m.referenced_entities(reader, ns, relations) if orphaned else set()
+        hit = {e.id for e in entities if e.id not in used and entity_matches(e)}
         hit_rels = {r.id for r in relations if relation_matches(r)}
         certified = [] if include_certified else [r for r in relations if r.certified_at is not None]
         kept = {r.id for r in certified}
-        doomed = sorted(hit - {eid for r in certified for eid in (r.from_entity, r.to_entity)})
+        touching = await _m.versions_touching(reader, ns, sorted(hit))
+        holding = [*certified, *filter(recent, touching)]
+        doomed = sorted(hit - {eid for r in holding for eid in (r.from_entity, r.to_entity)})
         gone = set(doomed)
-        cascaded = {r.id for r in relations if r.from_entity in gone or r.to_entity in gone}
+        cascaded = _m.taken_by(touching, doomed)
         direct = sorted(r.id for r in relations if r.id in hit_rels and r.id not in cascaded and r.id not in kept)
         merges = await _m.scan_live_merges(reader, ns)
         result = PruneResult(
@@ -215,17 +262,41 @@ class Maintenance(Resource):
             certified=sorted(r.id for r in certified if r.id in hit_rels or r.from_entity in hit or r.to_entity in hit),
             merge_ids=[m["id"] for m in merges if gone & {m["survivor_id"], m["absorbed_id"]}],
         )
+        history: dict[str, list[dict]] = {}
+        if before is not None:
+            skip = cascaded | set(direct)
+            history = {
+                rid: edges
+                for rid, edges in (await _m.scan_history(reader, ns)).items()
+                if rid not in skip
+                and not gone & {edges[0]["from_id"], edges[0]["to_id"]}
+                and (rel_types is None or edges[0]["type"] in rel_types)
+            }
+            whole, kept_history, trimmed = _m.plan_history(history, before, include_certified)
+            result.relation_ids = sorted({*result.relation_ids, *whole})
+            result.certified = sorted({*result.certified, *kept_history})
+            result.retired_versions = {rid: len(history[rid]) - len(edges) for rid, edges in trimmed.items()}
+            history = {rid: history[rid] for rid in sorted({*whole, *kept_history, *trimmed})}
         if min_relevance is not None and all(item.relevance is None for item in (*entities, *relations)):
             result.note = _UNSCORED
         if dry_run:
             return result
+        planned = len(result.entity_ids) + len(result.relation_ids)
+        if max_delete is not None and planned > max_delete:
+            raise ValidationError(
+                f"prune would delete {len(result.entity_ids)} entities and {len(result.relation_ids)} relations in "
+                f"namespace {ns!r}, {planned} in all, more than max_delete {int(max_delete)}; nothing was deleted",
+                code="delete_limit",
+                field="max_delete",
+            )
         counts = dict(_ops._NO_DELETES)
         removed: list[str] = []
         taken: set[str] = set()
         merged: set[str] = set()
         kept_now = set(result.certified)
+        retired: dict[str, int] = {}
         for op, ids, still in (
-            (_m.prune_entities, doomed, entity_matches),
+            (partial(_m.prune_entities, orphaned=orphaned, holds=recent), doomed, entity_matches),
             (_m.prune_relations, direct, relation_matches),
         ):
             for batch in _ops._batches(ids):
@@ -235,14 +306,21 @@ class Maintenance(Resource):
                 taken.update(done.relation_ids)
                 merged.update(done.merge_ids)
                 kept_now.update(done.certified)
+        for batch in _ops._batches(list(history)):
+            done, lost = await self._c._write(_m.compact_history, batch, before, include_certified, self._c._caps())
+            _m.add_counts(counts, done.counts)
+            taken.update(done.relation_ids)
+            kept_now.update(done.certified)
+            retired.update(lost)
         result.entity_ids = sorted(removed)
         result.relation_ids = sorted(taken)
         result.certified = sorted(kept_now)
         result.merge_ids = sorted(merged)
+        result.retired_versions = dict(sorted(retired.items()))
         result.deleted = DeleteResult(**counts)
         _log.info(
             "pruned %d entities and %d relations in namespace %r (min_relevance=%s, older_than=%s, types=%s, "
-            "relation_types=%s)",
+            "relation_types=%s, orphaned=%s, retired_before=%s)",
             len(result.entity_ids),
             len(result.relation_ids),
             ns,
@@ -250,6 +328,8 @@ class Maintenance(Resource):
             json_iso(cutoff),
             types,
             relation_types,
+            orphaned,
+            json_iso(before),
         )
         return result
 
@@ -347,8 +427,8 @@ class Maintenance(Resource):
         @param type (str | None): only entities of this type and the types it may merge with, ignoring letter case.
         @param threshold (float): the name similarity a similarity pair needs, in (0, 1].
         @param limit (int): the most groups to return.
-        @param max_comparisons (int | None): the most same-type pairs the similarity pass may compare, at least 1,
-            or None for no bound.
+        @param max_comparisons (int | None): the most same-type name and alias pairs the similarity pass may compare,
+            at least 1, or None for no bound.
         @return (list[DuplicateEntityGroup]): each group's entity ids in id order, reason, and confidence; highest
             confidence first, then by id.
         """
@@ -403,6 +483,7 @@ class Maintenance(Resource):
         _ops._require_text("new type", new)
         _ops._require_choice("kind", kind, frozenset({"entity", "relation"}))
         _ops._require_bool("dry_run", dry_run)
+        await self._c._ensure_ready()
         schema = self._c.schema
         if kind == "entity":
             new = canonical_entity_type(_ops._clean_text(new), schema)
@@ -414,12 +495,7 @@ class Maintenance(Resource):
             _ops._reject_reserved_rel_type(new, new)
             declared = schema is None or new in _relation_index(schema)
             rename = _m.rename_relation_type
-        warnings = []
-        if not declared and self._c._schema_mode != "off":
-            message = f"{kind} type {new!r} is not in the schema"
-            if self._c._schema_mode == "strict":
-                raise ValidationError(message, code="schema_violation", field="new")
-            warnings.append(InsertWarning(code=f"unknown_{kind}_type", message=message))
+        warnings = self._type_warnings(kind, new, declared, "new")
         if dry_run:
             result = await rename(await self._c._reader(), self._c.namespace, old, new, False)
         else:
@@ -441,7 +517,13 @@ class Maintenance(Resource):
         dry_run: bool = True,
         **options: Unpack[_NoOptions],
     ) -> MigrateAttributesResult:
-        """Migrate keys. @param type (str): type. @return (MigrateAttributesResult): plan."""
+        """Rename, drop, or default one property key on every entity of a type, as entities.list(type=...) matches it.
+
+        The changed entities are checked against the schema as entities.update checks them, failing in strict mode.
+
+        @param type (str): the entity type, ignoring letter case; with a schema, an alias matches its type.
+        @return (MigrateAttributesResult): how many entities change and the rename targets already taken.
+        """
         check_options("maintenance.migrateAttributes", options, ["from_key", "to_key", "key", "value", "dry_run"])
         _ops._require_text("type", type)
         _ops._require_choice("action", action, frozenset({"default", "drop", "rename"}), attach=True)
@@ -457,11 +539,12 @@ class Maintenance(Resource):
             if from_key is not None or to_key is not None or (action == "drop" and value is not None):
                 raise ValidationError("drop and default take key, with value only for default")
             value = _ops._require_json_mapping("properties", {key: value})[key]
+        await self._c._ensure_ready()
         canonical = partial(canonical_entity_type, schema=self._c.schema)
         type = _ops.entity_type_key(type, canonical=canonical)
         if self._c.schema is not None and type not in {_ops.entity_type_key(t.name) for t in self._c.schema.entities}:
             raise ValidationError(f"entity type {type!r} is not in the schema", code="schema_violation", field="type")
-        args = (type, action, from_key, to_key, key, value, not dry_run)
+        args = (type, action, from_key, to_key, key, value, not dry_run, canonical, self._c._schema_check)
         if dry_run:
             return await _m.migrate_attributes(await self._c._reader(), self._c.namespace, *args)
         return await self._c._write(_m.migrate_attributes, *args)

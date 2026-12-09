@@ -96,6 +96,23 @@ it("prints numbered evidence and checks an answer file against it", () => {
   expect(report.unsupported).toEqual([{ sentence: "Globex did too [1].", cited: [1], missing: ["Globex"] }]);
 });
 
+it("exits 1 when the report is not ok, and an empty answer is not ok", () => {
+  const evidence = { evidence: [{ n: 1, text: "Ann Lee is the CEO of Acme." }] };
+  expect(["", " \n ", "[1]"].map((text) => checkCitations(text, evidence).ok)).toEqual([false, false, false]);
+  const path = join(dir, "lee.json");
+  const answer = join(dir, "lee.txt");
+  writeFileSync(path, JSON.stringify(evidence));
+  for (const [text, code] of [
+    ["Ann Lee is the CEO of Acme [1].", 0],
+    ["Ann Lee is the CEO of Globex [1].", 1],
+    ["", 1],
+  ] as const) {
+    writeFileSync(answer, text);
+    const run = cli(["check-citations", answer, "--evidence", path]);
+    expect([run.code, (run.out as { ok: boolean }).ok]).toEqual([code, code === 0]);
+  }
+});
+
 it("continues MCP numbering across retrieves and resets it on a namespace switch", async () => {
   await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-cite-mcp-"), namespace: uniqueNs("cite") });
   type Evidence = { evidence: Array<{ n: number; text: string }> };

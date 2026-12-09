@@ -1,4 +1,5 @@
 import { ValidationError } from "./errors.js";
+import { log } from "./internal/log.js";
 import { isMissing } from "./internal/optional.js";
 import { cpLen, PY_WS_CLASS, pyRepr, pyStrip } from "./internal/py.js";
 import { requireInt } from "./validate.js";
@@ -35,12 +36,14 @@ let loading: Promise<void> | null = null;
 export interface Tokenizer {
   countTokens: typeof countTokens;
   chunkText: typeof chunkText;
+  /** False when counts and chunks use the character estimate in place of a tokenizer. */
+  exact: boolean;
 }
 
 /**
- * The token counter and chunker, after loading the cl100k_base tokenizer from js-tiktoken once; both estimate when it is absent.
+ * The token counter and chunker, after loading the cl100k_base tokenizer from js-tiktoken once; both estimate when it is absent, with one warning.
  *
- * @return (Tokenizer): countTokens and chunkText bound to the loaded tokenizer or the character fallback.
+ * @return (Tokenizer): countTokens and chunkText bound to the loaded tokenizer or the character fallback, and whether they are exact.
  */
 export async function loadTokenizer(): Promise<Tokenizer> {
   if (encoder === undefined) {
@@ -54,11 +57,14 @@ export async function loadTokenizer(): Promise<Tokenizer> {
           throw exc;
         }
         encoder = null;
+        log(
+          "js-tiktoken is not installed; token counts and chunks fall back to a length estimate that differs from tiktoken; install js-tiktoken for exact counts",
+        );
       },
     );
     await loading;
   }
-  return { countTokens, chunkText };
+  return { countTokens, chunkText, exact: Boolean(encoder) };
 }
 
 /**

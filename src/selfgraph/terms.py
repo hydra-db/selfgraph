@@ -7,7 +7,15 @@ from typing import NamedTuple
 from .ids import normalize_rel_type
 from .schema import Schema, _entity_index, _lineage, canonical_entity_type, canonical_relation_type
 
-__all__ = ["DefinitionIndex", "definition_index", "expand_tokens", "grounded_terms", "schema_forms", "stem"]
+__all__ = [
+    "DefinitionIndex",
+    "definition_index",
+    "expand_tokens",
+    "grounded_terms",
+    "schema_forms",
+    "spells",
+    "stem",
+]
 
 Tokenize = Callable[[str], set[str]]
 
@@ -175,6 +183,18 @@ def grounded_terms(
     return held
 
 
+def spells(form: str, stems: set[str], tokenize: Tokenize) -> bool:
+    """Report whether a question holds every word of a schema form, ignoring a plain plural ending.
+
+    @param form (str): the name, alias, or synonym.
+    @param stems (set[str]): the question's content tokens, each stemmed.
+    @param tokenize (Tokenize): splits text into content tokens.
+    @return (bool): True when the form has words and each is among the stems.
+    """
+    words = {stem(t) for t in tokenize(form)}
+    return bool(words) and words <= stems
+
+
 def expand_tokens(tokens: set[str], schema: Schema | None, tokenize: Tokenize) -> set[str]:
     """Add the words of each entity type and its subtypes when a question names the type or a definition.
 
@@ -196,8 +216,7 @@ def expand_tokens(tokens: set[str], schema: Schema | None, tokenize: Tokenize) -
     for form, names in definition_index(schema).owners.items():
         named.setdefault(form, set()).update(owner for owners in names.values() for owner in owners)
     for form, types in named.items():
-        words = {stem(t) for t in tokenize(form)}
-        if words and words <= stems:
+        if spells(form, stems, tokenize):
             for entity in schema.entities:
                 if any(t.name in types for t in _lineage(entity, index)):
                     out |= tokenize(entity.name)

@@ -9,7 +9,7 @@ from .._ops import _require_int
 from .._unicode import lower
 from ..errors import ValidationError
 from ..ids import _has_control, type_name
-from ..models import Page
+from ..models import InsertWarning, Page
 
 if TYPE_CHECKING:
     from ..client import SelfGraph
@@ -97,7 +97,7 @@ def decode_key_cursor(cursor: str | None, kind: str) -> str | None:
     return cursor_text(cursor, valid)
 
 
-_MAX_LIMIT = 1000
+MAX_PAGE_LIMIT = 1000
 DEFAULT_PAGE_LIMIT = 50
 
 
@@ -111,14 +111,30 @@ def page_limit(limit: Any) -> int:
     limit = int(limit)
     if limit < 1:
         raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
-    if limit > _MAX_LIMIT:
-        raise ValidationError(f"limit must be <= {_MAX_LIMIT}, got {limit}", field="limit")
+    if limit > MAX_PAGE_LIMIT:
+        raise ValidationError(f"limit must be <= {MAX_PAGE_LIMIT}, got {limit}", field="limit")
     return limit
 
 
 class Resource:
     def __init__(self, client: SelfGraph) -> None:
         self._c = client
+
+    def _type_warnings(self, kind: str, new: str, declared: bool, field: str) -> list[InsertWarning]:
+        """Check a new type against the schema: warn when it is not declared, or fail in strict mode.
+
+        @param kind (str): "entity" or "relation".
+        @param new (str): the new type.
+        @param declared (bool): whether the schema declares it.
+        @param field (str): the argument at fault in strict mode.
+        @return (list[InsertWarning]): an unknown_entity_type or unknown_relation_type warning, or none.
+        """
+        if declared or self._c._schema_mode == "off":
+            return []
+        message = f"{kind} type {new!r} is not in the schema"
+        if self._c._schema_mode == "strict":
+            raise ValidationError(message, code="schema_violation", field=field)
+        return [InsertWarning(code=f"unknown_{kind}_type", message=message)]
 
     async def _page(
         self,

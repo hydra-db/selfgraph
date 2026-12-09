@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { KuzuStore, SelfGraph } from "../../src/index.js";
+import { KuzuStore, SelfGraph, SQLiteStore } from "../../src/index.js";
 import type { Schema } from "../../src/schema.js";
 import { reachable, selectedStores, tempKuzu } from "../helpers.js";
 import { conformanceStore } from "./ts_side.js";
@@ -25,6 +25,7 @@ export function py(
     | "code_hooks"
     | "insert_with_facts"
     | "code_ignore"
+    | "sync_globs"
     | "code_walk"
     | "code_parse"
     | "code_facts"
@@ -43,6 +44,7 @@ export function py(
     | "code_jvm"
     | "code_scala_csharp"
     | "pinned_unicode"
+    | "term_folding"
     | "kuzu_statements"
     | "kuzu_cut_update"
     | "kuzu_cut_delete"
@@ -53,7 +55,9 @@ export function py(
     | "kuzu_versions"
     | "pg_store"
     | "kuzu_read_only"
-    | "token_chunks",
+    | "stored_schema"
+    | "token_chunks"
+    | "sqlite_files",
   store: string,
   ns: string,
 ): unknown {
@@ -96,11 +100,17 @@ export function mask(value: unknown): unknown {
       Object.entries(value).map(([k, v]) => {
         if (k === "invalidated_at" && String((value as Record<string, unknown>).invalidated_by).startsWith("sv:"))
           return [k, "<ts>"];
-        if (["created_at", "updated_at", "invalidated_known_at", "reverted_at", "since", "until"].includes(k))
+        if (
+          ["created_at", "updated_at", "invalidated_known_at", "reverted_at", "deleted_at", "since", "until"].includes(
+            k,
+          )
+        )
           return [k, "<ts>"];
         if (k === "ns") return [k, "<ns>"];
+        if (k === "sync_folder") return [k, "<folder>"];
         if (k === "message") return [k, "<message>"];
         if (k === "evidence_json" && typeof v === "string") return [k, mask(v)];
+        if (k === "history_json" && typeof v === "string") return [k, mask(JSON.parse(v))];
         return [mask(k) as string, mask(v)];
       }),
     );
@@ -122,3 +132,5 @@ export function bySource(snapshot: unknown): unknown {
 export const specs = PY ? selectedStores() : [];
 export const live = new Map<string, boolean>();
 for (const spec of specs) live.set(spec.name, await reachable(spec));
+if (PY)
+  live.set("sqlite", await reachable({ name: "sqlite", transactional: true, make: () => new SQLiteStore(":memory:") }));

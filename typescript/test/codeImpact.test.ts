@@ -128,7 +128,13 @@ describe("code impact from the CLI and MCP", () => {
   });
 
   it("serves code_impact as a read-only tool", async () => {
-    await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-impact-mcp-"), namespace: uniqueNs("i") });
+    await configure({
+      ...DEFAULT_SETTINGS,
+      store: "kuzu",
+      uri: tempKuzu("sg-impact-mcp-"),
+      namespace: uniqueNs("i"),
+      tools: "all",
+    });
     expect((await callTool("insert_facts", { facts: FACTS })).isError).toBe(false);
     const { result, isError } = await callTool("code_impact", { entity_id: "function:c", max_depth: 1 });
     expect(isError).toBe(false);

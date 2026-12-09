@@ -3,8 +3,11 @@ import errno
 import json
 import logging
 import re
+import threading
+import time
 from dataclasses import replace
 from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from helpers import run
@@ -15,7 +18,15 @@ from selfgraph.errors import error_reason, surface_hint
 from selfgraph.extraction import chunking
 from selfgraph.extraction.chunking import _chunk_by_chars, chunk_text, count_tokens
 from selfgraph.extraction.extractor import LLMExtractor, _EntitiesOut, _EntityOut, _RelationsOut
-from selfgraph.llm.base import _fatal, _require_provider, _sends_temperature, resolve_llm, summarize_error
+from selfgraph.llm import base as llm_base
+from selfgraph.llm.base import (
+    _fatal,
+    _require_provider,
+    _retry_delay,
+    _sends_temperature,
+    resolve_llm,
+    summarize_error,
+)
 from selfgraph.models import ParsedDocument
 from selfgraph.runtime import GraphSettings, _build_llm, check_settings, settings_from_env
 from selfgraph.stores.falkordb import FalkorDBStore
@@ -110,6 +121,26 @@ def test_summarize_error_masks_a_base_url_the_provider_quotes():
     assert "https://***@llm.example/v1" in summary
 
 
+def test_summarize_error_names_the_host_and_reason_of_a_refused_connection():
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    try:
+        try:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=5)
+            except OSError:
+                raise RuntimeError("Connection error.")  # noqa: B904
+        except RuntimeError:
+            raise RuntimeError("litellm.InternalServerError: OpenAIException - Connection error.")  # noqa: B904
+    except RuntimeError as exc:
+        refused = exc
+    assert summarize_error(refused, f"http://127.0.0.1:{port}/v1") == f"connection refused 127.0.0.1:{port}"
+    assert summarize_error(refused) == "connection refused"
+
+
 def test_llm_config_errors_never_leak_the_api_key_in_a_traceback():
     import traceback
 
@@ -128,6 +159,34 @@ def test_llm_config_errors_never_leak_the_api_key_in_a_traceback():
     with pytest.raises(ValidationError) as caught:
         resolve_llm(missing_model)
     assert secret not in tb(caught.value)
+
+
+def test_llm_config_masks_the_api_key_when_printed_dumped_or_logged(caplog, monkeypatch):
+    secret = "sk-" + "s3cr3t"
+    config = LLMConfig(provider="openai", model="gpt-4o-mini", api_key=secret)
+    with caplog.at_level(logging.INFO):
+        logging.getLogger("selfgraph.test").info("config: %s %r", config, config)
+    shown = [repr(config), str(config), str(config.model_dump()), config.model_dump_json(), caplog.text]
+    assert all(secret not in text for text in shown)
+    assert "api_key=SecretStr('**********')" in repr(config)
+    assert '"api_key":"**********"' in config.model_dump_json()
+    assert LLMConfig(**config.model_dump()).api_key.get_secret_value() == secret
+    with pytest.raises(ValidationError) as caught:
+        LLMConfig.model_validate_json(config.model_dump_json())
+    assert str(caught.value) == "invalid llm config: api_key: the masked placeholder is not a key; pass the real key"
+    assert (caught.value.code, caught.value.field) == ("invalid_argument", "api_key")
+    litellm = pytest.importorskip("litellm")
+    sent = {}
+
+    async def acompletion(**kwargs):
+        sent.update(kwargs)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    llm = resolve_llm(config.model_copy(update={"max_retries": 0}))
+    with pytest.raises(Exception, match="stop"):
+        run(llm.generate(system="s", user="u", output=_RelationsOut))
+    assert sent["api_key"] == secret
 
 
 def test_errors_are_summarized_to_one_capped_line_and_gemini_gets_no_temperature():
@@ -483,6 +542,116 @@ def test_reply_quoting_invalid_api_key_is_not_an_auth_failure(wrapped):
         "LLM authentication failed for provider openai: check the API key, set by "
         "api_key in the llm config (or SELFGRAPH_LLM_API_KEY)"
     )
+
+
+class _RateLimited(Exception):
+    def __init__(self, status: int, headers: dict[str, str]) -> None:
+        super().__init__("slow down")
+        self.status_code = status
+        self.litellm_response_headers = headers
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "attempt", "wait"),
+    [
+        (429, {"Retry-After": "7"}, 0, 7.0),
+        (503, {"retry-after-ms": "250"}, 0, 0.25),
+        (429, {"retry-after": "Wed, 21 Oct 2015 07:28:00 GMT"}, 0, 2.0),
+        (500, {"retry-after": "600"}, 1, 4.0),
+        (502, {}, 2, 8.0),
+        (400, {"retry-after": "1"}, 0, None),
+        (409, {}, 0, 2.0),
+        (408, {"retry-after": "1"}, 0, 1.0),
+        (408, {}, 0, None),
+    ],
+)
+def test_853_retry_delay_honours_retry_after_and_backs_off(status, headers, attempt, wait):
+    exc = InstructorRetryException(_RateLimited(status, headers))
+    assert _retry_delay(exc, attempt) == wait
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "status"),
+    [
+        ("anthropic", "claude-sonnet-4-5", 429),
+        ("anthropic", "claude-sonnet-4-5", 503),
+        ("gemini", "gemini-2.5-flash", 429),
+        ("gemini", "gemini-2.5-flash", 500),
+        ("openai", "gpt-4o", 429),
+        ("anthropic", "claude-sonnet-4-5", 408),
+        ("anthropic", "claude-sonnet-4-5", 409),
+        ("gemini", "gemini-2.5-flash", 408),
+        ("gemini", "gemini-2.5-flash", 409),
+        ("openai", "gpt-4o", 408),
+        ("openai", "gpt-4o", 409),
+    ],
+)
+def test_853_rate_limits_and_server_errors_are_retried_for_every_provider(monkeypatch, provider, model, status):
+    pytest.importorskip("instructor")
+    pytest.importorskip("litellm")
+    hits: list[int] = []
+    waits: list[float | None] = []
+
+    def recorded(exc: BaseException, attempt: int) -> float | None:
+        waits.append(_retry_delay(exc, attempt))
+        return waits[-1]
+
+    monkeypatch.setattr(llm_base, "_retry_delay", recorded)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            hits.append(1)
+            body = b'{"error":{"message":"slow down"}}'
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("retry-after-ms", "50")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    config = LLMConfig(provider=provider, model=model, api_key="fake", base_url=base, max_retries=3, timeout=10)
+    try:
+        with pytest.raises(Exception, match="slow down"):
+            run(resolve_llm(config).generate(system="s", user="u", output=_EntityOut))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(hits) == 4
+    assert waits == [0.05, 0.05, 0.05]
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_853_client_side_timeout_is_not_retried(provider):
+    pytest.importorskip("instructor")
+    pytest.importorskip("litellm")
+    hits: list[int] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            hits.append(1)
+            time.sleep(1)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    config = LLMConfig(provider=provider, model="m", api_key="fake", base_url=base, max_retries=3, timeout=0.2)
+    try:
+        with pytest.raises(Exception, match="Timeout"):
+            run(resolve_llm(config).generate(system="s", user="u", output=_EntityOut))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(hits) == 1
 
 
 def _fake_anthropic(monkeypatch, reply: dict) -> tuple[list[dict], list[str]]:

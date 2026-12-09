@@ -212,9 +212,16 @@ class SyncSelfGraph:
                 if not self._loop.is_closed():
                     self._loop.close()
 
-    def run_cypher(self, query: str, params: Mapping[str, JsonValue] | None = None) -> CypherResult:
-        """Run one raw Cypher statement directly against the store."""
-        return self._run(self._async.run_cypher(query, params))
+    def run_cypher(
+        self,
+        query: str,
+        params: Mapping[str, JsonValue] | None = None,
+        *,
+        timeout: float | None = None,
+        max_rows: int | None = None,
+    ) -> CypherResult:
+        """Run one raw Cypher statement directly against the store, within its timeout and row cap."""
+        return self._run(self._async.run_cypher(query, params, timeout=timeout, max_rows=max_rows))
 
     @overload
     def retrieve(
@@ -270,6 +277,15 @@ class SyncSelfGraph:
 
     def export_facts(self):
         return self._run(self._async.export_facts())
+
+    def export_snapshot(self):
+        return self._run(self._async.export_snapshot())
+
+    def import_snapshot(self, rows: list[dict[str, Any]]):
+        return self._run(self._async.import_snapshot(rows))
+
+    def drop_namespace(self):
+        return self._run(self._async.drop_namespace())
 
     def __enter__(self) -> SyncSelfGraph:
         """Initialize the store and return the graph for use in a with block, closing it when that fails.

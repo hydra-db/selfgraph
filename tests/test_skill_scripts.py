@@ -56,8 +56,9 @@ def test_falls_back_to_a_python_that_has_selfgraph(tmp_path):
     stub(tmp_path / "bin/python3", "exit 1")
     stub(tmp_path / "bin/python", f'exec "{sys.executable}" "$@"')
     result = run(tmp_path, "--store", "kuzu", "--uri", str(tmp_path / "g.kuzu"))
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 1, result.stderr
     assert json.loads(result.stdout)["reachable"] is True
+    assert json.loads(result.stdout)["ready"] is False
 
 
 def test_falls_back_to_a_local_npm_install_in_a_parent_directory(tmp_path):

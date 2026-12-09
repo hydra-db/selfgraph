@@ -91,3 +91,16 @@ def test_mcp_numbering_continues_across_retrieves_and_resets_on_namespace_switch
         assert run(srv.check_citations(f"Ann leads Acme [{last}]."))["ok"] is True
         run(srv.use_namespace(unique_ns("cite-other")))
         assert run(srv.check_citations(f"Ann leads Acme [{last}]."))["unknown"] == [last]
+
+
+def test_check_citations_exits_1_when_not_ok_and_an_empty_answer_is_not_ok(capsys, tmp_path):
+    from selfgraph.cli import main
+
+    evidence = {"evidence": [{"n": 1, "text": "Ann Lee is the CEO of Acme."}]}
+    assert [check_citations(text, evidence).ok for text in ("", " \n ", "[1]")] == [False, False, False]
+    path, answer = tmp_path / "evidence.json", tmp_path / "answer.txt"
+    path.write_text(json.dumps(evidence))
+    for text, code in (("Ann Lee is the CEO of Acme [1].", 0), ("Ann Lee is the CEO of Globex [1].", 1), ("", 1)):
+        answer.write_text(text)
+        assert main(["check-citations", str(answer), "--evidence", str(path)]) == code
+        assert json.loads(capsys.readouterr().out)["ok"] is (code == 0)

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import datetime
+from typing import Any
 
 from typing_extensions import Unpack
 
 from .. import _ops
 from ..errors import NotFoundError
-from ..models import DeleteResult, JsonValue, Page, Preference, Stance, _NoOptions, check_options
+from ..models import DeleteResult, InsertWarning, JsonValue, Page, Preference, Stance, _NoOptions, check_options
+from ..schema import log_schema_warnings
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Preferences"]
@@ -28,7 +30,11 @@ class Preferences(Resource):
         event_time: datetime | str | None = None,
         **options: Unpack[_NoOptions],
     ) -> Preference:
-        """Create a preference; fail if its id exists. Use content.upsert_facts for idempotent upserts.
+        """Create a preference; fail if its id exists, except one its opposite stance retired is reasserted.
+
+        The preference retires its current opposite stance on the same subject, key, and value with a
+        "preference_superseded" warning, and gets a "preference_value_changed" warning when the subject's key holds
+        other values with the same stance. Use content.upsert_facts for idempotent upserts.
 
         @param options (Any): extra option names to reject.
         @return (Preference): the created preference.
@@ -36,18 +42,30 @@ class Preferences(Resource):
         check_options(
             "preferences.create", options, ["id", "stance", "about_entity", "strength", "properties", "event_time"]
         )
-        return await self._c._write(
-            _ops.create_preference,
-            subject_entity=subject_entity,
-            key=key,
-            value_entity=value_entity,
-            id=id,
-            stance=stance,
-            about_entity=about_entity,
-            strength=strength,
-            properties=properties,
-            event_time=event_time,
-        )
+        found: list[InsertWarning] = []
+
+        async def create(tx: Any, ns: str) -> Preference:
+            """Create the preference in one write attempt. @param tx (Any): transaction. @return (Preference): it."""
+            found.clear()
+            return await _ops.create_preference(
+                tx,
+                ns,
+                subject_entity=subject_entity,
+                key=key,
+                value_entity=value_entity,
+                id=id,
+                stance=stance,
+                about_entity=about_entity,
+                strength=strength,
+                properties=properties,
+                event_time=event_time,
+                warnings=found,
+            )
+
+        pref = await self._c._write(create)
+        pref.warnings.extend(found)
+        log_schema_warnings(found)
+        return pref
 
     async def get(self, id: str) -> Preference | None:
         _ops._validate_own_id("preference", id)

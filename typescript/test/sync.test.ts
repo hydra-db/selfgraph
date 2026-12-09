@@ -1,7 +1,45 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
-import { type Extractor, type SyncResult, ValidationError } from "../src/index.js";
+import { type Extractor, type LLMClient, SelfGraph, type SyncResult, ValidationError } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+
+const failing = vi.hoisted(() => ({ op: null as string | null }));
+
+vi.mock("../src/ops.js", async (original) => {
+  const ops = await original<typeof import("../src/ops.js")>();
+  /**
+   * Wrap an ops write so it throws while failing.op names it.
+   *
+   * @param name (string): the ops function name.
+   * @param fn ((...args: A) => Promise<R>): the real function.
+   * @return ((...args: A) => Promise<R>): the wrapped function.
+   */
+  function crashing<A extends unknown[], R>(name: string, fn: (...args: A) => Promise<R>) {
+    return (...args: A): Promise<R> =>
+      failing.op === name ? Promise.reject(new Error("crash mid-write")) : fn(...args);
+  }
+  return {
+    ...ops,
+    upsertRelations: crashing("upsertRelations", ops.upsertRelations),
+    upsertPreferences: crashing("upsertPreferences", ops.upsertPreferences),
+  };
+});
+
+/**
+ * Run a sync while one ops write throws.
+ *
+ * @param run (() => Promise<SyncResult>): the sync.
+ * @param op (string): the ops function that throws.
+ * @return (Promise<SyncResult>): the sync result.
+ */
+async function crashDuring(run: () => Promise<SyncResult>, op: string): Promise<SyncResult> {
+  failing.op = op;
+  try {
+    return await run();
+  } finally {
+    failing.op = null;
+  }
+}
 
 /**
  * An extractor that counts its calls and reads one "from TYPE to" relation per line, between Thing entities.
@@ -24,6 +62,34 @@ function countingExtractor(): Extractor & { calls: number } {
     },
   };
   return extractor;
+}
+
+/**
+ * An LLM that counts its calls and reads Ann Lee WORKS_AT Acme Corp from any text.
+ *
+ * @return (LLMClient & { calls: number }): the client.
+ */
+function extractingLlm(): LLMClient & { calls: number } {
+  const llm = {
+    calls: 0,
+    async generate({ output }: { output: unknown }) {
+      llm.calls += 1;
+      const fields = (output as { shape: Record<string, unknown> }).shape;
+      if ("entities" in fields) {
+        const entities = [
+          { type: "Person", name: "Ann Lee", aliases: [] },
+          { type: "Company", name: "Acme Corp", aliases: [] },
+        ];
+        return { entities } as never;
+      }
+      if ("relations" in fields) {
+        const relations = [{ from_name: "Ann Lee", type: "WORKS_AT", to_name: "Acme Corp", properties: {} }];
+        return { relations } as never;
+      }
+      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
+    },
+  };
+  return llm;
 }
 
 const statuses = (result: SyncResult) => Object.fromEntries(result.sources.map((s) => [s.source_id, s.status]));
@@ -103,6 +169,66 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(likes))!.is_current).toBe(true);
   });
 
+  it("leaves the entities of a removed source out of search and retrieve seeding", async () => {
+    const g = open({ extractor: countingExtractor() });
+    const first = await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea" });
+    await g.entities.create("kettle", "Thing");
+    const removed = await g.insert.sync({ "a.md": "ann KNOWS bob" }, { remove_missing: true });
+    expect(statuses(removed)).toEqual({ "a.md": "unchanged", "b.md": "removed" });
+    const hits = (await g.search("cat bob tea kettle", { kinds: ["entity"] })).hits;
+    expect(hits.map((h) => h.id).sort()).toEqual(["thing:bob", "thing:kettle"]);
+    expect((await g.retrieve("cat tea")).seeds).toEqual([]);
+    const then = await g.retrieve("cat tea", { as_of: first.sources[1]!.result!.created_at });
+    expect(then.seeds.map((s) => s.id).sort()).toEqual(["thing:cat", "thing:tea"]);
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea" });
+    expect((await g.retrieve("cat tea")).seeds.map((s) => s.id).sort()).toEqual(["thing:cat", "thing:tea"]);
+  });
+
+  it("writes a sync that failed mid-write again", async () => {
+    const g = open({ extractor: countingExtractor() });
+    expect(statuses(await crashDuring(() => g.insert.sync({ "a.md": "ann KNOWS bob" }), "upsertRelations"))).toEqual({
+      "a.md": "failed",
+    });
+    const retry = await g.insert.sync({ "a.md": "ann KNOWS bob" });
+    expect(statuses(retry)).toEqual({ "a.md": "added" });
+    expect((await g.relations.list()).items.map((r) => r.type)).toEqual(["KNOWS"]);
+  });
+
+  it("writes a failed sync back to an older text again", async () => {
+    const g = open({ extractor: countingExtractor() });
+    const first = await g.insert.sync({ "a.md": "ann KNOWS bob" });
+    await g.insert.sync({ "a.md": "ann LIKES tea" });
+    expect(statuses(await crashDuring(() => g.insert.sync({ "a.md": "ann KNOWS bob" }), "upsertPreferences"))).toEqual({
+      "a.md": "failed",
+    });
+    const retry = await g.insert.sync({ "a.md": "ann KNOWS bob" });
+    expect(statuses(retry)).toEqual({ "a.md": "updated" });
+    expect(retry.sources[0]!.source_version).toBe(first.sources[0]!.source_version);
+    expect((await g.relations.list()).items.map((r) => r.type)).toEqual(["KNOWS"]);
+  });
+
+  it("replaces the version a failed sync left on a later sync", async () => {
+    const g = open({ extractor: countingExtractor() });
+    await g.insert.sync({ "a.md": "ann KNOWS bob" });
+    expect(statuses(await crashDuring(() => g.insert.sync({ "a.md": "zed KNOWS quux" }), "upsertRelations"))).toEqual({
+      "a.md": "failed",
+    });
+    await g.insert.sync({ "a.md": "ann LIKES tea" });
+    expect((await g.search("quux", { kinds: ["passage"] })).hits).toEqual([]);
+    const records = (await g.retrieve("zed quux")).context_records;
+    expect(records.filter((r) => r.kind === "passage").map((r) => r.text)).toEqual([]);
+  });
+
+  it("retires the version of a removed source whose only sync failed", async () => {
+    const g = open({ extractor: countingExtractor() });
+    expect(statuses(await crashDuring(() => g.insert.sync({ "a.md": "zed KNOWS quux" }), "upsertRelations"))).toEqual({
+      "a.md": "failed",
+    });
+    const left = spec.transactional ? {} : { "a.md": "removed" };
+    expect(statuses(await g.insert.sync({}, { remove_missing: true }))).toEqual(left);
+    expect((await g.search("quux", { kinds: ["passage"] })).hits).toEqual([]);
+  });
+
   it("leaves a source with null text as it is", async () => {
     const counter = countingExtractor();
     const g = open({ extractor: counter });
@@ -112,20 +238,182 @@ function suite(spec: StoreSpec): void {
     expect(counter.calls).toBe(2);
   });
 
+  it("extracts a source with a failed chunk again on the next sync", async () => {
+    let failing = true;
+    const llm: LLMClient = {
+      async generate({ user, output }) {
+        const [field] = Object.keys((output as unknown as { shape: object }).shape);
+        if (field !== "entities") return { [field as string]: [] } as never;
+        if (failing && user.includes("Bob")) throw new Error("provider 500");
+        return {
+          entities: ["Ann", "Bob"].filter((n) => user.includes(n)).map((name) => ({ type: "Person", name })),
+        } as never;
+      },
+    };
+    const g = open({ llm });
+    const sources = { "notes.md": `${"Ann likes tea. ".repeat(400)}\n\n${"Bob likes coffee. ".repeat(400)}` };
+    const first = await g.insert.sync(sources);
+    expect(statuses(first)).toEqual({ "notes.md": "added" });
+    expect(first.warnings.map((w) => w.code)).toContain("extraction_partial_failure");
+    expect((await g.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
+    expect(statuses(await g.insert.sync(sources))).toEqual({ "notes.md": "updated" });
+    failing = false;
+    const retried = await g.insert.sync(sources);
+    expect(statuses(retried)).toEqual({ "notes.md": "updated" });
+    expect(retried.warnings).toEqual([]);
+    expect((await g.entities.list()).items.map((e) => e.name).sort()).toEqual(["Ann", "Bob"]);
+    expect(statuses(await g.insert.sync(sources))).toEqual({ "notes.md": "unchanged" });
+  });
+
+  it("reports a failing source and still syncs the rest", async () => {
+    const counter = countingExtractor();
+    const extractor: Extractor = {
+      extract: async (document) => {
+        if (document.text.includes("BOOM")) throw new Error("provider 500");
+        return counter.extract(document);
+      },
+    };
+    const g = open({ extractor });
+    const old = (await g.insert.sync({ "old.md": "olga KNOWS oleg" })).sources[0]!.result!.relations[0]!.id;
+    const sources = { "a.md": "ann KNOWS bob", "b.md": "BOOM", "c.md": "cid LIKES tea" };
+    const result = await g.insert.sync(sources, { remove_missing: true });
+    expect(statuses(result)).toEqual({ "a.md": "added", "b.md": "failed", "c.md": "added" });
+    const failed = result.sources[1]!;
+    expect([failed.source_version, failed.source_diff, failed.result]).toEqual([null, null, null]);
+    expect(result.warnings.map((w) => [w.code, w.source_id, w.message])).toEqual([
+      ["source_failed", "b.md", "b.md failed: ExtractionError: extraction failed: provider 500"],
+    ]);
+    expect((await g.relations.get(old))!.is_current).toBe(true);
+    const again = await g.insert.sync({ "a.md": "ann KNOWS bob", "c.md": "cid LIKES tea" }, { remove_missing: true });
+    expect(statuses(again)).toEqual({ "a.md": "unchanged", "c.md": "unchanged", "old.md": "removed" });
+  });
+
+  it("extracts an unchanged text again when the extraction changed", async () => {
+    const g = open({ extraction: "regex" });
+    const sources = { "a.md": "Ann Lee works at Acme Corp." };
+    await g.insert.sync(sources);
+    const llm = extractingLlm();
+    const upgraded = new SelfGraph(g.store, { namespace: g.namespace, llm });
+    const first = await upgraded.insert.sync(sources);
+    expect(statuses(first)).toEqual({ "a.md": "updated" });
+    const calls = llm.calls;
+    expect(calls).toBeGreaterThan(0);
+    const relations = (await upgraded.relations.list()).items;
+    expect(relations.map((r) => [r.from_entity, r.type, r.to_entity])).toEqual([
+      ["person:ann-lee", "WORKS_AT", "company:acme"],
+    ]);
+    expect(statuses(await upgraded.insert.sync(sources))).toEqual({ "a.md": "unchanged" });
+    expect(llm.calls).toBe(calls);
+    const guided = await upgraded.insert.sync(sources, { instructions: { entities: "Only people." } });
+    expect(statuses(guided)).toEqual({ "a.md": "updated" });
+    expect(llm.calls).toBe(2 * calls);
+  });
+
+  it("extracts again with force and retires what the text no longer yields", async () => {
+    const counter = countingExtractor();
+    const g = open({ extractor: counter });
+    const first = await g.insert.sync({ "a.md": "ann KNOWS bob" });
+    const knows = first.sources[0]!.result!.relations[0]!.id;
+    expect(statuses(await g.insert.sync({ "a.md": "ann KNOWS bob" }))).toEqual({ "a.md": "unchanged" });
+    const extract = counter.extract.bind(counter);
+    counter.extract = (document) => extract({ ...document, text: document.text.replace("KNOWS", "LIKES") });
+    const forced = await g.insert.sync({ "a.md": "ann KNOWS bob" }, { force: true });
+    expect(statuses(forced)).toEqual({ "a.md": "updated" });
+    expect(counter.calls).toBe(2);
+    expect(forced.sources[0]!.source_diff!.retired).toEqual([knows]);
+    expect(await g.relations.get(knows)).toBeNull();
+    await expect(g.insert.sync({ "a.md": "ann KNOWS bob" }, { force: "yes" as never })).rejects.toThrow(
+      /^force must be a boolean/,
+    );
+  });
+
+  it("extracts again a re-extraction that failed mid-write", async () => {
+    const g = open({ extraction: "regex" });
+    await g.insert.sync({ "a.md": "ann KNOWS bob" });
+    const custom = new SelfGraph(g.store, { namespace: g.namespace, extractor: countingExtractor() });
+    const sync = () => custom.insert.sync({ "a.md": "ann KNOWS bob" });
+    expect(statuses(await crashDuring(sync, "upsertRelations"))).toEqual({ "a.md": "failed" });
+    expect(statuses(await sync())).toEqual({ "a.md": "updated" });
+  });
+
+  it("extracts again a retry of a failed chunk that failed mid-write", async () => {
+    let failing = true;
+    const llm: LLMClient = {
+      async generate({ user, output }) {
+        const [field] = Object.keys((output as unknown as { shape: object }).shape);
+        if (field !== "entities") return { [field as string]: [] } as never;
+        if (failing && user.includes("Bob")) throw new Error("provider 500");
+        return {
+          entities: ["Ann", "Bob"].filter((n) => user.includes(n)).map((name) => ({ type: "Person", name })),
+        } as never;
+      },
+    };
+    const g = open({ llm });
+    const sources = { "notes.md": `${"Ann likes tea. ".repeat(400)}\n\n${"Bob likes coffee. ".repeat(400)}` };
+    expect((await g.insert.sync(sources)).warnings.map((w) => w.code)).toContain("extraction_partial_failure");
+    failing = false;
+    expect(statuses(await crashDuring(() => g.insert.sync(sources), "upsertRelations"))).toEqual({
+      "notes.md": "failed",
+    });
+    const names = async () => (await g.entities.list()).items.map((e) => e.name).sort();
+    expect(await names()).toEqual(spec.transactional ? ["Ann"] : ["Ann", "Bob"]);
+    const retried = await g.insert.sync(sources);
+    expect(statuses(retried)).toEqual({ "notes.md": "updated" });
+    expect(retried.warnings).toEqual([]);
+    expect(await names()).toEqual(["Ann", "Bob"]);
+    expect(statuses(await g.insert.sync(sources))).toEqual({ "notes.md": "unchanged" });
+  });
+
   it("rejects bad sources before any write", async () => {
     const counter = countingExtractor();
     const g = open({ extractor: counter });
     const cases: Array<[unknown, string]> = [
       [["a.md"], "sources must be a mapping of source id to text, got array"],
       [{ " ": "x" }, "source_id cannot be empty"],
-      [{ "a.md": " " }, "sources['a.md'] must be non-empty text without NUL characters"],
-      [{ "a.md": 3 }, "sources['a.md'] must be non-empty text without NUL characters"],
+      [{ "a.md": "a\u0000b" }, "sources['a.md'] must be text without NUL characters"],
+      [{ "a.md": 3 }, "sources['a.md'] must be text without NUL characters"],
+      [{}, "folder cannot be empty"],
     ];
     for (const [sources, message] of cases) {
       const given = Array.isArray(sources) ? sources : { "z.md": "ann KNOWS bob", ...(sources as object) };
-      await expect(g.insert.sync(given as Record<string, string>)).rejects.toThrow(new ValidationError(message));
+      const folder = message.startsWith("folder") ? " " : null;
+      await expect(g.insert.sync(given as Record<string, string>, { folder })).rejects.toThrow(
+        new ValidationError(message),
+      );
     }
     expect(counter.calls).toBe(0);
+  });
+
+  it("retires a source whose text is empty", async () => {
+    const g = open({ extractor: countingExtractor() });
+    const first = await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "bob LIKES tea" });
+    const [knows, likes] = first.sources.map((s) => s.result!.relations[0]!.id);
+    const emptied = await g.insert.sync({ "a.md": " \n", "b.md": "bob LIKES tea", "c.md": "" });
+    expect(statuses(emptied)).toEqual({ "a.md": "removed", "b.md": "unchanged" });
+    expect(emptied.sources[0]!.source_diff!.retired).toEqual([knows]);
+    expect(await g.relations.get(knows!)).toBeNull();
+    expect((await g.relations.get(likes!))!.is_current).toBe(true);
+    expect(statuses(await g.insert.sync({ "a.md": "" }))).toEqual({});
+  });
+
+  it("retires only the sources of the same folder with remove_missing", async () => {
+    const g = open({ extractor: countingExtractor() });
+    const manual = (await g.insert.text("eve KNOWS fay", { source_id: "elsewhere/manual.txt" })).relations[0]!.id;
+    await g.insert.sync({ "a.md": "ann KNOWS bob" }, { folder: "/notes" });
+    const other = (await g.insert.sync({ "b.md": "bob LIKES tea" }, { folder: "/other" })).sources[0]!.result!
+      .relations[0]!.id;
+    const plain = (await g.insert.sync({ "c.md": "cy LIKES tea" })).sources[0]!.result!.relations[0]!.id;
+    const removed = await g.insert.sync({}, { folder: "/notes", remove_missing: true });
+    expect(statuses(removed)).toEqual({ "a.md": "removed" });
+    for (const id of [manual, other, plain]) expect((await g.relations.get(id))!.is_current).toBe(true);
+    expect(statuses(await g.insert.sync({}, { remove_missing: true }))).toEqual({ "c.md": "removed" });
+    const moved = await g.insert.sync({ "b.md": "bob LIKES tea" }, { folder: "/notes" });
+    expect(statuses(moved)).toEqual({ "b.md": "unchanged" });
+    expect(statuses(await g.insert.sync({}, { folder: "/other", remove_missing: true }))).toEqual({});
+    expect(statuses(await g.insert.sync({}, { folder: "/notes", remove_missing: true }))).toEqual({
+      "b.md": "removed",
+    });
+    expect((await g.relations.get(manual))!.is_current).toBe(true);
   });
 }
 

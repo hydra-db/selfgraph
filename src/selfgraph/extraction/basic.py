@@ -152,7 +152,7 @@ class NERExtractor(_WarningSink):
         """
         self._warnings: list[InsertWarning] = []
         self._engine = engine
-        self.tier = "regex"
+        self.tier = "spacy" if engine == "spacy" and _nlp() is not None else "regex"
 
     async def extract(self, document: ParsedDocument) -> Extraction:
         nlp = _nlp() if self._engine == "spacy" else None

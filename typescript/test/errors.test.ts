@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import neo4j, { type Driver } from "neo4j-driver";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -36,10 +36,10 @@ import { Lazy } from "../src/internal/lazy.js";
 import { buildLlmClient } from "../src/llm/index.js";
 import { callTool, configure, TOOLS } from "../src/mcp.js";
 import { parseOrThrow } from "../src/models.js";
-import { checkSettings, settingsFromEnv } from "../src/runtime.js";
+import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath, settingsFromEnv } from "../src/runtime.js";
 import { decodeEntity } from "../src/serde.js";
 import { kuzuError } from "../src/stores/kuzu.js";
-import { errorLinks, freshGraphs, holdKuzuLock, KUZU_SPEC, withKuzuVersion } from "./helpers.js";
+import { errorLinks, freshGraphs, holdKuzuLock, KUZU_SPEC, uniqueNs, withKuzuVersion } from "./helpers.js";
 import { callProviderMessage } from "./llmServer.js";
 
 const DOCS = readFileSync(new URL("../../docs/errors.md", import.meta.url), "utf8");
@@ -233,6 +233,8 @@ describe("error codes", () => {
     });
     const retired = (await gs.relations.list()).items[0]!.id;
     await gs.insert.facts({ relations: [{ ...WORKS_AT, to_entity: "company:globex", event_time: "2025-01-01" }] });
+    const liked = (await gs.preferences.create("person:ada", "employer", "company:acme")).id;
+    await gs.preferences.create("person:ada", "employer", "company:acme", { stance: "disinterest" });
     await closedGraph.close();
     await closedStore.close();
     const hydradb = new HydraDBStore(CLOSED_PORT, { auth: "token" });
@@ -246,6 +248,7 @@ describe("error codes", () => {
       connection: new Lazy(async () => ({ graph: { query: () => Promise.reject(new Error("Query timed out")) } })),
     });
     const strict = { schema: { entities: [{ name: "Person" }] }, schema_mode: "strict" as const };
+    const bare = new SelfGraph(g.store, { namespace: uniqueNs("bare"), schema_mode: "strict" });
     const failing = { generate: () => Promise.reject(new Error("boom")) };
     const resolver = { resolve: async () => ({ target_id: "person:nobody", confidence: 1, reason: "test" }) };
     const triggers: Record<string, () => unknown> = {
@@ -264,7 +267,7 @@ describe("error codes", () => {
       invalid_setting: () => checkSettings(settingsFromEnv({ store: "bogus" }, {})),
       llm_required: () => checkSettings(settingsFromEnv({ level: "max" }, {})),
       embedder_required: () => new SelfGraph(g.store, { seeds: "embeddings" }),
-      schema_required: () => checkSettings(settingsFromEnv({ schema_mode: "strict" }, {})),
+      schema_required: () => bare.entities.list(),
       schema_violation: () => g.insert.facts({ entities: [{ name: "Bo", type: "Robot" }] }, strict),
       immutable_identity: () => g.entities.update("person:ada", { type: "Robot" }),
       unknown_reference: () => g.relations.create("person:ada", "KNOWS", "person:nobody"),
@@ -276,13 +279,18 @@ describe("error codes", () => {
           ],
         }),
       relation_invalidated: () => gs.relations.certify(retired, { by: "test" }),
+      preference_invalidated: () => gs.preferences.update(liked, { strength: 0.5 }),
       merge_reverted: () => g.entities.unmerge(mergeId),
       invalid_cursor: () => g.entities.list({ cursor: "bogus" }),
       invalid_resolver_decision: () =>
         g.insert.facts({ entities: [{ name: "Cy", type: "Person" }] }, { resolver: resolver as never }),
       read_only_query: () => TOOLS.find((t) => t.name === "run_cypher")!.run(g, { query: "CREATE (n)" } as never),
+      remote_code_disabled: () =>
+        TOOLS.find((t) => t.name === "index_code")!.run(g, { paths: ["https://example.test/team/app.git"] } as never),
       cypher_query_limit: () => g.runCypher(`RETURN 1 // ${" ".repeat(65_536)}`),
+      cypher_run_limit: () => g.runCypher("UNWIND range(1, 2) AS i RETURN i", null, { max_rows: 1 }),
       scan_too_large: () => g.maintenance.duplicateEntities({ max_comparisons: 1 }),
+      delete_limit: () => g.maintenance.prune({ older_than: new Date(), max_delete: 0, dry_run: false }),
       missing_package: () =>
         buildLlmClient({ provider: "cerebras", model: "m", api_key: "k" }).generate({
           system: "",
@@ -312,6 +320,20 @@ describe("error codes", () => {
           await new SelfGraph(new KuzuStore(path)).entities.list();
         } finally {
           await release();
+        }
+      },
+      store_migration_required: () => {
+        const home = join(lockDir, "left");
+        vi.stubEnv("HOME", home);
+        vi.stubEnv("USERPROFILE", home);
+        const cwd = vi.spyOn(process, "cwd").mockReturnValue(home);
+        try {
+          mkdirSync(join(home, ".selfgraph"), { recursive: true });
+          writeFileSync(defaultStorePath(), "");
+          return buildStore(DEFAULT_SETTINGS);
+        } finally {
+          cwd.mockRestore();
+          vi.unstubAllEnvs();
         }
       },
       store_auth_failed: () => mapError(noToken, "Neo.ClientError.Security.Unauthorized", ""),
@@ -369,6 +391,9 @@ describe("error codes", () => {
       ...errorLinks("not_found"),
     });
     expect([new TransientError().retryable, new StoreError().retryable]).toEqual([true, false]);
+    const [guide, section] = new NotFoundError("Entity", "person:nobody").agentGuide.split("#");
+    expect([isAbsolute(guide!), section]).toEqual([true, "not_found"]);
+    expect(readFileSync(guide!, "utf8")).toContain("#### `not_found`");
   });
 
   it("names the namespace and the closest id of the type for a missing entity", async () => {
@@ -413,7 +438,6 @@ describe("error codes", () => {
   it.each([
     [{ store: "bogus" }, "invalid_setting", "store"],
     [{ level: "max" }, "llm_required", undefined],
-    [{ schema_mode: "strict" }, "schema_required", undefined],
     [{ llm_timeout: "-1" }, "invalid_setting", "llm_timeout"],
   ] as const)("fails settings %o with %s", (overrides, code, field) => {
     expect(() => checkSettings(settingsFromEnv(overrides, {}))).toThrow(expect.objectContaining({ code, field }));
@@ -423,7 +447,7 @@ it("gives actionable repair guidance for common coded errors", () => {
   for (const [code, hint] of [
     [
       "invalid_argument",
-      "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range; for times, use an ISO 8601 value such as `2024-01-02T03:04:05Z` within years 1 to 9999.",
+      "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.",
     ],
     [
       "unknown_key",

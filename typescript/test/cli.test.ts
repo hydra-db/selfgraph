@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -177,7 +177,7 @@ describe("built CLI against Kuzu", () => {
     const summary = cli(args);
     expect(summary.code).toBe(0);
     expect(summary.out).toContain("+ entity t:ann");
-    expect(summary.out).toContain("Deletes and entity edits are not visible.");
+    expect(summary.out).toContain("Entity edits are not visible.");
     expect(summary.out).toContain(`* certified relation ${rel.id} revision 1`);
     expect(summary.out).toContain(`+ preference ${pref.id} revision 1: t:ann tool -> t:anvil`);
     expect(summary.out).toContain(`+ decision ${decision.id}: Pick a tool`);
@@ -193,7 +193,7 @@ describe("built CLI against Kuzu", () => {
       relations_certified: [{ id: rel.id }],
       preferences_added: [{ id: pref.id }],
       decisions_created: [{ id: decision.id }],
-      limitations: ["Deletes and entity edits are not visible."],
+      limitations: ["Entity edits are not visible."],
     });
     const anvil = cli([...args, "--entity", "T:Anvil", "--json"]).out as Record<string, Array<{ id: string }>>;
     expect(anvil.entities_created!.map((e) => e.id)).toEqual(["t:anvil"]);
@@ -207,7 +207,7 @@ describe("built CLI against Kuzu", () => {
       "preference_added",
     ]);
     const lines = (cli([...args, "--entity", "t:anvil", "--timeline"]).out as string).trimEnd().split("\n");
-    expect(lines[1]).toBe("Note: Deletes and entity edits are not visible.");
+    expect(lines[1]).toBe("Note: Entity edits are not visible.");
     expect(lines.slice(2).map((line) => line.split(" ").slice(1).join(" "))).toEqual([
       "entity_created t:anvil",
       `relation_added ${rel.id} revision 1`,
@@ -235,6 +235,59 @@ describe("built CLI against Kuzu", () => {
     expect(result.err).toContain("field: directory");
   });
 
+  it("refuses a non-empty export directory unless forced and removes only its own stale notes", () => {
+    const ns = ["--namespace", "cli_export_force"];
+    seed(ns, "Ann", "Bob");
+    const vault = join(dir, "vault");
+    mkdirSync(vault);
+    writeFileSync(join(vault, "Ann.md"), "my notes");
+    const manifest = join(vault, ".selfgraph-export.json");
+
+    const refused = cli([...kuzu, ...ns, "export", "obsidian", vault]);
+
+    expect(refused.code).toBe(2);
+    expect(refused.err).toContain(
+      `error[invalid_argument]: cannot write the vault to ${pyRepr(vault)}: the directory is not empty; pass --force to write into it`,
+    );
+    expect(refused.err).toContain("field: directory");
+    expect(readFileSync(join(vault, "Ann.md"), "utf8")).toBe("my notes");
+    const forced = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+    expect(forced.out).toEqual({ directory: vault, notes: 2, removed: 0 });
+    expect(JSON.parse(readFileSync(manifest, "utf8"))).toEqual({ notes: ["Ann.md", "Bob.md"] });
+    writeFileSync(join(vault, "Mine.md"), "hand written");
+    writeFileSync(join(dir, "outside.md"), "outside");
+    writeFileSync(manifest, '{"notes": ["Ann.md", "Bob.md", "Mine2.md", "../outside.md"]}');
+    cli([...kuzu, ...ns, "entity", "delete", "t:bob"]);
+
+    expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toMatchObject({ removed: 1 });
+    expect(readdirSync(vault).sort()).toEqual([".selfgraph-export.json", "Ann.md", "Mine.md"]);
+    expect(readFileSync(join(dir, "outside.md"), "utf8")).toBe("outside");
+  });
+
+  it("creates a missing export directory for an empty namespace", () => {
+    const vault = join(dir, "new", "vault");
+
+    const result = cli([...kuzu, "--namespace", "cli_export_empty", "export", "obsidian", vault]);
+
+    expect(result.out).toEqual({ directory: vault, notes: 0, removed: 0 });
+    expect(JSON.parse(readFileSync(join(vault, ".selfgraph-export.json"), "utf8"))).toEqual({ notes: [] });
+  });
+
+  it("skips recorded notes behind a symlinked folder when forced", () => {
+    const outside = join(dir, "outside");
+    const vault = join(dir, "linked-vault");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "secret.md"), "secret");
+    mkdirSync(vault);
+    symlinkSync(outside, join(vault, "link"), "dir");
+    writeFileSync(join(vault, ".selfgraph-export.json"), '{"notes": ["link/secret.md"]}');
+
+    const result = cli([...kuzu, "--namespace", "cli_export_symlink", "export", "obsidian", vault, "--force"]);
+
+    expect(result.out).toMatchObject({ removed: 0 });
+    expect(readFileSync(join(outside, "secret.md"), "utf8")).toBe("secret");
+  });
+
   it("keeps proto and nested source metadata keys in diff JSON", async () => {
     const namespace = "cli_diff_proto";
     const text = '{"__proto__":"literal","nested":[{"__proto__":{"kept":true},"sibling":"kept"}]}';
@@ -251,7 +304,7 @@ describe("built CLI against Kuzu", () => {
   });
 
   it("prints init, the version, and help, warning only about flags kuzu ignores", () => {
-    const ok = cli(["init"], { env: { HOME: join(dir, "home") } });
+    const ok = cli(["--store", "kuzu", "init"], { env: { HOME: join(dir, "home") } });
     expect(ok.code).toBe(0);
     expect(ok.out).toEqual({ ok: true, store: "kuzu", namespace: "default" });
     for (const flag of ["--version", "-V"]) {
@@ -433,8 +486,6 @@ describe("built CLI against Kuzu", () => {
       expect(res.code, args.join(" ")).toBe(2);
       expect(res.err).toContain(message);
     }
-    const strict = cli(["--schema-mode", "strict", "version"], { env: cleared });
-    expect([strict.code, strict.err]).toEqual([2, expect.stringContaining("schema_mode 'strict' needs a schema")]);
     expect(cli(["--level", "max", "--max-tier", "light", "version"], { env: cleared }).code).toBe(0);
     const llm = { SELFGRAPH_LLM_PROVIDER: "openai", SELFGRAPH_LLM_MODEL: "gpt-4o-mini" };
     for (const args of [
@@ -471,7 +522,7 @@ describe("built CLI against Kuzu", () => {
       [["relations"], "unknown command 'relations'"],
       [["query", "RETURN $a AS a, '$b' AS b"], "missing parameter $a"],
       [["maintenance", "decay", "--now", "soon"], "invalid now: 'soon' is not an ISO 8601 date or time"],
-      [["maintenance", "prune"], "prune needs min_relevance or older_than"],
+      [["maintenance", "prune"], "prune needs min_relevance, older_than, orphaned, or retired_before"],
       [["maintenance", "prune", "--older-than", "2999-01-01"], "older_than 2999-01-01T00:00:00Z is in the future"],
       [["schema", "export", "--to", "neo4j"], "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA"],
       [["--schema-mode", "strict", "entity", "list"], "schema_mode 'strict' needs a schema"],
@@ -499,7 +550,7 @@ describe("built CLI against Kuzu", () => {
   });
 
   it("reports unknown flags, missing arguments, and unknown commands with the Python CLI's coded error", () => {
-    const actions = "create, delete, evidence, find, get, list, merge, merges, unmerge, update";
+    const actions = "create, delete, evidence, find, get, list, merge, merges, retype, unmerge, update";
     for (const [args, message, command, field] of [
       [
         ["relation", "list", "--from-entity", "person:ann"],
@@ -514,6 +565,7 @@ describe("built CLI against Kuzu", () => {
       [["relation", "certify"], "the following arguments are required: id, --by", "relation certify"],
       [["check-answerable"], "the following arguments are required: question", "check-answerable"],
       [["code", "index"], "the following arguments are required: DIRECTORY", "code index"],
+      [["drop-namespace"], "the following arguments are required: --yes", "drop-namespace"],
       [["entity", "list", "--limit"], "expected one argument", "entity list", "limit"],
       [["entity", "create", "--name", "--type", "T"], "expected one argument", "entity create", "name"],
       [["relation", "list", "--", "extra"], "unexpected argument 'extra'", "relation list"],
@@ -811,7 +863,7 @@ describe("built CLI against Kuzu", () => {
     expect(sub("maintenance").description()).toBe("decay (score relevance), prune, or deduplicate relations");
     expect(option("entity", "list", "--name")).toBe("exact, case-sensitive match on the current name");
     expect(option("entity", "update", "--type")).toBe(
-      "change the type's case or spacing only (the type is part of the id)",
+      "change the type's case or spacing only; use entity retype for a new type",
     );
     expect(option("relation", "update", "--remove")).toContain("ignored if absent");
     expect(option("entity", "create", "--prop")).toContain("KEY=VALUE, VALUE parsed as JSON");
@@ -860,7 +912,7 @@ describe("CLI settings", () => {
   });
 
   it("resolves the store kind", () => {
-    expect(storeKind({ ...DEFAULT_SETTINGS })).toBe("kuzu");
+    expect(storeKind({ ...DEFAULT_SETTINGS })).toBe("sqlite");
     expect(storeKind({ ...DEFAULT_SETTINGS, uri: "bolt://x:1" })).toBe("hydradb");
     expect(storeKind({ ...DEFAULT_SETTINGS, store: "Neo4j", uri: "bolt://x:1" })).toBe("neo4j");
   });

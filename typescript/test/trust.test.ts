@@ -121,6 +121,83 @@ function suite(spec: StoreSpec): void {
     await expect(g.checkAnswerable("  ")).rejects.toThrow("question must be a non-empty string");
   });
 
+  it("does not report dates in a question as missing terms", async () => {
+    const g = await employment();
+    await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] });
+    for (const question of [
+      "where does Ann work in 2025",
+      "where did Ann work on March 3rd, 2024",
+      "where does Ann work",
+    ]) {
+      const report = await g.checkAnswerable(question);
+      expect([report.verdict, report.missing, report.terms.map((t) => t.term)]).toEqual([
+        "answerable",
+        [],
+        ["ann", "work"],
+      ]);
+    }
+    expect((await g.checkAnswerable("x", { terms: ["Ann", "2025"] })).missing).toEqual(["2025"]);
+    for (const [question, missing] of [
+      ["where does June work", ["june"]],
+      ["where does Jan work", ["jan"]],
+      ["who founded Sun", ["founded", "sun"]],
+      ["did Ann fly the Boeing 747", ["fly", "boeing", "747"]],
+      ["where does Ann work in June 2024", []],
+      ["where did Ann work on the 31st 2024", []],
+      ["where did Ann work on the 3rd of March", []],
+      ["where did Ann work in June of 2024", []],
+      ["where did Ann work on the 3rd of March 2024", []],
+      ["who founded Sun in 2024", ["founded", "sun"]],
+      ["does Ann use Windows 95 and 98", ["use", "windows", "95", "98"]],
+      ["did Ann work on Apollo 11 in 1969", ["apollo", "11"]],
+    ] as const) {
+      expect((await g.checkAnswerable(question)).missing, question).toEqual(missing);
+    }
+  });
+
+  it("matches names on whole tokens and relation terms near the named entities", () => {
+    const entities = [
+      entity("person:joanne", "Joanne Smith", "Person"),
+      entity("company:acme", "Acme", "Company"),
+      entity("person:tim", "Tim", "Person"),
+      entity("city:berlin", "Berlin", "City"),
+      entity("city:paris", "Paris", "City"),
+    ];
+    const relations = [
+      { ...relation("r1", "person:joanne", "company:acme"), type: "WORKS_AT" },
+      { ...relation("r2", "person:tim", "city:berlin"), type: "LIVES_IN" },
+      { ...relation("r3", "company:acme", "city:paris"), type: "BASED_IN" },
+    ];
+    const judge = (question: string, depth = 3) => {
+      const report = answerability(question, null, entities, relations, [], null, depth);
+      return [report.verdict, report.terms.map((t) => [t.term, t.status, t.matches])];
+    };
+    expect(judge("Where does Ann work?")).toEqual([
+      "partial",
+      [
+        ["ann", "missing", []],
+        ["work", "relation", ["WORKS_AT"]],
+      ],
+    ]);
+    expect(judge("Where does Smith live?")).toEqual([
+      "partial",
+      [
+        ["smith", "entity", ["person:joanne"]],
+        ["live", "missing", []],
+      ],
+    ]);
+    expect(judge("Where does Smith work?")[0]).toBe("answerable");
+    expect(judge("Where is Smith based?")[0]).toBe("answerable");
+    expect(judge("Where is Smith based?", 1)[0]).toBe("partial");
+    expect(judge("who lives here")).toEqual([
+      "partial",
+      [
+        ["lives", "relation", ["LIVES_IN"]],
+        ["here", "missing", []],
+      ],
+    ]);
+  });
+
   it("keeps definition terms scoped to their entity owners", () => {
     const schema = asSchema({
       entities: [
@@ -254,6 +331,31 @@ function suite(spec: StoreSpec): void {
     const missed = await g.checkAnswerable("question", { terms: ["B", "On", "who", "R"] });
     expect([missed.verdict, missed.missing]).toEqual(["not_answerable", ["B", "On", "who", "R"]]);
     expect((await g.checkAnswerable("A and it")).verdict).toBe("not_answerable");
+  });
+
+  it("agrees between check_answerable and retrieve on a multi-word synonym", async () => {
+    const cases = [
+      ["Condition", "heart attack", "Anemia", ["heart attacks", "attack heart", "attacks of the heart"]],
+      ["Person", "board member", "Ann", ["members of the board", "member board"]],
+    ] as const;
+    for (const [etype, synonym, name, named] of cases) {
+      const g = open({ schema: { entities: [{ name: etype, synonyms: [synonym] }] } });
+      const seed = (await g.entities.create(name, etype)).id;
+      const partial = synonym.split(" ").flatMap((word) => [word, word.slice(0, 4)]);
+      for (const question of [...named, ...partial]) {
+        const hit = (named as readonly string[]).includes(question);
+        const report = await g.checkAnswerable(question);
+        expect(report.verdict, question).toBe(hit ? "answerable" : "not_answerable");
+        expect(
+          (await g.retrieve(question)).seeds.map((s) => s.id),
+          question,
+        ).toEqual(hit ? [seed] : []);
+        const kinds = report.terms.map((t) => [t.status, t.matches]);
+        if (hit) expect(kinds, question).toEqual(kinds.map(() => ["type", [etype]]));
+      }
+      const report = await g.checkAnswerable(synonym, { terms: [synonym.split(" ")[0]] });
+      expect([report.verdict, report.terms[0].matches]).toEqual(["answerable", [etype]]);
+    }
   });
 
   it("lists hubs, marks lines through them, and can skip them", async () => {
@@ -582,6 +684,31 @@ function suite(spec: StoreSpec): void {
     });
     expect(changed.warnings.map((w) => w.code)).toEqual(["certified_dropped"]);
     expect((await g.relations.get(rel.id))!.certified_at).toBeNull();
+  });
+
+  it("warns when an update or delete removes a certified relation", async () => {
+    const g = await employment({ contradiction: "supersede" });
+    const acme = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2020)] })).relations[0]!;
+    await g.relations.certify(acme.id, { by: "hr" });
+    const globex = (await g.insert.facts({ relations: [worksAt("person:ann", "company:globex", 2022)] })).relations[0]!;
+    const updated = await g.relations.updateMany([
+      { id: acme.id, set_properties: { role: "cto" } },
+      { id: globex.id, set_properties: { role: "eng" } },
+    ]);
+    expect(updated.map((rel) => rel.warnings.map((w) => w.code))).toEqual([["certified_dropped"], []]);
+    expect(updated[0]!.is_current).toBe(false);
+    await g.relations.certify(globex.id, { by: "hr" });
+    const deleted = await g.relations.delete(globex.id);
+    expect(deleted.warnings.map((w) => [w.code, w.message])).toEqual([
+      ["certified_deleted", `relation ${globex.id} was certified, but this delete removed it`],
+    ]);
+    expect(deleted.restored_relations).toBe(1);
+    await g.relations.certify(acme.id, { by: "hr" });
+    const changed = await g.relations.update(acme.id, { set_properties: { role: "ceo" } });
+    expect(changed.warnings.map((w) => w.code)).toEqual(["certified_dropped"]);
+    await g.relations.certify(acme.id, { by: "hr" });
+    expect((await g.entities.delete("company:acme")).warnings.map((w) => w.code)).toEqual(["certified_deleted"]);
+    expect((await g.entities.delete("company:globex")).warnings).toEqual([]);
   });
 
   it("ignores support from a replaced version of another source", async () => {
@@ -942,6 +1069,13 @@ describe("trust rules without a store", () => {
 });
 
 describe("readiness of an unreachable store", () => {
+  it("exits the CLI with 1, after printing the report", () => {
+    const run = runCli(["--store", "neo4j", "--uri", "bolt://127.0.0.1:1", "readiness"], {
+      env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_AUTH: "neo4j:x" },
+    });
+    expect([run.code, (run.out as Readiness).reachable]).toEqual([1, false]);
+  });
+
   it("reports it instead of throwing", async () => {
     const g = new SelfGraph(new Neo4jStore("bolt://127.0.0.1:1", { auth: ["neo4j", "x"] }));
     const report = await g.readiness();
@@ -965,6 +1099,20 @@ describe("agent trust over the CLI and MCP", () => {
     runCli([...kuzu, ...args], { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } });
 
   beforeAll(buildCli);
+
+  it("exits readiness with 1 while the namespace is empty and 0 once it holds data", () => {
+    const ready = (...args: string[]) =>
+      runCli(["--store", "kuzu", "--uri", join(dir, "ready.kuzu"), ...args], {
+        env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
+      });
+    const empty = ready("readiness");
+    expect([empty.code, (empty.out as Readiness).ready]).toEqual([1, false]);
+    const facts = join(dir, "ready.json");
+    writeFileSync(facts, JSON.stringify({ entities: ENTITIES }));
+    expect(ready("insert", "facts", facts).code).toBe(0);
+    const full = ready("readiness");
+    expect([full.code, (full.out as Readiness).ready]).toEqual([0, true]);
+  });
 
   it("runs readiness, check-answerable, certify, Ossie export, hubs, replace-source, and the vault export", () => {
     const ontology = join(dir, "ann.json");

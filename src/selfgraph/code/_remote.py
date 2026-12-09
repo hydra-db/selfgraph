@@ -3,10 +3,11 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import signal
 import stat
 import subprocess
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
@@ -14,10 +15,12 @@ from urllib.parse import unquote, urlsplit
 from ..errors import ValidationError
 from ._files import MAX_ROOTS
 
-__all__ = ["remote_name", "checked_source", "prepared_roots"]
+__all__ = ["GIT_TIMEOUT", "remote_name", "checked_source", "prepared_roots"]
 
 _SCHEME = re.compile(r"^(?:https?|ssh|git)://", re.IGNORECASE)
 _HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir="]
+_LOW_SPEED = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"]
+GIT_TIMEOUT = 300.0
 
 
 def _git_env() -> dict[str, str]:
@@ -25,7 +28,35 @@ def _git_env() -> dict[str, str]:
 
     @return (dict[str, str]): the process environment with system and global config disabled.
     """
-    return {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    return {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _run_git(args: list[str], timeout: float) -> None:
+    """Run one git command with no terminal, killing it and every helper it started when it outlives the timeout.
+
+    @param args (list[str]): the git arguments.
+    @param timeout (float): the seconds git may run.
+    """
+    with subprocess.Popen(
+        ["git", *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=_git_env(),
+        start_new_session=True,
+    ) as process:
+        try:
+            code = process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            if hasattr(os, "killpg"):
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+            process.wait()
+            raise
+    if code:
+        raise subprocess.CalledProcessError(code, args)
 
 
 def _inside(path: str, base: str) -> bool:
@@ -107,11 +138,14 @@ def remote_name(root: str) -> str | None:
 
 
 @asynccontextmanager
-async def prepared_roots(roots: list[str], ref: str | None) -> AsyncIterator[tuple[list[str], dict[str, str]]]:
+async def prepared_roots(
+    roots: list[str], ref: str | None, timeout: float = GIT_TIMEOUT
+) -> AsyncIterator[tuple[list[str], dict[str, str]]]:
     """Fetch remote roots for one run and always remove them.
 
     @param roots (list[str]): local paths or git URLs.
     @param ref (str | None): a branch, tag or commit.
+    @param timeout (float): the seconds each git command may run.
     @return (AsyncIterator): checkout paths and their stable names.
     """
     if not roots or len(roots) > MAX_ROOTS:
@@ -138,14 +172,18 @@ async def prepared_roots(roots: list[str], ref: str | None) -> AsyncIterator[tup
                 for opts, args in (
                     (_HARDENING, ["init", "--quiet", path]),
                     (
-                        _HARDENING + transport,
+                        _HARDENING + transport + _LOW_SPEED,
                         ["-C", path, "fetch", "--quiet", "--depth", "1", "--", roots[index], ref or "HEAD"],
                     ),
                     (_HARDENING, ["-C", path, "checkout", "--quiet", "--detach", "FETCH_HEAD"]),
                 ):
-                    await asyncio.to_thread(
-                        subprocess.run, ["git", *opts, *args], check=True, capture_output=True, env=_git_env()
-                    )
+                    await asyncio.to_thread(_run_git, [*opts, *args], timeout)
+            except subprocess.TimeoutExpired:
+                raise ValidationError(
+                    f"cannot fetch remote code root: git did not finish within {timeout:g} seconds; check that the "
+                    "host is reachable and serves the repository",
+                    field="roots",
+                ) from None
             except (OSError, subprocess.CalledProcessError):
                 raise ValidationError(
                     "cannot fetch remote code root; install git and check the repository, ref, and git access",

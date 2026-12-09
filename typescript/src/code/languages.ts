@@ -74,6 +74,7 @@ export interface ModuleSpec {
   transitive?: boolean;
   includes?: boolean;
   version?: string;
+  stdlib?: string[];
 }
 
 export interface ResolveSpec {

@@ -247,3 +247,94 @@ def test_a_preference_update_waits_for_a_write_still_running_in_its_transaction_
 
     assert (updated.revision, updated.is_current, updated.strength) == (2, True, 0.9)
     assert [(v.revision, v.is_current) for v in run(g.preferences.versions(pref.id))] == [(2, True), (1, False)]
+
+
+def test_an_opposite_stance_supersedes_the_preference_and_creating_it_again_reasserts_it():
+    g = new_graph()
+    seed(g)
+    liked = run(g.preferences.create("person:soham", "database", "company:neo4j", event_time="2025-01-01"))
+    avoided = run(g.preferences.create("person:soham", "database", "company:neo4j", stance="disinterest"))
+    assert [w.code for w in avoided.warnings] == ["preference_superseded"]
+    assert liked.id in avoided.warnings[0].message and avoided.id in avoided.warnings[0].message
+    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [avoided.id]
+    assert run(g.preferences.get(liked.id)) is None
+    assert run(g.preferences.versions(liked.id))[0].invalidated_by == avoided.id
+    assert "avoids Neo4j" in run(g.retrieve("Soham")).context
+    assert "prefers Neo4j" not in run(g.retrieve("Soham")).context
+    assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2025-06-01")).context
+    with pytest.raises(ValidationError) as exc:
+        run(g.preferences.update(liked.id, strength=0.5))
+    assert exc.value.code == "preference_invalidated"
+    again = run(g.preferences.create("person:soham", "database", "company:neo4j"))
+    assert again.revision == 2 and [w.code for w in again.warnings] == ["preference_superseded"]
+    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [liked.id]
+    with pytest.raises(ConflictError):
+        run(g.preferences.create("person:soham", "database", "company:neo4j"))
+
+
+def test_a_new_value_for_a_preference_key_warns_and_keeps_both_current():
+    g = new_graph()
+    seed(g)
+    first = run(g.preferences.create("person:soham", "database", "company:neo4j"))
+    second = run(g.preferences.create("person:soham", "database", "company:hydradb"))
+    assert [w.code for w in second.warnings] == ["preference_value_changed"]
+    assert first.id in second.warnings[0].message
+    assert {p.id for p in run(g.preferences.list("person:soham")).items} == {first.id, second.id}
+    other = run(g.preferences.create("person:soham", "ide", "company:hydradb"))
+    avoided = run(g.preferences.create("person:soham", "database", "company:hydradb", stance="disinterest"))
+    assert other.warnings == [] and [w.code for w in avoided.warnings] == ["preference_superseded"]
+
+
+def test_an_insert_supersedes_an_opposite_stance_and_warns_once():
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    liked = run(g.insert.facts({"preferences": [pref]})).preferences[0]
+    flipped = {"preferences": [{**pref, "stance": "disinterest"}]}
+    result = run(g.insert.facts(flipped))
+    assert [w.code for w in result.warnings] == ["preference_superseded"]
+    assert run(g.preferences.list("person:soham")).items == [result.preferences[0]]
+    assert run(g.preferences.get(liked.id)) is None
+    assert run(g.insert.facts(flipped)).warnings == []
+
+
+def test_a_changed_insert_reasserts_a_superseded_preference_from_now_not_its_old_event_time():
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    run(g.insert.facts({"preferences": [{**pref, "event_time": "2025-01-01"}]}))
+    run(g.insert.facts({"preferences": [{**pref, "stance": "disinterest", "event_time": "2025-06-01"}]}))
+    again = run(g.insert.facts({"preferences": [{**pref, "strength": 0.9}]}))
+    assert [w.code for w in again.warnings] == ["preference_superseded"] and again.preferences[0].is_current
+    context = run(g.retrieve("Soham", as_of="2025-09-01")).context
+    assert "avoids Neo4j" in context and "prefers Neo4j" not in context
+
+
+def test_replays_write_no_preference_revisions_or_warnings_and_merges_keep_both_stances():
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    liked = {"preferences": [{**pref, "event_time": "2025-01-01"}]}
+    avoided = {"preferences": [{**pref, "stance": "disinterest", "event_time": "2025-06-01"}]}
+    run(g.insert.facts(liked))
+    newest = run(g.insert.facts(avoided)).preferences[0]
+    for _ in range(2):
+        stale = run(g.insert.facts(liked))
+        assert stale.warnings == [] and not stale.preferences[0].is_current
+        assert run(g.insert.facts(avoided)).warnings == []
+    assert run(g.preferences.list("person:soham")).items == [newest]
+    both = {"preferences": [{**pref, "key": "ide"}, {**pref, "key": "ide", "stance": "disinterest"}]}
+    for _ in range(3):
+        result = run(g.insert.facts(both))
+        assert result.warnings == []
+        assert [(p.stance, p.revision, p.is_current) for p in result.preferences] == [("disinterest", 1, True)]
+    aura = run(g.entities.create("Neo4j Aura", "Company")).id
+    chosen = run(g.preferences.create("person:soham", "editor", "company:neo4j"))
+    refused = run(g.preferences.create("person:soham", "editor", aura, stance="disinterest"))
+    merged = run(g.entities.merge("company:neo4j", aura))
+    assert [w.code for w in merged.warnings] == ["entity_merged"]
+    editor = [p for p in run(g.preferences.list("person:soham")).items if p.key == "editor"]
+    assert {p.stance for p in editor} == {"preference", "disinterest"}
+    run(g.entities.unmerge(merged.merges[0].id))
+    editor = [p for p in run(g.preferences.list("person:soham")).items if p.key == "editor"]
+    assert {p.id for p in editor} == {chosen.id, refused.id}

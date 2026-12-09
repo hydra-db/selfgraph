@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
 
 import { main } from "../src/cli.js";
-import { decisionId, preferenceId, relationId } from "../src/ids.js";
-import { ConflictError, type SelfGraph } from "../src/index.js";
+import { decisionId, embeddingId, preferenceId, relationId } from "../src/ids.js";
+import { ConflictError, NotFoundError, type SelfGraph } from "../src/index.js";
 import { ANN_AT_ACME, forEachStore, freshGraphs, SINGLE_EMPLOYER, tempKuzu, worksAt } from "./helpers.js";
 
 async function staffed(g: SelfGraph): Promise<string> {
@@ -22,6 +22,26 @@ async function staffed(g: SelfGraph): Promise<string> {
   await g.entities.create("Acme Corp", "Company", { id: "company:acme-corp" });
   await g.entities.merge("company:acme", "company:acme-corp");
   return first.id;
+}
+
+/**
+ * Read everything a retype could touch, so a full undo compares equal.
+ *
+ * @param g (SelfGraph): the graph.
+ * @return (Promise<unknown>): entities, merge records, relation versions with evidence, preferences, and decisions.
+ */
+async function state(g: SelfGraph): Promise<unknown> {
+  const entities = (await g.entities.list({ limit: 1000 })).items;
+  const relations = (await g.relations.list({ include_invalidated: true, limit: 1000 })).items;
+  return {
+    entities,
+    merges: await Promise.all(entities.map(async (e) => (await g.entities.merges(e.id)).items)),
+    relations: await Promise.all(
+      relations.map(async (r) => [await g.relations.versions(r.id), (await g.relations.evidence(r.id)).items]),
+    ),
+    preferences: (await g.preferences.list("person:ann")).items,
+    decisions: (await g.decisions.list()).items,
+  };
 }
 
 await forEachStore("maintenance.renameType", (spec) => {
@@ -106,6 +126,68 @@ await forEachStore("maintenance.renameType", (spec) => {
     expect((await g.maintenance.renameType("company", "Employer", { dry_run: false })).entities).toBe(0);
   });
 
+  it("retypes one entity with its history, and retyping back undoes it", async () => {
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    const first = await staffed(g);
+    const before = await state(g);
+    const done = await g.entities.retype("Company:Acme", "Employer");
+    expect(done).toMatchObject({
+      entity: { id: "employer:acme", type: "Employer" },
+      old_id: "company:acme",
+      old_type: "Company",
+      relations: 2,
+      preferences: 1,
+      decisions: 1,
+    });
+    expect(done.warnings.map((w) => w.code)).toEqual(["unknown_entity_type"]);
+    expect(await g.entities.get("company:acme")).toBeNull();
+    expect(await g.relations.get(first)).toBeNull();
+    expect(await g.entities.get("company:globex")).toMatchObject({ type: "Company" });
+    const moved = relationId("person:ann", "WORKS_AT", "employer:acme");
+    const versions = await g.relations.versions(moved, { newest_first: false });
+    expect(versions.map((v) => [v.revision, v.properties])).toEqual([
+      [1, {}],
+      [2, { role: "dev" }],
+    ]);
+    expect((await g.relations.evidence(moved)).items.map((e) => e.source_id)).toEqual(["s1"]);
+    expect(await g.relations.get("relation:own")).toMatchObject({
+      from_entity: "company:globex",
+      to_entity: "employer:acme",
+    });
+    expect((await g.preferences.list("person:ann")).items[0]!.about_entity).toBe("employer:acme");
+    expect((await g.decisions.get(decisionId("employer:acme", "Join")))!.steps[0]!.relation_id).toBe(moved);
+    const merged = (await g.entities.merges("employer:acme")).items.map((m) => m.absorbed_id);
+    expect(merged).toEqual(["company:acme-corp"]);
+    const back = await g.entities.retype(done.entity.id, done.old_type);
+    expect([back.entity.id, back.old_id, back.relations]).toEqual(["company:acme", "employer:acme", 2]);
+    expect(await state(g)).toEqual(before);
+    await g.entities.create("Globex", "Startup");
+    await expect(g.entities.retype("startup:globex", "Company")).rejects.toThrow(ConflictError);
+    expect(await g.entities.get("startup:globex")).not.toBeNull();
+    const missing = g.entities.retype("company:acmee", "Employer");
+    await expect(missing).rejects.toThrow(NotFoundError);
+    await expect(missing).rejects.toThrow(/did you mean 'company:acme'/);
+    await expect(g.entities.retype("company:acme", "Relation")).rejects.toThrow(/reserved/);
+    const vector = embeddingId("startup:initech");
+    const row = { id: vector, entity_id: "startup:initech", key: "k", vector: [1] };
+    await g.store.upsertNodes(g.namespace, "EntityEmbedding", [[vector, row]]);
+    expect((await g.entities.retype("startup:initech", "Company")).entity.id).toBe("company:initech");
+    expect(await g.store.getNode(g.namespace, "EntityEmbedding", vector)).toBeNull();
+  });
+
+  it.each([false, true])("unmerging after a retype retires the moved relation (rename %s)", async (rename) => {
+    const g = open({});
+    for (const name of ["acme", "acme-corp"]) await g.entities.create(name, "Company", { id: `company:${name}` });
+    await g.entities.create("Bob", "Person");
+    await g.relations.create("person:bob", "WORKS_AT", "company:acme-corp");
+    const [merge] = (await g.entities.merge("company:acme", "company:acme-corp")).merges;
+    if (rename) await g.maintenance.renameType("Company", "Org", { dry_run: false });
+    else await g.entities.retype("company:acme", "Org");
+    await g.entities.unmerge(merge!.id);
+    const current = (await g.relations.list({ limit: 100 })).items.map((r) => [r.from_entity, r.type, r.to_entity]);
+    expect(current).toEqual([["person:bob", "WORKS_AT", "company:acme-corp"]]);
+  });
+
   it("refuses conflicts, reserved and undeclared types, and keeps ids on a case change", async () => {
     const g = open({ schema: { entities: [{ name: "Person" }, { name: "Firm", aliases: ["Biz"] }] } });
     await g.entities.create("Acme", "Company");
@@ -135,8 +217,11 @@ it("renames a type on the CLI", async () => {
     expect(await main([...flags, "entity", "create", "--name", "Ann", "--type", "person"])).toBe(0);
     out.length = 0;
     expect(await main([...flags, "maintenance", "rename-type", "person", "Person", "--apply"])).toBe(0);
+    expect(JSON.parse(out.join(""))).toMatchObject({ dry_run: false, entities: 1, relations: 0, new: "Person" });
+    out.length = 0;
+    expect(await main([...flags, "entity", "retype", "person:ann", "City"])).toBe(0);
   } finally {
     write.mockRestore();
   }
-  expect(JSON.parse(out.join(""))).toMatchObject({ dry_run: false, entities: 1, relations: 0, new: "Person" });
+  expect(JSON.parse(out.join(""))).toMatchObject({ entity: { id: "city:ann" }, old_type: "Person", relations: 0 });
 });

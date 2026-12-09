@@ -10,4 +10,3 @@ Decisions update in place. Use `relations.versions(id)` or `preferences.versions
 to inspect history. A retired relation remains visible to historical reads.
 
 Read `references/writing.md` for contradiction retirement and source replacement.
-Run `examples/time.py` with an existing relation id to inspect its revisions.

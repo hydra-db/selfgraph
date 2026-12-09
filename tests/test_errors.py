@@ -1,17 +1,19 @@
 import ast
 import asyncio
 import errno
+import os
 import pathlib
 import re
 import socket
 import sys
 import types
+from datetime import datetime, timezone
 from decimal import InvalidOperation
 from typing import get_args
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from helpers import DriverError, FakeLLM, error_links, new_graph, run, unique_ns
+from helpers import DriverError, FakeLLM, error_links, new_graph, run, skip_without_cypher, unique_ns
 
 from selfgraph import (
     Extraction,
@@ -24,6 +26,7 @@ from selfgraph import (
     StoreError,
     TransientError,
     ValidationError,
+    runtime,
 )
 from selfgraph._install import plan_install
 from selfgraph._serde import decode_entity
@@ -129,6 +132,23 @@ def _without_kuzu(monkeypatch, path):
         return KuzuStore(path)
 
 
+def _kuzu_left_behind(monkeypatch, home):
+    """Build the default store in a folder whose only graph is its default Kuzu file.
+
+    @param monkeypatch (pytest.MonkeyPatch): the test's monkeypatch.
+    @param home (Path): an empty folder to use as the home folder.
+    @return (GraphStore): the store; raises StoreError first.
+    """
+    home.mkdir()
+    with monkeypatch.context() as patch:
+        patch.setenv("HOME", str(home))
+        patch.setenv("USERPROFILE", str(home))
+        patch.chdir(home)
+        os.makedirs(os.path.dirname(runtime._default_store_path()))
+        open(runtime._default_store_path(), "w").close()
+        return runtime._build_store(GraphSettings())
+
+
 def _old_kuzu(monkeypatch, path):
     """Open a KuzuStore while the importable kuzu package reports version 0.11.2.
 
@@ -232,7 +252,7 @@ def test_unsupported_hydradb_version_reaches_api_cli_and_mcp(monkeypatch, capsys
     assert caught.value.hint in err
 
     async def call():
-        await mcp_server.configure(settings_from_env())
+        await mcp_server.configure(settings_from_env(tools="all"))
         try:
             return await mcp_server.build_server().call_tool("get_schema", {})
         finally:
@@ -262,6 +282,7 @@ def test_every_code_is_documented_and_its_hint_is_the_first_paragraph_of_its_sec
     assert _warning_codes() <= WARNING_HINTS.keys()
 
 
+@skip_without_cypher
 def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     with monkeypatch.context() as hydra:
         _hydradb_server(hydra, "Neo4j/5.26.0 compatible - SlateDBGraph/0.4.0")
@@ -294,6 +315,8 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     )
     retired = run(gs.relations.list()).items[0].id
     run(gs.insert.facts({"relations": [{**WORKS_AT, "to_entity": "company:globex", "event_time": "2025-01-01"}]}))
+    liked = run(gs.preferences.create("person:ada", "employer", "company:acme")).id
+    run(gs.preferences.create("person:ada", "employer", "company:acme", stance="disinterest"))
     closed_graph = SelfGraph(store=HydraDBStore(CLOSED_PORT, auth="token"))
     run(closed_graph.close())
     closed_store = HydraDBStore(CLOSED_PORT, auth="token")
@@ -303,6 +326,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     denied = type("PostgresError", (Exception,), {"sqlstate": "42501"})("permission denied for table people")
     llm = LLMConfig(provider="openai", model="gpt-4o-mini")
     strict = {"schema": {"entities": [{"name": "Person"}]}, "schema_mode": "strict"}
+    bare = SelfGraph(store=g.store, namespace=unique_ns("bare"), schema_mode="strict")
     triggers = {
         "credential_in_project": lambda: plan_install(
             ["cursor"],
@@ -319,7 +343,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "invalid_setting": lambda: check_settings(GraphSettings(store="bogus")),
         "llm_required": lambda: check_settings(GraphSettings(level="max")),
         "embedder_required": lambda: SelfGraph(store=g.store, seeds="embeddings"),
-        "schema_required": lambda: check_settings(GraphSettings(schema_mode="strict")),
+        "schema_required": lambda: bare.entities.list(),
         "schema_violation": lambda: g.insert.facts({"entities": [{"name": "Bo", "type": "Robot"}]}, **strict),
         "immutable_identity": lambda: g.entities.update("person:ada", type="Robot"),
         "unknown_reference": lambda: g.relations.create("person:ada", "KNOWS", "person:nobody"),
@@ -332,14 +356,18 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
             }
         ),
         "relation_invalidated": lambda: gs.relations.certify(retired, by="test"),
+        "preference_invalidated": lambda: gs.preferences.update(liked, strength=0.5),
         "merge_reverted": lambda: g.entities.unmerge(merge_id),
         "invalid_cursor": lambda: g.entities.list(cursor="bogus"),
         "invalid_resolver_decision": lambda: g.insert.facts(
             {"entities": [{"name": "Cy", "type": "Person"}]}, resolver=_Resolver("person:nobody")
         ),
         "read_only_query": lambda: run_cypher("CREATE (n)"),
+        "remote_code_disabled": lambda: mcp_server.index_code(paths=["https://example.test/team/app.git"]),
         "cypher_query_limit": lambda: g.run_cypher("RETURN 1 // " + " " * 65_536),
+        "cypher_run_limit": lambda: g.run_cypher("UNWIND range(1, 2) AS i RETURN i", max_rows=1),
         "scan_too_large": lambda: g.maintenance.duplicate_entities(max_comparisons=1),
+        "delete_limit": lambda: g.maintenance.prune(older_than=datetime.now(timezone.utc), max_delete=0, dry_run=False),
         "missing_package": lambda: _without_kuzu(monkeypatch, str(tmp_path / "missing")),
         "outdated_package": lambda: _old_kuzu(monkeypatch, str(tmp_path / "old")),
         "not_found": lambda: g.entities.delete("person:nobody"),
@@ -362,6 +390,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "store_closed": lambda: SelfGraph(store=closed_store).entities.list(),
         "store_unreachable": lambda: SelfGraph(store=Neo4jStore(CLOSED_PORT, auth=("neo4j", "pw"))).entities.list(),
         "store_locked": lambda: _raise(_kuzu_error(RuntimeError("IO exception: Could not set lock on file : g"), "x")),
+        "store_migration_required": lambda: _kuzu_left_behind(monkeypatch, tmp_path / "left"),
         "store_auth_failed": lambda: _raise(no_token._error(DriverError("Neo.ClientError.Security.Unauthorized", ""))),
         "database_not_found": lambda: _raise(hydradb._error(DriverError("", "database does not exist"))),
         "wrong_engine": lambda: _raise(hydradb._error(DriverError("", "unsupported protocol version"))),
@@ -417,6 +446,9 @@ def test_an_error_carries_its_code_hint_retryability_and_both_docs_links():
         **error_links("not_found"),
     }
     assert [TransientError().retryable, StoreError().retryable] == [True, False]
+    guide, _, section = missing.agent_guide.partition("#")
+    assert pathlib.Path(guide).is_absolute() and section == "not_found"
+    assert f"#### `{section}`" in pathlib.Path(guide).read_text(encoding="utf-8")
 
 
 def test_a_missing_entity_names_the_namespace_and_the_closest_id_of_its_type():
@@ -465,7 +497,6 @@ def test_a_non_string_top_level_key_is_a_coded_error(facts):
     [
         ({"store": "bogus"}, "invalid_setting", "store"),
         ({"level": "max"}, "llm_required", None),
-        ({"schema_mode": "strict"}, "schema_required", None),
         ({"llm_timeout": "-1"}, "invalid_setting", "llm_timeout"),
     ],
 )
@@ -475,6 +506,7 @@ def test_settings_fail_with_a_narrow_code(settings, code, field):
     assert (exc.value.code, exc.value.to_dict().get("field")) == (code, field)
 
 
+@skip_without_cypher
 def test_query_failed_escapes_control_characters():
     assert escape_controls("a\x1b[2Jb\nc\td\x00\x7f\x85e") == "a\\x1b[2Jb\\nc\\td\\x00\\x7f\\x85e"
     assert escape_controls("a\u202eb") == "a\\u202eb"
@@ -513,7 +545,7 @@ def test_cypher_result_depth_is_a_coded_error(kind):
     [
         (
             "invalid_argument",
-            "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range; for times, use an ISO 8601 value such as `2024-01-02T03:04:05Z` within years 1 to 9999.",
+            "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.",
         ),
         (
             "unknown_key",

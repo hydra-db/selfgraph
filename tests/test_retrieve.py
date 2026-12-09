@@ -172,6 +172,17 @@ def test_retrieve_includes_source_passage():
     assert "bitemporal provenance ledger" in res.context
 
 
+def test_retrieve_quotes_a_passage_no_entity_reaches():
+    g = fresh_graph("retrieve")
+    memo = "Ann leads the team at Acme. The quarterly budget was cut by forty percent because revenue fell."
+    run(g.insert.text(memo, source_id="memo"))
+    run(g.insert.text("Bob plays chess in Paris.", source_id="other"))
+    found = run(g.retrieve("why was the budget cut", numbered=True))
+    assert found.seeds == []
+    assert found.reason is None
+    assert [(e.kind, e.text) for e in found.evidence] == [("passage", memo)]
+
+
 _NOTE_WORDS = [
     "zebra",
     "quartz",

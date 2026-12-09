@@ -10,6 +10,7 @@ from helpers import (
     cli,
     employment_graph,
     fresh_graph,
+    kuzu_main,
     mcp_session,
     run,
     utc,
@@ -119,6 +120,35 @@ def test_answerability_matches_terms_by_kind_and_judges_connectivity():
     assert (apart.verdict, apart.connected, apart.hub_only) == ("uncertain", False, [])
 
 
+def test_answerability_matches_names_on_whole_tokens_and_relations_near_the_named_entities():
+    entities = [
+        _entity("person:joanne", "Joanne Smith", "Person"),
+        _entity("company:acme", "Acme", "Company"),
+        _entity("person:tim", "Tim", "Person"),
+        _entity("city:berlin", "Berlin", "City"),
+        _entity("city:paris", "Paris", "City"),
+    ]
+    relations = [
+        _relation("r1", "person:joanne", "WORKS_AT", "company:acme"),
+        _relation("r2", "person:tim", "LIVES_IN", "city:berlin"),
+        _relation("r3", "company:acme", "BASED_IN", "city:paris"),
+    ]
+
+    def judge(question, depth=3):
+        report = answerability(question, None, entities, relations, [], None, depth)
+        return report.verdict, [(t.term, t.status, t.matches) for t in report.terms]
+
+    assert judge("Where does Ann work?") == ("partial", [("ann", "missing", []), ("work", "relation", ["WORKS_AT"])])
+    assert judge("Where does Smith live?") == (
+        "partial",
+        [("smith", "entity", ["person:joanne"]), ("live", "missing", [])],
+    )
+    assert judge("Where does Smith work?")[0] == "answerable"
+    assert judge("Where is Smith based?")[0] == "answerable"
+    assert judge("Where is Smith based?", depth=1)[0] == "partial"
+    assert judge("who lives here") == ("partial", [("lives", "relation", ["LIVES_IN"]), ("here", "missing", [])])
+
+
 def test_check_answerable_matches_explicit_stopword_and_single_char_entity_names_and_aliases():
     schema = Schema.model_validate(
         {
@@ -188,6 +218,30 @@ def test_check_answerable_reads_the_graph_now_and_as_of():
         run(g.check_answerable("  "))
 
 
+def test_check_answerable_does_not_report_dates_in_a_question_as_missing():
+    g = employment_graph("trust")
+    run(g.insert.facts({"relations": [works_at("acme", 2024)]}))
+    for question in ("where does Ann work in 2025", "where did Ann work on March 3rd, 2024", "where does Ann work"):
+        report = run(g.check_answerable(question))
+        assert (report.verdict, report.missing, [t.term for t in report.terms]) == ("answerable", [], ["ann", "work"])
+    assert run(g.check_answerable("x", terms=["Ann", "2025"])).missing == ["2025"]
+    for question, missing in (
+        ("where does June work", ["june"]),
+        ("where does Jan work", ["jan"]),
+        ("who founded Sun", ["founded", "sun"]),
+        ("did Ann fly the Boeing 747", ["fly", "boeing", "747"]),
+        ("where does Ann work in June 2024", []),
+        ("where did Ann work on the 31st 2024", []),
+        ("where did Ann work on the 3rd of March", []),
+        ("where did Ann work in June of 2024", []),
+        ("where did Ann work on the 3rd of March 2024", []),
+        ("who founded Sun in 2024", ["founded", "sun"]),
+        ("does Ann use Windows 95 and 98", ["use", "windows", "95", "98"]),
+        ("did Ann work on Apollo 11 in 1969", ["apollo", "11"]),
+    ):
+        assert run(g.check_answerable(question)).missing == missing, question
+
+
 def test_retrieve_lists_hubs_marks_lines_through_them_and_can_skip_them():
     g = fresh_graph("hubs")
     names = ["Ada", "Bo", *(f"Leaf{i}" for i in range(HUB_DEGREE))]
@@ -210,6 +264,25 @@ def test_retrieve_lists_hubs_marks_lines_through_them_and_can_skip_them():
     assert run(g.retrieve("Hub", k=1, depth=1)).context.count("(via hub)") == 0
     with pytest.raises(ValidationError, match="skip_hubs must be a boolean"):
         run(g.retrieve("Ada", skip_hubs="yes"))
+
+
+def test_check_answerable_and_retrieve_agree_on_a_multi_word_synonym():
+    cases = [
+        ("Condition", "heart attack", "Anemia", ["heart attacks", "attack heart", "attacks of the heart"]),
+        ("Person", "board member", "Ann", ["members of the board", "member board"]),
+    ]
+    for etype, synonym, name, named in cases:
+        g = fresh_graph("synonym", schema={"entities": [{"name": etype, "synonyms": [synonym]}]})
+        seed = run(g.entities.create(name, etype)).id
+        partial = [w for word in synonym.split() for w in (word, word[:4])]
+        for question in [*named, *partial]:
+            report, result = run(g.check_answerable(question)), run(g.retrieve(question))
+            assert report.verdict == ("answerable" if question in named else "not_answerable"), question
+            assert [s.id for s in result.seeds] == ([seed] if question in named else []), question
+            if question in named:
+                assert all(t.status == "type" and t.matches == [etype] for t in report.terms), question
+        report = run(g.check_answerable(synonym, terms=[synonym.split()[0]]))
+        assert report.verdict == "answerable" and report.terms[0].matches == [etype]
 
 
 def test_certified_relations_survive_supersede_and_lead_retrieval():
@@ -384,6 +457,22 @@ def test_readiness_reports_an_unreachable_store():
     assert (report.ready, report.reachable, report.store) == (False, False, "Neo4jStore")
     assert "127.0.0.1:1" in report.error
     run(g.close())
+
+
+def test_cli_readiness_exits_1_when_not_ready_or_unreachable(capsys, tmp_path, monkeypatch):
+    from selfgraph.cli import main
+
+    facts = tmp_path / "facts.json"
+    facts.write_text(json.dumps({"entities": [{"type": "Person", "name": "Ann"}]}))
+    assert kuzu_main(tmp_path, "readiness") == 1
+    assert json.loads(capsys.readouterr().out)["ready"] is False
+    assert kuzu_main(tmp_path, "insert", "facts", str(facts)) == 0
+    capsys.readouterr()
+    assert kuzu_main(tmp_path, "readiness") == 0
+    assert json.loads(capsys.readouterr().out)["ready"] is True
+    monkeypatch.setenv("SELFGRAPH_AUTH", "neo4j:x")
+    assert main(["--store", "neo4j", "--uri", "bolt://127.0.0.1:1", "readiness"]) == 1
+    assert json.loads(capsys.readouterr().out)["reachable"] is False
 
 
 def test_ossie_export_maps_types_properties_and_relations():
@@ -561,6 +650,33 @@ def test_a_write_that_changes_a_certified_relation_warns_it_dropped_the_mark():
     changed = run(g.insert.facts({"relations": [works_at("acme", 2024, properties={"role": "cto"})]}))
     assert [w.code for w in changed.warnings] == ["certified_dropped"]
     assert run(g.relations.get(rel.id)).certified_at is None
+
+
+def test_an_update_or_delete_of_a_certified_relation_warns_the_mark_is_gone():
+    g = employment_graph("cert-gone", contradiction="supersede")
+    acme = run(g.insert.facts({"relations": [works_at("acme", 2020)]})).relations[0]
+    run(g.relations.certify(acme.id, by="hr"))
+    globex = run(g.insert.facts({"relations": [works_at("globex", 2022)]})).relations[0]
+    updated = run(
+        g.relations.update_many(
+            [{"id": acme.id, "set_properties": {"role": "cto"}}, {"id": globex.id, "set_properties": {"role": "eng"}}]
+        )
+    )
+    assert [[w.code for w in rel.warnings] for rel in updated] == [["certified_dropped"], []]
+    assert not updated[0].is_current
+    run(g.relations.certify(globex.id, by="hr"))
+    deleted = run(g.relations.delete(globex.id))
+    assert [(w.code, w.message) for w in deleted.warnings] == [
+        ("certified_deleted", f"relation {globex.id} was certified, but this delete removed it")
+    ]
+    assert deleted.restored_relations == 1
+    run(g.relations.certify(acme.id, by="hr"))
+    assert [w.code for w in run(g.relations.update(acme.id, set_properties={"role": "ceo"})).warnings] == [
+        "certified_dropped"
+    ]
+    run(g.relations.certify(acme.id, by="hr"))
+    assert [w.code for w in run(g.entities.delete("company:acme")).warnings] == ["certified_deleted"]
+    assert run(g.entities.delete("company:globex")).warnings == []
 
 
 def test_replace_source_ignores_support_from_a_replaced_version_of_another_source():

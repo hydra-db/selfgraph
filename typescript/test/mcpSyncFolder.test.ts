@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,29 @@ type Synced = {
   sources: Array<{ source_id: string; status: string; source_diff: { retired: string[] } | null }>;
   warnings: Array<{ code: string; source_id: string; message: string }>;
 };
+
+it("sends each synced insert result as ids and counts unless full_result", async () => {
+  const root = join(dir, "ids");
+  mkdirSync(join(root, "notes"), { recursive: true });
+  writeFileSync(join(root, "notes", "a.md"), "Alice works at Acme.");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_ids") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+  type Reply = {
+    sources: Array<{ result: { entities: unknown[]; counts?: { entities: number }; truncated?: boolean } }>;
+  };
+  try {
+    const lean = ((await callTool("sync_folder", { directory: "notes" })).result as Reply).sources[0]!.result;
+    expect(lean.entities.length > 0 && lean.entities.every((e) => typeof e === "string")).toBe(true);
+    expect([lean.counts!.entities, lean.truncated]).toEqual([lean.entities.length, false]);
+    writeFileSync(join(root, "notes", "a.md"), "Bob works at Acme.");
+    const args = { directory: "notes", full_result: true };
+    const full = ((await callTool("sync_folder", args)).result as Reply).sources[0]!.result;
+    expect(full.entities.length > 0 && full.entities.every((e) => typeof e === "object")).toBe(true);
+    expect("counts" in full).toBe(false);
+  } finally {
+    cwd.mockRestore();
+  }
+});
 
 it("syncs a folder inside the MCP server's working directory", async () => {
   const root = join(dir, "project");
@@ -36,11 +59,16 @@ it("syncs a folder inside the MCP server's working directory", async () => {
       ["b.txt", "added"],
       ["inner.md", "added"],
     ]);
-    expect(first.warnings.slice(0, 2).map((w) => [w.code, w.source_id, w.message])).toEqual([
-      ["source_skipped", "empty.md", "empty.md was skipped: it is empty"],
+    expect(first.warnings.slice(0, 1).map((w) => [w.code, w.source_id, w.message])).toEqual([
       ["source_skipped", "outer.md", "outer.md was skipped: it leads outside the server's working directory"],
     ]);
     const args = { directory: "notes", globs: ["*.md"], remove_missing: true };
+    const narrowed = (await callTool("sync_folder", args)).result as Synced;
+    expect(narrowed.sources.map((s) => [s.source_id, s.status])).toEqual([
+      ["a.md", "unchanged"],
+      ["inner.md", "unchanged"],
+    ]);
+    rmSync(join(root, "notes", "b.txt"));
     const second = (await callTool("sync_folder", args)).result as Synced;
     expect(second.sources.map((s) => [s.source_id, s.status])).toEqual([
       ["a.md", "unchanged"],

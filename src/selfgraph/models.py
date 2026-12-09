@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    SecretStr,
     SerializerFunctionWrapHandler,
     StrictFloat,
     field_validator,
@@ -51,6 +52,7 @@ __all__ = [
     "DedupeGroup",
     "DedupeResult",
     "RenameTypeResult",
+    "RetypeResult",
     "MigrateAttributesResult",
     "DuplicateEntityGroup",
     "CypherResult",
@@ -99,6 +101,7 @@ __all__ = [
     "CodeNotice",
     "CodeIndexResult",
     "SourceVersion",
+    "Tombstone",
     "TermCoverage",
     "AnswerabilityReport",
     "LintIssue",
@@ -507,6 +510,9 @@ class Preference(BaseModel):
     event_time: datetime | None = None
     created_at: datetime
     is_current: bool
+    invalidated_at: datetime | None = None
+    invalidated_by: str | None = None
+    invalidated_known_at: datetime | None = None
 
 
 class DecisionStep(BaseModel):
@@ -574,6 +580,16 @@ class SourceVersion(BaseModel):
     created_at: datetime
 
 
+class Tombstone(BaseModel):
+    id: str
+    kind: Literal["entity", "relation"]
+    type: str
+    cause: Literal["delete", "prune", "dedupe"]
+    deleted_at: datetime
+    from_entity: str | None = None
+    to_entity: str | None = None
+
+
 TimelineChange = Literal[
     "entity_created",
     "relation_added",
@@ -588,6 +604,8 @@ TimelineChange = Literal[
     "entity_merged",
     "entity_unmerged",
     "source_version_added",
+    "entity_deleted",
+    "relation_deleted",
 ]
 TIMELINE_CHANGES: tuple[str, ...] = get_args(TimelineChange)
 
@@ -595,7 +613,7 @@ TIMELINE_CHANGES: tuple[str, ...] = get_args(TimelineChange)
 class TimelineEvent(BaseModel):
     at: datetime
     change: TimelineChange
-    record: Entity | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion
+    record: Entity | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone
 
 
 class GraphDiff(BaseModel):
@@ -614,7 +632,9 @@ class GraphDiff(BaseModel):
     entities_merged: list[MergeRecord] = Field(default_factory=list)
     entities_unmerged: list[MergeRecord] = Field(default_factory=list)
     source_versions_added: list[SourceVersion] = Field(default_factory=list)
-    limitations: list[str] = Field(default_factory=lambda: ["Deletes and entity edits are not visible."])
+    entities_deleted: list[Tombstone] = Field(default_factory=list)
+    relations_deleted: list[Tombstone] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=lambda: ["Entity edits are not visible."])
     next_cursor: str | None = None
 
     def timeline(self) -> list[TimelineEvent]:
@@ -641,7 +661,7 @@ class InsertResult(BaseModel):
     source_diff: SourceDiff | None = None
 
 
-SyncStatus = Literal["unchanged", "added", "updated", "removed"]
+SyncStatus = Literal["unchanged", "added", "updated", "removed", "failed"]
 
 
 class SyncedSource(BaseModel):
@@ -751,6 +771,7 @@ class PruneResult(_PlanResult):
     relation_ids: list[str] = Field(default_factory=list)
     certified: list[str] = Field(default_factory=list)
     merge_ids: list[str] = Field(default_factory=list)
+    retired_versions: dict[str, int] = Field(default_factory=dict)
     deleted: DeleteResult | None = None
     note: str | None = None
 
@@ -788,6 +809,16 @@ class RenameTypeResult(BaseModel):
     preferences: int = 0
     decisions: int = 0
     conflicts: list[str] = Field(default_factory=list)
+    warnings: list[InsertWarning] = Field(default_factory=list)
+
+
+class RetypeResult(BaseModel):
+    entity: Entity
+    old_id: str
+    old_type: str
+    relations: int = 0
+    preferences: int = 0
+    decisions: int = 0
     warnings: list[InsertWarning] = Field(default_factory=list)
 
 
@@ -1065,17 +1096,32 @@ def conflicting_prefix(provider: str, model: str, base_url: str | None) -> str |
     return prefix if known and _SAME_PROVIDER.get(own, own) != _SAME_PROVIDER.get(other, other) else None
 
 
+_SECRET_MASK = "**********"
+
+
 class LLMConfig(TopInputModel):
     input_label: ClassVar[str] = "llm config"
 
     provider: str
     model: str
-    api_key: str | None = None
+    api_key: SecretStr | None = None
     base_url: str | None = None
     temperature: float = 0.0
     max_retries: int = Field(default=3, ge=0)
     timeout: float | None = Field(default=LLM_TIMEOUT, gt=0)
     concurrency: int = Field(default=LLM_CONCURRENCY, ge=1)
+
+    @field_validator("api_key")
+    @classmethod
+    def _reject_masked_key(cls, value: SecretStr | None) -> SecretStr | None:
+        """Reject the mask a dumped config holds in place of the key.
+
+        @param value (SecretStr | None): the key.
+        @return (SecretStr | None): the key; raises ValueError when it is the mask.
+        """
+        if value is not None and value.get_secret_value() == _SECRET_MASK:
+            raise ValueError("the masked placeholder is not a key; pass the real key")
+        return value
 
     @model_validator(mode="after")
     def _validate_config(self) -> "LLMConfig":

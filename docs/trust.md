@@ -64,8 +64,18 @@ one term, and every other word is its own term.
 Stopwords and filler such as "where", "tell", and "me" are dropped, and so are the
 possessive and contraction endings `'s`, `n't`, `'ll`, `'re`, `'ve`, `'d`, and `'m`, in the
 question and in names and synonyms alike, so "Ann's" is the term `ann` and "Ann's Bakery"
-is one term; "won't" and "can't" stay whole. An agent can
-pass its own `terms` instead.
+is one term; "won't" and "can't" stay whole. Accents on Latin letters are dropped
+after stopwords, so `jose` matches `José` and `thé` stays a term. A date word that
+matches nothing is left out of `terms` and `missing`: a year from 1000 to 2999;
+an English month or weekday name or an ordinal such as `3rd` next to a year;
+and a month or weekday name next to an ordinal or a one or two digit number, or
+the other way round. In both cases `of` or `the` may sit between them. So "in
+2025", "in June 2024", "June of 2024", "on March 3rd, 2024" and "the 3rd of
+March" are left out, while "Where does June work?" still reports `june`, "Sun in 2024" keeps
+`sun`, and "Boeing 747", "Windows 95 and 98" and "Apollo 11 in 1969" keep their
+numbers. Numeric dates written with `-` or `/` (such as `2024-03-03`), quarter
+names such as `Q3`, and lists of days joined by "and" are not recognised as
+dates. An agent can pass its own `terms` instead, and each one is checked.
 
 Each term is matched, in order, against entity names and aliases, then entity
 types, then [definitions](ontology.md#terms), then relation types, then property
@@ -75,10 +85,17 @@ term. Schema types, definitions, and relation types match by name, alias, and
 graph holds something of that term: an entity of the type or a subtype, an
 entity of a definition's type, or a relation of the type. A term that only an
 unpopulated schema term matches is `schema_only` and counts as missing, so a
-schema alone never makes a question answerable. Matching is lexical,
-with the [retrieval seeding rules](retrieval.md#how-it-works): a word matches as
-a word, ignoring a plain plural ending, or as a substring when it has three or
-more letters. A [placeholder](inserting.md#references-to-entities-not-yet-inserted)
+schema alone never makes a question answerable. Matching is lexical. A name or
+alias matches on whole words, ignoring a plain plural ending, so "Ann" does not
+match "Joanne Smith". Types, definitions, relation types, and keys match with the
+[retrieval seeding rules](retrieval.md#how-it-works): a word matches as a word,
+ignoring a plain plural ending, or as a substring when it has three or more
+letters. A type's alias or synonym matches only a term with exactly its words,
+so the synonym `heart attack` covers "heart attacks" but not "heart" or "atta",
+as [synonym seeding](retrieval.md#seeding-tiers) does. When some term matches an entity, a relation type covers a term only
+when a walk of at most `depth` hops from a matched entity crosses a relation of
+that type, so "Where does Smith live?" stays `partial` when only Tim has a `LIVES_IN`.
+A [placeholder](inserting.md#references-to-entities-not-yet-inserted)
 never covers a term, since its name and type are read from its id, not given by a
 source. A path through one still connects the entities it links.
 
@@ -141,7 +158,7 @@ person reviewed. A certified relation:
   longer states it, with a `certified_kept` warning;
 - is kept by [prune](maintenance.md#prune), with the entities it connects,
   unless `include_certified` is set;
-- holds its group back from [dedupe_relations](maintenance.md#dedupe-relations),
+- holds its group back from [dedupe_relations](maintenance.md#dedupe_relations),
   which lists the group in `certified` and leaves it alone;
 - blocks an [unmerge](resolution.md) that would move it to other endpoints
   until it is uncertified;
@@ -158,8 +175,10 @@ replaces the mark. Each mark is kept in the version's `certifications`, as
 [`known_at`](retrieval.md#as-the-graph-knew-it) read shows the mark in force then.
 
 The mark belongs to the version: a change to its properties or event time
-writes a new revision that starts uncertified, and an insert that does so warns
-`certified_dropped`. Under `supersede`, that revision is ranked again at its
+writes a new revision that starts uncertified, and an insert or
+`relations.update` that does so warns `certified_dropped`. Deleting a certified
+relation, directly or with one of its endpoint entities, warns
+`certified_deleted` in the delete result. Under `supersede`, that revision is ranked again at its
 `max_count` endpoints, by an insert or by `relations.update`, so a relation the
 mark had kept current is retired when newer facts fill the endpoint. Restating
 the same fact, or adding evidence, keeps the mark. Only a current relation can

@@ -7,7 +7,7 @@ import { forEachStore, freshGraphs, uniqueNs } from "./helpers.js";
 await forEachStore("Cypher results", (spec) => {
   const fresh = freshGraphs(spec, "cypher_results");
 
-  it.skipIf(spec.name === "kuzu" || spec.name === "hydradb")("decodes path properties", async () => {
+  it.skipIf(["kuzu", "hydradb", "sqlite"].includes(spec.name))("decodes path properties", async () => {
     const g = fresh();
     const ns = g.namespace;
     await g.runCypher(

@@ -5,6 +5,7 @@ import contextlib
 import math
 import re
 import threading
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -60,7 +61,7 @@ from .models import (
     UnmergeResult,
 )
 from .protocols import LLMClient
-from .retrieval import _fold, _tokens
+from .retrieval import _fold, _name_tokens
 from .schema import Schema, _entity_index, _lineage, _require_mode, canonical_entity_type
 
 __all__ = [
@@ -86,6 +87,7 @@ _MAX_QUESTIONS = 3
 _ALIAS_CONFIDENCE = 0.95
 _PREFIX_LIMIT = 4
 _PREFIX_SCALE = 0.1
+_SCORE_SLACK = 1e-9
 _GENERATIONAL = frozenset({"jr", "sr", "ii", "iii", "iv"})
 _DUPLICATE_REASONS = ("external_id", "alias", "similarity")
 _DIGITS = re.compile(f"[{DECIMAL_CLASS}]+")
@@ -93,6 +95,7 @@ _NUMBERS = re.compile(f"[{DECIMAL_CLASS}]+[{LETTER_CLASS}]*")
 _SYMBOL_WORDS = frozenset(word.strip() for _, word in _ids._SYMBOL_WORDS)
 _SCAN_SLOTS = threading.BoundedSemaphore(2)
 _SCAN_POLL_S = 0.05
+_Surface = tuple[str, Counter[str], frozenset[tuple[str, int]], frozenset[str]]
 _LLM_SYSTEM = (
     "You decide whether two mentions name the same real-world entity. Answer same=true only when you are "
     "confident they are the same entity; different entities with similar names are not the same."
@@ -166,10 +169,8 @@ def token_jaccard(a: str, b: str) -> float:
     @param b (str): the second text.
     @return (float): the overlap in [0, 1], 0 when either side has no tokens.
     """
-    ta, tb = _tokens(_ids._spell_symbols(a)), _tokens(_ids._spell_symbols(b))
-    if not ta or not tb:
-        return 0.0
-    return len(ta & tb) / len(ta | tb)
+    ta, tb = _surface(a)[3], _surface(b)[3]
+    return len(ta & tb) / len(ta | tb) if ta and tb else 0.0
 
 
 def name_similarity(a: str, b: str) -> float:
@@ -179,7 +180,37 @@ def name_similarity(a: str, b: str) -> float:
     @param b (str): the second name.
     @return (float): the similarity in [0, 1].
     """
-    return max(jaro_winkler(_fold(a.strip()), _fold(b.strip())), token_jaccard(a, b))
+    return _scored(_surface(a), _surface(b), 0.0)
+
+
+@lru_cache(maxsize=1 << 16)
+def _surface(name: str) -> _Surface:
+    """The folded form, character counts, and content tokens of a name, cached since similarity compares each often.
+
+    @param name (str): the name or alias.
+    @return (_Surface): the stripped folded form, the count of each of its code points, each code point with its
+        occurrence number, and the casefolded content tokens with + and # spelled out as words.
+    """
+    folded = _fold(name.strip())
+    counts = Counter(folded)
+    held = frozenset((char, nth) for char, n in counts.items() for nth in range(1, n + 1))
+    return folded, counts, held, frozenset(_name_tokens(_ids._spell_symbols(name)))
+
+
+def _scored(a: _Surface, b: _Surface, floor: float) -> float:
+    """Score two names as name_similarity does, skipping Jaro-Winkler when too few characters are shared to reach floor.
+
+    @param a (_Surface): the first name's surface (see _surface).
+    @param b (_Surface): the second name's surface.
+    @param floor (float): the similarity that matters; a pair that cannot reach it may score lower than its similarity.
+    @return (float): the similarity, exact whenever it reaches the floor.
+    """
+    (fa, _, ha, ta), (fb, _, hb, tb) = a, b
+    jaccard = len(ta & tb) / len(ta | tb) if ta and tb else 0.0
+    need = 0 if fa == fb else _overlap_needed(len(fa), len(fb), floor)
+    if need is None or len(ha & hb) < need:
+        return jaccard
+    return max(jaro_winkler(fa, fb), jaccard)
 
 
 def _words(name: str) -> list[str]:
@@ -338,6 +369,7 @@ class DefaultResolver:
         ctype = _ops._clean_text(candidate.type)
         ckey = _ops.entity_type_key(ctype)
         forms = _forms(candidate)
+        names = (candidate.name, *candidate.aliases)
         derived: list[str] = []
 
         def cid() -> str:
@@ -360,31 +392,58 @@ class DefaultResolver:
                 return 1.0, "external_id"
             if not forms.isdisjoint(_forms(ent)):
                 return _ALIAS_CONFIDENCE, "alias"
-            if self.fuzzy and ekey == ckey and not distinct_names(candidate.name, ent.name, self.threshold):
-                similarity = name_similarity(candidate.name, ent.name)
+            if self.fuzzy and ekey == ckey:
+                similarity = self._similarity(names, (ent.name, *ent.aliases))
                 if similarity >= self.threshold:
                     return similarity, "similarity"
             return None
 
         return score
 
+    def _similarity(self, names: Sequence[str], others: Sequence[str]) -> float:
+        """Score the closest pair of surface forms that no distinguishing token keeps apart.
+
+        @param names (Sequence[str]): the candidate's name and aliases.
+        @param others (Sequence[str]): the existing entity's name and aliases.
+        @return (float): the highest similarity of a pair that may merge, 0 when none may.
+        """
+        theirs = [(b, _surface(b)) for b in others]
+        best = 0.0
+        for a in names:
+            mine = _surface(a)
+            for b, surface in theirs:
+                sim = _scored(mine, surface, self.threshold)
+                if sim > best and sim >= self.threshold and not distinct_names(a, b, self.threshold):
+                    best = sim
+        return best
+
+    def matches(self, candidate: EntityInput, existing: Sequence[Entity]) -> list[tuple[float, str, str]]:
+        """Score every entity a signal ties to the candidate: highest confidence first, ties to the smallest id.
+
+        @param candidate (EntityInput): the candidate entity.
+        @param existing (Sequence[Entity]): the type-compatible entities it may merge into.
+        @return (list[tuple[float, str, str]]): the confidence, id, and reason of each match.
+        """
+        score = self._scorer(candidate)
+        scored = ((score(ent), ent.id) for ent in existing)
+        return sorted(((s[0], eid, s[1]) for s, eid in scored if s is not None), key=lambda b: (-b[0], b[1]))
+
     def decide(self, candidate: EntityInput, existing: Sequence[Entity]) -> ResolutionDecision:
         """Pick the merge target: highest confidence, ties to the lexicographically smallest id.
 
         Signal 3 (alias) matches any candidate surface form (name or alias) against any target surface form, so a
         candidate alias equal to two entities' names or aliases ties at the alias confidence and the smallest id wins.
+        A fuzzy similarity compares every surface form of both sides too.
 
         @param candidate (EntityInput): the candidate entity.
         @param existing (Sequence[Entity]): the type-compatible entities it may merge into.
         @return (ResolutionDecision): the decision, with target_id None when nothing matches.
         """
-        score = self._scorer(candidate)
-        scored = ((score(ent), ent.id) for ent in existing)
-        found = ((s[0], eid, s[1]) for s, eid in scored if s is not None)
-        best = min(found, key=lambda b: (-b[0], b[1]), default=None)
-        if best is None:
+        found = self.matches(candidate, existing)
+        if not found:
             return _no_match()
-        return ResolutionDecision(target_id=best[1], confidence=best[0], reason=best[2])
+        confidence, target, reason = found[0]
+        return ResolutionDecision(target_id=target, confidence=confidence, reason=reason)
 
 
 def _lookup_score(name: str, form: str, ent: Entity, fuzzy: bool) -> tuple[float, str] | None:
@@ -454,8 +513,7 @@ async def find_entities(
         if lookup is not None and not fuzzy:
             yield await lookup(ns, [index])
             return
-        fetch = partial(runner.match_nodes, ns, L_ENTITY, equals={}, skip=0)
-        async for rows in _ops._keyset(lambda after, limit, fetch=fetch: fetch(limit=limit, id_gt=after)):
+        async for rows in _ops.scan_nodes(runner, ns, L_ENTITY):
             yield rows
 
     found: list[EntityMatch] = []
@@ -513,8 +571,8 @@ async def duplicate_entities(
     @param type (str | None): only entities whose type may merge with this cleaned type, or None for every type.
     @param limit (int): the most groups to return.
     @param schema (Schema | None): the active schema, for type compatibility.
-    @param max_comparisons (int | None): the most same-type pairs the similarity pass may compare, or None for no
-        bound.
+    @param max_comparisons (int | None): the most same-type name and alias pairs the similarity pass may compare, or
+        None for no bound.
     @return (list[DuplicateEntityGroup]): the groups, highest confidence first, then by id.
     """
     while not _SCAN_SLOTS.acquire(blocking=False):
@@ -522,8 +580,7 @@ async def duplicate_entities(
     try:
         wanted = None if type is None else compatible_types(type, schema)
         buckets: dict[str, list[Entity]] = {}
-        fetch = partial(runner.match_nodes, ns, L_ENTITY, equals={}, skip=0)
-        async for rows in _ops._keyset(lambda after, size: fetch(limit=size, id_gt=after)):
+        async for rows in _ops.scan_nodes(runner, ns, L_ENTITY):
             for ent in map(decode_entity, rows):
                 tkey = _ops.entity_type_key(ent.type)
                 if ent.placeholder or (wanted is not None and tkey not in wanted):
@@ -532,12 +589,14 @@ async def duplicate_entities(
                     buckets.setdefault(key, []).append(ent)
         if max_comparisons is not None:
             typed = [bucket for key, bucket in buckets.items() if key.startswith("type:")]
-            pairs = sum(len(bucket) * (len(bucket) - 1) // 2 for bucket in typed)
+            sizes = [[1 + len(ent.aliases) for ent in bucket] for bucket in typed]
+            pairs = sum((sum(names) ** 2 - sum(n * n for n in names)) // 2 for names in sizes)
             if pairs > max_comparisons:
                 largest = max(typed, key=len)
                 raise ValidationError(
-                    f"duplicate_entities would compare {pairs} same-type entity pairs, more than max_comparisons "
-                    f"{max_comparisons}; the largest type {largest[0].type!r} has {len(largest)} entities",
+                    f"duplicate_entities would compare {pairs} same-type name and alias pairs, more than "
+                    f"max_comparisons {max_comparisons}; the largest type {largest[0].type!r} has "
+                    f"{len(largest)} entities",
                     code="scan_too_large",
                     field="max_comparisons",
                 )
@@ -843,6 +902,7 @@ class Resolution:
     via: dict[str, dict[str, None]] = field(default_factory=dict)
     entity_via: dict[str, dict[str, None]] = field(default_factory=dict)
     held: list[tuple[MergeRewrite, list[EvidenceInput]]] = field(default_factory=list)
+    bridges: list[tuple[str, str, str, float, str]] = field(default_factory=list)
 
     def statements(self, rel: RelationInput) -> list[str]:
         """The statements behind one resolved relation, for the evidence it records (see _ops.evidence_via).
@@ -962,6 +1022,155 @@ def _reject_external_id_clash(eid: str, index: int, clash: tuple[str, str, str])
     )
 
 
+@lru_cache(maxsize=1 << 12)
+def _overlap_needed(la: int, lb: int, floor: float) -> int | None:
+    """The fewest shared characters two folded names of these lengths need for Jaro-Winkler to reach the floor.
+
+    The bound takes no transpositions and the longest prefix bonus, so a pair sharing fewer characters scores below it.
+
+    @param la (int): the first name's length in code points.
+    @param lb (int): the second name's length in code points.
+    @param floor (float): the similarity to reach.
+    @return (int | None): the shared character count, or None when no pair of these lengths can reach the floor.
+    """
+    bonus = min(_PREFIX_LIMIT, la, lb) * _PREFIX_SCALE
+    for shared in range(1, min(la, lb) + 1):
+        jaro = (shared / la + shared / lb + 1) / 3
+        if jaro + bonus * (1 - jaro) >= floor - _SCORE_SLACK:
+            return shared
+    return None
+
+
+def _shortlist_floor(resolver: EntityResolver) -> float | None:
+    """The lowest name similarity a built-in resolver acts on, so only entities that can reach it are offered.
+
+    @param resolver (EntityResolver): the resolver.
+    @return (float | None): the floor, infinity when it never scores similarity, or None for a resolver of the
+        caller's own, which is offered every compatible entity.
+    """
+    if type(resolver) is LLMResolver:
+        return resolver.band[0]
+    if type(resolver) is DefaultResolver:
+        return resolver.threshold if resolver.fuzzy else math.inf
+    return None
+
+
+class _Offers:
+    def __init__(self, key: Callable[[str], str]) -> None:
+        """Index the stored and batch entities a candidate may merge into, by type, match key, word, and character.
+
+        @param key (Callable[[str], str]): the batch's cached entity type key.
+        """
+        self._key = key
+        self.entities: dict[str, Entity] = {}
+        self._types: dict[str, str] = {}
+        self._pooled: set[str] = set()
+        self._order: dict[str, int] = {}
+        self._by_type: dict[str, list[str]] = {}
+        self._by_key: dict[str, set[str]] = {}
+        self._by_word: dict[tuple[str, str], set[str]] = {}
+        self._by_char: dict[tuple[str, int, str, int], set[tuple[str, str]]] = {}
+        self._lengths: dict[str, set[int]] = {}
+        self._counts: dict[tuple[str, str], Counter[str]] = {}
+
+    def add(self, ent: Entity, *, pooled: bool = False) -> None:
+        """Index an entity, or index it again under the aliases and external ids a fold added to it.
+
+        @param ent (Entity): the entity.
+        @param pooled (bool): it is stored rather than earlier in the batch; read only on its first add.
+        @return (None): nothing.
+        """
+        for match in match_keys(ent.name, ent.aliases, ent.external_ids):
+            self._by_key.setdefault(match, set()).add(ent.id)
+        if ent.id not in self.entities:
+            self.entities[ent.id] = ent
+            self._types[ent.id] = self._key(ent.type)
+            self._order[ent.id] = len(self._order)
+            if pooled:
+                self._pooled.add(ent.id)
+            self._by_type.setdefault(self._types[ent.id], []).append(ent.id)
+        tkey = self._types[ent.id]
+        for surface in (ent.name, *ent.aliases):
+            if (ent.id, surface) in self._counts:
+                continue
+            _, counts, _, words = _surface(surface)
+            for word in words:
+                self._by_word.setdefault((tkey, word), set()).add(ent.id)
+            self._counts[(ent.id, surface)] = counts
+            length = counts.total()
+            self._lengths.setdefault(tkey, set()).add(length)
+            for char, n in counts.items() or [("", 1)]:
+                for nth in range(1, n + 1):
+                    self._by_char.setdefault((tkey, length, char, nth), set()).add((ent.id, surface))
+
+    def _similar(self, name: str, tkey: str, floor: float) -> set[str]:
+        """The entities of one type whose name or an alias can reach the floor in similarity to a name.
+
+        Token Jaccard needs a shared word, and Jaro-Winkler needs enough shared characters (see _overlap_needed), so
+        an entity with neither is left out.
+
+        @param name (str): the candidate's name.
+        @param tkey (str): the type key.
+        @param floor (float): the similarity to reach.
+        @return (set[str]): the entity ids, a superset of those that reach the floor.
+        """
+        if floor > 1:
+            return set()
+        if floor <= 0:
+            return set(self._by_type.get(tkey, ()))
+        _, counts, _, words = _surface(name)
+        out = set().union(*(self._by_word.get((tkey, w), ()) for w in words))
+        length = counts.total()
+        if not length:
+            return out | {eid for eid, _ in self._by_char.get((tkey, 0, "", 1), ())}
+        held = [(char, nth) for char, n in counts.items() for nth in range(1, n + 1)]
+        for other in self._lengths.get(tkey, ()):
+            need = _overlap_needed(length, other, floor) if other else None
+            if need is None:
+                continue
+            postings = [self._by_char.get((tkey, other, *tok), set()) for tok in held]
+            seen: set[tuple[str, str]] = set()
+            for posting in sorted(postings, key=len)[: length - need + 1]:
+                for surface in posting - seen:
+                    seen.add(surface)
+                    if sum(min(n, self._counts[surface][c]) for c, n in counts.items()) >= need:
+                        out.add(surface[0])
+        return out
+
+    def offer(
+        self, ent: EntityInput, compatible: set[str], fallback: bool, within: bool, floor: float | None
+    ) -> list[Entity]:
+        """The entities offered to the resolver for one candidate: stored ones in id order, then batch ones.
+
+        A built-in resolver gets only the entities that share a match key with the candidate or whose name can reach
+        its similarity floor, the only ones it can choose; a resolver of the caller's own gets every compatible one.
+
+        @param ent (EntityInput): the candidate.
+        @param compatible (set[str]): the type keys it may merge with.
+        @param fallback (bool): it has the fallback type, so a surface match of any type is offered too.
+        @param within (bool): batch entities of a compatible type are offered.
+        @param floor (float | None): the resolver's similarity floor, or None to offer every compatible entity.
+        @return (list[Entity]): the offered entities.
+        """
+        ids = set().union(*(self._by_key.get(k, ()) for k in match_keys(ent.name, ent.aliases, ent.external_ids)))
+        if floor is None:
+            for tkey in compatible:
+                ids.update(self._by_type.get(tkey, ()))
+        else:
+            for name in (ent.name, *ent.aliases):
+                ids |= self._similar(name, self._key(ent.type), floor)
+
+        def eligible(eid: str) -> bool:
+            e, tkey = self.entities[eid], self._types[eid]
+            if eid in self._pooled:
+                return tkey in compatible or (fallback and _surface_match(ent, e))
+            return (tkey in compatible and within) or (fallback and tkey not in compatible and _surface_match(ent, e))
+
+        pooled = sorted(i for i in ids if i in self._pooled)
+        batch = sorted((i for i in ids if i not in self._pooled), key=self._order.__getitem__)
+        return [self.entities[i] for i in (*pooled, *batch) if eligible(i)]
+
+
 async def plan_resolution(
     runner: Any, ns: str, facts: Extraction, resolver: EntityResolver, schema: Schema | None, created_at: datetime
 ) -> Resolution:
@@ -978,6 +1187,8 @@ async def plan_resolution(
     @param created_at (datetime): the insert time.
     @return (Resolution): the rewritten facts, the merges it carries, and merge_self_loop warnings.
     """
+    key = lru_cache(maxsize=None)(_ops.entity_type_key)
+    compatible_of = lru_cache(maxsize=None)(partial(compatible_types, schema=schema))
     keyed = []
     for ent in facts.entities:
         etype, ename = _ops._clean_text(ent.type), _ops._clean_text(ent.name)
@@ -994,9 +1205,9 @@ async def plan_resolution(
         return Resolution(facts)
     wanted: set[str] = set()
     for etype in candidate_types:
-        wanted |= compatible_types(etype, schema)
+        wanted |= compatible_of(etype)
     fallback_forms = frozenset().union(
-        *(_forms(ent) for ent, _, etype, _ in keyed if _ops.entity_type_key(etype) == _FALLBACK_KEY and ent.id is None)
+        *(_forms(ent) for ent, _, etype, _ in keyed if key(etype) == _FALLBACK_KEY and ent.id is None)
     )
     named = {eid for _, eid, _, _ in keyed}
 
@@ -1005,7 +1216,7 @@ async def plan_resolution(
             return True
         if props.get("placeholder"):
             return False
-        if _ops.entity_type_key(props["type"]) in wanted:
+        if key(props["type"]) in wanted:
             return True
         return not fallback_forms.isdisjoint(_folded_forms(props["name"], tuple(props.get("aliases") or ())))
 
@@ -1016,22 +1227,27 @@ async def plan_resolution(
             keys = frozenset().union(*(match_keys(ent.name, ent.aliases, ent.external_ids) for ent in new))
             yield [*found.values(), *await lookup(ns, keys)]
             return
-        fetch = partial(runner.match_nodes, ns, L_ENTITY, equals={}, skip=0)
-        async for rows in _ops._keyset(lambda after, limit, fetch=fetch: fetch(limit=limit, id_gt=after)):
+        async for rows in _ops.scan_nodes(runner, ns, L_ENTITY):
             yield rows
 
     pool: dict[str, Entity] = {}
     async for rows in candidates():
         for ent in map(decode_entity, filter(keep, rows)):
             pool[ent.id] = ent
+    offers = _Offers(key)
+    for ent in pool.values():
+        offers.add(ent, pooled=True)
+    floor = _shortlist_floor(resolver)
 
     within = bool(getattr(resolver, "within_batch", True))
+    linking = isinstance(resolver, DefaultResolver) and resolver.fuzzy
+    bridges: list[tuple[str, str, str, float, str]] = []
     batch: dict[str, Entity] = {}
     mapping: dict[str, str] = {}
     merges: dict[str, _Merge] = {}
     entities: list[EntityInput] = list(facts.entities)
     redirected: dict[int, str] = {}
-    for i in sorted(range(len(keyed)), key=lambda i: _ops.entity_type_key(keyed[i][2]) == _FALLBACK_KEY):
+    for i in sorted(range(len(keyed)), key=lambda i: key(keyed[i][2]) == _FALLBACK_KEY):
         ent, eid, etype, ename = keyed[i]
         if eid in mapping:
             merge = merges[eid]
@@ -1040,6 +1256,7 @@ async def plan_resolution(
             if clash is not None:
                 _reject_external_id_clash(eid, i, clash)
             merge.note(_absorb_into(target, ent, ename))
+            offers.add(target)
             merge.candidate = _fold_absorbed(merge.candidate, ent)
             entities[i] = _redirect(ent, target)
             redirected[i] = _ids.entity_merge_id(target.id, eid)
@@ -1051,23 +1268,12 @@ async def plan_resolution(
                 if clash is not None:
                     _reject_external_id_clash(eid, i, clash)
                 _absorb_into(view, ent, ename, merge=False)
+                offers.add(view)
             elif ent.id is not None and eid not in stored:
                 batch[eid] = _view(ent, eid, etype, ename, created_at)
+                offers.add(batch[eid])
             continue
-        fallback = _ops.entity_type_key(etype) == _FALLBACK_KEY
-        compatible = compatible_types(etype, schema)
-        offered = [
-            e
-            for e in pool.values()
-            if _ops.entity_type_key(e.type) in compatible or (fallback and _surface_match(ent, e))
-        ]
-        existing = sorted(offered, key=lambda e: e.id)
-        existing += [
-            e
-            for e in batch.values()
-            if (_ops.entity_type_key(e.type) in compatible and within)
-            or (fallback and _ops.entity_type_key(e.type) not in compatible and _surface_match(ent, e))
-        ]
+        existing = offers.offer(ent, compatible_of(etype), key(etype) == _FALLBACK_KEY, within, floor)
         decision = await resolver.resolve(ent, existing)
         if not isinstance(decision, ResolutionDecision):
             raise ValidationError(
@@ -1076,6 +1282,7 @@ async def plan_resolution(
             )
         if decision.target_id is None:
             batch[eid] = _view(ent, eid, etype, ename, created_at)
+            offers.add(batch[eid])
             continue
         for name in ("confidence", "reason"):
             if getattr(decision, name) is None:
@@ -1091,9 +1298,16 @@ async def plan_resolution(
                 "which is not one of the compatible entities it was offered",
                 code="invalid_resolver_decision",
             )
+        if linking:
+            bridges += [
+                (eid, target.id, other, confidence, reason)
+                for confidence, other, reason in resolver.matches(ent, existing)
+                if other != target.id and key(offers.entities[other].type) == key(target.type)
+            ]
         mapping[eid] = target.id
         merges[eid] = _Merge(eid, target.id, ent, decision)
         merges[eid].note(_absorb_into(target, ent, ename))
+        offers.add(target)
         entities[i] = _redirect(ent, target)
         redirected[i] = _ids.entity_merge_id(target.id, eid)
     if not mapping:
@@ -1107,7 +1321,13 @@ async def plan_resolution(
     held: list[tuple[MergeRewrite, list[EvidenceInput]]] = []
     rewritten = await _rewrite_refs(runner, ns, facts, mapping, merges, warnings, via, held)
     return Resolution(
-        rewritten.model_copy(update={"entities": entities}), list(merges.values()), warnings, via, entity_via, held
+        rewritten.model_copy(update={"entities": entities}),
+        list(merges.values()),
+        warnings,
+        via,
+        entity_via,
+        held,
+        bridges,
     )
 
 
@@ -1133,7 +1353,9 @@ def trim_resolution(resolution: Resolution, kept: Extraction) -> Resolution:
         merge.rewrites = [r for r in merge.rewrites if r.dropped or r.id in kept_by_kind[r.kind]]
         merges.append(merge)
     warnings = [w for w in resolution.warnings if any(f"join {eid} to itself" in w.message for eid in entities)]
-    return Resolution(kept, merges, warnings, resolution.via, resolution.entity_via, resolution.held)
+    candidates = {merge.absorbed_id for merge in merges}
+    bridges = [bridge for bridge in resolution.bridges if bridge[0] in candidates]
+    return Resolution(kept, merges, warnings, resolution.via, resolution.entity_via, resolution.held, bridges)
 
 
 def _rid_of(rel: RelationInput) -> str:
@@ -1172,6 +1394,7 @@ async def _rewrite_refs(
     warnings: list[InsertWarning],
     via: dict[str, dict[str, None]],
     held: list[tuple[MergeRewrite, list[EvidenceInput]]],
+    survivor_wins: bool = False,
 ) -> Extraction:
     """Point every reference to a merged candidate at its target and record each rewrite on the merges it involves.
 
@@ -1187,6 +1410,7 @@ async def _rewrite_refs(
     @param via (dict[str, dict[str, None]]): receives each written relation's statements (see Resolution.statements).
     @param held (list[tuple[MergeRewrite, list[EvidenceInput]]]): receives each dropped rewrite with the evidence its
         relation stated, which save_merges completes with the insert's source evidence.
+    @param survivor_wins (bool): a moved relation keeps the properties the target's current relation already has.
     @return (Extraction): the facts with rewritten relations, preferences, and decisions.
     """
 
@@ -1210,6 +1434,9 @@ async def _rewrite_refs(
             continue
         new = rel.model_copy(update={"from_entity": m(rel.from_entity), "to_entity": m(rel.to_entity)})
         old_id, new_id = _rid_of(rel), _rid_of(new)
+        current = await _ops.get_relation_current(runner, ns, new_id) if survivor_wins else None
+        if current is not None:
+            new = new.model_copy(update={"properties": {**new.properties, **current.properties}})
         refs = {rel.from_entity, rel.to_entity}
         rel_refs[old_id] = refs
         existed = new_id in kept_rids or await _ops.relation_exists(runner, ns, new_id)
@@ -1522,15 +1749,23 @@ def _own_id(oid: str, derived: str) -> str | None:
 
 
 async def merge_entities(
-    runner: Any, ns: str, survivor_id: str, absorbed_id: str, schema: Schema | None
+    runner: Any,
+    ns: str,
+    survivor_id: str,
+    absorbed_id: str,
+    schema: Schema | None,
+    decision: tuple[float, str] = (1.0, "manual"),
+    source_id: str | None = None,
 ) -> InsertResult:
-    """Merge one stored entity into another as a resolver merge would, with reason manual, so unmerge reverses it.
+    """Merge one stored entity into another as a resolver merge would, so unmerge reverses it.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param survivor_id (str): the entity that keeps its id, name, type, and values.
     @param absorbed_id (str): the entity folded into it.
     @param schema (Schema | None): the active schema, for type compatibility.
+    @param decision (tuple[float, str]): the confidence and reason the merge record keeps.
+    @param source_id (str | None): the insert that made the merge, which its record and warnings name.
     @return (InsertResult): the survivor, what moved onto it, the merge record, and its warnings.
     """
     pair = [_ids.canonical_entity_id(survivor_id), _ids.canonical_entity_id(absorbed_id)]
@@ -1617,18 +1852,21 @@ async def merge_entities(
         await _ops._delete_trace_quietly(runner, ns, tid)
     await runner.delete_nodes(ns, L_PROFILE, [profile])
     await _ops._delete_evidence(runner, ns, absorbed_id)
-    await runner.delete_nodes(ns, L_ENTITY, [absorbed_id])
+    await _ops.delete_entity_nodes(runner, ns, [absorbed_id])
 
     at = now()
     candidate = EntityInput(**absorbed.model_dump(include={"type", "name", "aliases", "external_ids", "properties"}))
     merge = _Merge(
-        absorbed_id, survivor_id, candidate, ResolutionDecision(target_id=survivor_id, confidence=1.0, reason="manual")
+        absorbed_id,
+        survivor_id,
+        candidate,
+        ResolutionDecision(target_id=survivor_id, confidence=decision[0], reason=decision[1]),
     )
     merge.note(_absorb_into(survivor, candidate, absorbed.name))
     resolution, held = Resolution(facts, [merge]), []
     mapping = {absorbed_id: survivor_id}
     rewritten = await _rewrite_refs(
-        runner, ns, facts, mapping, {absorbed_id: merge}, resolution.warnings, resolution.via, held
+        runner, ns, facts, mapping, {absorbed_id: merge}, resolution.warnings, resolution.via, held, True
     )
     for rw, _ in held:
         rw.evidence = evidence.pop(_rid_of(RelationInput.model_validate(rw.original)))
@@ -1650,7 +1888,7 @@ async def merge_entities(
         via=[[resolution.statements(rel)] * len(ev) for rel, ev in items],
     )
     preferences = await _ops.upsert_preferences(
-        runner, ns, list(rewritten.preferences), default_event_time=None, created_at=at
+        runner, ns, list(rewritten.preferences), default_event_time=None, created_at=at, settle=False
     )
     decisions = [
         await _ops.upsert_trace(
@@ -1665,16 +1903,97 @@ async def merge_entities(
         )
         for d in rewritten.decisions
     ]
-    records = await save_merges(runner, ns, resolution, source_id=None, source_version=None, evidence=[], created_at=at)
+    records = await save_merges(
+        runner, ns, resolution, source_id=source_id, source_version=None, evidence=[], created_at=at
+    )
     return InsertResult(
         created_at=at,
         entities=[entity],
         relations=_ops.unique_by_id(relations),
         preferences=_ops.unique_by_id(preferences),
         decisions=decisions,
-        warnings=[*merge_warnings(records), *resolution.warnings],
+        warnings=[
+            *merge_warnings(records),
+            *(w.model_copy(update={"source_id": source_id}) for w in resolution.warnings),
+        ],
         merges=records,
     )
+
+
+async def merge_bridges(
+    runner: Any,
+    ns: str,
+    bridges: Sequence[tuple[str, str, str, float, str]],
+    schema: Schema | None,
+    source_id: str | None,
+) -> list[InsertResult]:
+    """Merge the entities a fuzzy candidate also matched into its target, so clusters do not depend on insert order.
+
+    Each bridge merges the group of the other match into the group of the target as it is joined. A pair whose
+    groups' external ids clash, or whose absorbed group has a certified relation, stays apart.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param bridges (Sequence[tuple[str, str, str, float, str]]): each candidate, its target, another entity it
+        matched, and that match's confidence and reason.
+    @param schema (Schema | None): the active schema, for type compatibility.
+    @param source_id (str | None): the inserted source, if any.
+    @return (list[InsertResult]): one result per merge made.
+    """
+    parent: dict[str, str] = {}
+    results = []
+    for _, target, other, confidence, reason in bridges:
+        survivor, absorbed = _root(parent, target), _root(parent, other)
+        if survivor == absorbed:
+            continue
+        found = await _ops._nodes_by_id(runner, ns, L_ENTITY, [survivor, absorbed])
+        if len(found) < 2 or _external_id_clash(
+            decode_entity(found[absorbed]).external_ids, decode_entity(found[survivor]).external_ids
+        ):
+            continue
+        try:
+            results.append(
+                await merge_entities(runner, ns, survivor, absorbed, schema, (confidence, reason), source_id)
+            )
+        except ValidationError as exc:
+            if exc.code != "relation_certified":
+                raise
+            continue
+        parent[absorbed] = survivor
+    return results
+
+
+def fold_bridges(result: InsertResult, bridged: Sequence[InsertResult]) -> InsertResult:
+    """Fold the merges merge_bridges made into an insert's result, dropping what they moved off each absorbed entity.
+
+    @param result (InsertResult): the insert's result.
+    @param bridged (Sequence[InsertResult]): what merge_bridges returned.
+    @return (InsertResult): the result with each merge's survivor, moved objects, record, and warnings.
+    """
+    for res in bridged:
+        gone = res.merges[0].absorbed_id
+        result = result.model_copy(
+            update={
+                "entities": _ops.unique_by_id([*(e for e in result.entities if e.id != gone), *res.entities]),
+                "relations": _ops.unique_by_id(
+                    [*(r for r in result.relations if gone not in (r.from_entity, r.to_entity)), *res.relations]
+                ),
+                "preferences": _ops.unique_by_id(
+                    [
+                        *(
+                            p
+                            for p in result.preferences
+                            if gone not in (p.subject_entity, p.value_entity, p.about_entity)
+                        ),
+                        *res.preferences,
+                    ]
+                ),
+                "decisions": _ops.unique_by_id([*result.decisions, *res.decisions]),
+                "warnings": [*result.warnings, *res.warnings],
+                "merges": [*result.merges, *res.merges],
+            }
+        )
+    return result
 
 
 async def list_merges(runner: Any, ns: str, entity_id: str, *, skip: int, limit: int) -> list[MergeRecord]:
@@ -2237,7 +2556,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         )
         pid = back.id or _ids.preference_id(back.subject_entity, back.stance, back.key, back.value_entity)
         existed = await _ops.preference_exists(runner, ns, pid)
-        pref = await _ops.upsert_preference(runner, ns, back, default_event_time=None, created_at=at)
+        pref = await _ops.upsert_preference(runner, ns, back, default_event_time=None, created_at=at, settle=False)
         preferences.append(pref)
         moved.append((rw, _moved_to(rw, pref.id, _dump(back), existed)))
 

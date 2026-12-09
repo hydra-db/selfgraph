@@ -1,13 +1,20 @@
 import type { FalkorDB, FalkorDBOptions, Graph, GraphReply, QueryParams } from "falkordb";
 
 import { connectionReason, errorMessage, escapeControls, StoreError, TransientError } from "../errors.js";
+import { type CypherLimits, cypherTimeoutError, timeoutMs } from "../internal/cypherGuard.js";
 import { Lazy } from "../internal/lazy.js";
 import { loadOptional } from "../internal/optional.js";
 import { L_EVIDENCE, LABELS } from "../labels.js";
 import { type CypherResult, checkResultDepth, type JsonValue } from "../models.js";
 import type { GraphStore } from "../protocols.js";
 import { checkOptions, keysOf } from "../validate.js";
-import { autoCommit, CypherPrimitives, graphProperties, WRITE_COUNTER_NAMES } from "./cypherPrimitives.js";
+import {
+  autoCommit,
+  CONNECT_TIMEOUT,
+  CypherPrimitives,
+  graphProperties,
+  WRITE_COUNTER_NAMES,
+} from "./cypherPrimitives.js";
 
 const TRANSIENT_MARKERS = [
   "max pending queries",
@@ -104,8 +111,30 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
       StoreError,
     );
     const Client = (mod.FalkorDB ?? mod.default?.FalkorDB ?? mod.default) as typeof FalkorDB;
-    const socket = { host: this.host, port: this.port, ...((this.clientOptions.socket as object) ?? {}) };
-    const client = await Client.connect({ integers: "bigint", ...this.clientOptions, socket } as FalkorDBOptions);
+    const given = (this.clientOptions.socket ?? {}) as { connectTimeout?: number };
+    const socket = {
+      host: this.host,
+      port: this.port,
+      ...given,
+      connectTimeout: given.connectTimeout || CONNECT_TIMEOUT * 1000,
+    };
+    const connecting = Client.connect({ integers: "bigint", ...this.clientOptions, socket } as FalkorDBOptions);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Timeout connecting to server")), socket.connectTimeout);
+    });
+    let client: FalkorDB;
+    try {
+      client = await Promise.race([connecting, deadline]);
+    } catch (exc) {
+      connecting.then(
+        (late) => late.close().catch(() => undefined),
+        () => undefined,
+      );
+      throw exc;
+    } finally {
+      clearTimeout(timer);
+    }
     return { client, graph: client.selectGraph(this.graphName) };
   });
 
@@ -126,7 +155,19 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
     this.clientOptions = clientOptions;
   }
 
-  protected async _run(query: string, params?: Record<string, unknown> | null): Promise<CypherResult> {
+  /**
+   * Run one statement, with FalkorDB's per-query timeout when one is given.
+   *
+   * @param query (string): the statement.
+   * @param params (Record<string, unknown> | null): its parameters.
+   * @param timeout (number | null): seconds it may run, or null for the server default.
+   * @return (CypherResult): the rows.
+   */
+  protected async _run(
+    query: string,
+    params?: Record<string, unknown> | null,
+    timeout: number | null = null,
+  ): Promise<CypherResult> {
     this.requireOpen();
     let graph: Graph;
     try {
@@ -141,9 +182,13 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
     }
     let res: GraphReply<Record<string, unknown>>;
     try {
-      res = await graph.query<Record<string, unknown>>(query, { params: (params ?? {}) as QueryParams });
+      res = await graph.query<Record<string, unknown>>(query, {
+        params: (params ?? {}) as QueryParams,
+        ...(timeout === null ? {} : { TIMEOUT: timeoutMs(timeout) }),
+      });
     } catch (exc) {
       const message = errorMessage(exc);
+      if (timeout !== null && message.toLowerCase().includes("timed out")) throw cypherTimeoutError(timeout, exc);
       if (TRANSIENT_MARKERS.some((k) => message.toLowerCase().includes(k))) {
         throw new TransientError(`FalkorDB transient error: ${message}`, { cause: exc, code: "store_busy" });
       }
@@ -164,7 +209,15 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
     return { columns, rows, counters, warnings: [] };
   }
 
-  /** Create the graph key, then the id and evidence target indexes, so lookups by id skip a label scan. */
+  override async runCypher(
+    query: string,
+    params?: Record<string, JsonValue> | null,
+    limits: CypherLimits = {},
+  ): Promise<CypherResult> {
+    return this._run(query, params, limits.timeout ?? null);
+  }
+
+  /** Create the graph key and the id and evidence target indexes, then backfill missing edge keys. */
   async initialize(): Promise<void> {
     await this._run("CREATE (n:_SgInit) DELETE n");
     for (const [label, prop] of [...LABELS.map((label) => [label, "id"]), [L_EVIDENCE, "target_id"]]) {
@@ -179,6 +232,7 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
         }
       }
     }
+    await this.backfillEdgeKeys();
   }
 
   async close(): Promise<void> {

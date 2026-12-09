@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -7,6 +8,7 @@ from helpers import (
     create_entities,
     employment_graph,
     fresh_graph,
+    kuzu_main,
     make_store,
     mcp_session,
     new_graph,
@@ -18,6 +20,7 @@ from helpers import (
 )
 
 from selfgraph import EntityType, EvidenceInput, RelationType, Schema, SyncSelfGraph, ValidationError
+from selfgraph import _maintenance as _m
 from selfgraph._maintenance import relevance_score
 
 T0 = utc(2026)
@@ -297,6 +300,52 @@ def test_maintenance_skips_relations_a_contradiction_invalidated():
     assert [r.id for r in run(g.relations.list(include_invalidated=True)).items] == [acme]
 
 
+def test_prune_compacts_retired_history_and_removes_orphans(capsys):
+    g = employment_graph("mt", contradiction="supersede")
+    acme, globex = (
+        run(g.insert.facts({"relations": [works_at(c, year)]})).relations[0].id
+        for c, year in (("acme", 2020), ("globex", 2021))
+    )
+    for v in (1, 2):
+        run(g.relations.update(globex, set_properties={"v": v}))
+    run(g.entities.create("Lonely", "Person"))
+    run(g.entities.create("Liked", "Company"))
+    run(g.preferences.create("person:ann", "tool", "company:liked"))
+    cutoff = _later(0.0005)
+    plan = run(g.maintenance.prune(retired_before=cutoff))
+    assert (plan.entity_ids, plan.relation_ids, plan.retired_versions) == ([], [acme], {globex: 2})
+    assert run(g.maintenance.prune(retired_before=T0)).retired_versions == {}
+    assert run(g.maintenance.prune(retired_before=cutoff, relation_types=["KNOWS"])).relation_ids == []
+    orphans = cli(g, ["maintenance", "prune", "--orphaned"], capsys)
+    assert (orphans["entity_ids"], orphans["relation_ids"]) == (["company:acme", "person:lonely"], [acme])
+    assert run(g.maintenance.prune(orphaned=True, older_than=T0)).entity_ids == []
+    done = run(g.maintenance.prune(retired_before=cutoff, dry_run=False))
+    assert (done.relation_ids, done.retired_versions, done.deleted.deleted_relation_versions) == (
+        [acme],
+        {globex: 2},
+        3,
+    )
+    assert [r.id for r in run(g.relations.list(include_invalidated=True)).items] == [globex]
+    assert [(v.revision, v.properties) for v in run(g.relations.versions(globex))] == [(3, {"v": 2})]
+    done = run(g.maintenance.prune(orphaned=True, dry_run=False))
+    assert done.entity_ids == ["company:acme", "person:lonely"]
+    assert run(g.entities.get("company:liked")) is not None
+    with pytest.raises(ValidationError, match="prune needs min_relevance, older_than, orphaned, or retired_before"):
+        run(g.maintenance.prune(types=["Person"]))
+
+
+def test_prune_lists_retired_relations_an_orphaned_endpoint_takes():
+    g = employment_graph("mt", contradiction="supersede")
+    acme = run(g.insert.facts({"relations": [works_at("acme", 2020)]})).relations[0].id
+    run(g.insert.facts({"relations": [works_at("globex", 2021)]}))
+    cutoff = _later(0.0005)
+    plan = run(g.maintenance.prune(retired_before=cutoff, orphaned=True))
+    done = run(g.maintenance.prune(retired_before=cutoff, orphaned=True, dry_run=False))
+    for result in (plan, done):
+        assert (result.entity_ids, result.relation_ids, result.retired_versions) == (["company:acme"], [acme], {})
+    assert done.deleted.deleted_relation_versions == 1
+
+
 def test_sync_cli_and_mcp_expose_maintenance(capsys):
     ns = unique_ns("mtx")
     sg = SyncSelfGraph(make_store(), namespace=ns)
@@ -375,3 +424,96 @@ def test_dedupe_relations_keeps_a_step_on_a_retired_relation():
     assert [(p.survivor, p.duplicates) for p in done.groups] == [("relation:g1", ["relation:g2"])]
     assert done.deleted.deleted_decisions == 0
     assert [s.relation_id for s in run(g.decisions.get("decision:move")).steps] == [old.id, "relation:g1"]
+
+
+def _fresh_link(g):
+    t_entities(g, "a", "b", "c")
+    time.sleep(0.01)
+    cutoff = _later(0)
+    time.sleep(0.01)
+    return cutoff, run(g.relations.create("t:a", "KNOWS", "t:b"))
+
+
+def test_prune_older_than_keeps_the_endpoints_of_a_newer_relation():
+    g = fresh_graph("mt")
+    cutoff, fresh = _fresh_link(g)
+    plan = run(g.maintenance.prune(older_than=cutoff))
+    assert (plan.entity_ids, plan.relation_ids) == (["t:c"], [])
+    done = run(g.maintenance.prune(older_than=cutoff, dry_run=False))
+    assert (done.entity_ids, done.relation_ids) == (["t:c"], [])
+    assert run(g.relations.get(fresh.id)) is not None
+    assert sorted(e.id for e in run(g.entities.list()).items) == ["t:a", "t:b"]
+
+
+def _unseen_by_the_scan(monkeypatch):
+    real, calls = _m.versions_touching, []
+
+    async def unseen(runner, ns, eids):
+        calls.append(eids)
+        return [] if len(calls) == 1 else await real(runner, ns, eids)
+
+    monkeypatch.setattr(_m, "versions_touching", unseen)
+
+
+def test_applied_prune_keeps_the_endpoints_of_a_relation_made_since_the_scan(monkeypatch):
+    g = fresh_graph("mt")
+    cutoff, fresh = _fresh_link(g)
+    _unseen_by_the_scan(monkeypatch)
+    done = run(g.maintenance.prune(older_than=cutoff, dry_run=False))
+    assert (done.entity_ids, done.relation_ids) == (["t:c"], [])
+    assert run(g.relations.get(fresh.id)) is not None
+
+
+@pytest.mark.parametrize("since_scan", [False, True])
+def test_prune_older_than_keeps_the_endpoints_of_a_newer_retired_relation(monkeypatch, since_scan):
+    g = employment_graph("mt", contradiction="supersede")
+    time.sleep(0.01)
+    cutoff = _later(0)
+    time.sleep(0.01)
+    acme, globex = (run(g.insert.facts({"relations": [works_at(c)]})).relations[0].id for c in ("acme", "globex"))
+    assert [r.id for r in run(g.relations.list()).items] == [globex]
+    plan = run(g.maintenance.prune(older_than=cutoff))
+    assert (plan.entity_ids, plan.relation_ids) == ([], [])
+    if since_scan:
+        _unseen_by_the_scan(monkeypatch)
+    done = run(g.maintenance.prune(older_than=cutoff, dry_run=False))
+    assert (done.entity_ids, done.relation_ids) == ([], [])
+    assert run(g.entities.get("company:acme")) is not None
+    assert sorted(r.id for r in run(g.relations.list(include_invalidated=True)).items) == sorted([acme, globex])
+
+
+def test_prune_max_delete_fails_an_apply_past_the_limit_and_deletes_nothing(tmp_path, capsys):
+    g = fresh_graph("mt")
+    t_entities(g, "a", "b", "c")
+    time.sleep(0.01)
+    cutoff = _later(0)
+    assert run(g.maintenance.prune(older_than=cutoff, max_delete=0)).entity_ids == ["t:a", "t:b", "t:c"]
+    with pytest.raises(ValidationError) as over:
+        run(g.maintenance.prune(older_than=cutoff, max_delete=2, dry_run=False))
+    assert (over.value.code, over.value.field, str(over.value).splitlines()[0]) == (
+        "delete_limit",
+        "max_delete",
+        f"prune would delete 3 entities and 0 relations in namespace {g.namespace!r}, 3 in all, more than "
+        "max_delete 2; nothing was deleted",
+    )
+    assert len(run(g.entities.list()).items) == 3
+    for bad in (-1, "2", True):
+        with pytest.raises(ValidationError) as invalid:
+            run(g.maintenance.prune(older_than=cutoff, max_delete=bad))
+        assert (invalid.value.code, invalid.value.field) == ("invalid_argument", "max_delete")
+    assert run(g.maintenance.prune(older_than=cutoff, max_delete=3, dry_run=False)).entity_ids == ["t:a", "t:b", "t:c"]
+
+    with mcp_session("mtx") as srv:
+        run(srv.create_entity("A", "T", id="t:a"))
+        time.sleep(0.01)
+        with pytest.raises(ValidationError) as tool:
+            run(srv.maintenance_prune(older_than=_later(0).isoformat(), max_delete=0, dry_run=False))
+        assert tool.value.code == "delete_limit"
+
+    assert kuzu_main(tmp_path, "entity", "create", "--type", "T", "--name", "A", "--id", "t:a") == 0
+    capsys.readouterr()
+    time.sleep(0.01)
+    argv = ["maintenance", "prune", "--older-than", _later(0).isoformat(), "--max-delete", "0", "--apply"]
+    assert kuzu_main(tmp_path, *argv) == 1
+    assert capsys.readouterr().err.startswith("error[delete_limit]: prune would delete 1 entities")
+    assert kuzu_main(tmp_path, "entity", "get", "t:a") == 0

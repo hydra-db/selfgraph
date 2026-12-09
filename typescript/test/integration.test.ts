@@ -21,7 +21,7 @@ import {
 } from "../src/index.js";
 import { pyRepr } from "../src/internal/py.js";
 import { childEdgeId, L_EVIDENCE, L_MERGE, LABELS } from "../src/labels.js";
-import { Extraction, parseOrThrow } from "../src/models.js";
+import { type CypherResult, Extraction, parseOrThrow } from "../src/models.js";
 import * as ops from "../src/ops.js";
 import { HUB_DEGREE } from "../src/retrieval.js";
 import { boltError, openDriver, parseAuth, queryError } from "../src/stores/bolt.js";
@@ -84,7 +84,50 @@ const FACTS = {
   ],
 } as const;
 
+type Raw = { _run: (query: string, params?: object) => Promise<CypherResult> };
+
+/**
+ * Read the ids of a namespace's stored edges and of its edge keys.
+ *
+ * @param store (GraphStore): the store.
+ * @param ns (string): the namespace.
+ * @param kuzu (boolean): whether the store is Kuzu, which keeps edge keys in table E.
+ * @return (Promise<[Set<string>, Set<string>]>): the edge ids and the edge key ids.
+ */
+async function edgeIdsAndKeys(store: GraphStore, ns: string, kuzu: boolean): Promise<[Set<string>, Set<string>]> {
+  const raw = store as unknown as Raw;
+  const edges = await raw._run(
+    kuzu
+      ? "MATCH ()-[r:R]->() WHERE r.ns = $ns AND r.sid IS NOT NULL RETURN r.sid AS id"
+      : "MATCH ()-[r]->() WHERE r.ns = $ns AND r.id IS NOT NULL RETURN r.id AS id",
+    { ns },
+  );
+  const keys = kuzu
+    ? (await raw._run("MATCH (e:E) RETURN e.pk AS pk")).rows
+        .map((r) => String(r.pk))
+        .filter((k) => k.startsWith(`${ns}\u0000`))
+        .map((k) => k.slice(ns.length + 1))
+    : (await raw._run("MATCH (k:EdgeKey {ns: $ns}) RETURN k.id AS id", { ns })).rows.map((r) => String(r.id));
+  return [new Set(edges.rows.map((r) => String(r.id))), new Set(keys)];
+}
+
+/**
+ * Delete every edge key, as a graph stored before edge keys has none, or the key of one edge.
+ *
+ * @param store (GraphStore): the store.
+ * @param kuzu (boolean): whether the store is Kuzu, which keeps edge keys in table E.
+ * @param ns (string): the edge's namespace, when deleting one key.
+ * @param id (string): the edge id, when deleting one key.
+ */
+async function dropEdgeKeys(store: GraphStore, kuzu: boolean, ns?: string, id?: string): Promise<void> {
+  const raw = store as unknown as Raw;
+  if (id === undefined) await raw._run(kuzu ? "MATCH (e:E) DELETE e" : "MATCH (k:EdgeKey) DELETE k");
+  else if (kuzu) await raw._run("MATCH (e:E {pk: $pk}) DELETE e", { pk: `${ns}\u0000${id}` });
+  else await raw._run("MATCH (k:EdgeKey {id: $id, ns: $ns}) DELETE k", { id, ns });
+}
+
 function suite(spec: StoreSpec) {
+  const keyless = spec.name === "hydradb" || spec.name === "sqlite";
   let graph: SelfGraph;
   let other: SelfGraph;
   const ns = uniqueNs(`ts_${spec.name}`);
@@ -543,7 +586,7 @@ function suite(spec: StoreSpec) {
     expect(all.sort()).toEqual(["person:ada-lovelace", "person:charles-babbage"]);
 
     await expect(graph.entities.update(e.id, { type: "Mathematician" })).rejects.toThrow(
-      "type is part of the id 'person:ada-lovelace'; create a new entity to change its type",
+      "type is part of the id 'person:ada-lovelace'; use entities.retype to change its type",
     );
     const merged = await graph.entities.update(e.id, {
       type: "PERSON",
@@ -783,6 +826,87 @@ function suite(spec: StoreSpec) {
     );
     expect(await graph.relations.delete(r1.id)).toEqual({ ...NO_DELETES, deleted_relation_versions: 3 });
     expect(await graph.relations.get(r1.id)).toBeNull();
+  });
+
+  it.skipIf(keyless)("reads, updates, and deletes a relation by id from its source node", async () => {
+    await graph.entities.create("Hedy Lamarr", "Person");
+    await graph.entities.create("MGM", "Company");
+    const rel = await graph.relations.create("person:hedy-lamarr", "SERVED_IN", "company:mgm");
+    const store = graph.store as unknown as GraphStore & { _run: (query: string) => Promise<unknown> };
+    const capture = vi.spyOn(store, "_run");
+    expect((await store.getCurrentEdge(ns, rel.id))?.from_id).toBe("person:hedy-lamarr");
+    await store.updateCurrentEdge(ns, rel.id, { rank: "star" });
+    expect((await store.listEdgeVersions(ns, rel.id)).map((e) => e.props.rank)).toEqual(["star"]);
+    expect(await store.deleteEdges(ns, rel.id)).toBe(1);
+    expect(await store.getCurrentEdge(ns, rel.id)).toBeNull();
+    const edgeReads = capture.mock.calls.map(([query]) => query).filter((query) => query.includes("]->"));
+    capture.mockRestore();
+    expect(edgeReads.length).toBeGreaterThan(0);
+    for (const query of edgeReads) expect(query).toMatch(/\(a:\S+ \{(pk|id):\$src/);
+    await store.deleteNode(ns, "Entity", "person:hedy-lamarr");
+    await graph.entities.create("Hedy Lamarr", "Person");
+    const again = await graph.relations.create("person:hedy-lamarr", "SERVED_IN", "company:mgm");
+    expect((await graph.relations.get(again.id))?.from_entity).toBe("person:hedy-lamarr");
+  });
+
+  it.skipIf(keyless)("drops the edge keys of an entity's relations when it is deleted", async () => {
+    for (const name of ["A Lee", "Al Lee"]) await graph.entities.create(name, "Person");
+    await graph.entities.create("HydraDB", "Company");
+    await graph.relations.create("person:a-lee", "WORKS_AT", "company:hydradb");
+    await graph.relations.create("person:al-lee", "KNOWS", "person:a-lee");
+    const kept = await graph.relations.create("person:al-lee", "WORKS_AT", "company:hydradb");
+    const merged = await graph.entities.merge("person:al-lee", "person:a-lee");
+    await graph.entities.unmerge(merged.merges[0]!.id);
+    await graph.entities.delete("person:a-lee");
+    const lees = (await graph.relations.list()).items.filter((r) => r.from_entity.endsWith("-lee"));
+    expect(lees.map((r) => r.id)).toEqual([kept.id]);
+    const [edgeIds, keys] = await edgeIdsAndKeys(graph.store, ns, spec.name === "kuzu");
+    expect(edgeIds.has(kept.id)).toBe(true);
+    expect(keys).toEqual(edgeIds);
+  });
+
+  it.skipIf(keyless)("backfills the edge keys of older relations once on reopen", async () => {
+    const g = fresh();
+    for (const [name, type] of [
+      ["Soham", "Person"],
+      ["HydraDB", "Company"],
+      ["Acme", "Company"],
+    ] as const)
+      await g.entities.create(name, type);
+    const kept = await g.relations.create("person:soham", "WORKS_AT", "company:hydradb");
+    const gone = await g.relations.create("person:soham", "WORKS_AT", "company:acme");
+    const kuzu = spec.name === "kuzu";
+    await dropEdgeKeys(g.store, kuzu);
+    expect(await g.relations.get(kept.id)).toBeNull();
+    const again = fresh({ namespace: g.namespace });
+    await again.initialize();
+    expect((await again.relations.get(kept.id))?.from_entity).toBe("person:soham");
+    const updated = await again.relations.update(kept.id, { set_properties: { rank: "founder" } });
+    expect(updated.properties.rank).toBe("founder");
+    await again.relations.delete(gone.id);
+    expect(await again.relations.get(gone.id)).toBeNull();
+    const [edgeIds, keys] = await edgeIdsAndKeys(again.store, g.namespace, kuzu);
+    expect(keys.has(kept.id)).toBe(true);
+    expect(keys).toEqual(edgeIds);
+    await dropEdgeKeys(again.store, kuzu, g.namespace, kept.id);
+    const third = fresh({ namespace: g.namespace });
+    await third.initialize();
+    expect(await third.relations.get(kept.id)).toBeNull();
+  });
+
+  it.skipIf(keyless)("drops the edge keys of edges deleted by type around a node", async () => {
+    const g = fresh();
+    await g.entities.create("Soham", "Person");
+    await g.entities.create("HydraDB", "Company");
+    const kuzu = spec.name === "kuzu";
+    const props = { ns: g.namespace, id: "edge:touching", revision: 1, is_current: true };
+    await g.store.createEdges(g.namespace, "Entity", "Entity", [["LINKS", "person:soham", "company:hydradb", props]]);
+    expect(await edgeIdsAndKeys(g.store, g.namespace, kuzu)).toEqual([
+      new Set(["edge:touching"]),
+      new Set(["edge:touching"]),
+    ]);
+    await g.store.deleteEdgesTouchingByType(g.namespace, "Entity", "company:hydradb", "LINKS");
+    expect(await edgeIdsAndKeys(g.store, g.namespace, kuzu)).toEqual([new Set(), new Set()]);
   });
 
   it("canonicalizes schema type names and aliases in any case before ids are derived", async () => {
@@ -1499,7 +1623,11 @@ function suite(spec: StoreSpec) {
       extract: async () => ({ entities: [{ type: "Person", name: "Ann" }], relations: [] }),
     };
     const counter = (countTokens: (text: string) => number): void => {
-      vi.spyOn(chunking, "loadTokenizer").mockResolvedValue({ countTokens, chunkText: chunking.chunkText });
+      vi.spyOn(chunking, "loadTokenizer").mockResolvedValue({
+        countTokens,
+        chunkText: chunking.chunkText,
+        exact: true,
+      });
     };
     afterEach(() => vi.restoreAllMocks());
 
@@ -1842,7 +1970,7 @@ function suite(spec: StoreSpec) {
   it("matches queries across case folding, NFC, and CJK", async () => {
     await graph.entities.create("Hauptstraße", "Place", { properties: { city: "Berlin" } });
     await graph.entities.create("東京タワー", "Place");
-    expect((await graph.retrieve("HAUPTSTRASSE", { depth: 0 })).seeds[0]!.id).toBe("place:hauptstraße");
+    expect((await graph.retrieve("HAUPTSTRASSE", { depth: 0 })).seeds[0]!.id).toBe("place:hauptstrasse");
     expect((await graph.retrieve("東京", { depth: 0 })).seeds[0]!.id).toBe("place:東京タワー");
   });
 
@@ -1852,7 +1980,7 @@ function suite(spec: StoreSpec) {
     expect((await graph.entities.get("thing:grace-hopper"))?.properties).toEqual({});
   });
 
-  it("runs raw Cypher with integer parameters", async () => {
+  it.skipIf(spec.name === "sqlite")("runs raw Cypher with integer parameters", async () => {
     await expect(graph.runCypher("  ")).rejects.toBeInstanceOf(ValidationError);
     if (spec.name === "kuzu") {
       const res = await graph.runCypher("MATCH (n:N) WHERE n.ns = $ns RETURN count(*) AS n", { ns });
