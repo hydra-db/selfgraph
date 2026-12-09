@@ -74,7 +74,9 @@ export function checkedSource(root: string): string {
   try {
     const match = /^file:(?:[/]{2}([^/]*))?([^?#]*)(.*)$/i.exec(root)!;
     if (!match || !["", "localhost"].includes(match[1] ?? "") || !match[2] || match[3]) throw new Error();
-    const source = realpathSync(resolve(decodeURIComponent(match[2]!)));
+    const decoded = decodeURIComponent(match[2]!);
+    const local = process.platform === "win32" && /^\/[A-Za-z]:/.test(decoded) ? decoded.slice(1) : decoded;
+    const source = realpathSync(resolve(local));
     const base = realpathSync(process.cwd());
     if (source !== base && !inside(source, base)) throw new Error();
     if (!inside(localGitDir(source), base)) throw new Error();

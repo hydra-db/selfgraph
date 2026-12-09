@@ -93,6 +93,9 @@ def test_remote_mcp_roots_preserve_urls_and_local_containment(tmp_path, monkeypa
     url = "https://example.test/org/sample.git"
     assert code_roots([url], allow_remote=True) == [url]
     assert code_roots(["."]) == [os.path.realpath(tmp_path)]
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    assert code_roots([inside.as_uri()]) == [inside.resolve().as_uri()]
     with pytest.raises(ValidationError):
         code_roots([".."])
     assert code_roots([url], "sync_folder") != [url]

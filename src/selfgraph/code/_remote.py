@@ -10,7 +10,8 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from ..errors import ValidationError
 from ._files import MAX_ROOTS
@@ -102,7 +103,7 @@ def checked_source(root: str) -> str:
         url = urlsplit(root)
         if url.netloc not in ("", "localhost") or url.query or url.fragment:
             raise ValueError()
-        source = os.path.realpath(unquote(url.path, errors="strict"), strict=True)
+        source = os.path.realpath(url2pathname(url.path), strict=True)
         base = os.path.realpath(os.getcwd())
         if not url.path or (source != base and not _inside(source, base)):
             raise ValueError()

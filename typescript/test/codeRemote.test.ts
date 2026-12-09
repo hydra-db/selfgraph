@@ -59,6 +59,7 @@ function suite(spec: StoreSpec): void {
     await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("remote_boundary") });
     const created = vi.mocked(fsPromises.mkdtemp);
     created.mockClear();
+    expect(codeRoots([url])).toEqual([realpathSync(root)]);
     try {
       for (const source of [
         pathToFileURL(outside).href,
