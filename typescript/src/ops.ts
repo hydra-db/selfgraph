@@ -5020,8 +5020,11 @@ async function supersedeSource(
     const replacedBy = row.replaced_by ?? null;
     const history = loads<Array<Record<string, string | null>>>(row.replacements_json, []);
     if (row.id === keep && replacedBy !== null) {
-      history.at(-1)!.until = knownAt;
-      history.at(-1)!.valid_until = toIso(at);
+      const last = history.at(-1);
+      if (last) {
+        last.until = knownAt;
+        last.valid_until = toIso(at);
+      }
       marks.push([
         row.id as string,
         { ...row, replaced_at: null, replaced_by: null, replacements_json: dumps(history) },

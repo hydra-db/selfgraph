@@ -96,6 +96,21 @@ def test_issue_360_unions_aliases_from_every_mention(multiple_chunks):
     assert result.warnings == []
 
 
+def test_reinserting_a_replaced_version_without_history_does_not_crash():
+    g = fresh_graph("supersede")
+
+    async def check():
+        await g.insert.text("one", source_id="s1")
+        await g.insert.text("two", source_id="s1", replace_source=True)
+        rows = await g.store.match_nodes(g.namespace, "SourceVersion", equals={"source_id": "s1"})
+        replaced = next(r for r in rows if r.get("replaced_by"))
+        legacy = {k: v for k, v in replaced.items() if k != "replacements_json"}
+        await g.store.upsert_node(g.namespace, "SourceVersion", replaced["id"], legacy)
+        return await g.insert.text("one", source_id="s1", replace_source=True)
+
+    assert run(check()) is not None
+
+
 def test_replace_source_preserves_facts_when_one_chunk_call_fails():
     llm = extracting_llm([("Person", "Jane"), ("Company", "Acme"), ("Company", "Globex")])
     calls = 0
