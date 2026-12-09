@@ -95,6 +95,7 @@ _NUMBERS = re.compile(f"[{DECIMAL_CLASS}]+[{LETTER_CLASS}]*")
 _SYMBOL_WORDS = frozenset(word.strip() for _, word in _ids._SYMBOL_WORDS)
 _SCAN_SLOTS = threading.BoundedSemaphore(2)
 _SCAN_POLL_S = 0.05
+_GATE_SCAN_LIMIT = 256
 _LLM_SYSTEM = (
     "You decide whether two mentions name the same real-world entity. Answer same=true only when you are "
     "confident they are the same entity; different entities with similar names are not the same."
@@ -184,13 +185,37 @@ def name_similarity(a: str, b: str) -> float:
     return max(jaro_winkler(_fold(a.strip()), _fold(b.strip())), token_jaccard(a, b))
 
 
+@lru_cache(maxsize=1 << 16)
+def _name_words(name: str) -> tuple[str, ...]:
+    """Split a name into its folded word tokens, cached because resolution compares each name against many.
+
+    @param name (str): the entity name.
+    @return (tuple[str, ...]): the folded letter and digit runs, in order.
+    """
+    return tuple(_ids._word_runs(_ids._spell_symbols(_fold(name.strip()))))
+
+
 def _words(name: str) -> list[str]:
     """Split a name into its folded word tokens.
 
     @param name (str): the entity name.
     @return (list[str]): the folded letter and digit runs, in order.
     """
-    return _ids._word_runs(_ids._spell_symbols(_fold(name.strip())))
+    return list(_name_words(name))
+
+
+@lru_cache(maxsize=1 << 16)
+def _distinguisher_tuple(words: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Collect the distinguishing tokens of already split words, cached by the word tuple.
+
+    @param words (tuple[str, ...]): the name's folded word tokens.
+    @return (tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]): the sorted digit runs, single-letter words,
+        and suffixes.
+    """
+    digits = tuple(sorted(d for w in words for d in _NUMBERS.findall(w)))
+    letters = tuple(sorted(t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)))
+    suffixes = tuple(sorted(t for t in words if t in _GENERATIONAL or t in _SYMBOL_WORDS))
+    return digits, letters, suffixes
 
 
 def _distinguishers(words: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -201,10 +226,28 @@ def _distinguishers(words: list[str]) -> tuple[list[str], list[str], list[str]]:
         (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II, III, IV)
         and spelled-out symbols (plus for +, sharp for #).
     """
-    digits = [d for w in words for d in _NUMBERS.findall(w)]
-    letters = [t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)]
-    suffixes = [t for t in words if t in _GENERATIONAL or t in _SYMBOL_WORDS]
-    return sorted(digits), sorted(letters), sorted(suffixes)
+    digits, letters, suffixes = _distinguisher_tuple(tuple(words))
+    return list(digits), list(letters), list(suffixes)
+
+
+@lru_cache(maxsize=1 << 16)
+def _name_tokens(name: str) -> frozenset[str]:
+    """The folded word tokens a name is indexed under, cached across candidates and stored entities.
+
+    @param name (str): the entity name.
+    @return (frozenset[str]): its tokens.
+    """
+    return frozenset(_tokens(_ids._spell_symbols(name)))
+
+
+@lru_cache(maxsize=1 << 12)
+def _type_key(etype: str) -> str:
+    """The comparison key of an entity type, cached because every candidate is scored against many entities.
+
+    @param etype (str): the entity type.
+    @return (str): the case-folded type key.
+    """
+    return _ops.entity_type_key(etype)
 
 
 def _covered(words: list[str], others: list[str], threshold: float) -> bool:
@@ -338,7 +381,7 @@ class DefaultResolver:
         @return (Callable[[Entity], tuple[float, str] | None]): score for one existing entity.
         """
         ctype = _ops._clean_text(candidate.type)
-        ckey = _ops.entity_type_key(ctype)
+        ckey = _type_key(ctype)
         forms = _forms(candidate)
         derived: list[str] = []
 
@@ -348,7 +391,7 @@ class DefaultResolver:
             return derived[0]
 
         def score(ent: Entity) -> tuple[float, str] | None:
-            ekey = _ops.entity_type_key(ent.type)
+            ekey = _type_key(ent.type)
             if cid() == ent.id:
                 return 1.0, "id"
             if any(
@@ -981,6 +1024,22 @@ def _overlap_needed(la: int, lb: int, floor: float) -> int | None:
     return None
 
 
+def _overlap_reaches(counts: Counter[str], other: Counter[str], need: int) -> bool:
+    """Report whether the multiset overlap of two character counts reaches a bound, stopping as soon as it does.
+
+    @param counts (Counter[str]): the candidate's character counts.
+    @param other (Counter[str]): the indexed entity's character counts.
+    @param need (int): the overlap to reach.
+    @return (bool): True when the overlap is at least need.
+    """
+    total = 0
+    for char, n in counts.items():
+        total += min(n, other[char])
+        if total >= need:
+            return True
+    return False
+
+
 def _shortlist_floor(resolver: EntityResolver) -> float | None:
     """The lowest name similarity a built-in resolver acts on, so only entities that can reach it are offered.
 
@@ -1012,6 +1071,10 @@ class _Offers:
         self._by_char: dict[tuple[str, int, str, int], set[str]] = {}
         self._lengths: dict[str, set[int]] = {}
         self._counts: dict[str, Counter[str]] = {}
+        self._digits: dict[str, tuple[str, ...]] = {}
+        self._letters: dict[str, tuple[str, ...]] = {}
+        self._suffixes: dict[str, tuple[str, ...]] = {}
+        self._by_gate: dict[tuple[str, tuple[str, ...], tuple[str, ...]], set[str]] = {}
 
     def add(self, ent: Entity, *, pooled: bool = False) -> None:
         """Index an entity, or index it again under the aliases and external ids a fold added to it.
@@ -1031,8 +1094,12 @@ class _Offers:
         if pooled:
             self._pooled.add(ent.id)
         self._by_type.setdefault(tkey, []).append(ent.id)
-        for word in _tokens(_ids._spell_symbols(ent.name)):
+        for word in _name_tokens(ent.name):
             self._by_word.setdefault((tkey, word), set()).add(ent.id)
+        self._digits[ent.id], self._letters[ent.id], self._suffixes[ent.id] = _distinguisher_tuple(
+            _name_words(ent.name)
+        )
+        self._by_gate.setdefault((tkey, self._digits[ent.id], self._suffixes[ent.id]), set()).add(ent.id)
         counts = self._counts[ent.id] = Counter(_fold(ent.name.strip()))
         length = counts.total()
         self._lengths.setdefault(tkey, set()).add(length)
@@ -1040,42 +1107,74 @@ class _Offers:
             for nth in range(1, n + 1):
                 self._by_char.setdefault((tkey, length, char, nth), set()).add(ent.id)
 
-    def _similar(self, name: str, tkey: str, floor: float) -> set[str]:
+    def _similar(self, name: str, tkey: str, floor: float, gate: bool = False) -> set[str]:
         """The entities of one type whose name similarity to a name can reach the floor.
 
         Token Jaccard needs a shared word, and Jaro-Winkler needs enough shared characters (see _overlap_needed), so
-        an entity with neither is left out.
+        an entity with neither is left out. With gate set, entities whose distinguishing tokens differ are left out
+        too: the default resolver's distinct_names rejects them before it ever scores similarity.
 
         @param name (str): the candidate's name.
         @param tkey (str): the type key.
         @param floor (float): the similarity to reach.
+        @param gate (bool): also require equal distinguishing tokens, as the default fuzzy resolver does.
         @return (set[str]): the entity ids, a superset of those that reach the floor.
         """
         if floor > 1:
             return set()
-        if floor <= 0:
-            return set(self._by_type.get(tkey, ()))
-        out = set().union(*(self._by_word.get((tkey, w), ()) for w in _tokens(_ids._spell_symbols(name))))
         counts = Counter(_fold(name.strip()))
         length = counts.total()
-        if not length:
-            return out | self._by_char.get((tkey, 0, "", 1), set())
-        held = [(char, nth) for char, n in counts.items() for nth in range(1, n + 1)]
-        for other in self._lengths.get(tkey, ()):
-            need = _overlap_needed(length, other, floor) if other else None
-            if need is None:
-                continue
-            postings = [self._by_char.get((tkey, other, *tok), set()) for tok in held]
-            seen: set[str] = set()
-            for posting in sorted(postings, key=len)[: length - need + 1]:
-                for eid in posting - seen:
-                    seen.add(eid)
-                    if sum(min(n, self._counts[eid][c]) for c, n in counts.items()) >= need:
-                        out.add(eid)
+        words = _name_tokens(name)
+        allowed: set[str] | None = None
+        if gate:
+            digits, letters, suffixes = _distinguisher_tuple(_name_words(name))
+            allowed = self._by_gate.get((tkey, digits, suffixes), set())
+            if letters:
+                allowed = {eid for eid in allowed if not self._letters[eid] or self._letters[eid] == letters}
+            if not allowed:
+                return set()
+        if floor <= 0:
+            out = set(self._by_type.get(tkey, ()))
+        elif allowed is not None and len(allowed) <= _GATE_SCAN_LIMIT:
+            out = set()
+            for eid in allowed:
+                if any(eid in self._by_word.get((tkey, w), ()) for w in words):
+                    out.add(eid)
+                    continue
+                other = self._counts[eid].total()
+                need = _overlap_needed(length, other, floor) if other else None
+                if need is not None and _overlap_reaches(counts, self._counts[eid], need):
+                    out.add(eid)
+            return out
+        else:
+            out = set().union(*(self._by_word.get((tkey, w), ()) for w in words))
+            if not length:
+                out |= self._by_char.get((tkey, 0, "", 1), set())
+            else:
+                held = [(char, nth) for char, n in counts.items() for nth in range(1, n + 1)]
+                for other in self._lengths.get(tkey, ()):
+                    need = _overlap_needed(length, other, floor) if other else None
+                    if need is None:
+                        continue
+                    postings = [self._by_char.get((tkey, other, *tok), set()) for tok in held]
+                    seen: set[str] = set()
+                    for posting in sorted(postings, key=len)[: length - need + 1]:
+                        for eid in posting - seen:
+                            seen.add(eid)
+                            if _overlap_reaches(counts, self._counts[eid], need):
+                                out.add(eid)
+        if allowed is not None:
+            out &= allowed
         return out
 
     def offer(
-        self, ent: EntityInput, compatible: set[str], fallback: bool, within: bool, floor: float | None
+        self,
+        ent: EntityInput,
+        compatible: set[str],
+        fallback: bool,
+        within: bool,
+        floor: float | None,
+        gate: bool = False,
     ) -> list[Entity]:
         """The entities offered to the resolver for one candidate: stored ones in id order, then batch ones.
 
@@ -1087,6 +1186,7 @@ class _Offers:
         @param fallback (bool): it has the fallback type, so a surface match of any type is offered too.
         @param within (bool): batch entities of a compatible type are offered.
         @param floor (float | None): the resolver's similarity floor, or None to offer every compatible entity.
+        @param gate (bool): also require equal distinguishing tokens in the similarity shortlist.
         @return (list[Entity]): the offered entities.
         """
         ids = set().union(*(self._by_key.get(k, ()) for k in match_keys(ent.name, ent.aliases, ent.external_ids)))
@@ -1094,7 +1194,7 @@ class _Offers:
             for tkey in compatible:
                 ids.update(self._by_type.get(tkey, ()))
         else:
-            ids |= self._similar(ent.name, self._key(ent.type), floor)
+            ids |= self._similar(ent.name, self._key(ent.type), floor, gate)
 
         def eligible(eid: str) -> bool:
             e, tkey = self.entities[eid], self._types[eid]
@@ -1123,7 +1223,7 @@ async def plan_resolution(
     @param created_at (datetime): the insert time.
     @return (Resolution): the rewritten facts, the merges it carries, and merge_self_loop warnings.
     """
-    key = lru_cache(maxsize=None)(_ops.entity_type_key)
+    key = _type_key
     compatible_of = lru_cache(maxsize=None)(partial(compatible_types, schema=schema))
     keyed = []
     for ent in facts.entities:
@@ -1207,7 +1307,14 @@ async def plan_resolution(
                 batch[eid] = _view(ent, eid, etype, ename, created_at)
                 offers.add(batch[eid])
             continue
-        existing = offers.offer(ent, compatible_of(etype), key(etype) == _FALLBACK_KEY, within, floor)
+        existing = offers.offer(
+            ent,
+            compatible_of(etype),
+            key(etype) == _FALLBACK_KEY,
+            within,
+            floor,
+            gate=type(resolver) is DefaultResolver and resolver.fuzzy,
+        )
         decision = await resolver.resolve(ent, existing)
         if not isinstance(decision, ResolutionDecision):
             raise ValidationError(

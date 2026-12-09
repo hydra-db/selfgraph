@@ -1057,6 +1057,24 @@ def test_distinct_names(a, b, args, distinct):
     assert distinct_names(a, b, *args) is distinct
 
 
+def test_fuzzy_shortlist_does_not_score_every_numbered_pair(monkeypatch):
+    import selfgraph.resolution as resolution
+
+    calls = 0
+    real = resolution.distinct_names
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(resolution, "distinct_names", counted)
+    g = fresh_graph("res", resolver="fuzzy")
+    names = [f"Employee {i}" for i in range(60)]
+    run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in names]}))
+    assert calls < 60 * 5
+
+
 def test_fuzzy_mode_keeps_distinct_names_apart():
     g = fresh_graph("res", resolver="fuzzy")
     _seed(g, *_people("Katherine Zorkdefault", "Jonathan Smithers", "Bobby Tables")["entities"])

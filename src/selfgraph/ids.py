@@ -6,6 +6,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from datetime import date
+from functools import lru_cache
 from typing import Any
 
 from ._marks import FORMAT_CLASS, MARK_CLASS
@@ -435,6 +436,20 @@ def entity_id(type: str, name: str) -> str:
     @param name (str): the entity name.
     @return (str): the derived entity id.
     """
+    if not isinstance(type, str) or not isinstance(name, str):
+        _require_str("entity type", type)
+        _require_str("entity name", name)
+    return _derived_entity_id(type, name)
+
+
+@lru_cache(maxsize=1 << 16)
+def _derived_entity_id(type: str, name: str) -> str:
+    """Derive an entity id from validated parts, cached because one insert derives each id several times.
+
+    @param type (str): the entity type.
+    @param name (str): the entity name.
+    @return (str): the derived entity id.
+    """
     _require_str("entity type", type)
     _require_str("entity name", name)
     _reject_type_colon(type)
@@ -499,6 +514,22 @@ def normalize_rel_type(type: str) -> str:
 
 def relation_id(from_entity: str, type: str, to_entity: str) -> str:
     """A hash of the canonical entity ids and normalized relationship type.
+
+    @param from_entity (str): the source entity id.
+    @param type (str): the relationship type.
+    @param to_entity (str): the target entity id.
+    @return (str): the derived relation id.
+    """
+    if not isinstance(from_entity, str) or not isinstance(type, str) or not isinstance(to_entity, str):
+        _require_str("from_entity", from_entity)
+        _require_str("to_entity", to_entity)
+        normalize_rel_type(type)
+    return _derived_relation_id(from_entity, type, to_entity)
+
+
+@lru_cache(maxsize=1 << 16)
+def _derived_relation_id(from_entity: str, type: str, to_entity: str) -> str:
+    """Derive a relation id from validated endpoints, cached because one insert derives each id several times.
 
     @param from_entity (str): the source entity id.
     @param type (str): the relationship type.

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="90" y="48" font-size="26" font-weight="700" fill="#111827">Fuzzy bulk insert: seconds by entity count (lower is better)</text>
+<text x="90" y="76" font-size="15" fill="#4b5563">Insert of numbered company and person names with resolver="fuzzy", embedded Kuzu, log scale.</text>
+<line x1="90" y1="412.4" x2="920" y2="412.4" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="417.4" font-size="13" fill="#6b7280" text-anchor="end">1s</text>
+<line x1="90" y1="320.8" x2="920" y2="320.8" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="325.8" font-size="13" fill="#6b7280" text-anchor="end">10s</text>
+<line x1="90" y1="229.2" x2="920" y2="229.2" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="234.2" font-size="13" fill="#6b7280" text-anchor="end">100s</text>
+<line x1="90" y1="137.6" x2="920" y2="137.6" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="142.6" font-size="13" fill="#6b7280" text-anchor="end">1000s</text>
+<rect x="152.3" y="242.9" width="70" height="197.1" rx="4" fill="#ef4444"/>
+<text x="187.3" y="234.9" font-size="13" font-weight="600" fill="#111827" text-anchor="middle">71s</text>
+<rect x="234.3" y="401.8" width="70" height="38.2" rx="4" fill="#10b981"/>
+<text x="269.3" y="393.8" font-size="13" font-weight="600" fill="#111827" text-anchor="middle">1.31s</text>
+<text x="228.3" y="470" font-size="15" font-weight="600" fill="#111827" text-anchor="middle">3,200 entities</text>
+<text x="228.3" y="492" font-size="14" fill="#059669" text-anchor="middle">54x faster</text>
+<rect x="429.0" y="190.8" width="70" height="249.2" rx="4" fill="#ef4444"/>
+<text x="464.0" y="182.8" font-size="13" font-weight="600" fill="#111827" text-anchor="middle">262s</text>
+<rect x="511.0" y="379.6" width="70" height="60.4" rx="4" fill="#10b981"/>
+<text x="546.0" y="371.6" font-size="13" font-weight="600" fill="#111827" text-anchor="middle">2.28s</text>
+<text x="505.0" y="470" font-size="15" font-weight="600" fill="#111827" text-anchor="middle">6,400 entities</text>
+<text x="505.0" y="492" font-size="14" fill="#059669" text-anchor="middle">115x faster</text>
+<rect x="705.7" y="135.2" width="70" height="304.8" rx="4" fill="#ef4444"/>
+<text x="740.7" y="127.2" font-size="13" font-weight="600" fill="#111827" text-anchor="middle">1,061s</text>
+<rect x="787.7" y="347.5" width="70" height="92.5" rx="4" fill="#10b981"/>
+<text x="822.7" y="339.5" font-size="13" font-weight="600" fill="#111827" text-anchor="middle">5.12s</text>
+<text x="781.7" y="470" font-size="15" font-weight="600" fill="#111827" text-anchor="middle">12,800 entities</text>
+<text x="781.7" y="492" font-size="14" fill="#059669" text-anchor="middle">208x faster</text>
+<rect x="90" y="502" width="14" height="14" rx="3" fill="#ef4444"/>
+<text x="112" y="514" font-size="14" fill="#374151">before (main)</text>
+<rect x="280" y="502" width="14" height="14" rx="3" fill="#10b981"/>
+<text x="302" y="514" font-size="14" fill="#374151">after (this PR)</text>
+</svg>
