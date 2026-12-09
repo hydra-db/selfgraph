@@ -12,7 +12,7 @@ import {
   type Relation,
   type SourceVersion,
   type Stance,
-  type Status,
+  Status,
   type Tombstone,
 } from "./models.js";
 import type { Props } from "./protocols.js";
@@ -52,13 +52,29 @@ const str = (v: unknown): string => {
   return v;
 };
 const optStr = (v: unknown): string | null => (v === undefined || v === null ? null : (v as string));
-const optNum = (v: unknown): number | null => (v === undefined || v === null ? null : Number(v));
+const optNum = (v: unknown): number | null => {
+  if (v === undefined || v === null) return null;
+  const n = Number(v);
+  if (Number.isNaN(n)) throw new Error();
+  return n;
+};
 const date = (v: unknown): Date => {
   const value = fromIso(v);
   if (value === null) throw new Error();
   return value;
 };
-const count = (v: unknown): number => Math.trunc(Number(v ?? 0)) || 0;
+const count = (v: unknown): number => {
+  const n = Number(v ?? 0);
+  if (!Number.isInteger(n)) throw new Error();
+  return n;
+};
+const oneOf = <T extends string>(allowed: readonly T[], v: unknown): T => {
+  const text = str(v);
+  if (!(allowed as readonly string[]).includes(text)) throw new Error();
+  return text as T;
+};
+const TOMBSTONE_KINDS = ["entity", "relation"] as const;
+const TOMBSTONE_CAUSES = ["delete", "prune", "dedupe"] as const;
 
 export function encodeEntityProps(args: {
   ns: string;
@@ -174,7 +190,7 @@ export function decodeRelation(props: Props, edge: { from_entity: string; to_ent
       certified_at: fromIso(props.certified_at),
       certified_by: optStr(props.certified_by),
       certifications: loads<Array<{ by: string; at: string; until: string | null }>>(props.certifications_json, []).map(
-        (c) => ({ by: c.by, at: fromIso(c.at)!, until: fromIso(c.until) }),
+        (c) => ({ by: str(c.by), at: date(c.at), until: fromIso(c.until) }),
       ),
     };
   } catch {
@@ -280,7 +296,7 @@ export function decodeTrace(props: Props, steps: DecisionStep[]): DecisionTrace 
       title: str(props.title),
       summary: optStr(props.summary),
       rationale: optStr(props.rationale),
-      status: str(props.status) as Status,
+      status: Status.parse(props.status),
       outcome_entity: optStr(props.outcome_entity),
       alternative_entities: loads(props.alternative_entities_json, []),
       steps,
@@ -303,9 +319,9 @@ export function decodeTombstone(props: Props): Tombstone {
   try {
     return {
       id: str(props.target_id),
-      kind: str(props.kind) as Tombstone["kind"],
+      kind: oneOf(TOMBSTONE_KINDS, props.kind),
       type: str(props.type),
-      cause: str(props.cause) as Tombstone["cause"],
+      cause: oneOf(TOMBSTONE_CAUSES, props.cause),
       deleted_at: date(props.deleted_at),
       from_entity: optStr(props.from_entity),
       to_entity: optStr(props.to_entity),
