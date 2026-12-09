@@ -132,7 +132,7 @@ def timeout_ms(timeout: float) -> int:
     @param timeout (float): the timeout in seconds.
     @return (int): the timeout in milliseconds.
     """
-    return min(max(1, math.ceil(timeout * 1000)), MAX_SAFE_INTEGER)
+    return min(max(1, math.ceil(min(timeout * 1000, MAX_SAFE_INTEGER))), MAX_SAFE_INTEGER)
 
 
 def cypher_timeout_error(timeout: float) -> StoreError:
