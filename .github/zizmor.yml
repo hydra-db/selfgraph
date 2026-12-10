@@ -4,12 +4,10 @@ rules:
       policies:
         actions/*: ref-pin
         "*": hash-pin
-    ignore:
-      - codeql.yml
-      - publish.yml
   dangerous-triggers:
     ignore:
       - approve-issue.yml
+      - contributors.yml
       - pr-gate.yml
       - pr-limit.yml
       - self-assign.yml
