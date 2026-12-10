@@ -22,7 +22,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request_target' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const MAX = parseInt(process.env.MAX_OPEN, 10);
@@ -76,7 +76,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.backfill }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const MAX = parseInt(process.env.MAX_OPEN, 10);
