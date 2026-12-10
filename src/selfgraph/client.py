@@ -322,7 +322,7 @@ class SelfGraph:
         tiers.require_level("level", level)
         tiers.require_level("max_tier", max_tier)
         check_run_limits(cypher_timeout, cypher_max_rows, "cypher_")
-        self._cypher_limits = (cypher_timeout, cypher_max_rows)
+        self._cypher_limits = (cypher_timeout, int(cypher_max_rows))
         self.store = store
         self.namespace = namespace
         if provider is not None:
@@ -641,6 +641,7 @@ class SelfGraph:
         timeout = self._cypher_limits[0] if timeout is None else timeout
         max_rows = self._cypher_limits[1] if max_rows is None else max_rows
         check_run_limits(timeout, max_rows)
+        max_rows = int(max_rows)
         await self._ensure_ready()
         try:
             result = await self.store.run_cypher(query, params, timeout=timeout, max_rows=max_rows)

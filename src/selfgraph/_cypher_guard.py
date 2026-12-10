@@ -120,7 +120,12 @@ def check_run_limits(timeout: object, max_rows: object, prefix: str = "") -> Non
         raise ValidationError(
             f"{prefix}timeout must be a positive number of seconds, got {timeout!r}", field=f"{prefix}timeout"
         )
-    if type(max_rows) is not int or not 1 <= max_rows <= MAX_SAFE_INTEGER:
+    if (
+        isinstance(max_rows, bool)
+        or not isinstance(max_rows, (int, float))
+        or (isinstance(max_rows, float) and not max_rows.is_integer())
+        or not 1 <= max_rows <= MAX_SAFE_INTEGER
+    ):
         raise ValidationError(
             f"{prefix}max_rows must be a positive integer, got {max_rows!r}", field=f"{prefix}max_rows"
         )
@@ -155,7 +160,7 @@ def cypher_rows_error(max_rows: int) -> StoreError:
     @return (StoreError): the error to raise.
     """
     return StoreError(
-        f"run_cypher stopped the query at its max_rows cap of {max_rows} rows",
+        f"run_cypher stopped the query at its max_rows cap of {int(max_rows)} rows",
         code="cypher_run_limit",
         field="max_rows",
     )
