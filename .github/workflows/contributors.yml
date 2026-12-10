@@ -1,14 +1,16 @@
 name: Contributors
 
-# Calls the shared contribution workflows in hydra-db/.github for issue triage,
-# the first-issue welcome, claim expiry, locks and release credits. The PR gate,
-# the open-PR cap, /approved and /take stay in this repository's own workflows.
-# No PR triage yet: at this pin it can add tests-ok and size-ok to a fork PR,
-# which precheck reads. Stale marking and closing are off (-1) until the shared
-# workflow skips maintainer PRs and approved-for-pr issues.
+# Calls the shared contribution workflows in hydra-db/.github for triage, the
+# first-issue welcome, stale labels and release credits. The PR gate, the
+# open-PR cap, /approved and /take stay in this repository's own workflows.
+# Triage adds only the labels in allowed-labels, never a gate label that
+# precheck reads (tests-ok, size-ok, gate-override). Stale never closes a
+# maintainer PR or an approved-for-pr issue.
 # See https://github.com/hydra-db/.github for what each job does.
 
 on:
+  pull_request_target:
+    types: [opened]
   issues:
     types: [opened]
   release:
@@ -22,20 +24,45 @@ permissions: {}
 
 jobs:
 
+  pr-triage:
+    if: github.event_name == 'pull_request_target' && github.event.action == 'opened'
+    uses: hydra-db/.github/.github/workflows/triage.yml@8aa26e3cf72193867960090dd734364c4ae9d951 # main
+    with:
+      tools-ref: 8aa26e3cf72193867960090dd734364c4ae9d951
+      allowed-labels: >-
+        bug,docs,feature,perf,
+        area: write,area: maintenance,area: retrieval,area: extraction,area: schema,
+        area: store,area: cli-mcp,area: errors,area: parity,
+        store: kuzu,store: neo4j,store: memgraph,store: falkordb,store: hydradb,
+        effort: S,effort: M,effort: L
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      SLACK_OSS_WEBHOOK_URL: ${{ secrets.SLACK_OSS_WEBHOOK_URL }}
+
   issue-welcome:
     if: github.event_name == 'issues'
-    uses: hydra-db/.github/.github/workflows/issue-welcome.yml@50607253a5c6a299d88ce8656d4bc852b5dd0f41 # main
+    uses: hydra-db/.github/.github/workflows/issue-welcome.yml@8aa26e3cf72193867960090dd734364c4ae9d951 # main
     with:
-      tools-ref: 50607253a5c6a299d88ce8656d4bc852b5dd0f41
+      tools-ref: 8aa26e3cf72193867960090dd734364c4ae9d951
     permissions:
       contents: read
       issues: write
 
   issue-triage:
     if: github.event_name == 'issues'
-    uses: hydra-db/.github/.github/workflows/triage.yml@50607253a5c6a299d88ce8656d4bc852b5dd0f41 # main
+    uses: hydra-db/.github/.github/workflows/triage.yml@8aa26e3cf72193867960090dd734364c4ae9d951 # main
     with:
-      tools-ref: 50607253a5c6a299d88ce8656d4bc852b5dd0f41
+      tools-ref: 8aa26e3cf72193867960090dd734364c4ae9d951
+      allowed-labels: >-
+        bug,docs,feature,perf,
+        area: write,area: maintenance,area: retrieval,area: extraction,area: schema,
+        area: store,area: cli-mcp,area: errors,area: parity,
+        store: kuzu,store: neo4j,store: memgraph,store: falkordb,store: hydradb,
+        effort: S,effort: M,effort: L
     permissions:
       contents: read
       issues: write
@@ -46,13 +73,9 @@ jobs:
 
   stale:
     if: (github.event_name == 'schedule' && github.event.schedule == '23 * * * *') || github.event_name == 'workflow_dispatch'
-    uses: hydra-db/.github/.github/workflows/stale.yml@50607253a5c6a299d88ce8656d4bc852b5dd0f41 # main
+    uses: hydra-db/.github/.github/workflows/stale.yml@8aa26e3cf72193867960090dd734364c4ae9d951 # main
     with:
-      tools-ref: 50607253a5c6a299d88ce8656d4bc852b5dd0f41
-      days-before-issue-stale: -1
-      days-before-issue-close: -1
-      days-before-pr-stale: -1
-      days-before-pr-close: -1
+      tools-ref: 8aa26e3cf72193867960090dd734364c4ae9d951
     permissions:
       contents: read
       issues: write
@@ -60,7 +83,7 @@ jobs:
 
   metrics:
     if: github.event_name == 'schedule' && github.event.schedule == '41 5 1 * *'
-    uses: hydra-db/.github/.github/workflows/metrics.yml@50607253a5c6a299d88ce8656d4bc852b5dd0f41 # main
+    uses: hydra-db/.github/.github/workflows/metrics.yml@8aa26e3cf72193867960090dd734364c4ae9d951 # main
     with:
       enabled: false
     permissions:
@@ -70,9 +93,9 @@ jobs:
 
   release-credits:
     if: github.event_name == 'release'
-    uses: hydra-db/.github/.github/workflows/release-credits.yml@50607253a5c6a299d88ce8656d4bc852b5dd0f41 # main
+    uses: hydra-db/.github/.github/workflows/release-credits.yml@8aa26e3cf72193867960090dd734364c4ae9d951 # main
     with:
-      tools-ref: 50607253a5c6a299d88ce8656d4bc852b5dd0f41
+      tools-ref: 8aa26e3cf72193867960090dd734364c4ae9d951
     permissions:
       contents: write
       pull-requests: read
