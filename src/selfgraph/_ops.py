@@ -21,6 +21,7 @@ from ._serde import (
     L_MERGE,
     L_MERGE_ENTRY,
     L_PROFILE,
+    L_SCHEDULE,
     L_SCHEMA,
     L_SOURCE,
     L_SOURCE_VERSION,
@@ -85,6 +86,8 @@ from .models import (
 )
 
 _RESERVED_LABELS = frozenset(lower(t) for t in LABELS)
+_SCHEDULE_MONTH = re.compile(r"m[0-9]{6}")
+_SCHEDULE_BUCKET = 32
 _ALNUM = LazyPattern(f"[{ALNUM_CLASS}]")
 _NO_DELETES = {
     "deleted_entities": 0,
@@ -2503,15 +2506,18 @@ async def _typed_edge_versions(runner: Any, ns: str, eid: str, keep: Callable[[s
     return [e for e in await runner.list_edge_versions(ns, eid) if keep(e["type"])]
 
 
-async def get_relation_current(runner: Any, ns: str, rid: str) -> Relation | None:
+async def get_relation_current(runner: Any, ns: str, rid: str, at: AsOf | None = None) -> Relation | None:
     """Fetch the current version of a relation by id.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param rid (str): relation id.
+    @param at (AsOf | None): fetch the version valid at this time (see read_at) instead of the current one.
     @return (Relation | None): the current version, or None.
     """
     _ids._require_str("relation id", rid)
+    if at is not None and (at.scheduled is None or rid in at.scheduled):
+        return version_as_of(map(_relation_of, await _typed_edge_versions(runner, ns, rid, _is_relation_type)), at)
     edge = await runner.get_current_edge(ns, rid)
     if edge is None or not _is_relation_type(edge["type"]):
         return None
@@ -2628,6 +2634,7 @@ async def _write_relation_version(runner: Any, ns: str, from_id: str, rtype: str
     @return (Relation): the written version.
     """
     _reject_reserved_rel_type(rtype, rtype)
+    await schedule(runner, ns, [props])
     if not await runner.create_edge(ns, rtype, L_ENTITY, from_id, L_ENTITY, to_id, props):
         await _raise_missing_endpoints(runner, ns, from_id, to_id)
     return decode_relation(props, from_entity=from_id, to_entity=to_id, type=rtype)
@@ -2770,6 +2777,8 @@ async def _newest_unretired(
 def _unretired(latest: dict | None, ns: str, oid: str, kind: str) -> dict:
     """Return the newest version of a record with no current one, unless there is none or a contradiction retired it.
 
+    A version whose retirement is still ahead of now is current until then, so it is returned.
+
     @param latest (dict | None): the newest edge version, or None when the record has none.
     @param ns (str): namespace.
     @param oid (str): the relation or preference id.
@@ -2778,8 +2787,8 @@ def _unretired(latest: dict | None, ns: str, oid: str, kind: str) -> dict:
     """
     if latest is None:
         raise NotFoundError(kind.capitalize(), oid, namespace=ns)
-    if latest["props"].get("invalidated_at"):
-        version = (_relation_of if kind == "relation" else _preference_of)(latest)
+    version = (_relation_of if kind == "relation" else _preference_of)(latest)
+    if version.invalidated_at is not None and version.invalidated_at <= now():
         raise ValidationError(
             f"{invalidated_note(version)}; create it again to reassert it", code=f"{kind}_invalidated"
         )
@@ -3511,6 +3520,7 @@ async def retire_relations(
     rows = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in gone.values()]
     await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     if rows:
+        await schedule(runner, ns, [props for *_, props in rows])
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
     return [_relation_of(e) for e in gone.values()]
 
@@ -3654,6 +3664,7 @@ async def resettle_endpoints(
             rows.append((gone["type"], gone["from_id"], gone["to_id"], gone["props"]))
     await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     if rows:
+        await schedule(runner, ns, [props for *_, props in rows])
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
     return restored
 
@@ -3968,6 +3979,7 @@ async def upsert_relations(
     rows.sort(key=lambda row: bool(row[3]["is_current"]))
     await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     if not dry_run:
+        await schedule(runner, ns, [{"event_time": to_iso(default_event_time)}, *(props for *_, props in rows)])
         if rows:
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
         await _write_evidence(runner, ns, records, created_at)
@@ -4089,6 +4101,7 @@ async def create_relation(
             warnings.extend(map(placeholder_warning, held))
     if retired:
         await _require_endpoints(runner, ns, from_entity, to_entity, _ENDPOINT_HINT)
+        await schedule(runner, ns, [props for *_, props in retired])
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, retired)
     rel = await _write_relation_version(runner, ns, from_entity, rtype, to_entity, props)
     await _write_evidence(runner, ns, records, created_at)
@@ -4174,7 +4187,8 @@ async def update_relations(
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
     @return (list[Relation]): the new versions in the order given, each current unless supersede retired it, including
         when a later relation's settlement retired an earlier one; raises ValidationError for a relation a
-        contradiction invalidated.
+        contradiction invalidated. A change without event_time to a relation whose current version takes effect later
+        is written to the version valid now too, which is returned.
     """
     rids = [rid for rid, _ in updates]
     _require_distinct("relation", rids)
@@ -4220,12 +4234,31 @@ async def update_relations(
     written: list[tuple[Relation, dict, datetime | None]] = []
     results: dict[str, Relation] = {}
     dropped: list[str] = []
-    for rid, props, (_, _, when, _) in zip(rids, merged, changes, strict=True):
+    shown: dict[str, tuple[str, str, str, dict]] = {}
+    for rid, props, (set_properties, remove, when, _) in zip(rids, merged, changes, strict=True):
         current = currents[rid]
         new_event_time = when if when is not None else current.event_time
         sources = counts.get(rid, current.source_count)
+        ends = (current.type, current.from_entity, current.to_entity)
+        now_edge = None if when is not None else await _valid_now(runner, ns, current)
+        if now_edge is not None:
+            was = _relation_of(now_edge)
+            shown[rid] = (
+                *ends,
+                encode_relation_props(
+                    ns=ns,
+                    id=rid,
+                    revision=current.revision + 1,
+                    properties=_merge_props(was.properties, set_properties, remove),
+                    event_time=was.event_time,
+                    created_at=created_at,
+                    is_current=False,
+                    source_count=sources,
+                ),
+            )
         if (
             current.is_current
+            and rid not in shown
             and _json_equal(props, current.properties)
             and to_iso(new_event_time) == to_iso(current.event_time)
         ):
@@ -4237,18 +4270,22 @@ async def update_relations(
         version = encode_relation_props(
             ns=ns,
             id=rid,
-            revision=current.revision + 1,
+            revision=current.revision + (2 if rid in shown else 1),
             properties=props,
             event_time=new_event_time,
             created_at=created_at,
-            is_current=True,
+            is_current=current.invalidated_at is None,
             source_count=sources,
+            invalidated_at=current.invalidated_at,
+            invalidated_by=current.invalidated_by,
+            invalidated_known_at=current.invalidated_known_at,
         )
-        ends = (current.type, current.from_entity, current.to_entity)
         if current.is_current:
             rows.append((*ends, {**stored[rid]["props"], **_certifications(current, created_at), "is_current": False}))
             if current.certified_at is not None:
                 dropped.append(rid)
+        if rid in shown:
+            rows.append(shown[rid])
         rows.append((*ends, version))
         written.append((current, version, new_event_time))
     if rows:
@@ -4257,6 +4294,7 @@ async def update_relations(
             if from_id not in present or to_id not in present:
                 await _raise_missing_endpoints(runner, ns, from_id, to_id)
         await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
+        await schedule(runner, ns, [props for *_, props in rows])
         for batch in _batches(rows):
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, batch)
     await _write_evidence(runner, ns, records, created_at)
@@ -4280,6 +4318,8 @@ async def update_relations(
     if settled:
         newest = await _reads(runner, *(partial(_newest_relation, runner, ns, rid) for rid in rids))
         results.update(zip(rids, newest, strict=True))
+    for rid, (rtype, from_id, to_id, props) in shown.items():
+        results[rid] = decode_relation(props, from_entity=from_id, to_entity=to_id, type=rtype)
     for rid in dropped:
         results[rid].warnings.append(_certified_dropped(rid))
     return [results[rid] for rid in rids]
@@ -4384,11 +4424,12 @@ async def list_relations(
     to_in: list[str] | None = None,
     include_invalidated: bool = False,
     after: str | None = None,
+    at: AsOf | None = None,
 ) -> list[Relation]:
     """List current relations, optionally filtered by endpoints and type.
 
     With include_invalidated, the newest version of each relation a contradiction invalidated is listed too, in
-    id order with the current ones; this reads every version matching the filters.
+    id order with the current ones; this reads every version matching the filters, as at does.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -4401,6 +4442,7 @@ async def list_relations(
     @param to_in (list[str] | None): keep only relations whose destination is in this list.
     @param include_invalidated (bool): also list invalidated relations.
     @param after (str | None): list only relations whose id sorts after this one, for keyset paging.
+    @param at (AsOf | None): list the versions valid at this time (see read_at) instead of the current ones.
     @return (list[Relation]): the current relations, and the invalidated ones when asked.
     """
     _require_optional_text("from_entity filter", from_entity)
@@ -4410,20 +4452,37 @@ async def list_relations(
     for name, ids in (("from_in filter", from_in), ("to_in filter", to_in)):
         if ids is not None:
             _require_list(name, ids)
+    rtype = _ids.normalize_rel_type(type) if type else None
     fetch = partial(
         runner.match_edges,
         ns,
         from_label=L_ENTITY,
         to_label=L_ENTITY,
-        type=_ids.normalize_rel_type(type) if type else None,
+        type=rtype,
         from_id=from_entity,
         to_id=to_entity,
         from_in=from_in,
         to_in=to_in,
-        current_only=not include_invalidated,
+        current_only=not include_invalidated and explicit(at) is None,
         order_by="id",
         id_gt=after,
     )
+    if at is not None and at.scheduled is not None and not include_invalidated:
+
+        def keep(r: Relation) -> bool:
+            """Tell whether a scheduled relation matches the filters of this read.
+
+            @param r (Relation): the scheduled version.
+            @return (bool): True when it belongs on the page.
+            """
+            ends = (from_entity, r.from_entity), (to_entity, r.to_entity), (rtype, r.type)
+            return all(want is None or want == got for want, got in ends) and (
+                (from_in is None or r.from_entity in from_in) and (to_in is None or r.to_entity in to_in)
+            )
+
+        return await _scheduled_page(fetch, _relation_of, at, Relation, keep, skip=skip, limit=limit, after=after)
+    if at is not None:
+        return _pick_as_of(await _paged(fetch, page=_BATCH), _relation_of, at, include_invalidated)[skip : skip + limit]
     if not include_invalidated:
         return [_relation_of(r) for r in await fetch(skip=skip, limit=limit)]
     newest: dict[str, dict] = {}
@@ -4436,6 +4495,70 @@ async def list_relations(
 class AsOf(NamedTuple):
     valid: datetime
     known: datetime | None = None
+    scheduled: Mapping[str, Any] | None = None
+
+
+def explicit(at: AsOf | None) -> AsOf | None:
+    """The as_of a caller asked for, or None for a default read (see read_at), which reads the stored current versions.
+
+    @param at (AsOf | None): the time a read goes by.
+    @return (AsOf | None): at when the caller gave it, else None.
+    """
+    return at if at is not None and at.scheduled is None else None
+
+
+def with_scheduled(rows: list, at: AsOf | None, kind: type, keep: Callable[[Any], bool] | None = None) -> list:
+    """Swap the scheduled versions of a default read (see read_at) into rows read from the current versions.
+
+    @param rows (list): current relations or preferences, in id order.
+    @param at (AsOf | None): the time the read goes by; rows come back unchanged unless it is a default read's.
+    @param kind (type): Relation or Preference, the kind of the rows.
+    @param keep (Callable[[Any], bool] | None): accepts a scheduled version that matches the read's filters, or None.
+    @return (list): each row valid now, in id order.
+    """
+    if at is None or at.scheduled is None:
+        return rows
+    merged = {row.id: row for row in rows if row.id not in at.scheduled}
+    merged.update((v.id, v) for v in at.scheduled.values() if isinstance(v, kind) and (keep is None or keep(v)))
+    return [merged[oid] for oid in sorted(merged)]
+
+
+async def _scheduled_page(
+    fetch: Callable[..., Awaitable[list[dict]]],
+    decode: Callable[[dict], Any],
+    at: AsOf,
+    kind: type,
+    keep: Callable[[Any], bool],
+    *,
+    skip: int,
+    limit: int,
+    after: str | None,
+) -> list:
+    """Read one page of a default read from the current versions, with the scheduled ones swapped in (see read_at).
+
+    It reads as many current rows as fill the page after dropping each scheduled id, and adds only the scheduled
+    versions that sort within the rows read.
+
+    @param fetch (Callable[..., Awaitable[list[dict]]]): the current-version edge read, given skip and limit.
+    @param decode (Callable[[dict], Any]): turns an edge row into a Relation or Preference.
+    @param at (AsOf): the default read's time, with its scheduled versions.
+    @param kind (type): Relation or Preference.
+    @param keep (Callable[[Any], bool]): accepts a scheduled version that matches the read's filters.
+    @param skip (int): rows to skip.
+    @param limit (int): maximum rows.
+    @param after (str | None): the keyset id the page starts after, or None.
+    @return (list): the page, in id order.
+    """
+    wanted = skip + limit + len(at.scheduled or ())
+    rows = [decode(edge) for edge in await fetch(skip=0, limit=wanted)]
+    last = rows[-1].id if len(rows) == wanted else None
+    page = with_scheduled(
+        rows,
+        at,
+        kind,
+        lambda v: keep(v) and (after is None or v.id > after) and (last is None or v.id <= last),
+    )
+    return page[skip : skip + limit]
 
 
 def parse_as_of(as_of: Any, known_at: Any) -> AsOf | None:
@@ -4451,6 +4574,213 @@ def parse_as_of(as_of: Any, known_at: Any) -> AsOf | None:
         return None
     known = None if known is None else aware(known)
     return AsOf(known if valid is None else aware(valid), known)
+
+
+def _schedule_day(at: datetime) -> str:
+    """The UTC day a time falls in, which sorts in time order.
+
+    @param at (datetime): the time.
+    @return (str): the day as dYYYYMMDD.
+    """
+    return aware(at).astimezone(timezone.utc).strftime("d%Y%m%d")
+
+
+def _schedule_month(day: str) -> str:
+    """The schedule node property counting the buckets of the month a day falls in.
+
+    @param day (str): the dYYYYMMDD day.
+    @return (str): the month as mYYYYMM.
+    """
+    return f"m{day[1:7]}"
+
+
+def _schedule_counts(node: Mapping[str, Any]) -> dict[str, int]:
+    """The bucket count of each month on a namespace's schedule node, passed or not.
+
+    @param node (Mapping[str, Any]): the stored schedule node.
+    @return (dict[str, int]): the counts by mYYYYMM month.
+    """
+    return {key: int(node[key]) for key in node if _SCHEDULE_MONTH.fullmatch(key) and node[key] is not None}
+
+
+def _schedule_bucket(month: str, k: int) -> str:
+    """The id of one of the nodes holding the ids recorded for a month once the schedule node is full.
+
+    @param month (str): the mYYYYMM month.
+    @param k (int): the bucket's place among the month's buckets, from 0.
+    @return (str): the node id.
+    """
+    return f"{L_SCHEDULE}:{month}:{k}"
+
+
+def _schedule_buckets(counts: Mapping[str, Any], months: Iterable[str]) -> list[str]:
+    """The ids of every bucket of some months.
+
+    @param counts (Mapping[str, Any]): each month's bucket count.
+    @param months (Iterable[str]): the mYYYYMM months.
+    @return (list[str]): the node ids, in month and bucket order.
+    """
+    return [_schedule_bucket(month, k) for month in months for k in range(int(counts[month]))]
+
+
+async def schedule(runner: Any, ns: str, versions: Iterable[Mapping[str, Any]]) -> None:
+    """Record each written version that takes effect or is retired later than now, by the UTC day it settles.
+
+    The schedule node keeps each month with a day ahead and its count of buckets, and up to _SCHEDULE_BUCKET ids with
+    their day. Further ids go to their month's last bucket with their day, a new one when that is full, so a write
+    stores a bounded amount however many facts or days are scheduled, and the schedule node changes only when a month
+    or one of its ids does. A month that has passed is cleared, written once as null, and its buckets are deleted.
+    Default reads swap the recorded relations and preferences in (see read_at) until their day has passed.
+
+    @param runner (Any): graph runner, inside the write's transaction.
+    @param ns (str): namespace.
+    @param versions (Iterable[Mapping[str, Any]]): the stored properties written; one without an id, as a decision's,
+        records only its day.
+    @return (None): nothing.
+    """
+    at = now()
+    due: dict[str, str] = {}
+    months: set[str] = set()
+    for props in versions:
+        times = (from_iso(props.get("event_time")), from_iso(props.get("invalidated_at")))
+        if ahead := [aware(t) for t in times if t is not None and aware(t) > at]:
+            day = _schedule_day(max(ahead))
+            months.add(_schedule_month(day))
+            if oid := props.get("id"):
+                due[oid] = max(due.get(oid, day), day)
+    if not months:
+        return
+    await runner.lock_node(ns, L_SCHEDULE, L_SCHEDULE)
+    node = await runner.get_node(ns, L_SCHEDULE, L_SCHEDULE) or {}
+    today = _schedule_day(at)
+    month = _schedule_month(today)
+    held = {oid: day for oid, day in _loads(node.get("ids"), {}).items() if day >= today}
+    counts = _schedule_counts(node)
+    gone = sorted(key for key in counts if key < month)
+    live = {key: count for key, count in counts.items() if key >= month}
+    index = (dict(live), dict(held))
+    live.update({key: live.get(key, 0) for key in months})
+    spill: dict[str, dict[str, str]] = {}
+    for oid, day in sorted(due.items()):
+        if oid in held or len(held) < _SCHEDULE_BUCKET:
+            held[oid] = max(held.get(oid, day), day)
+        else:
+            spill.setdefault(_schedule_month(day), {})[oid] = day
+    rows: dict[str, dict[str, str]] = {}
+    for key, ids in sorted(spill.items()):
+        count = live.get(key, 0)
+        top = await runner.get_node(ns, L_SCHEDULE, _schedule_bucket(key, count - 1)) if count else None
+        kept = _loads(top["ids"], {}) if top else {}
+        for oid, day in ids.items():
+            if kept.get(oid, "") >= day:
+                continue
+            if oid not in kept and (not count or len(kept) >= _SCHEDULE_BUCKET):
+                kept, count = {}, count + 1
+            kept[oid] = day
+            rows[_schedule_bucket(key, count - 1)] = kept
+        live[key] = count
+    if gone or (live, held) != index:
+        if buckets := _schedule_buckets(counts, gone):
+            await runner.delete_nodes(ns, L_SCHEDULE, buckets)
+        listed = {"id": L_SCHEDULE, **dict.fromkeys(gone), **dict(sorted(live.items()))}
+        await runner.upsert_node(ns, L_SCHEDULE, L_SCHEDULE, {**listed, "ids": _dumps(dict(sorted(held.items())))})
+    if rows:
+        await runner.upsert_nodes(
+            ns, L_SCHEDULE, [(bid, {"id": bid, "ids": _dumps(dict(sorted(ids.items())))}) for bid, ids in rows.items()]
+        )
+
+
+async def scheduled_versions(runner: Any, ns: str, at: datetime) -> dict[str, list[Any]] | None:
+    """Read every version of each relation and preference recorded on the namespace's schedule for a day not over.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param at (datetime): the time.
+    @return (dict[str, list[Any]] | None): the versions by id, or None once every scheduled month has passed.
+    """
+    node = await runner.get_node(ns, L_SCHEDULE, L_SCHEDULE) or {}
+    today = _schedule_day(at)
+    counts = _schedule_counts(node)
+    if not (months := sorted(key for key in counts if key >= _schedule_month(today))):
+        return None
+    held = {oid for oid, day in _loads(node.get("ids"), {}).items() if day >= today}
+    for bucket in (await _nodes_by_id(runner, ns, L_SCHEDULE, _schedule_buckets(counts, months))).values():
+        held.update(oid for oid, day in _loads(bucket["ids"], {}).items() if day >= today)
+    ids = sorted(held)
+    found: dict[str, list[Any]] = {
+        rid: [_relation_of(e) for e in edges] for rid, edges in (await _relation_versions(runner, ns, ids)).items()
+    }
+    for pid in ids:
+        if pid not in found and (edges := await _typed_edge_versions(runner, ns, pid, _is_preference_type)):
+            found[pid] = [_preference_of(e) for e in edges]
+    return found
+
+
+async def read_at(runner: Any, ns: str, as_of: AsOf | None = None) -> AsOf | None:
+    """The time a read goes by: as_of when given, now with the scheduled versions while one is ahead, else None.
+
+    A default read while a recorded day is ahead reads the current versions and swaps in, for each recorded relation
+    and preference, its version valid now (see with_scheduled), so it answers as as_of now does.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param as_of (AsOf | None): the time the caller asked for, or None for the current graph.
+    @return (AsOf | None): the time to read at, or None to read the current versions.
+    """
+    if as_of is not None:
+        return as_of
+    at = now()
+    found = await scheduled_versions(runner, ns, at)
+    if found is None:
+        return None
+    valid = AsOf(at)
+    return AsOf(at, scheduled={oid: version_as_of(group, valid) for oid, group in found.items()})
+
+
+def pending(version: Relation | Preference, at: datetime) -> bool:
+    """Tell whether a version is scheduled to take effect, or be retired, after a time.
+
+    @param version (Relation | Preference): the version.
+    @param at (datetime): the time.
+    @return (bool): True when its event time or its invalidation is still ahead of at.
+    """
+    return any(t is not None and aware(t) > at for t in (version.event_time, version.invalidated_at))
+
+
+async def retire_moved(
+    runner: Any, ns: str, retired: Iterable[Relation | Preference], moved: Mapping[str, str], known: datetime
+) -> None:
+    """Retire the moved copy of each relation or preference as its original was, naming the moved one that retires it.
+
+    @param runner (Any): graph runner, inside the write's transaction.
+    @param ns (str): namespace.
+    @param retired (Iterable[Relation | Preference]): the originals, each with its retirement still ahead.
+    @param moved (Mapping[str, str]): each original id to the id its copy was written under; one left out was dropped.
+    @param known (datetime): when the retirement is written.
+    @return (None): nothing.
+    """
+    for old in (v for v in retired if v.id in moved):
+        by = old.invalidated_by
+        ended = {"invalidated_at": to_iso(old.invalidated_at), "invalidated_known_at": to_iso(known)}
+        await schedule(runner, ns, [{"id": moved[old.id], **ended}])
+        await runner.update_current_edge(
+            ns, moved[old.id], {"is_current": False, "invalidated_by": moved.get(by, by) if by else by, **ended}
+        )
+
+
+def live_versions(edges: Iterable[dict], decode: Callable[[dict], Any], at: datetime) -> list[Any]:
+    """Keep the newest version of each relation or preference that is current, or whose retirement is after a time.
+
+    @param edges (Iterable[dict]): edge versions, of any revisions.
+    @param decode (Callable[[dict], Any]): turns an edge row into a Relation or Preference.
+    @param at (datetime): the time.
+    @return (list[Any]): the kept versions.
+    """
+    newest: dict[str, dict] = {}
+    for edge in edges:
+        _keep_newest(newest, edge)
+    versions = map(decode, newest.values())
+    return [v for v in versions if v.is_current or (v.invalidated_at is not None and aware(v.invalidated_at) > at)]
 
 
 def _known_by(stamp: datetime | None, known: datetime | None) -> bool:
@@ -4511,19 +4841,26 @@ def version_as_of(versions: Iterable[Any], as_of: AsOf) -> Any:
     return picked.model_copy(update=update)
 
 
-def _pick_as_of(edges: list[dict], decode: Callable[[dict], Any], as_of: AsOf) -> list[Any]:
+def _pick_as_of(edges: list[dict], decode: Callable[[dict], Any], as_of: AsOf, retired: bool = False) -> list[Any]:
     """Group edge versions by id in read order and keep the version of each valid at a point in time.
 
     @param edges (list[dict]): the edge versions.
     @param decode (Callable[[dict], Any]): turns an edge row into a Relation or Preference.
     @param as_of (AsOf): the valid time, and the time the graph knew it by.
+    @param retired (bool): keep the newest version of one invalidated by then instead of leaving it out.
     @return (list[Any]): the valid versions, one per id at most.
     """
     versions: dict[str, list[Any]] = {}
     for edge in edges:
         versions.setdefault(edge["props"]["id"], []).append(decode(edge))
-    picked = [version_as_of(group, as_of) for group in versions.values()]
-    return [version for version in picked if version is not None]
+    picked = []
+    for group in versions.values():
+        version, newest = version_as_of(group, as_of), max(group, key=lambda v: v.revision)
+        if version is None and retired and newest.invalidated_at and aware(newest.invalidated_at) <= as_of.valid:
+            version = newest
+        if version is not None:
+            picked.append(version)
+    return picked
 
 
 async def relations_as_of(
@@ -4548,6 +4885,15 @@ async def relations_as_of(
     @param count_sources (bool): recount source_count for as_of.known; left as stored otherwise.
     @return (list[Relation]): the relations valid at as_of, in id order.
     """
+    if as_of.scheduled is not None:
+        fetch = partial(list_relations, runner, ns, from_entity=None, type=None, to_entity=None)
+        rows = await _paged(partial(fetch, from_in=from_in, to_in=to_in), page=_BATCH)
+        return with_scheduled(
+            rows,
+            as_of,
+            Relation,
+            lambda r: (from_in is None or r.from_entity in from_in) and (to_in is None or r.to_entity in to_in),
+        )
     fetch = partial(
         runner.match_edges, ns, from_label=L_ENTITY, to_label=L_ENTITY, from_in=from_in, to_in=to_in, order_by="id"
     )
@@ -4641,17 +4987,21 @@ async def entities_as_of(runner: Any, ns: str, entities: list[Entity], as_of: As
     return await with_known_sources(runner, ns, out, as_of.known)
 
 
-async def preferences_as_of(runner: Any, ns: str, as_of: AsOf) -> list[Preference]:
-    """Read every version of every preference, as each stood at a point in time.
+async def preferences_as_of(runner: Any, ns: str, as_of: AsOf | None) -> list[Preference]:
+    """Read every preference as it stood at a point in time, or the current ones.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
-    @param as_of (AsOf): the valid time, and the time the graph knew it by.
+    @param as_of (AsOf | None): the valid time, and the time the graph knew it by, or None for the current versions.
     @return (list[Preference]): the preferences valid at as_of, in id order.
     """
+    asked = explicit(as_of)
+    if asked is None:
+        fetch = partial(list_preferences, runner, ns, subject_entity=None, key=None, stance=None)
+        return with_scheduled(await _paged(fetch, page=_BATCH), as_of, Preference)
     fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None, order_by="id")
     edges = [e for e in await _paged(fetch) if _is_preference_type(e["type"])]
-    return _pick_as_of(edges, _preference_of, as_of)
+    return _pick_as_of(edges, _preference_of, asked)
 
 
 async def delete_relation(
@@ -4734,6 +5084,41 @@ def _inserted_certifications(rel: RelationInput) -> dict:
     }
 
 
+async def _certifiable(runner: Any, ns: str, rid: str) -> dict | None:
+    """Read the version a certification marks: the current one, else the newest while its retirement is ahead.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param rid (str): relation id.
+    @return (dict | None): the edge row, or None.
+    """
+    edge = await runner.get_current_edge(ns, rid)
+    if edge is not None:
+        return edge
+    newest = await _newest_edge(runner, ns, rid, _is_relation_type)
+    ended = None if newest is None else _relation_of(newest).invalidated_at
+    return newest if ended is not None and ended > now() else None
+
+
+async def _valid_now(runner: Any, ns: str, current: Relation | Preference) -> dict | None:
+    """Read the version default reads show of a relation or preference whose stored current version takes effect later.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param current (Relation | Preference): the stored current version.
+    @return (dict | None): the edge row of the version valid now, or None when that is the stored one or there is none.
+    """
+    at = now()
+    if effective_time(current) <= at:
+        return None
+    relation = isinstance(current, Relation)
+    edges = await _typed_edge_versions(runner, ns, current.id, _is_relation_type if relation else _is_preference_type)
+    shown = version_as_of(map(_relation_of if relation else _preference_of, edges), AsOf(at))
+    if shown is None or shown.revision == current.revision:
+        return None
+    return next(e for e in edges if _revision(e) == shown.revision)
+
+
 async def certify_relation(
     runner: Any,
     ns: str,
@@ -4759,11 +5144,11 @@ async def certify_relation(
         raise ValidationError("certified_by must be a non-empty string")
     if by is not None and _ids._has_surrogate(by):
         raise ValidationError("certified_by cannot contain unpaired surrogate characters", field="by")
-    edge = await runner.get_current_edge(ns, rid)
+    edge = await _certifiable(runner, ns, rid)
     if edge is not None:
         for eid in _relation_lock_ids(caps, [(edge["type"], edge["from_id"], edge["to_id"])]):
             await runner.lock_node(ns, L_ENTITY, eid)
-        edge = await runner.get_current_edge(ns, rid)
+        edge = await _certifiable(runner, ns, rid)
     if edge is None or not _is_relation_type(edge["type"]):
         newest = await _newest_edge(runner, ns, rid, _is_relation_type)
         if newest is None:
@@ -4772,13 +5157,17 @@ async def certify_relation(
             f"{invalidated_note(_relation_of(newest))}; only a current relation can be certified",
             code="relation_invalidated",
         )
-    rel = _relation_of(edge)
-    if rel.certified_by != by:
-        props = {**edge["props"], **_certifications(rel, at, by)}
-        rows = [(edge["type"], edge["from_id"], edge["to_id"], props)]
+    shown = await _valid_now(runner, ns, _relation_of(edge))
+    rows = []
+    for row in filter(None, (edge, shown)):
+        was = _relation_of(row)
+        if was.certified_by != by:
+            row["props"] = {**row["props"], **_certifications(was, at, by)}
+            rows.append((row["type"], row["from_id"], row["to_id"], row["props"]))
+    if rows:
         await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
-        rel = _relation_of({**edge, "props": props})
+    rel = _relation_of(shown or edge)
     if by is None and mode != "off" and caps:
         from .schema import log_schema_warnings
 
@@ -5223,6 +5612,7 @@ async def _restore_stances(
     ]
     await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, restored)
     if restored:
+        await schedule(runner, ns, [props for *_, props in restored])
         await runner.create_edges(ns, L_PROFILE, L_ENTITY, restored)
 
 
@@ -5283,6 +5673,7 @@ async def _supersede_source(
             continue
         edge = await runner.get_current_edge(ns, rid)
         if edge is not None and _is_preference_type(edge["type"]):
+            await schedule(runner, ns, [{"id": rid, **ended}])
             await runner.update_current_edge(ns, rid, {"is_current": False, **ended})
             message = f"preference {rid} was retired: {reason}"
             warnings.append(InsertWarning(code="fact_retired_by_source", message=message))
@@ -5375,19 +5766,23 @@ async def _write_preference_version(
     if retire:
         await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [(rtype, profile_id, value_entity, props)])
         await runner.update_current_edge(ns, props["id"], {"is_current": False})
+    await schedule(runner, ns, [props])
     await runner.create_edge(ns, rtype, L_PROFILE, profile_id, L_ENTITY, value_entity, props)
     return decode_preference(props, value_entity=value_entity, profile_id=profile_id, stance=stance)
 
 
-async def get_preference(runner: Any, ns: str, pid: str) -> Preference | None:
+async def get_preference(runner: Any, ns: str, pid: str, at: AsOf | None = None) -> Preference | None:
     """Fetch the current version of a preference by id.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param pid (str): preference id.
+    @param at (AsOf | None): fetch the version valid at this time (see read_at) instead of the current one.
     @return (Preference | None): the current version, or None.
     """
     _ids._require_str("preference id", pid)
+    if at is not None and (at.scheduled is None or pid in at.scheduled):
+        return version_as_of(map(_preference_of, await _typed_edge_versions(runner, ns, pid, _is_preference_type)), at)
     edge = await runner.get_current_edge(ns, pid)
     if edge is None or not _is_preference_type(edge["type"]):
         return None
@@ -5432,7 +5827,9 @@ async def _settle_preference(runner: Any, ns: str, pref: Preference) -> tuple[Pr
         newer, older = (old, pref) if effective_time(old) > effective_time(pref) else (pref, old)
         ended = {"is_current": False, "invalidated_by": newer.id}
         times = {"invalidated_at": effective_time(newer), "invalidated_known_at": pref.created_at}
-        await runner.update_current_edge(ns, older.id, {**ended, **{k: to_iso(v) for k, v in times.items()}})
+        stamps = {k: to_iso(v) for k, v in times.items()}
+        await schedule(runner, ns, [{"id": older.id, **stamps}])
+        await runner.update_current_edge(ns, older.id, {**ended, **stamps})
         if older is pref:
             pref = pref.model_copy(update={**ended, **times})
         message = f"preference {older.id} was superseded by {newer.id}, its opposite stance on the same value"
@@ -5743,7 +6140,8 @@ async def update_preference(
     @param event_time (datetime | None): new valid time.
     @param clear (Iterable[str]): fields to clear: strength, about_entity, or event_time.
     @param about_dropped (bool): True when an entity delete writes the version to drop a deleted about_entity.
-    @return (Preference): the new current version.
+    @return (Preference): the new current version, or without event_time to one whose current version takes effect
+        later, the new version valid now, written alongside it.
     """
     _validate_strength(strength)
     properties = _require_json_mapping("properties", properties)
@@ -5767,31 +6165,61 @@ async def update_preference(
     new_props = _merge_props(current.properties, properties, remove_properties)
     new_event_time = None if "event_time" in cleared else event_time if event_time is not None else current.event_time
     new_about = None if "about_entity" in cleared else current.about_entity
+    dated = event_time is not None or "event_time" in cleared
+    now_edge = None if dated else await _valid_now(runner, ns, current)
     if (
         current.is_current
+        and now_edge is None
         and new_strength == current.strength
         and new_about == current.about_entity
         and _json_equal(new_props, current.properties)
         and to_iso(new_event_time) == to_iso(current.event_time)
     ):
         return current
+    created_at, shown = now(), None
+    if now_edge is not None:
+        was = _preference_of(now_edge)
+        lead = encode_preference_props(
+            ns=ns,
+            id=pid,
+            revision=current.revision + 1,
+            subject_entity=was.subject_entity,
+            key=was.key,
+            about_entity=None if "about_entity" in cleared else was.about_entity,
+            strength=None if "strength" in cleared else strength if strength is not None else was.strength,
+            properties=_merge_props(was.properties, properties, remove_properties),
+            event_time=was.event_time,
+            created_at=created_at,
+            is_current=False,
+            about_dropped=about_dropped,
+        )
+        shown = await _write_preference_version(
+            runner, ns, was.profile_id, was.value_entity, was.stance, lead, retire=False
+        )
     props = encode_preference_props(
         ns=ns,
         id=pid,
-        revision=current.revision + 1,
+        revision=current.revision + (1 if shown is None else 2),
         subject_entity=current.subject_entity,
         key=current.key,
         about_entity=new_about,
         strength=new_strength,
         properties=new_props,
         event_time=new_event_time,
-        created_at=now(),
-        is_current=True,
+        created_at=created_at,
+        is_current=current.invalidated_at is None,
         about_dropped=about_dropped,
     )
-    return await _write_preference_version(
+    if current.invalidated_at is not None:
+        props.update(
+            invalidated_at=to_iso(current.invalidated_at),
+            invalidated_by=current.invalidated_by,
+            invalidated_known_at=to_iso(current.invalidated_known_at),
+        )
+    written = await _write_preference_version(
         runner, ns, current.profile_id, current.value_entity, current.stance, props, retire=current.is_current
     )
+    return shown or written
 
 
 async def list_preference_versions(runner: Any, ns: str, pid: str, *, newest_first: bool) -> list[Preference]:
@@ -5818,6 +6246,7 @@ async def list_preferences(
     skip: int,
     limit: int,
     after: str | None = None,
+    at: AsOf | None = None,
 ) -> list[Preference]:
     """List current preferences, optionally scoped to one subject.
 
@@ -5829,6 +6258,7 @@ async def list_preferences(
     @param skip (int): rows to skip.
     @param limit (int): maximum rows.
     @param after (str | None): list only preferences whose id sorts after this one, for keyset paging.
+    @param at (AsOf | None): list the versions valid at this time (see read_at) instead of the current ones.
     @return (list[Preference]): the current preferences.
     """
     _require_optional_text("subject_entity filter", subject_entity)
@@ -5841,19 +6271,33 @@ async def list_preferences(
     if key is not None:
         equals["key"] = _ids.preference_key(key)
     etype = preference_edge_type(stance) if stance is not None else None
-    rows = await runner.match_edges(
+    fetch = partial(
+        runner.match_edges,
         ns,
         from_label=L_PROFILE,
         to_label=None,
         type=etype,
-        current_only=True,
+        current_only=explicit(at) is None,
         equals=equals,
         order_by="id",
-        skip=skip,
-        limit=limit,
         id_gt=after,
     )
-    return [_preference_of(r) for r in rows]
+    if at is not None and at.scheduled is not None:
+
+        def keep(p: Preference) -> bool:
+            """Tell whether a scheduled preference matches the filters of this read.
+
+            @param p (Preference): the scheduled version.
+            @return (bool): True when it belongs on the page.
+            """
+            wanted = (equals.get("subject_entity"), p.subject_entity), (equals.get("key"), p.key), (stance, p.stance)
+            return all(want is None or want == got for want, got in wanted)
+
+        return await _scheduled_page(fetch, _preference_of, at, Preference, keep, skip=skip, limit=limit, after=after)
+    if at is not None:
+        edges = [e for e in await _paged(fetch, page=_BATCH) if _is_preference_type(e["type"])]
+        return _pick_as_of(edges, _preference_of, at)[skip : skip + limit]
+    return [_preference_of(r) for r in await fetch(skip=skip, limit=limit)]
 
 
 async def delete_preference(runner: Any, ns: str, pid: str) -> dict[str, int]:
@@ -6125,6 +6569,7 @@ async def upsert_trace(
     _require_list("decision steps", step_rel_ids)
     _require_list("alternative_entities", alternative_entities)
     event_time = parse_time(event_time, "event_time")
+    await schedule(runner, ns, [{"event_time": to_iso(event_time)}])
     _validate_own_id("decision", tid)
     actor_entity, outcome_entity = _ids._canonical_id(actor_entity), _ids._canonical_id(outcome_entity)
     alternative_entities = _dedup_list(map(_ids._canonical_id, alternative_entities))

@@ -584,6 +584,16 @@ class SelfGraph:
         await self._ensure_ready()
         return self.store
 
+    async def _read_at(self, as_of: Any = None, known_at: Any = None) -> _ops.AsOf | None:
+        """Parse as_of and known_at, and read a default read at now while a scheduled fact may be ahead (see read_at).
+
+        @param as_of (Any): the valid time asked for, or None.
+        @param known_at (Any): the knowledge time asked for, or None.
+        @return (AsOf | None): the time to read at, or None for the current versions.
+        """
+        at = _ops.parse_as_of(as_of, known_at)
+        return await _ops.read_at(await self._reader(), self.namespace, at)
+
     async def close(self) -> None:
         """Close the underlying store connection if it has one; later calls raise StoreError."""
         if self._closed:
@@ -757,9 +767,8 @@ class SelfGraph:
         budget_tokens = int(budget_tokens)
         _ops._require_bool("skip_hubs", skip_hubs)
         first = first_number(numbered)
-        as_of = _ops.parse_as_of(as_of, known_at)
         validate_context_format(context_format)
-        await self._ensure_ready()
+        as_of = await self._read_at(as_of, known_at)
         return await _retrieve(
             self,
             query,
@@ -838,8 +847,7 @@ class SelfGraph:
             raise ValidationError(f"k must be >= 1, got {k}", field="k")
         seed_tier = self._seeds if seeds is None else self._seed_tier(seeds)
         rerank_tier = self._rerank if rerank is None else self._rerank_tier(rerank)
-        at = _ops.parse_as_of(as_of, known_at)
-        await self._ensure_ready()
+        at = await self._read_at(as_of, known_at)
         return await _search(
             self,
             query,
@@ -895,8 +903,7 @@ class SelfGraph:
         depth = int(depth)
         if depth < 1:
             raise ValidationError(f"depth must be >= 1, got {depth}", field="depth")
-        as_of = _ops.parse_as_of(as_of, known_at)
-        await self._ensure_ready()
+        as_of = await self._read_at(as_of, known_at)
         report = await _check_answerable(self, question, terms=terms, as_of=as_of, depth=depth)
         if report.missing and self._seeds == "embeddings":
             report.note = _LEXICAL_NOTE
@@ -941,7 +948,7 @@ class SelfGraph:
         _ops._require_int("limit", limit)
         if limit < 1:
             raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
-        at = _ops.parse_as_of(as_of, known_at)
+        at = await self._read_at(as_of, known_at)
         return await _neighbors(self, entity_id, depth=depth, direction=direction, types=follow, limit=limit, as_of=at)
 
     @traced_method("selfgraph.find_path", path_attributes)
@@ -977,7 +984,7 @@ class SelfGraph:
         require_hops("max_depth", max_depth)
         await self._ensure_ready()
         follow = followed(direction, types, self.schema)
-        at = _ops.parse_as_of(as_of, known_at)
+        at = await self._read_at(as_of, known_at)
         return await _find_path(self, from_id, to_id, max_depth=max_depth, direction=direction, types=follow, as_of=at)
 
     @_store_call
@@ -1071,7 +1078,7 @@ class SelfGraph:
         if extend and self._schema is None:
             raise ValidationError("extend needs a graph schema to compare against", code="schema_required")
         entities = await scan_entities(reader, self.namespace)
-        relations = await scan_relations(reader, self.namespace)
+        relations = await scan_relations(reader, self.namespace, await self._read_at())
         return suggest_from_graph(entities, relations, self._schema, extend=extend, min_count=int(min_count))
 
     @_store_call

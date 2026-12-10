@@ -430,6 +430,44 @@ What follows from these rules:
 - A fact inserted today with a 2020 `event_time` shows, with its entities, from
   2020 on.
 
+### Scheduled facts
+
+A relation, preference, or decision whose `event_time` is still to come is
+scheduled. Reads without `as_of` or `known_at` show each relation, preference,
+and decision as `as_of` now does: `retrieve`, `search`, `neighbors`,
+`find_path`, `check_answerable`, `code.impact`, `relations.get` and `list`,
+`preferences.get` and `list`, and the readiness counts. A scheduled relation is
+left out until its time, and the relation it displaces is read as valid until
+then, with its stored `is_current: false` and future `invalidated_at` showing
+when it ends. `relations.versions` returns both. Writes rank facts by effective
+time as before (see [Ranking and retirement](schema.md#ranking-and-retirement)).
+
+Writes act on what reads show. `relations.update`, `update_many`, `certify`, and
+`preferences.update` accept a version whose retirement is still ahead, and the
+new revision keeps that retirement, so the scheduled fact still takes over at
+its time. A scheduled version stays writable too: an update or certification of
+it applies from its time on, and `get` returns `None` until then. When one id
+has a version valid now and a scheduled revision, as after inserting the same
+relation again with a later `event_time`, an update or certification without
+`event_time` changes both, and returns the version valid now. `entities.merge`,
+and a merge during insert, carry the relation and preference that a scheduled
+fact displaces, with their scheduled end.
+
+`export_facts` and `export_obsidian` write the stored timeline, not the graph as
+of now: a scheduled relation is exported and the relation it displaces is not,
+so inserting the export schedules the relation again.
+
+Each write records the ids of the versions still pending on a per-namespace
+schedule, by the UTC day they settle. The schedule node holds the months ahead
+and up to 32 ids; further ids go to small per-month nodes of 32 ids each, so a
+write stores a bounded amount however many facts or days are scheduled. A read
+without `as_of` reads the current versions as usual and swaps in only the ids
+whose day has not passed, so it costs about what it does without a schedule,
+plus one read per scheduled id and one more read once more than 32 are
+scheduled. Once the month of the last scheduled day has passed the schedule is
+ignored, and the next write deletes the nodes of passed months. The `namespaces` counts are store counts of
+current versions and include a scheduled relation.
+
 ## As the graph knew it
 
 `as_of` answers what was true at a time, using everything stored since. A

@@ -1122,6 +1122,8 @@ async def _adjacent(
         _ops.relations_as_of(graph.store, ns, as_of, from_in=nodes, count_sources=True),
         _ops.relations_as_of(graph.store, ns, as_of, to_in=nodes, count_sources=True),
     )
+    if _ops.explicit(as_of) is None:
+        return out, inc
     others = list(dict.fromkeys([*(r.to_entity for r in out), *(r.from_entity for r in inc)]))
     alive = set(await _ops._nodes_by_id(graph.store, ns, L_ENTITY, others))
     return [r for r in out if r.to_entity in alive], [r for r in inc if r.from_entity in alive]
@@ -1428,7 +1430,7 @@ def _fuse_passages(reached: dict[str, str], hits: list[SearchHit]) -> dict[str, 
 
 
 async def _collect_preferences(
-    graph: SelfGraph, ns: str, entity_ids, valid: list[Preference] | None
+    graph: SelfGraph, ns: str, entity_ids, valid: list[Preference] | None, as_of: AsOf | None = None
 ) -> list[Preference]:
     """Return the current preferences held by any of the retrieved entities.
 
@@ -1436,6 +1438,7 @@ async def _collect_preferences(
     @param ns (str): the namespace to search.
     @param entity_ids (Iterable[str]): the entity ids collected during traversal, in rank order.
     @param valid (list[Preference] | None): the preference versions valid at as_of to pick from, or None for now.
+    @param as_of (AsOf | None): a default read's time, whose scheduled preferences are swapped in (see read_at).
     @return (list[Preference]): the preferences reached through those entities' profiles, grouped in that order.
     """
     order = {eid: i for i, eid in enumerate(entity_ids)}
@@ -1445,7 +1448,7 @@ async def _collect_preferences(
     if preferences is None:
         profiles = [profile_id(eid) for eid in order]
         rows = await _ops._edges_into(graph.store, ns, L_PROFILE, None, "from_in", profiles, current_only=True)
-        preferences = [_ops._preference_of(r) for r in rows]
+        preferences = _ops.with_scheduled([_ops._preference_of(r) for r in rows], as_of, Preference)
     return sorted((p for p in preferences if p.subject_entity in order), key=lambda p: order[p.subject_entity])
 
 
@@ -1748,7 +1751,8 @@ async def retrieve(
             raise ValidationError(f"{name} must be >= {least}, got {value}", field=name)
 
     ns = graph.namespace
-    valid = None if as_of is None else await _ops.preferences_as_of(graph.store, ns, as_of)
+    asked = _ops.explicit(as_of)
+    valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
     if query is None:
         seeds_scored = await _id_seeds(graph, ns, entity_ids or [])
         topic = " ".join(n for e, _ in seeds_scored for n in (e.name, *e.aliases))
@@ -1756,7 +1760,7 @@ async def retrieve(
         seed_tier = "entity_ids"
     else:
         topic, query_tokens = query, _tokens(query)
-        seeds_scored, seed_tier, _ = await _seed(graph, ns, query, k, seeds, as_of, valid)
+        seeds_scored, seed_tier, _ = await _seed(graph, ns, query, k, seeds, asked, valid)
     seed_ids = [e.id for e, _ in seeds_scored]
     known = {e.id: e for e, _ in seeds_scored}
 
@@ -1774,17 +1778,17 @@ async def retrieve(
     _, (decisions, stepped), preferences = await asyncio.gather(
         _load(graph, ns, known, dist),
         _collect_decisions(graph, ns, {r.id for r in relations}, dist, as_of),
-        _collect_preferences(graph, ns, dist, valid),
+        _collect_preferences(graph, ns, dist, valid, as_of),
     )
     entities = [known[eid] for eid in dist if eid in known]
-    if as_of is not None:
-        entities = await _ops.entities_as_of(graph.store, ns, entities, as_of)
+    if asked is not None:
+        entities = await _ops.entities_as_of(graph.store, ns, entities, asked)
 
-    if as_of is not None and decisions:
+    if asked is not None and decisions:
         refs = {r for d in decisions for r in _decision_refs(d)}
         await _load(graph, ns, known, sorted(refs))
         found = [known[eid] for eid in sorted(refs) if eid in known]
-        visible = await _visible_at(graph, ns, found, as_of, valid)
+        visible = await _visible_at(graph, ns, found, asked, valid or [])
         decisions = [d for d in decisions if all(r in visible for r in _decision_refs(d))]
     capped = stepped.union([d.id for d in decisions if d.id not in stepped][:max_nodes])
     decisions = [d for d in decisions if d.id in capped]
@@ -1800,7 +1804,7 @@ async def retrieve(
     for eid in mentioned - names.keys():
         if eid in known:
             names[eid] = _display_name(known[eid])
-    if as_of is not None:
+    if asked is not None:
         preferences = [p for p in preferences if p.subject_entity in names and p.value_entity in names]
     hubs = {h for h in hubs if h in dist}
     marked = hubs - set(seed_ids)
@@ -1940,11 +1944,12 @@ async def search(
     """
     ns, hits, tier = graph.namespace, [], "bm25"
     if "entity" in kinds:
-        valid = None if as_of is None else await _ops.preferences_as_of(graph.store, ns, as_of)
+        asked = _ops.explicit(as_of)
+        valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
         key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=graph.schema))
         wanted = None if types is None else {key(t) for t in types}
         keep = None if wanted is None else (lambda e: key(e.type) in wanted)
-        scored, tier, tokens = await _seed(graph, ns, query, k, seeds, as_of, valid, keep, code=True)
+        scored, tier, tokens = await _seed(graph, ns, query, k, seeds, asked, valid, keep, code=True)
         for e, score in scored:
             folded, doc = _entity_doc(e)
             hits.append(
@@ -2115,8 +2120,8 @@ async def _walk(
         if truncated:
             break
     entities = [known[eid] for eid in dist]
-    if as_of is not None:
-        entities = await _ops.entities_as_of(graph.store, ns, entities, as_of)
+    if (asked := _ops.explicit(as_of)) is not None:
+        entities = await _ops.entities_as_of(graph.store, ns, entities, asked)
     return entities, dist, walked, via, truncated
 
 
@@ -2312,8 +2317,8 @@ async def find_path(
     known = {start.id: start, end.id: end}
     await _load(graph, ns, known, [eid for _, _, eid in steps or ()])
     entities = list(known.values())
-    if as_of is not None:
-        entities = await _ops.entities_as_of(graph.store, ns, entities, as_of)
+    if (asked := _ops.explicit(as_of)) is not None:
+        entities = await _ops.entities_as_of(graph.store, ns, entities, asked)
     found = {e.id: e for e in entities}
     return PathResult(
         start=found[start.id],
@@ -2597,24 +2602,24 @@ async def check_answerable(
     @return (AnswerabilityReport): the coverage of each term, the connectivity, and the verdict.
     """
     ns = graph.namespace
-    seeded = as_of is None and getattr(graph.store, "seed_candidates", None) is not None
+    asked = _ops.explicit(as_of)
+    seeded = asked is None and getattr(graph.store, "seed_candidates", None) is not None
     if seeded:
         found, _, _ = await _seed(graph, ns, " ".join([question, *(terms or [])]), _MAX_POOL, "bm25", None, None)
-        dist, relations, _ = await _traverse(graph, ns, [e.id for e, _ in found], "bfs", depth, _MAX_POOL, _MAX_POOL)
+        seed_ids = [e.id for e, _ in found]
+        dist, relations, _ = await _traverse(graph, ns, seed_ids, "bfs", depth, _MAX_POOL, _MAX_POOL, as_of)
         known = {e.id: e for e, _ in found}
         await _load(graph, ns, known, dist)
         entities = [known[eid] for eid in dist if eid in known]
     else:
         entities = await scan_entities(graph.store, ns)
-    if as_of is None:
+    preferences = await _ops.preferences_as_of(graph.store, ns, as_of)
+    if asked is None:
         if not seeded:
-            relations = await scan_relations(graph.store, ns)
-        fetch = partial(_ops.list_preferences, graph.store, ns, subject_entity=None, key=None, stance=None)
-        preferences = await _paged(fetch)
+            relations = await scan_relations(graph.store, ns, as_of)
     else:
-        relations = await _ops.relations_as_of(graph.store, ns, as_of)
-        preferences = await _ops.preferences_as_of(graph.store, ns, as_of)
-        visible = await _visible_at(graph, ns, entities, as_of, preferences)
+        relations = await _ops.relations_as_of(graph.store, ns, asked)
+        visible = await _visible_at(graph, ns, entities, asked, preferences)
         entities = [e for e in entities if e.id in visible]
     keys = [k for item in (*entities, *relations) for k in item.properties]
     keys += [p.key for p in preferences]

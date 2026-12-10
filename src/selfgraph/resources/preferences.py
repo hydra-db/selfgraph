@@ -70,7 +70,7 @@ class Preferences(Resource):
 
     async def get(self, id: str) -> Preference | None:
         _ops._validate_own_id("preference", id)
-        return await _ops.get_preference(await self._c._reader(), self._c.namespace, id)
+        return await _ops.get_preference(await self._c._reader(), self._c.namespace, id, await self._c._read_at())
 
     async def list(
         self,
@@ -97,6 +97,7 @@ class Preferences(Resource):
             limit=limit,
             by_id="preference",
             scope=[_canonical_id(subject_entity), preference_key(key) if isinstance(key, str) else key, stance],
+            at=await self._c._read_at(),
         )
 
     def iterate(

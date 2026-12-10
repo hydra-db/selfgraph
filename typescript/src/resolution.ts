@@ -2174,8 +2174,8 @@ export async function mergeEntities(
     const rows = await ops.edgesAt(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY }, side, [absorbedId]);
     edges.push(...rows.filter((e) => ops.isRelationType(e.type)));
   }
-  const byId = new Map(edges.map(ops.relationOf).flatMap((r) => (r.is_current ? [[r.id, r] as const] : [])));
-  const current = [...byId.values()].sort((a, b) => comparePy(a.id, b.id));
+  const at = now();
+  const current = ops.liveVersions(edges, ops.relationOf, at).sort((a, b) => comparePy(a.id, b.id));
   for (const rel of current) {
     if (rel.certified_at !== null) {
       throw new ValidationError(
@@ -2186,17 +2186,12 @@ export async function mergeEntities(
   }
   const profile = ids.profileId(absorbedId);
   const prefEdges = [
-    ...(await ops.edgesAt(runner, ns, { from_label: L_PROFILE, current_only: true }, "from_in", [profile])),
-    ...(await ops.edgesAt(runner, ns, { from_label: L_PROFILE, to_label: L_ENTITY, current_only: true }, "to_in", [
-      absorbedId,
-    ])),
+    ...(await ops.edgesAt(runner, ns, { from_label: L_PROFILE }, "from_in", [profile])),
+    ...(await ops.edgesAt(runner, ns, { from_label: L_PROFILE, to_label: L_ENTITY }, "to_in", [absorbedId])),
     ...(await ops.preferencesAbout(runner, ns, new Set([absorbedId]))),
   ];
-  const prefs = new Map(
-    prefEdges
-      .filter((e) => PREFERENCE_EDGE_TYPES.includes(e.type))
-      .map((e) => [e.props.id as string, ops.preferenceOf(e)]),
-  );
+  const stances = prefEdges.filter((e) => PREFERENCE_EDGE_TYPES.includes(e.type));
+  const prefs = new Map(ops.liveVersions(stances, ops.preferenceOf, at).map((p) => [p.id, p]));
   const touching = await ops.tracesTouchingEntities(runner, ns, [absorbedId]);
   const tids = new Set(touching.keys());
   const considered = { from_label: L_TRACE, to_label: L_ENTITY, type: R_CONSIDERED };
@@ -2259,7 +2254,6 @@ export async function mergeEntities(
   const own = await rowsOf(absorbedId);
   const rids = ops.dedupList(edges.map((e) => e.props.id as string));
 
-  const at = now();
   const candidate = parseOrThrow(
     EntityInput,
     pick(absorbed, ["type", "name", "aliases", "external_ids", "properties"]),
@@ -2320,6 +2314,9 @@ export async function mergeEntities(
     via: items.map(([rel, ev]) => ev.map(() => statementsOf(resolution, rel))),
   });
   const preferences = await ops.upsertPreferences(runner, ns, rewritten.preferences, null, at, null, false);
+  const renamed = new Map([...[...evidence.keys()].map((rid, i) => [rid, ridOf(items[i]![0])] as const), ...moved]);
+  const ended = [...current, ...prefs.values()].filter((v) => !v.is_current);
+  await ops.retireMoved(runner, ns, ended, renamed, at);
   const decisions: DecisionTrace[] = [];
   for (const [i, d] of rewritten.decisions.entries()) {
     decisions.push(

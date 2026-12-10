@@ -93,16 +93,21 @@ since the scan keeps its endpoints too.
 
 This covers relations only. A preference or decision created after the cutoff
 does not keep its old subject, value, or actor entity, so it goes with that
-entity like any other cascade.
+entity like any other cascade. A
+[scheduled](retrieval.md#scheduled-facts) preference is the exception, as below.
 
 Removal goes through the normal deletes, so a pruned entity takes what
 [`entities.delete`](resources.md#updating-and-deleting) takes. A relation a
 [contradiction](schema.md#contradictions) retired is never matched or scored. It
-stays as history until an endpoint is pruned or `retired_before` passes it. Pruning a relation settles its
-`max_count` endpoints again as a delete does, and `deleted.restored_relations`
-counts the relations that came back. Each pruned entity and relation leaves a
-tombstone with cause `prune`, which [`diff`](retrieval.md#changes-between-known-times)
-lists.
+stays as history until an endpoint is pruned or `retired_before` passes it.
+Pruning a relation settles its `max_count` endpoints again as a delete does, and
+`deleted.restored_relations` counts the relations that came back. Each pruned
+entity and relation leaves a tombstone with cause `prune`, which
+[`diff`](retrieval.md#changes-between-known-times) lists. A relation version
+that takes effect, or is retired, later than now is never pruned and keeps both
+its endpoints, so a [scheduled](retrieval.md#scheduled-facts) relation and the
+one it displaces stay. A preference version that takes effect, or is retired,
+later than now keeps its subject, value, and `about_entity`.
 
 `retired_before` compacts relation history and needs no other criterion.
 `min_relevance`, `older_than`, and `orphaned` do not apply to it, and
@@ -111,11 +116,11 @@ one minute ahead raises `ValidationError`.
 
 - A relation whose newest version a contradiction retired before the time is
   deleted with every version, through the normal delete, and listed in
-  `relation_ids`. The time is `invalidated_known_at`, when the graph learned of
-  the retirement.
-- Every other relation loses each older version whose next version was written
-  before the time. Its newest version always stays, so a current relation keeps
-  its state, evidence, and certification. `retired_versions` maps each such
+  `relation_ids`. The time is the later of `invalidated_known_at`, when the graph
+  learned of the retirement, and `invalidated_at`, when it took effect.
+- Every other relation loses each older version whose next version was written,
+  and took effect, before the time. Its newest version always stays, so a
+  current relation keeps its state, evidence, and certification. `retired_versions` maps each such
   relation id to the number of versions it loses. Only the versions it loses are
   deleted, so a run cut off part way, on any store, never touches a version that
   stays, and running the same prune again removes the rest.

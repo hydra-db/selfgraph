@@ -1981,7 +1981,8 @@ async def merge_entities(
         for e in await _ops._edges_into(runner, ns, L_ENTITY, L_ENTITY, side, [absorbed_id])
         if _ops._is_relation_type(e["type"])
     ]
-    current = sorted({r.id: r for r in map(_ops._relation_of, edges) if r.is_current}.values(), key=lambda r: r.id)
+    at = now()
+    current = sorted(_ops.live_versions(edges, _ops._relation_of, at), key=lambda r: r.id)
     for rel in current:
         if rel.certified_at is not None:
             raise ValidationError(
@@ -1990,11 +1991,12 @@ async def merge_entities(
             )
     profile = _ids.profile_id(absorbed_id)
     pref_edges = [
-        *await _ops._edges_into(runner, ns, L_PROFILE, None, "from_in", [profile], current_only=True),
-        *await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "to_in", [absorbed_id], current_only=True),
+        *await _ops._edges_into(runner, ns, L_PROFILE, None, "from_in", [profile]),
+        *await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "to_in", [absorbed_id]),
         *await _ops._preferences_about(runner, ns, {absorbed_id}),
     ]
-    prefs = {e["props"]["id"]: _ops._preference_of(e) for e in pref_edges if e["type"] in PREFERENCE_EDGE_TYPES}
+    stances = [e for e in pref_edges if e["type"] in PREFERENCE_EDGE_TYPES]
+    prefs = {p.id: p for p in _ops.live_versions(stances, _ops._preference_of, at)}
     touching = await _ops._traces_touching_entities(runner, ns, [absorbed_id])
     tids = set(touching)
     considered = await _ops._edges_into(runner, ns, L_TRACE, L_ENTITY, "to_in", [absorbed_id], type=R_CONSIDERED)
@@ -2033,7 +2035,6 @@ async def merge_entities(
     own = [decode_evidence(row) for row in await _evidence_rows(runner, ns, absorbed_id)]
     rids = _ops._dedup_list(e["props"]["id"] for e in edges)
 
-    at = now()
     candidate = EntityInput(**absorbed.model_dump(include={"type", "name", "aliases", "external_ids", "properties"}))
     merge = _Merge(
         absorbed_id,
@@ -2091,6 +2092,9 @@ async def merge_entities(
     preferences = await _ops.upsert_preferences(
         runner, ns, list(rewritten.preferences), default_event_time=None, created_at=at, settle=False
     )
+    renamed = {**{rid: _rid_of(rel) for rid, (rel, _) in zip(evidence, items, strict=True)}, **moved}
+    ended = [*(r for r in current if not r.is_current), *(p for p in prefs.values() if not p.is_current)]
+    await _ops.retire_moved(runner, ns, ended, renamed, at)
     decisions = [
         await _ops.upsert_trace(
             runner,

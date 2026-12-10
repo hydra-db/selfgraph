@@ -315,8 +315,7 @@ class Code:
         _ops._require_int("limit", limit)
         if limit < 1:
             raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
-        at = _ops.parse_as_of(as_of, known_at)
-        await self._c._ensure_ready()
+        at = await self._c._read_at(as_of, known_at)
         return await _impact(
             self._c,
             entity_id,

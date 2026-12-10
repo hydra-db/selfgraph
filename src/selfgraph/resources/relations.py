@@ -71,11 +71,13 @@ class Relations(Resource):
         """Fetch the current version of a relation.
 
         @param id (str): the relation id.
-        @return (Relation | None): the current version, or None when the id is unknown or a contradiction retired
-            it; versions and list(include_invalidated=True) still return a retired relation.
+        @return (Relation | None): the current version, or None when the id is unknown, a contradiction retired
+            it, or it is scheduled for later; versions and list(include_invalidated=True) still return a retired
+            relation.
         """
         _ops._validate_own_id("relation", id)
-        return await _ops.get_relation_current(await self._c._reader(), self._c.namespace, id)
+        at = await self._c._read_at()
+        return await _ops.get_relation_current(await self._c._reader(), self._c.namespace, id, at)
 
     async def list(
         self,
@@ -118,6 +120,7 @@ class Relations(Resource):
             by_id="relation",
             scope=[_canonical_id(from_entity), rtype, _canonical_id(to_entity), include_invalidated],
             include_invalidated=include_invalidated,
+            at=await self._c._read_at(),
         )
 
     def iterate(

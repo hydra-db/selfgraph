@@ -129,18 +129,23 @@ async def scan_live_merges(runner: Any, ns: str) -> list[dict]:
     return [row for row in rows if row.get("reverted_at") is None]
 
 
-async def scan_relations(runner: Any, ns: str) -> list[Relation]:
+async def scan_relations(runner: Any, ns: str, at: _ops.AsOf | None = None) -> list[Relation]:
     """Read the current version of every relation in the namespace, in one store read when the store has iter_edges.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
+    @param at (AsOf | None): read the versions valid at this time (see read_at) instead of the current ones.
     @return (list[Relation]): the current relations in id order.
     """
+    asked = _ops.explicit(at)
+    if asked is not None:
+        return await _ops.relations_as_of(runner, ns, asked)
     stream = getattr(runner, "iter_edges", None)
     if stream is None:
-        return await _ops._paged(partial(_ops.list_relations, runner, ns, from_entity=None, type=None, to_entity=None))
+        fetch = partial(_ops.list_relations, runner, ns, from_entity=None, type=None, to_entity=None)
+        return _ops.with_scheduled(await _ops._paged(fetch), at, Relation)
     pages = stream(ns, from_label=L_ENTITY, to_label=L_ENTITY, current_only=True)
-    return [_ops._relation_of(edge) async for edges in pages for edge in edges]
+    return _ops.with_scheduled([_ops._relation_of(edge) async for edges in pages for edge in edges], at, Relation)
 
 
 async def write_entity_relevance(runner: Any, ns: str, scores: dict[str, float], at: datetime) -> int:
@@ -233,6 +238,19 @@ async def versions_touching(runner: Any, ns: str, eids: list[str]) -> list[Relat
         for edge in await _ops._edges_into(runner, ns, L_ENTITY, L_ENTITY, side, eids)
         if _ops._is_relation_type(edge["type"])
     ]
+
+
+async def scheduled_stance_entities(runner: Any, ns: str, at: datetime) -> set[str]:
+    """List the subject, value, and about entities of each preference version that takes effect or ends after a time.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param at (datetime): the time.
+    @return (set[str]): the entity ids.
+    """
+    scheduled = await _ops.scheduled_versions(runner, ns, at) or {}
+    stances = [p for group in scheduled.values() for p in group if isinstance(p, Preference) and _ops.pending(p, at)]
+    return {eid for p in stances for eid in (p.subject_entity, p.value_entity, p.about_entity) if eid}
 
 
 def taken_by(versions: list[Relation], doomed: Iterable[str]) -> set[str]:
@@ -334,8 +352,9 @@ async def referenced_entities(runner: Any, ns: str, relations: list[Relation]) -
 def retired_versions(edges: list[dict], before: datetime) -> list[dict]:
     """Pick the versions of one relation that left the graph before a time.
 
-    A relation whose newest version a contradiction retired before the time loses every version. Otherwise each
-    older version goes when the version after it was written before the time, so the newest one always stays.
+    A relation whose newest version a contradiction retired, with the retirement written and in effect, before the
+    time loses every version. Otherwise each older version goes when the version after it was written and took effect
+    before the time, so the newest one always stays and a scheduled version never removes the one it displaces.
 
     @param edges (list[dict]): every version of the relation.
     @param before (datetime): the cutoff.
@@ -343,12 +362,15 @@ def retired_versions(edges: list[dict], before: datetime) -> list[dict]:
     """
     edges = sorted(edges, key=_ops._revision)
     newest = _ops._relation_of(edges[-1])
-    ended = newest.invalidated_known_at or newest.invalidated_at
+    ended = (newest.invalidated_known_at, newest.invalidated_at)
     cutoff = epoch_ms(before)
-    if not newest.is_current and ended is not None and epoch_ms(ended) < cutoff:
+    if not newest.is_current and any(ended) and epoch_ms(latest(ended)) < cutoff:
         return edges
+    later = [_ops._relation_of(new) for new in edges[1:]]
     return [
-        old for old, new in zip(edges, edges[1:], strict=False) if epoch_ms(_ops._relation_of(new).created_at) < cutoff
+        old
+        for old, new in zip(edges, later, strict=False)
+        if epoch_ms(latest((new.created_at, new.event_time))) < cutoff
     ]
 
 
@@ -652,6 +674,7 @@ async def move_relations(
     moved = _relation_ids(edges, ends, rtype)
     rows = _moved_rows(edges, ends, rtype, moved)
     await _ops._precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
+    await _ops.schedule(runner, ns, [props for *_, props in rows])
     await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
     await _ops.repoint_retired(runner, ns, edges, moved)
     await _move_evidence(runner, ns, moved)
@@ -800,6 +823,7 @@ async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: s
         pids[p["id"]] = _ids.preference_id(subject, stance, p["key"], value) if derived else p["id"]
         props = {**p, "id": pids[p["id"]], "subject_entity": subject, "about_entity": swap(p.get("about_entity"))}
         rows.append((e["type"], _ids.profile_id(subject), value, props))
+    await _ops.schedule(runner, ns, [props for *_, props in rows])
     await runner.create_edges(ns, L_PROFILE, L_ENTITY, rows)
     dids = await _move_traces(runner, ns, tids, swap, rids)
     merges = await _ops._nodes_where(runner, ns, L_MERGE, "survivor_id", eids)
@@ -1045,11 +1069,10 @@ async def inspect(runner: Any, ns: str, schema: Schema | None) -> tuple[dict[str
         preferences, decisions, and sources with a version not replaced, entities and current relations by type, and the
         lint issues.
     """
+    at = await _ops.read_at(runner, ns)
     entities = await scan_entities(runner, ns)
-    relations = await scan_relations(runner, ns)
-    preferences = await _ops._paged(
-        partial(_ops.list_preferences, runner, ns, subject_entity=None, key=None, stance=None)
-    )
+    relations = await scan_relations(runner, ns, at)
+    preferences = await _ops.preferences_as_of(runner, ns, at)
     decisions = await _ops._paged(partial(_ops.list_traces, runner, ns, actor_entity=None, status=None))
     sources = await _ops._paged(partial(runner.match_nodes, ns, L_SOURCE, order_by="id"))
     versions = await _ops._paged(partial(runner.match_nodes, ns, L_SOURCE_VERSION, order_by="id"))

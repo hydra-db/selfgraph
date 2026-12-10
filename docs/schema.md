@@ -361,7 +361,10 @@ Facts are ranked by effective time (`event_time`, else when the version was
 written), and ties are broken by the relation's id, so the order is the same
 every time the same facts are reasserted. So a `create` without `event_time`
 takes effect now, and replaying the same facts keeps the same relation current
-instead of flipping it.
+instead of flipping it. A fact with a future `event_time` ranks by that time
+too: it retires the older relation from then on, and a fact written today after
+it lands before it as history. Reads without `as_of` show the relation valid now
+until the scheduled time (see [Scheduled facts](retrieval.md#scheduled-facts)).
 
 A retired relation keeps its revision and gains four fields:
 

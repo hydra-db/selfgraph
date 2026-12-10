@@ -18,8 +18,11 @@ entities, so retrieval can flag or skip hubs.
 
 ## Time and changing facts
 
-**Effective time** is when a fact was valid. It comes from the fact's
-`event_time`, or from when it was stored if you leave that field out.
+**Effective time** is when a fact takes effect. It comes from the fact's
+`event_time`, or from when it was stored if you leave that field out. An
+`event_time` still to come makes a **scheduled** fact: reads without `as_of`
+answer as `as_of` now does, so it counts from that time on, and the fact it
+displaces stays current until then.
 **Known time** is when SelfGraph recorded a fact or a change to it. Use
 `as_of` to choose the effective time and `known_at` to limit the read to
 what the graph had recorded by then. A backdated correction can change the
