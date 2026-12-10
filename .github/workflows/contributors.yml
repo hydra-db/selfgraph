@@ -1,13 +1,14 @@
 name: Contributors
 
-# Calls the shared contribution workflows in hydra-db/.github for triage, the
-# first-issue welcome, stale labels and release credits. The PR gate, the
-# open-PR cap, /approved and /take stay in this repository's own workflows.
+# Calls the shared contribution workflows in hydra-db/.github for issue triage,
+# the first-issue welcome, claim expiry, locks and release credits. The PR gate,
+# the open-PR cap, /approved and /take stay in this repository's own workflows.
+# No PR triage yet: at this pin it can add tests-ok and size-ok to a fork PR,
+# which precheck reads. Stale marking and closing are off (-1) until the shared
+# workflow skips maintainer PRs and approved-for-pr issues.
 # See https://github.com/hydra-db/.github for what each job does.
 
 on:
-  pull_request_target:
-    types: [opened]
   issues:
     types: [opened]
   release:
@@ -20,19 +21,6 @@ on:
 permissions: {}
 
 jobs:
-
-  pr-triage:
-    if: github.event_name == 'pull_request_target' && github.event.action == 'opened'
-    uses: hydra-db/.github/.github/workflows/triage.yml@50607253a5c6a299d88ce8656d4bc852b5dd0f41 # main
-    with:
-      tools-ref: 50607253a5c6a299d88ce8656d4bc852b5dd0f41
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-    secrets:
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      SLACK_OSS_WEBHOOK_URL: ${{ secrets.SLACK_OSS_WEBHOOK_URL }}
 
   issue-welcome:
     if: github.event_name == 'issues'
@@ -61,6 +49,10 @@ jobs:
     uses: hydra-db/.github/.github/workflows/stale.yml@50607253a5c6a299d88ce8656d4bc852b5dd0f41 # main
     with:
       tools-ref: 50607253a5c6a299d88ce8656d4bc852b5dd0f41
+      days-before-issue-stale: -1
+      days-before-issue-close: -1
+      days-before-pr-stale: -1
+      days-before-pr-close: -1
     permissions:
       contents: read
       issues: write
