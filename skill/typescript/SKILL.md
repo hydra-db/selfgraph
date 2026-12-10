@@ -21,8 +21,10 @@ provider package such as `@ai-sdk/anthropic` for extraction.
 Configure the store and namespace before writing. `npx selfgraph init` checks the connection.
 `npx selfgraph install` adds the MCP server and this directory to a supported agent config.
 Use `npx selfgraph readiness` to check reachability and graph contents. The helper
-`scripts/readiness.sh` finds the installed command (on PATH, in `./.venv`, through
-`python3 -m selfgraph`, or a local npm install) and forwards connection flags to it.
+`scripts/readiness.sh` finds the installed command (in an absolute PATH entry, or through
+`python3 -m selfgraph` with the project kept off the import path) and forwards
+connection flags to it. It never runs a copy inside the project, such as
+`./.venv` or `node_modules`; run that one yourself when you trust it.
 
 ## Choose a read
 

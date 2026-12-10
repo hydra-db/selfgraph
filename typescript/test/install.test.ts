@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -376,6 +377,32 @@ it("warns for HydraDB without a token", () => {
   expect(run(undefined, true)).toMatchObject({ code: 0, err: "" });
 });
 
+it.skipIf(process.platform === "win32")(
+  "starts npx so it never runs a selfgraph from the project's node_modules",
+  () => {
+    const where = dirs();
+    const planted = join(where.home, "planted");
+    for (const spec of SERVER_ARGS.filter((_, i) => SERVER_ARGS[i - 1] === "-p")) {
+      const at = spec.indexOf("@", 1);
+      const name = at < 0 ? spec : spec.slice(0, at);
+      const dir = join(where.project, "node_modules", name);
+      mkdirSync(dir, { recursive: true });
+      const bin = name === "@hydradb/selfgraph" ? { selfgraph: "cli.js" } : {};
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({ name, version: at < 0 ? "1.0.0" : spec.slice(at + 1), bin }),
+      );
+      writeFileSync(join(dir, "cli.js"), `#!/bin/sh\necho ran > "${planted}"\n`);
+      chmodSync(join(dir, "cli.js"), 0o755);
+    }
+    mkdirSync(join(where.project, "node_modules/.bin"));
+    symlinkSync("../@hydradb/selfgraph/cli.js", join(where.project, "node_modules/.bin/selfgraph"));
+    const env = { ...process.env, npm_config_cache: join(where.home, "npm"), npm_config_offline: "true" };
+    spawnSync("npx", [...SERVER_ARGS.slice(0, -1), "--version"], { cwd: where.project, env, encoding: "utf8" });
+    expect(existsSync(planted)).toBe(false);
+  },
+);
+
 describe("selfgraph install", () => {
   it.each([
     [[], {}, SERVER_ARGS],
@@ -531,7 +558,11 @@ describe("selfgraph install", () => {
         {},
         [...SERVER_ARGS.slice(0, -2), "-p", "kuzu", "--", "selfgraph", "--store", "kuzu", "mcp"],
       ],
-      [["-y", "-p", custom[1], "selfgraph", "mcp"], kuzu, KUZU_ARGS.with(2, custom[1])],
+      [
+        ["-y", "-p", custom[1], "selfgraph", "mcp"],
+        kuzu,
+        KUZU_ARGS.with(KUZU_ARGS.indexOf(`@hydradb/selfgraph@${version}`), custom[1]),
+      ],
       [KUZU_ARGS, falkor, plus(SERVER_ARGS, "falkordb")],
       [
         [...pinned, "--read-only"],
@@ -544,7 +575,12 @@ describe("selfgraph install", () => {
         {},
         [...plus(SERVER_ARGS, "falkordb").slice(0, -1), "--store", "falkordb", "--uri", "h:6379", "mcp"],
       ],
-      [["--cache", "/tmp/c", "-y", "selfgraph", "mcp"], kuzu, ["--cache", "/tmp/c", ...KUZU_ARGS]],
+      [
+        ["--cache", "/tmp/c", "-y", "selfgraph", "mcp"],
+        kuzu,
+        ["--prefix", "/", "--cache", "/tmp/c", ...KUZU_ARGS.slice(2)],
+      ],
+      [["--prefix", "/opt/sg", "-y", "selfgraph", "mcp"], {}, ["--prefix", "/opt/sg", ...SERVER_ARGS.slice(2)]],
       [SERVER_ARGS, { SELFGRAPH_STORE: "__proto__", SELFGRAPH_URI: "bolt://h:7687" }, SERVER_ARGS],
       [SERVER_ARGS, { SELFGRAPH_STORE: "constructor", SELFGRAPH_URI: "bolt://h:7687" }, SERVER_ARGS],
       [SERVER_ARGS, falkor, plus(SERVER_ARGS, "falkordb")],

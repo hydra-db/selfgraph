@@ -390,14 +390,15 @@ def _entry_memory(text: str, key: str | None) -> str:
 def server_command() -> tuple[str, list[str]]:
     """The command an agent runs to start this install's MCP server.
 
-    @return (tuple[str, list[str]]): `selfgraph` when the one on PATH belongs to this install, else this interpreter.
+    @return (tuple[str, list[str]]): `selfgraph` when the one on PATH belongs to this install, else this interpreter
+        with the working folder kept off sys.path.
     """
     found = shutil.which(_SERVER)
     if found:
         script = Path(sysconfig.get_path("scripts")) / Path(found).name
         if script.exists() and Path(found).resolve() == script.resolve():
             return _SERVER, ["mcp"]
-    return sys.executable, ["-m", "selfgraph", "mcp"]
+    return sys.executable, ["-P" if sys.version_info >= (3, 11) else "-I", "-m", "selfgraph", "mcp"]
 
 
 def _secret(settings: Mapping[str, str]) -> str | None:

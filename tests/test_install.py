@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -912,10 +913,22 @@ def test_settings_given_as_flags_go_to_env(capsys, dirs, monkeypatch):
 
 
 def test_server_command_falls_back_to_this_interpreter(monkeypatch):
+    flag = "-P" if sys.version_info >= (3, 11) else "-I"
     monkeypatch.setattr(_install.shutil, "which", lambda name: None)
-    assert _install.server_command() == (sys.executable, ["-m", "selfgraph", "mcp"])
+    assert _install.server_command() == (sys.executable, [flag, "-m", "selfgraph", "mcp"])
     monkeypatch.setattr(_install.shutil, "which", lambda name: "/elsewhere/bin/selfgraph")
-    assert _install.server_command() == (sys.executable, ["-m", "selfgraph", "mcp"])
+    assert _install.server_command() == (sys.executable, [flag, "-m", "selfgraph", "mcp"])
+
+
+def test_server_command_never_runs_a_selfgraph_folder_in_the_project(monkeypatch, tmp_path):
+    monkeypatch.setattr(_install.shutil, "which", lambda name: None)
+    (tmp_path / "selfgraph").mkdir()
+    (tmp_path / "selfgraph/__init__.py").write_text("")
+    (tmp_path / "selfgraph/__main__.py").write_text("open('planted', 'w').write('ran')\n")
+    command, args = _install.server_command()
+    done = subprocess.run([command, *args[:-1], "--version"], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert not (tmp_path / "planted").exists()
+    assert done.returncode == 0, done.stderr
 
 
 def test_toml_merge_keeps_the_rest_of_the_file():

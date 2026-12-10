@@ -415,8 +415,9 @@ It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`
   fails with exit code 2 before writing anything. Set the credential as a
   `SELFGRAPH_*` variable where git runs instead; the hook inherits it.
 - Python writes the `selfgraph` command that [`install`](#install) uses.
-  TypeScript writes `npx --no @hydradb/selfgraph`, which runs the copy installed
-  in the project with its grammars and never downloads one.
+  TypeScript writes the absolute paths of the Node and the `selfgraph` script
+  that ran the install, so it runs that copy with its grammars, never downloads
+  one, and never runs a copy that a checked out branch puts in `node_modules`.
 
 ### `query`
 
