@@ -103,6 +103,24 @@ def _common_dir(git_dir: str) -> str:
     return os.path.realpath(os.path.join(git_dir, target), strict=True)
 
 
+def _file_url_path(path: str, windows: bool | None = None) -> str:
+    """Convert a file URL pathname to a local path, decoding percent escapes first.
+
+    @param path (str): the still-encoded pathname from the URL.
+    @param windows (bool | None): apply the Windows drive-letter rule, or None for the platform rule.
+    @return (str): the local path.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    decoded = unquote(path, encoding="utf-8", errors="strict")
+    if not windows:
+        return decoded
+    match = re.match(r"^/([A-Za-z])[:|](?=/|$)", decoded)
+    if not match:
+        raise ValueError("windows file URL path has no drive letter")
+    return match.group(1) + ":" + decoded[3:].replace("/", "\\")
+
+
 def checked_source(root: str) -> str:
     """Resolve local repository URLs before any fetch.
 
@@ -115,7 +133,7 @@ def checked_source(root: str) -> str:
         url = urlsplit(root)
         if url.netloc not in ("", "localhost") or url.query or url.fragment:
             raise ValueError()
-        source = os.path.realpath(unquote(url.path, errors="strict"), strict=True)
+        source = os.path.realpath(_file_url_path(url.path), strict=True)
         base = os.path.realpath(os.getcwd())
         if not url.path or (source != base and not _inside(source, base)):
             raise ValueError()

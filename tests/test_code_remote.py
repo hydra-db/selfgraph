@@ -98,6 +98,21 @@ def test_remote_mcp_roots_preserve_urls_and_local_containment(tmp_path, monkeypa
     assert code_roots([url], "sync_folder") != [url]
 
 
+def test_file_url_path_applies_one_windows_drive_rule_on_any_platform():
+    convert = _remote._file_url_path
+    assert convert("/C:/repo", windows=True) == "C:\\repo"
+    assert convert("/C%3A/repo", windows=True) == "C:\\repo"
+    assert convert("/C|/repo", windows=True) == "C:\\repo"
+    assert convert("/c:/repo", windows=True) == "c:\\repo"
+    assert convert("/C:/repo%20x", windows=True) == "C:\\repo x"
+    assert convert("/C%3A", windows=True) == "C:"
+    for path in ("/home/user/repo", "/C/repo", "/1:/repo", "/CC:/repo", "/C|repo", "/C:/%FF"):
+        with pytest.raises(ValueError):
+            convert(path, windows=True)
+    assert convert("/home/user/repo", windows=False) == "/home/user/repo"
+    assert convert("/C:/repo", windows=False) == "/C:/repo"
+
+
 def test_ref_rejects_local_roots_and_invalid_values(repository):
     root, _ = repository
     for ref in ["main", "", "-bad", 1]:
