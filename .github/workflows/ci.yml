@@ -74,6 +74,9 @@ jobs:
       - run: uvx ruff@0.17.3 check .
       - run: uvx ruff@0.17.3 format --check .
       - run: uvx zizmor@1.33.1 --offline --min-severity medium --config .github/zizmor.yml .github/
+      - run: uv pip install --system -e ".[dev,tokenizer,kuzu,code,llm]"
+      - name: Pyright errors match the baseline
+        run: uvx pyright@1.1.414 --pythonpath "$(which python)" --outputjson | python scripts/pyright_baseline.py
 
   python-build:
     runs-on: ubuntu-latest
