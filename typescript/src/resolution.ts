@@ -247,6 +247,24 @@ function words(name: string): string[] {
   return ids.wordRuns(ids.spellSymbols(folded(name)));
 }
 
+const gateCache = new Map<string, [string[], string[], string[]]>();
+
+/**
+ * The distinguishing tokens of a name, cached since the shortlist gate compares each name against many.
+ *
+ * @param name (string): the name or alias.
+ * @return ([string[], string[], string[]]): the sorted digit runs, single-letter words, and suffixes (see distinguishers).
+ */
+function gateOf(name: string): [string[], string[], string[]] {
+  let hit = gateCache.get(name);
+  if (hit === undefined) {
+    hit = distinguishers(words(name));
+    if (gateCache.size >= FORMS_CACHE_LIMIT) gateCache.clear();
+    gateCache.set(name, hit);
+  }
+  return hit;
+}
+
 /**
  * Report whether every word has a counterpart among the other name's words: a word one of the two starts with, or one whose Jaro-Winkler similarity reaches the threshold.
  *
@@ -1203,6 +1221,24 @@ const add = <K, V>(map: Map<K, Set<V>>, key: K, value: V): void => {
 };
 const charKey = (tkey: string, length: number, char: string, nth: number): string =>
   [tkey, length, char, nth].join("\u0000");
+const GATE_SCAN_LIMIT = 256;
+
+/**
+ * Report whether the multiset overlap of two character counts reaches a bound, stopping as soon as it does.
+ *
+ * @param counts (Map<string, number>): the candidate's character counts.
+ * @param other (Map<string, number>): the indexed entity's character counts.
+ * @param need (number): the overlap to reach.
+ * @return (boolean): true when the overlap is at least need.
+ */
+function overlapReaches(counts: Map<string, number>, other: Map<string, number>, need: number): boolean {
+  let total = 0;
+  for (const [char, n] of counts) {
+    total += Math.min(n, other.get(char) ?? 0);
+    if (total >= need) return true;
+  }
+  return false;
+}
 
 export class Offers {
   readonly entities = new Map<string, Entity>();
@@ -1212,6 +1248,8 @@ export class Offers {
   private readonly byType = new Map<string, Set<string>>();
   private readonly byKey = new Map<string, Set<string>>();
   private readonly byWord = new Map<string, Set<string>>();
+  private readonly byGate = new Map<string, Set<string>>();
+  private readonly gateLetters = new Map<string, string[]>();
   private readonly byChar = new Map<string, Set<string>>();
   private readonly lengths = new Map<string, Set<number>>();
   private readonly counts = new Map<string, [string, Map<string, number>]>();
@@ -1244,6 +1282,9 @@ export class Offers {
       if (this.counts.has(at)) continue;
       const { counts, length, words } = surfaceOf(surface);
       for (const word of words) add(this.byWord, `${tkey}\u0000${word}`, ent.id);
+      const [digits, letters, suffixes] = gateOf(surface);
+      add(this.byGate, `${tkey}\u0000${JSON.stringify([digits, suffixes])}`, at);
+      this.gateLetters.set(at, letters);
       this.counts.set(at, [ent.id, counts]);
       add(this.lengths, tkey, length);
       for (const [char, n] of counts.size ? counts : new Map([["", 1]])) {
@@ -1253,46 +1294,95 @@ export class Offers {
   }
 
   /**
-   * The entities of one type whose name or an alias can reach the floor in similarity to a name. Token Jaccard needs a shared word, and Jaro-Winkler needs enough shared characters (see overlapNeeded), so an entity with neither is left out.
+   * The entities of one type whose name or an alias can reach the floor in similarity to a name. Token Jaccard needs a shared word, and Jaro-Winkler needs enough shared characters (see overlapNeeded), so an entity with neither is left out. With gate set, entities whose distinguishing tokens differ are left out too: the default resolver's distinctNames rejects them before it ever scores similarity.
    *
    * @param name (string): the candidate's name.
    * @param tkey (string): the type key.
    * @param floor (number): the similarity to reach.
+   * @param gate (boolean): also require equal distinguishing tokens, as the default fuzzy resolver does.
    * @return (Set<string>): the entity ids, a superset of those that reach the floor.
    */
-  similar(name: string, tkey: string, floor: number): Set<string> {
+  similar(name: string, tkey: string, floor: number, gate = false): Set<string> {
     if (floor > 1) return new Set();
-    if (floor <= 0) return new Set(this.byType.get(tkey));
-    const out = new Set<string>();
+    let allowed: Set<string> | null = null;
+    if (gate) {
+      const [digits, letters, suffixes] = gateOf(name);
+      allowed = new Set<string>();
+      for (const at of this.byGate.get(`${tkey}\u0000${JSON.stringify([digits, suffixes])}`) ?? []) {
+        const theirs = this.gateLetters.get(at)!;
+        if (
+          !letters.length ||
+          !theirs.length ||
+          (theirs.length === letters.length && theirs.every((t, i) => letters[i] === t))
+        )
+          allowed.add(this.counts.get(at)![0]);
+      }
+      if (!allowed.size) return new Set();
+    }
     const { counts, length, words } = surfaceOf(name);
+    if (floor <= 0) {
+      const out = new Set(this.byType.get(tkey));
+      return allowed !== null ? new Set([...out].filter((eid) => allowed.has(eid))) : out;
+    }
+    if (allowed !== null && allowed.size <= GATE_SCAN_LIMIT) {
+      const out = new Set<string>();
+      for (const eid of allowed) {
+        let sharedWord = false;
+        for (const word of words) {
+          if (this.byWord.get(`${tkey}\u0000${word}`)?.has(eid)) {
+            sharedWord = true;
+            break;
+          }
+        }
+        if (sharedWord) {
+          out.add(eid);
+          continue;
+        }
+        const ent = this.entities.get(eid)!;
+        for (const surface of [ent.name, ...ent.aliases]) {
+          const theirs = this.counts.get(`${eid}\u0000${surface}`)?.[1];
+          if (theirs === undefined) continue;
+          const other = surfaceOf(surface).length;
+          if (!other && !length) {
+            out.add(eid);
+            break;
+          }
+          const need = other ? overlapNeeded(length, other, floor) : null;
+          if (need !== null && overlapReaches(counts, theirs, need)) {
+            out.add(eid);
+            break;
+          }
+        }
+      }
+      return out;
+    }
+    const out = new Set<string>();
     for (const word of words) {
       for (const eid of this.byWord.get(`${tkey}\u0000${word}`) ?? []) out.add(eid);
     }
     if (!length) {
       for (const at of this.byChar.get(charKey(tkey, 0, "", 1)) ?? []) out.add(this.counts.get(at)![0]);
-      return out;
-    }
-    const held = [...counts].flatMap(([char, n]) => Array.from({ length: n }, (_, i) => [char, i + 1] as const));
-    for (const other of this.lengths.get(tkey) ?? []) {
-      const need = other ? overlapNeeded(length, other, floor) : null;
-      if (need === null) continue;
-      const postings = held
-        .map(([char, nth]) => this.byChar.get(charKey(tkey, other, char, nth)) ?? new Set<string>())
-        .sort((a, b) => a.size - b.size)
-        .slice(0, length - need + 1);
-      const seen = new Set<string>();
-      for (const posting of postings) {
-        for (const at of posting) {
-          if (seen.has(at)) continue;
-          seen.add(at);
-          const [eid, theirs] = this.counts.get(at)!;
-          let shared = 0;
-          for (const [char, n] of counts) shared += Math.min(n, theirs.get(char) ?? 0);
-          if (shared >= need) out.add(eid);
+    } else {
+      const held = [...counts].flatMap(([char, n]) => Array.from({ length: n }, (_, i) => [char, i + 1] as const));
+      for (const other of this.lengths.get(tkey) ?? []) {
+        const need = other ? overlapNeeded(length, other, floor) : null;
+        if (need === null) continue;
+        const postings = held
+          .map(([char, nth]) => this.byChar.get(charKey(tkey, other, char, nth)) ?? new Set<string>())
+          .sort((a, b) => a.size - b.size)
+          .slice(0, length - need + 1);
+        const seen = new Set<string>();
+        for (const posting of postings) {
+          for (const at of posting) {
+            if (seen.has(at)) continue;
+            seen.add(at);
+            const [eid, theirs] = this.counts.get(at)!;
+            if (overlapReaches(counts, theirs, need)) out.add(eid);
+          }
         }
       }
     }
-    return out;
+    return allowed !== null ? new Set([...out].filter((eid) => allowed.has(eid))) : out;
   }
 
   /**
@@ -1303,6 +1393,7 @@ export class Offers {
    * @param fallback (boolean): it has the fallback type, so a surface match of any type is offered too.
    * @param within (boolean): batch entities of a compatible type are offered.
    * @param floor (number | null): the resolver's similarity floor, or null to offer every compatible entity.
+   * @param gate (boolean): also require equal distinguishing tokens in the similarity shortlist.
    * @return (Entity[]): the offered entities.
    */
   offer(
@@ -1311,6 +1402,7 @@ export class Offers {
     fallback: boolean,
     within: boolean,
     floor: number | null,
+    gate = false,
   ): Entity[] {
     const found = new Set<string>();
     for (const match of matchKeys(ent.name, ent.aliases, ent.external_ids)) {
@@ -1320,7 +1412,7 @@ export class Offers {
       for (const tkey of compatible) for (const eid of this.byType.get(tkey) ?? []) found.add(eid);
     } else {
       for (const name of [ent.name, ...ent.aliases]) {
-        for (const eid of this.similar(name, this.key(ent.type), floor)) found.add(eid);
+        for (const eid of this.similar(name, this.key(ent.type), floor, gate)) found.add(eid);
       }
     }
     const eligible = (eid: string): boolean => {
@@ -1434,6 +1526,7 @@ export async function planResolution(
 
   const within = resolver.within_batch ?? true;
   const linking = resolver instanceof DefaultResolver && resolver.fuzzy;
+  const gate = resolver instanceof DefaultResolver && resolver.constructor === DefaultResolver && resolver.fuzzy;
   const bridges: Array<[string, string, string, number, string]> = [];
   const batch = new Map<string, Entity>();
   const mapping = new Map<string, string>();
@@ -1470,7 +1563,7 @@ export async function planResolution(
       }
       continue;
     }
-    const existing = offers.offer(ent, compatibleOf(etype), key(etype) === FALLBACK_KEY, within, floor);
+    const existing = offers.offer(ent, compatibleOf(etype), key(etype) === FALLBACK_KEY, within, floor, gate);
     const decision = await resolver.resolve(ent, existing);
     if (
       typeof decision !== "object" ||
