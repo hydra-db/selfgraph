@@ -83,16 +83,22 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
   `.cursor/rules/`, `.github/` or Windsurf's `memories/`, are kept even when
   empty, since the agent or you may have made them.
 
-The Python command writes `selfgraph mcp`, or `python -m selfgraph mcp` with the
-current interpreter when the `selfgraph` on your path belongs to another
-install. When that Python does not have `mcp` or the package the entry's store
+The Python command writes `selfgraph mcp`, or `python -P -m selfgraph mcp` with
+the current interpreter when the `selfgraph` on your path belongs to another
+install (`-I` on Python 3.10). The flag keeps the working folder off the import
+path, so a `selfgraph/` folder in the project the agent opens cannot run in its
+place. When that Python does not have `mcp` or the package the entry's store
 needs, such as `kuzu`, it fails with code `missing_package` before writing any
 file, and names the command that installs them. The TypeScript command writes
-the `npx` command below, and adds the package the store needs: `-p kuzu` for
+the `npx` command below, with `--prefix /` so npx never runs a
+`@hydradb/selfgraph` found in the project's `node_modules`. npx still puts the
+project's `node_modules/.bin` on PATH, so a `node` or `sh` committed there runs
+when the agent starts the server; use the Python command for projects you do
+not trust. It adds the package the store needs: `-p kuzu` for
 embedded Kuzu, `-p falkordb`, or `-p pg`. Run again over an
 existing `npx` entry, it keeps its arguments and adds whichever of
 `@hydradb/selfgraph`, `@modelcontextprotocol/sdk`, and the store package they
-lack. It pins `@hydradb/selfgraph` to the version that runs the install and
+lack, and `--prefix /` when it has no `--prefix`. It pins `@hydradb/selfgraph` to the version that runs the install and
 `@modelcontextprotocol/sdk` to the major version it supports, such as
 `@modelcontextprotocol/sdk@1`, and replaces an unversioned spec of either with
 that pin; a version already in the entry is kept. Restart or reload the agent afterwards.
@@ -120,7 +126,7 @@ launches it from its config:
 ```
 
 For TypeScript, use `"command": "npx"` with
-`"args": ["-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk@1", "selfgraph", "mcp"]`.
+`"args": ["--prefix", "/", "-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk@1", "selfgraph", "mcp"]`.
 Neo4j, Memgraph, HydraDB, and SQLite, the default store on Node 22.13 or later,
 need no extra package. For embedded Kuzu add `-p kuzu`, for FalkorDB
 `-p falkordb`, and for Postgres `-p pg`. The first start with `kuzu` downloads

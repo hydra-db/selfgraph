@@ -30,8 +30,8 @@ import {
   AGENTS,
   applyChanges,
   applyHooks,
-  HOOK_COMMAND,
   HYDRADB_INSTALL_WARNING,
+  hookCommand,
   installLlm,
   llmServerArgs,
   planHooks,
@@ -2263,7 +2263,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .action(async (directories: string[], o, cmd) => {
       const changes = planHooks(directories, {
         remove: o.remove === true,
-        command: HOOK_COMMAND,
+        command: hookCommand(process.argv[1] ?? ""),
         settings: givenSettings(cmd),
       });
       const lines = applyHooks(changes);

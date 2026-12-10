@@ -9,6 +9,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmdirSync,
   rmSync,
   statSync,
@@ -106,7 +107,9 @@ const PACKAGE_SPEC = `${PACKAGE}@${version}`;
 const MCP_PACKAGE = "@modelcontextprotocol/sdk";
 const MCP_SPEC = `${MCP_PACKAGE}@${peerDependencies[MCP_PACKAGE].match(/\d+/)![0]}`;
 const PLATFORM_PACKAGES = ["darwin", "win32"].includes(process.platform) ? ["koffi"] : [];
+const PREFIX = ["--prefix", "/"];
 export const SERVER_ARGS = [
+  ...PREFIX,
   "-y",
   "-p",
   PACKAGE_SPEC,
@@ -116,7 +119,17 @@ export const SERVER_ARGS = [
   "selfgraph",
   "mcp",
 ];
-export const HOOK_COMMAND = ["npx", "--no", PACKAGE];
+
+/**
+ * The command a git hook runs: this Node and the real path of the running CLI, so nothing in the repository resolves it.
+ *
+ * @param script (string): the path the CLI runs from.
+ * @return (string[]): the absolute Node executable and CLI script.
+ */
+export function hookCommand(script: string): string[] {
+  return [process.execPath, realpathSync(script)];
+}
+
 const STORE_PACKAGES: Record<string, string> = { kuzu: "kuzu", falkordb: "falkordb", postgres: "pg" };
 const STORE_PACKAGE_NAMES = Object.values(STORE_PACKAGES);
 
@@ -1235,9 +1248,21 @@ function keepArgs(previous: unknown, next: string[]): string[] {
     (!isStorePackage(spec) || names.includes(packageName(spec))) && spec !== PACKAGE && spec !== MCP_PACKAGE;
   const defaults = packagesOf(SERVER_ARGS);
   if (packagesOf(next).every((pkg) => defaults.includes(pkg) || isStorePackage(pkg)))
-    return withPackages(previous, [...defaults, ...wanted], store);
+    return withPrefix(withPackages(previous, [...defaults, ...wanted], store));
   const pinned = packagesOf(previous).filter((pkg) => isStorePackage(pkg) && store(pkg));
   return withPackages(next, [...pinned, ...wanted], (spec) => !isStorePackage(spec));
+}
+
+/**
+ * Put --prefix / first in npx arguments that run selfgraph and set no prefix, so npx never takes it from the project.
+ *
+ * @param args (string[]): the arguments.
+ * @return (string[]): the arguments, with the prefix when they lacked one.
+ */
+function withPrefix(args: string[]): string[] {
+  const options = args.slice(0, Math.max(commandAt(args), 0));
+  if (commandAt(args) < 0 || options.some((arg) => arg === "--prefix" || arg.startsWith("--prefix="))) return args;
+  return [...PREFIX, ...args];
 }
 
 const TOML_ITEM = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'[^'\n]*'/y;

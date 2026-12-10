@@ -112,7 +112,7 @@ The CLI and MCP server match the Python ones. Stdio MCP clients do not pass your
   "mcpServers": {
     "selfgraph": {
       "command": "npx",
-      "args": ["-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk@1", "selfgraph", "mcp"],
+      "args": ["--prefix", "/", "-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk@1", "selfgraph", "mcp"],
       "env": {
         "SELFGRAPH_STORE": "neo4j",
         "SELFGRAPH_URI": "bolt://localhost:7687",
