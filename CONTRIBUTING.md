@@ -57,6 +57,11 @@ Most review rounds are spent on mechanical misses. Catch them yourself first.
    Python or TypeScript change, `plan_apply.py` for maintenance or the contradiction
    judge, `secret_echo.py` for store or connection code, and `unmerge_order.py` for
    resolution and merges.
+3. If you change anything under `.github/`, run
+   `uvx zizmor@1.33.1 --offline --min-severity medium --config .github/zizmor.yml .github/`.
+   The CI `lint` job runs the same. Every PR also gets a dependency review that fails
+   on a new dependency with a high or critical advisory, and `area:` labels from
+   `.github/labeler.yml`.
 
 ### Checklist
 
