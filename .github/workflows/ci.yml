@@ -25,6 +25,8 @@ jobs:
       SELFGRAPH_TEST_PREBUILT: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -52,6 +54,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -69,11 +73,14 @@ jobs:
           restore-keys: ruff-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}-
       - run: uvx ruff@0.17.3 check .
       - run: uvx ruff@0.17.3 format --check .
+      - run: uvx zizmor@1.33.1 --offline --min-severity medium --config .github/zizmor.yml .github/
 
   python-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -101,6 +108,8 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -127,6 +136,8 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -160,6 +171,8 @@ jobs:
         working-directory: typescript
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/cache@v4
         id: bundle
         with:
@@ -188,6 +201,8 @@ jobs:
         working-directory: typescript
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/node-deps
         with:
           node-version: ${{ matrix.node-version }}
@@ -224,6 +239,8 @@ jobs:
         shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -286,6 +303,8 @@ jobs:
       SG_NEO4J_PASSWORD: testpassword123
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -336,6 +355,8 @@ jobs:
       SG_NEO4J_PASSWORD: testpassword123
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -381,6 +402,8 @@ jobs:
       SELFGRAPH_TEST_STORES: kuzu
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/cache@v4
         id: extension
         with:
