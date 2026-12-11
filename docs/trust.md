@@ -162,6 +162,10 @@ person reviewed. A certified relation:
   which lists the group in `certified` and leaves it alone;
 - blocks an [unmerge](resolution.md) that would move it to other endpoints
   until it is uncertified;
+- blocks an `entities.update` or `update_many` that renames one of its
+  endpoints, with `relation_certified`, until it is uncertified, since the mark
+  verified the fact under the old name. A change of case or spacing only, or a
+  new name for a placeholder, does not count;
 - comes first among equally close relations in `retrieve` context, marked
   `[certified]` in its SDK-built `GRAPH` header, before the first ` | `.
 

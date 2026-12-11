@@ -220,7 +220,7 @@ raises `ValidationError`.
 
 | Field | Effect |
 |-------|--------|
-| `name` | Replaces the stored name. The id does not change. |
+| `name` | Replaces the stored name. The id does not change. A new name, beyond case or spacing, for an endpoint of a [certified](trust.md#certification) relation raises `ValidationError` with code `relation_certified`. |
 | `type` | May change only case or spacing, since the type is part of the id. Any other type raises `ValidationError`; use [`entities.retype`](#changing-an-entitys-type). The stored type is kept, so `type="person"` on a `Person` is a no-op, unless the new type is a schema type name or alias, which stores the schema's type name. |
 | `aliases`, `remove_aliases` | Add or remove aliases. |
 | `properties`, `remove_properties` | Merge into or remove from the stored properties. The entity keeps the properties it replaced, with when they ended, so `as_of` and `known_at` reads show the properties stored then. |

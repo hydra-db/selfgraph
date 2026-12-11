@@ -1815,6 +1815,7 @@ async def update_entities(
                 raise TransientError(f"entity {eid!r} was changed concurrently; retry")
     existing = {eid: decode_entity(stored[eid]) for eid in eids}
     subjects, befores, rows, results = [], [], [], []
+    renamed: dict[str, str] = {}
     for eid, (_, fields) in zip(eids, updates, strict=True):
         old = existing[eid]
         new_type = _clean_text(fields["type"]) if "type" in fields else old.type
@@ -1828,6 +1829,8 @@ async def update_entities(
             new_type = old.type
         new_name = _clean_text(fields["name"]) if "name" in fields else old.name
         _validate_entity_identity(eid, new_type, new_name)
+        if not old.placeholder and _ids.slug(new_name) != _ids.slug(old.name):
+            renamed[eid] = new_name
         removed = {_clean_text(a) for a in fields.get("remove_aliases", ())}
         aliases = [a for a in _alias_list(new_name, [*old.aliases, *fields.get("aliases", ())]) if a not in removed]
         properties = _merge_props(old.properties, fields.get("properties"), fields.get("remove_properties", ()))
@@ -1863,6 +1866,7 @@ async def update_entities(
         ) | property_history(stored[eid], properties, ts)
         rows.append((eid, props, new_type))
         results.append(decode_entity(props))
+    await _require_renames_uncertified(runner, ns, renamed)
     if schema_check is not None:
         await schema_check(runner, Extraction(entities=subjects), Extraction(entities=befores))
     writes = [(eid, fields) for eid, (_, fields) in zip(eids, updates, strict=True)]
@@ -1877,6 +1881,30 @@ async def update_entities(
         for batch in _batches(group):
             await runner.upsert_nodes(ns, L_ENTITY, batch, extra_label=etype)
     return results
+
+
+async def _require_renames_uncertified(runner: Any, ns: str, renamed: Mapping[str, str]) -> None:
+    """Refuse renaming an endpoint of a current certified relation, since the certification verified the old name.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param renamed (Mapping[str, str]): the new name of each renamed entity, by id.
+    @return (None): nothing; raises ValidationError naming the first certified relation in id order.
+    """
+    edges = [
+        e
+        for side in ("from_in", "to_in")
+        for e in await _edges_into(runner, ns, L_ENTITY, L_ENTITY, side, sorted(renamed), current_only=True)
+        if _is_relation_type(e["type"]) and e["props"].get("certified_at")
+    ]
+    if edges:
+        edge = min(edges, key=lambda e: e["props"]["id"])
+        eid = edge["from_id"] if edge["from_id"] in renamed else edge["to_id"]
+        raise ValidationError(
+            f"relation {edge['props']['id']} is certified, and renaming {eid!r} to {renamed[eid]!r} would change it",
+            code="relation_certified",
+            field="name",
+        )
 
 
 def _split_updates(updates: Any) -> list[tuple[Any, dict[str, Any]]]:

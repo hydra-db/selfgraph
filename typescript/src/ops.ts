@@ -1675,6 +1675,7 @@ export async function updateEntities(
   const befores: SchemaSubject["entities"][number][] = [];
   const rows: Array<[string, Props, string]> = [];
   const results: Entity[] = [];
+  const renamed = new Map<string, string>();
   for (const [at, eid] of eids.entries()) {
     const fields = updates[at]![1];
     const old = existing.get(eid)!;
@@ -1688,6 +1689,7 @@ export async function updateEntities(
     if (!schemaTypes.has(type)) type = old.type;
     const name = fields.name !== undefined ? cleanText(fields.name) : old.name;
     validateEntityIdentity(eid, type, name);
+    if (!old.placeholder && ids.slug(name) !== ids.slug(old.name)) renamed.set(eid, name);
     const removed = new Set((fields.remove_aliases ?? []).map(cleanText));
     const aliases = aliasList(name, [...old.aliases, ...(fields.aliases ?? [])]).filter((a) => !removed.has(a));
     const properties = mergeProps(old.properties, fields.properties, fields.remove_properties);
@@ -1725,6 +1727,7 @@ export async function updateEntities(
     rows.push([eid, props, type]);
     results.push(decodeEntity(props));
   }
+  await requireRenamesUncertified(runner, ns, renamed);
   await schemaCheck?.(runner, { entities: subjects, relations: [] }, { entities: befores, relations: [] });
   await preserveEntityWrites(
     runner,
@@ -2093,6 +2096,40 @@ export async function edgesAt(
   const rows: EdgeRow[] = [];
   for (const batch of batches(endpoints)) rows.push(...(await allEdges(runner, ns, { ...filter, [side]: batch })));
   return rows;
+}
+
+/**
+ * Refuse renaming an endpoint of a current certified relation, since the certification verified the old name.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param renamed (ReadonlyMap<string, string>): the new name of each renamed entity, by id.
+ * @return (Promise<void>): nothing; throws ValidationError naming the first certified relation in id order.
+ */
+async function requireRenamesUncertified(
+  runner: Runner,
+  ns: string,
+  renamed: ReadonlyMap<string, string>,
+): Promise<void> {
+  const endpoints = [...renamed.keys()].sort(comparePy);
+  const edges: EdgeRow[] = [];
+  for (const side of ["from_in", "to_in"] as const) {
+    const rows = await edgesAt(
+      runner,
+      ns,
+      { from_label: L_ENTITY, to_label: L_ENTITY, current_only: true },
+      side,
+      endpoints,
+    );
+    edges.push(...rows.filter((e) => isRelationType(e.type) && e.props.certified_at));
+  }
+  const edge = edges.sort((a, b) => comparePy(String(a.props.id), String(b.props.id)))[0];
+  if (edge === undefined) return;
+  const eid = renamed.has(edge.from_id) ? edge.from_id : edge.to_id;
+  throw new ValidationError(
+    `relation ${String(edge.props.id)} is certified, and renaming ${pyRepr(eid)} to ${pyRepr(renamed.get(eid))} would change it`,
+    { code: "relation_certified", field: "name" },
+  );
 }
 
 /**

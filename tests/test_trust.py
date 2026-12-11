@@ -703,6 +703,29 @@ def test_an_update_or_delete_of_a_certified_relation_warns_the_mark_is_gone():
     assert run(g.entities.delete("company:globex")).warnings == []
 
 
+def test_renaming_an_endpoint_of_a_certified_relation_is_refused():
+    g = employment_graph("cert-rename")
+    rel = run(g.insert.facts({"relations": [works_at("acme", 2024)]})).relations[0]
+    run(g.relations.certify(rel.id, by="hr"))
+    with pytest.raises(ValidationError) as err:
+        run(g.entities.update("company:acme", name="Globex Holdings"))
+    assert (err.value.code, err.value.field, str(err.value).splitlines()[0]) == (
+        "relation_certified",
+        "name",
+        f"relation {rel.id} is certified, and renaming 'company:acme' to 'Globex Holdings' would change it",
+    )
+    with pytest.raises(ValidationError, match="renaming 'person:ann'"):
+        run(g.entities.update_many([{"id": "company:globex", "name": "Initech"}, {"id": "person:ann", "name": "Bo"}]))
+    assert [run(g.entities.get(eid)).name for eid in ("company:acme", "company:globex", "person:ann")] == [
+        "Acme",
+        "Globex",
+        "Ann",
+    ]
+    assert run(g.entities.update("company:acme", name="ACME", properties={"hq": "Oslo"})).name == "ACME"
+    run(g.relations.uncertify(rel.id))
+    assert run(g.entities.update("company:acme", name="Globex Holdings")).name == "Globex Holdings"
+
+
 def test_replace_source_ignores_support_from_a_replaced_version_of_another_source():
     g = fresh_graph("replace-two", extractor=LineExtractor())
     rid = run(g.insert.text("ann WORKS_AT acme", source_id="hr", event_time=utc(2024))).relations[0].id
