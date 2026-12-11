@@ -682,8 +682,8 @@ out.
 
 A directory that cannot be read is skipped with every file under it, and
 `--remove-missing` retires nothing in that run. So is a synced folder that a
-git or `.selfgraphignore` rule above it ignores; stop ignoring it, or sync a
-folder git does not ignore.
+git or `.selfgraphignore` rule above it ignores, or whose files those rules all
+exclude; stop ignoring it, or sync a folder git does not ignore.
 
 The MCP `sync_folder` tool also skips a linked file that leads outside the
 server's working directory.

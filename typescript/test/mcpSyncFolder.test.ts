@@ -292,3 +292,46 @@ it("warns and retires nothing when the synced folder is ignored", async () => {
     vi.unstubAllEnvs();
   }
 });
+
+it("warns and retires nothing when ignore rules exclude every file in the synced folder", async () => {
+  const [, repo] = outerRepo("outer-ignored-files");
+  writeFileSync(join(repo, "notes", ".gitkeep"), "");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_ignored_files") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
+  const sync = async (directory: string, remove_missing = false) =>
+    (await callTool("sync_folder", { directory, remove_missing })).result as Synced;
+  try {
+    await sync("notes");
+    const outs: Synced[] = [];
+    for (const rules of ["notes/*\n!notes/.gitkeep\n", "notes/**\n"]) {
+      writeFileSync(join(repo, ".gitignore"), rules);
+      outs.push(await sync("notes", true));
+    }
+    writeFileSync(join(repo, ".gitignore"), "notes/private/\n*.secret.md\n");
+    writeFileSync(join(repo, "notes", ".gitignore"), "*\n");
+    outs.push(await sync("notes", true));
+    rmSync(join(repo, "notes", ".gitignore"));
+    const again = await sync("notes");
+    mkdirSync(join(repo, "logs"));
+    writeFileSync(join(repo, "logs", "a.md"), "Alice met Bob at Acme.");
+    await sync("logs");
+    rmSync(join(repo, "logs", "a.md"));
+    writeFileSync(join(repo, "logs", "run.tmp"), "x");
+    writeFileSync(join(repo, "logs", ".gitignore"), "*.tmp\n");
+    const gone = await sync("logs", true);
+    for (const out of outs) {
+      expect(out.sources).toEqual([]);
+      expect(out.warnings.map((w) => [w.code, w.message])).toEqual([
+        ["source_skipped", "notes/ was skipped: an ignore rule excludes every file it would sync"],
+      ]);
+    }
+    expect(again.sources.map((s) => [s.source_id, s.status])).toEqual([
+      ["notes/a.md", "unchanged"],
+      ["notes/plan.draft.md", "unchanged"],
+    ]);
+    expect(gone.sources.map((s) => [s.source_id, s.status])).toEqual([["logs/a.md", "removed"]]);
+  } finally {
+    cwd.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});

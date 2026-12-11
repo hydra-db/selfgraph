@@ -295,11 +295,23 @@ export interface FolderScan {
 }
 
 /**
+ * Tell whether an ignored folder entry could hold a file that sync would read.
+ *
+ * @param entry (Dirent): the ignored entry.
+ * @param path (string): its relative path.
+ * @param globs (Glob[]): the compiled globs.
+ * @return (boolean): true for a directory that is not hidden or a file that matches a glob.
+ */
+function couldSync(entry: Dirent, path: string, globs: Glob[]): boolean {
+  return entry.isDirectory() ? !entry.name.startsWith(".") : globs.some((glob) => glob.test(path));
+}
+
+/**
  * Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones.
  *
  * @param folder (string): the folder.
  * @param globs (Glob[]): the compiled globs.
- * @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each directory skipped because it is ignored from above or it or an ignore file that applies to it could not be read, with the reason.
+ * @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each directory skipped because it is ignored from above, ignore rules exclude every file it would sync, or it or an ignore file that applies to it could not be read, with the reason.
  */
 export function scanFolder(folder: string, globs: Glob[]): FolderScan {
   const scan: FolderScan = { found: new Map(), kept: new Set(), failed: [], unreadable: [] };
@@ -310,6 +322,7 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
   if (excluded && !unread.length) scan.unreadable.push(["", "an ignore rule above it excludes it"]);
   if (excluded || unread.length) return scan;
   const at = lead ? `${lead}/` : "";
+  let masked = false;
   const pending: Array<[string, string, Rule[]]> = [[folder, "", outer]];
   while (pending.length) {
     const [directory, prefix, outer] = pending.pop()!;
@@ -335,7 +348,10 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
     for (const entry of entries) {
       const path = prefix + entry.name;
       const full = join(directory, entry.name);
-      if (ignored(rules, at + path, entry.isDirectory())) continue;
+      if (ignored(rules, at + path, entry.isDirectory())) {
+        masked ||= couldSync(entry, path, globs);
+        continue;
+      }
       if (entry.isDirectory()) {
         if (!entry.name.startsWith(".")) pending.push([full, `${path}/`, rules]);
         continue;
@@ -352,6 +368,9 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
       if (stamp === null) scan.kept.add(path);
       else scan.found.set(path, stamp);
     }
+  }
+  if (masked && !scan.found.size && !scan.failed.length && !scan.unreadable.length) {
+    scan.unreadable.push(["", "an ignore rule excludes every file it would sync"]);
   }
   return scan;
 }
