@@ -25,7 +25,17 @@ npm install @hydradb/selfgraph kuzu                   # plus embedded Kuzu
 npm install @hydradb/selfgraph ai @ai-sdk/anthropic   # plus LLM extraction (any AI SDK provider)
 ```
 
-Node 20 or newer, ESM and CommonJS. SQLite, the default embedded store, uses the built-in `node:sqlite` and needs Node 22.13 or newer with no extra package; an older Node raises `missing_package` for it, so use Kuzu there with `--store kuzu` (or `SELFGRAPH_STORE=kuzu`). Other optional packages (FalkorDB, js-tiktoken, the MCP SDK) and the provider list are in [TypeScript](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md#install).
+Node 20 or newer, ESM and CommonJS. SQLite, the default embedded store, uses the built-in `node:sqlite` and needs Node 22.13 or newer with no extra package; an older Node raises `missing_package` for it, so use Kuzu there with `--store kuzu` (or `SELFGRAPH_STORE=kuzu`). Other optional packages (js-tiktoken, the MCP SDK) and the provider list are in [TypeScript](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md#install).
+
+Each store needs this package next to `@hydradb/selfgraph`:
+
+| Store | Package to install |
+|-------|--------------------|
+| `SQLiteStore` (the default) | none; needs Node 22.13 or newer |
+| `Neo4jStore`, `CypherStore` (Memgraph), `HydraDBStore` | none; `neo4j-driver` is a dependency |
+| `KuzuStore` | `kuzu` |
+| `FalkorDBStore` | `falkordb` |
+| `PgHydraDBStore` | `pg` |
 
 ## Quickstart
 
