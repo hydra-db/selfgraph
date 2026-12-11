@@ -183,6 +183,15 @@ function suite(spec: StoreSpec) {
     expect((err as { field?: string }).field).toBe(field);
   });
 
+  it("keeps the values of an entity created since under the absorbed id when it unmerges", async () => {
+    const g = await graph();
+    const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
+    await g.entities.create("Acme Widgets", "Company", { external_ids: { ticker: "AW" }, properties: { hq: "LA" } });
+    await g.entities.unmerge(merge.id);
+    const ent = (await g.entities.get(ACME_W))!;
+    expect([ent.external_ids, ent.properties]).toEqual([{ ticker: "AW" }, { hq: "LA", size: 5 }]);
+  });
+
   it("follows schema type compatibility", async () => {
     const schema = { entities: [{ name: "Org" }, { name: "Company", parent: "Org" }, { name: "Person" }] };
     const g = open({ schema });

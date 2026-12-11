@@ -174,6 +174,15 @@ def test_merge_keeps_the_survivors_own_preference_and_decision_and_unmerge_resto
     assert decisions == {(ACME, GLOBEX, (), "active", None), (ACME_INC, ADA, (GLOBEX,), "reversed", "dropped")}
 
 
+def test_unmerge_keeps_the_values_of_an_entity_created_since_under_the_absorbed_id():
+    g = _graph()
+    merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+    run(g.entities.create("Acme Widgets", "Company", external_ids={"ticker": "AW"}, properties={"hq": "LA"}))
+    run(g.entities.unmerge(merge.id))
+    ent = run(g.entities.get(ACME_INC))
+    assert (ent.external_ids, ent.properties) == ({"ticker": "AW"}, {"hq": "LA", "size": 5})
+
+
 def test_cli_and_mcp_merge_entities(capsys):
     g = _graph()
     out = cli(g, ["entity", "merge", ACME, ACME_INC], capsys)

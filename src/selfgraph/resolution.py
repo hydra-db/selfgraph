@@ -2657,7 +2657,15 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     exists = partial(runner.node_exists, ns, L_ENTITY)
 
     absorbed = EntityInput.model_validate({**rec.absorbed, "id": absorbed_id})
-    made_at = at if await exists(absorbed_id) else rec.created_at
+    held = await _ops.get_entity(runner, ns, absorbed_id)
+    if held is not None and not held.placeholder:
+        absorbed = absorbed.model_copy(
+            update={
+                "external_ids": {**absorbed.external_ids, **held.external_ids},
+                "properties": {**absorbed.properties, **held.properties},
+            }
+        )
+    made_at = at if held is not None else rec.created_at
     [entity] = await _ops.upsert_entities(
         runner, ns, [absorbed], evidence=[ev for ev, _ in owned.carried], created_at=made_at
     )
