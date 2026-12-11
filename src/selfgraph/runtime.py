@@ -10,7 +10,7 @@ import re
 import stat
 import sys
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
@@ -33,6 +33,7 @@ from ._ops import (
     read_at,
     require_changes,
 )
+from ._redact import redactor
 from ._serde import EDGE_TYPES, L_TOMBSTONE, LABELS, PREFERENCE_EDGE_TYPES, json_iso
 from ._snapshot import holds_rows
 from ._unicode import casefold
@@ -170,6 +171,7 @@ class GraphSettings:
     allow_remote_code: bool | str | None = None
     tools: str | None = None
     start_local: bool | str | None = None
+    redact: bool | str | Sequence[str] | None = None
 
     def __repr__(self) -> str:
         """Show the settings with the API key, the auth password, and URI credentials masked.
@@ -945,6 +947,30 @@ def _llm_concurrency(value: int | str | None) -> int:
     return text
 
 
+def _redact_setting(value: bool | str | Sequence[str] | None) -> bool | list[str]:
+    """Parse the redact setting: on when unset or empty, a switch word, or a JSON list of extra regular expressions.
+
+    @param value (bool | str | Sequence[str] | None): the setting.
+    @return (bool | list[str]): True, False, or the extra patterns, checked.
+    """
+    if value is None or isinstance(value, bool):
+        return value is not False
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("["):
+            value = parse_json(text, " in the inline redact", "redact")
+        elif text.lower() in _READ_ONLY_WORDS:
+            return not text or _READ_ONLY_WORDS[text.lower()]
+        else:
+            raise ValidationError(
+                f"redact must be true, false, or a JSON list of regular expressions, got {value!r}",
+                code="invalid_setting",
+                field="redact",
+            )
+    redactor(value, code="invalid_setting")
+    return list(value)  # type: ignore[arg-type]
+
+
 def _switch(value: bool | str | None, field: str = "read_only") -> bool:
     """Parse an on or off setting such as read_only: a boolean, or 1, true, yes, on, 0, false, no, off in any case.
 
@@ -1103,6 +1129,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     allow_remote_code = _switch(settings.allow_remote_code, "allow_remote_code")
     start_local = _switch(settings.start_local, "start_local")
     tools = _tool_profile(settings.tools)
+    redact = _redact_setting(settings.redact)
     tasks = check_llm_tasks(_json_setting(settings.llm_tasks, "llm_tasks"))
     llm = _build_llm(settings)
     if llm is None and not tasks:
@@ -1132,6 +1159,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
         start_local=start_local,
         tools=tools,
         llm_tasks=tasks,
+        redact=redact,
     )
 
 
@@ -1160,6 +1188,7 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
             contradiction=settings.contradiction,
             level=settings.level or "balanced",
             max_tier=settings.max_tier or "max",
+            redact=_redact_setting(settings.redact),
         )
     except BaseException:
         if owned:

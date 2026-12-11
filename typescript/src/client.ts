@@ -59,6 +59,7 @@ import {
   type Reranker,
   STORE_METHODS,
 } from "./protocols.js";
+import { type Redact, redactor } from "./redact.js";
 import { type EntityResolver, type ResolverMode, resolverFor } from "./resolution.js";
 import { pageLimit } from "./resources/common.js";
 import { Decisions, Entities, Maintenance, Preferences, Relations } from "./resources/index.js";
@@ -80,6 +81,7 @@ import {
   DEFAULT_SETTINGS,
   type GraphSettings,
   keyedLlm,
+  redactSetting,
   SETTING_KEYS,
   settingsFromEnv,
 } from "./runtime.js";
@@ -162,6 +164,8 @@ export interface SelfGraphOptions {
   provider?: Provider | null;
   cypher_timeout?: number;
   cypher_max_rows?: number;
+  /** Mask private blocks and secrets in inserted text and evidence quotes before they are stored or sent to the LLM: true for the shared patterns (the default), false for none, or extra regular expressions. */
+  redact?: Redact;
 }
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({
@@ -185,6 +189,7 @@ const OPTION_KEYS = keysOf<SelfGraphOptions>({
   provider: true,
   cypher_timeout: true,
   cypher_max_rows: true,
+  redact: true,
 });
 const CYPHER_KEYS = keysOf<CypherLimits>({ timeout: true, max_rows: true });
 
@@ -248,6 +253,7 @@ export class SelfGraph {
     if (missing !== undefined) {
       throw new ValidationError(`store must have a ${missing} method, got ${typeName(store)}`, { field: "store" });
     }
+    const redact = redactor(options.redact ?? true);
     const provider = options.provider ?? null;
     if (
       provider !== null &&
@@ -332,7 +338,7 @@ export class SelfGraph {
       reranker: reranker ?? (provider === null ? null : { score: provider.rerank.bind(provider) }),
     });
     this.entities = new Entities(this.graph);
-    this.relations = new Relations(this.graph);
+    this.relations = new Relations(this.graph, redact);
     this.preferences = new Preferences(this.graph);
     this.decisions = new Decisions(this.graph);
     this.maintenance = new Maintenance(this.graph);
@@ -346,6 +352,7 @@ export class SelfGraph {
       instructions,
       prompts,
       extractor,
+      redact,
     });
     this.content = this.insert;
     this.code = new Code(this.graph, this.insert);
@@ -771,6 +778,7 @@ export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null
       contradiction: (settings.contradiction || null) as ContradictionMode | null,
       level: (settings.level || "balanced") as Level,
       max_tier: (settings.max_tier || "max") as Level,
+      redact: redactSetting(settings.redact),
     });
   } catch (error) {
     if (reuse === null) store.close?.().catch(() => undefined);

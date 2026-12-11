@@ -220,6 +220,7 @@ type GlobalOptions = {
   contradiction?: string;
   level?: string;
   maxTier?: string;
+  redact?: string;
   startLocal?: boolean;
 };
 
@@ -1678,6 +1679,10 @@ export function buildParser(): Command<[], GlobalOptions> {
       new Option("--max-tier <level>", "cost cap no capability climbs past (default max)")
         .choices(LEVELS)
         .argParser(choiceArg("--max-tier", LEVELS)),
+    )
+    .option(
+      "--redact <value>",
+      "mask private blocks and secrets in inserted text before it is stored or sent to the LLM: true (default), false, or a JSON list of extra regular expressions",
     )
     .option("--start-local", "start this project's local HydraDB node when none runs (default $SELFGRAPH_START_LOCAL)")
     .hook("preAction", (_program, action) => {

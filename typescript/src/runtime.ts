@@ -64,6 +64,7 @@ import {
 } from "./models.js";
 import { invalidatedNote, readAt } from "./ops.js";
 import type { GraphStore } from "./protocols.js";
+import { redactor } from "./redact.js";
 import { requireResolver } from "./resolution.js";
 import type { PruneOptions } from "./resources/maintenance.js";
 import { asSchema, type ParsedSchema, requireContradictionMode, requireSchemaMode, type Schema } from "./schema.js";
@@ -118,6 +119,7 @@ export interface GraphSettings {
   allow_remote_code: boolean | string | null;
   tools: string | null;
   start_local: boolean | string | null;
+  redact?: boolean | string | readonly string[] | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
@@ -147,6 +149,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   allow_remote_code: null,
   tools: null,
   start_local: null,
+  redact: null,
 });
 
 const IGNORED_BY_STORE: Record<string, ReadonlyArray<"auth" | "database">> = {
@@ -1113,6 +1116,31 @@ const READ_ONLY_WORDS = new Map<string, boolean>([
 ]);
 
 /**
+ * Parse the redact setting: on when unset or empty, a switch word, or a JSON list of extra regular expressions.
+ *
+ * @param value (boolean | string | readonly string[] | null | undefined): the setting.
+ * @return (boolean | string[]): true, false, or the extra patterns, checked.
+ */
+export function redactSetting(value: boolean | string | readonly string[] | null | undefined): boolean | string[] {
+  if (value == null || typeof value === "boolean") return value !== false;
+  let given: unknown = value;
+  if (typeof value === "string") {
+    const text = pyStrip(value);
+    const word = READ_ONLY_WORDS.get(text.toLowerCase());
+    if (text.startsWith("[")) given = parseJson(text, " in the inline redact", "redact");
+    else if (word !== undefined) return !text || word;
+    else {
+      throw new ValidationError(
+        `redact must be true, false, or a JSON list of regular expressions, got ${pyRepr(value)}`,
+        { code: "invalid_setting", field: "redact" },
+      );
+    }
+  }
+  redactor(given, "invalid_setting");
+  return [...(given as string[])];
+}
+
+/**
  * Parse an MCP switch such as read_only: a boolean, or 1, true, yes, on, 0, false, no, off in any case.
  *
  * @param value (boolean | string | null): the setting, or null or empty for off.
@@ -1289,6 +1317,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   const allow_remote_code = switchSetting(settings.allow_remote_code, "allow_remote_code");
   const start_local = switchSetting(settings.start_local, "start_local");
   const tools = toolsSetting(settings.tools);
+  const redact = redactSetting(settings.redact ?? null);
   const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
   const llm = buildLlm(settings);
   if (llm === null && !Object.keys(tasks).length) {
@@ -1322,5 +1351,6 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
     start_local,
     tools,
     llm_tasks: tasks,
+    redact,
   };
 }

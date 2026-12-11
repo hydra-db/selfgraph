@@ -34,6 +34,7 @@ result = await graph.insert.text(
 | `metadata` | Fields attached to the source. |
 | `replace_source` | The text is the new content of `source_id`. See [Replacing a source](#replacing-a-source). |
 | `chunking` | `"tokens"` (default) or `"markdown"`. See [Chunking](#chunking). |
+| `redact` | Masks secrets and `<private>` blocks first. See [Redacting secrets](#redacting-secrets). |
 
 Empty or whitespace-only text raises `ValidationError` before any LLM call.
 
@@ -475,6 +476,56 @@ pass. `result.warnings` says which ran (`ner_extraction` or `basic_extraction`).
 Both can link the wrong pair. Use an LLM when the graph matters, or extract the
 facts yourself and pass them with the text, as [facts with their text](#facts-with-their-text)
 shows. `instructions` and `prompts` are ignored here, with a `prompts_ignored` warning.
+
+### Redacting secrets
+
+Before text is hashed, chunked, extracted, or stored, every insert masks what
+looks like a secret, so it never reaches the LLM provider or the graph's
+history:
+
+- A `<private>...</private>` block becomes `[private]`. One left open runs to
+  the end of the text.
+- A provider key (`sk-`, `sk-proj-`, `sk-ant-`, `sk_live_`, `rk_live_`,
+  `ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_`, `github_pat_`, `glpat-`, `xoxb-`,
+  `xoxp-`, `AKIA`, `AIza`), a PEM private key block, a `Bearer` token, an
+  `Authorization: Basic` credential, and the password of a URI such as
+  `postgres://user:pass@host` (up to the last `@` before the host) become
+  `[redacted]`.
+- So does the value of an assignment whose name ends in `key`, `secret`,
+  `token`, `password`, `passwd`, or `pwd`, such as `OPENAI_API_KEY=[redacted]`
+  or `"token": [redacted]`. Names that only contain one of these words, such as
+  `max_tokens` or `tokenizer`, are left alone. A quoted value is always masked.
+  An unquoted `name: value` is masked when the value holds a digit and is at
+  least 8 characters long, and an unquoted `name=value` when the value mixes
+  letters and digits, is at least 6 characters long, and is not a function
+  call. Symbols such as `P@ssw0rd!` count as part of the value. So
+  `max_tokens=1024`, `primary_key=True`, and `key=lambda x: x[1]` stay as
+  written, and so does an all-letter value such as `PASSWORD=hunter`; quote it
+  or add a pattern if you need it masked.
+
+The same pass masks relation evidence quotes in `insert.facts`, in the facts
+given to `insert.text`, and in `relations.create` and `relations.update`, which
+follow the graph's setting. Entity names, properties, and metadata are stored
+as given, and so are the files `code.index` reads.
+
+Masking is on by default. The result carries one `redacted` warning that
+counts what was masked, never the values. `redact` on the graph, or on one
+`insert.text`, `insert.sync`, or `insert.facts` call, takes `True` (the default
+patterns), `False` (no masking), or a list of extra regular expressions masked
+as `[redacted]` along with the defaults:
+
+```python
+graph = SelfGraph(store, redact=[r"\bACME-[0-9]{6}\b"])
+await graph.insert.text(note, source_id="note", redact=False)  # this call keeps the text as is
+```
+
+Patterns match case-insensitively, with `\b`, `\w`, and `\d` limited to
+ASCII, the same in Python and TypeScript. Write extra patterns in syntax both
+regex engines accept. `insert.sync` masks each text before it hashes it, so an
+unchanged note with a secret stays unchanged on the next sync. The CLI takes
+`--redact` and the MCP server `SELFGRAPH_REDACT`: `true`, `false`, or a JSON
+list of extra patterns. Masking does not touch text stored before it was on;
+delete or replace those sources to remove it.
 
 ## From facts
 

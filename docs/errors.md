@@ -733,6 +733,17 @@ entry as it writes it, so a credential kept from an earlier install also gives
 the warning. On Windows, file modes do not apply and install gives no such
 warning.
 
+#### `redacted`
+
+Text that looked like a secret, or a `<private>` block, was masked before it
+was stored or sent to the LLM. The message counts the masks; the values are not
+kept anywhere. If a masked span was not secret, ask the user whether to insert
+that text with `redact` off.
+
+`insert.text`, `insert.sync`, and `insert.facts` give it once per insert, with
+the count of secrets and private blocks masked in the text and in relation
+evidence quotes. See [Redacting secrets](inserting.md#redacting-secrets).
+
 ## Warnings and logging
 
 Warnings that are not errors go to a logger, never straight to stdout or stderr.

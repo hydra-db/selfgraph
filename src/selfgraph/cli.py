@@ -1159,6 +1159,13 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--level", {"choices": LEVELS, "help": "sets every capability's default tier (default balanced)"}),
         ("--max-tier", {"choices": LEVELS, "help": "cost cap no capability climbs past (default max)"}),
         (
+            "--redact",
+            {
+                "help": "mask private blocks and secrets in inserted text before it is stored or sent to the LLM: "
+                "true (default), false, or a JSON list of extra regular expressions"
+            },
+        ),
+        (
             "--start-local",
             {
                 "action": "store_true",
