@@ -48,6 +48,7 @@ from selfgraph.models import as_input
 from selfgraph.resolution import ResolutionDecision
 from selfgraph.runtime import GraphSettings, check_settings, settings_from_env
 from selfgraph.stores._cypher import query_error
+from selfgraph.stores.cypher import _translate_cypher_error
 from selfgraph.stores.kuzu import _kuzu_error
 from selfgraph.stores.pg_hydradb import PgHydraDBStore
 
@@ -631,6 +632,23 @@ def test_query_failed_escapes_control_characters():
     assert exc.value.code == "query_failed"
     assert "\x1b" not in str(exc.value)
     assert "\\x1b" in str(exc.value)
+
+
+def test_only_a_selfgraph_key_violation_is_retried():
+    neo4j, memgraph = (
+        "Neo.ClientError.Schema.ConstraintValidationFailed",
+        "Memgraph.ClientError.MemgraphError.MemgraphError",
+    )
+    cases = [
+        (neo4j, "Node(7) already exists with label `Employee` and property `name` = 'Jane Doe'", False),
+        (neo4j, "Node(7) already exists with label `Entity` and properties `id` = 'p:j', `ns` = 'x'", True),
+        (memgraph, "Unable to commit due to unique constraint violation on :Employee(name)", False),
+        (memgraph, "Unable to commit due to unique constraint violation on :Entity(id, ns)", True),
+    ]
+    mapped = [_translate_cypher_error(DriverError(code, message), "bolt://h:1", None) for code, message, _ in cases]
+    assert [(e.retryable, e.code) for e in mapped] == [
+        (retryable, "write_conflict" if retryable else "query_failed") for _, _, retryable in cases
+    ]
 
 
 @pytest.mark.parametrize("kind", ["list", "map"])
