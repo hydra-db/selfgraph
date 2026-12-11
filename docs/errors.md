@@ -334,9 +334,12 @@ duplicate anything.
 
 On SQLite the message names the locked file. The store waits up to 5 seconds
 for the other writer and the SDK does not retry on top of that wait.
-On FalkorDB the message names the graph whose write lease another writer
-holds. The store waits up to 5 seconds per try and the SDK retries, as
-[Concurrency](backends.md#concurrency) describes.
+On FalkorDB the message names the graph, and on HydraDB the database, whose
+write lease another writer holds. The store waits up to 5 seconds per try and
+the SDK retries, as [Concurrency](backends.md#concurrency) describes. On HydraDB
+it is also raised when a write stalled for longer than its 10 second lease, so
+another writer may have taken it over; the write stops before its next write
+statement and the SDK retries it.
 
 #### `store_busy`
 
