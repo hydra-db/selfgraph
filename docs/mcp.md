@@ -102,7 +102,9 @@ tell you to restart the agent. An empty graph passes, and so does a Kuzu file
 that another process, such as the running server, holds. Server stores (Neo4j,
 Memgraph, FalkorDB, HydraDB, Postgres) are not opened: they need a credential
 from the agent's environment and may start later; run `selfgraph readiness` for
-them. A disabled entry (`enabled = false` in Codex, `"disabled": true` in JSON),
+them. An unknown store name still fails with `invalid_setting`. An entry whose
+store settings hold a `${VAR}` reference, which the agent expands when it starts
+the server, is not checked. A disabled entry (`enabled = false` in Codex, `"disabled": true` in JSON),
 `--dry-run`, and `--remove` skip the check. The TypeScript command writes
 the `npx` command below, with `--prefix /` so npx never runs a
 `@hydradb/selfgraph` found in the project's `node_modules`. npx still puts the

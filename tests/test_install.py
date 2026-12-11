@@ -591,6 +591,11 @@ def test_install_opens_an_existing_store_file_read_only(capsys, dirs, monkeypatc
         (".cursor/mcp.json", _entry(env={"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "bolt://127.0.0.1:1"})),
         (
             ".cursor/mcp.json",
+            _entry(env={"SELFGRAPH_STORE": "postgres", "SELFGRAPH_URI": "${PG_URI}", "SELFGRAPH_DATABASE": "work"}),
+        ),
+        (".cursor/mcp.json", _entry(env={"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": "${HOME}/blocked/g.sqlite"})),
+        (
+            ".cursor/mcp.json",
             _entry(
                 env={
                     "SELFGRAPH_LLM_PROVIDER": "openai",
@@ -611,6 +616,7 @@ def test_install_skips_entries_it_cannot_or_should_not_open(capsys, dirs, monkey
     agent = "codex" if rel.startswith(".codex") else "cursor"
     code, out, err = install(capsys, "claude", agent)
     assert (code, out[-1]) == (0, "Restart or reload the agent to pick up the change.")
+    assert not (project / "${HOME}").exists()
 
 
 def test_install_passes_a_store_another_process_holds(capsys, dirs, monkeypatch):

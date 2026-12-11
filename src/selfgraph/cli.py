@@ -2114,7 +2114,8 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
     """Open the embedded store an installed MCP server will use and read it once, so install fails before writing.
 
     Only SQLite and Kuzu files are checked: they need no credential, and a server store may start later. An existing
-    file opens read-only, so the check never changes it; a missing one is created, as the server would.
+    file opens read-only, so the check never changes it; a missing one is created, as the server would. A setting with
+    a ${VAR} reference, which the agent expands at launch, skips the check.
 
     @param settings (GraphSettings): the store settings the server entry resolves to.
     @param cwd (Any): the working folder the entry sets, against which the server resolves its store.
@@ -2122,13 +2123,14 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
         store another process holds, such as the server install set up before, passes.
     """
     kind = store_kind(settings)
+    values = (settings.store, settings.uri, settings.database, settings.namespace, settings.read_only)
+    if (kind in STORES and kind not in _CHECKED_STORES) or any("${" in str(v) for v in values if v is not None):
+        return
     head = f"nothing was installed: the MCP server cannot open its {kind} store"
     try:
         settings = check_settings(settings)
     except SelfGraphError as exc:
         raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
-    if kind not in _CHECKED_STORES:
-        return
     here = os.getcwd()
     if cwd is not None:
         try:
