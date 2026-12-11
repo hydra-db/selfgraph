@@ -374,6 +374,15 @@ def _fold_name(value: str) -> str:
     return unicodedata.normalize("NFKC", casefold(unicodedata.normalize("NFKC", value).replace("\u0130", "i")))
 
 
+def preference_key(key: str) -> str:
+    """Fold a preference key like a name, so case and width variants of one key match.
+
+    @param key (str): the preference key.
+    @return (str): the NFKC-normalized, casefolded key.
+    """
+    return _fold_name(key)
+
+
 def _name_slug(text: str) -> str:
     """Fold a name with _fold_name, strip it, and turn runs of whitespace into single hyphens.
 
@@ -564,7 +573,7 @@ def relation_id(from_entity: str, type: str, to_entity: str) -> str:
 
 
 def preference_id(subject_entity: str, stance: str, key: str, value_entity: str) -> str:
-    """A hash of the canonical entity ids, stance, and NFC-normalized key.
+    """A hash of the canonical entity ids, stance, and folded key.
 
     @param subject_entity (str): the subject entity id.
     @param stance (str): the preference stance.
@@ -577,7 +586,7 @@ def preference_id(subject_entity: str, stance: str, key: str, value_entity: str)
     _require_str("preference key", key)
     _require_str("value_entity", value_entity)
     return (
-        f"preference:{_hash(_canonical_id(subject_entity), stance, normalize_text(key), _canonical_id(value_entity))}"
+        f"preference:{_hash(_canonical_id(subject_entity), stance, preference_key(key), _canonical_id(value_entity))}"
     )
 
 

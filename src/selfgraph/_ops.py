@@ -5411,12 +5411,12 @@ async def _settle_preference(runner: Any, ns: str, pref: Preference) -> tuple[Pr
 
 
 def _preference_identity(pref: Preference | PreferenceInput) -> tuple[str, str, str, str]:
-    """The fields that identify a preference and cannot change: subject, stance, normalized key, and value.
+    """The fields that identify a preference and cannot change: subject, stance, folded key, and value.
 
     @param pref (Preference | PreferenceInput): a stored preference or an input to write.
     @return (tuple[str, str, str, str]): its (subject_entity, stance, key, value_entity).
     """
-    return (pref.subject_entity, pref.stance, _ids.normalize_text(pref.key), pref.value_entity)
+    return (pref.subject_entity, pref.stance, _ids.preference_key(pref.key), pref.value_entity)
 
 
 def _require_same_preference(pid: str, stored: tuple[str, ...], given: tuple[str, ...]) -> None:
@@ -5511,7 +5511,7 @@ async def upsert_preference(
         id=pid,
         revision=1 if base is None else base.revision + 1,
         subject_entity=pref.subject_entity,
-        key=_ids.normalize_text(pref.key),
+        key=_ids.preference_key(pref.key),
         about_entity=about_entity,
         strength=strength,
         properties=merged_props,
@@ -5577,7 +5577,7 @@ async def upsert_preferences(
     for pref in prefs:
         pid = pref.id or _ids.preference_id(pref.subject_entity, pref.stance, pref.key, pref.value_entity)
         order.append(pid)
-        last[(pref.subject_entity, _ids.normalize_text(pref.key), pref.value_entity)] = pref.stance
+        last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] = pref.stance
         first = folded.get(pid)
         if first is None:
             folded[pid] = pref
@@ -5602,7 +5602,7 @@ async def upsert_preferences(
             settle=settle,
         )
         for pid, pref in folded.items()
-        if not settle or last[(pref.subject_entity, _ids.normalize_text(pref.key), pref.value_entity)] == pref.stance
+        if not settle or last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] == pref.stance
     }
     return [stored[pid] for pid in order if pid in stored]
 
@@ -5646,7 +5646,7 @@ async def create_preference(
     _require_text("preference key", key)
     _require_text("preference value_entity", value_entity)
     subject_entity, value_entity, about_entity = map(_ids._canonical_id, (subject_entity, value_entity, about_entity))
-    key = _ids.normalize_text(key)
+    key = _ids.preference_key(key)
     properties = _merge_props(None, _require_json_mapping("properties", properties))
     event_time = parse_time(event_time, "event_time")
     _validate_own_id("preference", id)
@@ -5802,7 +5802,7 @@ async def list_preferences(
     if subject_entity is not None:
         equals["subject_entity"] = _ids._canonical_id(subject_entity)
     if key is not None:
-        equals["key"] = _ids.normalize_text(key)
+        equals["key"] = _ids.preference_key(key)
     etype = preference_edge_type(stance) if stance is not None else None
     rows = await runner.match_edges(
         ns,

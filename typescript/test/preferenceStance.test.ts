@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { ConflictError, type SelfGraph, ValidationError } from "../src/index.js";
+import { ConflictError, preferenceId, type SelfGraph, ValidationError } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const codes = (pref: { warnings: { code: string }[] }) => pref.warnings.map((w) => w.code);
@@ -151,6 +151,23 @@ function suite(spec: StoreSpec) {
     expect(older.is_current).toBe(false);
     expect(older.invalidated_by).toBe(created.id);
     expect(codes(older)).toEqual(["preference_superseded"]);
+  });
+
+  it("treats preference keys that differ only in case as one key", async () => {
+    const g = open();
+    await seed(g);
+    const liked = await g.preferences.create("person:soham", "Database", "company:neo4j");
+    const avoided = await g.preferences.create("person:soham", "DATABASE", "company:neo4j", { stance: "disinterest" });
+    expect([liked.key, avoided.key]).toEqual(["database", "database"]);
+    expect(codes(avoided)).toEqual(["preference_superseded"]);
+    for (const key of ["database", "Database", "DATABASE"]) {
+      expect((await g.preferences.list("person:soham", { key })).items.map((p) => p.id)).toEqual([avoided.id]);
+    }
+    const flipped = { subject_entity: "person:soham", key: "dataBase", value_entity: "company:neo4j", strength: 0.9 };
+    const result = await g.insert.facts({ preferences: [flipped] });
+    expect(result.preferences[0]!.id).toBe(liked.id);
+    expect(result.warnings.map((w) => w.code)).toEqual(["preference_superseded"]);
+    expect(preferenceId("person:soham", "preference", "DATABASE", "company:neo4j")).toBe(liked.id);
   });
 }
 

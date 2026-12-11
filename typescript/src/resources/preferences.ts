@@ -1,5 +1,5 @@
 import { NotFoundError } from "../errors.js";
-import { canonicalId, normalizeText } from "../ids.js";
+import { canonicalId, preferenceKey } from "../ids.js";
 import { warnSchema } from "../internal/execution.js";
 import {
   type DateTimeInput,
@@ -129,7 +129,7 @@ export class Preferences extends Resource {
       opts,
       [
         canonicalId(subject ?? null),
-        typeof opts.key === "string" ? normalizeText(opts.key) : (opts.key ?? null),
+        typeof opts.key === "string" ? preferenceKey(opts.key) : (opts.key ?? null),
         opts.stance ?? null,
       ],
       (store, ns, window) =>

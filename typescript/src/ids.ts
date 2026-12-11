@@ -170,6 +170,16 @@ function foldName(value: string): string {
 }
 
 /**
+ * Fold a preference key like a name, so case and width variants of one key match.
+ *
+ * @param key (string): the preference key.
+ * @return (string): the NFKC-normalized, casefolded key.
+ */
+export function preferenceKey(key: string): string {
+  return foldName(key);
+}
+
+/**
  * Fold a name with foldName, strip it, and turn runs of whitespace into single hyphens.
  *
  * @param text (string): the name to slugify.
@@ -352,7 +362,7 @@ export function relationId(fromEntity: string, type: string, toEntity: string): 
 }
 
 /**
- * A hash of the canonical entity ids, stance, and NFC-normalized key.
+ * A hash of the canonical entity ids, stance, and folded key.
  *
  * @param subjectEntity (string): the subject entity id.
  * @param stance (string): the preference stance.
@@ -367,7 +377,7 @@ export function preferenceId(subjectEntity: string, stance: string, key: string,
   requireStr("value_entity", valueEntity);
   return tagged(
     "preference",
-    hashParts(canonicalId(subjectEntity), stance, normalizeText(key), canonicalId(valueEntity)),
+    hashParts(canonicalId(subjectEntity), stance, preferenceKey(key), canonicalId(valueEntity)),
   );
 }
 
