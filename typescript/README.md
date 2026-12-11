@@ -12,7 +12,7 @@
 ## Why SelfGraph
 
 - **Text in, graph out.** Extract entities and relations with any LLM through the AI SDK, or without one.
-- **Any graph database.** Embedded SQLite (the default), Neo4j, Memgraph, FalkorDB, HydraDB, or embedded Kuzu, behind one API.
+- **Any graph database.** HydraDB (the default, a local node per project), embedded SQLite, Neo4j, Memgraph, FalkorDB, or embedded Kuzu, behind one API.
 - **History built in.** Every change is versioned, newer facts can retire older ones, and you can read the graph as of any past time.
 - **No vector store.** Retrieval walks the graph from keyword matches and returns the source passages.
 - **Same graph as Python.** Both SDKs derive the same ids and storage, so either can read what the other wrote.
@@ -25,7 +25,7 @@ npm install @hydradb/selfgraph kuzu                   # plus embedded Kuzu
 npm install @hydradb/selfgraph ai @ai-sdk/anthropic   # plus LLM extraction (any AI SDK provider)
 ```
 
-Node 20 or newer, ESM and CommonJS. SQLite, the default embedded store, uses the built-in `node:sqlite` and needs Node 22.13 or newer with no extra package; an older Node raises `missing_package` for it, so use Kuzu there with `--store kuzu` (or `SELFGRAPH_STORE=kuzu`). Other optional packages (FalkorDB, js-tiktoken, the MCP SDK) and the provider list are in [TypeScript](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md#install).
+Node 20 or newer, ESM and CommonJS. SQLite, the embedded store, uses the built-in `node:sqlite` and needs Node 22.13 or newer with no extra package; an older Node raises `missing_package` for it, so use Kuzu there with `--store kuzu` (or `SELFGRAPH_STORE=kuzu`). Other optional packages (FalkorDB, js-tiktoken, the MCP SDK) and the provider list are in [TypeScript](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md#install).
 
 ## Quickstart
 
@@ -91,7 +91,7 @@ import { CypherStore, FalkorDBStore, HydraDBStore, KuzuStore, Neo4jStore, SQLite
 new Neo4jStore("bolt://localhost:7687", { auth: ["neo4j", "password"] });
 new CypherStore("bolt://localhost:7687", { auth: ["user", "password"] }); // Memgraph and other Bolt engines
 new FalkorDBStore("localhost", 6379);
-new SQLiteStore("graph.sqlite");                                          // embedded, the default
+new SQLiteStore("graph.sqlite");                                          // embedded
 new KuzuStore("graph.kuzu");                                              // embedded, needs the kuzu package
 new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "<token>"] });
 ```

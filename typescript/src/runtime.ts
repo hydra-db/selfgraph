@@ -912,13 +912,34 @@ const FILE_STORES: readonly string[] = ["kuzu", "sqlite"];
 export const STORES: readonly string[] = [...Object.keys(SERVER_STORES), ...FILE_STORES];
 
 /**
- * The store name the settings resolve to: the named store, else hydradb with a URI, else sqlite.
+ * The store name the settings resolve to: the named store, else hydradb.
  *
  * @param settings (GraphSettings): the resolved store configuration.
  * @return (string): the lowercase store name.
  */
 export function storeKind(settings: GraphSettings): string {
-  return (settings.store || (settings.uri ? "hydradb" : "sqlite")).toLowerCase();
+  return (settings.store || "hydradb").toLowerCase();
+}
+
+/**
+ * The older embedded store the default opens or refuses instead of this project's node, when not yet migrated.
+ *
+ * @param settings (GraphSettings): the resolved store configuration.
+ * @return (string | null): "sqlite" or "kuzu" for the project's older file, or null when the settings open the node.
+ */
+function legacyFile(settings: GraphSettings): string | null {
+  if (settings.store || settings.uri || existsSync(join(defaultStorePath("hydradb"), "migrated"))) return null;
+  return ["sqlite", "kuzu"].find((kind) => existsSync(defaultStorePath(kind))) ?? null;
+}
+
+/**
+ * The store name the settings open here: sqlite for an older SQLite file not yet migrated, else storeKind.
+ *
+ * @param settings (GraphSettings): the resolved store configuration.
+ * @return (string): the lowercase store name.
+ */
+export function resolvedKind(settings: GraphSettings): string {
+  return legacyFile(settings) === "sqlite" ? "sqlite" : storeKind(settings);
 }
 
 /**
@@ -928,7 +949,7 @@ export function storeKind(settings: GraphSettings): string {
  * @return (string[]): the ignored setting names, such as "database" for kuzu.
  */
 export function ignoredSettings(settings: GraphSettings): Array<"auth" | "database"> {
-  return (IGNORED_BY_STORE[storeKind(settings)] ?? []).filter((key) => settings[key]);
+  return (IGNORED_BY_STORE[resolvedKind(settings)] ?? []).filter((key) => settings[key]);
 }
 
 /**
@@ -1005,14 +1026,14 @@ function requireStoreFile(path: string, readOnly: boolean): void {
 }
 
 /**
- * Construct the store the settings name without connecting; unnamed, a URI means HydraDB and no URI an embedded SQLite file for this project under ~/.selfgraph; HydraDB with no URI is this project's local node.
+ * Construct the store the settings name without connecting; unnamed, HydraDB: the server at the URI, else this project's local node.
  *
  * @param settings (GraphSettings): the resolved store configuration.
  * @return (GraphStore): the store.
  */
 export function buildStore(settings: GraphSettings): GraphStore {
   const kind = storeKind(settings);
-  for (const key of ignoredSettings(settings)) log(`${key} is ignored by store ${kind}`);
+  for (const key of ignoredSettings(settings)) log(`${key} is ignored by store ${resolvedKind(settings)}`);
   const readOnly = switchSetting(settings.read_only);
   if (kind === "kuzu") {
     const path = settings.uri || defaultStorePath();
@@ -1024,26 +1045,45 @@ export function buildStore(settings: GraphSettings): GraphStore {
   if (kind === "sqlite") {
     const path = settings.uri || defaultStorePath(kind);
     requireStoreFile(path, readOnly);
-    const kuzu = defaultStorePath();
-    if (!settings.store && !existsSync(path) && existsSync(kuzu)) {
-      throw new StoreError(
-        `no store is set, so SelfGraph now uses SQLite at ${pyRepr(path)}, but this project's graph is in the Kuzu ` +
-          `file ${pyRepr(kuzu)}; run selfgraph migrate to copy it into SQLite, or ${STORE_KUZU_HINT}`,
-        { code: "store_migration_required", field: "store" },
-      );
-    }
     return new SQLiteStore(path, { read_only: readOnly });
   }
-  if (kind === "hydradb" && !settings.uri) {
-    const folder = defaultStorePath(kind);
-    requireStoreFile(folder, readOnly);
-    return new LocalHydraDBStore(folder, settings.database, switchSetting(settings.start_local, "start_local"));
-  }
+  if (kind === "hydradb" && !settings.uri) return localStore(settings, readOnly);
   const server = SERVER_STORES[kind];
   if (server === undefined) throw unknownStore(settings);
   requireStoreUri(kind, settings.uri);
   if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   return server.build(settings.uri!, settings);
+}
+
+/**
+ * Open this project's local HydraDB node, or with no store set an older SQLite file not yet migrated into it.
+ *
+ * @param settings (GraphSettings): the resolved store configuration.
+ * @param readOnly (boolean): whether the store opens read-only.
+ * @return (GraphStore): the store; throws StoreError when only an older Kuzu file holds the project's graph.
+ */
+function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
+  const legacy = legacyFile(settings);
+  if (legacy === "sqlite") {
+    const sqlite = defaultStorePath("sqlite");
+    log(
+      `this project's graph is in the SQLite file ${pyRepr(sqlite)}, so SelfGraph keeps using it; run selfgraph ` +
+        "migrate to copy it into HydraDB, the default store",
+    );
+    return new SQLiteStore(sqlite, { read_only: readOnly });
+  }
+  if (legacy === "kuzu") {
+    throw new StoreError(
+      `no store is set, so SelfGraph now uses HydraDB, but this project's graph is in the Kuzu file ` +
+        `${pyRepr(defaultStorePath("kuzu"))}; run selfgraph migrate to copy it into HydraDB, or ${STORE_KUZU_HINT}`,
+      { code: "store_migration_required", field: "store" },
+    );
+  }
+  const folder = defaultStorePath("hydradb");
+  requireStoreFile(folder, readOnly);
+  const local = new LocalHydraDBStore(folder, settings.database, switchSetting(settings.start_local, "start_local"));
+  if (!settings.store && !readOnly) closeSync(openSync(join(folder, "migrated"), "a"));
+  return local;
 }
 
 const LLM_TIMEOUT_NUMBER = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;

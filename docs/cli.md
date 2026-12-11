@@ -15,11 +15,12 @@ selfgraph --store kuzu --uri graph.kuzu entity list --type Company
 selfgraph --version
 ```
 
-With no `--store` and no `--uri`, it uses embedded SQLite at
-[one file per project](backends.md#from-settings), which needs no extra package
-(TypeScript needs Node 22.13 or later). A project with a graph from an earlier
-release in its default Kuzu file fails with `store_migration_required` until you
-run `selfgraph migrate` or pass `--store kuzu` ([switching from Kuzu](backends.md#switching-from-kuzu)).
+With no `--store` and no `--uri`, it uses [a local HydraDB node per project](backends.md#the-local-hydradb-node),
+which `--start-local` starts with `graph-node` or Docker when none runs. A project with a
+graph from an earlier release in its default SQLite file keeps using that file,
+and one with only its default Kuzu file fails with `store_migration_required`,
+until you run `selfgraph migrate` or pass `--store`
+([switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite)).
 Run any command with `--help` for its arguments.
 
 `selfgraph schema from-tables FILE` drafts a SelfGraph schema JSON mapping
@@ -113,7 +114,7 @@ Other `SELFGRAPH_*` names, and the key variable named by
 | `export snapshot [FILE]` | Writes every stored row of the namespace, history and timestamps included, as JSONL to `FILE` or to stdout ([Snapshot backup and restore](retrieval.md#snapshot-backup-and-restore)). With `FILE`, it prints the file and the node and edge counts. |
 | `import snapshot FILE` | Restores a snapshot from `FILE`, or `-` for stdin, into the active namespace, which must hold no data, and prints the node and edge counts. |
 | `drop-namespace --yes` | Deletes everything the active namespace stores, history, tombstones, and stored schema included, and prints the namespace and the nodes deleted ([Dropping a namespace](retrieval.md#dropping-a-namespace)). `--yes` is required. |
-| `migrate [--from FILE] [--to SQLITE]` | Copies every namespace of a Kuzu or SQLite file through [snapshots](retrieval.md#snapshot-backup-and-restore), history and timestamps included, and prints the source, the target path or URI, and the node and edge counts of each namespace. The source defaults to this project's [SQLite file, else its Kuzu file](backends.md#from-settings), and it ignores the store flags and `SELFGRAPH_*` store settings other than `--start-local`, so name another file with `--from`. A SQLite source goes into this project's [local HydraDB node](backends.md#the-local-hydradb-node) (`--start-local` starts it when none runs): it refuses a node where a namespace holds data, deletion records included, and names those namespaces for `drop-namespace`; a copy that fails or is stopped with Ctrl-C drops the namespaces it wrote; and it writes `migrated` in the node's folder once every namespace copied. A Kuzu source goes into this project's SQLite file. `--to` names a new or empty SQLite file to copy into instead. A SQLite target is filled through a `.migrating` file beside it, renamed over the target only when the copy succeeds, so a failed copy leaves the target as it was. It refuses a target that already holds data. A source namespace that holds only deletion records is skipped with a note on stderr. The source file is left as it was. |
+| `migrate [--from FILE] [--to SQLITE]` | Copies every namespace of a Kuzu or SQLite file into this project's [local HydraDB node](backends.md#the-local-hydradb-node) through [snapshots](retrieval.md#snapshot-backup-and-restore), history and timestamps included, and prints the source path, the node's URI, and the node and edge counts of each namespace. The source defaults to this project's [SQLite file, else its Kuzu file](backends.md#from-settings), and it ignores the store flags and `SELFGRAPH_*` store settings other than `--start-local`, so name another file with `--from`. It refuses a node where a namespace holds data, deletion records included, and names those namespaces for `drop-namespace`; a copy that fails or is stopped with Ctrl-C drops the namespaces it wrote; and it marks the project migrated once every namespace copied, so the default store becomes HydraDB. `--to` copies into a new or empty SQLite file instead: it copies into a `.migrating` file beside it and renames it over the target only when the copy succeeds, so a failed copy leaves the target as it was, and it refuses a target that already holds data. A source namespace that holds only deletion records is skipped with a note on stderr. The source file is left as it was. |
 | `query` | Runs one raw Cypher statement in the backend's own dialect. See [`query`](#query). |
 | `retrieve` | Retrieves context for a query. See [`retrieve`](#retrieve). |
 | `check-citations ANSWER_FILE --evidence FILE` | Checks the `[n]` citations in an answer file, or `-` for stdin, against the JSON `retrieve --numbered` printed, and prints the report ([citing the context](retrieval.md#citing-the-context)). It opens no store, and exits 1 when the report is not `ok`. |

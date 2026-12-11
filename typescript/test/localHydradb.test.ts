@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildGraph } from "../src/client.js";
 import { StoreError } from "../src/index.js";
-import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath } from "../src/runtime.js";
+import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath, storeKind } from "../src/runtime.js";
 import { HydraDBStore } from "../src/stores/hydradb.js";
 import { ensureNode, LocalHydraDBStore, nodePort, nodeToken } from "../src/stores/localHydradb.js";
 import { tempDir } from "./helpers.js";
@@ -44,9 +44,9 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("opens this project's local HydraDB node for hydradb without a URI", async () => {
+it("opens this project's local HydraDB node when no store is set", async () => {
   const folder = defaultStorePath("hydradb");
-  expect(folder.endsWith(".hydradb")).toBe(true);
+  expect([storeKind(DEFAULT_SETTINGS), folder.endsWith(".hydradb")]).toEqual(["hydradb", true]);
   const store = buildStore(checkSettings({ ...DEFAULT_SETTINGS, store: "hydradb" })) as LocalHydraDBStore;
   expect([store instanceof LocalHydraDBStore, store.folder, store.start]).toEqual([true, folder, false]);
   expect(store.port).toBe(nodePort(folder));

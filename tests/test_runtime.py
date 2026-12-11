@@ -264,7 +264,7 @@ def test_blank_namespace_rejected_unset_defaults(monkeypatch):
 
 
 def test_store_kind():
-    assert store_kind(GraphSettings()) == "sqlite"
+    assert store_kind(GraphSettings()) == "hydradb"
     assert store_kind(GraphSettings(uri="bolt://x:1")) == "hydradb"
     assert store_kind(GraphSettings(store="Neo4j", uri="bolt://x:1")) == "neo4j"
 

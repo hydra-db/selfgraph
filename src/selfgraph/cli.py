@@ -79,6 +79,7 @@ from .runtime import (
     read_json,
     read_text,
     require_changes,
+    resolved_kind,
     scan_folder,
     scheduled_prune,
     settings_from_env,
@@ -1078,7 +1079,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             {
                 "choices": STORES,
                 "help": "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, or sqlite "
-                "(default $SELFGRAPH_STORE, else embedded sqlite, or hydradb with --uri)",
+                "(default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
             },
         ),
         (
@@ -1262,15 +1263,15 @@ def build_parser() -> argparse.ArgumentParser:
     dn.set_defaults(func=lambda g, a: _drop_namespace(g))
     mg = sub.add_parser(
         "migrate",
-        help="copy every namespace of a Kuzu or SQLite graph file, history included: a SQLite file into this "
-        "project's HydraDB node, a Kuzu file into its SQLite file; ignores the store settings",
+        help="copy every namespace of a Kuzu or SQLite graph file, history included, into this project's HydraDB "
+        "node; ignores the store settings",
     )
     mg.add_argument(
         "--from",
         dest="source",
         help="the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file)",
     )
-    mg.add_argument("--to", dest="target", help="a new or empty SQLite file to copy into instead")
+    mg.add_argument("--to", dest="target", help="a new or empty SQLite file to copy into instead of HydraDB")
     mg.set_defaults(
         func=lambda g, a: migrate_graph(a.source, a.target, settings_from_env(start_local=a.start_local).start_local)
     )
@@ -2096,7 +2097,7 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     if missing:
         raise ValidationError(missing, code="missing_package")
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
-    if changes and not args.remove and store_kind(settings) == "hydradb":
+    if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
@@ -2220,7 +2221,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     flags = {key: getattr(args, key, None) for key in SETTING_KEYS}
     settings = settings_from_env(**flags)
-    args.store, args.namespace = store_kind(settings), settings.namespace
+    args.store, args.namespace = resolved_kind(settings), settings.namespace
     ignored = ignored_settings(settings) if args.command not in ("version", "migrate") else []
     for key in ignored:
         if getattr(args, key, None) is not None:

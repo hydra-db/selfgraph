@@ -70,6 +70,11 @@ Continue with [time-aware reads, superseding facts, and entity resolution](tutor
 
 ## Run HydraDB locally
 
+With no store and no URI, SelfGraph already uses a local HydraDB node per
+project, and with `SELFGRAPH_START_LOCAL=1` starts it with `graph-node` from
+`PATH` or with Docker ([the local HydraDB node](backends.md#the-local-hydradb-node)). Run one yourself
+when you want a node shared by several projects or a build from source.
+
 Use HydraDB 0.5.0 or newer. Follow [Run a local node](https://github.com/hydra-db/hydradb/blob/v0.5.0/README.md#run-a-local-node)
 in the HydraDB repository to configure local storage and the token file, then
 start `cargo run --locked --features server-runtime --bin graph-node`.

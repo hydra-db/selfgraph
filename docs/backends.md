@@ -52,8 +52,8 @@ long time, use a server store: `Neo4jStore`, `CypherStore` with Memgraph,
 `FalkorDBStore`, or `HydraDBStore`. `PgHydraDBStore` is read-only, so it cannot
 hold a graph that SelfGraph writes.
 
-`SQLiteStore` is a maintained embedded store that replaces Kuzu as the
-default ([switching from Kuzu](#switching-from-kuzu)).
+`SQLiteStore` is a maintained embedded store. The default store is now a local
+HydraDB node per project ([the local HydraDB node](#the-local-hydradb-node)).
 
 ## SQLite
 
@@ -64,11 +64,11 @@ so finding a fact's evidence or a source's versions stays fast as the graph
 grows. Opening a file made before those indexes existed adds them. It writes the
 same ids and records as every other store.
 
-- It is the default store of `SelfGraph.connect`, `from_env`, the CLI, the MCP
-  server, and `selfgraph install` when you set no store and no URI. Name it with
-  `store="sqlite"`, `--store sqlite`, or `SELFGRAPH_STORE=sqlite`. `uri` is the
-  file path, default one per project as [below](#from-settings). It ignores
-  `auth` and `database`.
+- Name it with `store="sqlite"`, `--store sqlite`, or `SELFGRAPH_STORE=sqlite`.
+  `uri` is the file path, default one per project as [below](#from-settings). It
+  ignores `auth` and `database`. A project that already has its default SQLite
+  file keeps opening it when no store is set
+  ([switching from Kuzu or SQLite](#switching-from-kuzu-or-sqlite)).
 - Both SDKs write the same tables and the same JSON, so either SDK reads a file
   the other wrote.
 - Download size: none. Python uses the standard library `sqlite3` module and
@@ -100,28 +100,12 @@ same ids and records as every other store.
   [`read_only_store`](errors.md#read_only_store). The `read_only` setting (the
   MCP read-only mode) opens the file this way.
 
-## Switching from Kuzu
-
-Earlier releases defaulted to embedded Kuzu at the project's `.kuzu` file. When
-no store is set, that file exists, and the project's `.sqlite` file does not,
-SelfGraph refuses to open with
-[`store_migration_required`](errors.md#store_migration_required) rather than
-start an empty SQLite graph beside your data. Both SDKs do the same. Then either:
-
-- run `selfgraph migrate` once in the project. It copies every namespace of the
-  Kuzu file into the SQLite file through [snapshots](retrieval.md#snapshot-backup-and-restore),
-  history and timestamps included, so `as_of` and `known_at` reads answer as
-  before. `--from` and `--to` name other files. It needs the `kuzu` package,
-  refuses a SQLite file that holds data, renames the copy into place only when
-  every namespace copied, and leaves the Kuzu file for you to delete;
-- or keep Kuzu with `--store kuzu` (`SELFGRAPH_STORE=kuzu`, or
-  `"SELFGRAPH_STORE": "kuzu"` in an MCP entry's `env`).
-
 ## The local HydraDB node
 
-With `store="hydradb"` (`--store hydradb`, `SELFGRAPH_STORE=hydradb`) and no
-URI, `SelfGraph.connect`, `from_env`, the CLI, and the MCP server use a local
-HydraDB node that belongs to the project. Both SDKs find the same node:
+With no store and no URI (or `store="hydradb"` with no URI), `SelfGraph.connect`,
+`from_env`, the CLI, the MCP server, and the entries `selfgraph install` writes
+use a local HydraDB node that belongs to the project. Both SDKs find the same
+node:
 
 - Its folder is the project's default store path with a `.hydradb` extension
   ([below](#from-settings)). It holds `auth-token`, the node's data in `store/`
@@ -151,8 +135,37 @@ HydraDB node that belongs to the project. Both SDKs find the same node:
 
 To use your own HydraDB server, pass its URI and token as below.
 
-`selfgraph migrate` copies the project's SQLite file into this node, history
-included ([CLI](cli.md#commands)).
+## Switching from Kuzu or SQLite
+
+Earlier releases defaulted to embedded SQLite at the project's `.sqlite` file,
+and before that to Kuzu at its `.kuzu` file. When no store is set and the
+project has not been migrated:
+
+- an existing project `.sqlite` file keeps opening as SQLite, with a warning that
+  names it and points to `selfgraph migrate`;
+- else an existing project `.kuzu` file makes SelfGraph refuse to open with
+  [`store_migration_required`](errors.md#store_migration_required) rather than
+  start an empty HydraDB graph beside your data.
+
+With neither file, the default opens the node and, unless it opens read-only,
+writes `migrated` in the node's folder, so a project that starts on HydraDB
+stays there even if a project `.sqlite` file appears later, for example from a
+one-off `--store sqlite` run. While a project still opens its `.sqlite` file,
+`init` reports `sqlite` and warns that `--auth` and `--database` are ignored.
+Both SDKs do the same. Then either:
+
+- run `selfgraph migrate` once in the project. It copies every namespace of the
+  project's SQLite file, else its Kuzu file, into the project's HydraDB node
+  through [snapshots](retrieval.md#snapshot-backup-and-restore), history and
+  timestamps included, so `as_of` and `known_at` reads answer as before. It
+  refuses a node that holds data, and once every namespace copied it writes
+  `migrated` in the node's folder, so the default store becomes HydraDB. `--from`
+  names another Kuzu or SQLite file, and `--to` copies into a new or empty
+  SQLite file instead, which it renames into place only when every namespace
+  copied. A Kuzu source needs the `kuzu` package. It leaves the source file for
+  you to delete;
+- or keep the old store with `--store sqlite` or `--store kuzu`
+  (`SELFGRAPH_STORE`, or `"SELFGRAPH_STORE": "sqlite"` in an MCP entry's `env`).
 
 ## Store options
 
@@ -245,8 +258,8 @@ SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:passwo
 
 | Setting | Rules |
 |---------|-------|
-| `store` | `hydradb`, `neo4j`, `cypher`, `memgraph` (uses `CypherStore`), `falkordb`, `postgres` (uses `PgHydraDBStore`), `kuzu`, or `sqlite` (uses `SQLiteStore`). Unset: embedded SQLite at the project's default file (below) when there is no URI, and HydraDB when there is one ([switching from Kuzu](#switching-from-kuzu)). |
-| `uri` | HydraDB: the Bolt URI; with `store="hydradb"` and no URI, the project's local node, which ignores `auth`. Kuzu and SQLite: the file path. A path-like URI with a server store fails with a hint: `store="kuzu"` for a `.kuzu` path such as `graph.kuzu`, else `store="sqlite"` (a `.sqlite` or `.db` file, `:memory:`, or any path with a separator). FalkorDB: see below. An empty URI is a `ValidationError`. |
+| `store` | `hydradb`, `neo4j`, `cypher`, `memgraph` (uses `CypherStore`), `falkordb`, `postgres` (uses `PgHydraDBStore`), `kuzu`, or `sqlite` (uses `SQLiteStore`). Unset: HydraDB, at the URI when there is one, else the project's [local node](#the-local-hydradb-node) ([switching from Kuzu or SQLite](#switching-from-kuzu-or-sqlite)). |
+| `uri` | HydraDB: the Bolt URI; unset means the project's local node, which ignores `auth`. Kuzu and SQLite: the file path. A path-like URI with a server store fails with a hint: `store="kuzu"` for a `.kuzu` path such as `graph.kuzu`, else `store="sqlite"` (a `.sqlite` or `.db` file, `:memory:`, or any path with a separator). FalkorDB: see below. An empty URI is a `ValidationError`. |
 | `auth` | FalkorDB: `user:password`, or a bare password for the default user. FalkorDB takes no tokens. It wins over credentials in the URI. |
 | `database` | FalkorDB: the graph name, default `selfgraph` (the `graph=` argument of `FalkorDBStore`). The graph is created on first use. Postgres: the pg_hydradb graph name, required. |
 | `start_local` | HydraDB with no URI: start the project's [local node](#the-local-hydradb-node) with `graph-node` or Docker when none answers. Off by default. Takes a boolean, or `1`, `true`, `yes`, `on`, `0`, `false`, `no`, `off`. |
@@ -256,11 +269,11 @@ The default file belongs to the project: the working directory, or the
 nearest folder above it up to the home folder, that holds `.git`, else the
 working directory. It is
 `~/.selfgraph/projects/<folder name>-<first 12 hex digits of the SHA-256 of its
-real path>.sqlite`, the same in both SDKs, so the CLI and an MCP server started in
-one project share a graph and separate projects never do. In the home folder or
-the filesystem root it is `~/.selfgraph/default.sqlite`. With `store="kuzu"` and
-no `uri`, the file is the same with a `.kuzu` extension, and with `store="hydradb"`
-and no `uri` the local node's folder has a `.hydradb` one. With `read_only` set (the
+real path>.sqlite` for SQLite, the same in both SDKs, so the CLI and an MCP
+server started in one project share a graph and separate projects never do. In
+the home folder or the filesystem root it is `~/.selfgraph/default.sqlite`. With
+`store="kuzu"` the file has a `.kuzu` extension, and the local HydraDB node's
+folder a `.hydradb` one. With `read_only` set (the
 MCP read-only mode), an existing Kuzu or SQLite file opens read-only, so its
 writes raise `read_only_store` and a Kuzu file never blocks other readers. Read-only mode never creates a store: a Kuzu or SQLite file or a
 local HydraDB folder that does not exist, or a FalkorDB graph that does not exist, fails with

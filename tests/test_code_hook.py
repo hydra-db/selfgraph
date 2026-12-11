@@ -70,10 +70,12 @@ def test_passes_flags_roots_and_folder_and_replaces_on_reinstall(capsys, repo):
     assert out[0] == "post-commit: wrote ../.git/hooks/post-commit"
     run = "(cd app && selfgraph --store kuzu --uri 'code db.kuzu' --namespace 'it'\"'\"'s' code index src .)"
     assert (repo / ".git/hooks/post-merge").read_text().splitlines()[2] == f"{run} </dev/null >/dev/null 2>&1 &"
-    hook(capsys, "--namespace", "other", "--auth", "ignored")
+    code, _, err = hook(capsys, "--namespace", "other", "--auth", "u:p")
+    assert (code, "--auth holds a credential" in err) == (2, True)
+    hook(capsys, "--store", "sqlite", "--namespace", "other", "--auth", "ignored")
     text = (repo / ".git/hooks/post-merge").read_text()
     assert text.count("selfgraph code hook >>>") == 1
-    assert "(cd app && selfgraph --namespace other code index .)" in text
+    assert "(cd app && selfgraph --store sqlite --namespace other code index .)" in text
 
 
 def test_keeps_other_hook_lines_and_removes_only_its_own(capsys, repo):

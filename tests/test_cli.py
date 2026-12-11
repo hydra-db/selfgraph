@@ -217,12 +217,16 @@ def test_unexpected_cli_errors_are_coded_and_mask_credentials(capsys, monkeypatc
     assert "bolt://***@db.example:7687" in err and "https://***@llm.example/v1" in err
 
 
-def test_init_prints_the_inferred_store(capsys, monkeypatch, tmp_path):
+def test_init_without_a_local_node_names_the_command_that_starts_it(capsys, monkeypatch, tmp_path):
     for var in ("SELFGRAPH_STORE", "SELFGRAPH_URI", "SELFGRAPH_NAMESPACE"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert main(["init"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"ok": True, "store": "sqlite", "namespace": "default"}
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert main(["init"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error[store_not_started]: no HydraDB node is running for this project at bolt://127.0.0.1:")
+    assert "start it with: docker run -d --rm --name selfgraph-hydradb-" in err and "field: store" in err
+    assert "or pass --start-local (or SELFGRAPH_START_LOCAL) to let SelfGraph start it" in err
 
 
 def test_closed_stdout_pipe_exits_141(capsys, tmp_path):
@@ -332,8 +336,11 @@ def test_misspelt_env_warns_and_drop_namespace_refuses(capsys, monkeypatch, tmp_
     )
 
 
-def test_no_store_means_sqlite_and_refuses_while_only_the_project_kuzu_file_exists(capsys, monkeypatch, tmp_path):
+def test_no_store_refuses_while_only_the_project_kuzu_file_exists_and_keeps_its_sqlite_file(
+    capsys, monkeypatch, tmp_path
+):
     from selfgraph import SQLiteStore, runtime
+    from selfgraph.stores._local import LocalHydraDBStore
 
     pytest.importorskip("kuzu")
     app = tmp_path / "app"
@@ -344,24 +351,84 @@ def test_no_store_means_sqlite_and_refuses_while_only_the_project_kuzu_file_exis
         monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(app)
     kuzu, sqlite = runtime._default_store_path(), runtime._default_store_path("sqlite")
-    assert runtime.store_kind(runtime.GraphSettings()) == "sqlite"
     assert main(["--store", "kuzu", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
     capsys.readouterr()
     assert main(["entity", "get", "person:ann"]) == 2
     err = capsys.readouterr().err
     assert err.startswith(
-        f"error[store_migration_required]: no store is set, so SelfGraph now uses SQLite at {sqlite!r}, but this "
-        f"project's graph is in the Kuzu file {kuzu!r}; run selfgraph migrate to copy it into SQLite, or pass "
-        "--store kuzu (or SELFGRAPH_STORE=kuzu)\n"
+        f"error[store_migration_required]: no store is set, so SelfGraph now uses HydraDB, but this project's graph "
+        f"is in the Kuzu file {kuzu!r}; run selfgraph migrate to copy it into HydraDB, or pass --store kuzu (or "
+        "SELFGRAPH_STORE=kuzu)\n"
     )
     assert "field: store" in err and not os.path.exists(sqlite)
-    assert main(["migrate"]) == 0
+    assert main(["migrate", "--to", sqlite]) == 0
     capsys.readouterr()
     assert main(["entity", "get", "person:ann"]) == 0
-    assert json.loads(capsys.readouterr().out)["id"] == "person:ann"
+    out, err = capsys.readouterr()
+    assert json.loads(out)["id"] == "person:ann"
+    assert (
+        f"this project's graph is in the SQLite file {sqlite!r}, so SelfGraph keeps using it; run selfgraph migrate "
+        "to copy it into HydraDB, the default store"
+    ) in err
     store = runtime._build_store(runtime.GraphSettings())
     assert isinstance(store, SQLiteStore) and store.path == sqlite
     run(store.close())
+    os.makedirs(runtime._default_store_path("hydradb"))
+    with open(os.path.join(runtime._default_store_path("hydradb"), "migrated"), "w") as marker:
+        marker.write(sqlite)
+    store = runtime._build_store(runtime.GraphSettings())
+    assert isinstance(store, LocalHydraDBStore)
+    run(store.close())
+
+
+def _file_node(folder, **_):
+    """Stand in for the project's local node with a SQLite file in the node's folder.
+
+    @param folder (str): the project's HydraDB folder.
+    @return (SQLiteStore): the store holding the node's graph.
+    """
+    from selfgraph import SQLiteStore
+
+    os.makedirs(folder, exist_ok=True)
+    return SQLiteStore(os.path.join(folder, "node.sqlite"))
+
+
+def test_a_project_that_started_on_its_node_stays_there_when_its_sqlite_file_appears(capsys, monkeypatch, tmp_path):
+    from selfgraph import runtime
+    from selfgraph.stores import _local
+
+    app = tmp_path / "app"
+    (app / ".git").mkdir(parents=True)
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(tmp_path))
+    for key in ("SELFGRAPH_STORE", "SELFGRAPH_URI"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(app)
+    monkeypatch.setattr(_local, "LocalHydraDBStore", _file_node)
+    assert main(["entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    assert os.path.exists(os.path.join(runtime._default_store_path("hydradb"), "migrated"))
+    assert main(["--store", "sqlite", "entity", "create", "--name", "Zed", "--type", "Person"]) == 0
+    assert os.path.exists(runtime._default_store_path("sqlite"))
+    capsys.readouterr()
+    assert main(["entity", "get", "person:ann"]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["id"] == "person:ann" and "keeps using it" not in err
+
+
+def test_init_names_the_projects_sqlite_file_and_warns_that_database_is_ignored(capsys, monkeypatch, tmp_path):
+    app = tmp_path / "app"
+    (app / ".git").mkdir(parents=True)
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(tmp_path))
+    for key in ("SELFGRAPH_STORE", "SELFGRAPH_URI", "SELFGRAPH_DATABASE", "SELFGRAPH_NAMESPACE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(app)
+    assert main(["--store", "sqlite", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    capsys.readouterr()
+    assert main(["--database", "other", "init"]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out) == {"ok": True, "store": "sqlite", "namespace": "default"}
+    assert err.startswith("warning: --database is ignored by store sqlite\n") and "so SelfGraph keeps using it" in err
 
 
 def test_global_flags_after_the_subcommand(capsys, tmp_path):

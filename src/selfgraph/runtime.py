@@ -105,6 +105,7 @@ __all__ = [
     "read_json",
     "read_text",
     "store_kind",
+    "resolved_kind",
     "parse_time",
     "require_changes",
     "current_relation",
@@ -506,12 +507,32 @@ def present(**fields: Any) -> dict[str, Any]:
 
 
 def store_kind(settings: GraphSettings) -> str:
-    """The store name the settings resolve to: the named store, else hydradb with a URI, else sqlite.
+    """The store name the settings resolve to: the named store, else hydradb.
 
     @param settings (GraphSettings): the resolved store configuration.
     @return (str): the lowercase store name.
     """
-    return (settings.store or ("hydradb" if settings.uri else "sqlite")).lower()
+    return (settings.store or "hydradb").lower()
+
+
+def _legacy_file(settings: GraphSettings) -> str | None:
+    """The older embedded store the default opens or refuses instead of this project's node, when not yet migrated.
+
+    @param settings (GraphSettings): the resolved store configuration.
+    @return (str | None): "sqlite" or "kuzu" for the project's older file, or None when the settings open the node.
+    """
+    if settings.store or settings.uri or os.path.exists(os.path.join(_default_store_path("hydradb"), "migrated")):
+        return None
+    return next((kind for kind in ("sqlite", "kuzu") if os.path.exists(_default_store_path(kind))), None)
+
+
+def resolved_kind(settings: GraphSettings) -> str:
+    """The store name the settings open here: sqlite for an older SQLite file not yet migrated, else store_kind.
+
+    @param settings (GraphSettings): the resolved store configuration.
+    @return (str): the lowercase store name.
+    """
+    return "sqlite" if _legacy_file(settings) == "sqlite" else store_kind(settings)
 
 
 def ignored_settings(settings: GraphSettings) -> list[str]:
@@ -520,7 +541,7 @@ def ignored_settings(settings: GraphSettings) -> list[str]:
     @param settings (GraphSettings): the resolved store configuration.
     @return (list[str]): the ignored setting names, such as "database" for kuzu.
     """
-    return [key for key in _IGNORED_BY_STORE.get(store_kind(settings), ()) if getattr(settings, key)]
+    return [key for key in _IGNORED_BY_STORE.get(resolved_kind(settings), ()) if getattr(settings, key)]
 
 
 def _require_server_uri(kind: str, uri: str) -> None:
@@ -688,7 +709,7 @@ def _require_store_file(path: str, read_only: bool) -> None:
 def _build_store(settings: GraphSettings) -> GraphStore:
     kind = store_kind(settings)
     for key in ignored_settings(settings):
-        _log.warning("%s is ignored by store %s", key, kind)
+        _log.warning("%s is ignored by store %s", key, resolved_kind(settings))
     read_only = _switch(settings.read_only)
     if kind == "kuzu":
         from .stores.kuzu import KuzuStore, _open_here
@@ -701,22 +722,11 @@ def _build_store(settings: GraphSettings) -> GraphStore:
     if kind == "sqlite":
         from .stores.sqlite import SQLiteStore
 
-        path, kuzu = settings.uri or _default_store_path(kind), _default_store_path()
+        path = settings.uri or _default_store_path(kind)
         _require_store_file(os.path.expanduser(path), read_only)
-        if not settings.store and not os.path.exists(path) and os.path.exists(kuzu):
-            raise StoreError(
-                f"no store is set, so SelfGraph now uses SQLite at {path!r}, but this project's graph is in the Kuzu "
-                f"file {kuzu!r}; run selfgraph migrate to copy it into SQLite, or {STORE_KUZU_HINT}",
-                code="store_migration_required",
-                field="store",
-            )
         return SQLiteStore(path, read_only=read_only)
     if kind == "hydradb" and not settings.uri:
-        from .stores._local import LocalHydraDBStore
-
-        folder = _default_store_path(kind)
-        _require_store_file(folder, read_only)
-        return LocalHydraDBStore(folder, database=settings.database, start=_switch(settings.start_local, "start_local"))
+        return _local_store(settings, read_only)
     if kind in ("neo4j", "cypher", "memgraph"):
         from .stores.cypher import CypherStore, Neo4jStore
 
@@ -731,6 +741,41 @@ def _build_store(settings: GraphSettings) -> GraphStore:
     from .stores.hydradb import HydraDBStore
 
     return HydraDBStore(settings.uri, auth=settings.auth, database=settings.database)
+
+
+def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
+    """Open this project's local HydraDB node, or with no store set an older SQLite file not yet migrated into it.
+
+    @param settings (GraphSettings): the resolved store configuration.
+    @param read_only (bool): whether the store opens read-only.
+    @return (GraphStore): the store; raises StoreError when only an older Kuzu file holds the project's graph.
+    """
+    from .stores._local import LocalHydraDBStore
+
+    legacy = _legacy_file(settings)
+    if legacy == "sqlite":
+        from .stores.sqlite import SQLiteStore
+
+        sqlite = _default_store_path("sqlite")
+        _log.warning(
+            "this project's graph is in the SQLite file %r, so SelfGraph keeps using it; run selfgraph migrate "
+            "to copy it into HydraDB, the default store",
+            sqlite,
+        )
+        return SQLiteStore(sqlite, read_only=read_only)
+    if legacy == "kuzu":
+        raise StoreError(
+            f"no store is set, so SelfGraph now uses HydraDB, but this project's graph is in the Kuzu file "
+            f"{_default_store_path('kuzu')!r}; run selfgraph migrate to copy it into HydraDB, or {STORE_KUZU_HINT}",
+            code="store_migration_required",
+            field="store",
+        )
+    folder = _default_store_path("hydradb")
+    _require_store_file(folder, read_only)
+    local = LocalHydraDBStore(folder, database=settings.database, start=_switch(settings.start_local, "start_local"))
+    if not settings.store and not read_only:
+        Path(folder, "migrated").touch()
+    return local
 
 
 def _remove_sqlite(path: str, suffixes: tuple[str, ...] = ("", "-wal", "-shm")) -> None:
@@ -801,8 +846,7 @@ async def migrate_graph(
     """Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or SQLite.
 
     @param source (str | None): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file.
-    @param target (str | None): a new or empty SQLite file to copy into; unset, a SQLite source goes into this
-        project's HydraDB node and a Kuzu source into this project's SQLite file.
+    @param target (str | None): a new or empty SQLite file to copy into instead of this project's HydraDB node.
     @param start (bool | str | None): the start_local setting: start the project's node when none runs.
     @return (dict[str, Any]): the source path, the target path or URI, and the nodes and edges written per namespace.
     """
@@ -819,7 +863,7 @@ async def migrate_graph(
             f"there is no Kuzu or SQLite graph at {source!r}; pass --from with its path", field="from"
         )
     reader = SQLiteStore(source) if _is_sqlite(source) else KuzuStore(source)
-    if target is None and isinstance(reader, SQLiteStore):
+    if target is None:
         local = LocalHydraDBStore(_default_store_path("hydradb"), start=_switch(start, "start_local"))
         to = f"bolt://127.0.0.1:{local.port}"
         copied = await _copy_graph(
@@ -832,7 +876,7 @@ async def migrate_graph(
         with open(os.path.join(local.folder, "migrated"), "w", encoding="utf-8") as marker:
             marker.write(source + "\n")
         return {"from": source, "to": to, "namespaces": copied}
-    target = os.path.abspath(os.path.expanduser(target or _default_store_path("sqlite")))
+    target = os.path.abspath(os.path.expanduser(target))
     if os.path.exists(target):
         async with SelfGraph(store=SQLiteStore(target)) as existing:
             if await existing.namespaces():
