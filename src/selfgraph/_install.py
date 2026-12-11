@@ -183,6 +183,7 @@ def missing_server_packages(stores: Sequence[str]) -> str | None:
 _TOML_ITEM = re.compile(r"\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:\\.|[^\"\\\n])*\"|'[^'\n]*'")
 _TOML_STRING = re.compile(rf"[ \t]*=[ \t]*({_TOML_ITEM.pattern})")
 _TOML_GAP = re.compile(r"(?:[ \t\r\n]|#[^\n]*)*")
+_ENV_DOT = re.compile(r"^[ \t]*(?:env|\"env\"|'env')[ \t]*\.[ \t]*")
 
 
 def _toml_text(raw: str) -> str | None:
@@ -301,21 +302,17 @@ def _entry_env(text: str, key: str | None) -> dict[str, str]:
         return {k: v for k, v in env.items() if isinstance(v, str)} if isinstance(env, dict) else {}
     out: dict[str, str] = {}
     lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
-    headers, _ = _toml_layout(lines, "")
-    for index, (first, parts) in enumerate(headers):
-        if parts != [*_TOML_TABLE, "env"]:
-            continue
-        table = "".join(lines[first + 1 : headers[index + 1][0] if index + 1 < len(headers) else len(lines)])
-        at = 0
-        while at < len(table):
-            name = _toml_key(table, at)
-            value = _TOML_STRING.match(table, name[1]) if name and len(name[0]) == 1 else None
-            if name and value:
-                decoded = _toml_text(value[1])
-                if decoded is not None:
-                    out[name[0][0]] = decoded
-                at = value.end()
-            at = table.find("\n", at) + 1 or len(table)
+    headers, quiet = _toml_layout(lines, "")
+    try:
+        env = _kept_lines(lines, headers, quiet, {}, "")[1]
+    except ValidationError:
+        return out
+    for line in env:
+        name = _toml_key(line, 0)
+        value = _TOML_STRING.match(line, name[1]) if name and len(name[0]) == 1 else None
+        decoded = _toml_text(value[1]) if value else None
+        if name and decoded is not None:
+            out[name[0][0]] = decoded
     return out
 
 
@@ -543,14 +540,16 @@ def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
-def _toml_block(entry: Mapping[str, Any]) -> str:
+def _toml_block(entry: Mapping[str, Any], kept: Sequence[str] = ()) -> str:
     """Render the selfgraph server as a TOML table, with its env as a subtable.
 
     @param entry (Mapping[str, Any]): the command, args, and optional env.
+    @param kept (Sequence[str]): the existing table's other lines, placed after args.
     @return (str): the table text, ending in a newline.
     """
     args = ", ".join(_toml_string(a) for a in entry["args"])
     lines = [f"[{'.'.join(_TOML_TABLE)}]", f"command = {_toml_string(entry['command'])}", f"args = [{args}]"]
+    lines += ["".join(kept).rstrip("\n")] if kept else []
     if any(value is not None for value in entry.get("env", {}).values()):
         lines += ["", f"[{'.'.join(_TOML_TABLE)}.env]"]
         lines += [f"{name} = {_toml_string(value)}" for name, value in entry["env"].items() if value is not None]
@@ -699,6 +698,104 @@ def _toml_layout(lines: list[str], shown: str) -> tuple[list[tuple[int, list[str
     return headers, quiet
 
 
+def _gap(text: str, i: int) -> int:
+    """Skip TOML whitespace and comments.
+
+    @param text (str): the TOML text.
+    @param i (int): where to start.
+    @return (int): the position after the gap.
+    """
+    gap = _TOML_GAP.match(text, i)
+    return gap.end() if gap else i
+
+
+def _inline_env(text: str, at: int, shown: str, given: Mapping[str, Any]) -> list[str]:
+    """Split an inline env table into one `KEY = value` line per variable the new env does not set.
+
+    @param text (str): the `env = { ... }` statement.
+    @param at (int): where the value after `=` starts.
+    @param shown (str): the file as shown to the user.
+    @param given (Mapping[str, Any]): the new env, whose variables win.
+    @return (list[str]): each kept variable as a line of the env subtable.
+    """
+    bad = ValidationError(
+        f"cannot update {shown!r}: {'.'.join(_TOML_TABLE)}.env is not a table; fix or remove it",
+        code="invalid_setting",
+        field="env",
+    )
+    i = _gap(text, at)
+    if not text.startswith("{", i):
+        raise bad
+    out: list[str] = []
+    i = _gap(text, i + 1)
+    while not text.startswith("}", i):
+        key = _toml_key(text, i)
+        if key is None or not text.startswith("=", key[1]):
+            raise bad
+        end, depth = key[1] + 1, 0
+        while end < len(text) and (depth or text[end] not in ",}"):
+            item = _TOML_ITEM.match(text, end)
+            depth += (text[end] in "[{") - (text[end] in "]}") if item is None else 0
+            end = item.end() if item else end + 1
+        if end >= len(text):
+            raise bad
+        if key[0][0] not in given:
+            out.append(f"{text[i : key[1]].strip()} = {text[key[1] + 1 : end].strip()}\n")
+        i = _gap(text, end + (text[end] == ","))
+    return out
+
+
+def _kept_lines(
+    lines: list[str], headers: list[tuple[int, list[str]]], quiet: list[bool], entry: Mapping[str, Any], shown: str
+) -> tuple[list[str], list[str]]:
+    """Collect what install keeps from the existing selfgraph table and its env, in whichever form the env is written.
+
+    @param lines (list[str]): the file's lines, each with its newline.
+    @param headers (list[tuple[int, list[str]]]): each table header's line and key.
+    @param quiet (list[bool]): per line, whether it is blank or a comment outside any value.
+    @param entry (Mapping[str, Any]): the new command, args, and optional env.
+    @param shown (str): the file as shown to the user.
+    @return (tuple[list[str], list[str]]): the table's other lines, and the env lines the new env does not replace.
+    """
+    kept: list[str] = []
+    env: list[str] = []
+    for index, (first, parts) in enumerate(headers):
+        if parts not in (list(_TOML_TABLE), [*_TOML_TABLE, "env"]):
+            continue
+        inside = index + 1 < len(headers) and tuple(headers[index + 1][1][:2]) == _TOML_TABLE
+        end = headers[index + 1][0] if index + 1 < len(headers) else len(lines)
+        while end > first + 1 and (not lines[end - 1].strip() if inside else quiet[end - 1]):
+            end -= 1
+        n = first + 1
+        while n < end:
+            start = n
+            key = _toml_key(lines[n], len(lines[n]) - len(lines[n].lstrip()))
+            state = {"string": None, "depth": 0}
+            if key is not None:
+                _scan_value(lines[n], key[1] + 1, state)
+                while (state["string"] or state["depth"]) and n + 1 < end:
+                    n += 1
+                    _scan_value(lines[n], 0, state)
+            text = "".join(lines[start : n + 1])
+            n += 1
+            names = [*parts[2:], *(key[0] if key else [])]
+            given = entry.get("env", {})
+            if key is None:
+                (env if len(parts) == 3 else kept).append(text)
+            elif names[0] != "env":
+                kept += [] if names[0] in ("command", "args") else [text]
+            elif len(names) == 1:
+                env += _inline_env(text, key[1] + 1, shown, given)
+            elif names[1] not in given:
+                env.append(text if len(parts) == 3 else _ENV_DOT.sub("", text, count=1))
+    for group in (kept, env):
+        while group and not group[-1].strip():
+            group.pop()
+        if group and not group[-1].endswith("\n"):
+            group[-1] += "\n"
+    return kept, env
+
+
 def _merge_toml(text: str | None, entry: Mapping[str, Any] | None, shown: str, drop: bool = True) -> str | None:
     """Set or remove the [mcp_servers.selfgraph] table and its subtables, leaving the rest of the file as it is.
 
@@ -721,29 +818,8 @@ def _merge_toml(text: str | None, entry: Mapping[str, Any] | None, shown: str, d
         if blocks and all(quiet[blocks[-1][1] : n]):
             n = blocks.pop()[0]
         blocks.append((n, end))
-    block = None if entry is None else _toml_block(entry)
-    preserved = []
-    for index, (first, parts) in enumerate(headers):
-        if entry is None or parts != [*_TOML_TABLE, "env"]:
-            continue
-        end = headers[index + 1][0] if index + 1 < len(headers) else len(lines)
-        while end > first + 1 and quiet[end - 1]:
-            end -= 1
-        n = first + 1
-        while n < end:
-            start = n
-            key = _toml_key(lines[n], len(lines[n]) - len(lines[n].lstrip()))
-            state = {"string": None, "depth": 0}
-            if key is not None:
-                _scan_value(lines[n], key[1] + 1, state)
-                while (state["string"] or state["depth"]) and n + 1 < end:
-                    n += 1
-                    _scan_value(lines[n], 0, state)
-            if key is None or key[0][0] not in entry.get("env", {}):
-                preserved.extend(lines[start : n + 1])
-            n += 1
-    if preserved and not preserved[-1].endswith("\n"):
-        preserved[-1] += "\n"
+    kept, preserved = ([], []) if entry is None else _kept_lines(lines, headers, quiet, entry, shown)
+    block = None if entry is None else _toml_block(entry, kept)
     if preserved and block is not None:
         header = f"[{'.'.join(_TOML_TABLE)}.env]\n"
         if header in block:

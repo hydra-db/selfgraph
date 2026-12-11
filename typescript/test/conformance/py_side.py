@@ -38,7 +38,7 @@ from selfgraph import (
     neighbors_dot,
     neighbors_mermaid,
 )
-from selfgraph._install import apply_changes, hook_block, merge_hook, plan_install
+from selfgraph._install import _merge_toml, apply_changes, hook_block, merge_hook, plan_install
 from selfgraph._ops import parse_interval, parse_time, store_schema, stored_schema
 from selfgraph._serde import json_iso
 from selfgraph._tracing import (
@@ -1212,6 +1212,7 @@ def schema_warnings():
         "credential_masking": credential_masking(),
         "refused_connection_reasons": refused_connection_reasons(),
         "install_url_credentials": install_url_credentials(),
+        "install_codex_env": install_codex_env(),
     }
 
 
@@ -1279,6 +1280,31 @@ def install_url_credentials():
                 refused = [exc.code, exc.field]
             changes = plan_install(["cursor"], **plan, user=True, settings=settings)
             out.append({"refused": refused, "preview": apply_changes(changes, dry_run=True)})
+    return out
+
+
+CODEX_ENV_TABLES = [
+    'env = { A = "x, }y", SELFGRAPH_URI = "old", B = [1, {c = 2}] }\ncwd = "/a"\nenabled = false # off\n',
+    'env.A = "1"\n"env" . SELFGRAPH_URI = "old"\nstartup_timeout_sec = 20\n',
+    "env = {}\n",
+    'env = "x"\n',
+]
+
+
+def install_codex_env():
+    """Merge the selfgraph Codex table over tables that set other keys and an inline, dotted, or broken env.
+
+    @return (list): per table, the merged text, or the error code, field, and message.
+    """
+    out = []
+    for table in CODEX_ENV_TABLES:
+        text = f'[mcp_servers.selfgraph]\ncommand = "old"\n{table}'
+        try:
+            out.append(
+                _merge_toml(text, {"command": "selfgraph", "args": ["mcp"], "env": {"SELFGRAPH_URI": "new"}}, "c")
+            )
+        except ValidationError as exc:
+            out.append([exc.code, exc.field, str(exc)])
     return out
 
 
