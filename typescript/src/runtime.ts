@@ -975,7 +975,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
         { code: "store_migration_required", field: "store" },
       );
     }
-    return new SQLiteStore(path);
+    return new SQLiteStore(path, { read_only: readOnly });
   }
   const server = SERVER_STORES[kind];
   if (server === undefined) throw unknownStore(settings);

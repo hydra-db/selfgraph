@@ -333,3 +333,22 @@ def test_sqlite_store_reads_a_read_only_file_made_before_the_property_indexes(tm
         run(g.close())
     finally:
         os.chmod(path, 0o600)
+
+
+def test_sqlite_read_only_setting_refuses_writes_and_keeps_reads(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+
+    async def scenario():
+        async with SelfGraph.connect(store="sqlite", uri=path, namespace="sq") as g:
+            await g.insert.facts(AB_FACTS)
+        async with SelfGraph.connect(store="sqlite", uri=path, namespace="sq", read_only=True) as g:
+            assert (await g.entities.get("t:a")).name == "A"
+            with pytest.raises(StoreError) as caught:
+                await g.insert.facts({"entities": [{"type": "Person", "name": "Bob Roe"}]})
+        async with SelfGraph.connect(store="sqlite", uri=path, namespace="sq") as g:
+            return caught.value, await g.entities.get("person:bob-roe")
+
+    err, bob = run(scenario())
+    assert err.code == "read_only_store"
+    assert str(err) == "SQLite statement failed: this SQLite database is open read-only and refuses writes"
+    assert bob is None

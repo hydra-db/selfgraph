@@ -658,7 +658,7 @@ def _build_store(settings: GraphSettings) -> GraphStore:
                 code="store_migration_required",
                 field="store",
             )
-        return SQLiteStore(path)
+        return SQLiteStore(path, read_only=read_only)
     if kind in ("neo4j", "cypher", "memgraph"):
         from .stores.cypher import CypherStore, Neo4jStore
 
