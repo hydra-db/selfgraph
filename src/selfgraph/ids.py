@@ -35,6 +35,7 @@ __all__ = [
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+_LINE_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
 def _has_surrogate(text: str) -> bool:
@@ -55,13 +56,14 @@ def _unstorable(text: str) -> bool:
     return _UNSTORABLE.search(text) is not None
 
 
-def _has_control(text: str) -> bool:
+def _has_control(text: str, *, lines: bool = False) -> bool:
     """Report whether text contains a C0/C1 control character, DEL, or a lone surrogate.
 
     @param text (str): the text to inspect.
+    @param lines (bool): allow tabs, line feeds, and carriage returns, as free text holds.
     @return (bool): True when a control or surrogate character is present.
     """
-    return _CONTROL.search(text) is not None
+    return (_LINE_CONTROL if lines else _CONTROL).search(text) is not None
 
 
 def _is_blank(value: str) -> bool:

@@ -2319,7 +2319,7 @@ export const FACTS = {
       steps: [ids.relationId("company:acme", "USES", "database:hydradb")],
       outcome_entity: "database:hydradb",
       alternative_entities: ["database:postgres"],
-      rationale: "temporal history",
+      rationale: "temporal history\nand audits",
       summary: "chose a graph",
     },
   ],

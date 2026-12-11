@@ -232,16 +232,17 @@ def _require_bool(name: str, value: object) -> None:
         raise ValidationError(f"{name} must be a boolean, got {type_name(value)}", field=name)
 
 
-def _require_optional_text(field: str, value: Any) -> None:
+def _require_optional_text(field: str, value: Any, *, lines: bool = False) -> None:
     """Validate a value is a string or None.
 
     @param field (str): the field name for the error message.
     @param value (Any): the value to check.
+    @param lines (bool): allow tabs and line breaks, for free text such as a rationale.
     @return (None): nothing; raises ValidationError when not a string or None.
     """
     if value is not None and not isinstance(value, str):
         raise ValidationError(f"{field} must be a string or None, got {type_name(value)}")
-    if value is not None and _has_control(value):
+    if value is not None and _has_control(value, lines=lines):
         raise ValidationError(f"{field} cannot contain control or surrogate characters")
 
 
@@ -1340,8 +1341,8 @@ async def validate_facts(
         if dec.status is not None:
             _require_choice("decision status", dec.status, _STATUSES)
         _require_text("decision title", dec.title)
-        _require_optional_text("decision summary", dec.summary)
-        _require_optional_text("decision rationale", dec.rationale)
+        _require_optional_text("decision summary", dec.summary, lines=True)
+        _require_optional_text("decision rationale", dec.rationale, lines=True)
         _require_list("decision steps", dec.steps)
         _require_list("decision alternative_entities", dec.alternative_entities)
         for rel_id in dec.steps:
@@ -6005,8 +6006,8 @@ async def upsert_trace(
     title = _ids.normalize_text(title)
     if actor_entity is not None:
         _require_text("decision actor_entity", actor_entity)
-    _require_optional_text("decision summary", summary)
-    _require_optional_text("decision rationale", rationale)
+    _require_optional_text("decision summary", summary, lines=True)
+    _require_optional_text("decision rationale", rationale, lines=True)
     _require_list("decision steps", step_rel_ids)
     _require_list("alternative_entities", alternative_entities)
     event_time = parse_time(event_time, "event_time")

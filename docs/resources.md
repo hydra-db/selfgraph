@@ -420,6 +420,10 @@ await graph.decisions.create(
   A reversed decision is still collected, and its context line says
   `status reversed`.
 - `status` defaults to `"completed"`.
+- `summary` and `rationale` are free text and may hold tabs and line breaks.
+  Any other control character, or an unpaired surrogate, raises
+  `ValidationError`, and `insert.text` drops an extracted decision that holds
+  one with an `extraction_partial_failure` warning.
 - The derived id hashes the actor and title. A second `create` with both equal
   raises `ConflictError`, while `insert.facts` and `insert.text` update the
   stored decision. Use distinct titles or an explicit `id` for distinct decisions.

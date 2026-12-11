@@ -1082,6 +1082,19 @@ def test_issue_342_dropped_decision_keeps_what_other_items_wrote():
     assert len(result.warnings) == 1
 
 
+def test_extracted_decision_keeps_a_multi_line_rationale_and_drops_other_controls():
+    rows = [
+        {"title": "Pick Acme", "actor_name": "Ann", "summary": "Ann\tpicked Acme.", "rationale": "Cheap.\r\nFast."},
+        {"title": "Pick Zed", "actor_name": "Ann", "rationale": "Bell\x07here"},
+    ]
+    result, stored = extract_items("decisions", rows)
+    assert stored["decisions"] == ["Pick Acme"]
+    assert [(d.summary, d.rationale) for d in result.decisions] == [("Ann\tpicked Acme.", "Cheap.\r\nFast.")]
+    assert [w.message for w in result.warnings] == [
+        "dropped an extracted decision: decision rationale cannot contain control or surrogate characters"
+    ]
+
+
 @pytest.mark.parametrize(
     "row",
     [

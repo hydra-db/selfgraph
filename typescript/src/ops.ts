@@ -1206,8 +1206,8 @@ export async function validateFacts(
     requireDatetime("decision event_time", dec.event_time);
     if (dec.status !== null) requireChoice("decision status", dec.status, STATUSES);
     requireStr("decision title", dec.title);
-    requireOptionalText("decision summary", dec.summary);
-    requireOptionalText("decision rationale", dec.rationale);
+    requireOptionalText("decision summary", dec.summary, true);
+    requireOptionalText("decision rationale", dec.rationale, true);
     requireList("decision steps", dec.steps);
     requireList("decision alternative_entities", dec.alternative_entities);
     for (const relId of dec.steps) {
@@ -6351,8 +6351,8 @@ export async function upsertTrace(runner: Runner, ns: string, given: UpsertTrace
   requireStr("decision title", given.title);
   const title = ids.normalizeText(given.title);
   if (given.actor_entity !== null) requireStr("decision actor_entity", given.actor_entity);
-  requireOptionalText("decision summary", given.summary);
-  requireOptionalText("decision rationale", given.rationale);
+  requireOptionalText("decision summary", given.summary, true);
+  requireOptionalText("decision rationale", given.rationale, true);
   requireList("decision steps", given.step_rel_ids);
   requireList("alternative_entities", given.alternative_entities);
   requireDatetime("event_time", given.event_time);
