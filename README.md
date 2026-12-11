@@ -52,12 +52,12 @@ When it ends with `Restart or reload the agent to pick up the change.`, restart 
 Make a virtual environment first, then install the SDK into it:
 
 ```bash
-python3 -m venv .venv && . .venv/bin/activate   # on Windows: .venv\Scripts\activate
-pip install selfgraph             # embedded SQLite (the default), Neo4j, Memgraph, and HydraDB
-pip install "selfgraph[llm]"      # plus LLM extraction
+uv venv && . .venv/bin/activate    # on Windows: .venv\Scripts\activate
+uv pip install selfgraph           # embedded SQLite (the default), Neo4j, Memgraph, and HydraDB
+uv pip install "selfgraph[llm]"    # plus LLM extraction
 ```
 
-With uv, `uv venv` and `uv pip install selfgraph` do the same.
+Without uv, run `python3 -m venv .venv`, activate it, and use `pip install` in place of `uv pip install`. On Debian and Ubuntu, `python3 -m venv` needs the `python3-venv` package first.
 
 Every extra, `all` included, is listed in [install](https://github.com/hydra-db/selfgraph/blob/main/docs/install.md). For TypeScript, see [typescript/README.md](https://github.com/hydra-db/selfgraph/blob/main/typescript/README.md).
 
@@ -68,7 +68,7 @@ or `Neo4jStore`. Use `Schema` when you want to define entity and relation types,
 `Extraction` when you want to construct structured facts as a model. Resource methods
 return typed results. Import the other models, protocols, and helpers directly when you need them.
 
-No server and no LLM, with `pip install selfgraph`:
+No server and no LLM, with `uv pip install selfgraph` (or `pip install selfgraph`):
 
 ```python
 import asyncio
