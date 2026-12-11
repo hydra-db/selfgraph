@@ -981,9 +981,14 @@ async def list_relations(
     limit: PageLimit = DEFAULT_PAGE_LIMIT,
     cursor: str | None = None,
     include_invalidated: StrictBool = False,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    valid_mode: Literal["overlaps", "starts"] = "overlaps",
 ) -> dict[str, Any]:
     """List current relationships, optionally filtered by endpoints and/or type. include_invalidated also lists
-    relationships a contradiction retired, with invalidated_at and invalidated_by set."""
+    relationships a contradiction retired, with invalidated_at and invalidated_by set. valid_from (inclusive) and
+    valid_to (exclusive), ISO 8601 or relative such as 7d, list instead the versions valid at some time in that
+    event-time range; valid_mode starts keeps only those that took effect in it."""
     g = await _graph_handle()
     return to_jsonable(
         await g.relations.list(
@@ -993,6 +998,9 @@ async def list_relations(
             limit=limit,
             cursor=cursor,
             include_invalidated=include_invalidated,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            valid_mode=valid_mode,
         )
     )
 
@@ -1261,6 +1269,9 @@ async def retrieve(
     budget_tokens: PositiveInteger = 3000,
     as_of: str | None = None,
     known_at: str | None = None,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    valid_mode: Literal["overlaps", "starts"] = "overlaps",
     seeds: SeedTier | None = None,
     skip_hubs: StrictBool = False,
     numbered: StrictBool = False,
@@ -1271,10 +1282,13 @@ async def retrieve(
     """Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking.
     as_of (ISO 8601, no offset means UTC, or relative such as 7d) reads the graph as it stood at that time. known_at
     reads only what the graph held at that time, leaving out facts and corrections written later; alone it also sets
-    as_of. strategy, seeds (bm25, synonyms, embeddings), and rerank (off, lexical, embeddings), which reorders passages
-    and graph records by relevance before the budget, default to the server's level. hubs lists entities with 50 or more
-    relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the walk
-    at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds.
+    as_of. valid_from (inclusive) and valid_to (exclusive) read instead the relations and preferences valid at some
+    time in that event-time range, with passages and decisions as as_of valid_to reads them; valid_mode starts keeps
+    only the versions that took effect in it. strategy, seeds (bm25, synonyms, embeddings), and rerank (off, lexical,
+    embeddings), which reorders passages and graph records by relevance before the budget, default to the server's
+    level. hubs lists entities with 50 or more relations the walk reached; context lines through one are marked (via
+    hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from find_entities) instead of query to
+    start from those entities as the seeds.
     context_format can be prompt (default), compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
     text}, continuing from the last number of this session, so cite records as [n] and check with check_citations.
@@ -1294,6 +1308,9 @@ async def retrieve(
             budget_tokens=budget_tokens,
             as_of=as_of,
             known_at=known_at,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            valid_mode=valid_mode,
             seeds=seeds,
             skip_hubs=skip_hubs,
             numbered=len(held) + 1 if numbered else False,
@@ -1327,14 +1344,30 @@ async def search(
     rerank: RerankTier | None = None,
     as_of: str | None = None,
     known_at: str | None = None,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    valid_mode: Literal["overlaps", "starts"] = "overlaps",
 ) -> dict[str, Any]:
     """Rank the entities and source passages matching a query, best first, without walking the graph or building
     context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity or
     passage. kinds limits the hit kinds and types the entity types. seeds and rerank are tiers as in retrieve. Use it
-    to find ids for neighbors, find_path, or retrieve with entity_ids. as_of and known_at work as in retrieve."""
+    to find ids for neighbors, find_path, or retrieve with entity_ids. as_of, known_at, valid_from, valid_to, and
+    valid_mode work as in retrieve."""
     g = await _graph_handle()
     return to_jsonable(
-        await g.search(query, types=types, kinds=kinds, k=k, seeds=seeds, rerank=rerank, as_of=as_of, known_at=known_at)
+        await g.search(
+            query,
+            types=types,
+            kinds=kinds,
+            k=k,
+            seeds=seeds,
+            rerank=rerank,
+            as_of=as_of,
+            known_at=known_at,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            valid_mode=valid_mode,
+        )
     )
 
 
@@ -1346,11 +1379,14 @@ async def neighbors(
     limit: PositiveInteger = 100,
     as_of: str | None = None,
     known_at: str | None = None,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    valid_mode: Literal["overlaps", "starts"] = "overlaps",
 ) -> dict[str, Any]:
     """List the entities within depth hops (1 to 4) of an entity, nearest first, with their distance and the
     relations walked. direction is out (what it points at), in (what points at it, for impact), or both. types
     limits the relation types followed. truncated is true when limit cut the list. as_of and known_at read the graph
-    at a time, as in retrieve."""
+    at a time, and valid_from, valid_to, and valid_mode over a range of event time, as in retrieve."""
     g = await _graph_handle()
     return to_jsonable(
         await g.neighbors(
@@ -1361,6 +1397,9 @@ async def neighbors(
             limit=limit,
             as_of=as_of,
             known_at=known_at,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            valid_mode=valid_mode,
         )
     )
 

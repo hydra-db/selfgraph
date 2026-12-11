@@ -4492,10 +4492,20 @@ async def list_relations(
     return [_relation_of(r) for r in rows[skip : skip + limit]]
 
 
+class Window(NamedTuple):
+    start: datetime | None
+    end: datetime | None
+    starts: bool = False
+
+
 class AsOf(NamedTuple):
     valid: datetime
     known: datetime | None = None
     scheduled: Mapping[str, Any] | None = None
+    window: Window | None = None
+
+
+VALID_MODES = ("overlaps", "starts")
 
 
 def explicit(at: AsOf | None) -> AsOf | None:
@@ -4561,19 +4571,39 @@ async def _scheduled_page(
     return page[skip : skip + limit]
 
 
-def parse_as_of(as_of: Any, known_at: Any) -> AsOf | None:
-    """Parse the as_of and known_at arguments, reading a naive time as UTC; known_at alone sets both.
+def parse_as_of(
+    as_of: Any, known_at: Any, valid_from: Any = None, valid_to: Any = None, valid_mode: Any = "overlaps"
+) -> AsOf | None:
+    """Parse as_of, known_at, and a valid_from to valid_to range, reading a naive time as UTC; known_at alone sets both.
+
+    A range reads passages, decisions, and entities as as_of valid_to does, else as of known_at, else now.
 
     @param as_of (Any): the valid time, as a datetime, ISO 8601 or relative text, or None.
     @param known_at (Any): the time the graph knew it by, in the same forms.
+    @param valid_from (Any): the inclusive start of an event-time range, in the same forms, or None.
+    @param valid_to (Any): the exclusive end of the range, or None.
+    @param valid_mode (Any): "overlaps" (or None) to match versions valid at some time in the range, "starts" to
+        match those that took effect in it.
     @return (AsOf | None): the times to read at, or None to read the current graph.
     """
     at = now()
     valid, known = parse_time(as_of, "as_of", at), parse_time(known_at, "known_at", at)
-    if valid is None and known is None:
-        return None
+    start, end = parse_time(valid_from, "valid_from", at), parse_time(valid_to, "valid_to", at)
+    if valid_mode is not None and (not isinstance(valid_mode, str) or valid_mode not in VALID_MODES):
+        raise ValidationError(f"valid_mode must be overlaps or starts, got {valid_mode!r}", field="valid_mode")
     known = None if known is None else aware(known)
-    return AsOf(known if valid is None else aware(valid), known)
+    if start is None and end is None:
+        if valid_mode == "starts":
+            raise ValidationError("valid_mode starts needs valid_from or valid_to", field="valid_mode")
+        if valid is None and known is None:
+            return None
+        return AsOf(known if valid is None else aware(valid), known)
+    if valid is not None:
+        raise ValidationError("pass as_of or a valid_from and valid_to range, not both", field="as_of")
+    start, end = start and aware(start), end and aware(end)
+    if start is not None and end is not None and start >= end:
+        raise ValidationError("valid_from must be before valid_to", field="valid_to")
+    return AsOf(end or known or at, known, window=Window(start, end, valid_mode == "starts"))
 
 
 def _schedule_day(at: datetime) -> str:
@@ -4841,6 +4871,29 @@ def version_as_of(versions: Iterable[Any], as_of: AsOf) -> Any:
     return picked.model_copy(update=update)
 
 
+def version_in(versions: list[Any], as_of: AsOf) -> Any:
+    """Pick the last version valid at some time in as_of.window, or with window.starts the last that took effect in it.
+
+    @param versions (list[Relation | Preference]): every version of one relation or preference.
+    @param as_of (AsOf): the range, and the time the graph knew it by.
+    @return (Relation | Preference | None): the matching version, or None.
+    """
+    start, end, starts = as_of.window or Window(None, None)
+    times = sorted(
+        {
+            t
+            for t in (effective_time(v) for v in versions if _known_by(v.created_at, as_of.known))
+            if (start is None or t >= start) and (end is None or t < end)
+        }
+    )
+    found = None
+    for t in times if starts or start is None else [start, *times]:
+        version = version_as_of(versions, AsOf(t, as_of.known))
+        if version is not None and (not starts or effective_time(version) == t):
+            found = version
+    return found
+
+
 def _pick_as_of(edges: list[dict], decode: Callable[[dict], Any], as_of: AsOf, retired: bool = False) -> list[Any]:
     """Group edge versions by id in read order and keep the version of each valid at a point in time.
 
@@ -4855,8 +4908,15 @@ def _pick_as_of(edges: list[dict], decode: Callable[[dict], Any], as_of: AsOf, r
         versions.setdefault(edge["props"]["id"], []).append(decode(edge))
     picked = []
     for group in versions.values():
-        version, newest = version_as_of(group, as_of), max(group, key=lambda v: v.revision)
-        if version is None and retired and newest.invalidated_at and aware(newest.invalidated_at) <= as_of.valid:
+        version = version_as_of(group, as_of) if as_of.window is None else version_in(group, as_of)
+        newest = max(group, key=lambda v: v.revision)
+        if (
+            version is None
+            and retired
+            and as_of.window is None
+            and newest.invalidated_at
+            and aware(newest.invalidated_at) <= as_of.valid
+        ):
             version = newest
         if version is not None:
             picked.append(version)

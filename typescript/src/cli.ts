@@ -68,7 +68,7 @@ import {
   type TimelineEvent,
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
-import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges } from "./ops.js";
+import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
 import { dumps, toJsonable } from "./output.js";
 import type { GraphStore } from "./protocols.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
@@ -185,6 +185,14 @@ const directionOption = () =>
     .choices(DIRECTIONS)
     .argParser(choiceArg("--direction", DIRECTIONS))
     .default("both" as const);
+const validModeOption = () =>
+  new Option(
+    "--valid-mode <m>",
+    "overlaps matches versions valid at some time in the range, starts those that took effect in it",
+  )
+    .choices(VALID_MODES)
+    .argParser(choiceArg("--valid-mode", VALID_MODES))
+    .default("overlaps" as const);
 const formatOption = () =>
   new Option("--format <f>", "print JSON, or a mermaid or dot diagram")
     .choices(DIAGRAM_FORMATS)
@@ -1218,7 +1226,10 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
       .option("--from <id>")
       .option("--type <type>")
       .option("--to <id>")
-      .option("--include-invalidated", "also list relations a contradiction retired"),
+      .option("--include-invalidated", "also list relations a contradiction retired")
+      .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
+      .option("--valid-to <iso>", `exclusive end of the event-time range (${ISO})`, timeArg("valid_to"))
+      .addOption(validModeOption()),
   ).action((o, cmd) =>
     emit(cmd, (g) =>
       g.relations.list({
@@ -1228,6 +1239,9 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
         cursor: o.cursor,
         limit: o.limit,
         include_invalidated: o.includeInvalidated === true,
+        valid_from: o.validFrom,
+        valid_to: o.validTo,
+        valid_mode: o.validMode,
       }),
     ),
   );
@@ -2135,6 +2149,9 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--budget-tokens <n>", "context budget", intArg("--budget-tokens"), RETRIEVE_DEFAULTS.budget_tokens)
     .option("--as-of <iso>", `read the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `read only what the graph held at this time (${ISO})`, timeArg("known_at"))
+    .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
+    .option("--valid-to <iso>", `exclusive end of the event-time range (${ISO})`, timeArg("valid_to"))
+    .addOption(validModeOption())
     .option("--skip-hubs", "do not walk through entities with 50 or more relations")
     .option("--context-format <name>", `context format: ${CONTEXT_FORMATS.join(", ")}`, "prompt")
     .option("--context-only", "print only the context text, not the JSON result")
@@ -2150,6 +2167,9 @@ export function buildParser(): Command<[], GlobalOptions> {
           budget_tokens: o.budgetTokens,
           as_of: o.asOf,
           known_at: o.knownAt,
+          valid_from: o.validFrom,
+          valid_to: o.validTo,
+          valid_mode: o.validMode,
           seeds: o.seeds,
           skip_hubs: o.skipHubs === true,
           numbered: o.numbered === true,
@@ -2190,6 +2210,9 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .option("--as-of <iso>", `read the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `read only what the graph held at this time (${ISO})`, timeArg("known_at"))
+    .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
+    .option("--valid-to <iso>", `exclusive end of the event-time range (${ISO})`, timeArg("valid_to"))
+    .addOption(validModeOption())
     .action((words, o, cmd) =>
       emit(cmd, (g) =>
         g.search(words.join(" "), {
@@ -2200,6 +2223,9 @@ export function buildParser(): Command<[], GlobalOptions> {
           rerank: o.rerank,
           as_of: o.asOf,
           known_at: o.knownAt,
+          valid_from: o.validFrom,
+          valid_to: o.validTo,
+          valid_mode: o.validMode,
         }),
       ),
     );
@@ -2211,6 +2237,9 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--type <type>", "follow only relations of this type (repeatable)", collect, [])
     .option("--as-of <iso>", `walk the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
+    .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
+    .option("--valid-to <iso>", `exclusive end of the event-time range (${ISO})`, timeArg("valid_to"))
+    .addOption(validModeOption())
     .option("--limit <n>", "most entities to return", intArg("--limit"), NEIGHBORS_DEFAULTS.limit)
     .addOption(formatOption())
     .action((id, o, cmd) =>
@@ -2223,6 +2252,9 @@ export function buildParser(): Command<[], GlobalOptions> {
             limit: o.limit,
             as_of: o.asOf,
             known_at: o.knownAt,
+            valid_from: o.validFrom,
+            valid_to: o.validTo,
+            valid_mode: o.validMode,
           }),
           o.format,
         ),

@@ -500,6 +500,36 @@ relation is gone at every `known_at`, while a relation the delete restored still
 reads as retired before the delete. If B superseded A and B is deleted, a
 `known_at` read from while B was current shows neither.
 
+## Over a range of event time
+
+`valid_from` and `valid_to` read the graph over a range of event time instead of
+at one point: "what held at some time in Q3 2024", or with `valid_mode="starts"`,
+"what took effect in Q3 2024". `relations.list`, `search`, `retrieve`, and
+`neighbors` take them (CLI `--valid-from`, `--valid-to`, `--valid-mode`, and
+the same MCP arguments), in the same forms as `as_of`. `valid_from` is
+inclusive, `valid_to` exclusive, and either bound alone leaves the other side
+open.
+
+```python
+await graph.relations.list(valid_from="2024-07-01", valid_to="2024-10-01")                       # held at some time in Q3
+await graph.relations.list(valid_from="2024-07-01", valid_to="2024-10-01", valid_mode="starts")  # took effect in Q3
+```
+
+| Record | Matches when |
+|--------|--------------|
+| Relations and preferences (`overlaps`, the default) | A version is valid, by the `as_of` rules, at some time in the range: from its effective time to the first invalidation recorded on it or a later revision, or open while still valid. The last such version in the range is returned, one per id. |
+| Relations and preferences (`starts`) | A version took effect in the range: its effective time is in it, and it is the version valid at that time. The last one is returned. |
+| Entities, entity properties, decisions, and passages | Read as `as_of` at `valid_to`, or at `known_at` or now when the range has no end. An entity is also visible as an endpoint, subject, value, or about entity of a matched version. |
+
+`known_at` works with a range, so "what did the graph hold on 2024-10-15 about
+Q3" is one call. Passing `as_of` with a range, `valid_from` at or after
+`valid_to`, or `valid_mode="starts"` without a range raises `ValidationError`.
+Paging `relations.list` with a range reads every version of the matching
+relations, as `as_of` does. A range already lists versions retired inside it, so
+`include_invalidated` adds nothing retired before the range. A `relations.list`
+cursor carries the range as given, so pass the same range on every page.
+[Changes between known times](#changes-between-known-times) stays on known time.
+
 ## How it works
 
 1. **Seed.** Score entities against the query and take the top `k`, or start

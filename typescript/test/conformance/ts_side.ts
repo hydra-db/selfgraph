@@ -3722,6 +3722,12 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
       graph.insert.facts({}, { schema: { relations: [{ type: "R", from: { max_count: 0 } }] } }),
     ),
     retrieve_as_of_text: await errorOf(() => graph.retrieve("x", { as_of: "soon" })),
+    range_with_as_of: await errorOf(() => graph.retrieve("x", { as_of: "2024-08-01", valid_from: "2024-07-01" })),
+    range_reversed: await errorOf(() => graph.search("x", { valid_from: "2024-10-01", valid_to: "2024-07-01" })),
+    range_starts_alone: await errorOf(() => graph.relations.list({ valid_mode: "starts" })),
+    range_bad_mode: await errorOf(() =>
+      graph.retrieve("x", { valid_from: "2024-07-01", valid_mode: "during" as never }),
+    ),
     kuzu_error_escapes: await errorOf(async () => {
       throw kuzuError(new Error("a\tb  c\x85d\u202ee"), "Kuzu query failed");
     }),

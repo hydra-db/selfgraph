@@ -4758,11 +4758,21 @@ export async function listRelations(
     .map(relationOf);
 }
 
+export interface Window {
+  start: Date | null;
+  end: Date | null;
+  starts: boolean;
+}
+
 export interface AsOf {
   valid: Date;
   known: Date | null;
   scheduled?: ReadonlyMap<string, Relation | Preference | null> | null;
+  window?: Window | null;
 }
+
+export const VALID_MODES = ["overlaps", "starts"] as const;
+export type ValidMode = (typeof VALID_MODES)[number];
 
 /**
  * The as_of a caller asked for, or null for a default read (see readAt), which reads the stored current versions.
@@ -4838,18 +4848,75 @@ async function scheduledPage<T extends Relation | Preference>(
 }
 
 /**
- * Parse the as_of and known_at arguments, reading a time with no offset as UTC; known_at alone sets both.
+ * Parse as_of, known_at, and a valid_from to valid_to range, reading a time with no offset as UTC; known_at alone sets both.
+ *
+ * A range reads passages, decisions, and entities as as_of valid_to does, else as of known_at, else now.
  *
  * @param asOf (unknown): the valid time, as a Date, ISO 8601 or relative text, or null.
  * @param knownAt (unknown): the time the graph knew it by, in the same forms.
+ * @param validFrom (unknown): the inclusive start of an event-time range, in the same forms, or null.
+ * @param validTo (unknown): the exclusive end of the range, or null.
+ * @param validMode (unknown): "overlaps" (or null) to match versions valid at some time in the range, "starts" to match those that took effect in it.
  * @return (AsOf | null): the times to read at, or null to read the current graph.
  */
-export function parseAsOf(asOf: unknown, knownAt: unknown): AsOf | null {
+export function parseAsOf(
+  asOf: unknown,
+  knownAt: unknown,
+  validFrom: unknown = null,
+  validTo: unknown = null,
+  validMode: unknown = "overlaps",
+): AsOf | null {
   const at = now();
   const valid = parseTime(asOf, "as_of", at);
   const known = parseTime(knownAt, "known_at", at);
-  if (valid === null && known === null) return null;
-  return { valid: valid ?? known!, known };
+  const start = parseTime(validFrom, "valid_from", at);
+  const end = parseTime(validTo, "valid_to", at);
+  if (validMode != null && !(VALID_MODES as readonly unknown[]).includes(validMode)) {
+    throw new ValidationError(`valid_mode must be overlaps or starts, got ${pyRepr(validMode)}`, {
+      field: "valid_mode",
+    });
+  }
+  if (start === null && end === null) {
+    if (validMode === "starts") {
+      throw new ValidationError("valid_mode starts needs valid_from or valid_to", { field: "valid_mode" });
+    }
+    if (valid === null && known === null) return null;
+    return { valid: valid ?? known!, known };
+  }
+  if (valid !== null) {
+    throw new ValidationError("pass as_of or a valid_from and valid_to range, not both", { field: "as_of" });
+  }
+  if (start !== null && end !== null && epochMicros(start) >= epochMicros(end)) {
+    throw new ValidationError("valid_from must be before valid_to", { field: "valid_to" });
+  }
+  return { valid: end ?? known ?? at, known, window: { start, end, starts: validMode === "starts" } };
+}
+
+/**
+ * Pick the last version of a relation or preference valid at some time in asOf.window, as versionAsOf reads each time; with window.starts, the last one that took effect in it.
+ *
+ * @param versions (readonly T[]): every version of one relation or preference.
+ * @param asOf (AsOf): the range, and the time the graph knew it by.
+ * @return (T | null): the matching version, or null.
+ */
+export function versionIn<T extends Relation | Preference>(versions: readonly T[], asOf: AsOf): T | null {
+  const { start = null, end = null, starts = false } = asOf.window ?? {};
+  const inside = new Map<number, Date>();
+  for (const version of versions) {
+    if (!knownBy(version.created_at, asOf.known)) continue;
+    const t = effectiveTime(version);
+    const micros = epochMicros(t);
+    if ((start === null || micros >= epochMicros(start)) && (end === null || micros < epochMicros(end))) {
+      inside.set(micros, t);
+    }
+  }
+  const times = [...inside.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t);
+  let found: T | null = null;
+  for (const t of starts || start === null ? times : [start, ...times]) {
+    const version = versionAsOf(versions, { valid: t, known: asOf.known });
+    if (version !== null && (!starts || epochMicros(effectiveTime(version)) === epochMicros(t))) found = version;
+  }
+  return found;
 }
 
 /**
@@ -4943,7 +5010,8 @@ function pickAsOf<T extends Relation | Preference>(
     const newest = group.reduce((a, b) => (b.revision > a.revision ? b : a));
     const ended = newest.invalidated_at;
     const version =
-      versionAsOf(group, asOf) ?? (retired && ended && epochMicros(ended) <= epochMicros(asOf.valid) ? newest : null);
+      (asOf.window ? versionIn(group, asOf) : versionAsOf(group, asOf)) ??
+      (retired && !asOf.window && ended && epochMicros(ended) <= epochMicros(asOf.valid) ? newest : null);
     if (version !== null) picked.push(version);
   }
   return picked;

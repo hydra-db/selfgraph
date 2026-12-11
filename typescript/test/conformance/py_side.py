@@ -3117,6 +3117,10 @@ async def choice_errors(graph):
             graph.insert.facts({}, schema={"relations": [{"type": "R", "from": {"max_count": 0}}]})
         ),
         "retrieve_as_of_text": await error_of(graph.retrieve("x", as_of="soon")),
+        "range_with_as_of": await error_of(graph.retrieve("x", as_of="2024-08-01", valid_from="2024-07-01")),
+        "range_reversed": await error_of(graph.search("x", valid_from="2024-10-01", valid_to="2024-07-01")),
+        "range_starts_alone": await error_of(graph.relations.list(valid_mode="starts")),
+        "range_bad_mode": await error_of(graph.retrieve("x", valid_from="2024-07-01", valid_mode="during")),
         "entity_missing_near": await error_of(graph.entities.delete("person:jane-do")),
         "kuzu_error_escapes": await error_of(
             _raise_later(_kuzu_error(RuntimeError("a\tb  c\x85d\u202ee"), "Kuzu query failed"))

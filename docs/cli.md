@@ -193,6 +193,7 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--budget-tokens` | 3000 | Context budget. |
 | `--as-of` | | Read the graph at this time. |
 | `--known-at` | | Read only what the graph held at this time. See [As the graph knew it](retrieval.md#as-the-graph-knew-it). |
+| `--valid-from`, `--valid-to`, `--valid-mode` | `overlaps` | Read over a range of event time instead. See [Over a range of event time](retrieval.md#over-a-range-of-event-time). |
 | `--skip-hubs` | | Do not walk through [hubs](trust.md#hubs). |
 | `--context-only` | | Print just the context text instead of the JSON result. |
 | `--numbered` | | Number each context record and list it in `evidence`. See [citing the context](retrieval.md#citing-the-context). |
@@ -212,6 +213,7 @@ the hits as JSON, best first, with no walk and no context. See
 | `--rerank` | by level | `off` or `lexical`. |
 | `--as-of` | | Read the graph at this time. |
 | `--known-at` | | Read only what the graph held at this time. |
+| `--valid-from`, `--valid-to`, `--valid-mode` | `overlaps` | Read over a range of event time instead. |
 
 ### `neighbors` and `path`
 
@@ -244,6 +246,7 @@ escape `\`, `"`, and line breaks with a backslash.
 | `--type` | both | | Follow only relations of this type (repeatable). |
 | `--as-of` | both | | Walk the graph at this time. |
 | `--known-at` | both | | Walk only what the graph held at this time. |
+| `--valid-from`, `--valid-to`, `--valid-mode` | `neighbors` | `overlaps` | Walk the relations valid over a range of event time instead. |
 | `--format` | both | `json` | `json`, `mermaid`, or `dot`. |
 
 An entity that does not exist exits 1 with `error[not_found]: Entity 'ID' does not exist`.
@@ -454,7 +457,7 @@ text. `NaN`, `Infinity`, and `-Infinity` are not JSON, so they stay text, while 
 number too large for a float, such as `1e400`, raises `ValidationError`. A pair
 without `=` fails naming the flag (`--prop expects KEY=VALUE`).
 
-**Time flags** (`--event-time`, `--as-of`, `--known-at`, `--since`, `--until`,
+**Time flags** (`--event-time`, `--as-of`, `--known-at`, `--valid-from`, `--valid-to`, `--since`, `--until`,
 `--now`, `--older-than`) take ISO 8601 text or a
 [relative time](inserting.md#relative-times) such as `7d`. No offset, or a bare
 date, means UTC, and `2021` or `2021-06` is the start of that year or month.
@@ -493,6 +496,9 @@ global flag for one call.
 
 **Retired relations.** `relation list --include-invalidated` adds relations a
 [contradiction](schema.md#contradictions) retired.
+`relation list --valid-from T --valid-to T` lists the versions valid over a range
+of event time instead, with `--valid-mode starts` for those that took effect in
+it (see [Over a range of event time](retrieval.md#over-a-range-of-event-time)).
 
 **Bad input.** A bad input file or setting fails with one `path: message` line per
 problem, such as `invalid facts: entities[0].name: field required`. See
@@ -559,6 +565,7 @@ methods (`runCypher`) and options in a trailing object
 | `entities.retype(id, type)` | `entity retype ID TYPE` | `retype_entity` `id`, `type` |
 | `relations.create(from_entity, type, to_entity)` | `relation create FROM TYPE TO` | `create_relation` `from_entity`, `type`, `to_entity` |
 | `relations.list(from_entity=, to_entity=)` | `relation list --from --to` | `list_relations` `from_entity`, `to_entity` |
+| `relations.list(valid_from=, valid_to=, valid_mode=)`, also `search`, `retrieve`, `neighbors` | `--valid-from`, `--valid-to`, `--valid-mode` | `valid_from`, `valid_to`, `valid_mode` |
 | `insert.facts(..., placeholders=True)`, `entities.list(placeholder=True)` | `insert facts --placeholders`, `entity list --placeholder` | `insert_facts` `placeholders`, `list_entities` `placeholder` |
 | `relations.update(id, set_properties=, remove_properties=, event_time=, evidence=)` | `relation update ID --set KEY=VALUE --remove KEY --event-time T --evidence JSON` | `update_relation` `set_properties`, `remove_properties`, `event_time`, `evidence` |
 | `evidence=[{...}]` on `relations.create` | `relation create --evidence JSON` | `create_relation` `evidence` |

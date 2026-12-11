@@ -224,6 +224,9 @@ class _RetrieveOptions(TypedDict, total=False):
     budget_tokens: int
     as_of: date | str | None
     known_at: date | str | None
+    valid_from: date | str | None
+    valid_to: date | str | None
+    valid_mode: Literal["overlaps", "starts"]
     seeds: tiers.SeedTier | None
     skip_hubs: bool
     numbered: bool | int
@@ -585,14 +588,24 @@ class SelfGraph:
         await self._ensure_ready()
         return self.store
 
-    async def _read_at(self, as_of: Any = None, known_at: Any = None) -> _ops.AsOf | None:
-        """Parse as_of and known_at, and read a default read at now while a scheduled fact may be ahead (see read_at).
+    async def _read_at(
+        self,
+        as_of: Any = None,
+        known_at: Any = None,
+        valid_from: Any = None,
+        valid_to: Any = None,
+        valid_mode: Any = "overlaps",
+    ) -> _ops.AsOf | None:
+        """Parse the read's times, and read a default read at now while a scheduled fact may be ahead (see read_at).
 
         @param as_of (Any): the valid time asked for, or None.
         @param known_at (Any): the knowledge time asked for, or None.
+        @param valid_from (Any): the start of the event-time range asked for, or None.
+        @param valid_to (Any): the end of the range, or None.
+        @param valid_mode (Any): how a version matches the range (see parse_as_of).
         @return (AsOf | None): the time to read at, or None for the current versions.
         """
-        at = _ops.parse_as_of(as_of, known_at)
+        at = _ops.parse_as_of(as_of, known_at, valid_from, valid_to, valid_mode)
         return await _ops.read_at(await self._reader(), self.namespace, at)
 
     async def close(self) -> None:
@@ -687,6 +700,9 @@ class SelfGraph:
         budget_tokens: int = 3000,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
+        valid_from: date | str | None = None,
+        valid_to: date | str | None = None,
+        valid_mode: Literal["overlaps", "starts"] = "overlaps",
         seeds: tiers.SeedTier | None = None,
         skip_hubs: bool = False,
         numbered: bool | int = False,
@@ -711,6 +727,11 @@ class SelfGraph:
                 preferences valid then, with their entities; naive means UTC), or None for now.
             known_at: read only what the graph held at this time: versions, retirements,
                 and certifications written later are left out (naive means UTC). Alone, it also sets as_of.
+            valid_from: read the relation and preference versions valid at some time from here, inclusive,
+                to valid_to, exclusive, instead of at as_of; either bound alone is open on the other side.
+            valid_to: the exclusive end of that range.
+            valid_mode: "overlaps" matches a version valid at some time in the range, "starts" one that took
+                effect in it.
             seeds: how to seed: "bm25", "synonyms" to also expand schema synonyms, "embeddings"
                 to fuse embedder similarity with BM25, or None for the graph's tier.
             skip_hubs: do not walk through hubs, entities with at least 50 relations, other than seeds.
@@ -735,6 +756,9 @@ class SelfGraph:
                 "budget_tokens",
                 "as_of",
                 "known_at",
+                "valid_from",
+                "valid_to",
+                "valid_mode",
                 "seeds",
                 "skip_hubs",
                 "numbered",
@@ -769,7 +793,7 @@ class SelfGraph:
         _ops._require_bool("skip_hubs", skip_hubs)
         first = first_number(numbered)
         validate_context_format(context_format)
-        as_of = await self._read_at(as_of, known_at)
+        as_of = await self._read_at(as_of, known_at, valid_from, valid_to, valid_mode)
         return await _retrieve(
             self,
             query,
@@ -812,6 +836,9 @@ class SelfGraph:
         rerank: tiers.RerankTier | None = None,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
+        valid_from: date | str | None = None,
+        valid_to: date | str | None = None,
+        valid_mode: Literal["overlaps", "starts"] = "overlaps",
     ) -> SearchResult:
         """Rank the entities and source passages that match a query, without walking the graph or building context.
         See also entities.find for identity lookup, retrieve for context, and check_answerable for coverage rather than
@@ -826,6 +853,9 @@ class SelfGraph:
             rerank: the tier that reorders the hits, or None for the graph's tier.
             as_of: read the graph at this valid time, as retrieve does, or None for now.
             known_at: read only what the graph held at this time; alone, it also sets as_of.
+            valid_from: read the graph over a range of event time from here, as retrieve does.
+            valid_to: the exclusive end of that range.
+            valid_mode: "overlaps" or "starts", as retrieve takes it.
 
         Returns:
             the hits as {kind, id, score, matched, entity or passage}, best first, ties by id, and
@@ -848,7 +878,7 @@ class SelfGraph:
             raise ValidationError(f"k must be >= 1, got {k}", field="k")
         seed_tier = self._seeds if seeds is None else self._seed_tier(seeds)
         rerank_tier = self._rerank if rerank is None else self._rerank_tier(rerank)
-        at = await self._read_at(as_of, known_at)
+        at = await self._read_at(as_of, known_at, valid_from, valid_to, valid_mode)
         return await _search(
             self,
             query,
@@ -922,6 +952,9 @@ class SelfGraph:
         limit: int = 100,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
+        valid_from: date | str | None = None,
+        valid_to: date | str | None = None,
+        valid_mode: Literal["overlaps", "starts"] = "overlaps",
     ) -> NeighborsResult:
         """List the entities within depth hops of one entity, nearest first, with the relations walked to them.
         See also retrieve(entity_ids=) for budgeted context; this walks from a known entity with direction and relation
@@ -937,6 +970,9 @@ class SelfGraph:
             as_of: walk the relations valid at this time (naive means UTC), as retrieve
                 does, or None for the current ones.
             known_at: walk only what the graph held at this time; alone, it also sets as_of.
+            valid_from: walk the relations valid at some time over a range of event time from here, as retrieve does.
+            valid_to: the exclusive end of that range.
+            valid_mode: "overlaps" or "starts", as retrieve takes it.
 
         Returns:
             the start, each entity reached with its distance, the relations walked, and
@@ -949,7 +985,7 @@ class SelfGraph:
         _ops._require_int("limit", limit)
         if limit < 1:
             raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
-        at = await self._read_at(as_of, known_at)
+        at = await self._read_at(as_of, known_at, valid_from, valid_to, valid_mode)
         return await _neighbors(self, entity_id, depth=depth, direction=direction, types=follow, limit=limit, as_of=at)
 
     @traced_method("selfgraph.find_path", path_attributes)

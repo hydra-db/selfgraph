@@ -30,7 +30,7 @@ import {
   validationError,
 } from "./models.js";
 import { toNeo4jOntology } from "./neo4jSchema.js";
-import { DECISION_CLEARABLE, PREFERENCE_CLEARABLE, requireChanges } from "./ops.js";
+import { DECISION_CLEARABLE, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
 import { toJsonable } from "./output.js";
 import { RESOLVER_MODES } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from "./resources/common.js";
@@ -861,7 +861,9 @@ export const TOOLS: Tool[] = [
     name: "list_relations",
     description:
       "List current relationships, optionally filtered by endpoints and/or type. include_invalidated also lists " +
-      "relationships a contradiction retired, with invalidated_at and invalidated_by set.",
+      "relationships a contradiction retired, with invalidated_at and invalidated_by set. valid_from (inclusive) and " +
+      "valid_to (exclusive), ISO 8601 or relative such as 7d, list instead the versions valid at some time in that " +
+      "event-time range; valid_mode starts keeps only those that took effect in it.",
     input: {
       from_entity: optStr,
       type: optStr,
@@ -869,6 +871,9 @@ export const TOOLS: Tool[] = [
       limit,
       cursor,
       include_invalidated: z.boolean().default(false),
+      valid_from: optStr,
+      valid_to: optStr,
+      valid_mode: z.enum(VALID_MODES).default("overlaps"),
     },
     run: (g, a) =>
       g.relations.list({
@@ -878,6 +883,9 @@ export const TOOLS: Tool[] = [
         limit: a.limit,
         cursor: a.cursor,
         include_invalidated: a.include_invalidated,
+        valid_from: a.valid_from,
+        valid_to: a.valid_to,
+        valid_mode: a.valid_mode,
       }),
   }),
   tool({
@@ -1139,7 +1147,10 @@ export const TOOLS: Tool[] = [
     description:
       'Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking. ' +
       "as_of (ISO 8601, no offset means UTC, or relative such as 7d) reads the graph as it stood at that time. known_at reads only what the " +
-      "graph held at that time, leaving out facts and corrections written later; alone it also sets as_of. strategy, " +
+      "graph held at that time, leaving out facts and corrections written later; alone it also sets as_of. valid_from " +
+      "(inclusive) and valid_to (exclusive) read instead the relations and preferences valid at some time in that " +
+      "event-time range, with passages and decisions as as_of valid_to reads them; valid_mode starts keeps only the " +
+      "versions that took effect in it. strategy, " +
       "seeds (bm25, synonyms, embeddings), and rerank (off, lexical, embeddings), which reorders passages and graph " +
       "records by relevance before the budget, default to the server's level. hubs lists entities with 50 or more " +
       "relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the " +
@@ -1160,6 +1171,9 @@ export const TOOLS: Tool[] = [
       budget_tokens: safeInt().min(1).default(RETRIEVE_DEFAULTS.budget_tokens),
       as_of: optStr,
       known_at: optStr,
+      valid_from: optStr,
+      valid_to: optStr,
+      valid_mode: z.enum(VALID_MODES).default("overlaps"),
       seeds,
       skip_hubs: z.boolean().default(false),
       numbered: z.boolean().default(false),
@@ -1180,6 +1194,9 @@ export const TOOLS: Tool[] = [
           budget_tokens: a.budget_tokens,
           as_of: a.as_of,
           known_at: a.known_at,
+          valid_from: a.valid_from,
+          valid_to: a.valid_to,
+          valid_mode: a.valid_mode,
           seeds: a.seeds,
           numbered: a.numbered ? held.length + 1 : false,
           rerank: a.rerank,
@@ -1214,7 +1231,8 @@ export const TOOLS: Tool[] = [
       "Rank the entities and source passages matching a query, best first, without walking the graph or building " +
       "context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity " +
       "or passage. kinds limits the hit kinds and types the entity types. seeds and rerank are tiers as in retrieve. " +
-      "Use it to find ids for neighbors, find_path, or retrieve with entity_ids. as_of and known_at work as in retrieve.",
+      "Use it to find ids for neighbors, find_path, or retrieve with entity_ids. as_of, known_at, valid_from, valid_to, " +
+      "and valid_mode work as in retrieve.",
     input: {
       query: str,
       types: optList,
@@ -1224,6 +1242,9 @@ export const TOOLS: Tool[] = [
       rerank,
       as_of: optStr,
       known_at: optStr,
+      valid_from: optStr,
+      valid_to: optStr,
+      valid_mode: z.enum(VALID_MODES).default("overlaps"),
     },
     run: (g, a) =>
       g.search(a.query, {
@@ -1234,6 +1255,9 @@ export const TOOLS: Tool[] = [
         rerank: a.rerank,
         as_of: a.as_of,
         known_at: a.known_at,
+        valid_from: a.valid_from,
+        valid_to: a.valid_to,
+        valid_mode: a.valid_mode,
       }),
   }),
   tool({
@@ -1242,7 +1266,7 @@ export const TOOLS: Tool[] = [
       "List the entities within depth hops (1 to 4) of an entity, nearest first, with their distance and the " +
       "relations walked. direction is out (what it points at), in (what points at it, for impact), or both. types " +
       "limits the relation types followed. truncated is true when limit cut the list. as_of and known_at read the graph " +
-      "at a time, as in retrieve.",
+      "at a time, and valid_from, valid_to, and valid_mode over a range of event time, as in retrieve.",
     input: {
       entity_id: str,
       depth: hops.default(NEIGHBORS_DEFAULTS.depth),
@@ -1251,6 +1275,9 @@ export const TOOLS: Tool[] = [
       limit: safeInt().min(1).default(NEIGHBORS_DEFAULTS.limit),
       as_of: optStr,
       known_at: optStr,
+      valid_from: optStr,
+      valid_to: optStr,
+      valid_mode: z.enum(VALID_MODES).default("overlaps"),
     },
     run: (g, a) =>
       g.neighbors(a.entity_id, {
@@ -1260,6 +1287,9 @@ export const TOOLS: Tool[] = [
         limit: a.limit,
         as_of: a.as_of,
         known_at: a.known_at,
+        valid_from: a.valid_from,
+        valid_to: a.valid_to,
+        valid_mode: a.valid_mode,
       }),
   }),
   tool({
