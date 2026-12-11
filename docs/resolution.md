@@ -245,7 +245,9 @@ absorbed id would fold them, so unmerging restores them too.
 - Recreates the absorbed entity, with the evidence the merge wrote on the
   survivor (restoring its `source_count`) and the merge's `created_at`. The
   survivor drops that evidence and recounts its `source_count`, unless a direct
-  statement or another live merge wrote the same row.
+  statement or another live merge wrote the same row. An entity created under
+  the absorbed id since the merge keeps its own external ids and property
+  values; the absorbed ones fill only missing keys.
 - Removes from the survivor only what the merge added. Its aliases, external ids,
   and properties end up exactly as they were before.
 - Moves each rewritten object back between its original endpoints, with the

@@ -2875,8 +2875,16 @@ export async function unmerge(
     rec.id,
   );
   const exists = (eid: string): Promise<boolean> => runner.nodeExists(ns, L_ENTITY, eid);
-  const absorbed = parseOrThrow(EntityInput, { ...rec.absorbed, id: absorbedId }, "entity");
-  const madeAt = (await exists(absorbedId)) ? at : rec.created_at;
+  let absorbed = parseOrThrow(EntityInput, { ...rec.absorbed, id: absorbedId }, "entity");
+  const held = await ops.getEntity(runner, ns, absorbedId);
+  if (held !== null && !held.placeholder) {
+    absorbed = {
+      ...absorbed,
+      external_ids: { ...absorbed.external_ids, ...held.external_ids },
+      properties: { ...absorbed.properties, ...held.properties },
+    };
+  }
+  const madeAt = held !== null ? at : rec.created_at;
   const [entity] = await ops.upsertEntities(
     runner,
     ns,
