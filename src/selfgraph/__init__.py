@@ -114,7 +114,7 @@ from .schema import Definition, EntityType, PropertySpec, RelationEndpoint, Rela
 from .sync import SyncSelfGraph
 from .tiers import Level
 
-__version__ = "0.3.1.dev0"
+__version__ = "0.4.0"
 
 if TYPE_CHECKING:
     from .extraction.basic import NERExtractor
