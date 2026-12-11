@@ -516,11 +516,14 @@ and must not overlap.
 | `entities` | 200,000 | The run fails before any write. |
 | `relations` | 500,000 | The run fails before any write. |
 
-Hidden files and folders, dependency and build folders such as `node_modules`,
-`vendor`, and `target`, and symbolic links are never read. Neither are paths
-matched by a `.gitignore` or `.selfgraphignore` file in a root or below it, or by
-the `ignore` option: the last matching pattern wins, `!` keeps a path again, and
-a file under an ignored directory cannot be kept again. Patterns are matched without backtracking, so
+Hidden files and folders and symbolic links are never read. Dependency and build
+folders (`node_modules`, `vendor`, `dist`, `build`, `coverage`, `venv`, `target`,
+`release`, `__pycache__`) are skipped at any depth by default patterns that come
+before every other rule, so a `!` pattern such as `!src/build/` keeps a source
+folder that has one of these names. Paths matched by a `.gitignore` or
+`.selfgraphignore` file in a root or below it, or by the `ignore` option, are not
+read either: the last matching pattern wins, `!` keeps a path again, and a file
+under an ignored directory cannot be kept again. Patterns are matched without backtracking, so
 a long line of `*` wildcards costs time linear in the path length.
 
 ## Grammars

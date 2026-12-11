@@ -19,7 +19,8 @@ import { Command as CommanderCommand, CommanderError, Option as CommanderOption 
 import { CHUNKINGS, type Chunking } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { SelfGraph } from "./client.js";
-import { SKIPPED_NAMES } from "./code/files.js";
+import { ignoreRules, SKIPPED_RULES } from "./code/files.js";
+import { ignored, parseRules, type Rule } from "./code/ignore.js";
 import { inside, remoteName } from "./code/remote.js";
 import { CONTEXT_FORMATS, type ContextFormat } from "./context.js";
 import { DIAGRAM_FORMATS, type DiagramFormat, neighborsDot, neighborsMermaid } from "./diagram.js";
@@ -863,21 +864,29 @@ function codeOptions(o: CodeFlags) {
 }
 
 /**
- * The mtime and size of every file under the roots, outside hidden and dependency folders.
+ * The mtime and size of every file under the roots, outside hidden folders and folders the ignore rules skip.
  *
  * @param roots (string[]): the root directories.
+ * @param patterns (string[]): extra ignore patterns, applied at each root after its ignore files.
  * @return (Map<string, string>): each file's path and its mtime and size.
  */
-function codeStamps(roots: string[]): Map<string, string> {
+export function codeStamps(roots: string[], patterns: string[]): Map<string, string> {
   const found = new Map<string, string>();
-  const pending = [...roots];
+  const extra = parseRules(patterns.join("\n"), "");
+  const pending: [string, string, Rule[]][] = roots.map((root) => [root, "", [...SKIPPED_RULES]]);
   while (pending.length) {
-    const directory = pending.pop()!;
+    const [directory, rel, rules] = pending.pop()!;
     try {
-      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const entries = readdirSync(directory, { withFileTypes: true });
+      const names = entries.map((entry) => entry.name);
+      const local = [...rules, ...ignoreRules(directory, rel, names)[0]];
+      for (const entry of entries) {
         const path = join(directory, entry.name);
+        const child = rel ? `${rel}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
-          if (!entry.name.startsWith(".") && !SKIPPED_NAMES.has(entry.name)) pending.push(path);
+          if (!entry.name.startsWith(".") && !ignored([...local, ...extra], child, true)) {
+            pending.push([path, child, local]);
+          }
         } else if (entry.isFile()) {
           const info = statSync(path, { bigint: true });
           found.set(path, `${info.mtimeNs}:${info.size}`);
@@ -900,7 +909,7 @@ export async function* watchCode(graph: SelfGraph, directories: string[], o: Cod
   const seconds = o.watch === true || o.watch === undefined ? 2 : o.watch;
   let seen: Map<string, string> | null = null;
   for (;;) {
-    const found = codeStamps(directories);
+    const found = codeStamps(directories, o.ignore);
     if (seen === null || seen.size !== found.size || [...found].some(([path, stamp]) => seen!.get(path) !== stamp)) {
       for (const entry of inserted(await graph.code.index(directories, codeOptions(o))).files) {
         if (entry.status !== "unchanged") yield changedLine(entry.status, entry.path, entry.source_diff);

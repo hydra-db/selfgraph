@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { expect, it } from "vitest";
+import { codeStamps } from "../src/cli.js";
 import { checkRoots, limitsOf, MAX_ROOTS, type Walk, type WalkOptions, walk } from "../src/code/files.js";
 import { ValidationError } from "../src/index.js";
 import { CODE_LIMITS } from "../src/models.js";
@@ -37,6 +38,35 @@ async function scan(
 }
 
 const fresh = () => mkdtempSync(join(base, "t-"));
+
+it("keeps a source folder named like a build folder when a not rule says so", async () => {
+  const root = fresh();
+  const files = { "build/out.py": "", "src/build/a.py": "", "src/release/b.py": "", "web/node_modules/c.py": "" };
+  const out = await scan(root, files);
+  expect([out.files.map((f) => f.path), out.ignored]).toEqual([[], 4]);
+  writeFileSync(join(root, ".selfgraphignore"), "!src/build/\n");
+  expect((await scan(root, {})).files.map((f) => f.path)).toEqual(["src/build/a.py"]);
+  const kept = await scan(root, {}, null, { patterns: ["!release/", "!node_modules/"] });
+  expect(kept.files.map((f) => f.path)).toEqual(["src/build/a.py", "src/release/b.py", "web/node_modules/c.py"]);
+});
+
+it("sees edits in a folder a not rule keeps when polling for watch", async () => {
+  const root = fresh();
+  await scan(root, {
+    "build/out.py": "",
+    "src/build/a.py": "x = 1\n",
+    "vendor/v.py": "",
+    ".selfgraphignore": "!src/build/\n",
+  });
+  const before = codeStamps([root], ["!vendor/"]);
+  expect([...before.keys()].map((path) => relative(root, path).split(sep).join("/")).sort()).toEqual([
+    ".selfgraphignore",
+    "src/build/a.py",
+    "vendor/v.py",
+  ]);
+  writeFileSync(join(root, "src", "build", "a.py"), "x = 22\n");
+  expect(codeStamps([root], ["!vendor/"])).not.toEqual(before);
+});
 
 it("selects TSX files along with TypeScript", async () => {
   const root = fresh();

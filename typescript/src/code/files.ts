@@ -41,6 +41,7 @@ export const SKIPPED_NAMES: ReadonlySet<string> = new Set([
   "__pycache__",
 ]);
 const IGNORE_FILES = [".gitignore", ".selfgraphignore"] as const;
+export const SKIPPED_RULES = parseRules([...SKIPPED_NAMES].join("\n"), "");
 const NESTED_CONFIGS: Record<string, string> = { "go.mod": "go", "Cargo.toml": "rust" };
 const GENERATED = /(?:\.min\.[cm]?js|\.d\.[cm]?ts|\.generated\.[jt]sx?)$/i;
 const IGNORE_FILE_BYTES = 65_536;
@@ -336,7 +337,7 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
         continue;
       }
       const isDir = info.isDirectory();
-      if (info.isSymbolicLink() || name.startsWith(".") || SKIPPED_NAMES.has(name) || ignored(local, child, isDir)) {
+      if (info.isSymbolicLink() || name.startsWith(".") || ignored(local, child, isDir)) {
         out.ignored++;
         continue;
       }
@@ -418,7 +419,8 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
       out.files.push({ root: index, path: child, source_id: sourceId, language: lang.id, text });
     }
   };
-  for (let index = 0; index < roots.length; index++) await visit(index, roots[index]!, "", [...extra]);
+  for (let index = 0; index < roots.length; index++)
+    await visit(index, roots[index]!, "", [...SKIPPED_RULES, ...extra]);
   headers(out.files, available);
   return out;
 }
