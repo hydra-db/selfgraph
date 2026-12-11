@@ -135,6 +135,8 @@ import {
   globPattern,
   llmConcurrency,
   llmTimeout,
+  misspeltEnv,
+  misspeltEnvText,
   namespaceListing,
   parseJson,
   SYNC_GLOBS,
@@ -1715,6 +1717,33 @@ export function codeIgnore(): {
     languages: CODE_LANGUAGE_NAMES.map((name) => languageFor(name)?.id ?? null),
     tables: Object.fromEntries([...LANGUAGES.keys()].map((lang) => [lang, tables(lang).id])),
   };
+}
+
+const MISSPELT_ENV: Record<string, string> = {
+  SELFGRAPH_READONLY: "1",
+  SELFGRAPH_NAMESPAC: "x",
+  SELFGRAPH_STOR: "kuzu",
+  SELFGRAPH_TOKEN: "t",
+  SELFGRAPH_API_KEY: "k",
+  SELFGRAPH_MY_KEY: "k",
+  SELFGRAPH_LLM_KEY: "k",
+  SELFGRAPH_TEST_STORES: "kuzu",
+  SELFGRAPH_PY: "python",
+  SELFGRAPH_STORE: "kuzu",
+  SELFGRAPH_: "",
+  selfgraph_readonly: "1",
+  PATH: "/bin",
+};
+
+/**
+ * Report the misspelt SELFGRAPH_* variables of a fixed environment, with and without a named key variable.
+ *
+ * @return (string[][][]): each name, the variable it meant, and the warning, per case.
+ */
+export function misspeltEnvCases(): string[][][] {
+  return [null, "SELFGRAPH_API_KEY"].map((keyEnv) =>
+    misspeltEnv(keyEnv, MISSPELT_ENV).map(([name, meant]) => [name, meant, misspeltEnvText(name, meant)]),
+  );
 }
 
 /**

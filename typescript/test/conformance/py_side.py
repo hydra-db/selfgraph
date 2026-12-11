@@ -110,6 +110,8 @@ from selfgraph.runtime import (
     check_settings,
     code_roots,
     dumps,
+    misspelt_env,
+    misspelt_env_text,
     namespace_listing,
     parse_json,
     scan_folder,
@@ -1494,6 +1496,34 @@ def code_ignore():
         "languages": [lang["id"] if lang else None for lang in found],
         "tables": {lang: tables(lang)["id"] for lang in LANGUAGES},
     }
+
+
+MISSPELT_ENV = {
+    "SELFGRAPH_READONLY": "1",
+    "SELFGRAPH_NAMESPAC": "x",
+    "SELFGRAPH_STOR": "kuzu",
+    "SELFGRAPH_TOKEN": "t",
+    "SELFGRAPH_API_KEY": "k",
+    "SELFGRAPH_MY_KEY": "k",
+    "SELFGRAPH_LLM_KEY": "k",
+    "SELFGRAPH_TEST_STORES": "kuzu",
+    "SELFGRAPH_PY": "python",
+    "SELFGRAPH_STORE": "kuzu",
+    "SELFGRAPH_": "",
+    "selfgraph_readonly": "1",
+    "PATH": "/bin",
+}
+
+
+def misspelt_env_cases():
+    """Report the misspelt SELFGRAPH_* variables of a fixed environment, with and without a named key variable.
+
+    @return (list[list[list[str]]]): each name, the variable it meant, and the warning, per case.
+    """
+    return [
+        [[name, meant, misspelt_env_text(name, meant)] for name, meant in misspelt_env(key_env, MISSPELT_ENV)]
+        for key_env in (None, "SELFGRAPH_API_KEY")
+    ]
 
 
 def sync_globs():
@@ -6484,6 +6514,9 @@ async def main():
         return
     if cmd == "code_ignore":
         json.dump(code_ignore(), sys.stdout, ensure_ascii=False)
+        return
+    if cmd == "misspelt_env":
+        json.dump(misspelt_env_cases(), sys.stdout, ensure_ascii=False)
         return
     if cmd == "sync_globs":
         json.dump(sync_globs(), sys.stdout, ensure_ascii=False)

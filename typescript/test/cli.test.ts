@@ -346,6 +346,37 @@ describe("built CLI against Kuzu", () => {
     expect([quiet.code, quiet.err]).toEqual([0, ""]);
   });
 
+  it("warns about a misspelt SELFGRAPH_* variable and refuses drop-namespace while one is set", () => {
+    const typo = [...kuzu.slice(0, 2), "--uri", join(dir, "typo.kuzu")];
+    for (const ns of ["default", "work"]) {
+      expect(cli([...typo, "--namespace", ns, "entity", "create", "--name", ns, "--type", "Person"]).code).toBe(0);
+    }
+    const drop = cli([...typo, "drop-namespace", "--yes"], {
+      env: { SELFGRAPH_NAMESPAC: "work", SELFGRAPH_LLM_KEY: "fake" },
+    });
+    expect(drop.code).toBe(2);
+    expect(drop.err).toMatch(
+      /^error\[invalid_setting\]: not dropping a namespace: SELFGRAPH_NAMESPAC is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_NAMESPACE'\?\n/,
+    );
+    expect(drop.err).toContain("field: namespace");
+    const listing = cli([...typo, "namespaces"], {
+      env: {
+        SELFGRAPH_READONLY: "1",
+        SELFGRAPH_LLM_KEY: "fake",
+        SELFGRAPH_API_KEY: "fake",
+        SELFGRAPH_LLM_API_KEY_ENV: "SELFGRAPH_API_KEY",
+      },
+    });
+    expect(listing.code).toBe(0);
+    expect((listing.out as { namespaces: Array<{ namespace: string }> }).namespaces.map((n) => n.namespace)).toEqual([
+      "default",
+      "work",
+    ]);
+    expect(listing.err).toBe(
+      "warning: SELFGRAPH_READONLY is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_READ_ONLY'?\n",
+    );
+  });
+
   it("checks every setting and settings file before version and mcp, exiting 2", () => {
     const prompts = (user: string, version?: string) =>
       JSON.stringify({ entities: { system: "s", user, ...(version ? { version } : {}) } });

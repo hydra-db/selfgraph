@@ -20,6 +20,7 @@ import {
   kuzuStatements,
   kuzuValues,
   kuzuVersions,
+  misspeltEnvCases,
   pgStore,
   pinnedUnicode,
   SUPERSEDE_SCHEMA,
@@ -242,6 +243,15 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     const result = codeIgnore();
     expect(result.languages.slice(0, 3)).toEqual(["python", "typescript", "tsx"]);
     expect(result).toEqual(py("code_ignore", "-", "-"));
+  });
+
+  it("flags the same misspelt SELFGRAPH_* variables in both languages", () => {
+    const result = misspeltEnvCases();
+    expect(result[0]!.map(([name, meant]) => [name, meant])).toContainEqual([
+      "SELFGRAPH_READONLY",
+      "SELFGRAPH_READ_ONLY",
+    ]);
+    expect(result).toEqual(py("misspelt_env", "-", "-"));
   });
 
   it("matches sync globs the same in both languages, without backtracking", () => {
