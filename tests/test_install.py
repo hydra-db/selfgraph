@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from selfgraph import _install
+from selfgraph import SelfGraph, _install
 from selfgraph.cli import check_server_store, main
 from selfgraph.errors import ExtractionError, StoreError, ValidationError, setting_hint
 from selfgraph.runtime import SETTING_KEYS
@@ -387,7 +387,7 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setattr("selfgraph.cli.server_command", lambda: ("selfgraph", ["mcp"]))
     monkeypatch.setattr("selfgraph.cli.missing_store_package", lambda store: None)
     monkeypatch.setattr("selfgraph.cli.missing_server_packages", lambda stores: None)
-    monkeypatch.setattr("selfgraph.cli.check_server_store", lambda settings: None)
+    monkeypatch.setattr("selfgraph.cli.check_server_store", lambda settings, cwd=None: None)
     return project, home
 
 
@@ -489,6 +489,47 @@ def test_install_writes_nothing_and_fails_when_the_server_cannot_open_its_store(
     code, out, err = install(capsys, "claude", *argv)
     assert (code, out[-1], err) == (0, "Restart or reload the agent to pick up the change.", [])
     assert (project / ".mcp.json").is_file()
+
+
+def _entry(**fields):
+    return json.dumps(
+        {"mcpServers": {"selfgraph": {"type": "stdio", "command": "selfgraph", "args": ["mcp"], **fields}}}
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"env": {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": "blocked/graph.sqlite"}},
+        {"cwd": "sub", "env": {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": "blocked/graph.sqlite"}},
+    ],
+)
+def test_install_checks_the_store_each_kept_entry_resolves_to(capsys, dirs, monkeypatch, fields):
+    project, home = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    (project / "sub").mkdir()
+    (project / ("sub" if "cwd" in fields else "") / "blocked").write_text("")
+    (project / ".cursor").mkdir()
+    (project / ".cursor/mcp.json").write_text(_entry(**fields))
+    before = snapshot(project)
+    code, out, err = install(capsys, "claude", "cursor", "--namespace", "team")
+    assert (code, out) == (1, [])
+    assert err[0].startswith("error[store_unreachable]: nothing was installed: the MCP server cannot open its sqlite")
+    assert snapshot(project) == before
+
+
+def test_install_keeps_the_code_of_an_error_the_store_raises_on_read(capsys, dirs, monkeypatch):
+    async def refused(self):
+        raise StoreError("HydraDB rejected the token", code="store_auth_failed")
+
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    monkeypatch.setattr(SelfGraph, "namespaces", refused)
+    code, out, err = install(capsys, "claude")
+    assert (code, out) == (1, [])
+    assert err[0] == (
+        "error[store_auth_failed]: nothing was installed: the MCP server cannot open its sqlite store: "
+        "HydraDB rejected the token"
+    )
 
 
 def test_install_passes_a_store_another_process_holds(capsys, dirs, monkeypatch):

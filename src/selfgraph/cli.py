@@ -11,7 +11,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import AsyncIterator, Callable, Collection, Iterator
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
 from operator import attrgetter
 from pathlib import Path
 from typing import Any, NoReturn, get_args
@@ -2077,8 +2077,11 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
         raise ValidationError(missing, code="missing_package")
-    if changes and not args.remove and not args.dry_run:
-        check_server_store(settings)
+    if not args.remove and not args.dry_run:
+        for server, cwd in dict.fromkeys(
+            (tuple(sorted(c.settings.items())), c.cwd) for c in changes if c.settings is not None
+        ):
+            check_server_store(server_settings(dict(server)), cwd)
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
     if changes and not args.remove and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
@@ -2087,38 +2090,57 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     return 0
 
 
-def check_server_store(settings: GraphSettings) -> None:
-    """Open the store an installed MCP server will use and run the readiness check, so install fails before writing.
+def server_settings(entry: Mapping[str, str]) -> GraphSettings:
+    """The settings an installed server starts with: its entry's settings, and SELFGRAPH_AUTH from this shell.
 
-    @param settings (GraphSettings): the effective settings the server entry resolves to.
+    Install keeps a credential out of project files, so the server takes it from the environment that starts it.
+
+    @param entry (Mapping[str, str]): the entry's settings, from its env and args.
+    @return (GraphSettings): the settings.
+    """
+    values: dict[str, Any] = {key: entry.get(key) or None for key in SETTING_KEYS}
+    values["auth"] = values["auth"] or os.environ.get("SELFGRAPH_AUTH") or None
+    values["namespace"] = values["namespace"] or "default"
+    return GraphSettings(**values)
+
+
+def check_server_store(settings: GraphSettings, cwd: str | None = None) -> None:
+    """Open the store an installed MCP server will use and read it once, so install fails before writing.
+
+    @param settings (GraphSettings): the settings the server entry resolves to.
+    @param cwd (str | None): the working folder the entry sets, against which the server resolves its store.
     @return (None): nothing; raises StoreError with the cause's code when the store does not open or cannot be read. A
         store another process holds, such as the server install set up before, passes.
     """
-    kind = store_kind(settings)
+    head = f"nothing was installed: the MCP server cannot open its {store_kind(settings)} store"
+    here = os.getcwd()
+    if cwd:
+        try:
+            os.chdir(Path(os.path.expanduser(cwd)))
+        except OSError as exc:
+            raise StoreError(f"{head}: its cwd {cwd!r} is not a folder", code="store_unreachable", field="cwd") from exc
     try:
-        report = asyncio.run(_store_readiness(settings))
+        asyncio.run(_open_and_read(check_settings(settings)))
     except SelfGraphError as exc:
         if exc.code == "store_locked":
             return
-        raise StoreError(
-            f"nothing was installed: the MCP server cannot open its {kind} store: {exc}", code=exc.code, field=exc.field
-        ) from exc
-    if not report.reachable:
-        raise StoreError(
-            f"nothing was installed: the MCP server cannot open its {kind} store: {report.error}",
-            code="store_unreachable",
-        )
+        raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
+    finally:
+        os.chdir(here)
 
 
-async def _store_readiness(settings: GraphSettings) -> Any:
-    """Build the graph the settings describe, run its readiness check, and close it.
+async def _open_and_read(settings: GraphSettings) -> None:
+    """Open the graph the settings describe, read its namespaces once as readiness does, and close it.
 
-    @param settings (GraphSettings): the effective settings.
-    @return (Readiness): the readiness report.
+    @param settings (GraphSettings): the server's settings.
+    @return (None): nothing; a store error propagates with its code, except a store that refuses every-item reads.
     """
     graph = build_graph(settings)
     try:
-        return await graph.readiness()
+        await graph.namespaces()
+    except StoreError as exc:
+        if exc.code != "unsupported_read":
+            raise
     finally:
         await graph.close()
 
