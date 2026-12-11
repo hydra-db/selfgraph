@@ -367,6 +367,13 @@ await graph.preferences.update("pref-id", strength=0.5)
 await graph.preferences.update("pref-id", clear=["strength", "about_entity"])
 ```
 
+**Keys.** A key is NFKC-normalized and casefolded like an entity name, with `İ`
+folded to `i`, and stored in that form. So `Database`, `DATABASE`, and
+`database` are one key: they share preference ids, an opposite stance on any of
+them retires the other, and `list(key=...)` matches all of them. A graph written
+before keys were folded keeps a key such as `Database` as written; reinsert its
+sources into a fresh namespace to fold it.
+
 **Changed preferences.** Stance and value are part of a preference's id, so a
 changed mind is a new preference. When a preference is created or upserted:
 

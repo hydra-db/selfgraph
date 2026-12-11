@@ -1873,6 +1873,9 @@ def pinned_unicode():
         "digest": digest.hexdigest(),
         "entity_ids": [ids.entity_id(kind, text) for text in PINNED_UNICODE_TEXTS for kind in ("Person", "Company")],
         "relation_types": [ids.normalize_rel_type(text) for text in PINNED_UNICODE_TEXTS],
+        "preference_ids": [
+            ids.preference_id("person:p", "preference", text, "company:c") for text in PINNED_UNICODE_TEXTS
+        ],
         "lowered": [lower(text) for text in PINNED_UNICODE_TEXTS],
         "tokens": [sorted(_tokens(text)) for text in PINNED_UNICODE_TEXTS],
     }

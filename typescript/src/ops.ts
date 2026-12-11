@@ -5745,13 +5745,13 @@ async function settlePreference(runner: Runner, ns: string, pref: Preference): P
 }
 
 /**
- * The fields that identify a preference and cannot change: subject, stance, normalized key, and value.
+ * The fields that identify a preference and cannot change: subject, stance, folded key, and value.
  *
  * @param pref (Preference | ParsedPreferenceInput): a stored preference or an input to write.
  * @return (string): its identity as one comparable key.
  */
 function preferenceIdentity(pref: Preference | ParsedPreferenceInput): string {
-  return JSON.stringify([pref.subject_entity, pref.stance, ids.normalizeText(pref.key), pref.value_entity]);
+  return JSON.stringify([pref.subject_entity, pref.stance, ids.preferenceKey(pref.key), pref.value_entity]);
 }
 
 /**
@@ -5847,7 +5847,7 @@ export async function upsertPreference(
     id: pid,
     revision: base === null ? 1 : base.revision + 1,
     subject_entity: pref.subject_entity,
-    key: ids.normalizeText(pref.key),
+    key: ids.preferenceKey(pref.key),
     about_entity: aboutEntity ?? null,
     strength: strength ?? null,
     properties: mergedProps,
@@ -5909,7 +5909,7 @@ export async function upsertPreferences(
   const order: string[] = [];
   const last = new Map<string, string>();
   const valueKey = (p: ParsedPreferenceInput) =>
-    JSON.stringify([p.subject_entity, ids.normalizeText(p.key), p.value_entity]);
+    JSON.stringify([p.subject_entity, ids.preferenceKey(p.key), p.value_entity]);
   for (const pref of prefs) {
     const pid = pref.id || ids.preferenceId(pref.subject_entity, pref.stance, pref.key, pref.value_entity);
     order.push(pid);
@@ -5975,7 +5975,7 @@ export async function createPreference(
     value_entity: ids.canonicalId(given.value_entity),
     about_entity: ids.canonicalId(given.about_entity),
   };
-  const key = ids.normalizeText(args.key);
+  const key = ids.preferenceKey(args.key);
   requireJsonMapping("properties", args.properties);
   requireDatetime("event_time", args.event_time);
   validateOwnId("preference", args.id);
@@ -6118,7 +6118,7 @@ export async function listPreferences(
   if (args.stance != null) requireChoice("preference stance", args.stance, STANCES);
   const equals: Props = {};
   if (args.subject_entity != null) equals.subject_entity = ids.canonicalId(args.subject_entity);
-  if (args.key != null) equals.key = ids.normalizeText(args.key);
+  if (args.key != null) equals.key = ids.preferenceKey(args.key);
   const rows = await runner.matchEdges(ns, {
     from_label: L_PROFILE,
     to_label: null,

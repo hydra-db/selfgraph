@@ -2105,12 +2105,13 @@ const PINNED_UNICODE_TEXTS = [
 /**
  * Derive ids, relation types, and tokens from code points that differ across Unicode versions.
  *
- * @return ({ digest: string; entity_ids: string[]; relation_types: string[]; lowered: string[]; tokens: string[][] }): the entity ids, relation types, lowercased texts, and tokens of each text, and one digest of the lowercase, uppercase, and casefold mapping and the letter, alphanumeric, decimal, and symbol class of every code point.
+ * @return ({ digest: string; entity_ids: string[]; relation_types: string[]; preference_ids: string[]; lowered: string[]; tokens: string[][] }): the entity ids, relation types, preference ids, lowercased texts, and tokens of each text, and one digest of the lowercase, uppercase, and casefold mapping and the letter, alphanumeric, decimal, and symbol class of every code point.
  */
 export function pinnedUnicode(): {
   digest: string;
   entity_ids: string[];
   relation_types: string[];
+  preference_ids: string[];
   lowered: string[];
   tokens: string[][];
 } {
@@ -2127,6 +2128,7 @@ export function pinnedUnicode(): {
     digest: digest.digest("hex"),
     entity_ids: PINNED_UNICODE_TEXTS.flatMap((text) => ["Person", "Company"].map((kind) => ids.entityId(kind, text))),
     relation_types: PINNED_UNICODE_TEXTS.map((text) => ids.normalizeRelType(text)),
+    preference_ids: PINNED_UNICODE_TEXTS.map((text) => ids.preferenceId("person:p", "preference", text, "company:c")),
     lowered: PINNED_UNICODE_TEXTS.map(lower),
     tokens: PINNED_UNICODE_TEXTS.map((text) => [...tokens(text)].sort(comparePy)),
   };

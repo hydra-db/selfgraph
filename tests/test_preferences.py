@@ -1,7 +1,7 @@
 import pytest
 from helpers import AUTO_COMMIT, HYDRADB, RAW_CYPHER, create_entities, fresh_graph, interrupt_write, new_graph, run
 
-from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError
+from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError, preference_id
 
 
 def seed(g):
@@ -361,3 +361,18 @@ def test_an_older_opposite_stance_arriving_late_is_written_as_history_and_keeps_
     )
     assert not older.is_current and older.invalidated_by == created.id
     assert [w.code for w in older.warnings] == ["preference_superseded"]
+
+
+def test_preference_keys_that_differ_only_in_case_are_one_key():
+    g = new_graph()
+    seed(g)
+    liked = run(g.preferences.create("person:soham", "Database", "company:neo4j"))
+    avoided = run(g.preferences.create("person:soham", "DATABASE", "company:neo4j", stance="disinterest"))
+    assert liked.key == avoided.key == "database"
+    assert [w.code for w in avoided.warnings] == ["preference_superseded"]
+    for key in ("database", "Database", "DATABASE"):
+        assert [p.id for p in run(g.preferences.list("person:soham", key=key)).items] == [avoided.id]
+    flipped = {"subject_entity": "person:soham", "key": "dataBase", "value_entity": "company:neo4j", "strength": 0.9}
+    result = run(g.insert.facts({"preferences": [flipped]}))
+    assert result.preferences[0].id == liked.id and [w.code for w in result.warnings] == ["preference_superseded"]
+    assert preference_id("person:soham", "preference", "DATABASE", "company:neo4j") == liked.id
