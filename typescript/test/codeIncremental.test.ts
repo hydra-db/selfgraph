@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { watchCode } from "../src/cli.js";
 import { available } from "../src/code/parse.js";
 import type { CodeIndexResult } from "../src/index.js";
+import { epochMicros } from "../src/internal/time.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { buildCli, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
@@ -49,10 +50,12 @@ describe.skipIf(!available("python"))("incremental code index", () => {
   it("writes nothing on a second run over unchanged files", async () => {
     const g = open();
     await g.code.index(FIXTURE);
-    const since = Math.max(...(await g.relations.list({ limit: 1000 })).items.map((r) => r.created_at.getTime()));
+    const since = (await g.relations.list({ limit: 1000 })).items
+      .map((r) => r.created_at)
+      .reduce((a, b) => (epochMicros(b) > epochMicros(a) ? b : a));
     const again = await g.code.index(FIXTURE);
     expect([statuses(again), again.files.length > 0]).toEqual([{}, true]);
-    const diff = await g.diff(new Date(since));
+    const diff = await g.diff(since);
     expect([diff.entities_created, diff.relations_added, diff.relations_retired, diff.relations_revised]).toEqual([
       [],
       [],

@@ -715,7 +715,10 @@ now; naive times mean UTC. Both also take [relative times](inserting.md#relative
 read against one now, so `graph.diff("7d", "1d")` covers exactly six days.
 Each write in one process is stamped at least a microsecond after the one before,
 even within one clock tick, so a write made after a diff returns falls after that
-diff's `until`, and passing `until` as the next `since` finds it.
+diff's `until`, and passing `until` as the next `since` finds it. A write also falls
+after any time read from the clock before it: in TypeScript, where `Date` keeps
+only milliseconds, a write is stamped past the start of its millisecond, so a
+`Date` taken just before a write and passed as `since` still lists it.
 
 | List | Holds | In the window when |
 |------|-------|--------------------|
