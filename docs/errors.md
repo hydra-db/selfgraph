@@ -390,6 +390,12 @@ An earlier SelfGraph stored this project's graph in a Kuzu file, and the default
 
 No store is set, this project's default SQLite file does not exist, and its default Kuzu file does. SelfGraph refuses to start an empty SQLite graph beside it ([switching from Kuzu](backends.md#switching-from-kuzu)).
 
+#### `store_not_started`
+
+No HydraDB node is running for this project, or another project's node holds its port. Stop the node the message names, if any, then run the start command in the message, or set `start_local` (`--start-local`, `SELFGRAPH_START_LOCAL=1`) so SelfGraph starts the node with HydraDB's `graph-node` or Docker from PATH, then reconnect. Do not switch the store to `sqlite` unless the user asks.
+
+The store is `hydradb` with no URI and nothing answers on this project's local node port. Without `start_local` SelfGraph only looks for the node; with it, SelfGraph found neither `graph-node` nor `docker` on PATH, `docker run` failed (the message holds Docker's error), or the node it started did not answer within 60 seconds. Two projects can map to the same port: when the node on the port rejects this project's token, the message says another node or Bolt service holds the port and names the container SelfGraph would have started there. The message holds the Docker command that starts the node with this project's data and token ([the local node](backends.md#the-local-hydradb-node)). `readiness` reports it as unreachable with this message.
+
 #### `store_auth_failed`
 
 The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.

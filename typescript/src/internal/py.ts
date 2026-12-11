@@ -316,3 +316,12 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   }
   return false;
 }
+
+/**
+ * Quote a shell word as Python's shlex.quote does.
+ *
+ * @param part (string): the word.
+ * @return (string): the word, single-quoted when it holds a character the shell treats specially.
+ */
+export const shellQuote = (part: string): string =>
+  !part ? "''" : /[^\w@%+=:,./-]/.test(part) ? `'${part.replaceAll("'", `'"'"'`)}'` : part;

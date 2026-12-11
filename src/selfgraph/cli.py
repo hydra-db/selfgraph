@@ -1126,13 +1126,21 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--contradiction", {"choices": get_args(ContradictionMode), "help": _CONTRADICTION_HELP}),
         ("--level", {"choices": LEVELS, "help": "sets every capability's default tier (default balanced)"}),
         ("--max-tier", {"choices": LEVELS, "help": "cost cap no capability climbs past (default max)"}),
+        (
+            "--start-local",
+            {
+                "action": "store_true",
+                "help": "start this project's local HydraDB node when none runs (default $SELFGRAPH_START_LOCAL)",
+            },
+        ),
     ]
     for flag, options in flags:
         if not nested:
             p.add_argument(flag, default=None, **options)
         elif flag not in p._option_string_actions:
             shown = options.get("help") if listed else argparse.SUPPRESS
-            p.add_argument(flag, default=argparse.SUPPRESS, choices=options.get("choices"), help=shown)
+            kinds = {key: options[key] for key in ("choices", "action") if key in options}
+            p.add_argument(flag, default=argparse.SUPPRESS, help=shown, **kinds)
 
 
 def _finish(p: argparse.ArgumentParser) -> None:

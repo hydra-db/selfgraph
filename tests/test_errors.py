@@ -46,7 +46,7 @@ from selfgraph.mcp import server as mcp_server
 from selfgraph.mcp.server import run_cypher
 from selfgraph.models import as_input
 from selfgraph.resolution import ResolutionDecision
-from selfgraph.runtime import GraphSettings, check_settings, settings_from_env
+from selfgraph.runtime import GraphSettings, build_graph, check_settings, settings_from_env
 from selfgraph.stores._cypher import query_error
 from selfgraph.stores.cypher import _translate_cypher_error
 from selfgraph.stores.kuzu import _kuzu_error
@@ -181,6 +181,25 @@ def _kuzu_left_behind(monkeypatch, home):
         os.makedirs(os.path.dirname(runtime._default_store_path()))
         open(runtime._default_store_path(), "w").close()
         return runtime._build_store(GraphSettings())
+
+
+def _no_local_node(monkeypatch, home):
+    """Initialize the local HydraDB store with no node running for the project.
+
+    @param monkeypatch (pytest.MonkeyPatch): the test's monkeypatch.
+    @param home (Path): an empty folder to use as the home folder.
+    @return (None): nothing; raises StoreError first.
+    """
+    home.mkdir()
+    with monkeypatch.context() as patch:
+        for key in ("HOME", "USERPROFILE", "PATH"):
+            patch.setenv(key, str(home))
+        patch.chdir(home)
+        graph = build_graph(GraphSettings(store="hydradb"))
+        try:
+            run(graph.initialize())
+        finally:
+            run(graph.close())
 
 
 def _core_profile(monkeypatch, call):
@@ -440,6 +459,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "store_unreachable": lambda: SelfGraph(store=Neo4jStore(CLOSED_PORT, auth=("neo4j", "pw"))).entities.list(),
         "store_locked": lambda: _raise(_kuzu_error(RuntimeError("IO exception: Could not set lock on file : g"), "x")),
         "store_migration_required": lambda: _kuzu_left_behind(monkeypatch, tmp_path / "left"),
+        "store_not_started": lambda: _no_local_node(monkeypatch, tmp_path / "nonode"),
         "store_auth_failed": lambda: _raise(no_token._error(DriverError("Neo.ClientError.Security.Unauthorized", ""))),
         "database_not_found": lambda: _raise(hydradb._error(DriverError("", "database does not exist"))),
         "wrong_engine": lambda: _raise(hydradb._error(DriverError("", "unsupported protocol version"))),

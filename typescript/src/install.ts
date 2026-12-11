@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { peerDependencies } from "../package.json";
 import { maskUri, redactUris, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
-import { isPlainObject, pyRepr } from "./internal/py.js";
+import { isPlainObject, pyRepr, shellQuote } from "./internal/py.js";
 import { llmPackages } from "./llm/index.js";
 import {
   buildLlm,
@@ -1047,9 +1047,6 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
   else if (changes.some((c) => c.changed)) lines.push("Restart or reload the agent to pick up the change.");
   return lines;
 }
-
-const shellQuote = (part: string): string =>
-  !part ? "''" : /[^\w@%+=:,./-]/.test(part) ? `'${part.replaceAll("'", `'"'"'`)}'` : part;
 
 /**
  * The marked lines a git hook runs to index the code again in the background, never failing the git command.
