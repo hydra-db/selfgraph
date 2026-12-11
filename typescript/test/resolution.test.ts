@@ -578,6 +578,17 @@ function suite(spec: StoreSpec) {
     expect(await ids(g)).toEqual(["language:c", "language:c-plus-plus", "language:c-sharp"]);
   });
 
+  it("keeps regnal numbers apart when fuzzy", async () => {
+    expect(distinctNames("Henry VII", "Henry VIII")).toBe(true);
+    expect(distinctNames("Henry V", "Henry VI")).toBe(true);
+    expect(distinctNames("Henry VIII", "henry viii")).toBe(false);
+    const names = ["Henry VII", "Henry VIII", "Louis XV", "Louis XVI", "Pope Pius XI", "Pope Pius XII"];
+    const g = open({ resolver: "fuzzy" });
+    const res = await g.insert.facts({ entities: names.map((name) => ({ type: "Person", name })) });
+    expect(res.merges).toEqual([]);
+    expect(await ids(g)).toHaveLength(names.length);
+  });
+
   it("keeps .NET and NET apart when fuzzy", async () => {
     expect(nameSimilarity(".NET", "NET")).toBeLessThan(0.92);
     expect(distinctNames(".NET", "NET")).toBe(true);
