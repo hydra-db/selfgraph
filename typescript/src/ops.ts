@@ -5640,14 +5640,14 @@ export async function preferenceExists(runner: Runner, ns: string, pid: string):
 }
 
 /**
- * Retire the current opposite stance of a newly written preference, and flag current same-stance other values.
+ * Retire the older of a newly written preference and its current opposite stance, and flag other values.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param pref (Preference): the version just written.
- * @return (InsertWarning[]): a "preference_superseded" warning per retired preference, and one "preference_value_changed" warning when the subject and key hold other values with the same stance.
+ * @return ([Preference, InsertWarning[]]): the written version, retired when an opposite stance that took effect later stays current, with a "preference_superseded" warning per retired preference, and one "preference_value_changed" warning when the subject and key hold other values with the same stance.
  */
-async function settlePreference(runner: Runner, ns: string, pref: Preference): Promise<InsertWarning[]> {
+async function settlePreference(runner: Runner, ns: string, pref: Preference): Promise<[Preference, InsertWarning[]]> {
   const rows = await allEdges(runner, ns, {
     from_label: L_PROFILE,
     to_label: null,
@@ -5657,24 +5657,27 @@ async function settlePreference(runner: Runner, ns: string, pref: Preference): P
   const rivals = rows.filter((e) => isPreferenceType(e.type)).map(preferenceOf);
   const warnings: InsertWarning[] = [];
   for (const old of rivals) {
-    if (old.value_entity !== pref.value_entity || old.stance === pref.stance) continue;
-    await runner.updateCurrentEdge(ns, old.id, {
-      is_current: false,
-      invalidated_by: pref.id,
-      invalidated_at: toIso(effectiveTime(pref)),
-      invalidated_known_at: toIso(pref.created_at),
+    if (old.value_entity !== pref.value_entity || old.stance === pref.stance || !pref.is_current) continue;
+    const [newer, older] = effectiveTime(old).getTime() > effectiveTime(pref).getTime() ? [old, pref] : [pref, old];
+    const ended = { is_current: false, invalidated_by: newer.id };
+    const times = { invalidated_at: effectiveTime(newer), invalidated_known_at: pref.created_at };
+    await runner.updateCurrentEdge(ns, older.id, {
+      ...ended,
+      invalidated_at: toIso(times.invalidated_at),
+      invalidated_known_at: toIso(times.invalidated_known_at),
     });
-    const message = `preference ${old.id} was superseded by ${pref.id}, its opposite stance on the same value`;
+    if (older === pref) pref = { ...pref, ...ended, ...times };
+    const message = `preference ${older.id} was superseded by ${newer.id}, its opposite stance on the same value`;
     warnings.push(insertWarning("preference_superseded", message));
   }
   const others = rivals.filter((o) => o.stance === pref.stance && o.value_entity !== pref.value_entity);
-  if (others.length) {
+  if (others.length && pref.is_current) {
     const message =
       `preference ${pref.id} gives ${pref.subject_entity} a new ${pyRepr(pref.key)} value ${pref.value_entity}; ` +
       `current preference(s) ${others.map((o) => o.id).join(", ")} with another value stay current`;
     warnings.push(insertWarning("preference_value_changed", message));
   }
-  return warnings;
+  return [pref, warnings];
 }
 
 /**
@@ -5737,7 +5740,7 @@ export async function requirePreferenceIdentities(
 /**
  * Insert-semantics upsert of a preference: merge properties, versioning on change.
  *
- * A preference an interrupted update left with no current version is written again from its newest version. One an opposite stance retired stays retired unless the write changes it or names an event time after its retirement, one a replaced source retired is current again, and a reasserted one does not inherit the retired event time. With settle, a preference that becomes current retires its opposite stance (see settlePreference).
+ * A preference an interrupted update left with no current version is written again from its newest version. One an opposite stance retired stays retired unless the write changes it or names an event time after its retirement, one a replaced source retired is current again, and a reasserted one does not inherit the retired event time. With settle, a preference that becomes current settles with its opposite stance by effective time (see settlePreference).
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -5805,8 +5808,9 @@ export async function upsertPreference(
   const ends = { value_entity: pref.value_entity, profile_id: profileId, stance: pref.stance };
   const written = await writePreferenceVersion(runner, ns, ends, props, current !== null);
   if (current === null && settle) {
-    const found = await settlePreference(runner, ns, written);
+    const [settled, found] = await settlePreference(runner, ns, written);
     warnings?.push(...found);
+    return settled;
   }
   return written;
 }
@@ -5882,7 +5886,7 @@ export interface CreatePreferenceArgs {
 /**
  * Create one preference, failing if its id exists, except one an opposite stance retired is reasserted.
  *
- * The new preference retires its current opposite stance (see settlePreference).
+ * The new preference settles with its current opposite stance by effective time (see settlePreference).
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -5942,9 +5946,9 @@ export async function createPreference(
   }
   const ends = { value_entity: args.value_entity, profile_id: profileId, stance: args.stance };
   const written = await writePreferenceVersion(runner, ns, ends, props, false);
-  const found = await settlePreference(runner, ns, written);
+  const [settled, found] = await settlePreference(runner, ns, written);
   warnings?.push(...found);
-  return written;
+  return settled;
 }
 
 export interface UpdatePreferenceArgs {
