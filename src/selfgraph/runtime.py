@@ -66,6 +66,7 @@ from .ids import (
 )
 from .llm.tasks import LLMTasks, check_llm_tasks
 from .models import (
+    _SECRET_MASK,
     LLM_CONCURRENCY,
     LLM_TIMEOUT,
     CodeIndexResult,
@@ -165,6 +166,23 @@ class GraphSettings:
     pin_namespace: bool | str | None = None
     allow_remote_code: bool | str | None = None
     tools: str | None = None
+
+    def __repr__(self) -> str:
+        """Show the settings with the API key, the auth password, and URI credentials masked.
+
+        @return (str): the dataclass repr with each secret replaced.
+        """
+        shown = {f.name: getattr(self, f.name) for f in fields(self)}
+        if self.llm_api_key:
+            shown["llm_api_key"] = _SECRET_MASK
+        if isinstance(self.auth, tuple | list) and len(self.auth) == 2:
+            shown["auth"] = (self.auth[0], _SECRET_MASK)
+        elif self.auth:
+            shown["auth"] = _SECRET_MASK
+        for key in ("uri", "llm_base_url"):
+            if isinstance(shown[key], str):
+                shown[key] = re.sub(r"([?&]password=)[^&#]+", r"\1***", mask_uri(shown[key]))
+        return f"GraphSettings({', '.join(f'{k}={v!r}' for k, v in shown.items())})"
 
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))

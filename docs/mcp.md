@@ -669,6 +669,11 @@ process can exit, and the next call reopens it.
 | `await close()` | `await close()` |
 | `TOOLS`: the tool functions | `TOOLS`, plus `callTool(tool, args, hinted?)`, which runs one tool without a server and resolves to `{ result, isError }`; pass the same `hinted` set across calls to send each code's hint once, as a server session does |
 
+Printing or logging a Python `GraphSettings` shows `llm_api_key` and the `auth` password as
+`**********` and the user and password in `uri` and `llm_base_url`, and a `password=` query
+parameter, as `***`; the fields keep
+the real values.
+
 ## Errors
 
 A failing tool returns an MCP error result with the error flag set. Its
