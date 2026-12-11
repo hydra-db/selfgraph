@@ -443,7 +443,7 @@ export class SelfGraph {
    * @param since (DateTimeInput): exclusive lower bound, with no offset read as UTC.
    * @param until (DateTimeInput | null): inclusive upper bound, or now.
    * @param options (DiffOptions): entity, to keep only the changes that involve this entity id; limit, the most changes in one page (1 to 1000) in timeline order; cursor, the next_cursor of a previous page of the same window and entity, whose until applies when until is null, and whose since and until replace a relative since or until so every page keeps one window.
-   * @return (GraphDiff): entities created; relations added, revised, retired, certified, and uncertified; preferences added and revised; decisions created and updated; merges and unmerges; source versions added; entities and relations deleted; next_cursor when a later page holds more.
+   * @return (GraphDiff): entities created; relations added, revised, retired, certified, and uncertified; preferences added, revised, and retired; decisions created and updated; merges and unmerges; source versions added; entities and relations deleted; next_cursor when a later page holds more.
    */
   async diff(since: DateTimeInput, until?: DateTimeInput | null, options: DiffOptions = {}): Promise<GraphDiff> {
     checkOptions("diff", options, DIFF_KEYS);

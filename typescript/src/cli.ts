@@ -1961,6 +1961,10 @@ export function buildParser(): Command<[], GlobalOptions> {
               `${mark} preference ${p.id} revision ${p.revision}: ${p.subject_entity} ${p.key} -> ${p.value_entity}`,
             );
         }
+        for (const p of result.preferences_retired)
+          lines.push(
+            `- preference ${p.id}: ${p.subject_entity} ${p.key} -> ${p.value_entity} invalidated_by=${p.invalidated_by ?? "None"}`,
+          );
         for (const [mark, decisions] of [
           ["+", result.decisions_created],
           ["~", result.decisions_updated],
@@ -1979,6 +1983,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             `${result.relations_revised.length} revised, ${result.relations_retired.length} retired, ` +
             `${result.relations_certified.length} certified, ${result.relations_uncertified.length} uncertified, ` +
             `${result.preferences_added.length} preferences added, ${result.preferences_revised.length} revised, ` +
+            `${result.preferences_retired.length} retired, ` +
             `${result.decisions_created.length} decisions created, ${result.decisions_updated.length} updated, ` +
             `${result.entities_merged.length} merges, ${result.entities_unmerged.length} unmerges, ` +
             `${result.source_versions_added.length} source versions added, ` +

@@ -2,7 +2,7 @@
 import json
 import sys
 
-BASELINE = 278
+BASELINE = 277
 
 
 def main() -> int:

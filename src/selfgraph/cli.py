@@ -425,6 +425,10 @@ async def _diff(graph, args):
             f"{mark} preference {p.id} revision {p.revision}: {p.subject_entity} {p.key} -> {p.value_entity}"
             for p in preferences
         ]
+    lines += [
+        f"- preference {p.id}: {p.subject_entity} {p.key} -> {p.value_entity} invalidated_by={p.invalidated_by}"
+        for p in result.preferences_retired
+    ]
     for mark, decisions in (("+", result.decisions_created), ("~", result.decisions_updated)):
         lines += [f"{mark} decision {d.id}: {d.title}" for d in decisions]
     lines += [f"+ merge {m.id}: {m.absorbed_id} into {m.survivor_id}" for m in result.entities_merged]
@@ -439,6 +443,7 @@ async def _diff(graph, args):
         f"{len(result.relations_revised)} revised, {len(result.relations_retired)} retired, "
         f"{len(result.relations_certified)} certified, {len(result.relations_uncertified)} uncertified, "
         f"{len(result.preferences_added)} preferences added, {len(result.preferences_revised)} revised, "
+        f"{len(result.preferences_retired)} retired, "
         f"{len(result.decisions_created)} decisions created, {len(result.decisions_updated)} updated, "
         f"{len(result.entities_merged)} merges, {len(result.entities_unmerged)} unmerges, "
         f"{len(result.source_versions_added)} source versions added, "
