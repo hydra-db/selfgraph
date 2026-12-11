@@ -65,6 +65,34 @@ it("a pool size below one is refused with its field", () => {
   }
 });
 
+it("a statement timeout that is not a positive number of seconds is refused with its field", () => {
+  const cases: [unknown, string][] = [
+    [0, "0"],
+    [-5, "-5"],
+    [true, "True"],
+    ["10", "'10'"],
+    [Number.POSITIVE_INFINITY, "inf"],
+    [Number.NaN, "nan"],
+  ];
+  for (const [statementTimeout, shown] of cases) {
+    const options = { graph: "work", statementTimeout: statementTimeout as number };
+    expect(() => new PgHydraDBStore("postgresql://reader:pw@h/db", options)).toThrow(
+      expect.objectContaining({
+        field: "statement_timeout",
+        message: `statement_timeout must be a positive number of seconds, got ${shown}`,
+      }),
+    );
+  }
+});
+
+it("a statement timeout past the Postgres cap is clamped to it", () => {
+  const stored = [0.0001, 2.5, 3e6, 1e306].map((statementTimeout) => {
+    const store = new PgHydraDBStore("postgresql://reader:pw@h/db", { graph: "work", statementTimeout });
+    return (store as unknown as { timeoutMs: number }).timeoutMs;
+  });
+  expect(stored).toEqual([1, 2500, 2147483647, 2147483647]);
+});
+
 it("a host that accepts the connection but never answers fails initialize at the connect timeout", async () => {
   const silent = createServer(() => {});
   await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
