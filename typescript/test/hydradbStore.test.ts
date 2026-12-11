@@ -1,9 +1,21 @@
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { type GraphStore, HydraDBStore, SelfGraph, StoreError } from "../src/index.js";
+import { type GraphStore, HydraDBStore, SelfGraph, StoreError, TransientError } from "../src/index.js";
 import { independentReads, preferencesAbout } from "../src/ops.js";
 import type { GraphPrimitives } from "../src/protocols.js";
-import { ANN_AT_ACME, forEachStore, SINGLE_EMPLOYER, type StoreSpec, uniqueNs, worksAt } from "./helpers.js";
+import {
+  ANN_AT_ACME,
+  forEachStore,
+  HYDRADB_TOKEN,
+  HYDRADB_URI,
+  SINGLE_EMPLOYER,
+  type StoreSpec,
+  uniqueNs,
+  worksAt,
+} from "./helpers.js";
 
 const props = (ns: string, id: string) => ({ id, ns, name: id });
 
@@ -349,6 +361,84 @@ function suite(spec: StoreSpec) {
       await graph.close();
     }
   });
+  it.runIf(spec.name === "hydradb")("keeps the lease for a write longer than the lease until it ends", async () => {
+    const [first, second] = [spec.make() as HydraDBStore, spec.make() as HydraDBStore];
+    for (const store of [first, second]) (store as unknown as { leaseMs: number }).leaseMs = 300;
+    try {
+      let held!: () => void;
+      const holding = new Promise<void>((r) => {
+        held = r;
+      });
+      let ended = 0;
+      const holder = first.transaction(async () => {
+        held();
+        await new Promise((r) => setTimeout(r, 1000));
+        ended = performance.now();
+      });
+      await holding;
+      let taken = 0;
+      await second.transaction(async () => {
+        taken = performance.now();
+      });
+      await holder;
+      expect(taken).toBeGreaterThan(ended);
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  });
+
+  it.runIf(spec.name === "hydradb")("refuses the remaining writes of a write that lost its lease", async () => {
+    const [store, thief] = [spec.make() as HydraDBStore, spec.make() as HydraDBStore];
+    (store as unknown as { leaseMs: number }).leaseMs = 300;
+    const lease = thief as unknown as {
+      lease(): Promise<{ fence: number }>;
+      setLease(fence: number, holder: string): Promise<boolean>;
+      passLease(token: string, holder: string): Promise<boolean>;
+    };
+    const ns = uniqueNs("lease");
+    try {
+      const write = store.transaction(async (tx) => {
+        await lease.setLease((await lease.lease()).fence + 1, "thief");
+        await new Promise((r) => setTimeout(r, 300));
+        await tx.upsertNode(ns, "Source", "x:late", props(ns, "x:late"));
+      });
+      await expect(write).rejects.toBeInstanceOf(TransientError);
+      await expect(write).rejects.toMatchObject({ code: "write_conflict" });
+      await lease.passLease("thief", "");
+      expect(await store.getNode(ns, "Source", "x:late")).toBeNull();
+    } finally {
+      await store.close();
+      await thief.close();
+    }
+  });
+
+  it.runIf(spec.name === "hydradb")("refuses the writes of a write stalled past its lease", async () => {
+    const store = spec.make() as HydraDBStore;
+    (store as unknown as { leaseMs: number }).leaseMs = 300;
+    const ns = uniqueNs("lease");
+    const index = pathToFileURL(join(import.meta.dirname, "../dist/index.js")).href;
+    const takeOver = `const { HydraDBStore } = await import(${JSON.stringify(index)});
+const other = new HydraDBStore(process.env.SG_HYDRADB_URI, { auth: ["neo4j", process.env.SG_HYDRADB_TOKEN] });
+other.leaseMs = 300;
+await other.transaction((tx) => tx.upsertNode(${JSON.stringify(ns)}, "Source", "x:other", ${JSON.stringify(props(ns, "x:other"))}));
+await other.close();`;
+    try {
+      const write = store.transaction(async (tx) => {
+        const stall = spawnSync(process.execPath, ["--input-type=module", "-e", takeOver], {
+          encoding: "utf8",
+          env: { ...process.env, SG_HYDRADB_URI: HYDRADB_URI, SG_HYDRADB_TOKEN: HYDRADB_TOKEN },
+        });
+        expect(stall.stderr).toBe("");
+        await tx.upsertNode(ns, "Source", "x:late", props(ns, "x:late"));
+      });
+      await expect(write).rejects.toMatchObject({ code: "write_conflict" });
+      expect(await store.getNode(ns, "Source", "x:other")).not.toBeNull();
+      expect(await store.getNode(ns, "Source", "x:late")).toBeNull();
+    } finally {
+      await store.close();
+    }
+  });
 }
 
 await forEachStore("HydraDB write queue", suite);
@@ -483,7 +573,11 @@ describe("parallel reads", () => {
 describe("HydraDB write queue failure", () => {
   it("rejects the transaction without an unhandled rejection when a queued write fails", async () => {
     const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
-    const queue = store as unknown as { exec: (query: string, params?: unknown) => Promise<unknown> };
+    const queue = store as unknown as {
+      exec: (query: string, params?: unknown) => Promise<unknown>;
+      holdWriters: (fn: () => Promise<unknown>) => Promise<unknown>;
+    };
+    queue.holdWriters = (fn) => fn();
     queue.exec = (query) =>
       query.includes("SET n:Source") ? Promise.reject(new StoreError("write failed")) : Promise.resolve({ rows: [] });
     const unhandled: unknown[] = [];

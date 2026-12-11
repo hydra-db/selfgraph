@@ -35,6 +35,19 @@ const onCall = (who: string) => ({
   relations: [{ from_entity: `person:${who.toLowerCase()}`, type: "ON_CALL_FOR", to_entity: "team:payments" }],
 });
 
+const ONE_EMPLOYEE = {
+  entities: [{ name: "Person" }, { name: "Company" }],
+  relations: [{ type: "WORKS_AT", to: { types: ["Company"], max_count: 1 } }],
+};
+
+const joins = (who: string, alias: string) => ({
+  entities: [
+    { type: "Person", name: who },
+    { type: "Company", name: "Acme", aliases: [alias] },
+  ],
+  relations: [{ from_entity: `person:${who.toLowerCase()}`, type: "WORKS_AT", to_entity: "company:acme" }],
+});
+
 await forEachStore("concurrent writers", (spec) => {
   const fresh = freshGraphs(spec, "writers");
   const server = spec.name === "neo4j" || spec.name === "memgraph";
@@ -99,4 +112,28 @@ await forEachStore("concurrent writers", (spec) => {
       await second.close();
     }
   });
+
+  it.runIf(spec.name === "hydradb" || spec.name === "falkordb")(
+    "keeps max_count and merges aliases for writers on two store objects",
+    async () => {
+      const options = { schema: ONE_EMPLOYEE, contradiction: "supersede" } as const;
+      const first = fresh(options);
+      const second = new SelfGraph(spec.make(), { namespace: first.namespace, ...options });
+      try {
+        await first.insert.facts({ entities: [{ type: "Company", name: "Acme" }] });
+        const [a, b] = meeting();
+        await Promise.all([
+          first.insert.facts(joins("Ann", "Acme Inc"), { resolver: a }),
+          second.insert.facts(joins("Bob", "Acme Corp"), { resolver: b }),
+        ]);
+        expect((await first.relations.list({ to_entity: "company:acme" })).items).toHaveLength(1);
+        expect([...((await first.entities.get("company:acme"))?.aliases ?? [])].sort()).toEqual([
+          "Acme Corp",
+          "Acme Inc",
+        ]);
+      } finally {
+        await second.close();
+      }
+    },
+  );
 });

@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes } from "node:crypto";
 
 import { blake2b } from "@noble/hashes/blake2.js";
 import type { Driver, Session } from "neo4j-driver";
 
-import { errorMessage, OTHER_ENGINE_HINT, SelfGraphError, StoreError, TOKEN_HINT } from "../errors.js";
+import { errorMessage, OTHER_ENGINE_HINT, SelfGraphError, StoreError, TOKEN_HINT, TransientError } from "../errors.js";
 import { comparePy, pyJsonDumps, pyRepr, pyStr, utf8 } from "../internal/py.js";
+import { sleep } from "../internal/time.js";
 import { L_ENTITY, L_EVIDENCE, L_MERGE } from "../labels.js";
 import { type CypherResult, SecretStr } from "../models.js";
 import { batches } from "../ops.js";
@@ -53,6 +55,13 @@ const queuing = new AsyncLocalStorage<object>();
 const HANDSHAKE_RETRIES = 50;
 const HANDSHAKE_JITTER_MS = 25;
 const MIN_VERSION = [0, 5, 0] as const;
+const WRITE_LEASE_MS = 10_000;
+const WRITE_WAIT_MS = 5_000;
+const LEASE_READ = "MATCH (n:_SgWriteLock {id: $id}) RETURN n.fence AS fence, n.holder AS holder";
+const LEASE_WRITE =
+  "UNWIND $rows AS row MERGE (n {id: row.id}) SET n:_SgWriteLock, n.fence = row.fence, n.holder = row.holder, " +
+  "n.__hydradb_update_if_newer_by = row.fence";
+const WRITES = /\b(?:CREATE|MERGE|SET|DELETE|REMOVE)\b/;
 const SERVER_VERSION =
   /(?:^| )SlateDBGraph\/(([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$/;
 
@@ -404,9 +413,17 @@ interface QueuedWrite {
 
 const overlap = (a: ReadonlySet<bigint>, b: ReadonlySet<bigint>): boolean => [...a].some((x) => b.has(x));
 
+const LEASE_ID = surrogateKey("", "selfgraph:write-lock");
+
+interface Lease {
+  fence: number;
+  holder: string;
+}
+
 export type HydraDBStoreOptions = BoltStoreOptions;
 
 export class HydraDBStore extends AutoCommitStore implements GraphStore {
+  override readonly isolatesProcesses = true;
   readonly parallelReads = 4;
   readonly queryLabels: readonly string[] = [EDGE];
   readonly relationEdge = EDGE;
@@ -420,6 +437,10 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   private readonly pendingNodes = new Set<string>();
   private failure: unknown = null;
   private draining: Promise<void> | null = null;
+  private readonly leaseMs = WRITE_LEASE_MS;
+  private leaseSeen: { fence: number; holder: string; since: number } | null = null;
+  private leaseLost = false;
+  private leaseUntil: number | null = null;
 
   /**
    * A store for HydraDB over Bolt, using integer surrogate keys and auto-commit writes.
@@ -556,6 +577,107 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Read the database's write lease.
+   *
+   * @return (Lease | null): its fence and holder, or null before any writer took it.
+   */
+  private async lease(): Promise<Lease | null> {
+    const row = (await this.exec(LEASE_READ, { id: LEASE_ID })).rows[0];
+    return row ? { fence: Number(row.fence), holder: String(row.holder ?? "") } : null;
+  }
+
+  /**
+   * Write the lease when fence is newer than the stored one, which HydraDB checks and writes atomically.
+   *
+   * @param fence (number): the stored fence plus one, so only one of several writers that read the same lease wins.
+   * @param holder (string): the new holder's token, or "" to free the lease.
+   * @return (boolean): whether the write won, so holder now holds the lease at fence.
+   */
+  private async setLease(fence: number, holder: string): Promise<boolean> {
+    await this.exec(LEASE_WRITE, { rows: [{ id: LEASE_ID, fence, holder }] });
+    const lease = await this.lease();
+    return lease !== null && lease.fence === fence && lease.holder === holder;
+  }
+
+  /**
+   * Renew or free the lease this write holds, unless another writer has taken it over.
+   *
+   * @param token (string): this write's token.
+   * @param holder (string): the holder to pass it to, token to renew or "" to free it.
+   * @return (boolean): whether the lease was passed on.
+   */
+  private async passLease(token: string, holder: string): Promise<boolean> {
+    const lease = await this.lease();
+    if (lease === null || lease.holder !== token) return false;
+    return this.setLease(lease.fence + 1, holder);
+  }
+
+  /**
+   * Whether a writer may take the lease: nobody holds it, or its holder has not renewed it for a lease term. Each renewal bumps the fence, so an unchanged fence and holder for a whole term on this store's own monotonic clock means the holder died, whatever the writers' wall clocks say.
+   *
+   * @param lease (Lease | null): the lease as read.
+   * @param now (number): this store's monotonic clock in milliseconds.
+   * @return (boolean): whether the lease is free or dead.
+   */
+  private leaseFree(lease: Lease | null, now: number): boolean {
+    if (lease === null || !lease.holder) return true;
+    const seen = this.leaseSeen;
+    if (seen === null || seen.fence !== lease.fence || seen.holder !== lease.holder) {
+      this.leaseSeen = { fence: lease.fence, holder: lease.holder, since: now };
+      return false;
+    }
+    return now - seen.since >= this.leaseMs;
+  }
+
+  /**
+   * Hold the database's write lease for one write, so writers in other processes or store objects wait their turn.
+   *
+   * @param fn (() => Promise<T>): the write.
+   * @return (Promise<T>): its result, once the lease is released.
+   */
+  override async holdWriters<T>(fn: () => Promise<T>): Promise<T> {
+    const token = randomBytes(16).toString("hex");
+    const deadline = performance.now() + WRITE_WAIT_MS;
+    this.leaseLost = false;
+    for (;;) {
+      const started = performance.now();
+      const lease = await this.lease();
+      if (this.leaseFree(lease, performance.now()) && (await this.setLease((lease?.fence ?? 0) + 1, token))) {
+        this.leaseUntil = started + this.leaseMs;
+        break;
+      }
+      if (performance.now() >= deadline) {
+        throw new TransientError(`HydraDB database ${this.database} is locked by another writer`, {
+          code: "write_conflict",
+        });
+      }
+      await sleep(20);
+    }
+    this.leaseSeen = null;
+    let renewing: Promise<unknown> = Promise.resolve();
+    const renew = setInterval(() => {
+      renewing = renewing
+        .then(async () => {
+          if (this.leaseLost) return;
+          const started = performance.now();
+          if (await this.passLease(token, token)) this.leaseUntil = started + this.leaseMs;
+          else this.leaseLost = true;
+        })
+        .catch(() => undefined);
+    }, this.leaseMs / 3);
+    renew.unref();
+    try {
+      return await fn();
+    } finally {
+      clearInterval(renew);
+      await renewing;
+      await this.passLease(token, "").catch(() => undefined);
+      this.leaseLost = false;
+      this.leaseUntil = null;
+    }
+  }
+
+  /**
    * Run one write at a time on this store, running its queued writes before it ends, even when it fails.
    *
    * @param fn ((tx: GraphPrimitives) => Promise<T>): the writes to run.
@@ -592,6 +714,12 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
    */
   private async exec(query: string, params?: Record<string, unknown> | null): Promise<CypherResult> {
     this.requireOpen();
+    const expired = this.leaseUntil !== null && performance.now() >= this.leaseUntil;
+    if ((this.leaseLost || expired) && query !== LEASE_WRITE && WRITES.test(query)) {
+      throw new TransientError(`HydraDB database ${this.database} write lease was taken over by another writer`, {
+        code: "write_conflict",
+      });
+    }
     const boltParams = toBoltParams(params);
     try {
       return await withHandshakeRetry(async () => {
