@@ -428,8 +428,8 @@ await graph.decisions.create(
   retired. They are kept in order and not checked to form a path.
 - `retrieve` collects a decision with or without steps: through a step relation
   it keeps, or through its actor, outcome, or an alternative entity it reaches.
-  A reversed decision is still collected, and its context line says
-  `status reversed`.
+  A reversed decision is still collected, and its context line carries the
+  `[reversed]` header mark.
 - `status` defaults to `"completed"`.
 - The derived id hashes the actor and title. A second `create` with both equal
   raises `ConflictError`, while `insert.facts` and `insert.text` update the

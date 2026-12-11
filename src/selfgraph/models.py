@@ -1215,7 +1215,7 @@ class Subgraph(BaseModel):
 
 
 ContextKind = Literal["passage", "relation", "preference", "decision", "entity"]
-ContextLabel = Literal["certified", "via_hub"]
+ContextLabel = Literal["certified", "via_hub", "reversed"]
 
 
 class ContextEvidence(BaseModel):

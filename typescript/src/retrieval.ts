@@ -1742,11 +1742,10 @@ async function assemble(
 
   for (const d of decisions) {
     const parts = [`Decision: ${d.title}`];
-    if (d.status === "reversed") parts.push("status reversed");
     if (d.outcome_entity) parts.push(`outcome ${nameOf(d.outcome_entity)}`);
     if (d.alternative_entities.length) parts.push(`alternatives ${d.alternative_entities.map(nameOf).join(", ")}`);
     if (d.rationale) parts.push(`rationale ${d.rationale}`);
-    records.push(record("decision", d.id, parts.join("; ")));
+    records.push(record("decision", d.id, parts.join("; "), d.status === "reversed" ? ["reversed"] : []));
   }
 
   const shown = entities.filter((e) => !e.placeholder).sort((a, b) => distOf(a.id) - distOf(b.id));

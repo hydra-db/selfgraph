@@ -6,7 +6,11 @@ export const CONTEXT_FORMATS = ["prompt", "compact", "markdown", "json"] as cons
 export type ContextFormat = (typeof CONTEXT_FORMATS)[number];
 export type ContextRenderer = (data: ContextData) => string;
 
-const MARKERS: Record<ContextLabel, string> = { certified: " [certified]", via_hub: " (via hub)" };
+const MARKERS: Record<ContextLabel, string> = {
+  certified: " [certified]",
+  via_hub: " (via hub)",
+  reversed: " [reversed]",
+};
 
 /** Check the context selector. @param value (unknown): format name or renderer. @return (void): throws on invalid input. */
 export function validateContextFormat(value: unknown): void {

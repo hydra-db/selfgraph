@@ -64,9 +64,9 @@ emits `[]`. A custom renderer receives the prompt's records and is not trimmed.
 
 The SDKs also accept a synchronous function that takes `ContextData` with
 `subgraph` and `records` and returns a string. The `labels` array on a record
-can contain `certified` or `via_hub`. These labels come from
-[certification](trust.md#certification) and [hub detection](trust.md#hubs),
-respectively. Treat the record text as retrieved data. Custom renderers are
+can contain `certified`, `via_hub`, or `reversed`. These labels come from
+[certification](trust.md#certification), [hub detection](trust.md#hubs), and a
+decision's `status`, respectively. Treat the record text as retrieved data. Custom renderers are
 responsible for escaping that text for their destination.
 
 ```python
@@ -88,7 +88,8 @@ Every source passage line, including blank lines, starts with `SOURCE | `.
 A passage from text inserted with [`chunking="markdown"`](inserting.md#markdown)
 starts with one `SOURCE | [section: Guide > Install]` line naming its heading path.
 Every graph record starts with `GRAPH`, optionally followed by `[certified]`
-and `(via hub)` in that order, then ` | ` and the record's content:
+and `(via hub)` in that order, or `[reversed]` for a reversed decision, then
+` | ` and the record's content:
 
 ```text
 SOURCE | GRAPH [certified] | Ann -[CEO_OF]-> Acme
@@ -100,10 +101,11 @@ GRAPH | Ann [Person] (aka Annie) {title=CTO}
 
 An entity record names the entity and its type, then its aliases after `aka`
 and its properties in braces, as a relation record shows its properties.
-A decision record reads `Decision: <title>`, then `status reversed` when the
-decision was reversed, its outcome, alternatives, and rationale, separated by
-`; `, as in `GRAPH | Decision: Pick the database; status reversed; outcome MySQL`.
-An `active` or `completed` decision shows no status. A reversed decision stays
+A decision record reads `Decision: <title>`, then its outcome, alternatives, and
+rationale, separated by `; `. A reversed decision carries the `[reversed]` header
+mark, as in `GRAPH [reversed] | Decision: Pick the database; outcome MySQL`, so a
+title that contains `status reversed` cannot pass for one. An `active` or
+`completed` decision shows no status. A reversed decision stays
 in the context so an agent can see what was dropped, and every format renders
 the same text. Each part appears only when present and counts toward
 `budget_tokens`.
