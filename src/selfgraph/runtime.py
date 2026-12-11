@@ -30,6 +30,7 @@ from ._ops import (
     _whole_floats_as_ints,
     invalidated_note,
     parse_time,
+    read_at,
     require_changes,
 )
 from ._serde import EDGE_TYPES, L_TOMBSTONE, LABELS, PREFERENCE_EDGE_TYPES, json_iso
@@ -375,7 +376,7 @@ async def _cypher_notes(graph: SelfGraph, query: str) -> list[str]:
         return []
     ns = graph.namespace
     entities = await scan_entities(graph.store, ns)
-    relations = await scan_relations(graph.store, ns)
+    relations = await scan_relations(graph.store, ns, await read_at(graph.store, ns))
     edge = getattr(graph.store, "relation_edge", None)
     advice = f"match [r:{edge}] and filter on r.etype"
     physical = {*LABELS, *EDGE_TYPES, *PREFERENCE_EDGE_TYPES, *getattr(graph.store, "query_labels", ())}

@@ -62,7 +62,7 @@ import {
   type Relation,
   type SyncResult,
 } from "./models.js";
-import { invalidatedNote } from "./ops.js";
+import { invalidatedNote, readAt } from "./ops.js";
 import type { GraphStore } from "./protocols.js";
 import { requireResolver } from "./resolution.js";
 import type { PruneOptions } from "./resources/maintenance.js";
@@ -707,7 +707,7 @@ async function cypherNotes(graph: SelfGraph, query: string): Promise<string[]> {
   if (!(labels.length || types.length || literals.length)) return [];
   const ns = graph.namespace;
   const entities = await scanEntities(graph.store, ns);
-  const relations = await scanRelations(graph.store, ns);
+  const relations = await scanRelations(graph.store, ns, await readAt(graph.store, ns));
   const store = graph.store as { queryLabels?: readonly string[]; relationEdge?: string };
   const edge = store.relationEdge;
   const advice = `match [r:${edge}] and filter on r.etype`;

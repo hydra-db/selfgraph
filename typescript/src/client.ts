@@ -517,8 +517,8 @@ export class SelfGraph {
     requireInt("depth", depth);
     if (depth < 1) throw new ValidationError(`depth must be >= 1, got ${depth}`, { field: "depth" });
     const asOf = ops.parseAsOf(options.as_of, options.known_at);
-    const report = await this.graph.read((store, ns) =>
-      checkAnswerable(this.graph, store, ns, question, terms, asOf, depth),
+    const report = await this.graph.read(async (store, ns) =>
+      checkAnswerable(this.graph, store, ns, question, terms, await ops.readAt(store, ns, asOf), depth),
     );
     if (report.missing.length && this.graph.tiers.seeds === "embeddings") report.note = LEXICAL_NOTE;
     return report;
@@ -634,7 +634,13 @@ export class SelfGraph {
       throw new ValidationError("extend needs a graph schema to compare against", { code: "schema_required" });
     }
     return this.graph.read(async (store, ns) =>
-      suggestFromGraph(await scanEntities(store, ns), await scanRelations(store, ns), this.schema, extend, minCount),
+      suggestFromGraph(
+        await scanEntities(store, ns),
+        await scanRelations(store, ns, await ops.readAt(store, ns)),
+        this.schema,
+        extend,
+        minCount,
+      ),
     );
   }
 

@@ -1095,6 +1095,7 @@ async function adjacent(
     ops.relationsAsOf(store, ns, asOf, { from_in: nodes }, true),
     ops.relationsAsOf(store, ns, asOf, { to_in: nodes }, true),
   ]);
+  if (ops.explicit(asOf) === null) return [out, inc];
   const others = [...new Set([...out.map((r) => r.to_entity), ...inc.map((r) => r.from_entity)])];
   const alive = new Set((await ops.nodesById(store, ns, L_ENTITY, others)).keys());
   return [out.filter((r) => alive.has(r.to_entity)), inc.filter((r) => alive.has(r.from_entity))];
@@ -1551,21 +1552,26 @@ async function collectPreferences(
   ns: string,
   entityIds: Iterable<string>,
   valid: Preference[] | null,
+  asOf: ops.AsOf | null = null,
 ): Promise<Preference[]> {
   const order = new Map<string, number>();
   for (const eid of entityIds) order.set(eid, order.size);
   if (!order.size) return [];
   const prefs =
     valid ??
-    (
-      await ops.edgesAt(
-        store,
-        ns,
-        { from_label: L_PROFILE, current_only: true },
-        "from_in",
-        [...order.keys()].map(profileId),
-      )
-    ).map(ops.preferenceOf);
+    ops.withScheduled(
+      (
+        await ops.edgesAt(
+          store,
+          ns,
+          { from_label: L_PROFILE, current_only: true },
+          "from_in",
+          [...order.keys()].map(profileId),
+        )
+      ).map(ops.preferenceOf),
+      asOf,
+      "preference",
+    );
   return prefs
     .filter((p) => order.has(p.subject_entity))
     .sort((a, b) => (order.get(a.subject_entity) ?? 0) - (order.get(b.subject_entity) ?? 0));
@@ -1905,7 +1911,11 @@ export async function retrieve(
   const opts = { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, numbered, rerank };
   const { context_format: format = "prompt" } = options;
   validateContextFormat(format);
-  return flagsPartial(() => graph.read((store, ns) => run(graph, store, ns, query, { ...opts, format })));
+  return flagsPartial(() =>
+    graph.read(async (store, ns) =>
+      run(graph, store, ns, query, { ...opts, asOf: await ops.readAt(store, ns, asOf), format }),
+    ),
+  );
 }
 
 interface RunOptions {
@@ -1974,7 +1984,8 @@ async function run(
   const { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, numbered, rerank, format } =
     opts;
   const { countTokens } = await loadTokenizer();
-  const valid = asOf === null ? null : await ops.preferencesAsOf(store, ns, asOf);
+  const asked = ops.explicit(asOf);
+  const valid = asked === null ? null : await ops.preferencesAsOf(store, ns, asked);
   let seedsScored: [Entity, number][];
   let queryTokens: Set<string>;
   let seeded: string;
@@ -1986,7 +1997,7 @@ async function run(
     seeded = "entity_ids";
   } else {
     queryTokens = tokens(query);
-    [seedsScored, seeded] = await seed(graph, store, ns, query, k, seeds, asOf, valid);
+    [seedsScored, seeded] = await seed(graph, store, ns, query, k, seeds, asked, valid);
   }
   const seedIds = seedsScored.map(([e]) => e.id);
   const known = new Map(seedsScored.map(([e]) => [e.id, e]));
@@ -2007,19 +2018,19 @@ async function run(
   let [, [decisions, stepped], preferences] = await Promise.all([
     load(store, ns, known, dist.keys()),
     collectDecisions(store, ns, new Set(relations.map((r) => r.id)), dist, asOf),
-    collectPreferences(store, ns, dist.keys(), valid),
+    collectPreferences(store, ns, dist.keys(), valid, asOf),
   ]);
   let entities = [...dist.keys()].flatMap((eid) => known.get(eid) ?? []);
-  if (asOf !== null) entities = await ops.entitiesAsOf(store, ns, entities, asOf);
+  if (asked !== null) entities = await ops.entitiesAsOf(store, ns, entities, asked);
 
-  if (asOf !== null && valid !== null && decisions.length) {
+  if (asked !== null && valid !== null && decisions.length) {
     const refs = [...new Set(decisions.flatMap(decisionRefs))].sort(comparePy);
     await load(store, ns, known, refs);
     const visible = await visibleAt(
       store,
       ns,
       refs.flatMap((eid) => known.get(eid) ?? []),
-      asOf,
+      asked,
       valid,
     );
     decisions = decisions.filter((d) => decisionRefs(d).every((r) => visible.has(r)));
@@ -2044,7 +2055,7 @@ async function run(
     const entity = known.get(eid);
     if (!names.has(eid) && entity !== undefined) names.set(eid, displayName(entity));
   }
-  if (asOf !== null) preferences = preferences.filter((p) => names.has(p.subject_entity) && names.has(p.value_entity));
+  if (asked !== null) preferences = preferences.filter((p) => names.has(p.subject_entity) && names.has(p.value_entity));
   const subgraph = { entities, relations, preferences, decisions };
   hubs = new Set([...hubs].filter((h) => dist.has(h)));
   const seedSet = new Set(seedIds);
@@ -2206,17 +2217,19 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
     options.rerank == null
       ? graph.tiers.rerank
       : rerankTier(options.rerank, rerank_embedder, taskCap(llm_tasks.rerank, maxTier));
-  const asOf = ops.parseAsOf(options.as_of, options.known_at);
+  const given = ops.parseAsOf(options.as_of, options.known_at);
   const wanted = kinds ?? KINDS;
   return graph.read(async (store, ns) => {
+    const asOf = await ops.readAt(store, ns, given);
     let hits: SearchHit[] = [];
     let tier = "bm25";
     if (wanted.includes("entity")) {
-      const valid = asOf === null ? null : await ops.preferencesAsOf(store, ns, asOf);
+      const asked = ops.explicit(asOf);
+      const valid = asked === null ? null : await ops.preferencesAsOf(store, ns, asked);
       const key = (etype: string): string => ops.entityTypeKey(etype, (t) => canonicalEntityType(t, graph.schema));
       const keys = types === null ? null : new Set(types.map(key));
       const keep = keys === null ? null : (e: Entity): boolean => keys.has(key(e.type));
-      const [scored, ran, found] = await seed(graph, store, ns, query, k, seeds, asOf, valid, keep, true);
+      const [scored, ran, found] = await seed(graph, store, ns, query, k, seeds, asked, valid, keep, true);
       tier = ran;
       for (const [entity, score] of scored) {
         const [folded, doc] = entityDoc(entity);
@@ -2470,7 +2483,8 @@ async function walk(
     if (truncated) break;
   }
   let entities = [...dist.keys()].map((id) => known.get(id)!);
-  if (asOf !== null) entities = await ops.entitiesAsOf(store, ns, entities, asOf);
+  const asked = ops.explicit(asOf);
+  if (asked !== null) entities = await ops.entitiesAsOf(store, ns, entities, asked);
   return { entities, dist, walked, via, truncated };
 }
 
@@ -2497,9 +2511,10 @@ export async function listNeighbors(
   const limit = options.limit ?? NEIGHBORS_DEFAULTS.limit;
   requireInt("limit", limit);
   if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
-  const asOf = ops.parseAsOf(options.as_of, options.known_at);
+  const given = ops.parseAsOf(options.as_of, options.known_at);
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
+      const asOf = await ops.readAt(store, ns, given);
       const start = await endpoint(store, ns, eid);
       const { entities, dist, walked, truncated } = await walk(store, ns, start, depth, direction, types, limit, asOf);
       const [first, ...rest] = entities;
@@ -2564,9 +2579,10 @@ export async function codeImpact(
   const limit = options.limit ?? IMPACT_DEFAULTS.limit;
   requireInt("limit", limit);
   if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
-  const asOf = ops.parseAsOf(options.as_of, options.known_at);
+  const given = ops.parseAsOf(options.as_of, options.known_at);
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
+      const asOf = await ops.readAt(store, ns, given);
       const start = await endpoint(store, ns, eid);
       const bridge: Bridge | null = types.has("CONSTRUCTS") ? ["CONTAINS", constructs] : null;
       const { entities, dist, via, truncated } = await walk(
@@ -2722,9 +2738,10 @@ export async function findPath(
   const direction = options.direction ?? PATH_DEFAULTS.direction;
   await graph.ensureReady();
   const types = followed(direction, options.types ?? null, graph.schema);
-  const asOf = ops.parseAsOf(options.as_of, options.known_at);
+  const given = ops.parseAsOf(options.as_of, options.known_at);
   return flagsPartial<PathResult>(() =>
     graph.read(async (store, ns) => {
+      const asOf = await ops.readAt(store, ns, given);
       const start = await endpoint(store, ns, source);
       const end = await endpoint(store, ns, target);
       const path = await shortest(store, ns, start.id, end.id, maxDepth, direction, types, asOf);
@@ -2739,7 +2756,8 @@ export async function findPath(
         (path ?? []).map(([, , eid]) => eid),
       );
       let entities = [...known.values()];
-      if (asOf !== null) entities = await ops.entitiesAsOf(store, ns, entities, asOf);
+      const asked = ops.explicit(asOf);
+      if (asked !== null) entities = await ops.entitiesAsOf(store, ns, entities, asked);
       const found = new Map(entities.map((e) => [e.id, e]));
       return {
         start: found.get(start.id)!,
@@ -3075,13 +3093,14 @@ export async function checkAnswerable(
   asOf: ops.AsOf | null,
   depth: number,
 ): Promise<AnswerabilityReport> {
-  const seeded = asOf === null && store.seedCandidates !== undefined;
+  const asked = ops.explicit(asOf);
+  const seeded = asked === null && store.seedCandidates !== undefined;
   let entities: Entity[];
   let relations: Relation[] = [];
   if (seeded) {
     const [found] = await seed(graph, store, ns, [question, ...(terms ?? [])].join(" "), MAX_POOL, "bm25", null, null);
     const seedIds = found.map(([e]) => e.id);
-    const [dist, walked] = await traverse(store, ns, seedIds, "bfs", depth, MAX_POOL, MAX_POOL);
+    const [dist, walked] = await traverse(store, ns, seedIds, "bfs", depth, MAX_POOL, MAX_POOL, asOf);
     relations = walked;
     const known = new Map(found.map(([e]) => [e.id, e]));
     await load(store, ns, known, dist.keys());
@@ -3089,14 +3108,12 @@ export async function checkAnswerable(
   } else {
     entities = await scanEntities(store, ns);
   }
-  let preferences: Preference[];
-  if (asOf === null) {
-    if (!seeded) relations = await scanRelations(store, ns);
-    preferences = await ops.scan((skip, limit) => ops.listPreferences(store, ns, { skip, limit }));
+  const preferences = await ops.preferencesAsOf(store, ns, asOf);
+  if (asked === null) {
+    if (!seeded) relations = await scanRelations(store, ns, asOf);
   } else {
-    relations = await ops.relationsAsOf(store, ns, asOf, {});
-    preferences = await ops.preferencesAsOf(store, ns, asOf);
-    const visible = await visibleAt(store, ns, entities, asOf, preferences);
+    relations = await ops.relationsAsOf(store, ns, asked, {});
+    const visible = await visibleAt(store, ns, entities, asked, preferences);
     entities = entities.filter((e) => visible.has(e.id));
   }
   const keys = [...entities, ...relations].flatMap((item) => Object.keys(item.properties));

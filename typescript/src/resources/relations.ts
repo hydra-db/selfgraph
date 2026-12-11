@@ -132,11 +132,11 @@ export class Relations extends Resource {
    * Fetch the current version of a relation.
    *
    * @param id (string): the relation id.
-   * @return (Relation | null): the current version, or null when the id is unknown or a contradiction retired it; versions and list({ include_invalidated: true }) still return a retired relation.
+   * @return (Relation | null): the current version, or null when the id is unknown, a contradiction retired it, or it is scheduled for later; versions and list({ include_invalidated: true }) still return a retired relation.
    */
   async get(id: string): Promise<Relation | null> {
     ops.validateOwnId("relation", id);
-    return this.graph.read((store, ns) => ops.getRelationCurrent(store, ns, id));
+    return this.graph.read(async (store, ns) => ops.getRelationCurrent(store, ns, id, await ops.readAt(store, ns)));
   }
 
   /**
@@ -159,12 +159,13 @@ export class Relations extends Resource {
       canonicalId(options.to_entity ?? null),
       options.include_invalidated ?? false,
     ];
-    return this.pageById("relation", options, scope, (store, ns, window) =>
+    return this.pageById("relation", options, scope, async (store, ns, window) =>
       ops.listRelations(store, ns, {
         from_entity: options.from_entity,
         type: rtype,
         to_entity: options.to_entity,
         include_invalidated: options.include_invalidated,
+        at: await ops.readAt(store, ns),
         ...window,
       }),
     );

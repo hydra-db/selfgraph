@@ -39,6 +39,7 @@ L_EMBEDDING = "EntityEmbedding"
 L_SCHEMA = "GraphSchema"
 L_EDGE_KEY = "EdgeKey"
 L_WRITE_GENERATION = "WriteGeneration"
+L_SCHEDULE = "GraphSchedule"
 ABOUT_DROPPED = "about_dropped"
 
 R_HAS_PROFILE = "HAS_PROFILE"
@@ -69,6 +70,7 @@ LABELS = (
     L_SCHEMA,
     L_EDGE_KEY,
     L_WRITE_GENERATION,
+    L_SCHEDULE,
 )
 EDGE_TYPES = frozenset(
     {

@@ -147,14 +147,24 @@ export async function scanLiveMerges(runner: GraphPrimitives, ns: string): Promi
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
+ * @param at (AsOf | null): read the versions valid at this time (see readAt) instead of the current ones.
  * @return (Relation[]): the current relations in id order.
  */
-export async function scanRelations(runner: GraphPrimitives, ns: string): Promise<Relation[]> {
-  if (!runner.iterEdges) return ops.scan((skip, limit) => ops.listRelations(runner, ns, { skip, limit }));
+export async function scanRelations(
+  runner: GraphPrimitives,
+  ns: string,
+  at: ops.AsOf | null = null,
+): Promise<Relation[]> {
+  const asked = ops.explicit(at);
+  if (asked !== null) return ops.relationsAsOf(runner, ns, asked, {});
+  if (!runner.iterEdges) {
+    const rows = await ops.scan((skip, limit) => ops.listRelations(runner, ns, { skip, limit }));
+    return ops.withScheduled(rows, at, "relation");
+  }
   const out: Relation[] = [];
   const pages = runner.iterEdges(ns, { from_label: L_ENTITY, to_label: L_ENTITY, current_only: true });
   for await (const edges of pages) out.push(...edges.map(ops.relationOf));
-  return out;
+  return ops.withScheduled(out, at, "relation");
 }
 
 /**
@@ -368,6 +378,22 @@ async function currentTouching(
 }
 
 /**
+ * List the subject, value, and about entities of each preference version that takes effect or ends after a time.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param at (Date): the time.
+ * @return (Set<string>): the entity ids.
+ */
+export async function scheduledStanceEntities(runner: GraphPrimitives, ns: string, at: Date): Promise<Set<string>> {
+  const scheduled = await ops.scheduledVersions(runner, ns, at);
+  const stances = [...(scheduled?.values() ?? [])].flat().filter((p) => "stance" in p && ops.pending(p, at));
+  return new Set(
+    (stances as Preference[]).flatMap((p) => [p.subject_entity, p.value_entity, p.about_entity ?? ""]).filter(Boolean),
+  );
+}
+
+/**
  * Read every relation version, current or retired, that starts or ends at some entities.
  *
  * @param runner (GraphPrimitives): the graph runner.
@@ -500,7 +526,7 @@ export async function referencedEntities(
 /**
  * Pick the versions of one relation that left the graph before a time.
  *
- * A relation whose newest version a contradiction retired before the time loses every version. Otherwise each older version goes when the version after it was written before the time, so the newest one always stays.
+ * A relation whose newest version a contradiction retired, with the retirement written and in effect, before the time loses every version. Otherwise each older version goes when the version after it was written and took effect before the time, so the newest one always stays and a scheduled version never removes the one it displaces.
  *
  * @param edges (readonly EdgeRow[]): every version of the relation.
  * @param before (Date): the cutoff.
@@ -509,10 +535,13 @@ export async function referencedEntities(
 function retiredVersions(edges: readonly EdgeRow[], before: Date): EdgeRow[] {
   const sorted = [...edges].sort((a, b) => ops.revisionOf(a) - ops.revisionOf(b));
   const newest = ops.relationOf(sorted[sorted.length - 1]!);
-  const ended = newest.invalidated_known_at ?? newest.invalidated_at;
+  const ended = [newest.invalidated_known_at, newest.invalidated_at];
   const cutoff = before.getTime();
-  if (!newest.is_current && ended !== null && ended.getTime() < cutoff) return sorted;
-  return sorted.filter((_, i) => i + 1 < sorted.length && ops.relationOf(sorted[i + 1]!).created_at.getTime() < cutoff);
+  if (!newest.is_current && ended.some((t) => t !== null) && latest(ended).getTime() < cutoff) return sorted;
+  const later = sorted.slice(1).map(ops.relationOf);
+  return sorted.filter(
+    (_, i) => i < later.length && latest([later[i]!.created_at, later[i]!.event_time]).getTime() < cutoff,
+  );
 }
 
 /**
@@ -728,6 +757,11 @@ async function moveRelations(
   const moved = relationIds(edges, ends, rtype);
   const rows = movedRows(edges, ends, rtype, moved);
   ops.precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
+  await ops.schedule(
+    runner,
+    ns,
+    rows.map(([, , , props]) => props),
+  );
   await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
   await ops.repointRetired(runner, ns, edges, moved);
   await moveEvidence(runner, ns, moved);
@@ -901,6 +935,11 @@ async function retype(
     const props = { ...p, id: pids.get(p.id)!, subject_entity: subject, about_entity: swap(p.about_entity ?? null) };
     return [e.type, profileId(subject), value, props];
   });
+  await ops.schedule(
+    runner,
+    ns,
+    links.map(([, , , props]) => props),
+  );
   await runner.createEdges(ns, L_PROFILE, L_ENTITY, links);
   const dids = await moveTraces(runner, ns, tids, swap, rids);
   const merges = await ops.nodesWhere(runner, ns, L_MERGE, "survivor_id", eids);
@@ -1208,9 +1247,10 @@ export async function inspect(
   ns: string,
   schema: ParsedSchema | null,
 ): Promise<[ReadinessCounts, LintIssue[]]> {
+  const at = await ops.readAt(runner, ns);
   const entities = await scanEntities(runner, ns);
-  const relations = await scanRelations(runner, ns);
-  const preferences = await ops.scan((skip, limit) => ops.listPreferences(runner, ns, { skip, limit }));
+  const relations = await scanRelations(runner, ns, at);
+  const preferences = await ops.preferencesAsOf(runner, ns, at);
   const decisions = await ops.scan((skip, limit) => ops.listTraces(runner, ns, { skip, limit }));
   const sources = await ops.scan(ops.nodeListing(runner, ns, L_SOURCE, {}));
   const versions = await ops.scan(ops.nodeListing(runner, ns, L_SOURCE_VERSION, {}));

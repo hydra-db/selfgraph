@@ -137,23 +137,25 @@ class Maintenance(Resource):
         current relation, current preference, decision, live merge record, or evidence record references, and no
         relation directly. retired_before also compacts history on its own: a relation a contradiction retired before
         that time is deleted with every version, and every other relation loses each older version whose successor was
-        written before it, keeping its newest version. With orphaned and retired_before, a relation version retired at
-        or after that time keeps both its endpoints, so an orphan prune never takes history the compaction keeps. An
-        item never scored by decay has no relevance and never matches min_relevance. With older_than, a relation
-        version, current or retired, whose latest timestamp is not before it keeps both its endpoints, so a newer
-        relation is never removed through an old entity; this covers relations only, and newer preferences and decisions
-        still go with their old entities. types narrows the entities to these entity types and relation_types the
-        relations to these relation types; neither is a criterion on its own. Given only one of them, the other kind is
-        not matched directly, so types alone removes no relation except those of a removed entity, and relation_types
-        alone removes no entity. Removal goes through the normal deletes, so a removed entity takes its relations,
-        evidence, preferences, and decisions with it; those cascaded relations, current or retired, are listed too.
-        Without retired_before only current relations are matched: a relation a contradiction invalidated stays as
-        history unless its entity is removed. Removal runs in batches of up to 1000 ids per transaction. A certified
-        relation, and each entity it connects, is kept and listed in certified unless include_certified is set.
-        merge_ids lists the live merge records a removed entity takes with it, whose unmerge is then lost. With
-        max_delete, an applied prune whose plan removes more entities and relations than that fails with delete_limit
-        before it deletes anything; it counts the planned entities and relations, not cascaded preference versions,
-        decisions, or evidence.
+        written and took effect before it, keeping its newest version. With orphaned and retired_before, a relation
+        version retired at or after that time keeps both its endpoints, so an orphan prune never takes history the
+        compaction keeps. An item never scored by decay has no relevance and never matches min_relevance. With
+        older_than, a relation version, current or retired, whose latest timestamp is not before it keeps both its
+        endpoints, so a newer relation is never removed through an old entity; this covers relations only, and newer
+        preferences and decisions still go with their old entities. types narrows the entities to these entity types
+        and relation_types the relations to these relation types; neither is a criterion on its own. Given only one of
+        them, the other kind is not matched directly, so types alone removes no relation except those of a removed
+        entity, and relation_types alone removes no entity. Removal goes through the normal deletes, so a removed
+        entity takes its relations, evidence, preferences, and decisions with it; those cascaded relations, current or
+        retired, are listed too. Without retired_before only current relations are matched: a relation a contradiction
+        invalidated stays as history unless its entity is removed. Removal runs in batches of up to 1000 ids per
+        transaction. A certified relation, and each entity it connects, is kept and listed in certified unless
+        include_certified is set. merge_ids lists the live merge records a removed entity takes with it, whose unmerge
+        is then lost. With max_delete, an applied prune whose plan removes more entities and relations than that fails
+        with delete_limit before it deletes anything; it counts the planned entities and relations, not cascaded
+        preference versions, decisions, or evidence. A relation version that takes effect or is retired later than now
+        is never removed and keeps both its endpoints, so a scheduled relation and the one it displaces stay; such a
+        preference version keeps its subject, value, and about entities.
 
         @param min_relevance (float | None): remove items whose relevance is below this.
         @param older_than (date | str | None): remove items whose latest timestamp is before this; at most one
@@ -235,10 +237,15 @@ class Maintenance(Resource):
         def entity_matches(e: Entity) -> bool:
             return matches(e.relevance, (e.created_at, e.updated_at), type_key(e.type), entity_types)
 
+        at = _now()
+
         def relation_matches(r: Relation) -> bool:
-            return not orphaned and matches(r.relevance, (r.created_at, r.event_time), r.type, rel_types)
+            stamps = (r.created_at, r.event_time)
+            return not orphaned and not _ops.pending(r, at) and matches(r.relevance, stamps, r.type, rel_types)
 
         def holds(r: Relation) -> bool:
+            if _ops.pending(r, at):
+                return True
             if cutoff is not None and _m.epoch_ms(_m.latest((r.created_at, r.event_time))) >= _m.epoch_ms(cutoff):
                 return True
             ended = r.invalidated_known_at or r.invalidated_at
@@ -255,7 +262,8 @@ class Maintenance(Resource):
         kept = {r.id for r in certified}
         touching = await _m.versions_touching(reader, ns, sorted(hit))
         holding = [*certified, *filter(holds, touching)]
-        doomed = sorted(hit - {eid for r in holding for eid in (r.from_entity, r.to_entity)})
+        held = await _m.scheduled_stance_entities(reader, ns, at)
+        doomed = sorted(hit - held - {eid for r in holding for eid in (r.from_entity, r.to_entity)})
         gone = set(doomed)
         cascaded = _m.taken_by(touching, doomed)
         direct = sorted(r.id for r in relations if r.id in hit_rels and r.id not in cascaded and r.id not in kept)

@@ -27,7 +27,7 @@ def facts():
                 "from_entity": f"function:{a}",
                 "type": t,
                 "to_entity": f"function:{b}",
-                "event_time": "2031-01-01" if (a, b) == ("a", "c") else "2020-01-01",
+                "event_time": "2026-01-01" if (a, b) == ("a", "c") else "2020-01-01",
             }
             for a, b, t in CALLS
         ],

@@ -108,7 +108,7 @@ export class Preferences extends Resource {
 
   async get(id: string): Promise<Preference | null> {
     ops.validateOwnId("preference", id);
-    return this.graph.read((store, ns) => ops.getPreference(store, ns, id));
+    return this.graph.read(async (store, ns) => ops.getPreference(store, ns, id, await ops.readAt(store, ns)));
   }
 
   /**
@@ -132,11 +132,12 @@ export class Preferences extends Resource {
         typeof opts.key === "string" ? preferenceKey(opts.key) : (opts.key ?? null),
         opts.stance ?? null,
       ],
-      (store, ns, window) =>
+      async (store, ns, window) =>
         ops.listPreferences(store, ns, {
           subject_entity: subject,
           key: opts.key,
           stance: opts.stance ?? null,
+          at: await ops.readAt(store, ns),
           ...window,
         }),
     );
