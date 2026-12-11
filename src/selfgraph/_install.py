@@ -40,6 +40,7 @@ _MEMORY = "references/memory.md"
 _READ_ONLY_MEMORY = "references/memory-read-only.md"
 _WRITE_MEMORY = "references/memory-write.md"
 _SECRETS = ("auth", "llm_api_key")
+_CONNECTION_ENV = ("SELFGRAPH_URI", "SELFGRAPH_AUTH", "SELFGRAPH_DATABASE")
 _TOML_TABLE = ("mcp_servers", _SERVER)
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _HOOKS = ("post-commit", "post-merge", "post-checkout")
@@ -500,7 +501,7 @@ def _merge(text: str | None, key: str, entry: Mapping[str, Any] | None, shown: s
 
     @param text (str | None): the file's text, or None when it does not exist.
     @param key (str): the object that holds the servers, such as mcpServers.
-    @param entry (Mapping[str, Any] | None): the server entry, or None to remove it.
+    @param entry (Mapping[str, Any] | None): the server entry, or None to remove it; a None env value drops it.
     @param shown (str): the file as shown to the user.
     @param drop (bool): return None instead of the emptied text when nothing else is left.
     @return (str | None): the new text, the old one when nothing changes, or None when nothing else is left.
@@ -529,9 +530,11 @@ def _merge(text: str | None, key: str, entry: Mapping[str, Any] | None, shown: s
         if not isinstance(previous, dict) or not isinstance(previous.get("env", {}), dict):
             raise ValidationError(f"cannot update {shown!r}: selfgraph and its env must be objects")
         merged = {**previous, **entry}
-        env = {**previous.get("env", {}), **entry.get("env", {})}
+        env = {k: v for k, v in {**previous.get("env", {}), **entry.get("env", {})}.items() if v is not None}
         if env:
             merged["env"] = env
+        else:
+            merged.pop("env", None)
         data[key] = {**(servers or {}), _SERVER: merged}
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
@@ -548,9 +551,9 @@ def _toml_block(entry: Mapping[str, Any]) -> str:
     """
     args = ", ".join(_toml_string(a) for a in entry["args"])
     lines = [f"[{'.'.join(_TOML_TABLE)}]", f"command = {_toml_string(entry['command'])}", f"args = [{args}]"]
-    if entry.get("env"):
+    if any(value is not None for value in entry.get("env", {}).values()):
         lines += ["", f"[{'.'.join(_TOML_TABLE)}.env]"]
-        lines += [f"{name} = {_toml_string(value)}" for name, value in entry["env"].items()]
+        lines += [f"{name} = {_toml_string(value)}" for name, value in entry["env"].items() if value is not None]
     return "\n".join(lines) + "\n"
 
 
@@ -700,7 +703,8 @@ def _merge_toml(text: str | None, entry: Mapping[str, Any] | None, shown: str, d
     """Set or remove the [mcp_servers.selfgraph] table and its subtables, leaving the rest of the file as it is.
 
     @param text (str | None): the file's text, or None when it does not exist.
-    @param entry (Mapping[str, Any] | None): the command, args, and optional env, or None to remove the table.
+    @param entry (Mapping[str, Any] | None): the command, args, and optional env, or None to remove the table; a None
+        env value drops that variable.
     @param shown (str): the file as shown to the user.
     @param drop (bool): return None instead of the emptied text when nothing else is left.
     @return (str | None): the new text, the old one when nothing changes, or None when nothing else is left.
@@ -772,6 +776,21 @@ def _merge_toml(text: str | None, entry: Mapping[str, Any] | None, shown: str, d
             out.append(line)
     merged = "".join(out)
     return None if drop and block is None and not merged.strip() else merged
+
+
+def _merge_entry(
+    text: str | None, key: str | None, entry: Mapping[str, Any] | None, shown: str, drop: bool
+) -> str | None:
+    """Merge or remove the selfgraph server in a JSON config, or a TOML one when key is None.
+
+    @param text (str | None): the file's text, or None when it does not exist.
+    @param key (str | None): the object that holds the servers, or None for a TOML file.
+    @param entry (Mapping[str, Any] | None): the server entry, or None to remove it.
+    @param shown (str): the file as shown to the user.
+    @param drop (bool): return None instead of the emptied text when nothing else is left.
+    @return (str | None): the new text, the old one when nothing changes, or None when nothing else is left.
+    """
+    return _merge(text, key, entry, shown, drop) if key else _merge_toml(text, entry, shown, drop)
 
 
 def _read(path: Path, shown: str) -> str | None:
@@ -887,7 +906,16 @@ def plan_install(
             elif rel != _SKILL:
                 if entry is not None:
                     entry["args"] = [*args, *_profile_flags(_previous_args(old, agent.key, shown), tools, read_only)]
-                new = _merge(old, agent.key, entry, shown, drop) if agent.key else _merge_toml(old, entry, shown, drop)
+                new = _merge_entry(old, agent.key, entry, shown, drop)
+                moved = (
+                    new is not None
+                    and old
+                    and old.strip()
+                    and _entry_store(new, agent.key) != _entry_store(old, agent.key)
+                )
+                if entry is not None and moved:
+                    entry["env"] = {**dict.fromkeys(_CONNECTION_ENV), **entry.get("env", {})}
+                    new = _merge_entry(old, agent.key, entry, shown, drop)
                 if entry is not None and new is not None:
                     store = _entry_store(new, agent.key)
                     memory = _entry_memory(new, agent.key)
