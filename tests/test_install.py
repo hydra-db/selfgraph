@@ -533,6 +533,38 @@ def test_install_keeps_the_code_of_an_error_the_store_raises_on_read(capsys, dir
     )
 
 
+@pytest.mark.parametrize(
+    "env,code_name",
+    [
+        ({"SELFGRAPH_STORE": "sqltie"}, "invalid_setting"),
+        (
+            {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": "graph.sqlite", "SELFGRAPH_READ_ONLY": "maybe"},
+            "invalid_setting",
+        ),
+    ],
+)
+def test_install_rejects_a_kept_entry_whose_settings_the_server_rejects(capsys, dirs, monkeypatch, env, code_name):
+    project, _ = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    (project / "graph.sqlite").write_bytes(b"")
+    (project / ".cursor").mkdir()
+    (project / ".cursor/mcp.json").write_text(_entry(env=env))
+    before = snapshot(project)
+    code, out, err = install(capsys, "cursor")
+    assert (code != 0, out) == (True, [])
+    assert err[0].startswith(f"error[{code_name}]: nothing was installed: the MCP server cannot open its ")
+    assert snapshot(project) == before
+
+
+def test_install_creates_the_store_in_an_empty_placeholder_file(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    (project / "graph.sqlite").write_bytes(b"")
+    code, out, err = install(capsys, "claude", "--store", "sqlite", "--uri", "graph.sqlite")
+    assert (code, out[-1], err) == (0, "Restart or reload the agent to pick up the change.", [])
+    assert (project / "graph.sqlite").stat().st_size > 0
+
+
 def test_install_opens_an_existing_store_file_read_only(capsys, dirs, monkeypatch):
     project, _ = dirs
     monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)

@@ -2098,9 +2098,16 @@ def server_settings(entry: Mapping[str, str]) -> GraphSettings:
     """The store settings an installed server starts with, from its entry alone: no credential and no LLM.
 
     @param entry (Mapping[str, str]): the entry's settings, from its env and args.
-    @return (GraphSettings): the store, uri, and read_only settings, with every other setting unset.
+    @return (GraphSettings): the store, uri, database, namespace, and read_only settings, with every other one unset.
     """
-    return GraphSettings(store=entry.get("store"), uri=entry.get("uri"), read_only=entry.get("read_only"))
+    namespace = entry.get("namespace")
+    return GraphSettings(
+        store=entry.get("store"),
+        uri=entry.get("uri"),
+        database=entry.get("database"),
+        namespace="default" if namespace is None else namespace,
+        read_only=entry.get("read_only"),
+    )
 
 
 def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
@@ -2115,9 +2122,13 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
         store another process holds, such as the server install set up before, passes.
     """
     kind = store_kind(settings)
+    head = f"nothing was installed: the MCP server cannot open its {kind} store"
+    try:
+        settings = check_settings(settings)
+    except SelfGraphError as exc:
+        raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
     if kind not in _CHECKED_STORES:
         return
-    head = f"nothing was installed: the MCP server cannot open its {kind} store"
     here = os.getcwd()
     if cwd is not None:
         try:
@@ -2126,9 +2137,9 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
             raise StoreError(f"{head}: its cwd {cwd!r} is not a folder", code="store_unreachable", field="cwd") from exc
     try:
         path = os.path.expanduser(settings.uri or _default_store_path(kind))
-        if path != ":memory:" and os.path.exists(path):
+        if path != ":memory:" and os.path.exists(path) and (os.path.isdir(path) or os.path.getsize(path) > 0):
             settings = dataclasses.replace(settings, read_only=True)
-        asyncio.run(_open_and_read(check_settings(settings)))
+        asyncio.run(_open_and_read(settings))
     except SelfGraphError as exc:
         if exc.code == "store_locked":
             return
