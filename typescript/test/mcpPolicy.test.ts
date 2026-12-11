@@ -28,12 +28,13 @@ afterAll(close);
  *
  * @param tools (string | null): the tools setting.
  * @param readOnly (boolean): whether the server is read-only.
+ * @param over (Record<string, unknown>): settings that replace the defaults, such as namespace or schema.
  * @return (Promise<{ call: (name: string, args: Record<string, unknown>) => Promise<[boolean, Record<string, unknown>]>; destructive: () => Promise<Record<string, unknown>>; tools: () => Promise<Record<string, unknown>[]>; close: () => Promise<void> }>): the client helpers.
  */
-async function connect(tools: string | null, readOnly = false) {
+async function connect(tools: string | null, readOnly = false, over: Record<string, unknown> = {}) {
   const namespace = `policy-${randomUUID().slice(0, 12)}`;
   const settings = { store: "kuzu", uri, namespace, tools, read_only: readOnly, schema: SCHEMA, schema_mode: "strict" };
-  await configure({ ...DEFAULT_SETTINGS, ...settings });
+  await configure({ ...DEFAULT_SETTINGS, ...settings, ...over });
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
   const server = await buildServer();
@@ -121,6 +122,70 @@ describe("MCP write policy", () => {
     } finally {
       await admin.close();
     }
+  });
+
+  it("refuses contradiction arguments that retire other writers' relations in the core profile", async () => {
+    const capped = { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] };
+    const acme = { entities: PEOPLE, relations: [WORKS_AT] };
+    const globex = {
+      entities: [{ id: "company:globex", name: "Globex", type: "Company" }],
+      relations: [{ ...WORKS_AT, to_entity: "company:globex" }],
+    };
+    const stronger = (mode: string) =>
+      `contradiction '${mode}' is stronger than the server's 'warn' and can retire relations other writers stated`;
+    const enforced =
+      "schema sets a max_count that contradiction 'supersede' enforces by retiring relations other writers stated";
+    const plain = { schema: null, schema_mode: null };
+    const retired = async (namespace: string) => {
+      const write = await connect("write", false, { ...plain, namespace });
+      try {
+        const [, body] = await write.call("list_relations", { include_invalidated: true });
+        const items = body.items as { to_entity: string; invalidated_at?: string | null }[];
+        return items.filter((r) => r.invalidated_at != null).map((r) => r.to_entity);
+      } finally {
+        await write.close();
+      }
+    };
+    const namespace = `policy-${randomUUID().slice(0, 12)}`;
+    const core = await connect(null, false, { ...plain, namespace });
+    try {
+      expect((await core.call("insert_facts", { facts: acme }))[0]).toBe(false);
+      const refused: [Record<string, unknown>, string, string][] = [
+        [{ contradiction: "supersede", schema: capped }, "contradiction", stronger("supersede")],
+        [{ contradiction: "llm" }, "contradiction", stronger("llm")],
+      ];
+      for (const [args, field, reason] of refused) {
+        const [isError, body] = await core.call("insert_facts", { facts: globex, ...args });
+        expect(isError).toBe(true);
+        expect(body).toMatchObject({ code: "profile_required", field });
+        expect(body.error).toBe(reason + needs("write", "core"));
+      }
+      expect((await core.call("insert_facts", { facts: globex, contradiction: "off", schema: capped }))[0]).toBe(false);
+    } finally {
+      await core.close();
+    }
+    expect(await retired(namespace)).toEqual([]);
+    const superseding = await connect(null, false, { ...plain, contradiction: "supersede" });
+    try {
+      expect((await superseding.call("insert_facts", { facts: acme, contradiction: "supersede" }))[0]).toBe(false);
+      const [isError, body] = await superseding.call("insert_text", { text: "x", facts: globex, schema: capped });
+      expect(isError).toBe(true);
+      expect(body).toMatchObject({ code: "profile_required", field: "schema" });
+      expect(body.error).toBe(enforced + needs("write", "core"));
+      expect((await superseding.call("insert_facts", { facts: globex, schema: SCHEMA }))[0]).toBe(false);
+    } finally {
+      await superseding.close();
+    }
+    const other = `policy-${randomUUID().slice(0, 12)}`;
+    const write = await connect("write", false, { ...plain, namespace: other });
+    try {
+      expect((await write.call("insert_facts", { facts: acme }))[0]).toBe(false);
+      const args = { facts: globex, contradiction: "supersede", schema: capped };
+      expect((await write.call("insert_facts", args))[0]).toBe(false);
+    } finally {
+      await write.close();
+    }
+    expect(await retired(other)).toEqual(["company:acme"]);
   });
 
   it("install memory names only tools and arguments the installed server serves", async () => {
