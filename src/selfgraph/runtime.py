@@ -32,7 +32,8 @@ from ._ops import (
     parse_time,
     require_changes,
 )
-from ._serde import EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES, json_iso
+from ._serde import EDGE_TYPES, L_TOMBSTONE, LABELS, PREFERENCE_EDGE_TYPES, json_iso
+from ._snapshot import holds_rows
 from ._unicode import casefold
 from .client import SelfGraph
 from .code._files import ignore_rules, outer_rules
@@ -117,7 +118,7 @@ __all__ = [
     "cypher_names",
     "checked_cypher",
     "namespace_listing",
-    "migrate_kuzu",
+    "migrate_graph",
 ]
 
 _log = logging.getLogger("selfgraph")
@@ -743,20 +744,94 @@ def _remove_sqlite(path: str, suffixes: tuple[str, ...] = ("", "-wal", "-shm")) 
             os.remove(path + suffix)
 
 
-async def migrate_kuzu(source: str | None = None, target: str | None = None) -> dict[str, Any]:
-    """Copy every namespace of a Kuzu file, history included, into an empty SQLite file through snapshots.
+def _is_sqlite(path: str) -> bool:
+    """Whether a path is a SQLite database file, by its header.
 
-    @param source (str | None): the Kuzu file, default this project's.
-    @param target (str | None): the SQLite file, default this project's.
-    @return (dict[str, Any]): the two paths and the nodes and edges written per namespace.
+    @param path (str): the file or folder.
+    @return (bool): True for a SQLite file.
     """
+    try:
+        with open(path, "rb") as head:
+            return head.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        if os.path.isdir(path):
+            return False
+        raise
+
+
+async def _copy_graph(source: GraphStore, target: GraphStore, to: str, hint: str) -> list[dict[str, Any]]:
+    """Copy every namespace of one store, history included, into another that holds none, through snapshots.
+
+    @param source (GraphStore): the store to read.
+    @param target (GraphStore): the store to write; the namespaces this call wrote are dropped when it fails.
+    @param to (str): the target's path or URI, for the error when it already holds data.
+    @param hint (str): how to proceed when the target already holds data.
+    @return (list[dict[str, Any]]): the nodes and edges written per namespace.
+    """
+    async with SelfGraph(store=source) as reader, SelfGraph(store=target) as writer:
+        names = [info.namespace for info in await reader.namespaces()]
+        runner: Any = source
+        for ns in sorted(set(await runner.count_nodes_by_ns(L_TOMBSTONE)) - set(names)):
+            print(f"note: namespace {ns!r} holds only deletion records, so migrate skips it", file=sys.stderr)
+        held = {info.namespace for info in await writer.namespaces()}
+        held.update([ns for ns in names if await holds_rows(target, ns)])
+        if held:
+            raise ValidationError(
+                f"cannot migrate into {to!r}: it already holds data in {', '.join(map(repr, sorted(held)))}; {hint}",
+                field="to",
+            )
+        copied, written = [], []
+        try:
+            for ns in names:
+                rows = await SelfGraph(store=source, namespace=ns).export_snapshot()
+                written.append(ns)
+                copied.append({"namespace": ns, **await SelfGraph(store=target, namespace=ns).import_snapshot(rows)})
+        except BaseException:
+            for ns in written:
+                with suppress(Exception):
+                    await SelfGraph(store=target, namespace=ns).drop_namespace()
+            raise
+    return copied
+
+
+async def migrate_graph(
+    source: str | None = None, target: str | None = None, start: bool | str | None = None
+) -> dict[str, Any]:
+    """Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or SQLite.
+
+    @param source (str | None): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file.
+    @param target (str | None): a new or empty SQLite file to copy into; unset, a SQLite source goes into this
+        project's HydraDB node and a Kuzu source into this project's SQLite file.
+    @param start (bool | str | None): the start_local setting: start the project's node when none runs.
+    @return (dict[str, Any]): the source path, the target path or URI, and the nodes and edges written per namespace.
+    """
+    from .stores._local import LocalHydraDBStore
     from .stores.kuzu import KuzuStore
     from .stores.sqlite import SQLiteStore
 
-    source = os.path.abspath(os.path.expanduser(source or _default_store_path()))
-    target = os.path.abspath(os.path.expanduser(target or _default_store_path("sqlite")))
+    if source is None:
+        source = _default_store_path("sqlite")
+        source = source if os.path.exists(source) else _default_store_path()
+    source = os.path.abspath(os.path.expanduser(source))
     if not os.path.exists(source):
-        raise ValidationError(f"there is no Kuzu graph at {source!r}; pass --from with its path", field="from")
+        raise ValidationError(
+            f"there is no Kuzu or SQLite graph at {source!r}; pass --from with its path", field="from"
+        )
+    reader = SQLiteStore(source) if _is_sqlite(source) else KuzuStore(source)
+    if target is None and isinstance(reader, SQLiteStore):
+        local = LocalHydraDBStore(_default_store_path("hydradb"), start=_switch(start, "start_local"))
+        to = f"bolt://127.0.0.1:{local.port}"
+        copied = await _copy_graph(
+            reader,
+            local,
+            to,
+            "drop each with selfgraph --store hydradb --namespace NAME drop-namespace --yes, "
+            "or pass --to with a new SQLite file",
+        )
+        with open(os.path.join(local.folder, "migrated"), "w", encoding="utf-8") as marker:
+            marker.write(source + "\n")
+        return {"from": source, "to": to, "namespaces": copied}
+    target = os.path.abspath(os.path.expanduser(target or _default_store_path("sqlite")))
     if os.path.exists(target):
         async with SelfGraph(store=SQLiteStore(target)) as existing:
             if await existing.namespaces():
@@ -765,19 +840,11 @@ async def migrate_kuzu(source: str | None = None, target: str | None = None) -> 
                 )
     work = target + ".migrating"
     _remove_sqlite(work)
-    sqlite = SelfGraph(store=SQLiteStore(work))
     try:
-        async with SelfGraph(store=KuzuStore(source)) as kuzu:
-            copied = []
-            for info in await kuzu.namespaces():
-                rows = await SelfGraph(store=kuzu.store, namespace=info.namespace).export_snapshot()
-                into = SelfGraph(store=sqlite.store, namespace=info.namespace)
-                copied.append({"namespace": info.namespace, **await into.import_snapshot(rows)})
+        copied = await _copy_graph(reader, SQLiteStore(work), work, "pass --to with a new file")
     except BaseException:
-        await sqlite.close()
         _remove_sqlite(work)
         raise
-    await sqlite.close()
     _remove_sqlite(target, ("-wal", "-shm"))
     os.replace(work, target)
     return {"from": source, "to": target, "namespaces": copied}

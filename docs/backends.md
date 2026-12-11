@@ -151,6 +151,9 @@ HydraDB node that belongs to the project. Both SDKs find the same node:
 
 To use your own HydraDB server, pass its URI and token as below.
 
+`selfgraph migrate` copies the project's SQLite file into this node, history
+included ([CLI](cli.md#commands)).
+
 ## Store options
 
 **Bolt stores** take `auth` as any of:

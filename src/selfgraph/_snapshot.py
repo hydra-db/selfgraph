@@ -103,6 +103,19 @@ def check_snapshot(rows: Any) -> list[dict[str, Any]]:
     return list(rows[1:])
 
 
+async def holds_rows(runner: Any, ns: str) -> bool:
+    """Whether a namespace holds any stored row other than its schema, deletion records included.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @return (bool): True when a snapshot could not restore into it.
+    """
+    for label in _SNAPSHOT_LABELS:
+        if label != L_SCHEMA and await runner.match_nodes(ns, label, limit=1):
+            return True
+    return False
+
+
 async def restore_rows(runner: Any, ns: str, rows: list[dict[str, Any]]) -> dict[str, int]:
     """Write checked snapshot rows into an empty namespace as stored, keeping a schema the namespace already stores.
 
@@ -111,13 +124,11 @@ async def restore_rows(runner: Any, ns: str, rows: list[dict[str, Any]]) -> dict
     @param rows (list[dict[str, Any]]): node and edge rows from check_snapshot.
     @return (dict[str, int]): the nodes and edges written.
     """
-    for label in _SNAPSHOT_LABELS:
-        if label != L_SCHEMA and await runner.match_nodes(ns, label, limit=1):
-            raise ValidationError(
-                f"cannot import a snapshot into namespace {ns!r}: it already holds data; "
-                "import into an empty namespace",
-                field="namespace",
-            )
+    if await holds_rows(runner, ns):
+        raise ValidationError(
+            f"cannot import a snapshot into namespace {ns!r}: it already holds data; import into an empty namespace",
+            field="namespace",
+        )
     nodes: dict[tuple[str, str | None], list[tuple[str, dict]]] = {}
     edges: dict[tuple[str, str], list[tuple[str, str, str, dict]]] = {}
     if await runner.get_node(ns, L_SCHEMA, L_SCHEMA) is not None:

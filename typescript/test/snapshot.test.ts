@@ -1,7 +1,8 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
+import { main } from "../src/cli.js";
 
 import { KuzuStore, relationId, SelfGraph, SQLiteStore, ValidationError } from "../src/index.js";
 import {
@@ -16,6 +17,7 @@ import {
   LABELS,
 } from "../src/labels.js";
 import { toJsonable } from "../src/output.js";
+import { defaultStorePath } from "../src/runtime.js";
 import {
   buildCli,
   forEachStore,
@@ -28,6 +30,19 @@ import {
 } from "./helpers.js";
 
 const sqlite = process.getBuiltinModule?.("node:sqlite");
+
+vi.mock("../src/stores/localHydradb.js", async (importOriginal) => {
+  const { SQLiteStore } = await import("../src/stores/sqlite.js");
+  class LocalHydraDBStore extends SQLiteStore {
+    readonly port = 7687;
+    readonly folder: string;
+    constructor(folder: string) {
+      super(join(folder, "node.sqlite"));
+      this.folder = folder;
+    }
+  }
+  return { ...(await importOriginal<object>()), LocalHydraDBStore };
+});
 const ANN_ACME = relationId("person:ann", "WORKS_AT", "company:acme");
 const ANN_GLOBEX = relationId("person:ann", "WORKS_AT", "company:globex");
 const ANN = { type: "Person", name: "Ann" };
@@ -220,6 +235,120 @@ it("exports snapshot JSONL that import snapshot restores", () => {
   expect(copied.slice(1)).toEqual(lines.slice(1));
 });
 
+it.skipIf(sqlite === undefined)("migrates a SQLite source into the project's local HydraDB node", () => {
+  const home = join(dir, "node-home");
+  mkdirSync(join(home, "app", ".git"), { recursive: true });
+  const env = { HOME: home, USERPROFILE: home, PATH: home, SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined };
+  const options = { cwd: join(home, "app"), env };
+  const created = runCli(["--store", "sqlite", "entity", "create", "--name", "Ann", "--type", "Person"], options);
+  expect(created.code).toBe(0);
+  const moved = runCli(["migrate"], options);
+  expect(moved.code).toBe(1);
+  expect(moved.err).toMatch(
+    /^error\[store_not_started\]: no HydraDB node is running for this project at bolt:\/\/127\.0\.0\.1:/m,
+  );
+  const node = readdirSync(join(home, ".selfgraph", "projects")).find((name) => name.endsWith(".hydradb"));
+  expect(existsSync(join(home, ".selfgraph", "projects", node!, "migrated"))).toBe(false);
+});
+
+async function inSqliteNode(
+  body: (paths: { source: string; node: string; marker: string }) => Promise<void>,
+): Promise<{ out: string; err: string }> {
+  const home = mkdtempSync(join(dir, "node-"));
+  mkdirSync(join(home, "app", ".git"), { recursive: true });
+  const [cwd, env] = [process.cwd(), { ...process.env }];
+  const chunks = { out: "", err: "" };
+  const capture =
+    (key: "out" | "err") =>
+    (chunk: unknown, ...rest: unknown[]) => {
+      chunks[key] += String(chunk);
+      (rest.find((arg) => typeof arg === "function") as (() => void) | undefined)?.();
+      return true;
+    };
+  const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
+  const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+  try {
+    Object.assign(process.env, { HOME: home, SELFGRAPH_STORE: "" });
+    delete process.env.SELFGRAPH_URI;
+    process.chdir(join(home, "app"));
+    const folder = defaultStorePath("hydradb");
+    mkdirSync(folder, { recursive: true });
+    await body({
+      source: defaultStorePath("sqlite"),
+      node: join(folder, "node.sqlite"),
+      marker: join(folder, "migrated"),
+    });
+  } finally {
+    out.mockRestore();
+    err.mockRestore();
+    process.chdir(cwd);
+    process.env = env;
+  }
+  return chunks;
+}
+
+async function seed(path: string, namespace: string, remove = false): Promise<void> {
+  const g = new SelfGraph(new SQLiteStore(path), { namespace });
+  const entity = await g.entities.create("Ann", "Person");
+  if (remove) await g.entities.delete(entity.id);
+  await g.close();
+}
+
+async function held(path: string, namespaces: string[]): Promise<string[]> {
+  const g = new SelfGraph(new SQLiteStore(path));
+  const found: string[] = [];
+  for (const namespace of namespaces) {
+    if ((await new SelfGraph(g.store, { namespace }).exportSnapshot()).length > 1) found.push(namespace);
+  }
+  await g.close();
+  return found;
+}
+
+it.skipIf(sqlite === undefined)("drops what an interrupted copy wrote into the node", async () => {
+  const real = SelfGraph.prototype.importSnapshot;
+  const { out, err } = await inSqliteNode(async ({ source, node, marker }) => {
+    for (const ns of ["a", "b", "c"]) await seed(source, ns);
+    await seed(source, "gone", true);
+    const stopped = vi.spyOn(SelfGraph.prototype, "importSnapshot").mockImplementation(async function (
+      this: SelfGraph,
+      rows,
+    ) {
+      const written = await real.call(this, rows);
+      if (this.namespace === "b") throw new Error("stopped");
+      return written;
+    });
+    try {
+      expect(await main(["migrate"])).toBe(1);
+    } finally {
+      stopped.mockRestore();
+    }
+    expect([await held(node, ["a", "b", "c"]), existsSync(marker)]).toEqual([[], false]);
+    expect(await main(["migrate"])).toBe(0);
+    expect([await held(node, ["a", "b", "c"]), existsSync(marker)]).toEqual([["a", "b", "c"], true]);
+  });
+  expect((JSON.parse(out) as { namespaces: { namespace: string }[] }).namespaces.map((n) => n.namespace)).toEqual([
+    "a",
+    "b",
+    "c",
+  ]);
+  expect(err.split("\n").filter((line) => line.startsWith("note:"))).toEqual([
+    "note: namespace 'gone' holds only deletion records, so migrate skips it",
+    "note: namespace 'gone' holds only deletion records, so migrate skips it",
+  ]);
+});
+
+it.skipIf(sqlite === undefined)("refuses a node namespace holding only deletion records", async () => {
+  const { err } = await inSqliteNode(async ({ source, node, marker }) => {
+    await seed(source, "a");
+    await seed(node, "a", true);
+    expect(await main(["migrate"])).toBe(2);
+    expect([await held(node, ["a"]), existsSync(marker)]).toEqual([["a"], false]);
+  });
+  expect(err).toMatch(
+    /^error\[invalid_argument\]: cannot migrate into 'bolt:\/\/127\.0\.0\.1:7687': it already holds data in 'a'; drop each with selfgraph --store hydradb --namespace NAME drop-namespace --yes, or pass --to with a new SQLite file$/m,
+  );
+});
+
 it.skipIf(sqlite === undefined)("migrates a Kuzu graph with its history into a new SQLite file", async () => {
   const kuzu = join(dir, "migrate.kuzu");
   const target = join(dir, "migrate.sqlite");
@@ -249,8 +378,13 @@ it.skipIf(sqlite === undefined)("migrates a Kuzu graph with its history into a n
     env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: kuzu },
   });
   expect([unset.code, (unset.out as { to: string }).to]).toEqual([0, join(dir, "again.sqlite")]);
+  const copy = cli("default", ["migrate", "--from", target, "--to", join(dir, "copy.sqlite")]);
+  expect((copy.out as { namespaces: { namespace: string; edges: number }[] }).namespaces).toMatchObject([
+    { namespace: "other", edges: 0 },
+    { namespace: "team", edges: 4 },
+  ]);
   const missing = join(dir, "none.kuzu");
   const gone = cli("default", ["migrate", "--from", missing, "--to", join(dir, "fresh.sqlite")]);
-  expect([gone.code, gone.err.includes(`there is no Kuzu graph at '${missing}'`)]).toEqual([2, true]);
+  expect([gone.code, gone.err.includes(`there is no Kuzu or SQLite graph at '${missing}'`)]).toEqual([2, true]);
   expect(existsSync(join(dir, "fresh.sqlite"))).toBe(false);
 });

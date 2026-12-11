@@ -69,7 +69,7 @@ from .runtime import (
     dumps,
     ignored_settings,
     maintain,
-    migrate_kuzu,
+    migrate_graph,
     misspelt_env,
     misspelt_env_text,
     namespace_listing,
@@ -1262,12 +1262,18 @@ def build_parser() -> argparse.ArgumentParser:
     dn.set_defaults(func=lambda g, a: _drop_namespace(g))
     mg = sub.add_parser(
         "migrate",
-        help="copy every namespace of a Kuzu graph file, history included, into a new SQLite file; "
-        "ignores the store settings",
+        help="copy every namespace of a Kuzu or SQLite graph file, history included: a SQLite file into this "
+        "project's HydraDB node, a Kuzu file into its SQLite file; ignores the store settings",
     )
-    mg.add_argument("--from", dest="source", help="the Kuzu file (default: this project's)")
-    mg.add_argument("--to", dest="target", help="the SQLite file, new or empty (default: this project's)")
-    mg.set_defaults(func=lambda g, a: migrate_kuzu(a.source, a.target))
+    mg.add_argument(
+        "--from",
+        dest="source",
+        help="the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file)",
+    )
+    mg.add_argument("--to", dest="target", help="a new or empty SQLite file to copy into instead")
+    mg.set_defaults(
+        func=lambda g, a: migrate_graph(a.source, a.target, settings_from_env(start_local=a.start_local).start_local)
+    )
     ca = sub.add_parser(
         "check-answerable", help="judge whether the graph holds what a question asks about; words join into one"
     )
