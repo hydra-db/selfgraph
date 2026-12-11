@@ -91,7 +91,13 @@ install (`-I` on Python 3.10). The flag keeps the working folder off the import
 path, so a `selfgraph/` folder in the project the agent opens cannot run in its
 place. When that Python does not have `mcp` or the package the entry's store
 needs, such as `kuzu`, it fails with code `missing_package` before writing any
-file, and names the command that installs them. The TypeScript command writes
+file, and names the command that installs them. It then opens the entry's store
+and runs the [readiness](trust.md#readiness) check, as the server will. When the
+store does not open or cannot be read, it fails with the store's code, such as
+`store_unreachable` or `store_migration_required`, writes no file, and does not
+tell you to restart the agent. An empty graph passes, and so does a Kuzu file
+that another process, such as the running server, holds. `--dry-run` and
+`--remove` skip the check. The TypeScript command writes
 the `npx` command below, with `--prefix /` so npx never runs a
 `@hydradb/selfgraph` found in the project's `node_modules`. npx still puts the
 project's `node_modules/.bin` on PATH, so a `node` or `sh` committed there runs

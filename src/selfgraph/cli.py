@@ -41,6 +41,7 @@ from .errors import (
     WARNING_HINTS,
     NotFoundError,
     SelfGraphError,
+    StoreError,
     ValidationError,
     internal_error,
     redact_uris,
@@ -2076,12 +2077,50 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
         raise ValidationError(missing, code="missing_package")
+    if changes and not args.remove and not args.dry_run:
+        check_server_store(settings)
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
     if changes and not args.remove and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
     return 0
+
+
+def check_server_store(settings: GraphSettings) -> None:
+    """Open the store an installed MCP server will use and run the readiness check, so install fails before writing.
+
+    @param settings (GraphSettings): the effective settings the server entry resolves to.
+    @return (None): nothing; raises StoreError with the cause's code when the store does not open or cannot be read. A
+        store another process holds, such as the server install set up before, passes.
+    """
+    kind = store_kind(settings)
+    try:
+        report = asyncio.run(_store_readiness(settings))
+    except SelfGraphError as exc:
+        if exc.code == "store_locked":
+            return
+        raise StoreError(
+            f"nothing was installed: the MCP server cannot open its {kind} store: {exc}", code=exc.code, field=exc.field
+        ) from exc
+    if not report.reachable:
+        raise StoreError(
+            f"nothing was installed: the MCP server cannot open its {kind} store: {report.error}",
+            code="store_unreachable",
+        )
+
+
+async def _store_readiness(settings: GraphSettings) -> Any:
+    """Build the graph the settings describe, run its readiness check, and close it.
+
+    @param settings (GraphSettings): the effective settings.
+    @return (Readiness): the readiness report.
+    """
+    graph = build_graph(settings)
+    try:
+        return await graph.readiness()
+    finally:
+        await graph.close()
 
 
 def _warn_missing_store_packages(changes: list[Change]) -> None:

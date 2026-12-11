@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 
 from selfgraph import _install
-from selfgraph.cli import main
-from selfgraph.errors import ExtractionError, ValidationError, setting_hint
+from selfgraph.cli import check_server_store, main
+from selfgraph.errors import ExtractionError, StoreError, ValidationError, setting_hint
 from selfgraph.runtime import SETTING_KEYS
+from selfgraph.runtime import _default_store_path as default_store_path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = (ROOT / ("skill/SKILL.md" if (ROOT / "skill/SKILL.md").is_file() else "SKILL.md")).read_text(encoding="utf-8")
@@ -386,6 +387,7 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setattr("selfgraph.cli.server_command", lambda: ("selfgraph", ["mcp"]))
     monkeypatch.setattr("selfgraph.cli.missing_store_package", lambda store: None)
     monkeypatch.setattr("selfgraph.cli.missing_server_packages", lambda stores: None)
+    monkeypatch.setattr("selfgraph.cli.check_server_store", lambda settings: None)
     return project, home
 
 
@@ -457,6 +459,46 @@ def test_fails_when_a_server_package_is_missing(capsys, dirs, monkeypatch, argv,
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None)
     assert install(capsys, "cursor", "codex", "--remove")[0] == 0
     assert not (project / ".cursor/mcp.json").exists()
+
+
+def _block_the_store_path(project, home):
+    (project / "blocked").write_text("")
+    return ("--store", "sqlite", "--uri", "blocked/graph.sqlite"), 1, "store_unreachable", (project / "blocked").unlink
+
+
+def _leave_an_old_kuzu_graph(project, home):
+    kuzu = Path(default_store_path("kuzu"))
+    kuzu.parent.mkdir(parents=True)
+    kuzu.write_text("")
+    return (), 2, "store_migration_required", kuzu.unlink
+
+
+@pytest.mark.parametrize("arrange", [_block_the_store_path, _leave_an_old_kuzu_graph])
+def test_install_writes_nothing_and_fails_when_the_server_cannot_open_its_store(capsys, dirs, monkeypatch, arrange):
+    project, home = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    argv, exit_code, code_name, fix = arrange(project, home)
+    before = snapshot(project, home)
+    code, out, err = install(capsys, "claude", *argv)
+    assert (code, out) == (exit_code, [])
+    assert err[0].startswith(
+        f"error[{code_name}]: nothing was installed: the MCP server cannot open its sqlite store: "
+    )
+    assert snapshot(project, home) == before
+    fix()
+    code, out, err = install(capsys, "claude", *argv)
+    assert (code, out[-1], err) == (0, "Restart or reload the agent to pick up the change.", [])
+    assert (project / ".mcp.json").is_file()
+
+
+def test_install_passes_a_store_another_process_holds(capsys, dirs, monkeypatch):
+    def locked(settings):
+        raise StoreError("another process has this Kuzu database open", code="store_locked")
+
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    monkeypatch.setattr("selfgraph.cli.build_graph", locked)
+    code, out, err = install(capsys, "claude", "--store", "kuzu", "--uri", "graph.kuzu")
+    assert (code, out[-1], err) == (0, "Restart or reload the agent to pick up the change.", [])
 
 
 def test_llm_enable_warns_when_its_store_package_is_missing(capsys, dirs, monkeypatch):
