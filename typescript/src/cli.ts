@@ -202,6 +202,7 @@ type GlobalOptions = {
   contradiction?: string;
   level?: string;
   maxTier?: string;
+  startLocal?: boolean;
 };
 
 const collect = (value: string, prev: string[]): string[] => [...prev, value];
@@ -432,7 +433,7 @@ function checked<T>(result: T, passed: boolean): T {
 const flag = (key: string) => key.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
 
 function settingsOf(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettings {
-  const o: Record<string, string | undefined> = cmd.optsWithGlobals();
+  const o: Record<string, string | boolean | undefined> = cmd.optsWithGlobals();
   const settings = settingsFromEnv(Object.fromEntries(SETTING_KEYS.map((key) => [key, o[flag(key)]])));
   lastSettings = settings;
   return settings;
@@ -1552,6 +1553,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         .choices(LEVELS)
         .argParser(choiceArg("--max-tier", LEVELS)),
     )
+    .option("--start-local", "start this project's local HydraDB node when none runs (default $SELFGRAPH_START_LOCAL)")
     .hook("preAction", (_program, action) => {
       const misspelt = misspeltEnv(settingsOf(action).llm_api_key_env);
       if (action.name() === "drop-namespace" && misspelt.length > 0) {

@@ -166,6 +166,7 @@ class GraphSettings:
     pin_namespace: bool | str | None = None
     allow_remote_code: bool | str | None = None
     tools: str | None = None
+    start_local: bool | str | None = None
 
     def __repr__(self) -> str:
         """Show the settings with the API key, the auth password, and URI credentials masked.
@@ -654,7 +655,7 @@ def _falkor_store(uri: str, settings: GraphSettings) -> GraphStore:
 def _default_store_path(kind: str = "kuzu") -> str:
     """The default embedded store file: one per project, the nearest folder up to home holding .git, else this folder.
 
-    @param kind (str): the embedded store, kuzu or sqlite, which names the file extension.
+    @param kind (str): kuzu or sqlite, which names the file extension, or hydradb for the local node's folder.
     @return (str): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when
         the project is the home folder or the filesystem root.
     """
@@ -708,6 +709,12 @@ def _build_store(settings: GraphSettings) -> GraphStore:
                 field="store",
             )
         return SQLiteStore(path, read_only=read_only)
+    if kind == "hydradb" and not settings.uri:
+        from .stores._local import LocalHydraDBStore
+
+        folder = _default_store_path(kind)
+        _require_store_file(folder, read_only)
+        return LocalHydraDBStore(folder, database=settings.database, start=_switch(settings.start_local, "start_local"))
     if kind in ("neo4j", "cypher", "memgraph"):
         from .stores.cypher import CypherStore, Neo4jStore
 
@@ -959,7 +966,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
             code="invalid_setting",
             field="store",
         )
-    if kind not in _FILE_STORES:
+    if kind not in _FILE_STORES and (settings.uri or kind != "hydradb"):
         if not settings.uri:
             address = {"falkordb": _FALKOR_ADDRESS, "postgres": "a postgresql:// URI"}.get(kind, "a Bolt URI")
             raise ValidationError(
@@ -982,6 +989,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     read_only = _switch(settings.read_only)
     pin_namespace = _pinned_namespace(settings)
     allow_remote_code = _switch(settings.allow_remote_code, "allow_remote_code")
+    start_local = _switch(settings.start_local, "start_local")
     tools = _tool_profile(settings.tools)
     tasks = check_llm_tasks(_json_setting(settings.llm_tasks, "llm_tasks"))
     llm = _build_llm(settings)
@@ -1009,6 +1017,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
         read_only=read_only,
         pin_namespace=pin_namespace,
         allow_remote_code=allow_remote_code,
+        start_local=start_local,
         tools=tools,
         llm_tasks=tasks,
     )

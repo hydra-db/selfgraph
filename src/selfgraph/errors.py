@@ -66,6 +66,7 @@ ErrorCode = Literal[
     "store_unreachable",
     "store_locked",
     "store_migration_required",
+    "store_not_started",
     "store_auth_failed",
     "unsupported_store_version",
     "database_not_found",
@@ -243,6 +244,12 @@ HINTS: dict[ErrorCode, str] = {
         "An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now SQLite. Run "
         "`selfgraph migrate` to copy the graph into SQLite with its history, or set the store to `kuzu` to keep "
         "using that file. Do not delete the Kuzu file."
+    ),
+    "store_not_started": (
+        "No HydraDB node is running for this project, or another project's node holds its port. Stop the node the "
+        "message names, if any, then run the start command in the message, or set `start_local` (`--start-local`, "
+        "`SELFGRAPH_START_LOCAL=1`) so SelfGraph starts the node with HydraDB's `graph-node` or Docker from PATH, "
+        "then reconnect. Do not switch the store to `sqlite` unless the user asks."
     ),
     "store_auth_failed": (
         "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, "
@@ -671,7 +678,7 @@ _SURFACE_HINTS = (
     (KEY_SOURCES, "--llm-api-key (or SELFGRAPH_LLM_API_KEY)"),
     *(
         (setting_hint(key), f"--{key.replace('_', '-')} (or SELFGRAPH_{key.upper()})")
-        for key in ("uri", "llm_provider", "llm_model", "llm_api_key_env")
+        for key in ("uri", "llm_provider", "llm_model", "llm_api_key_env", "start_local")
     ),
 )
 _MCP_HINTS = (

@@ -9,6 +9,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { main } from "../src/cli.js";
+import { buildGraph } from "../src/client.js";
 import {
   connectionReason,
   escapeControls,
@@ -352,6 +353,20 @@ describe("error codes", () => {
           writeFileSync(defaultStorePath(), "");
           return buildStore(DEFAULT_SETTINGS);
         } finally {
+          cwd.mockRestore();
+          vi.unstubAllEnvs();
+        }
+      },
+      store_not_started: async () => {
+        const home = join(lockDir, "nonode");
+        mkdirSync(home, { recursive: true });
+        for (const key of ["HOME", "USERPROFILE", "PATH"]) vi.stubEnv(key, home);
+        const cwd = vi.spyOn(process, "cwd").mockReturnValue(home);
+        const graph = buildGraph({ ...DEFAULT_SETTINGS, store: "hydradb" });
+        try {
+          await graph.initialize();
+        } finally {
+          await graph.close();
           cwd.mockRestore();
           vi.unstubAllEnvs();
         }

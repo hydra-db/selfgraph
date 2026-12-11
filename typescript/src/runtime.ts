@@ -72,6 +72,7 @@ import { CypherStore, Neo4jStore } from "./stores/cypher.js";
 import { FalkorDBStore } from "./stores/falkordb.js";
 import { HydraDBStore } from "./stores/hydradb.js";
 import { databasePath, KuzuStore, openHere } from "./stores/kuzu.js";
+import { LocalHydraDBStore } from "./stores/localHydradb.js";
 import { PgHydraDBStore } from "./stores/pgHydradb.js";
 import { SQLiteStore } from "./stores/sqlite.js";
 import { clamp, type Level, PRESETS, requireLevel } from "./tiers.js";
@@ -116,6 +117,7 @@ export interface GraphSettings {
   pin_namespace: boolean | string | null;
   allow_remote_code: boolean | string | null;
   tools: string | null;
+  start_local: boolean | string | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
@@ -144,6 +146,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   pin_namespace: null,
   allow_remote_code: null,
   tools: null,
+  start_local: null,
 });
 
 const IGNORED_BY_STORE: Record<string, ReadonlyArray<"auth" | "database">> = {
@@ -975,7 +978,7 @@ function requireStoreUri(kind: string, uri: string | null): void {
 /**
  * The default embedded store file: one per project, the nearest folder up to home holding .git, else this folder.
  *
- * @param kind (string): the embedded store, kuzu or sqlite, which names the file extension.
+ * @param kind (string): kuzu or sqlite, which names the file extension, or hydradb for the local node's folder.
  * @return (string): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when the project is the home folder or the filesystem root.
  */
 export function defaultStorePath(kind = "kuzu"): string {
@@ -1002,7 +1005,7 @@ function requireStoreFile(path: string, readOnly: boolean): void {
 }
 
 /**
- * Construct the store the settings name without connecting; unnamed, a URI means HydraDB and no URI an embedded SQLite file for this project under ~/.selfgraph.
+ * Construct the store the settings name without connecting; unnamed, a URI means HydraDB and no URI an embedded SQLite file for this project under ~/.selfgraph; HydraDB with no URI is this project's local node.
  *
  * @param settings (GraphSettings): the resolved store configuration.
  * @return (GraphStore): the store.
@@ -1030,6 +1033,11 @@ export function buildStore(settings: GraphSettings): GraphStore {
       );
     }
     return new SQLiteStore(path, { read_only: readOnly });
+  }
+  if (kind === "hydradb" && !settings.uri) {
+    const folder = defaultStorePath(kind);
+    requireStoreFile(folder, readOnly);
+    return new LocalHydraDBStore(folder, settings.database, switchSetting(settings.start_local, "start_local"));
   }
   const server = SERVER_STORES[kind];
   if (server === undefined) throw unknownStore(settings);
@@ -1227,7 +1235,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   }
   const kind = storeKind(settings);
   if (!STORES.includes(kind)) throw unknownStore(settings);
-  if (!FILE_STORES.includes(kind)) requireStoreUri(kind, settings.uri);
+  if (!FILE_STORES.includes(kind) && (settings.uri || kind !== "hydradb")) requireStoreUri(kind, settings.uri);
   if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   requireSchemaMode(settings.schema_mode || "warn");
   requireLevel("level", settings.level || "balanced");
@@ -1239,6 +1247,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   const read_only = switchSetting(settings.read_only);
   const pin_namespace = pinnedNamespace(settings);
   const allow_remote_code = switchSetting(settings.allow_remote_code, "allow_remote_code");
+  const start_local = switchSetting(settings.start_local, "start_local");
   const tools = toolsSetting(settings.tools);
   const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
   const llm = buildLlm(settings);
@@ -1270,6 +1279,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
     read_only,
     pin_namespace,
     allow_remote_code,
+    start_local,
     tools,
     llm_tasks: tasks,
   };

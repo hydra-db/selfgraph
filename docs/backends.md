@@ -117,6 +117,40 @@ start an empty SQLite graph beside your data. Both SDKs do the same. Then either
 - or keep Kuzu with `--store kuzu` (`SELFGRAPH_STORE=kuzu`, or
   `"SELFGRAPH_STORE": "kuzu"` in an MCP entry's `env`).
 
+## The local HydraDB node
+
+With `store="hydradb"` (`--store hydradb`, `SELFGRAPH_STORE=hydradb`) and no
+URI, `SelfGraph.connect`, `from_env`, the CLI, and the MCP server use a local
+HydraDB node that belongs to the project. Both SDKs find the same node:
+
+- Its folder is the project's default store path with a `.hydradb` extension
+  ([below](#from-settings)). It holds `auth-token`, the node's data in `store/`
+  and `cache/`, and `node.log`. SelfGraph writes a random 64-character token
+  there, readable only by you, the first time it opens the store.
+- Its Bolt port is `127.0.0.1:<port>`, with the port from 21000 to 29999 taken
+  from the SHA-256 of the folder path, so separate projects use separate nodes
+  and separate graphs.
+- The CLI, an MCP server, and scripts in one project all write to that node.
+  Their writes take turns through HydraDB's write lease on the database, as
+  [concurrency](#concurrency) describes, so `max_count` and merges hold across
+  processes.
+- `initialize()` (and so the first call) checks for a node that answers a Bolt
+  handshake on that port. If none does, it raises
+  [`store_not_started`](errors.md#store_not_started), and `readiness` reports
+  the store unreachable with the same message. The message holds the
+  `docker run` command that starts the node with this project's folder and port.
+  SelfGraph never falls back to SQLite.
+- With `start_local` set (`start_local=True`, `--start-local`, or
+  `SELFGRAPH_START_LOCAL=1`), it starts a missing node in the background
+  instead: HydraDB's `graph-node` when it is on `PATH`, else the
+  `ghcr.io/hydra-db/hydradb:0.5.0` image with Docker, as a container named
+  `selfgraph-hydradb-<port>`. It waits up to 60 seconds for the node and raises
+  `store_not_started` when neither is on `PATH`, `docker run` fails, the node
+  does not answer, or another node on the port rejects the token. The node keeps
+  running after the process exits; stop it like any other process or container.
+
+To use your own HydraDB server, pass its URI and token as below.
+
 ## Store options
 
 **Bolt stores** take `auth` as any of:
@@ -209,9 +243,10 @@ SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:passwo
 | Setting | Rules |
 |---------|-------|
 | `store` | `hydradb`, `neo4j`, `cypher`, `memgraph` (uses `CypherStore`), `falkordb`, `postgres` (uses `PgHydraDBStore`), `kuzu`, or `sqlite` (uses `SQLiteStore`). Unset: embedded SQLite at the project's default file (below) when there is no URI, and HydraDB when there is one ([switching from Kuzu](#switching-from-kuzu)). |
-| `uri` | Kuzu and SQLite: the file path. A path-like URI with a server store fails with a hint: `store="kuzu"` for a `.kuzu` path such as `graph.kuzu`, else `store="sqlite"` (a `.sqlite` or `.db` file, `:memory:`, or any path with a separator). FalkorDB: see below. An empty URI is a `ValidationError`. |
+| `uri` | HydraDB: the Bolt URI; with `store="hydradb"` and no URI, the project's local node, which ignores `auth`. Kuzu and SQLite: the file path. A path-like URI with a server store fails with a hint: `store="kuzu"` for a `.kuzu` path such as `graph.kuzu`, else `store="sqlite"` (a `.sqlite` or `.db` file, `:memory:`, or any path with a separator). FalkorDB: see below. An empty URI is a `ValidationError`. |
 | `auth` | FalkorDB: `user:password`, or a bare password for the default user. FalkorDB takes no tokens. It wins over credentials in the URI. |
 | `database` | FalkorDB: the graph name, default `selfgraph` (the `graph=` argument of `FalkorDBStore`). The graph is created on first use. Postgres: the pg_hydradb graph name, required. |
+| `start_local` | HydraDB with no URI: start the project's [local node](#the-local-hydradb-node) with `graph-node` or Docker when none answers. Off by default. Takes a boolean, or `1`, `true`, `yes`, `on`, `0`, `false`, `no`, `off`. |
 | `namespace` | Unset means `default`. An empty or blank one is a `ValidationError`, as for `SelfGraph(namespace="")`. |
 
 The default file belongs to the project: the working directory, or the
@@ -221,10 +256,11 @@ working directory. It is
 real path>.sqlite`, the same in both SDKs, so the CLI and an MCP server started in
 one project share a graph and separate projects never do. In the home folder or
 the filesystem root it is `~/.selfgraph/default.sqlite`. With `store="kuzu"` and
-no `uri`, the file is the same with a `.kuzu` extension. With `read_only` set (the
+no `uri`, the file is the same with a `.kuzu` extension, and with `store="hydradb"`
+and no `uri` the local node's folder has a `.hydradb` one. With `read_only` set (the
 MCP read-only mode), an existing Kuzu or SQLite file opens read-only, so its
-writes raise `read_only_store` and a Kuzu file never blocks other readers. Read-only mode never creates a store: a Kuzu or SQLite file that
-does not exist, or a FalkorDB graph that does not exist, fails with
+writes raise `read_only_store` and a Kuzu file never blocks other readers. Read-only mode never creates a store: a Kuzu or SQLite file or a
+local HydraDB folder that does not exist, or a FalkorDB graph that does not exist, fails with
 [`database_not_found`](errors.md#database_not_found) instead of being created
 empty.
 

@@ -190,6 +190,7 @@ class _ConnectionOptions(TypedDict, total=False):
     pin_namespace: bool | str | None
     allow_remote_code: bool | str | None
     tools: str | None
+    start_local: bool | str | None
 
 
 class _GraphOptions(TypedDict, total=False):
