@@ -9884,6 +9884,31 @@
     true
    ],
    [
+    "Henry VII",
+    "Henry VIII",
+    true
+   ],
+   [
+    "Louis XV",
+    "Louis XVI",
+    true
+   ],
+   [
+    "Pope Pius XI",
+    "Pope Pius XII",
+    true
+   ],
+   [
+    "Henry V",
+    "Henry VI",
+    true
+   ],
+   [
+    "Henry VIII",
+    "henry viii",
+    false
+   ],
+   [
     "C",
     "C++",
     true
@@ -10044,6 +10069,31 @@
     "John Smith Sr",
     "John Smith IV",
     true
+   ],
+   [
+    "Henry VII",
+    "Henry VIII",
+    true
+   ],
+   [
+    "Louis XV",
+    "Louis XVI",
+    true
+   ],
+   [
+    "Pope Pius XI",
+    "Pope Pius XII",
+    true
+   ],
+   [
+    "Henry V",
+    "Henry VI",
+    true
+   ],
+   [
+    "Henry VIII",
+    "henry viii",
+    false
    ],
    [
     "C",

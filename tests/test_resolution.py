@@ -224,6 +224,14 @@ def test_484_fuzzy_keeps_plus_and_sharp_names_apart():
     assert _ids(g) == ["language:c", "language:c-plus-plus", "language:c-sharp"]
 
 
+def test_fuzzy_keeps_regnal_numbers_apart():
+    g = fresh_graph("res", resolver="fuzzy")
+    names = ("Henry VII", "Henry VIII", "Louis XV", "Louis XVI", "Pope Pius XI", "Pope Pius XII")
+    res = run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in names]}))
+    assert res.merges == []
+    assert len(_ids(g)) == len(names)
+
+
 def test_fuzzy_keeps_leading_dot_names_apart():
     assert name_similarity(".NET", "NET") < 0.92
     assert distinct_names(".NET", "NET")
@@ -1069,6 +1077,10 @@ def test_settings_read_the_resolver_from_the_environment(monkeypatch):
         ("Bobby Tables Jr", "Bobby Tables", (), True),
         ("Bobby Tables Sr.", "Bobby Tables Jr.", (), True),
         ("Henry Ford II", "Henry Ford III", (), True),
+        ("Henry VII", "Henry VIII", (), True),
+        ("Louis XV", "Louis XVI", (), True),
+        ("Henry V", "Henry VI", (), True),
+        ("Henry VIII", "henry viii", (), False),
         ("Bobby Tables Jr.", "bobby tables jr", (), False),
         ("C", "C++", (0.5,), True),
         ("C", "C#", (0.5,), True),

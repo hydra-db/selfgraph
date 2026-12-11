@@ -87,7 +87,8 @@ _ALIAS_CONFIDENCE = 0.95
 _PREFIX_LIMIT = 4
 _PREFIX_SCALE = 0.1
 _SCORE_SLACK = 1e-9
-_GENERATIONAL = frozenset({"jr", "sr", "ii", "iii", "iv"})
+_GENERATIONAL = frozenset({"jr", "sr"})
+_ROMAN = LazyPattern("x{0,3}(?:ix|iv|v?i{0,3})")
 _DUPLICATE_REASONS = ("external_id", "alias", "similarity")
 _DIGITS = LazyPattern(f"[{DECIMAL_CLASS}]+")
 _NUMBERS = LazyPattern(f"[{DECIMAL_CLASS}]+[{LETTER_CLASS}]*")
@@ -232,6 +233,15 @@ def _words(name: str) -> list[str]:
     return list(_name_words(name))
 
 
+def _suffix(word: str) -> bool:
+    """Report whether a folded word is a generational or regnal suffix (Jr, Sr, II to XXXIX) or a spelled symbol.
+
+    @param word (str): the folded word token.
+    @return (bool): True when the word must match for two names to merge by similarity.
+    """
+    return word in _GENERATIONAL or word in _SYMBOL_WORDS or (len(word) > 1 and _ROMAN.fullmatch(word) is not None)
+
+
 @lru_cache(maxsize=1 << 16)
 def _distinguisher_tuple(words: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """Collect the distinguishing tokens of already split words, cached by the word tuple.
@@ -242,7 +252,7 @@ def _distinguisher_tuple(words: tuple[str, ...]) -> tuple[tuple[str, ...], tuple
     """
     digits = tuple(sorted(d for w in words for d in _NUMBERS.findall(w)))
     letters = tuple(sorted(t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)))
-    suffixes = tuple(sorted(t for t in words if t in _GENERATIONAL or t in _SYMBOL_WORDS))
+    suffixes = tuple(sorted(t for t in words if _suffix(t)))
     return digits, letters, suffixes
 
 
@@ -251,7 +261,7 @@ def _distinguishers(words: list[str]) -> tuple[list[str], list[str], list[str]]:
 
     @param words (list[str]): the name's folded word tokens.
     @return (tuple[list[str], list[str], list[str]]): the sorted digit runs, each with the letters right after it
-        (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II, III, IV)
+        (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II to XXXIX)
         and spelled-out symbols (plus for +, sharp for #, dot for a dot that starts a word).
     """
     digits, letters, suffixes = _distinguisher_tuple(tuple(words))
@@ -288,12 +298,13 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD) -> boo
     """Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity.
 
     Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and
-    Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II, III, IV)
-    differ (Bobby Tables Jr and Bobby Tables), when their + and # symbols or word-leading dots differ (C, C++, and
-    C#; .NET and NET), when both have single-letter words and those differ (Model A and Model B), or when both have
-    several words and a word of the shorter name (of either, at equal length) has no counterpart in the other: no
-    word that starts with it or that it starts with, and none within the threshold by Jaro-Winkler. So Katherine
-    Zorkfuzzy and Katherine Zorkdefault differ, while Jon Smithers and Jonathan Smithers do not.
+    Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX)
+    differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading
+    dots differ (C, C++, and C#; .NET and NET), when both have single-letter words and those differ (Model A and
+    Model B), or when both have several words and a word of the shorter name (of either, at equal length) has no
+    counterpart in the other: no word that starts with it or that it starts with, and none within the threshold by
+    Jaro-Winkler. So Katherine Zorkfuzzy and Katherine Zorkdefault differ, while Jon Smithers and Jonathan Smithers
+    do not.
 
     @param a (str): the first name.
     @param b (str): the second name.
