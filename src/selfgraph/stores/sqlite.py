@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import pathlib
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -95,15 +96,17 @@ def _nodes_from(indexed: frozenset[str], equals: dict | None, any_of: dict | Non
     return "nodes n" if key is None else f"nodes n INDEXED BY nodes_{key}"
 
 
-def _connect(path: str) -> sqlite3.Connection:
+def _connect(path: str, read_only: bool = False) -> sqlite3.Connection:
     """Open the store's one connection, on the worker thread that runs all its statements.
 
     @param path (str): the database file, or ":memory:".
-    @return (sqlite3.Connection): the connection, in WAL mode for a file.
+    @param read_only (bool): open an existing file read-only, so SQLite refuses every write.
+    @return (sqlite3.Connection): the connection, in WAL mode for a file opened to write.
     """
-    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    target = pathlib.Path(path).as_uri() + "?mode=ro" if read_only else path
+    conn = sqlite3.connect(target, isolation_level=None, check_same_thread=False, uri=read_only)
     conn.execute("PRAGMA busy_timeout = 5000")
-    if path != ":memory:":
+    if path != ":memory:" and not read_only:
         conn.execute("PRAGMA journal_mode = WAL")
     conn.row_factory = sqlite3.Row
     return conn
@@ -128,10 +131,11 @@ class SQLiteStore(AutoCommitStore):
     isolates_processes = True
     waits_for_writers = True
 
-    def __init__(self, path: str = "selfgraph.sqlite") -> None:
+    def __init__(self, path: str = "selfgraph.sqlite", *, read_only: bool = False) -> None:
         """Open a SQLite store on a file path, or ":memory:" for a database that lives only in this store.
 
-        @param path (str): the database file, created with its folder when missing.
+        @param path (str): the database file, created with its folder when missing unless read_only is set.
+        @param read_only (bool): open an existing file read-only, so every write raises read_only_store.
         @return (None): nothing.
         """
         if split_scheme(path)[0]:
@@ -141,12 +145,14 @@ class SQLiteStore(AutoCommitStore):
                 field="uri",
             )
         path = os.path.expanduser(path) or ":memory:"
+        read_only = read_only and path != ":memory:"
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="selfgraph-sqlite")
         try:
             if path != ":memory:":
                 path = os.path.abspath(path)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-            self._conn = self._worker.submit(_connect, path).result()
+                if not read_only:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+            self._conn = self._worker.submit(_connect, path, read_only).result()
         except (OSError, sqlite3.Error) as exc:
             self._worker.shutdown(wait=False)
             raise StoreError(f"could not open SQLite database {path!r}", code="store_unreachable") from exc
@@ -199,6 +205,11 @@ class SQLiteStore(AutoCommitStore):
             if "database is locked" in str(exc):
                 raise TransientError(
                     f"SQLite database {self.path!r} is locked by another writer", code="write_conflict"
+                ) from None
+            if _READONLY in str(exc):
+                raise StoreError(
+                    "SQLite statement failed: this SQLite database is open read-only and refuses writes",
+                    code="read_only_store",
                 ) from None
             raise StoreError(f"SQLite statement failed: {exc}") from None
 
@@ -281,7 +292,7 @@ class SQLiteStore(AutoCommitStore):
                 try:
                     self._execute(stmt)
                 except StoreError as exc:
-                    if _READONLY not in str(exc):
+                    if exc.code != "read_only_store":
                         raise
         names = {r["name"] for r in self._fetch("SELECT name FROM sqlite_master WHERE type = 'index'")}
         self._indexed = frozenset(key for key in _INDEXED if f"nodes_{key}" in names)

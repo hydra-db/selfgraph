@@ -94,6 +94,11 @@ same ids and records as every other store.
   [`unsupported_read`](errors.md#unsupported_read); read through the typed calls.
 - It expands a leading `~` and creates the file's folder if needed. `:memory:`
   opens a database that lives only in that store.
+- `read_only=True` (`SQLiteStore(path, read_only=True)`, or
+  `new SQLiteStore(path, { read_only: true })` in TypeScript) opens an existing
+  file read-only. Reads work as usual and every write raises
+  [`read_only_store`](errors.md#read_only_store). The `read_only` setting (the
+  MCP read-only mode) opens the file this way.
 
 ## Switching from Kuzu
 
@@ -217,8 +222,8 @@ real path>.sqlite`, the same in both SDKs, so the CLI and an MCP server started 
 one project share a graph and separate projects never do. In the home folder or
 the filesystem root it is `~/.selfgraph/default.sqlite`. With `store="kuzu"` and
 no `uri`, the file is the same with a `.kuzu` extension. With `read_only` set (the
-MCP read-only mode), an existing Kuzu file opens read-only, so it never blocks
-other readers. Read-only mode never creates a store: a Kuzu or SQLite file that
+MCP read-only mode), an existing Kuzu or SQLite file opens read-only, so its
+writes raise `read_only_store` and a Kuzu file never blocks other readers. Read-only mode never creates a store: a Kuzu or SQLite file that
 does not exist, or a FalkorDB graph that does not exist, fails with
 [`database_not_found`](errors.md#database_not_found) instead of being created
 empty.
@@ -428,6 +433,7 @@ Store failures raise `StoreError`. Common setup mistakes get a plain message:
 | `store="neo4j"` or `cypher` pointed at a HydraDB server | the parse error from `initialize`, ending `if this is a HydraDB server use store 'hydradb'` |
 | Another process has the Kuzu database open | the Kuzu lock error, ending `Kuzu allows one process at a time` |
 | A write to a Kuzu database opened read-only | `Kuzu query failed: this Kuzu database is open read-only and refuses writes` (code `read_only_store`) |
+| A write to a SQLite database opened read-only | `SQLite statement failed: this SQLite database is open read-only and refuses writes` (code `read_only_store`) |
 | Kuzu cannot reserve memory for another database | the Kuzu mmap error, ending `pass a smaller max_db_size` |
 | A kuzu package older than 0.11.3 | `KuzuStore needs kuzu 0.11.3 or later, found <version>; pip install "kuzu>=0.11.3"` (code `outdated_package`; TypeScript ends `npm install kuzu@^0.11.3`) |
 | A second `KuzuStore` on an open path with other options | `KuzuStore('<path>') is already open with different options: <option> <open> vs <new>` (`ValidationError`) |
