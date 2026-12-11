@@ -430,6 +430,21 @@ function suite(spec: StoreSpec) {
     expect(done.deleted!.deleted_relation_versions).toBe(1);
   });
 
+  it("keeps history an orphan prune finds retired after retired_before", async () => {
+    const g = open({ contradiction: "supersede", schema: SINGLE_EMPLOYER });
+    await g.insert.facts({ entities: ANN_AT_ACME.entities });
+    const acme = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2020)] })).relations[0]!.id;
+    await g.insert.facts({ relations: [worksAt("person:ann", "company:globex", 2021)] });
+    await g.entities.create("Lonely", "Person");
+    const plan = await g.maintenance.prune({ orphaned: true, retired_before: later(-30) });
+    const done = await g.maintenance.prune({ orphaned: true, retired_before: later(-30), dry_run: false });
+    for (const result of [plan, done])
+      expect([result.entity_ids, result.relation_ids]).toEqual([["person:lonely"], []]);
+    expect((await g.relations.versions(acme)).map((v) => v.is_current)).toEqual([false]);
+    const found = await g.retrieve("where does Ann work", { as_of: "2020-06-01" });
+    expect(found.subgraph.relations.map((r) => r.to_entity)).toEqual(["company:acme"]);
+  });
+
   it("repoints every step on dedupeRelations and never deletes a decision", async () => {
     const g = open();
     for (const n of ["a", "b", "c"]) await g.entities.create(n.toUpperCase(), "T", { id: `t:${n}` });

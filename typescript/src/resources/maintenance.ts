@@ -182,7 +182,7 @@ export class Maintenance extends Resource {
   /**
    * Remove entities and current relations that are below a relevance, older than a time, or orphaned.
    *
-   * Every given criterion among min_relevance, older_than, and orphaned must hold. orphaned matches entities that no current relation, current preference, decision, live merge record, or evidence record references, and no relation directly. retired_before also compacts history on its own: a relation a contradiction retired before that time is deleted with every version, and every other relation loses each older version whose successor was written before it, keeping its newest version. An item never scored by decay has no relevance and never matches min_relevance. With older_than, a relation version, current or retired, whose latest timestamp is not before it keeps both its endpoints, so a newer relation is never removed through an old entity; this covers relations only, and newer preferences and decisions still go with their old entities. types narrows the entities to these entity types and relation_types the relations to these relation types; neither is a criterion on its own. Given only one of them, the other kind is not matched directly, so types alone removes no relation except those of a removed entity, and relation_types alone removes no entity. Removal goes through the normal deletes, so a removed entity takes its relations, evidence, preferences, and decisions with it; those cascaded relations, current or retired, are listed too. Without retired_before only current relations are matched: a relation a contradiction invalidated stays as history unless its entity is removed. Removal runs in batches of up to 1000 ids per transaction. A certified relation, and each entity it connects, is kept and listed in certified unless include_certified is set. merge_ids lists the live merge records a removed entity takes with it, whose unmerge is then lost. With max_delete, an applied prune whose plan removes more entities and relations than that fails with delete_limit before it deletes anything; it counts the planned entities and relations, not cascaded preference versions, decisions, or evidence.
+   * Every given criterion among min_relevance, older_than, and orphaned must hold. orphaned matches entities that no current relation, current preference, decision, live merge record, or evidence record references, and no relation directly. retired_before also compacts history on its own: a relation a contradiction retired before that time is deleted with every version, and every other relation loses each older version whose successor was written before it, keeping its newest version. With orphaned and retired_before, a relation version retired at or after that time keeps both its endpoints, so an orphan prune never takes history the compaction keeps. An item never scored by decay has no relevance and never matches min_relevance. With older_than, a relation version, current or retired, whose latest timestamp is not before it keeps both its endpoints, so a newer relation is never removed through an old entity; this covers relations only, and newer preferences and decisions still go with their old entities. types narrows the entities to these entity types and relation_types the relations to these relation types; neither is a criterion on its own. Given only one of them, the other kind is not matched directly, so types alone removes no relation except those of a removed entity, and relation_types alone removes no entity. Removal goes through the normal deletes, so a removed entity takes its relations, evidence, preferences, and decisions with it; those cascaded relations, current or retired, are listed too. Without retired_before only current relations are matched: a relation a contradiction invalidated stays as history unless its entity is removed. Removal runs in batches of up to 1000 ids per transaction. A certified relation, and each entity it connects, is kept and listed in certified unless include_certified is set. merge_ids lists the live merge records a removed entity takes with it, whose unmerge is then lost. With max_delete, an applied prune whose plan removes more entities and relations than that fails with delete_limit before it deletes anything; it counts the planned entities and relations, not cascaded preference versions, decisions, or evidence.
    *
    * @param options (PruneOptions): min_relevance, older_than (at most one minute ahead), types (entity types, ignoring letter case; with a schema, an alias matches its type), relation_types, orphaned, retired_before (at most one minute ahead), include_certified (false by default), max_delete (the most entities and relations an applied prune may remove, at least 0, or null for no bound), and dry_run (true by default).
    * @return (PruneResult): the entity and relation ids removed, or that would be, the certified relations kept, how many versions each trimmed relation loses, the merge records lost, and delete counts (no deleted block on a dry run); with min_relevance and nothing scored yet, a note says to run decay first.
@@ -251,14 +251,17 @@ export class Maintenance extends Resource {
       matches(e.relevance, [e.created_at, e.updated_at], typeKey(e.type), entityTypes);
     const relationMatches = (r: Relation) =>
       !orphaned && matches(r.relevance, [r.created_at, r.event_time], r.type, relationTypes);
-    const recent = (r: Relation) =>
-      olderThan !== null && m.latest([r.created_at, r.event_time]).getTime() >= olderThan.getTime();
+    const holds = (r: Relation): boolean => {
+      if (olderThan !== null && m.latest([r.created_at, r.event_time]).getTime() >= olderThan.getTime()) return true;
+      const ended = r.invalidated_known_at ?? r.invalidated_at;
+      return orphaned && before !== null && ended !== null && ended.getTime() >= before.getTime();
+    };
     const hit = new Set(entities.filter((e) => !used.has(e.id) && entityMatches(e)).map((e) => e.id));
     const hitRels = new Set(relations.filter(relationMatches).map((r) => r.id));
     const certifiedRels = includeCertified ? [] : relations.filter((r) => r.certified_at !== null);
     const kept = new Set(certifiedRels.map((r) => r.id));
     const touching = await this.graph.read((store, n) => m.versionsTouching(store, n, [...hit].sort(comparePy)));
-    const held = new Set([...certifiedRels, ...touching.filter(recent)].flatMap((r) => [r.from_entity, r.to_entity]));
+    const held = new Set([...certifiedRels, ...touching.filter(holds)].flatMap((r) => [r.from_entity, r.to_entity]));
     const doomed = [...hit].filter((eid) => !held.has(eid)).sort(comparePy);
     const gone = new Set(doomed);
     const cascaded = m.takenBy(touching, doomed);
@@ -316,7 +319,7 @@ export class Maintenance extends Resource {
     const keptNow = new Set(certified);
     for (const batch of ops.batches(doomed)) {
       const done = await this.graph.write((tx, n) =>
-        m.pruneEntities(tx, n, batch, entityMatches, includeCertified, this.graph.caps(), orphaned, recent),
+        m.pruneEntities(tx, n, batch, entityMatches, includeCertified, this.graph.caps(), orphaned, holds),
       );
       ops.addCounts(deleted, done.counts);
       removed.push(...done.entity_ids);
