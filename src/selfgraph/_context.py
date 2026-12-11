@@ -15,7 +15,7 @@ __all__ = ["ContextFormat", "ContextRenderer"]
 ContextFormat = Literal["prompt", "compact", "markdown", "json"]
 ContextRenderer = Callable[[ContextData], str]
 CONTEXT_FORMATS = get_args(ContextFormat)
-_MARKERS = {"certified": " [certified]", "via_hub": " (via hub)", "reversed": " [reversed]"}
+_MARKERS = {"certified": " [certified]", "conflict": " [conflict]", "via_hub": " (via hub)", "reversed": " [reversed]"}
 _RECORDS = TypeAdapter(list[ContextRecord])
 
 

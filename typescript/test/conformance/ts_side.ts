@@ -4717,6 +4717,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     throw new Error("rejected preference left a source version in the graph");
   }
   out.context_boundary = await contextBoundary(graph);
+  out.context_conflicts = await contextConflicts(graph);
   const capped = new SelfGraph(graph.store, {
     namespace: graph.namespace,
     schema: USES_SPEC,
@@ -5083,6 +5084,27 @@ async function contextBoundary(graph: SelfGraph): Promise<unknown> {
     stored: stored!.properties,
     structured: result.subgraph.relations[0]!.properties,
   };
+}
+
+/**
+ * Compare the conflict marks and lists retrieve builds for relations past a max_count across SDKs.
+ *
+ * @param graph (SelfGraph): the conformance graph with a shared store.
+ * @return (unknown): each format's context and records, and the conflicts.
+ */
+async function contextConflicts(graph: SelfGraph): Promise<unknown> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_conflicts`, schema: USES_SPEC });
+  const names = ["a", "b", "c"];
+  await g.insert.facts({
+    entities: [{ type: "Person", name: "Ann" }, ...names.map((name) => ({ type: "Tool", name }))],
+  });
+  for (const name of names) await g.relations.create("person:ann", "USES", `tool:${name}`);
+  const out: Record<string, unknown> = {};
+  for (const format of ["prompt", "compact", "markdown", "json"] as const) {
+    const result = await g.retrieve("Ann", { numbered: true, context_format: format });
+    out[format] = [result.context, result.context_records, result.conflicts];
+  }
+  return out;
 }
 
 /**

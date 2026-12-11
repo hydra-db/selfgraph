@@ -4031,6 +4031,7 @@ async def write(graph):
         == []
     )
     out["context_boundary"] = await context_boundary(graph)
+    out["context_conflicts"] = await context_conflicts(graph)
     capped = SelfGraph(store=graph.store, namespace=graph.namespace, schema=USES_SPEC, contradiction="supersede")
     await capped.insert.facts(
         {"entities": [{"type": "Person", "name": "Ann"}, *({"type": "Tool", "name": n} for n in "abcd")]}
@@ -4848,6 +4849,25 @@ async def context_boundary(graph):
         "stored": stored.properties,
         "structured": result.subgraph.relations[0].properties,
     }
+
+
+async def context_conflicts(graph):
+    """Compare the conflict marks and lists retrieve builds for relations past a max_count across SDKs.
+
+    @param graph (SelfGraph): the conformance graph with a shared store.
+    @return (dict): each format's context and records, and the conflicts.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_conflicts", schema=USES_SPEC)
+    await g.insert.facts(
+        {"entities": [{"type": "Person", "name": "Ann"}, *({"type": "Tool", "name": n} for n in "abc")]}
+    )
+    for name in "abc":
+        await g.relations.create("person:ann", "USES", f"tool:{name}")
+    out = {}
+    for format in ("prompt", "compact", "markdown", "json"):
+        result = await g.retrieve("Ann", numbered=True, context_format=format)
+        out[format] = to_jsonable([result.context, result.context_records, result.conflicts])
+    return out
 
 
 async def overflow(graph):

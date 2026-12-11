@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from helpers import fresh_graph, kuzu_main, mcp_session, run
+from helpers import ANN_ACME_GLOBEX, WORKS_AT_SPEC, fresh_graph, kuzu_main, mcp_session, run
 
 from selfgraph import ValidationError
 from selfgraph.extraction.chunking import count_tokens
@@ -59,6 +59,43 @@ def test_context_formats_share_records_and_trust_labels():
         context_format=lambda data: f"{data.subgraph.relations[0].id}:{','.join(data.records[0].labels)}"
     ).context == (f"{relation_id}:certified,via_hub")
     assert json.loads(retrieve(context_format="json", budget_tokens=1).context) == []
+
+
+def test_relations_over_a_max_count_are_marked_as_conflicts_at_read_time():
+    graph = fresh_graph("context-conflicts", schema=WORKS_AT_SPEC, contradiction="warn")
+    run(graph.insert.facts({"entities": [*ANN_ACME_GLOBEX, {"type": "Company", "name": "Initech"}]}))
+    acme, globex, initech = (
+        run(graph.relations.create("person:ann", "WORKS_AT", f"company:{c}", event_time=f"{y}-01-01T00:00:00Z")).id
+        for c, y in (("acme", 2020), ("globex", 2022), ("initech", 2024))
+    )
+    run(graph.relations.delete(initech))
+    expected = [{"endpoint": "person:ann", "side": "from", "type": "WORKS_AT", "relations": sorted([acme, globex])}]
+
+    prompt = run(graph.retrieve("where does Ann work"))
+    assert prompt.context.splitlines()[:2] == [
+        "GRAPH [conflict] | Ann -[WORKS_AT]-> Globex",
+        "GRAPH [conflict] | Ann -[WORKS_AT]-> Acme",
+    ]
+    assert [c.model_dump() for c in prompt.conflicts] == expected
+    assert run(graph.retrieve("where does Ann work", context_format="compact")).context.startswith(
+        "GRAPH [conflict] | Ann -[WORKS_AT]-> Globex || GRAPH [conflict] | Ann -[WORKS_AT]-> Acme"
+    )
+    markdown = run(graph.retrieve("where does Ann work", context_format="markdown")).context
+    assert markdown.startswith("- ` GRAPH [conflict] | Ann -[WORKS_AT]-> Globex `")
+    records = json.loads(run(graph.retrieve("where does Ann work", context_format="json")).context)
+    assert [(r["id"], r["labels"]) for r in records[:2]] == [(globex, ["conflict"]), (acme, ["conflict"])]
+    assert prompt.model_dump(mode="json")["conflicts"] == expected
+
+    cut = run(graph.retrieve(entity_ids=["company:acme"], depth=1, budget_tokens=60))
+    assert [r.id for r in cut.subgraph.relations] == [acme]
+    assert cut.context.splitlines()[0] == "GRAPH [conflict] | Ann -[WORKS_AT]-> Acme"
+    assert [c.model_dump() for c in cut.conflicts] == expected
+    before = run(graph.retrieve("where does Ann work", as_of="2021-01-01T00:00:00Z"))
+    assert "[conflict]" not in before.context and before.conflicts == []
+
+    run(graph.relations.create("person:ann", "WORKS_AT", "company:initech", contradiction="supersede"))
+    settled = run(graph.retrieve("where does Ann work"))
+    assert "[conflict]" not in settled.context and settled.conflicts == []
 
 
 def test_entity_records_carry_aliases_and_properties():

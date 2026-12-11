@@ -128,6 +128,7 @@ export {
   type Readiness,
   type ReadinessCounts,
   type Relation,
+  type RelationConflict,
   RelationInput,
   type RenameTypeResult,
   type RetrievalResult,

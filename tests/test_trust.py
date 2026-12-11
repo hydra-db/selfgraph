@@ -296,7 +296,9 @@ def test_certified_relations_survive_supersede_and_lead_retrieval():
         result = run(g.insert.facts({"relations": [works_at("globex", 2025)]}))
         assert [w.code for w in result.warnings] == ["certified_kept"]
         assert run(g.relations.get(old.id)).is_current
-        assert "GRAPH [certified] | Ann -[WORKS_AT]-> Acme" in run(g.retrieve("Ann")).context
+        context = run(g.retrieve("Ann")).context
+        assert "GRAPH [certified] [conflict] | Ann -[WORKS_AT]-> Acme" in context
+        assert "GRAPH [conflict] | Ann -[WORKS_AT]-> Globex" in context
         bumped = run(
             g.relations.uncertify(old.id)
             if action == "uncertify"
@@ -307,6 +309,7 @@ def test_certified_relations_survive_supersede_and_lead_retrieval():
         newer = result.relations[0]
         assert (bumped.is_current, bumped.invalidated_by, bumped.invalidated_at) == (False, newer.id, newer.event_time)
         assert [r.id for r in run(g.relations.list(from_entity="person:ann")).items] == [newer.id]
+        assert "[conflict]" not in run(g.retrieve("Ann")).context
         with pytest.raises(ValidationError, match="certified_by must be a non-empty string"):
             run(g.relations.certify(old.id, by=" "))
         with pytest.raises(NotFoundError):

@@ -390,7 +390,9 @@ function suite(spec: StoreSpec): void {
       const result = await g.insert.facts({ relations: [worksAt("person:ann", "company:globex", 2025)] });
       expect(result.warnings.map((w) => w.code)).toEqual(["certified_kept"]);
       expect((await g.relations.get(old.id))!.is_current).toBe(true);
-      expect((await g.retrieve("Ann")).context).toContain("GRAPH [certified] | Ann -[WORKS_AT]-> Acme");
+      const context = (await g.retrieve("Ann")).context;
+      expect(context).toContain("GRAPH [certified] [conflict] | Ann -[WORKS_AT]-> Acme");
+      expect(context).toContain("GRAPH [conflict] | Ann -[WORKS_AT]-> Globex");
       const bumped =
         action === "uncertify"
           ? await g.relations.uncertify(old.id)
@@ -404,6 +406,7 @@ function suite(spec: StoreSpec): void {
         newer.event_time,
       ]);
       expect((await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.id)).toEqual([newer.id]);
+      expect((await g.retrieve("Ann")).context).not.toContain("[conflict]");
       await expect(g.relations.certify(old.id, { by: " " })).rejects.toThrow("certified_by must be a non-empty string");
       await expect(g.relations.certify("relation:missing", { by: "hr" })).rejects.toThrow("does not exist");
     }

@@ -17,6 +17,7 @@ print(result.context)
 | `context` | The rendered source passages and graph records. Defaults to the prompt format. |
 | `context_records` | The ordered, complete context records as `{kind, id, text, labels, n}`. Passage IDs are chunk IDs and `n` is null when unnumbered. |
 | `hubs` | The hubs the walk reached: entities with 50 or more current relations. |
+| `conflicts` | Each endpoint of a collected relation that holds more relations of a type than the schema's `max_count` allows, as `{endpoint, side, type, relations}`, with every such relation id, collected or not. See [conflicting facts](#conflicting-facts). |
 | `evidence` | Only with `numbered`: each numbered record as `{n, kind, id, text}`. See [citing the context](#citing-the-context). |
 
 Passages come only from `insert.text` calls made with a `source_id`. A graph
@@ -64,9 +65,9 @@ emits `[]`. A custom renderer receives the prompt's records and is not trimmed.
 
 The SDKs also accept a synchronous function that takes `ContextData` with
 `subgraph` and `records` and returns a string. The `labels` array on a record
-can contain `certified`, `via_hub`, or `reversed`. These labels come from
-[certification](trust.md#certification), [hub detection](trust.md#hubs), and a
-decision's `status`, respectively. Treat the record text as retrieved data. Custom renderers are
+can contain `certified`, `conflict`, `via_hub`, or `reversed`. These labels come from
+[certification](trust.md#certification), a [`max_count` conflict](#conflicting-facts),
+[hub detection](trust.md#hubs), and a decision's `status`, respectively. Treat the record text as retrieved data. Custom renderers are
 responsible for escaping that text for their destination.
 
 ```python
@@ -87,14 +88,15 @@ const result = await graph.retrieve("who runs Acme", {
 Every source passage line, including blank lines, starts with `SOURCE | `.
 A passage from text inserted with [`chunking="markdown"`](inserting.md#markdown)
 starts with one `SOURCE | [section: Guide > Install]` line naming its heading path.
-Every graph record starts with `GRAPH`, optionally followed by `[certified]`
-and `(via hub)` in that order, or `[reversed]` for a reversed decision, then
-` | ` and the record's content:
+Every graph record starts with `GRAPH`, optionally followed by `[certified]`,
+`[conflict]`, and `(via hub)` in that order, or `[reversed]` for a reversed
+decision, then ` | ` and the record's content:
 
 ```text
 SOURCE | GRAPH [certified] | Ann -[CEO_OF]-> Acme
 GRAPH | Ann -[WORKS_AT]-> Acme {note=[certified]}
 GRAPH [certified] (via hub) | Ann -[WORKS_AT]-> Acme
+GRAPH [conflict] | Ann -[WORKS_AT]-> Globex
 GRAPH | Acme [Company]
 GRAPH | Ann [Person] (aka Annie) {title=CTO}
 ```
@@ -155,6 +157,39 @@ Records are counted incrementally, including their joining newlines. Without
 the optional tokenizer, conservative rounding can leave part of the budget
 unused. A tiny budget may return only an incomplete prefix, which carries no
 metadata.
+
+### Conflicting facts
+
+Under [`contradiction="warn"`](schema.md#contradictions), a relation past a `max_count` is
+stored and the older one stays current, so the graph holds two answers. At
+read time, `retrieve` checks every endpoint of a collected relation that a
+`max_count` constrains. When more relations of that type are valid there than
+the cap allows, each of them gets the `conflict` label (`[conflict]` in the
+header), and `conflicts` lists the endpoint with all of their ids, including
+ones the walk or the budget left out:
+
+```text
+GRAPH [conflict] | Ann -[WORKS_AT]-> Globex
+GRAPH [conflict] | Ann -[WORKS_AT]-> Acme
+```
+
+```json
+[
+  {
+    "endpoint": "person:ann",
+    "side": "from",
+    "type": "WORKS_AT",
+    "relations": ["relation:a4b698967fceb2c72cc81f83", "relation:e67c4dd3e99c5d9097f4be29"]
+  }
+]
+```
+
+`conflicts` is sorted by endpoint, type, then side, and each `relations` list
+by id. Nothing is stored, so a later `supersede` write, a delete, or a source
+withdrawal that brings the endpoint back within its cap clears the mark. With
+`as_of`, the relations valid then are counted. Relations no `max_count` covers
+are never marked. Under `supersede` a certified relation kept past the cap is
+marked.
 
 ## Parameters
 
