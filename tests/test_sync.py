@@ -475,3 +475,24 @@ def test_a_dropped_extracted_relation_matches_a_spelling_variant_of_a_stored_ent
     edited = run(g.insert.sync({"notes.md": f"Dr Lee works at {LONG_NAME}."}))
     assert edited.sources[0].status == "updated"
     assert [r.id for r in run(g.relations.list()).items] == [works]
+
+
+def test_a_dropped_extracted_decision_keeps_the_facts_of_its_steps():
+    from selfgraph.extraction.extractor import _DecisionsOut, _DecOut, _StepOut
+
+    people = [("Person", "Ann"), ("Service", "Billing"), ("Technology", "Postgres")]
+    llm = extracting_llm([*people, ("Person", "Bob"), ("Person", "Cy")], [("Bob", "KNOWS", "Cy")])
+
+    def decide(rationale):
+        step = _StepOut(from_name="Billing", type="USES", to_name="Postgres")
+        dec = _DecOut(title="Move billing", actor_name="Ann", rationale=rationale, steps=[step])
+        return _DecisionsOut(decisions=[dec])
+
+    llm.responses["_DecisionsOut"] = decide("Cheaper.")
+    g = fresh_graph("sync-dropped-decision", llm=llm)
+    first = run(g.insert.sync({"notes.md": "Ann moved Billing to Postgres. Cheaper. Bob knows Cy."}))
+    uses = next(r.id for r in first.sources[0].result.relations if r.type == "USES")
+    llm.responses = {**extracting_llm(people).responses, "_DecisionsOut": decide("Cheaper.\x1bFaster.")}
+    edited = run(g.insert.sync({"notes.md": "Ann moved Billing to Postgres. Cheaper. Faster."}))
+    assert edited.sources[0].status == "updated"
+    assert [r.id for r in run(g.relations.list()).items] == [uses]
