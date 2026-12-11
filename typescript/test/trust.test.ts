@@ -711,6 +711,31 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.delete("company:globex")).warnings).toEqual([]);
   });
 
+  it("refuses to rename an endpoint of a certified relation", async () => {
+    const g = await employment();
+    const rel = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] })).relations[0]!;
+    await g.relations.certify(rel.id, { by: "hr" });
+    await expect(g.entities.update("company:acme", { name: "Globex Holdings" })).rejects.toMatchObject({
+      code: "relation_certified",
+      field: "name",
+      message: expect.stringContaining(
+        `relation ${rel.id} is certified, and renaming 'company:acme' to 'Globex Holdings' would change it`,
+      ),
+    });
+    await expect(
+      g.entities.updateMany([
+        { id: "company:globex", name: "Initech" },
+        { id: "person:ann", name: "Bo" },
+      ]),
+    ).rejects.toThrow("renaming 'person:ann'");
+    const names = [];
+    for (const eid of ["company:acme", "company:globex", "person:ann"]) names.push((await g.entities.get(eid))!.name);
+    expect(names).toEqual(["Acme", "Globex", "Ann"]);
+    expect((await g.entities.update("company:acme", { name: "ACME", properties: { hq: "Oslo" } })).name).toBe("ACME");
+    await g.relations.uncertify(rel.id);
+    expect((await g.entities.update("company:acme", { name: "Globex Holdings" })).name).toBe("Globex Holdings");
+  });
+
   it("ignores support from a replaced version of another source", async () => {
     const g = open({ extractor: lineExtractor });
     const rid = (await g.insert.text("ann WORKS_AT acme", { source_id: "hr", event_time: utc(2024) })).relations[0]!.id;
