@@ -1052,7 +1052,7 @@ def plan_install(
                 if entry is not None and new is not None:
                     store = _entry_store(new, agent.key)
                     memory = _entry_memory(new, agent.key)
-                    off = entry_value(new, agent.key, "disabled") is True
+                    off = entry_value(new, agent.key, "disabled") is True or entry_value(new, agent.key, "envFile")
                     if not off and entry_value(new, agent.key, "enabled") is not False:
                         server, where = entry_settings(new, agent.key), entry_value(new, agent.key, "cwd")
                         where = where if isinstance(where, str) and where else None

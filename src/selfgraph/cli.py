@@ -2115,8 +2115,8 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
 
     Only SQLite and Kuzu files are opened: they need no credential, and a server store may start later, so a server
     store's settings are only validated. An existing file opens read-only, so the check never changes it; a missing one
-    is created, as the server would. A setting with a ${VAR} reference, which the agent expands at launch, or a server
-    URI or database the entry leaves to the agent's environment, skips the check.
+    is created, as the server would. A setting with a ${VAR} reference, which the agent expands at launch, a URI with
+    no store named, or a server URI or database the entry leaves to the agent's environment, skips the check.
 
     @param settings (GraphSettings): the store settings the server entry resolves to.
     @param cwd (Any): the working folder the entry sets, against which the server resolves its store.
@@ -2126,7 +2126,9 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
     kind = store_kind(settings)
     values = (settings.store, settings.uri, settings.database, settings.namespace, settings.read_only)
     server = kind in STORES and kind not in _CHECKED_STORES
-    omitted = server and (settings.uri is None or (kind == "postgres" and settings.database is None))
+    omitted = (settings.store is None and settings.uri is not None) or (
+        server and (settings.uri is None or (kind == "postgres" and settings.database is None))
+    )
     if omitted or any("${" in str(v) for v in values if v is not None):
         return
     head = f"nothing was installed: the MCP server cannot open its {kind} store"

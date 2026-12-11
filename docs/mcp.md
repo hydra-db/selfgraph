@@ -105,8 +105,9 @@ from the agent's environment and may start later; run `selfgraph readiness` for
 them. Their settings are still validated without a connection, so an unknown
 store name or a file path given as a server URI fails with `invalid_setting`. An
 entry whose store settings hold a `${VAR}` reference, which the agent expands
-when it starts the server, or that leaves a server URI or Postgres database to
-the agent's environment, is not checked. A disabled entry (`enabled = false` in Codex, `"disabled": true` in JSON),
+when it starts the server, that loads an `envFile`, that sets a URI with no
+store, or that leaves a server URI or Postgres database to the agent's
+environment, is not checked. A disabled entry (`enabled = false` in Codex, `"disabled": true` in JSON),
 `--dry-run`, and `--remove` skip the check. The TypeScript command writes
 the `npx` command below, with `--prefix /` so npx never runs a
 `@hydradb/selfgraph` found in the project's `node_modules`. npx still puts the
