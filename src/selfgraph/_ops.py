@@ -5131,6 +5131,41 @@ async def _written_by_hand(runner: Any, ns: str, ids: list[str], support: Mappin
     return hand
 
 
+async def _stale_stances(runner: Any, ns: str, retired: list[dict]) -> list[dict]:
+    """The newest versions of the opposite stances the given preferences retired.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param retired (list[dict]): the edge rows of the retiring preferences.
+    @return (list[dict]): the newest edge row of each preference one of them retired.
+    """
+    gone = {edge["props"]["id"] for edge in retired}
+    found: dict[str, dict] = {}
+    for key in _dedup_list((e["props"]["subject_entity"], e["props"]["key"]) for e in retired):
+        equals = {"subject_entity": key[0], "key": key[1]}
+        fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None, equals=equals, order_by="id")
+        for edge in await _paged(fetch):
+            if _is_preference_type(edge["type"]):
+                _keep_newest(found, edge)
+    return [e for e in found.values() if not e["props"]["is_current"] and e["props"].get("invalidated_by") in gone]
+
+
+async def reinstate_stances(runner: Any, ns: str, removed: list[dict]) -> None:
+    """Make current again, under its own revision, each opposite stance one of the removed preferences retired.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param removed (list[dict]): the edge rows of the deleted preferences, read before they were deleted.
+    @return (None): nothing.
+    """
+    ends = {"is_current": True, "invalidated_at": None, "invalidated_by": None, "invalidated_known_at": None}
+    stale = await _stale_stances(runner, ns, removed)
+    rows = [(e["type"], e["from_id"], e["to_id"], {**e["props"], **ends}) for e in stale]
+    await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, rows)
+    if rows:
+        await runner.create_edges(ns, L_PROFILE, L_ENTITY, rows)
+
+
 async def _restore_stances(
     runner: Any,
     ns: str,
@@ -5151,15 +5186,7 @@ async def _restore_stances(
     @param known (datetime): the timestamp of the write.
     @return (None): nothing.
     """
-    gone = {edge["props"]["id"] for edge in retired}
-    found: dict[str, dict] = {}
-    for key in _dedup_list((e["props"]["subject_entity"], e["props"]["key"]) for e in retired):
-        equals = {"subject_entity": key[0], "key": key[1]}
-        fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None, equals=equals, order_by="id")
-        for edge in await _paged(fetch):
-            if _is_preference_type(edge["type"]):
-                _keep_newest(found, edge)
-    stale = [e for e in found.values() if not e["props"]["is_current"] and e["props"].get("invalidated_by") in gone]
+    stale = await _stale_stances(runner, ns, retired)
     if not stale:
         return
     ids = [edge["props"]["id"] for edge in stale]

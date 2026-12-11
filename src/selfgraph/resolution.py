@@ -2609,7 +2609,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     merges whose rewrite wrote it, so the restored relation takes exactly the rows this merge carried, and a survivor
     relation that a direct statement or another live merge still backs stays, with its other evidence, its recounted
     source_count, and its decision steps. A relation that existed before the merge goes back to the revision it had
-    when only the merge wrote after it, and a survivor relation a removed relation retired is current again. An
+    when only the merge wrote after it, and a survivor relation or preference a removed one retired is current again. An
     object an earlier rewrite of this merge created is this merge's to undo even where a repeat of the merge recorded
     it as existing. A restored relation that keeps the explicit id of the redirected one takes all of its evidence,
     and the redirected edge is deleted before the id is written again. Each restored relation is returned once, as
@@ -2799,6 +2799,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
             relations = [ended if r.id == rid else r for r in relations]
 
     preferences = []
+    removed: list[dict[str, Any]] = []
     for rw in (r for r in rec.rewrites if r.kind == "preference"):
         original, rewritten = PreferenceInput.model_validate(rw.original), PreferenceInput.model_validate(rw.rewritten)
         subject = await end(original.subject_entity, rewritten.subject_entity)
@@ -2813,6 +2814,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
             if _backed_elsewhere(rw, rec, siblings):
                 handed.add((rw.kind, rw.id))
             else:
+                removed.append(await runner.get_current_edge(ns, rw.id))
                 await runner.delete_edges(ns, rw.id)
         back = PreferenceInput(
             id=original.id,
@@ -2828,6 +2830,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         pref = await _ops.upsert_preference(runner, ns, back, default_event_time=None, created_at=at, settle=False)
         preferences.append(pref)
         moved.append((rw, _moved_to(rw, pref.id, _dump(back), existed)))
+    await _ops.reinstate_stances(runner, ns, removed)
 
     decisions = []
     decision_rws = [r for r in rec.rewrites if r.kind == "decision"]

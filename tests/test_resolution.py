@@ -583,6 +583,24 @@ def test_unmerge_restores_a_kept_decision_and_preference_without_the_deleted_ref
     assert (dec.actor_entity, dec.alternative_entities) == (BOB_ID, [ADA])
 
 
+def test_unmerge_brings_back_the_survivor_preference_the_merge_superseded():
+    g = fresh_graph("res", resolver="default")
+    hammer = entity_id("Tool", "Hammer")
+    _seed(g, ROBERT, {"type": "Tool", "name": "Hammer"})
+    kept = run(g.preferences.create(ROBERT_ID, "tool", hammer))
+    pref = {"subject_entity": BOB_ID, "stance": "disinterest", "key": "tool", "value_entity": hammer}
+    res = run(g.insert.facts({"entities": [BOB], "preferences": [pref]}))
+    assert "preference_superseded" in [w.code for w in res.warnings]
+    assert run(g.preferences.get(kept.id)) is None
+
+    run(g.entities.unmerge(res.merges[0].id))
+
+    back = run(g.preferences.get(kept.id))
+    assert (back.revision, back.is_current, back.invalidated_by) == (kept.revision, True, None)
+    current = sorted((p.subject_entity, p.stance) for p in run(g.preferences.list(limit=100)).items)
+    assert current == [(BOB_ID, "disinterest"), (ROBERT_ID, "preference")]
+
+
 def test_unmerge_restores_a_retired_merge_relation_without_superseding():
     g = fresh_graph("res", resolver="default", schema=WORKS_AT_SPEC, contradiction="supersede")
     acme, globex, initech = (entity_id("Company", n) for n in ("Acme", "Globex", "Initech"))

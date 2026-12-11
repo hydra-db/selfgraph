@@ -2815,7 +2815,7 @@ async function forwardSiblings(
  * replaced source retired its last version, so an unmerge never reasserts a withdrawn fact; one a contradiction retired comes back current, since the conflict came from the merged identity. Each evidence row records the merges whose
  * rewrite wrote it, so the restored relation takes exactly the rows this merge carried, and a survivor relation that a
  * direct statement or another live merge still backs stays, with its other evidence, its recounted source_count, and
- * its decision steps. A relation that existed before the merge goes back to the revision it had when only the merge wrote after it, and a survivor relation a removed relation retired is current again. An object an earlier rewrite of this merge created is this merge's to undo even where a repeat
+ * its decision steps. A relation that existed before the merge goes back to the revision it had when only the merge wrote after it, and a survivor relation or preference a removed one retired is current again. An object an earlier rewrite of this merge created is this merge's to undo even where a repeat
  * of the merge recorded it as existing. A restored relation that keeps the explicit id of the redirected one takes all
  * of its evidence, and the redirected edge is deleted before the id is written again. Each restored relation is
  * returned once, as stored after the last write. A merge whose moved relation is certified is refused until it is uncertified, since the mark verified other endpoints.
@@ -3004,6 +3004,7 @@ export async function unmerge(
   }
 
   const preferences: Preference[] = [];
+  const removed: EdgeRow[] = [];
   for (const rw of rec.rewrites.filter((r) => r.kind === "preference")) {
     const original = parseOrThrow(PreferenceInput, rw.original, "preference");
     const rewritten = parseOrThrow(PreferenceInput, rw.rewritten, "preference");
@@ -3015,7 +3016,10 @@ export async function unmerge(
     const kept = current !== null && !rw.existed ? current : original;
     if (kept === current) {
       if (backedElsewhere(rw, rec, siblings)) handed.add(JSON.stringify([rw.kind, rw.id]));
-      else await runner.deleteEdges(ns, rw.id);
+      else {
+        removed.push((await runner.getCurrentEdge(ns, rw.id))!);
+        await runner.deleteEdges(ns, rw.id);
+      }
     }
     const back: ParsedPreferenceInput = {
       ...original,
@@ -3031,6 +3035,7 @@ export async function unmerge(
     preferences.push(pref);
     moved.push([rw, { ...rw, id: pref.id, rewritten: dumpPreference(back), existed, dropped: false }]);
   }
+  await ops.reinstateStances(runner, ns, removed);
 
   const decisions: DecisionTrace[] = [];
   const decisionRws = rec.rewrites.filter((r) => r.kind === "decision");

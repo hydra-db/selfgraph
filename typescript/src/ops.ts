@@ -5435,6 +5435,47 @@ async function writtenByHand(
 }
 
 /**
+ * The newest versions of the opposite stances the given preferences retired.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param retired (readonly EdgeRow[]): the edge rows of the retiring preferences.
+ * @return (Promise<EdgeRow[]>): the newest edge row of each preference one of them retired.
+ */
+async function staleStances(runner: Runner, ns: string, retired: readonly EdgeRow[]): Promise<EdgeRow[]> {
+  const gone = new Set(retired.map((edge) => idOf(edge.props)));
+  const found = new Map<string, EdgeRow>();
+  const keys = dedupList(retired.map((e) => JSON.stringify([e.props.subject_entity, e.props.key])));
+  for (const key of keys) {
+    const [subject_entity, k] = JSON.parse(key) as [string, string];
+    const equals = { subject_entity, key: k };
+    for (const edge of await allEdges(runner, ns, { from_label: L_PROFILE, to_label: null, equals })) {
+      if (isPreferenceType(edge.type)) keepNewest(found, edge);
+    }
+  }
+  return [...found.values()].filter((e) => !e.props.is_current && gone.has(e.props.invalidated_by as string));
+}
+
+/**
+ * Make current again, under its own revision, each opposite stance one of the removed preferences retired.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param removed (readonly EdgeRow[]): the edge rows of the deleted preferences, read before they were deleted.
+ */
+export async function reinstateStances(runner: Runner, ns: string, removed: readonly EdgeRow[]): Promise<void> {
+  const ends = { is_current: true, invalidated_at: null, invalidated_by: null, invalidated_known_at: null };
+  const rows: EdgeWrite[] = (await staleStances(runner, ns, removed)).map((e) => [
+    e.type,
+    e.from_id,
+    e.to_id,
+    { ...e.props, ...ends },
+  ]);
+  precheckEdges(runner, ns, L_PROFILE, L_ENTITY, rows);
+  if (rows.length) await runner.createEdges(ns, L_PROFILE, L_ENTITY, rows);
+}
+
+/**
  * Bring back the opposite stances some source-retired preferences had superseded that are still stated.
  *
  * One comes back as a new current revision that starts when the preference that superseded it was retired.
@@ -5454,17 +5495,7 @@ async function restoreStances(
   at: Date,
   known: Date,
 ): Promise<void> {
-  const gone = new Set(retired.map((edge) => idOf(edge.props)));
-  const found = new Map<string, EdgeRow>();
-  const keys = dedupList(retired.map((e) => JSON.stringify([e.props.subject_entity, e.props.key])));
-  for (const key of keys) {
-    const [subject_entity, k] = JSON.parse(key) as [string, string];
-    const equals = { subject_entity, key: k };
-    for (const edge of await allEdges(runner, ns, { from_label: L_PROFILE, to_label: null, equals })) {
-      if (isPreferenceType(edge.type)) keepNewest(found, edge);
-    }
-  }
-  const stale = [...found.values()].filter((e) => !e.props.is_current && gone.has(e.props.invalidated_by as string));
+  const stale = await staleStances(runner, ns, retired);
   if (!stale.length) return;
   const ids = stale.map((edge) => idOf(edge.props));
   const [rows, active] = await support(ids);
