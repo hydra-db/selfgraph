@@ -67,7 +67,7 @@ compacts history with `retired_before`. At least one of `min_relevance`,
 |----------|---------|
 | `min_relevance` | Items whose `relevance` is below this, a number in `[0, 1]`. Items never scored do not match. |
 | `older_than` | Items whose latest timestamp is before this time. A relation, current or retired, whose latest timestamp is not before it keeps both its endpoints. A time more than one minute ahead raises `ValidationError`. |
-| `orphaned` | Entities that no current relation, current preference, decision, live merge record, or evidence record references. No relation matches. |
+| `orphaned` | Entities that no current relation, current preference, decision, live merge record, or evidence record references. No relation matches. With `retired_before`, a relation version retired at or after that time keeps both its endpoints. |
 | `types` | Narrows the entities to these entity types, ignoring letter case; with a schema, an alias matches its type. Not a criterion on its own. |
 | `relation_types` | Narrows the relations to these relation types, normalized like any relation type. Not a criterion on its own. |
 
@@ -121,8 +121,17 @@ one minute ahead raises `ValidationError`.
   stays, and running the same prune again removes the rest.
 - `relations.versions` and `as_of` reads no longer see a removed version.
 
+With `orphaned` and `retired_before`, a relation version a contradiction
+retired at or after that time keeps both its endpoints, so the history the
+compaction keeps stays readable through `relations.versions` and `as_of`. If
+Ann moves from Acme to Globex today, the scheduled `--orphaned --retired-before 30d`
+keeps Acme and the retired `WORKS_AT` until that retirement is 30 days old, and
+then removes both in one run. Without `retired_before`, only current references
+count, so `orphaned` alone removes Acme and its retired relation at once.
+
 An applied prune with `orphaned` reads each entity again under its lock and
-keeps it when a current relation or an evidence record now references it.
+keeps it when a current relation or an evidence record now references it, or a
+relation version retired at or after `retired_before` touches it.
 
 A [certified](trust.md#certification) relation is kept, and so is each entity it
 connects, since removing the entity would take the relation with it. The plan

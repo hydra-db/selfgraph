@@ -383,6 +383,20 @@ def test_prune_lists_retired_relations_an_orphaned_endpoint_takes():
     assert done.deleted.deleted_relation_versions == 1
 
 
+def test_orphan_prune_keeps_history_retired_after_retired_before():
+    g = employment_graph("mt", contradiction="supersede")
+    acme = run(g.insert.facts({"relations": [works_at("acme", 2020)]})).relations[0].id
+    run(g.insert.facts({"relations": [works_at("globex", 2021)]}))
+    run(g.entities.create("Lonely", "Person"))
+    plan = run(g.maintenance.prune(orphaned=True, retired_before=_later(-30)))
+    done = run(g.maintenance.prune(orphaned=True, retired_before=_later(-30), dry_run=False))
+    for result in (plan, done):
+        assert (result.entity_ids, result.relation_ids) == (["person:lonely"], [])
+    assert [v.is_current for v in run(g.relations.versions(acme))] == [False]
+    found = run(g.retrieve("where does Ann work", as_of="2020-06-01"))
+    assert [r.to_entity for r in found.subgraph.relations] == ["company:acme"]
+
+
 def test_sync_cli_and_mcp_expose_maintenance(capsys):
     ns = unique_ns("mtx")
     sg = SyncSelfGraph(make_store(), namespace=ns)
