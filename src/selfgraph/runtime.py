@@ -1137,6 +1137,18 @@ class FolderScan:
     unreadable: list[tuple[str, str]] = field(default_factory=list)
 
 
+def _could_sync(name: str, path: str, is_dir: bool, globs: list[Glob]) -> bool:
+    """Tell whether an ignored folder entry could hold a file that sync would read.
+
+    @param name (str): the entry's name.
+    @param path (str): its relative path.
+    @param is_dir (bool): whether it is a directory.
+    @param globs (list[Glob]): the compiled globs.
+    @return (bool): True for a directory that is not hidden or a file that matches a glob.
+    """
+    return not name.startswith(".") if is_dir else any(glob.fullmatch(path) for glob in globs)
+
+
 def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     """Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones.
 
@@ -1144,8 +1156,8 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     @param globs (list[Glob]): the compiled globs.
     @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other
         entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each
-        directory skipped because it is ignored from above or it or an ignore file that applies to it could not be
-        read, with the reason.
+        directory skipped because it is ignored from above, ignore rules exclude every file it would sync, or it or an
+        ignore file that applies to it could not be read, with the reason.
     """
     scan = FolderScan()
     lead, outer, excluded, unread = outer_rules(str(folder))
@@ -1155,6 +1167,7 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     if excluded or unread:
         return scan
     at = lead + "/" if lead else ""
+    masked = False
     pending: list[tuple[Path, str, list[Rule]]] = [(folder, "", outer)]
     while pending:
         directory, prefix, rules = pending.pop()
@@ -1173,6 +1186,7 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
             path = prefix + entry.name
             is_dir = entry.is_dir(follow_symlinks=False)
             if ignored(rules, at + path, is_dir):
+                masked = masked or _could_sync(entry.name, path, is_dir, globs)
                 continue
             if is_dir:
                 if not entry.name.startswith("."):
@@ -1188,6 +1202,8 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
                 scan.found[path] = (info.st_mtime_ns, info.st_size)
             else:
                 scan.kept.add(path)
+    if masked and not scan.found and not scan.failed and not scan.unreadable:
+        scan.unreadable.append(("", "an ignore rule excludes every file it would sync"))
     return scan
 
 

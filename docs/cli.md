@@ -275,8 +275,9 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
   `DIR`, `.git/info/exclude`, and the global excludes file (`core.excludesFile`
   in `~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`, or the repository's config,
   else `$XDG_CONFIG_HOME/git/ignore`, which defaults to `~/.config/git/ignore`).
-  A `DIR` that is itself ignored syncs nothing and retires nothing, even with
-  `--remove-missing`, and warns `source_skipped`. One of these files that
+  A `DIR` that is itself ignored, or whose files the rules all exclude (such as
+  `notes/*` next to a kept `notes/.gitkeep`), syncs nothing and retires
+  nothing, even with `--remove-missing`, and warns `source_skipped`. One of these files that
   cannot be read, an excludes file over 64 KiB, or a config file over 4 MiB
   skips the whole sync with a `source_skipped` warning.
 - Files are read as UTF-8 text; other formats are not parsed. A file that is not
