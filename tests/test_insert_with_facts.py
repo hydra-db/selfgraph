@@ -127,6 +127,34 @@ def test_replace_source_brings_back_a_preference_the_text_states_again():
     assert run(g.decisions.get(first.decisions[0].id)).status == "active"
 
 
+@pytest.mark.parametrize("removed", [False, True])
+def test_a_decision_its_source_reversed_comes_back_when_the_text_states_it_again_unlike_a_hand_reversal(removed):
+    g = fresh_graph(f"replace-decision-back-{removed}")
+    stated = {**MEMORY, "decisions": [{"title": "Use Stripe", "outcome_entity": "tool:stripe"}]}
+    [dec] = run(g.insert.text("Use Stripe.", source_id="note", facts=stated)).decisions
+    if removed:
+        run(g.insert.sync({"note": ""}))
+    else:
+        run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
+    assert run(g.decisions.get(dec.id)).status == "reversed"
+    run(g.insert.text("Use Stripe.", source_id="note", replace_source=True, facts=stated))
+    assert run(g.decisions.get(dec.id)).status == "completed"
+    run(g.decisions.update(dec.id, status="reversed"))
+    run(g.insert.text("Use Stripe. Fees are low.", source_id="note", replace_source=True, facts=stated))
+    assert run(g.decisions.get(dec.id)).status == "reversed"
+
+
+def test_a_reversal_the_replacing_text_states_stays_when_a_later_version_gives_no_status():
+    g = fresh_graph("replace-decision-text-reversed")
+    stated = {**MEMORY, "decisions": [{"title": "Use Stripe", "outcome_entity": "tool:stripe"}]}
+    [dec] = run(g.insert.text("Use Stripe.", source_id="note", facts=stated)).decisions
+    reversed_ = {**MEMORY, "decisions": [{**stated["decisions"][0], "status": "reversed"}]}
+    run(g.insert.text("Stripe was dropped.", source_id="note", replace_source=True, facts=reversed_))
+    assert run(g.decisions.get(dec.id)).status == "reversed"
+    run(g.insert.text("Use Stripe, dropped.", source_id="note", replace_source=True, facts=stated))
+    assert run(g.decisions.get(dec.id)).status == "reversed"
+
+
 @pytest.mark.parametrize("unmerge", [False, True])
 def test_replace_source_retires_preferences_and_decisions_an_entity_merge_moved(unmerge):
     g = fresh_graph(f"replace-memory-merge-{unmerge}")

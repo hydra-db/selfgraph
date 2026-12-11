@@ -171,6 +171,34 @@ await forEachStore("insert.text with facts", (spec) => {
     expect((await g.decisions.get(first.decisions[0]!.id))!.status).toBe("active");
   });
 
+  const STATED: FactsInput = { ...MEMORY, decisions: [{ title: "Use Stripe", outcome_entity: "tool:stripe" }] };
+
+  it.each([false, true])(
+    "brings back a decision its source reversed, not one reversed by hand, when the text states it again (removed %s)",
+    async (removed) => {
+      const g = open();
+      const [dec] = (await g.insert.text("Use Stripe.", { source_id: "note", facts: STATED })).decisions;
+      if (removed) await g.insert.sync({ note: "" });
+      else await g.insert.text("Use Adyen.", { source_id: "note", replace_source: true, facts: ADYEN });
+      expect((await g.decisions.get(dec!.id))!.status).toBe("reversed");
+      await g.insert.text("Use Stripe.", { source_id: "note", replace_source: true, facts: STATED });
+      expect((await g.decisions.get(dec!.id))!.status).toBe("completed");
+      await g.decisions.update(dec!.id, { status: "reversed" });
+      await g.insert.text("Use Stripe. Fees are low.", { source_id: "note", replace_source: true, facts: STATED });
+      expect((await g.decisions.get(dec!.id))!.status).toBe("reversed");
+    },
+  );
+
+  it("keeps a reversal the replacing text states when a later version gives no status", async () => {
+    const g = open();
+    const [dec] = (await g.insert.text("Use Stripe.", { source_id: "note", facts: STATED })).decisions;
+    const reversed: FactsInput = { ...MEMORY, decisions: [{ ...STATED.decisions![0]!, status: "reversed" }] };
+    await g.insert.text("Stripe was dropped.", { source_id: "note", replace_source: true, facts: reversed });
+    expect((await g.decisions.get(dec!.id))!.status).toBe("reversed");
+    await g.insert.text("Use Stripe, dropped.", { source_id: "note", replace_source: true, facts: STATED });
+    expect((await g.decisions.get(dec!.id))!.status).toBe("reversed");
+  });
+
   it.each([false, true])("retires preferences and decisions an entity merge moved (unmerge %s)", async (unmerge) => {
     const g = open();
     const relations = [{ from_entity: "person:ann-lee", type: "USES", to_entity: "tool:stripe" }];

@@ -5815,6 +5815,25 @@ async def get_trace(runner: Any, ns: str, tid: str) -> DecisionTrace | None:
     return decode_trace(props, await _read_steps(runner, ns, tid))
 
 
+async def reversed_by_source(runner: Any, ns: str, trace: DecisionTrace) -> bool:
+    """Report whether a decision was last marked reversed by an edit or removal of the sources that stated it.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param trace (DecisionTrace): the stored decision.
+    @return (bool): True when it is reversed and was last written when a version of one of its sources was replaced.
+    """
+    if trace.status != "reversed":
+        return False
+    rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", [trace.id])
+    stated = {row.get("source_version") for row in rows}
+    return any(
+        from_iso(r["known_at"]) == trace.updated_at and (r["by"] == version["id"] or r["by"] not in stated)
+        for version in (await _evidence_versions(runner, ns, rows)).values()
+        for r in _loads(version.get("replacements_json"), [])
+    )
+
+
 async def get_traces(runner: Any, ns: str, tids: list[str]) -> list[DecisionTrace]:
     """Fetch many decision traces by id, in the order given, skipping ids with no trace.
 
