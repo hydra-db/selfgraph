@@ -69,7 +69,15 @@ import {
   toolsSetting,
   version,
 } from "./runtime.js";
-import { CONTRADICTION_MODES, SCHEMA_MODES, type Schema, type SchemaMode } from "./schema.js";
+import {
+  asSchema,
+  CONTRADICTION_MODES,
+  type ContradictionMode,
+  contradictionCaps,
+  SCHEMA_MODES,
+  type Schema,
+  type SchemaMode,
+} from "./schema.js";
 import { fromTables } from "./tables.js";
 import { RERANK_TIERS, SEED_TIERS } from "./tiers.js";
 import { checkOptions, hasControl, parseInterval, parseTime, rejectProtoKeys, requireNamespace } from "./validate.js";
@@ -160,7 +168,8 @@ const evidence = z.array(z.record(z.string(), z.any())).nullish();
 const SCHEMA_ARGS =
   " schema (a SelfGraph schema object) and schema_mode (off, warn, strict) override the server's for this call." +
   " Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the server" +
-  " has one, and relations in facts cannot list certifications.";
+  " has one, and relations in facts cannot list certifications. In the core profile, contradiction cannot be" +
+  " supersede or llm above the server's, and schema cannot set a max_count while the mode in effect retires relations.";
 const INSERT_REPLY =
   " The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50" +
   " warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every" +
@@ -169,7 +178,7 @@ const INSERT_REPLY =
  * Refuse write arguments that would loosen the server's policy under its tool profile.
  *
  * @param g (SelfGraph): the graph the write goes to.
- * @param a (Record<string, unknown>): the tool arguments: facts, schema, schema_mode, and replace_source.
+ * @param a (Record<string, unknown>): the tool arguments: facts, schema, schema_mode, contradiction, and replace_source.
  * @return (void): nothing; throws profile_required for an argument the profile does not allow.
  */
 function checkWritePolicy(g: SelfGraph, a: Record<string, unknown>): void {
@@ -197,6 +206,23 @@ function checkWritePolicy(g: SelfGraph, a: Record<string, unknown>): void {
     if (listed != null && !(Array.isArray(listed) && listed.length === 0))
       throw refuse(`facts.relations[${index}] lists certifications`, "admin", "facts");
   });
+  if (rank >= 1) return;
+  const serverMode = g.tiers.contradiction as ContradictionMode;
+  const asked = a.contradiction as ContradictionMode | null | undefined;
+  const strength = (m: ContradictionMode) => CONTRADICTION_MODES.indexOf(m);
+  if (asked != null && strength(asked) > Math.max(strength(serverMode), 1))
+    throw refuse(
+      `contradiction '${asked}' is stronger than the server's '${serverMode}' and can retire relations other writers stated`,
+      "write",
+      "contradiction",
+    );
+  const effective = asked ?? serverMode;
+  if (a.schema != null && strength(effective) > 1 && contradictionCaps(asSchema(a.schema as Schema)).size > 0)
+    throw refuse(
+      `schema sets a max_count that contradiction '${effective}' enforces by retiring relations other writers stated`,
+      "write",
+      "schema",
+    );
 }
 
 const INSERT_RECORDS = ["entities", "relations", "preferences", "decisions", "merges"] as const;

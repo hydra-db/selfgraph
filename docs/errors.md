@@ -163,7 +163,10 @@ Leave the argument out, or ask the user to restart the server with the
 `--tools` profile the message names or `SELFGRAPH_TOOLS`.
 
 `insert_text` and `insert_facts` (and their `upsert_` aliases) raise it before
-any write. `replace_source` needs the `write` profile or larger. Below the
+any write. `replace_source` needs the `write` profile or larger, and so does a
+`contradiction` of `supersede` or `llm` stronger than the server's, or a
+`schema` with a `max_count` while the contradiction mode in effect is
+`supersede` or `llm`, since each can retire relations other writers stated. Below the
 `admin` profile, `schema_mode` cannot be looser than the server's (`off` below
 `warn` below `strict`), `schema` is refused when the server has a schema, and
 a relation in `facts` cannot list `certifications`. A stricter `schema_mode`,
