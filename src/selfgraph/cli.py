@@ -2100,7 +2100,7 @@ def server_settings(entry: Mapping[str, str]) -> GraphSettings:
     @param entry (Mapping[str, str]): the entry's settings, from its env and args.
     @return (GraphSettings): the store, uri, and read_only settings, with every other setting unset.
     """
-    return GraphSettings(**{key: entry.get(key) for key in ("store", "uri", "read_only")})
+    return GraphSettings(store=entry.get("store"), uri=entry.get("uri"), read_only=entry.get("read_only"))
 
 
 def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
