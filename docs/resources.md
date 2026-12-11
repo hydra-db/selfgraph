@@ -371,7 +371,11 @@ await graph.preferences.update("pref-id", clear=["strength", "about_entity"])
 changed mind is a new preference. When a preference is created or upserted:
 
 - A current preference with the opposite stance on the same subject, key, and
-  value is retired, with a `preference_superseded` warning. `get` and `list`
+  value is retired, with a `preference_superseded` warning. The two stances
+  rank by effective time (`event_time`, else when written), like relations
+  (see [ranking and retirement](schema.md#ranking-and-retirement)): when the
+  new one took effect earlier, it is written as history instead, retired at
+  the other's effective time, and the other stays current. `get` and `list`
   stop returning it, `versions` still does, and `update` fails with
   `preference_invalidated`. Creating it again reasserts it as its next revision
   and retires the other stance in turn. When a source edit or removal retires

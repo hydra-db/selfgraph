@@ -338,3 +338,26 @@ def test_replays_write_no_preference_revisions_or_warnings_and_merges_keep_both_
     run(g.entities.unmerge(merged.merges[0].id))
     editor = [p for p in run(g.preferences.list("person:soham")).items if p.key == "editor"]
     assert {p.id for p in editor} == {chosen.id, refused.id}
+
+
+def test_an_older_opposite_stance_arriving_late_is_written_as_history_and_keeps_the_newer_one_current():
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    avoided = run(g.insert.facts({"preferences": [{**pref, "stance": "disinterest", "event_time": "2026-06-01"}]}))
+    late = run(g.insert.facts({"preferences": [{**pref, "event_time": "2025-01-01"}]}))
+    newest, liked = avoided.preferences[0], late.preferences[0]
+    assert [w.code for w in late.warnings] == ["preference_superseded"]
+    assert late.warnings[0].message.startswith(f"preference {liked.id} was superseded by {newest.id}")
+    assert not liked.is_current and liked.invalidated_by == newest.id
+    assert liked.invalidated_at == newest.event_time
+    assert run(g.preferences.list("person:soham")).items == [newest]
+    assert "avoids Neo4j" in run(g.retrieve("Soham", as_of="2026-09-01")).context
+    early = run(g.retrieve("Soham", as_of="2025-06-01")).context
+    assert "prefers Neo4j" in early and "avoids Neo4j" not in early
+    created = run(g.preferences.create("person:soham", "ide", "company:neo4j", event_time="2026-06-01"))
+    older = run(
+        g.preferences.create("person:soham", "ide", "company:neo4j", stance="disinterest", event_time="2025-01-01")
+    )
+    assert not older.is_current and older.invalidated_by == created.id
+    assert [w.code for w in older.warnings] == ["preference_superseded"]

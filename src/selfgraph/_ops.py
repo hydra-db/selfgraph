@@ -5316,13 +5316,14 @@ async def preference_exists(runner: Any, ns: str, pid: str) -> bool:
     return bool(await _typed_edge_versions(runner, ns, pid, _is_preference_type))
 
 
-async def _settle_preference(runner: Any, ns: str, pref: Preference) -> list[InsertWarning]:
-    """Retire the current opposite stance of a newly written preference, and flag current same-stance other values.
+async def _settle_preference(runner: Any, ns: str, pref: Preference) -> tuple[Preference, list[InsertWarning]]:
+    """Retire the older of a newly written preference and its current opposite stance, and flag other values.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param pref (Preference): the version just written.
-    @return (list[InsertWarning]): a "preference_superseded" warning per retired preference, and one
+    @return (tuple[Preference, list[InsertWarning]]): the written version, retired when an opposite stance that took
+        effect later stays current, with a "preference_superseded" warning per retired preference, and one
         "preference_value_changed" warning when the subject and key hold other values with the same stance.
     """
     fetch = partial(
@@ -5337,19 +5338,24 @@ async def _settle_preference(runner: Any, ns: str, pref: Preference) -> list[Ins
     rivals = [_preference_of(e) for e in await _paged(fetch) if _is_preference_type(e["type"])]
     warnings = []
     for old in rivals:
-        if old.value_entity == pref.value_entity and old.stance != pref.stance:
-            ended = {"invalidated_at": to_iso(effective_time(pref)), "invalidated_known_at": to_iso(pref.created_at)}
-            await runner.update_current_edge(ns, old.id, {"is_current": False, "invalidated_by": pref.id, **ended})
-            message = f"preference {old.id} was superseded by {pref.id}, its opposite stance on the same value"
-            warnings.append(InsertWarning(code="preference_superseded", message=message))
+        if old.value_entity != pref.value_entity or old.stance == pref.stance or not pref.is_current:
+            continue
+        newer, older = (old, pref) if effective_time(old) > effective_time(pref) else (pref, old)
+        ended = {"is_current": False, "invalidated_by": newer.id}
+        times = {"invalidated_at": effective_time(newer), "invalidated_known_at": pref.created_at}
+        await runner.update_current_edge(ns, older.id, {**ended, **{k: to_iso(v) for k, v in times.items()}})
+        if older is pref:
+            pref = pref.model_copy(update={**ended, **times})
+        message = f"preference {older.id} was superseded by {newer.id}, its opposite stance on the same value"
+        warnings.append(InsertWarning(code="preference_superseded", message=message))
     others = [old.id for old in rivals if old.stance == pref.stance and old.value_entity != pref.value_entity]
-    if others:
+    if others and pref.is_current:
         message = (
             f"preference {pref.id} gives {pref.subject_entity} a new {pref.key!r} value {pref.value_entity}; "
             f"current preference(s) {', '.join(others)} with another value stay current"
         )
         warnings.append(InsertWarning(code="preference_value_changed", message=message))
-    return warnings
+    return pref, warnings
 
 
 def _preference_identity(pref: Preference | PreferenceInput) -> tuple[str, str, str, str]:
@@ -5412,7 +5418,8 @@ async def upsert_preference(
     A preference an interrupted update left with no current version is written again from its newest version. One an
     opposite stance retired stays retired unless the write changes it or names an event time after its retirement,
     one a replaced source retired is current again, and a reasserted one does not inherit the retired event time.
-    With settle, a preference that becomes current retires its opposite stance (see _settle_preference).
+    With settle, a preference that becomes current settles with its opposite stance by effective time (see
+    _settle_preference).
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -5480,7 +5487,7 @@ async def upsert_preference(
         runner, ns, profile_id, pref.value_entity, pref.stance, props, retire=current is not None
     )
     if current is None and settle:
-        found = await _settle_preference(runner, ns, written)
+        written, found = await _settle_preference(runner, ns, written)
         if warnings is not None:
             warnings.extend(found)
     return written
@@ -5565,7 +5572,7 @@ async def create_preference(
 ) -> Preference:
     """Create one preference, failing if its id exists, except one an opposite stance retired is reasserted.
 
-    The new preference retires its current opposite stance (see _settle_preference).
+    The new preference settles with its current opposite stance by effective time (see _settle_preference).
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -5618,7 +5625,7 @@ async def create_preference(
         _require_same_preference(pid, _preference_identity(prior), (subject_entity, stance, key, value_entity))
         props["revision"] = prior.revision + 1
     written = await _write_preference_version(runner, ns, profile_id, value_entity, stance, props, retire=False)
-    found = await _settle_preference(runner, ns, written)
+    written, found = await _settle_preference(runner, ns, written)
     if warnings is not None:
         warnings.extend(found)
     return written
