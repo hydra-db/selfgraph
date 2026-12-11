@@ -1608,15 +1608,14 @@ async def _assemble(
 
     for d in decisions:
         parts = [f"Decision: {d.title}"]
-        if d.status == "reversed":
-            parts.append("status reversed")
         if d.outcome_entity:
             parts.append(f"outcome {names.get(d.outcome_entity, d.outcome_entity)}")
         if d.alternative_entities:
             parts.append("alternatives " + ", ".join(names.get(a, a) for a in d.alternative_entities))
         if d.rationale:
             parts.append(f"rationale {d.rationale}")
-        records.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts)))
+        labels = ["reversed"] if d.status == "reversed" else []
+        records.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts), labels=labels))
 
     entities = sorted((e for e in entities if not e.placeholder), key=lambda e: dist.get(e.id, far))
     nodes = [ContextRecord(kind="entity", id=e.id, text=_entity_line(e)) for e in entities]
