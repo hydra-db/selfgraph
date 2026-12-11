@@ -57,6 +57,14 @@ it("a malformed escape in a uri password keeps errors coded", () => {
   expect([rejected.code, rejected.message]).toEqual(["store_auth_failed", "Postgres rejected the login: password ***"]);
 });
 
+it("a seed limit below one is refused with its field", () => {
+  for (const seedLimit of [0, -1, 1.5]) {
+    expect(() => new PgHydraDBStore("postgresql://reader:pw@h/db", { graph: "work", seedLimit })).toThrow(
+      expect.objectContaining({ field: "seed_limit", message: `seed_limit must be an integer >= 1, got ${seedLimit}` }),
+    );
+  }
+});
+
 it("a pool size below one is refused with its field", () => {
   for (const poolSize of [0, -1, 1.5]) {
     expect(() => new PgHydraDBStore("postgresql://reader:pw@h/db", { graph: "work", poolSize })).toThrow(

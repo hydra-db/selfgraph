@@ -217,6 +217,8 @@ class PgHydraDBStore:
         require_encoded_userinfo(uri)
         if isinstance(pool_size, bool) or not isinstance(pool_size, int) or pool_size < 1:
             raise ValidationError(f"pool_size must be an integer >= 1, got {pool_size!r}", field="pool_size")
+        if isinstance(seed_limit, bool) or not isinstance(seed_limit, int) or seed_limit < 1:
+            raise ValidationError(f"seed_limit must be an integer >= 1, got {seed_limit!r}", field="seed_limit")
         self._uri, self._graph, self._names = uri, graph, dict(names or {})
         self._timeout_ms = str(max(1, int(statement_timeout * 1000)))
         self._seed_limit, self._pool_size, self._namespace = seed_limit, pool_size, namespace
