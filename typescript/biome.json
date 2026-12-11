@@ -55,13 +55,7 @@
       }
     },
     {
-      "includes": [
-        "src/extraction/extractor.ts",
-        "src/internal/py.ts",
-        "src/maintenance.ts",
-        "src/runtime.ts",
-        "src/stores/cypher.ts"
-      ],
+      "includes": ["src/internal/py.ts", "src/maintenance.ts", "src/runtime.ts", "src/stores/cypher.ts"],
       "linter": {
         "rules": {
           "complexity": {
@@ -101,6 +95,7 @@
       "includes": [
         "src/cli.ts",
         "src/code/files.ts",
+        "src/extraction/extractor.ts",
         "src/insert.ts",
         "src/install.ts",
         "src/internal/cypherGuard.ts",
