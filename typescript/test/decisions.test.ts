@@ -143,6 +143,23 @@ function suite(spec: StoreSpec): void {
       },
     );
   }
+  it("keeps tabs and line breaks in a decision summary and rationale", async () => {
+    const g = open();
+    const text = "Line one.\n\tLine two.\r\nLine three.";
+    const made = await g.decisions.create("D", { id: "decision:d", summary: text, rationale: text });
+    expect([made.summary, made.rationale]).toEqual([text, text]);
+    await g.decisions.update("decision:d", { rationale: "a\nb" });
+    await g.insert.facts({ decisions: [{ id: "decision:e", title: "E", summary: "c\nd" }] });
+    expect((await g.decisions.list()).items.map((d) => [d.summary, d.rationale])).toEqual([
+      [text, "a\nb"],
+      ["c\nd", null],
+    ]);
+    for (const bad of ["a\u0000b", "a\u000bb", "a\u001bb", "a\u0085b"]) {
+      await expect(g.decisions.update("decision:d", { rationale: bad })).rejects.toThrow(
+        "decision rationale cannot contain control or surrogate characters",
+      );
+    }
+  });
   it("keeps every step when a page of decisions holds more than a thousand", async () => {
     const g = open();
     await g.insert.facts({

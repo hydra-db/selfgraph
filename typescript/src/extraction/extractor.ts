@@ -587,8 +587,8 @@ export function assembleExtraction(
     const actorId = resolve(dec.actor_name);
     let tid = "";
     const valid = admitted(warnings, "decision", () => {
-      requireOptionalText("decision summary", dec.summary);
-      requireOptionalText("decision rationale", dec.rationale);
+      requireOptionalText("decision summary", dec.summary, true);
+      requireOptionalText("decision rationale", dec.rationale, true);
       tid = ids.decisionId(actorId, dec.title);
     });
     if (!valid) {

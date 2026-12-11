@@ -526,6 +526,25 @@ describe("LLM extraction through the AI SDK", () => {
       expect(result.warnings).toHaveLength(1);
     });
 
+    it("keeps a multi-line rationale and drops other control characters", async () => {
+      const { result, stored } = await extractItems("decisions", [
+        {
+          title: "Pick Acme",
+          actor_name: "Ann",
+          summary: "Ann\tpicked Acme.",
+          rationale: "Cheap.\r\nFast.",
+          alternative_names: [],
+          steps: [],
+        },
+        { title: "Pick Zed", actor_name: "Ann", rationale: "Bell\u0007here", alternative_names: [], steps: [] },
+      ]);
+      expect(stored.decisions).toEqual(["Pick Acme"]);
+      expect(result.decisions.map((d) => [d.summary, d.rationale])).toEqual([["Ann\tpicked Acme.", "Cheap.\r\nFast."]]);
+      expect(result.warnings.map((w) => w.message)).toEqual([
+        "dropped an extracted decision: decision rationale cannot contain control or surrogate characters",
+      ]);
+    });
+
     it.each([
       { subject_name: "Zed", key: "food", value_name: "Pizza", strength: 5.0 },
       { subject_name: "Zed", key: "food", value_name: "Pizza", strength: -0.1 },

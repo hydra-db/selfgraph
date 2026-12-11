@@ -746,8 +746,8 @@ class LLMExtractor(_WarningSink):
             mark = len(journal)
             actor_id = resolve(dec.actor_name)
             try:
-                _require_optional_text("decision summary", dec.summary)
-                _require_optional_text("decision rationale", dec.rationale)
+                _require_optional_text("decision summary", dec.summary, lines=True)
+                _require_optional_text("decision rationale", dec.rationale, lines=True)
                 tid = _ids.decision_id(actor_id, dec.title)
             except ValidationError as exc:
                 rollback(mark)
