@@ -313,6 +313,11 @@ result raises `invalid_argument` with field `rows` and message
 The backend rejected a query. The message keeps the engine's reason. Check any
 Cypher you passed yourself.
 
+On Neo4j and Memgraph a write that breaks a uniqueness constraint you added,
+such as one on `name`, raises this code at once with the engine's message. Only
+a clash on SelfGraph's own `(id, ns)` key is a race between writers, which the
+SDK retries and reports as `write_conflict` if it keeps failing.
+
 #### `inexact_value`
 
 The Kuzu driver cannot return a result value exactly. Cast the column in the

@@ -106,9 +106,12 @@ def test_syntax_error_is_not_a_conflict():
     memgraph = "Memgraph.ClientError.MemgraphError.MemgraphError"
     syntax = DriverError(memgraph, "The underlying parsing error is mismatched input expecting {CONSTRAINT, UNIQUE}")
     assert type(_translate_cypher_error(syntax, "bolt://x", None)) is StoreError
-    unique = DriverError(memgraph, "Unable to commit due to unique constraint violation on :Entity(id)")
+    unique = DriverError(memgraph, "Unable to commit due to unique constraint violation on :Entity(id, ns)")
     assert isinstance(_translate_cypher_error(unique, "bolt://x", None), TransientError)
-    neo4j = DriverError("Neo.ClientError.Schema.ConstraintValidationFailed", "Node(1) already exists")
+    neo4j = DriverError(
+        "Neo.ClientError.Schema.ConstraintValidationFailed",
+        "Node(1) already exists with label `Entity` and properties `id` = 'a', `ns` = 'x'",
+    )
     assert isinstance(_translate_cypher_error(neo4j, "bolt://x", None), TransientError)
     with pytest.raises(StoreError) as err:
         run(new_graph().run_cypher("RETURN"))

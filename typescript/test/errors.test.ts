@@ -39,6 +39,7 @@ import { parseOrThrow } from "../src/models.js";
 import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath, settingsFromEnv } from "../src/runtime.js";
 import { decodeEntity } from "../src/serde.js";
 import { queryError } from "../src/stores/bolt.js";
+import { cypherTransient } from "../src/stores/cypher.js";
 import { kuzuError } from "../src/stores/kuzu.js";
 import { errorLinks, freshGraphs, holdKuzuLock, KUZU_SPEC, uniqueNs, withKuzuVersion } from "./helpers.js";
 import { callProviderMessage } from "./llmServer.js";
@@ -390,6 +391,23 @@ describe("error codes", () => {
       ...Array(2).fill(["StoreError", "store_unreachable", false]),
     ]);
     expect(mapped[2]?.message).toBe("lost the connection to bolt://127.0.0.1:7687: Connection was closed by server");
+  });
+
+  it("retries a uniqueness violation only on SelfGraph's own key", () => {
+    const neo4jConstraint = "Neo.ClientError.Schema.ConstraintValidationFailed";
+    const memgraph = "Memgraph.ClientError.MemgraphError.MemgraphError";
+    const cases: [string, string, boolean][] = [
+      [neo4jConstraint, "Node(7) already exists with label `Employee` and property `name` = 'Jane Doe'", false],
+      [neo4jConstraint, "Node(7) already exists with label `Entity` and properties `id` = 'p:j', `ns` = 'x'", true],
+      [memgraph, "Unable to commit due to unique constraint violation on :Employee(name)", false],
+      [memgraph, "Unable to commit due to unique constraint violation on :Entity(id, ns)", true],
+    ];
+    const mapped = cases.map(([code, message]) =>
+      queryError(Object.assign(new Error(message), { code }), "bolt://h:1", null, "Cypher", cypherTransient),
+    );
+    expect(mapped.map((e) => [e.retryable, e.code])).toEqual(
+      cases.map(([, , retryable]) => [retryable, retryable ? "write_conflict" : "query_failed"]),
+    );
   });
 
   it("reads a failed connection in plain words", () => {
