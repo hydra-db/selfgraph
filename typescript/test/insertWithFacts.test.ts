@@ -139,6 +139,22 @@ await forEachStore("insert.text with facts", (spec) => {
     expect((await g.decisions.get(dec.id))!.status).toBe("active");
   });
 
+  it("keeps a preference written by hand after a source retired it", async () => {
+    const stated = { entities: MEMORY.entities, preferences: MEMORY.preferences };
+    const drop = { source_id: "note", replace_source: true, facts: ADYEN };
+    for (const byHand of [true, false]) {
+      const g = open();
+      const [pref] = (await g.insert.text("Ann avoids mocks.", { source_id: "note", facts: stated })).preferences;
+      await g.insert.text("Use Adyen.", drop);
+      if (byHand) await g.preferences.create("person:ann-lee", "practice", "practice:mocks", { stance: "disinterest" });
+      await g.insert.text("Ann avoids mocks.", { source_id: "note", replace_source: true, facts: stated });
+      const last = await g.insert.text("Use Adyen.", drop);
+      const retired = `preference ${pref!.id} was retired: only older versions of source note stated it`;
+      expect(last.warnings.map((w) => w.message).includes(retired)).toBe(!byHand);
+      expect((await g.preferences.get(pref!.id)) !== null).toBe(byHand);
+    }
+  });
+
   it.each([true, false])(
     "brings back the preference another source states when its opposite stance is withdrawn (removed %s)",
     async (removed) => {

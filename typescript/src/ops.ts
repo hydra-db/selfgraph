@@ -5338,13 +5338,13 @@ async function statedElsewhere(runner: Runner, ns: string, sourceId: string, ids
 }
 
 /**
- * Keep the preferences and decisions written before any source stated them, which withdrawing a source keeps.
+ * Keep the preferences and decisions no current source stated when written, or rewritten since a source retired.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param ids (readonly string[]): the candidate ids.
  * @param support (ReadonlyMap<string, Props[]>): the evidence rows by target id.
- * @return (Set<string>): the ids first written by hand.
+ * @return (Set<string>): the ids written by hand.
  */
 async function writtenByHand(
   runner: Runner,
@@ -5353,19 +5353,38 @@ async function writtenByHand(
   support: ReadonlyMap<string, Props[]>,
 ): Promise<Set<string>> {
   const traces = await nodesById(runner, ns, L_TRACE, ids);
-  const hand = new Set<string>();
+  const starts = new Map<string, Date>();
   for (const tid of ids) {
     const trace = traces.get(tid);
-    if (trace === undefined && !tid.startsWith("preference:")) continue;
-    const made = (
-      trace !== undefined
-        ? [trace.created_at as string]
-        : (await typedEdgeVersions(runner, ns, tid, isPreferenceType)).map((e) => e.props.created_at as string)
-    ).map((t) => fromIso(t)!.getTime());
-    const stated = (support.get(tid) ?? [])
-      .filter((r) => r.created_at)
-      .map((r) => fromIso(r.created_at as string)!.getTime());
-    if (made.length && (!stated.length || Math.min(...made) < Math.min(...stated))) hand.add(tid);
+    if (trace !== undefined) {
+      starts.set(tid, fromIso(trace.created_at as string)!);
+      continue;
+    }
+    if (!tid.startsWith("preference:")) continue;
+    const edges = (await typedEdgeVersions(runner, ns, tid, isPreferenceType)).sort(
+      (a, b) => revisionOf(a) - revisionOf(b),
+    );
+    const ended = dedupList(
+      edges.map((e) => (e.props.invalidated_by as string | null | undefined) ?? "").filter((v) => v),
+    );
+    const retired = await nodesById(runner, ns, L_SOURCE_VERSION, ended);
+    const cut = edges.reduce((at, e, i) => (retired.has(e.props.invalidated_by as string) ? i + 1 : at), 0);
+    if (cut < edges.length) starts.set(tid, fromIso(edges[cut].props.created_at as string)!);
+  }
+  const versions = await evidenceVersions(
+    runner,
+    ns,
+    [...starts.keys()].flatMap((tid) => support.get(tid) ?? []),
+  );
+  const hand = new Set<string>();
+  for (const [tid, start] of starts) {
+    const stated = (support.get(tid) ?? []).some(
+      (r) =>
+        r.created_at &&
+        knownBy(fromIso(r.created_at as string), start) &&
+        !replacedBy(versions.get(r.source_version as string), start),
+    );
+    if (!stated) hand.add(tid);
   }
   return hand;
 }

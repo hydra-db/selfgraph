@@ -214,6 +214,21 @@ def test_a_source_that_drops_a_hand_written_preference_or_decision_leaves_it_cur
     assert run(g.decisions.get(dec.id)).status == "active"
 
 
+def test_a_preference_written_by_hand_after_a_source_retired_it_outlives_the_source():
+    stated = {"entities": MEMORY["entities"], "preferences": MEMORY["preferences"]}
+    for by_hand in (True, False):
+        g = fresh_graph(f"replace-memory-rewritten-{by_hand}")
+        [pref] = run(g.insert.text("Ann avoids mocks.", source_id="note", facts=stated)).preferences
+        run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
+        if by_hand:
+            run(g.preferences.create("person:ann-lee", "practice", "practice:mocks", stance="disinterest"))
+        run(g.insert.text("Ann avoids mocks.", source_id="note", replace_source=True, facts=stated))
+        last = run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
+        retired = f"preference {pref.id} was retired: only older versions of source note stated it"
+        assert (retired in [w.message for w in last.warnings]) is not by_hand
+        assert (run(g.preferences.get(pref.id)) is not None) is by_hand
+
+
 @pytest.mark.parametrize("removed", [True, False])
 def test_withdrawing_the_opposite_stance_brings_back_the_preference_another_source_states(removed):
     g = fresh_graph(f"replace-memory-stance-{removed}")

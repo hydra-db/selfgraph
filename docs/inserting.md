@@ -106,7 +106,8 @@ print(result.source_diff)  # kept, added, and retired relation ids
   `completed`. Each adds a `fact_retired_by_source` warning. One with evidence
   from another current source stays as it is, and one written without a source
   (by `preferences.create`, `decisions.create`, or an insert with no
-  `source_id`) is never touched, even after a source states it too. A
+  `source_id`) is never touched, even after a source states it too. That
+  holds for a preference written by hand again after a source retired it. A
   preference whose opposite stance had superseded it comes back as current
   when that stance is retired this way and a current source or a hand write
   still states it. A hand edit, such as `preferences.update` or
