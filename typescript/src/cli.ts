@@ -1,10 +1,14 @@
 import {
+  closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   renameSync,
   statSync,
@@ -43,6 +47,7 @@ import {
 import { log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr } from "./internal/py.js";
 import { sleep, toIso } from "./internal/time.js";
+import { L_TOMBSTONE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import { boundedSync, type MaintenanceOptions, runHttp, runStdio } from "./mcp.js";
 import {
@@ -65,6 +70,7 @@ import {
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges } from "./ops.js";
 import { dumps, toJsonable } from "./output.js";
+import type { GraphStore } from "./protocols.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT } from "./resources/common.js";
 import type { PruneOptions } from "./resources/maintenance.js";
@@ -104,13 +110,16 @@ import {
   settingsFromEnv,
   storeKind,
   surfaced,
+  switchSetting,
   syncFiles,
   version,
 } from "./runtime.js";
 import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES, type Schema } from "./schema.js";
 import { generateSchemaTypes } from "./schemaCodegen.js";
+import { holdsRows } from "./snapshot.js";
 import { parseAuth } from "./stores/bolt.js";
 import { databasePath, KuzuStore } from "./stores/kuzu.js";
+import { LocalHydraDBStore } from "./stores/localHydradb.js";
 import { SQLiteStore } from "./stores/sqlite.js";
 import { fromTables } from "./tables.js";
 import { LEVELS, RERANK_TIERS, SEED_TIERS } from "./tiers.js";
@@ -623,20 +632,134 @@ function removeSqlite(path: string, suffixes = ["", "-wal", "-shm"]): void {
 }
 
 /**
- * Copy every namespace of a Kuzu file, history included, into an empty SQLite file through snapshots.
+ * Whether a path is a SQLite database file, by its header.
  *
- * @param from (string | undefined): the Kuzu file, default this project's.
- * @param to (string | undefined): the SQLite file, default this project's.
- * @return (Promise<Record<string, unknown>>): the two paths and the nodes and edges written per namespace.
+ * @param path (string): the file or folder.
+ * @return (boolean): true for a SQLite file.
  */
-async function migrateKuzu(from: string | undefined, to: string | undefined): Promise<Record<string, unknown>> {
-  const source = databasePath(from || defaultStorePath());
-  const target = databasePath(to || defaultStorePath("sqlite"));
+function isSqlite(path: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch (exc) {
+    if ((exc as NodeJS.ErrnoException).code === "EISDIR") return false;
+    throw exc;
+  }
+  try {
+    const head = Buffer.alloc(16);
+    return (
+      fstatSync(fd).isFile() && readSync(fd, head, 0, 16, 0) === 16 && head.toString("latin1") === "SQLite format 3\0"
+    );
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Copy every namespace of one store, history included, into another that holds none, through snapshots.
+ *
+ * @param source (GraphStore): the store to read.
+ * @param target (GraphStore): the store to write; the namespaces this call wrote are dropped when it fails or SIGINT stops it.
+ * @param to (string): the target's path or URI, for the error when it already holds data.
+ * @param hint (string): how to proceed when the target already holds data.
+ * @return (Promise<Record<string, unknown>[]>): the nodes and edges written per namespace.
+ */
+async function copyGraph(
+  source: GraphStore,
+  target: GraphStore,
+  to: string,
+  hint: string,
+): Promise<Record<string, unknown>[]> {
+  const reader = new SelfGraph(source);
+  const writer = new SelfGraph(target);
+  let signal: NodeJS.Signals | undefined;
+  const stop = (got: NodeJS.Signals) => {
+    signal = got;
+    process.off("SIGINT", stop);
+  };
+  const written: string[] = [];
+  try {
+    await reader.initialize();
+    const names = (await reader.namespaces()).map((info) => info.namespace);
+    const deleted = [...(await source.countNodesByNs(L_TOMBSTONE)).keys()].filter((ns) => !names.includes(ns));
+    for (const ns of deleted.sort(comparePy)) {
+      process.stderr.write(`note: namespace ${pyRepr(ns)} holds only deletion records, so migrate skips it\n`);
+    }
+    const held = new Set((await writer.namespaces()).map((info) => info.namespace));
+    for (const ns of names) if (await holdsRows(target, ns)) held.add(ns);
+    if (held.size) {
+      const listed = [...held]
+        .sort(comparePy)
+        .map((ns) => pyRepr(ns))
+        .join(", ");
+      throw new ValidationError(`cannot migrate into ${pyRepr(to)}: it already holds data in ${listed}; ${hint}`, {
+        field: "to",
+      });
+    }
+    const undo = async () => {
+      for (const ns of written) await new SelfGraph(target, { namespace: ns }).dropNamespace().catch(() => {});
+    };
+    const copied: Record<string, unknown>[] = [];
+    process.on("SIGINT", stop);
+    try {
+      for (const ns of names) {
+        if (signal) break;
+        const rows = await new SelfGraph(source, { namespace: ns }).exportSnapshot();
+        written.push(ns);
+        copied.push({ namespace: ns, ...(await new SelfGraph(target, { namespace: ns }).importSnapshot(rows)) });
+      }
+    } catch (exc) {
+      process.off("SIGINT", stop);
+      await undo();
+      throw exc;
+    }
+    process.off("SIGINT", stop);
+    if (signal) {
+      await undo();
+      process.kill(process.pid, signal);
+      await new Promise(() => {});
+    }
+    return copied;
+  } finally {
+    await reader.close();
+    await writer.close();
+  }
+}
+
+/**
+ * Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or SQLite.
+ *
+ * @param from (string | undefined): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file.
+ * @param to (string | undefined): a new or empty SQLite file to copy into; unset, a SQLite source goes into this project's HydraDB node and a Kuzu source into this project's SQLite file.
+ * @param start (boolean): start the project's node with graph-node or Docker when none runs.
+ * @return (Promise<Record<string, unknown>>): the source path, the target path or URI, and the nodes and edges written per namespace.
+ */
+async function migrateGraph(
+  from: string | undefined,
+  to: string | undefined,
+  start: boolean,
+): Promise<Record<string, unknown>> {
+  const sqlite = defaultStorePath("sqlite");
+  const source = databasePath(from || (existsSync(sqlite) ? sqlite : defaultStorePath()));
   if (!existsSync(source)) {
-    throw new ValidationError(`there is no Kuzu graph at ${pyRepr(source)}; pass --from with its path`, {
+    throw new ValidationError(`there is no Kuzu or SQLite graph at ${pyRepr(source)}; pass --from with its path`, {
       field: "from",
     });
   }
+  const reader = isSqlite(source) ? new SQLiteStore(source) : new KuzuStore(source);
+  if (!to && reader instanceof SQLiteStore) {
+    const local = new LocalHydraDBStore(defaultStorePath("hydradb"), null, start);
+    const uri = `bolt://127.0.0.1:${local.port}`;
+    const copied = await copyGraph(
+      reader,
+      local,
+      uri,
+      "drop each with selfgraph --store hydradb --namespace NAME drop-namespace --yes, or pass --to with a new SQLite file",
+    );
+    writeFileSync(join(local.folder, "migrated"), `${source}\n`);
+    return { from: source, to: uri, namespaces: copied };
+  }
+  const target = databasePath(to || defaultStorePath("sqlite"));
   if (existsSync(target)) {
     const existing = new SelfGraph(new SQLiteStore(target));
     try {
@@ -652,25 +775,13 @@ async function migrateKuzu(from: string | undefined, to: string | undefined): Pr
   }
   const work = `${target}.migrating`;
   removeSqlite(work);
-  const sqlite = new SelfGraph(new SQLiteStore(work));
-  const copied: Record<string, unknown>[] = [];
+  let copied: Record<string, unknown>[];
   try {
-    const kuzu = new SelfGraph(new KuzuStore(source));
-    try {
-      for (const info of await kuzu.namespaces()) {
-        const rows = await new SelfGraph(kuzu.store, { namespace: info.namespace }).exportSnapshot();
-        const into = new SelfGraph(sqlite.store, { namespace: info.namespace });
-        copied.push({ namespace: info.namespace, ...(await into.importSnapshot(rows)) });
-      }
-    } finally {
-      await kuzu.close();
-    }
+    copied = await copyGraph(reader, new SQLiteStore(work), work, "pass --to with a new file");
   } catch (exc) {
-    await sqlite.close();
     removeSqlite(work);
     throw exc;
   }
-  await sqlite.close();
   removeSqlite(target, ["-wal", "-shm"]);
   renameSync(work, target);
   return { from: source, to: target, namespaces: copied };
@@ -1825,11 +1936,14 @@ export function buildParser(): Command<[], GlobalOptions> {
   program
     .command("migrate")
     .description(
-      "copy every namespace of a Kuzu graph file, history included, into a new SQLite file; ignores the store settings",
+      "copy every namespace of a Kuzu or SQLite graph file, history included: a SQLite file into this project's HydraDB node, a Kuzu file into its SQLite file; ignores the store settings",
     )
-    .option("--from <path>", "the Kuzu file (default: this project's)")
-    .option("--to <path>", "the SQLite file, new or empty (default: this project's)")
-    .action(async (o) => writeOut(`${dumps(await migrateKuzu(o.from, o.to))}\n`));
+    .option("--from <path>", "the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file)")
+    .option("--to <path>", "a new or empty SQLite file to copy into instead")
+    .action(async (o, cmd) => {
+      const start = switchSetting(settingsOf(cmd).start_local, "start_local");
+      await writeOut(`${dumps(await migrateGraph(o.from, o.to, start))}\n`);
+    });
   program
     .command("check-answerable <question...>")
     .description("judge whether the graph holds what a question asks about; words join into one")

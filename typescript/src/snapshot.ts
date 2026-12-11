@@ -109,6 +109,20 @@ export function checkSnapshot(rows: unknown): SnapshotRow[] {
 }
 
 /**
+ * Whether a namespace holds any stored row other than its schema, deletion records included.
+ *
+ * @param runner (GraphPrimitives): the store.
+ * @param ns (string): the namespace.
+ * @return (Promise<boolean>): true when a snapshot could not restore into it.
+ */
+export async function holdsRows(runner: GraphPrimitives, ns: string): Promise<boolean> {
+  for (const label of SNAPSHOT_LABELS) {
+    if (label !== L_SCHEMA && (await runner.matchNodes(ns, label, { limit: 1 })).length) return true;
+  }
+  return false;
+}
+
+/**
  * Write checked snapshot rows into an empty namespace as stored, keeping a schema the namespace already stores.
  *
  * @param runner (GraphPrimitives): the store, inside a transaction.
@@ -121,13 +135,11 @@ export async function restoreRows(
   ns: string,
   rows: SnapshotRow[],
 ): Promise<{ nodes: number; edges: number }> {
-  for (const label of SNAPSHOT_LABELS) {
-    if (label !== L_SCHEMA && (await runner.matchNodes(ns, label, { limit: 1 })).length) {
-      throw new ValidationError(
-        `cannot import a snapshot into namespace ${pyRepr(ns)}: it already holds data; import into an empty namespace`,
-        { field: "namespace" },
-      );
-    }
+  if (await holdsRows(runner, ns)) {
+    throw new ValidationError(
+      `cannot import a snapshot into namespace ${pyRepr(ns)}: it already holds data; import into an empty namespace`,
+      { field: "namespace" },
+    );
   }
   const nodes = new Map<string, { label: string; extra: string | null; rows: NodeRow[] }>();
   const edges = new Map<string, { from: string; to: string; rows: EdgeWrite[] }>();

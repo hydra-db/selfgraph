@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 from helpers import WORKS_AT_SPEC, cli, fresh_graph, instant, run, utc, works_at
@@ -163,6 +164,95 @@ def test_drop_namespace_deletes_a_populated_graph_and_leaves_other_namespaces(ca
         build_parser().parse_args(["drop-namespace"])
 
 
+def test_migrate_sends_a_sqlite_source_to_the_local_hydradb_node(capsys, monkeypatch, tmp_path):
+    from selfgraph import runtime
+
+    (tmp_path / "app" / ".git").mkdir(parents=True)
+    for key in ("HOME", "USERPROFILE", "PATH"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.chdir(tmp_path / "app")
+    sqlite = runtime._default_store_path("sqlite")
+    assert main(["--store", "sqlite", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    capsys.readouterr()
+    assert main(["migrate"]) == 1
+    assert capsys.readouterr().err.startswith(
+        "error[store_not_started]: no HydraDB node is running for this project at bolt://127.0.0.1:"
+    )
+    folder = runtime._default_store_path("hydradb")
+    assert os.path.exists(sqlite) and not os.path.exists(os.path.join(folder, "migrated"))
+
+
+def _sqlite_node(monkeypatch, tmp_path):
+    from selfgraph import runtime
+    from selfgraph.stores import _local
+
+    class Node(SQLiteStore):
+        def __init__(self, folder, start=False):
+            os.makedirs(folder, exist_ok=True)
+            super().__init__(os.path.join(folder, "node.sqlite"))
+            self.folder, self.port = folder, 7687
+
+    (tmp_path / "app" / ".git").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path / "app")
+    monkeypatch.setattr(_local, "LocalHydraDBStore", Node)
+    folder = runtime._default_store_path("hydradb")
+    return runtime._default_store_path("sqlite"), os.path.join(folder, "node.sqlite"), os.path.join(folder, "migrated")
+
+
+def _fill(path, ns, *, delete=False):
+    g = SelfGraph(store=SQLiteStore(path), namespace=ns)
+    entity = run(g.entities.create("Ann", "Person"))
+    if delete:
+        run(g.entities.delete(entity.id))
+    run(g.close())
+
+
+def _held(path, namespaces):
+    g = SelfGraph(store=SQLiteStore(path))
+    try:
+        return [ns for ns in namespaces if len(run(SelfGraph(store=g.store, namespace=ns).export_snapshot())) > 1]
+    finally:
+        run(g.close())
+
+
+def test_migrate_drops_what_an_interrupted_copy_wrote_into_the_node(capsys, monkeypatch, tmp_path):
+    source, node, marker = _sqlite_node(monkeypatch, tmp_path)
+    for ns in ("a", "b", "c"):
+        _fill(source, ns)
+    _fill(source, "gone", delete=True)
+    real = SelfGraph.import_snapshot
+
+    async def interrupted(self, rows):
+        written = await real(self, rows)
+        if self.namespace == "b":
+            raise KeyboardInterrupt
+        return written
+
+    monkeypatch.setattr(SelfGraph, "import_snapshot", interrupted)
+    assert main(["migrate"]) == 130
+    assert _held(node, ["a", "b", "c"]) == [] and not os.path.exists(marker)
+    monkeypatch.setattr(SelfGraph, "import_snapshot", real)
+    capsys.readouterr()
+    assert main(["migrate"]) == 0
+    out, err = capsys.readouterr()
+    assert [n["namespace"] for n in json.loads(out)["namespaces"]] == ["a", "b", "c"]
+    assert err == "note: namespace 'gone' holds only deletion records, so migrate skips it\n"
+    assert _held(node, ["a", "b", "c"]) == ["a", "b", "c"] and os.path.exists(marker)
+
+
+def test_migrate_refuses_a_node_namespace_holding_only_deletion_records(capsys, monkeypatch, tmp_path):
+    source, node, marker = _sqlite_node(monkeypatch, tmp_path)
+    _fill(source, "a")
+    _fill(node, "a", delete=True)
+    assert main(["migrate"]) == 2
+    assert capsys.readouterr().err.startswith(
+        "error[invalid_argument]: cannot migrate into 'bolt://127.0.0.1:7687': it already holds data in 'a'; drop "
+        "each with selfgraph --store hydradb --namespace NAME drop-namespace --yes, or pass --to with a new SQLite file"
+    )
+    assert _held(node, ["a"]) == ["a"] and not os.path.exists(marker)
+
+
 def test_migrate_copies_a_kuzu_graph_with_its_history_into_a_new_sqlite_file(capsys, monkeypatch, tmp_path):
     from selfgraph import KuzuStore
 
@@ -188,10 +278,16 @@ def test_migrate_copies_a_kuzu_graph_with_its_history_into_a_new_sqlite_file(cap
     monkeypatch.setenv("SELFGRAPH_URI", kuzu)
     assert main(["--uri", kuzu, "migrate", "--from", kuzu, "--to", str(tmp_path / "again.sqlite")]) == 0
     assert json.loads(capsys.readouterr().out)["to"] == str(tmp_path / "again.sqlite")
+    copy = str(tmp_path / "copy.sqlite")
+    assert main(["migrate", "--from", target, "--to", copy]) == 0
+    assert [(n["namespace"], n["edges"]) for n in json.loads(capsys.readouterr().out)["namespaces"]] == [
+        ("other", 0),
+        ("team", 4),
+    ]
     missing = str(tmp_path / "none.kuzu")
     fresh = str(tmp_path / "fresh.sqlite")
     assert main(["migrate", "--from", missing, "--to", fresh]) == 2
-    assert f"there is no Kuzu graph at {missing!r}" in capsys.readouterr().err
+    assert f"there is no Kuzu or SQLite graph at {missing!r}" in capsys.readouterr().err
     assert not (tmp_path / "fresh.sqlite").exists()
 
 
