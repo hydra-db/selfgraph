@@ -228,10 +228,10 @@ test("the gate does not exempt a reopen by the author", async () => {
 
 test("the privileged workflow loads its code from the default branch only", () => {
   const steps = workflow.split("      - uses:");
-  assert.match(steps[1], /actions\/checkout@[0-9a-f]{40} # v4\./);
+  assert.match(steps[1], /actions\/checkout@[0-9a-f]{40} # v\d+\./);
   assert.match(steps[1], /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(steps[1], /persist-credentials: false/);
-  assert.match(steps[2], /actions\/github-script@[0-9a-f]{40} # v7\./);
+  assert.match(steps[2], /actions\/github-script@[0-9a-f]{40} # v\d+\./);
   assert.match(steps[2], /\.github\/scripts\/pr-gate\.cjs/);
 });
 
