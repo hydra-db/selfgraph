@@ -312,30 +312,33 @@ def entry_settings(text: str, key: str | None) -> dict[str, str]:
     return found
 
 
-def entry_cwd(text: str, key: str | None) -> str | None:
-    """Read the working folder the selfgraph entry sets, if any.
+def entry_value(text: str, key: str | None, name: str) -> Any:
+    """Read one top-level key of the selfgraph entry, such as cwd or enabled.
 
     @param text (str): the config text.
     @param key (str | None): the object that holds the servers, or None for a TOML file.
-    @return (str | None): the cwd value, or None when the entry sets none.
+    @param name (str): the key.
+    @return (Any): the value, a TOML string or boolean decoded, or None when the entry does not set it.
     """
     if key is not None:
         data = parse_json(text)
         servers = data.get(key) if isinstance(data, dict) else None
         entry = servers.get(_SERVER) if isinstance(servers, dict) else None
-        cwd = entry.get("cwd") if isinstance(entry, dict) else None
-        return cwd if isinstance(cwd, str) and cwd else None
+        return entry.get(name) if isinstance(entry, dict) else None
     lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
     headers, _ = _toml_layout(lines, "")
     for index, (first, parts) in enumerate(headers):
         if parts != list(_TOML_TABLE):
             continue
         for line in lines[first + 1 : headers[index + 1][0] if index + 1 < len(headers) else len(lines)]:
-            name = _toml_key(line, 0)
-            value = _TOML_STRING.match(line, name[1]) if name and name[0] == ["cwd"] else None
-            decoded = _toml_text(value[1]) if value else None
-            if decoded:
-                return decoded
+            found = _toml_key(line, 0)
+            if not found or found[0] != [name]:
+                continue
+            value = _TOML_STRING.match(line, found[1])
+            if value:
+                return _toml_text(value[1])
+            flag = re.match(r"[ \t]*=[ \t]*(true|false)\b", line[found[1] :])
+            return None if flag is None else flag[1] == "true"
     return None
 
 
@@ -1049,7 +1052,10 @@ def plan_install(
                 if entry is not None and new is not None:
                     store = _entry_store(new, agent.key)
                     memory = _entry_memory(new, agent.key)
-                    server, where = entry_settings(new, agent.key), entry_cwd(new, agent.key)
+                    off = entry_value(new, agent.key, "disabled") is True
+                    if not off and entry_value(new, agent.key, "enabled") is not False:
+                        server, where = entry_settings(new, agent.key), entry_value(new, agent.key, "cwd")
+                        where = where if isinstance(where, str) and where else None
             elif remove:
                 new = old if path.parent.is_symlink() else None
                 files = {}

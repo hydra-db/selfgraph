@@ -62,6 +62,7 @@ from .runtime import (
     SYNC_GLOBS,
     FolderScan,
     GraphSettings,
+    _default_store_path,
     bind_params,
     build_graph,
     check_settings,
@@ -2090,36 +2091,43 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     return 0
 
 
-def server_settings(entry: Mapping[str, str]) -> GraphSettings:
-    """The settings an installed server starts with: its entry's settings, and SELFGRAPH_AUTH from this shell.
+_CHECKED_STORES = ("sqlite", "kuzu")
 
-    Install keeps a credential out of project files, so the server takes it from the environment that starts it.
+
+def server_settings(entry: Mapping[str, str]) -> GraphSettings:
+    """The store settings an installed server starts with, from its entry alone: no credential and no LLM.
 
     @param entry (Mapping[str, str]): the entry's settings, from its env and args.
-    @return (GraphSettings): the settings.
+    @return (GraphSettings): the store, uri, and read_only settings, with every other setting unset.
     """
-    values: dict[str, Any] = {key: entry.get(key) or None for key in SETTING_KEYS}
-    values["auth"] = values["auth"] or os.environ.get("SELFGRAPH_AUTH") or None
-    values["namespace"] = values["namespace"] or "default"
-    return GraphSettings(**values)
+    return GraphSettings(**{key: entry.get(key) for key in ("store", "uri", "read_only")})
 
 
-def check_server_store(settings: GraphSettings, cwd: str | None = None) -> None:
-    """Open the store an installed MCP server will use and read it once, so install fails before writing.
+def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
+    """Open the embedded store an installed MCP server will use and read it once, so install fails before writing.
 
-    @param settings (GraphSettings): the settings the server entry resolves to.
-    @param cwd (str | None): the working folder the entry sets, against which the server resolves its store.
+    Only SQLite and Kuzu files are checked: they need no credential, and a server store may start later. An existing
+    file opens read-only, so the check never changes it; a missing one is created, as the server would.
+
+    @param settings (GraphSettings): the store settings the server entry resolves to.
+    @param cwd (Any): the working folder the entry sets, against which the server resolves its store.
     @return (None): nothing; raises StoreError with the cause's code when the store does not open or cannot be read. A
         store another process holds, such as the server install set up before, passes.
     """
-    head = f"nothing was installed: the MCP server cannot open its {store_kind(settings)} store"
+    kind = store_kind(settings)
+    if kind not in _CHECKED_STORES:
+        return
+    head = f"nothing was installed: the MCP server cannot open its {kind} store"
     here = os.getcwd()
-    if cwd:
+    if cwd is not None:
         try:
-            os.chdir(Path(os.path.expanduser(cwd)))
+            os.chdir(Path(os.path.expanduser(str(cwd))))
         except OSError as exc:
             raise StoreError(f"{head}: its cwd {cwd!r} is not a folder", code="store_unreachable", field="cwd") from exc
     try:
+        path = os.path.expanduser(settings.uri or _default_store_path(kind))
+        if path != ":memory:" and os.path.exists(path):
+            settings = dataclasses.replace(settings, read_only=True)
         asyncio.run(_open_and_read(check_settings(settings)))
     except SelfGraphError as exc:
         if exc.code == "store_locked":
@@ -2132,15 +2140,12 @@ def check_server_store(settings: GraphSettings, cwd: str | None = None) -> None:
 async def _open_and_read(settings: GraphSettings) -> None:
     """Open the graph the settings describe, read its namespaces once as readiness does, and close it.
 
-    @param settings (GraphSettings): the server's settings.
-    @return (None): nothing; a store error propagates with its code, except a store that refuses every-item reads.
+    @param settings (GraphSettings): the server's store settings.
+    @return (None): nothing; a store error propagates with its code.
     """
     graph = build_graph(settings)
     try:
         await graph.namespaces()
-    except StoreError as exc:
-        if exc.code != "unsupported_read":
-            raise
     finally:
         await graph.close()
 

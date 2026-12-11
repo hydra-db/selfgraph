@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -520,16 +521,64 @@ def test_install_checks_the_store_each_kept_entry_resolves_to(capsys, dirs, monk
 
 def test_install_keeps_the_code_of_an_error_the_store_raises_on_read(capsys, dirs, monkeypatch):
     async def refused(self):
-        raise StoreError("HydraDB rejected the token", code="store_auth_failed")
+        raise StoreError("stored document 'x' in namespace 'default' is malformed", code="invalid_stored_data")
 
     monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
     monkeypatch.setattr(SelfGraph, "namespaces", refused)
     code, out, err = install(capsys, "claude")
     assert (code, out) == (1, [])
     assert err[0] == (
-        "error[store_auth_failed]: nothing was installed: the MCP server cannot open its sqlite store: "
-        "HydraDB rejected the token"
+        "error[invalid_stored_data]: nothing was installed: the MCP server cannot open its sqlite store: "
+        "stored document 'x' in namespace 'default' is malformed"
     )
+
+
+def test_install_opens_an_existing_store_file_read_only(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    other = project / "other.db"
+    with sqlite3.connect(other) as db:
+        db.execute("create table notes (body text)")
+    db.close()
+    before = other.read_bytes()
+    code, out, err = install(capsys, "claude", "--store", "sqlite", "--uri", "other.db")
+    assert (code, out) == (1, [])
+    assert err[0].startswith("error[")
+    assert other.read_bytes() == before
+    assert sorted(p.name for p in project.iterdir()) == ["other.db"]
+
+
+@pytest.mark.parametrize(
+    "rel,text",
+    [
+        (
+            ".codex/config.toml",
+            '[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/gone"\nenabled = false\n',
+        ),
+        (".cursor/mcp.json", _entry(cwd="/gone", disabled=True)),
+        (".cursor/mcp.json", _entry(env={"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "bolt://127.0.0.1:1"})),
+        (
+            ".cursor/mcp.json",
+            _entry(
+                env={
+                    "SELFGRAPH_LLM_PROVIDER": "openai",
+                    "SELFGRAPH_LLM_MODEL": "gpt-4o-mini",
+                    "SELFGRAPH_LLM_API_KEY_ENV": "TEAM_LLM_KEY",
+                    "TEAM_LLM_KEY": "entry-only",
+                }
+            ),
+        ),
+    ],
+)
+def test_install_skips_entries_it_cannot_or_should_not_open(capsys, dirs, monkeypatch, rel, text):
+    project, _ = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    monkeypatch.delenv("TEAM_LLM_KEY", raising=False)
+    (project / rel).parent.mkdir()
+    (project / rel).write_text(text)
+    agent = "codex" if rel.startswith(".codex") else "cursor"
+    code, out, err = install(capsys, "claude", agent)
+    assert (code, out[-1]) == (0, "Restart or reload the agent to pick up the change.")
 
 
 def test_install_passes_a_store_another_process_holds(capsys, dirs, monkeypatch):
