@@ -357,7 +357,7 @@ default 50) and `[cursor]`.
 | `upsert_facts`, `insert_facts` | `facts` (an object with `entities`, `relations`, `preferences`, `decisions`), `[source_id]`, `[event_time]`, `[resolver]`, `[contradiction]`, `[schema]`, `[schema_mode]`, `[placeholders]` ([placeholders](inserting.md#references-to-entities-not-yet-inserted)), `[full_result]` (default false; [result size](#result-size)) |
 | `index_code` | `[paths]` (local directories inside the working directory or, with `--allow-remote-code`, remote git URLs, default the directory itself), `[ref]` (remote branch, tag or commit), `[languages]`, `[remove_missing]` (default true) ([indexing code](#indexing-code)) |
 | `sync_folder` | `directory` (inside the working directory), `[globs]` (default `**/*.md` and `**/*.txt`), `[remove_missing]` (default false), `[resolver]`, `[contradiction]`, `[chunking]` (`tokens` or `markdown`), `[force]` (default false), `[full_result]` (default false; [result size](#result-size)) ([syncing a folder](#syncing-a-folder)) |
-| `code_impact` | `entity_id`, `[direction]` (`in`, the default, or `out`), `[types]` (default `CALLS` and `CONSTRUCTS`), `[max_depth]` (default none), `[limit]` (default 500), `[as_of]`, `[known_at]` ([impact](code.md#impact)) |
+| `code_impact` | `entity_id` or `changes` (unified diff text, or each path's `[start, end]` line ranges, [impact of a change](code.md#impact-of-a-change)), `[direction]` (`in`, the default, or `out`), `[types]` (default `CALLS` and `CONSTRUCTS`), `[max_depth]` (default none), `[limit]` (default 500), `[as_of]`, `[known_at]` ([impact](code.md#impact)) |
 | `create_entity` | `name`, `type`, `[id]`, `[aliases]`, `[external_ids]`, `[properties]` |
 | `update_entity` | `id`, `[name]`, `[type]`, `[aliases]`, `[external_ids]`, `[properties]`, `[remove_aliases]`, `[remove_properties]` |
 | `list_entities` | `[type]`, `[name]`, `[placeholder]` (true for placeholders only, false for the rest) |
@@ -629,7 +629,9 @@ model access edges use the same [code conventions](code.md#table-mappings).
 
 `code_impact` then takes an id from the indexed graph, such as
 `function:src/db.py:connect`, and lists every caller that reaches it, or with
-`direction` `out` everything it calls ([impact](code.md#impact)).
+`direction` `out` everything it calls ([impact](code.md#impact)). With
+`changes`, a diff or line ranges, instead of `entity_id`, it starts from every
+declaration the change touches.
 
 ## Syncing a folder
 

@@ -9,12 +9,12 @@ import { MAX_ROOTS } from "./files.js";
 
 const HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir="];
 const LOW_SPEED = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"];
-const GIT_TIMEOUT = 300;
+export const GIT_TIMEOUT = 300;
 
 class GitTimeout extends Error {}
 
 /** Build a git environment that ignores external config and transport rewrites. @return (NodeJS.ProcessEnv): the process environment with system and global config disabled. */
-function gitEnv(): NodeJS.ProcessEnv {
+export function gitEnv(): NodeJS.ProcessEnv {
   return { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
 }
 

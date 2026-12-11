@@ -942,6 +942,14 @@ export interface ImpactResult {
   truncated: boolean;
 }
 
+export interface ChangeImpactResult {
+  changed: Entity[];
+  reached: ImpactedEntity[];
+  deleted: string[];
+  notices: CodeNotice[];
+  truncated: boolean;
+}
+
 export interface PathStep {
   relation: Relation;
   direction: "out" | "in";

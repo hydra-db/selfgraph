@@ -784,13 +784,14 @@ async def sync_folder(
 
 
 async def code_impact(
-    entity_id: str,
+    entity_id: str | None = None,
     direction: Literal["in", "out"] = "in",
     types: list[str] | None = None,
     max_depth: PositiveInteger | None = None,
     limit: PositiveInteger = 500,
     as_of: str | None = None,
     known_at: str | None = None,
+    changes: str | dict[str, list[list[int]]] | None = None,
 ) -> dict[str, Any]:
     """Follow CALLS and CONSTRUCTS from a code entity, such as a function id from index_code, transitively and
     beyond the 4 hops of neighbors: direction in (default) lists what reaches it, for the impact of a change, and out
@@ -798,19 +799,24 @@ async def code_impact(
     types follows these relation types instead. max_depth bounds the hops (default: until nothing
     new is reached). reached lists {entity, distance, via}, nearest first, then by id, where via is the relation
     that first reached it; truncated is true when limit cut the list. as_of and known_at read the graph at a time,
-    as in retrieve."""
+    as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's
+    changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none
+    does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each
+    unknown path or range in no declaration."""
+    if (entity_id is None) == (changes is None):
+        raise ValidationError("code_impact takes entity_id or changes, exactly one of them", field="changes")
     g = await _graph_handle()
-    return to_jsonable(
-        await g.code.impact(
-            entity_id,
-            direction=direction,
-            types=types,
-            max_depth=max_depth,
-            limit=limit,
-            as_of=as_of,
-            known_at=known_at,
-        )
-    )
+    options: dict[str, Any] = {
+        "direction": direction,
+        "types": types,
+        "max_depth": max_depth,
+        "limit": limit,
+        "as_of": as_of,
+        "known_at": known_at,
+    }
+    if entity_id is not None:
+        return to_jsonable(await g.code.impact(entity_id, **options))
+    return to_jsonable(await g.code.change_impact(changes or {}, **options))
 
 
 async def create_entity(

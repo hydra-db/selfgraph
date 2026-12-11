@@ -9,6 +9,7 @@ import { now } from "../internal/time.js";
 import { codeIndexAttributes, traced } from "../internal/tracing.js";
 import { L_ENTITY, L_SOURCE_VERSION } from "../labels.js";
 import {
+  type ChangeImpactResult,
   type CodeFile,
   type CodeIndexResult,
   type CodeLimits,
@@ -21,7 +22,7 @@ import {
   parseOrThrow,
 } from "../models.js";
 import * as ops from "../ops.js";
-import { type CodeImpactOptions, codeImpact } from "../retrieval.js";
+import { type CodeImpactOptions, codeChangeImpact, codeImpact } from "../retrieval.js";
 import { decodeEntity } from "../serde.js";
 import { checkOptions, keyHint, keysOf, requireBool, typeName } from "../validate.js";
 import { assignIds, type FileFacts, fileFacts } from "./facts.js";
@@ -150,6 +151,20 @@ export class Code {
    */
   async impact(entityId: string, options: CodeImpactOptions = {}): Promise<ImpactResult> {
     return codeImpact(this.graph, entityId, options);
+  }
+
+  /**
+   * Find the declarations some changed lines fall in, and follow calls from all of them as impact does.
+   *
+   * @param changes (string | Readonly<Record<string, ReadonlyArray<readonly number[]>>>): unified diff text, such as git diff prints, or each path's changed [start, end] line ranges.
+   * @param options (CodeImpactOptions): the impact options: direction, types, max_depth, limit, as_of, and known_at.
+   * @return (ChangeImpactResult): the innermost declarations each range overlaps, or the file when none does, each entity reached from them, the ids of the declarations the diff deleted, a notice per unknown path or range in no declaration, and whether limit cut the list.
+   */
+  async changeImpact(
+    changes: string | Readonly<Record<string, ReadonlyArray<readonly number[]>>>,
+    options: CodeImpactOptions = {},
+  ): Promise<ChangeImpactResult> {
+    return codeChangeImpact(this.graph, changes, options);
   }
 
   /**

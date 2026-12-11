@@ -86,6 +86,7 @@ __all__ = [
     "NeighborsResult",
     "ImpactedEntity",
     "ImpactResult",
+    "ChangeImpactResult",
     "PathStep",
     "PathResult",
     "Stance",
@@ -1340,6 +1341,14 @@ class ImpactedEntity(BaseModel):
 class ImpactResult(BaseModel):
     start: Entity
     reached: list[ImpactedEntity] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class ChangeImpactResult(BaseModel):
+    changed: list[Entity] = Field(default_factory=list)
+    reached: list[ImpactedEntity] = Field(default_factory=list)
+    deleted: list[str] = Field(default_factory=list)
+    notices: list[CodeNotice] = Field(default_factory=list)
     truncated: bool = False
 
 

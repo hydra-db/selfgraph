@@ -684,25 +684,34 @@ export const TOOLS: Tool[] = [
       "types follows these relation types instead. max_depth bounds the hops (default: until nothing " +
       "new is reached). reached lists {entity, distance, via}, nearest first, then by id, where via is the relation " +
       "that first reached it; truncated is true when limit cut the list. as_of and known_at read the graph at a time, " +
-      "as in retrieve.",
+      "as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's " +
+      "changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none " +
+      "does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each " +
+      "unknown path or range in no declaration.",
     input: {
-      entity_id: str,
+      entity_id: optStr,
       direction: z.enum(["in", "out"]).default(IMPACT_DEFAULTS.direction),
       types: optList,
       max_depth: safeInt().min(1).nullish(),
       limit: safeInt().min(1).default(IMPACT_DEFAULTS.limit),
       as_of: optStr,
       known_at: optStr,
+      changes: z.union([z.string(), z.record(z.string(), z.array(z.array(safeInt())))]).nullish(),
     },
-    run: (g, a) =>
-      g.code.impact(a.entity_id, {
+    run: (g, a) => {
+      if ((a.entity_id == null) === (a.changes == null)) {
+        throw new ValidationError("code_impact takes entity_id or changes, exactly one of them", { field: "changes" });
+      }
+      const options = {
         direction: a.direction,
         types: a.types,
         max_depth: a.max_depth,
         limit: a.limit,
         as_of: a.as_of,
         known_at: a.known_at,
-      }),
+      };
+      return a.entity_id == null ? g.code.changeImpact(a.changes!, options) : g.code.impact(a.entity_id, options);
+    },
   }),
   tool({
     name: "create_entity",

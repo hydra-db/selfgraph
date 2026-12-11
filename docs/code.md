@@ -318,6 +318,42 @@ skips deleted entities. A missing start raises `NotFoundError`.
 From the CLI, run `selfgraph code impact ID`, with `--out` for callees
 ([CLI](cli.md#code-impact)). The MCP tool is the read-only `code_impact`.
 
+### Impact of a change
+
+`graph.code.change_impact` (`changeImpact` in TypeScript) starts from a diff
+instead of an id. It takes unified diff text, such as `git diff` prints, or
+each path's changed `[start, end]` line ranges, and the same options as
+`impact`. Each changed range maps to the innermost declarations whose `line`
+to `end_line` it overlaps, or to the `File` when it falls in none. A hunk that
+only deletes lines maps to the declaration around the place it deleted from.
+The walk then starts from all of them at once.
+
+```python
+result = await graph.code.change_impact({"src/stats.py": [(2, 2)]})
+result = await graph.code.change_impact(diff_text, max_depth=2)
+```
+
+```ts
+const result = await graph.code.changeImpact({ "src/stats.py": [[2, 2]] });
+```
+
+The result has `changed` (the declarations and files the diff touches, by
+id), `reached` (as in `impact`, counting hops from the nearest changed entity),
+`deleted`, `notices`, and `truncated`. `deleted` lists the ids of the
+declarations the diff removed: retired declarations of the file whose last
+indexed lines overlap the removed lines. A path the graph has not indexed
+gives an `unknown_path` notice, and a range in no declaration a
+`no_declaration` notice, instead of failing the call. Index the new side
+first, with `code index` or the git hook; the diff itself is not indexed.
+
+From the CLI, `selfgraph code impact --diff main...HEAD` runs
+`git diff --unified=0` on the range, and `--since REF` is short for
+`--diff REF...HEAD`, so it compares committed changes only and leaves out
+uncommitted ones. Run it from the folder you indexed, so the diff's paths
+match the indexed ones. An index of several roots, such as
+`code index packages/api packages/web`, can't be matched from one folder.
+`code_impact` takes the diff or the ranges as `changes`.
+
 ## Endpoints
 
 A route registered with a literal path gives an `Endpoint` and an `EXPOSES`

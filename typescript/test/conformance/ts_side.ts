@@ -4623,6 +4623,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.retrieval_seed_rank = await seedRank(graph);
   out.navigation = await navigation(graph);
   out.code_impact = await codeImpact(graph);
+  out.code_change_impact = await codeChangeImpact(graph);
   out.diagrams = await diagrams(graph);
   out.retrieval_entity_ids = await retrievalEntityIds(graph);
   out.citations = await citations(graph);
@@ -5500,6 +5501,65 @@ async function navigation(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.neighbors("thing:a", { types: [] })),
       await errorOf(() => g.neighbors("thing:a", { limit: 0 })),
       await errorOf(() => g.neighbors("nocolon")),
+    ],
+  });
+}
+
+const CHANGE_DECLS: Array<[string, string, number, number, string[]]> = [
+  ["s.py", "total", 1, 2, []],
+  ["s.py", "avg", 5, 6, ["total"]],
+  ["s.py", "helper", 8, 12, []],
+  ["s.py", "helper.inner", 9, 10, ["total"]],
+  ["s.py", "gone", 14, 16, []],
+  ["a.py", "report", 4, 5, ["avg"]],
+];
+const CHANGE_DIFF =
+  "diff --git a/s.py b/s.py\n--- a/s.py\n+++ b/s.py\n@@ -1,3 +1,3 @@\n def total(xs):\n-    return sum(xs)\n" +
+  "+    return sum(x for x in xs if x)\n \n@@ -10 +9,0 @@\n-        x = 1\n@@ -14,3 +13,0 @@\n-def gone():\n-    a\n" +
+  "-    b\n--- /dev/null\n+++ b/n.py\n@@ -0,0 +1 @@\n+z\n";
+
+/**
+ * Map a unified diff and line ranges to the declarations they touch, follow their callers, and fail bad changes.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<unknown>): the diff's and the ranges' results, and the errors.
+ */
+async function codeChangeImpact(graph: SelfGraph): Promise<unknown> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_change` });
+  for (const path of ["s.py", "a.py"]) {
+    const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
+      { id: `file:${path}`, type: "File", name: path, properties: { path } },
+    ];
+    const relations: Array<{ id?: string; from_entity: string; type: string; to_entity: string }> = [];
+    for (const [where, name, line, end, callees] of CHANGE_DECLS) {
+      if (where !== path) continue;
+      const eid = `function:${path}:${name}`;
+      entities.push({ id: eid, type: "Function", name, properties: { path, line, end_line: end } });
+      const owner = name.includes(".") ? `function:${path}:${name.slice(0, name.lastIndexOf("."))}` : `file:${path}`;
+      relations.push({ id: `relation:${name}`, from_entity: owner, type: "CONTAINS", to_entity: eid });
+      for (const callee of callees) {
+        relations.push({ from_entity: eid, type: "CALLS", to_entity: `function:s.py:${callee}` });
+      }
+    }
+    await g.insert.facts({ entities, relations }, { source_id: path });
+  }
+  await g.relations.delete("relation:gone");
+  const ranges = {
+    "s.py": [
+      [3, 4],
+      [9, 9],
+      [11, 11],
+    ],
+    "a.py": [[4, 5]],
+  };
+  return toJsonable({
+    diff: await g.code.changeImpact(CHANGE_DIFF),
+    ranges: await g.code.changeImpact(ranges, { direction: "out", max_depth: 1, limit: 1 }),
+    errors: [
+      await errorOf(() => g.code.changeImpact(3 as never)),
+      await errorOf(() => g.code.changeImpact({ "a.py": "1-2" } as never)),
+      await errorOf(() => g.code.changeImpact({ "a.py": [[2, 1]] })),
+      await errorOf(() => g.code.changeImpact(CHANGE_DIFF, { limit: 0 })),
     ],
   });
 }

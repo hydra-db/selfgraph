@@ -34,6 +34,7 @@ from ._install import (
     server_command,
 )
 from .citations import check_citations
+from .code._changes import git_diff
 from .code._files import SKIPPED_RULES, ignore_rules
 from .code._ignore import ignored, parse_rules
 from .code._remote import _inside, remote_name
@@ -955,6 +956,29 @@ async def _code_watch(graph, args) -> AsyncIterator[str]:
         await asyncio.sleep(args.watch)
 
 
+def _code_impact(graph, args):
+    """Follow calls from one code entity, or from the declarations a git range changes.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the code impact arguments.
+    @return (Awaitable): the impact, or the change impact for --diff and --since.
+    """
+    if [args.id, args.diff, args.since].count(None) != 2:
+        raise ValidationError("code impact takes an id, --diff, or --since, exactly one of them", field="id")
+    options = {
+        "direction": "out" if args.out else "in",
+        "types": args.type,
+        "max_depth": args.depth,
+        "limit": args.limit,
+        "as_of": args.as_of,
+        "known_at": args.known_at,
+    }
+    if args.id is not None:
+        return graph.code.impact(args.id, **options)
+    revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
+    return graph.code.change_impact(git_diff(revisions, field), **options)
+
+
 async def _code_index(graph, args):
     """Index code once and return the result, or with --watch print a line per change until interrupted.
 
@@ -1685,24 +1709,18 @@ def build_parser() -> argparse.ArgumentParser:
     cm = code.add_parser(
         "impact", help="follow CALLS and CONSTRUCTS, into constructors, from a code entity transitively, nearest first"
     )
-    cm.add_argument("id")
+    cm.add_argument("id", nargs="?")
+    cm.add_argument(
+        "--diff", metavar="RANGE", help="start from the declarations git diff RANGE changes, such as main...HEAD"
+    )
+    cm.add_argument("--since", metavar="REF", help="start from the declarations changed since REF: --diff REF...HEAD")
     cm.add_argument("--out", action="store_true", help="follow what it reaches instead of what reaches it")
     cm.add_argument("--depth", type=int, help="most hops (default: until nothing new is reached)")
     cm.add_argument("--type", action="append", help="follow this relation type instead (repeatable)")
     cm.add_argument("--limit", type=int, default=500, help="most entities to return (default 500)")
     cm.add_argument("--as-of", type=_time("as_of"), help=f"walk the graph as of this time ({_ISO})")
     cm.add_argument("--known-at", type=_time("known_at"), help=f"walk only what the graph held at this time ({_ISO})")
-    cm.set_defaults(
-        func=lambda g, a: g.code.impact(
-            a.id,
-            direction="out" if a.out else "in",
-            types=a.type,
-            max_depth=a.depth,
-            limit=a.limit,
-            as_of=a.as_of,
-            known_at=a.known_at,
-        )
-    )
+    cm.set_defaults(func=_code_impact)
     hook_help = (
         "write post-commit, post-merge, and post-checkout hooks in this git repository that run code index in the "
         "background with the global options given here"
