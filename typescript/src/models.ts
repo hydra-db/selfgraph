@@ -291,6 +291,7 @@ export const TIMELINE_CHANGES = [
   "relation_uncertified",
   "preference_added",
   "preference_revised",
+  "preference_retired",
   "decision_created",
   "decision_updated",
   "entity_merged",
@@ -318,6 +319,7 @@ export interface GraphDiff {
   relations_uncertified: Relation[];
   preferences_added: Preference[];
   preferences_revised: Preference[];
+  preferences_retired: Preference[];
   decisions_created: DecisionTrace[];
   decisions_updated: DecisionTrace[];
   entities_merged: MergeRecord[];

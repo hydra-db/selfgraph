@@ -131,7 +131,7 @@ def test_diff_cli_and_mcp(capsys):
         assert f"+ decision {decision.id}: Pick a tool" in summary
         assert (
             "2 entities created, 1 relations added, 0 revised, 0 retired, 1 certified, 0 uncertified, "
-            "1 preferences added, 0 revised, 1 decisions created, 0 updated, 0 merges, 0 unmerges, "
+            "1 preferences added, 0 revised, 0 retired, 1 decisions created, 0 updated, 0 merges, 0 unmerges, "
             "0 source versions added"
         ) in summary
         assert run(server.graph_diff(start.isoformat(), end.isoformat())) == expected
@@ -733,3 +733,35 @@ def test_diff_reports_deleted_pruned_and_deduped_entities_and_relations(capsys):
     assert "x entity person:ann (delete)" in summary
     assert "x relation relation:x2 (dedupe): person:bob -[KNOWS]-> company:acme" in summary
     assert "2 entities deleted, 4 relations deleted" in summary
+
+
+def test_diff_reports_a_preference_retired_by_its_opposite_stance(capsys):
+    from selfgraph.cli import build_parser, dispatch
+
+    g = fresh_graph("diff-pref-retired")
+    create_entities(g, "Person:Jane", "Tool:Postgres")
+    old = run(g.preferences.create("person:jane", "database", "tool:postgres"))
+    start = instant()
+    new = run(g.preferences.create("person:jane", "database", "tool:postgres", stance="disinterest"))
+    end = instant()
+    d = run(g.diff(start, end))
+    assert [(p.id, p.revision, p.invalidated_by) for p in d.preferences_retired] == [(old.id, 1, new.id)]
+    assert [p.id for p in d.preferences_added] == [new.id]
+    ended = d.preferences_retired[0].invalidated_known_at
+    assert [(e.change, e.record.id, e.at) for e in d.timeline()] == [
+        ("preference_added", new.id, new.created_at),
+        ("preference_retired", old.id, ended),
+    ]
+    assert [p.id for p in run(g.diff(start, end, entity="tool:postgres")).preferences_retired] == [old.id]
+    assert run(g.diff(start, end, entity="person:nobody")).preferences_retired == []
+    first = run(g.diff(start, end, limit=1))
+    assert [p.id for p in run(g.diff(start, end, cursor=first.next_cursor, limit=1)).preferences_retired] == [old.id]
+    assert run(g.diff(end)).preferences_retired == []
+    run(g.preferences.create("person:jane", "database", "tool:postgres"))
+    later = run(g.diff(end))
+    assert [p.id for p in later.preferences_retired] == [new.id]
+    assert [(p.id, p.revision) for p in later.preferences_revised] == [(old.id, 2)]
+    run(dispatch(g, build_parser().parse_args(["diff", "--since", start.isoformat(), "--until", end.isoformat()])))
+    summary = capsys.readouterr().out
+    assert f"- preference {old.id}: person:jane database -> tool:postgres invalidated_by={new.id}" in summary
+    assert "1 preferences added, 0 revised, 1 retired, " in summary

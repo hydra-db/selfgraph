@@ -598,8 +598,9 @@ selfgraph diff --since 2026-01-01T00:00:00Z --limit 100 --cursor CURSOR
 
 The default output lists one line per change: `+` for created entities, added
 relations, preferences, decisions, merges, and source versions; `~` for revised
-relations and preferences and updated decisions; `-` for retired relations (with
-`invalidated_by`) and undone merges; `*` for certified and uncertified relations;
+relations and preferences and updated decisions; `-` for retired relations and
+preferences (with `invalidated_by`) and undone merges; `*` for certified and
+uncertified relations;
 `x` for deleted entities and relations, with the cause.
 A last line counts each list. `--json` returns the typed result as JSON.
 The known-time window is `(since, until]`; `until` defaults to now.

@@ -5730,6 +5730,7 @@ async def diff_windows(graph):
             for at in (c.at, c.until)
         ),
         *(p.created_at for p in [*d.preferences_added, *d.preferences_revised]),
+        *(p.invalidated_known_at for p in d.preferences_retired),
         *(at for t in [*d.decisions_created, *d.decisions_updated] for at in (t.created_at, t.updated_at)),
         *(at for m in [*d.entities_merged, *d.entities_unmerged] for at in (m.created_at, m.reverted_at)),
         *(v.created_at for v in d.source_versions_added),
@@ -5754,6 +5755,7 @@ async def diff_windows(graph):
                 "uncertified": [[r.id, r.revision] for r in d.relations_uncertified],
                 "preferences_added": [[p.id, p.revision] for p in d.preferences_added],
                 "preferences_revised": [[p.id, p.revision] for p in d.preferences_revised],
+                "preferences_retired": [[p.id, p.revision, p.invalidated_by] for p in d.preferences_retired],
                 "decisions_created": [t.id for t in d.decisions_created],
                 "decisions_updated": [t.id for t in d.decisions_updated],
                 "merged": [m.id for m in d.entities_merged],

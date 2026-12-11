@@ -732,6 +732,7 @@ only milliseconds, a write is stamped past the start of its millisecond, so a
 | `relations_uncertified` | `Relation` version | a certification's `until` |
 | `preferences_added` | `Preference` revision 1 | `created_at` |
 | `preferences_revised` | `Preference` revision 2 and later | `created_at` |
+| `preferences_retired` | `Preference` with `invalidated_by` | `invalidated_known_at` |
 | `decisions_created` | `DecisionTrace` | `created_at` |
 | `decisions_updated` | `DecisionTrace` | `updated_at`, when later than `created_at` |
 | `entities_merged` | `MergeRecord` | `created_at` |
@@ -784,7 +785,7 @@ for event in d.timeline():
 | Field | Holds |
 |-------|-------|
 | `at` | the known time that put the change in the window: the field in the table above, and for certifications the first `at` or `until` inside the window |
-| `change` | `entity_created`, `relation_added`, `relation_revised`, `relation_retired`, `relation_certified`, `relation_uncertified`, `preference_added`, `preference_revised`, `decision_created`, `decision_updated`, `entity_merged`, `entity_unmerged`, `source_version_added`, `entity_deleted`, or `relation_deleted` |
+| `change` | `entity_created`, `relation_added`, `relation_revised`, `relation_retired`, `relation_certified`, `relation_uncertified`, `preference_added`, `preference_revised`, `preference_retired`, `decision_created`, `decision_updated`, `entity_merged`, `entity_unmerged`, `source_version_added`, `entity_deleted`, or `relation_deleted` |
 | `record` | the record from the matching list, unchanged |
 
 Events are ordered by `at`, then by `change` in the order above, then id, then
@@ -823,8 +824,8 @@ version of a relation, so a certification on a version that was later revised
 still shows. A relation version certified by one verifier and then by another
 in the window is in both certification lists. A decision stores only its latest
 update time, so an update is listed only in the window that holds the latest one.
-Relation and preference lists are sorted by id and revision, retired relations by
-id and retirement time, deleted entities and relations by id and `deleted_at`, and
+Relation and preference lists are sorted by id and revision, retired relations and
+preferences by id and retirement time, deleted entities and relations by id and `deleted_at`, and
 the others by id.
 
 This scans the namespace's stored records, not an isolated snapshot or an audit

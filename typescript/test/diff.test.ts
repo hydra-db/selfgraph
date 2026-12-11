@@ -510,6 +510,35 @@ function suite(spec: StoreSpec): void {
     await g.relations.delete(b.id);
     expect((await g.diff("1900-01-01", "2100-01-01")).relations_added.some((r) => r.id === b.id)).toBe(false);
   });
+  it("reports a preference retired by its opposite stance", async () => {
+    const g = open();
+    await g.entities.create("Jane", "Person");
+    await g.entities.create("Postgres", "Tool");
+    const old = await g.preferences.create("person:jane", "database", "tool:postgres");
+    const start = await instant();
+    const now = await g.preferences.create("person:jane", "database", "tool:postgres", { stance: "disinterest" });
+    const end = await instant();
+    const d = await g.diff(start, end);
+    expect(d.preferences_retired.map((p) => [p.id, p.revision, p.invalidated_by])).toEqual([[old.id, 1, now.id]]);
+    expect(d.preferences_added.map((p) => p.id)).toEqual([now.id]);
+    const ended = d.preferences_retired[0]!.invalidated_known_at!;
+    expect(diffTimeline(d).map((e) => [e.change, e.record.id, epochMicros(e.at)])).toEqual([
+      ["preference_added", now.id, epochMicros(now.created_at)],
+      ["preference_retired", old.id, epochMicros(ended)],
+    ]);
+    const postgres = await g.diff(start, end, { entity: "tool:postgres" });
+    expect(postgres.preferences_retired.map((p) => p.id)).toEqual([old.id]);
+    expect((await g.diff(start, end, { entity: "person:nobody" })).preferences_retired).toEqual([]);
+    const first = await g.diff(start, end, { limit: 1 });
+    const second = await g.diff(start, end, { cursor: first.next_cursor, limit: 1 });
+    expect(second.preferences_retired.map((p) => p.id)).toEqual([old.id]);
+    expect((await g.diff(end)).preferences_retired).toEqual([]);
+    await g.preferences.create("person:jane", "database", "tool:postgres");
+    const later = await g.diff(end);
+    expect(later.preferences_retired.map((p) => p.id)).toEqual([now.id]);
+    expect(later.preferences_revised.map((p) => [p.id, p.revision])).toEqual([[old.id, 2]]);
+  });
+
   it("reports deleted, pruned, and deduped entities and relations", async () => {
     const g = open();
     for (const [name, type] of [

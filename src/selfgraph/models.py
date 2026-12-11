@@ -613,6 +613,7 @@ TimelineChange = Literal[
     "relation_uncertified",
     "preference_added",
     "preference_revised",
+    "preference_retired",
     "decision_created",
     "decision_updated",
     "entity_merged",
@@ -641,6 +642,7 @@ class GraphDiff(BaseModel):
     relations_uncertified: list[Relation] = Field(default_factory=list)
     preferences_added: list[Preference] = Field(default_factory=list)
     preferences_revised: list[Preference] = Field(default_factory=list)
+    preferences_retired: list[Preference] = Field(default_factory=list)
     decisions_created: list[DecisionTrace] = Field(default_factory=list)
     decisions_updated: list[DecisionTrace] = Field(default_factory=list)
     entities_merged: list[MergeRecord] = Field(default_factory=list)

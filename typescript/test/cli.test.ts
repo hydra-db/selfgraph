@@ -183,7 +183,7 @@ describe("built CLI against Kuzu", () => {
     expect(summary.out).toContain(`+ decision ${decision.id}: Pick a tool`);
     expect(summary.out).toContain(
       "2 entities created, 1 relations added, 0 revised, 0 retired, 1 certified, 0 uncertified, " +
-        "1 preferences added, 0 revised, 1 decisions created, 0 updated, 0 merges, 0 unmerges, " +
+        "1 preferences added, 0 revised, 0 retired, 1 decisions created, 0 updated, 0 merges, 0 unmerges, " +
         "0 source versions added",
     );
     const json = cli([...args, "--json"]);
@@ -217,6 +217,18 @@ describe("built CLI against Kuzu", () => {
     const bad = cli([...args, "--entity", "anvil"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("entity id must be 'type:name'");
+  });
+
+  it("prints a preference retired by its opposite stance in the diff summary", () => {
+    const ns = ["--namespace", "cli_diff_pref_retired"];
+    seed(ns, "Jane", "Postgres");
+    const pref = ["preference", "create", "t:jane", "database", "t:postgres"];
+    const old = cli([...kuzu, ...ns, ...pref]).out as { id: string };
+    const now = cli([...kuzu, ...ns, ...pref, "--stance", "disinterest"]).out as { id: string };
+    const summary = cli([...kuzu, ...ns, "diff", "--since", "1900-01-01", "--until", "2100-01-01"]);
+    expect(summary.code).toBe(0);
+    expect(summary.out).toContain(`- preference ${old.id}: t:jane database -> t:postgres invalidated_by=${now.id}`);
+    expect(summary.out).toContain("2 preferences added, 0 revised, 1 retired, ");
   });
 
   it("reports an export filesystem error with a code, a field, and no traceback", () => {
