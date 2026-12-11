@@ -1574,7 +1574,8 @@ async def _rewrite_refs(
     @param via (dict[str, dict[str, None]]): receives each written relation's statements (see Resolution.statements).
     @param held (list[tuple[MergeRewrite, list[EvidenceInput]]]): receives each dropped rewrite with the evidence its
         relation stated, which save_merges completes with the insert's source evidence.
-    @param survivor_wins (bool): a moved relation keeps the properties the target's current relation already has.
+    @param survivor_wins (bool): a moved relation keeps the properties the target's current relation already has, and
+        a moved preference or decision the target already has keeps the target's values.
     @param gone (Collection[str]): the relation, preference, and decision ids the merge deletes, read as not stored.
     @return (Extraction): the facts with rewritten relations, preferences, and decisions.
     """
@@ -1641,6 +1642,11 @@ async def _rewrite_refs(
             }
         )
         new_id = new.id or _ids.preference_id(new.subject_entity, new.stance, new.key, new.value_entity)
+        kept = await _ops.get_preference(runner, ns, new_id) if survivor_wins and new_id not in gone else None
+        if kept is not None:
+            new = new.model_copy(
+                update=kept.model_dump(include={"about_entity", "strength", "properties", "event_time"})
+            )
         existed = new_id not in gone and await _ops.preference_exists(runner, ns, new_id)
         note(
             MergeRewrite(kind="preference", id=new_id, original=_dump(pref), rewritten=_dump(new), existed=existed),
@@ -1665,6 +1671,11 @@ async def _rewrite_refs(
             }
         )
         new_id = new.id or _ids.decision_id(new.actor_entity, new.title)
+        trace = await _ops.get_trace(runner, ns, new_id) if survivor_wins and new_id not in gone else None
+        if trace is not None:
+            fields = {"summary", "rationale", "outcome_entity", "alternative_entities", "status", "event_time"}
+            steps = [s.relation_id for s in trace.steps]
+            new = new.model_copy(update={**trace.model_dump(include=fields), "steps": steps})
         existed = new_id not in gone and await runner.node_exists(ns, L_TRACE, new_id)
         note(MergeRewrite(kind="decision", id=new_id, original=_dump(dec), rewritten=_dump(new), existed=existed), refs)
         decisions.append(new)
@@ -2851,8 +2862,9 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
                 handed.add((rw.kind, rw.id))
             else:
                 await _ops._delete_trace_quietly(runner, ns, rw.id)
+        later = rewritten.alternative_entities
         alternatives = [
-            await end(o, r) for o, r in zip(original.alternative_entities, rewritten.alternative_entities, strict=True)
+            await end(o, later[i] if i < len(later) else None) for i, o in enumerate(original.alternative_entities)
         ]
         if current is not None and not rw.existed and current.alternative_entities != rewritten.alternative_entities:
             alternatives = list(current.alternative_entities)

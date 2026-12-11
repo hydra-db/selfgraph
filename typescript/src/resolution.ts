@@ -1696,7 +1696,7 @@ export function trimResolution(resolution: Resolution, kept: ParsedExtraction): 
  * @param warnings (InsertWarning[]): receives one merge_self_loop warning per dropped relation.
  * @param via (Map<string, Set<string>>): receives each written relation's statements (see statementsOf).
  * @param held (Array<[MergeRewrite, ParsedRelationInput["evidence"]]>): receives each dropped rewrite with the evidence its relation stated, which saveMerges completes with the insert's source evidence.
- * @param survivorWins (boolean): a moved relation keeps the properties the target's current relation already has.
+ * @param survivorWins (boolean): a moved relation keeps the properties the target's current relation already has, and a moved preference or decision the target already has keeps the target's values.
  * @param gone (ReadonlySet<string>): the relation, preference, and decision ids the merge deletes, read as not stored.
  * @return (ParsedExtraction): the facts with rewritten relations, preferences, and decisions.
  */
@@ -1775,13 +1775,18 @@ async function rewriteRefs(
       preferences.push(pref);
       continue;
     }
-    const next = {
+    let next = {
       ...pref,
       subject_entity: m(pref.subject_entity),
       value_entity: m(pref.value_entity),
       about_entity: m(pref.about_entity),
     };
     const newId = pidOf(next);
+    const kept = survivorWins && !gone.has(newId) ? await ops.getPreference(runner, ns, newId) : null;
+    if (kept !== null) {
+      const { about_entity, strength, properties, event_time } = kept;
+      next = { ...next, about_entity, strength, properties: { ...properties }, event_time };
+    }
     const existed = !gone.has(newId) && (await ops.preferenceExists(runner, ns, newId));
     note(
       {
@@ -1808,7 +1813,7 @@ async function rewriteRefs(
       decisions.push(dec);
       continue;
     }
-    const next = {
+    let next = {
       ...dec,
       actor_entity: m(dec.actor_entity),
       outcome_entity: m(dec.outcome_entity),
@@ -1816,6 +1821,13 @@ async function rewriteRefs(
       steps: dec.steps.filter((s) => !dropped.has(s)).map((s) => relMap.get(s) ?? s),
     };
     const newId = tidOf(next);
+    const trace = survivorWins && !gone.has(newId) ? await ops.getTrace(runner, ns, newId) : null;
+    if (trace !== null) {
+      const { summary, rationale, outcome_entity, status, event_time } = trace;
+      const alternative_entities = [...trace.alternative_entities];
+      const steps = trace.steps.map((s) => s.relation_id);
+      next = { ...next, summary, rationale, outcome_entity, alternative_entities, status, event_time, steps };
+    }
     const existed = !gone.has(newId) && (await runner.nodeExists(ns, L_TRACE, newId));
     note(
       {
@@ -3044,7 +3056,7 @@ export async function unmerge(
     }
     const alternatives: string[] = [];
     for (const [i, o] of original.alternative_entities.entries()) {
-      const alternative = await end(o, rewritten.alternative_entities[i]!);
+      const alternative = await end(o, rewritten.alternative_entities[i] ?? null);
       if (await exists(alternative)) alternatives.push(alternative);
     }
     if (current !== null && !rw.existed && !deepEqual(current.alternative_entities, rewritten.alternative_entities)) {
