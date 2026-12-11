@@ -5108,27 +5108,36 @@ async def _stated_elsewhere(runner: Any, ns: str, source_id: str, ids: list[str]
 
 
 async def _written_by_hand(runner: Any, ns: str, ids: list[str], support: Mapping[str, list[dict]]) -> set[str]:
-    """Keep the preferences and decisions written before any source stated them, which withdrawing a source keeps.
+    """Keep the preferences and decisions no current source stated when written, or rewritten since a source retired.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param ids (list[str]): the candidate ids.
     @param support (Mapping[str, list[dict]]): the evidence rows by target id.
-    @return (set[str]): the ids first written by hand.
+    @return (set[str]): the ids written by hand.
     """
     traces = await _nodes_by_id(runner, ns, L_TRACE, ids)
-    hand = set()
+    starts = {tid: from_iso(traces[tid]["created_at"]) for tid in ids if tid in traces}
     for tid in ids:
-        if tid in traces:
-            made = [traces[tid]["created_at"]]
-        elif tid.startswith("preference:"):
-            made = [e["props"]["created_at"] for e in await _typed_edge_versions(runner, ns, tid, _is_preference_type)]
-        else:
+        if tid in traces or not tid.startswith("preference:"):
             continue
-        stated = [from_iso(r["created_at"]) for r in support.get(tid, []) if r.get("created_at")]
-        if made and (not stated or min(map(from_iso, made)) < min(stated)):
-            hand.add(tid)
-    return hand
+        edges = sorted(await _typed_edge_versions(runner, ns, tid, _is_preference_type), key=_revision)
+        ended = _dedup_list(e["props"]["invalidated_by"] for e in edges if e["props"].get("invalidated_by"))
+        retired = await _nodes_by_id(runner, ns, L_SOURCE_VERSION, ended)
+        cut = max((i + 1 for i, e in enumerate(edges) if e["props"].get("invalidated_by") in retired), default=0)
+        if cut < len(edges):
+            starts[tid] = from_iso(edges[cut]["props"]["created_at"])
+    versions = await _evidence_versions(runner, ns, [r for tid in starts for r in support.get(tid, [])])
+    return {
+        tid
+        for tid, start in starts.items()
+        if not any(
+            r.get("created_at")
+            and _known_by(from_iso(r["created_at"]), start)
+            and not _replaced_by(versions.get(r["source_version"]), start)
+            for r in support.get(tid, [])
+        )
+    }
 
 
 async def _stale_stances(runner: Any, ns: str, retired: list[dict]) -> list[dict]:
