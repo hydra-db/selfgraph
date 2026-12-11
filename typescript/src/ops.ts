@@ -452,6 +452,7 @@ export function aliasList(name: string, items: readonly string[]): string[] {
 
 export const PAGE = 500;
 const BATCH = 1000;
+const LIVE_SLACK = 16;
 const RELATION_ID_BATCH = 256;
 const EXISTS_BATCH = 256;
 const WRITE_GENERATION_SLOTS = 16;
@@ -5078,6 +5079,32 @@ export async function retiredEntities(runner: Runner, ns: string, entityIds: rea
     for (const rel of await scan(page({ to_in: batch }), Infinity, BATCH)) linked.add(rel.to_entity);
   }
   return new Set(stale.filter((eid) => !linked.has(eid)));
+}
+
+/**
+ * Keep the first k ranked items whose entity is not retired, judging a doubling window at a time.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param ranked (T[]): the items, best first.
+ * @param k (number): the most items to keep.
+ * @param entityId ((item: T) => string): the entity id of an item.
+ * @return (T[]): up to k items whose entity is not retired, in their order.
+ */
+export async function liveRanked<T>(
+  runner: Runner,
+  ns: string,
+  ranked: readonly T[],
+  k: number,
+  entityId: (item: T) => string,
+): Promise<T[]> {
+  const kept: T[] = [];
+  for (let start = 0, size = k + LIVE_SLACK; kept.length < k && start < ranked.length; start += size, size *= 2) {
+    const window = ranked.slice(start, start + size);
+    const retired = await retiredEntities(runner, ns, window.map(entityId));
+    kept.push(...window.filter((item) => !retired.has(entityId(item))));
+  }
+  return kept.slice(0, k);
 }
 
 /**

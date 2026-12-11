@@ -4528,6 +4528,8 @@ async def relations_as_of(
 
 
 _Sourced = TypeVar("_Sourced", Entity, Relation)
+_Ranked = TypeVar("_Ranked")
+_LIVE_SLACK = 16
 
 
 async def with_known_sources(runner: Any, ns: str, records: list[_Sourced], known: datetime | None) -> list[_Sourced]:
@@ -4833,6 +4835,28 @@ async def retired_entities(runner: Any, ns: str, ids: list[str]) -> set[str]:
         for rel in await _paged(partial(fetch, to_in=batch), page=_BATCH):
             linked.add(rel.to_entity)
     return set(stale) - linked
+
+
+async def live_ranked(
+    runner: Any, ns: str, ranked: list[_Ranked], k: int, entity_id: Callable[[_Ranked], str]
+) -> list[_Ranked]:
+    """Keep the first k ranked items whose entity is not retired, judging a doubling window at a time.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param ranked (list[_Ranked]): the items, best first.
+    @param k (int): the most items to keep.
+    @param entity_id (Callable[[_Ranked], str]): the entity id of an item.
+    @return (list[_Ranked]): up to k items whose entity is not retired, in their order.
+    """
+    kept: list[_Ranked] = []
+    start, size = 0, k + _LIVE_SLACK
+    while len(kept) < k and start < len(ranked):
+        window = ranked[start : start + size]
+        retired = await retired_entities(runner, ns, [entity_id(item) for item in window])
+        kept.extend(item for item in window if entity_id(item) not in retired)
+        start, size = start + size, size * 2
+    return kept[:k]
 
 
 async def source_ids(runner: Any, ns: str, folder: str) -> list[str]:

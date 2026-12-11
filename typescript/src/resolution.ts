@@ -545,7 +545,7 @@ function lookupMatch(name: string, form: string, ent: Entity, fuzzy: boolean): E
 }
 
 /**
- * Rank the entities a name or an external id could mean, by the rules entity resolution merges with. An exact lookup reads the store's match key table when it has one; a fuzzy one, or a store without it, reads every entity in id order.
+ * Rank the entities a name or an external id could mean, by the rules entity resolution merges with. An exact lookup reads the store's match key table when it has one; a fuzzy one, or a store without it, reads every entity in id order. An entity only removed or replaced sources state, with no current relation, is left out.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -592,7 +592,7 @@ export async function findEntities(
     }
   }
   found.sort((a, b) => b.score - a.score || comparePy(a.entity.id, b.entity.id));
-  return found.slice(0, args.limit);
+  return ops.liveRanked(runner, ns, found, args.limit, (m) => m.entity.id);
 }
 
 /**

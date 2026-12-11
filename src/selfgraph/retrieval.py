@@ -172,7 +172,6 @@ _DAY_NAME = re.compile(
 _PAGE = 500
 _MAX_POOL = 5000
 _SEED_PAGE = 5000
-_LIVE_SLACK = 16
 _SEED_DOC_UNITS = 1 << 20
 _SEED_ENTRY_UNITS = 256
 _SEED_INDEX_MAX = 200_000
@@ -814,15 +813,7 @@ async def _live(
     """
     if as_of is not None:
         return heapq.nsmallest(k, scored, key=_seed_rank)
-    ranked = sorted(scored, key=_seed_rank)
-    kept: list[tuple[Entity, float]] = []
-    start, size = 0, k + _LIVE_SLACK
-    while len(kept) < k and start < len(ranked):
-        window = ranked[start : start + size]
-        retired = await _ops.retired_entities(graph.store, ns, [e.id for e, _ in window])
-        kept.extend(pair for pair in window if pair[0].id not in retired)
-        start, size = start + size, size * 2
-    return kept[:k]
+    return await _ops.live_ranked(graph.store, ns, sorted(scored, key=_seed_rank), k, lambda pair: pair[0].id)
 
 
 async def _entity_pages(

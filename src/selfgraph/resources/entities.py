@@ -171,7 +171,8 @@ class Entities(Resource):
 
         Returns:
             each entity with its score and whether its name, an alias, a similar name, or the
-            external id matched; highest score first, then by id.
+            external id matched; highest score first, then by id. An entity only removed or replaced sources
+            state, with no current relation, is left out.
         """
         check_options("entities.find", options, ["external_id", "type", "fuzzy", "limit"])
         if name is None and external_id is None:
