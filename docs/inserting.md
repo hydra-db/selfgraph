@@ -113,8 +113,10 @@ print(result.source_diff)  # kept, added, and retired relation ids
   still states it. A hand edit, such as `preferences.update` or
   `decisions.update`, records no evidence, so it does not keep one a source
   stated. A retired preference the new text states again is current again. A
-  reversed decision the new text states again keeps `reversed` unless it gives
-  a `status`.
+  decision its sources reversed this way that the new text states again is
+  `completed` again, or takes the `status` the text gives, so reverting a note
+  restores it. A decision last reversed by hand keeps `reversed` unless the
+  text gives a `status`.
 
 `replace_source` needs a `source_id`.
 

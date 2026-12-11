@@ -182,12 +182,14 @@ function fingerprint(extractor: Extractor, tier: string, chunking: Chunking): st
  * @param dec (ParsedDecisionTraceInput): the decision as inserted.
  * @param stored (DecisionTrace | null): the stored trace with the same id, or null when it is new.
  * @param defaultEventTime (Date | null): the insert's event_time, for a decision that names none.
- * @return (ParsedDecisionTraceInput & { status: Status }): the decision to write; a new one without a status is completed.
+ * @param revived (boolean): the stored trace was reversed only because its sources stopped stating it.
+ * @return (ParsedDecisionTraceInput & { status: Status }): the decision to write; a new or revived one without a status is completed.
  */
 function restated(
   dec: ParsedDecisionTraceInput,
   stored: DecisionTrace | null,
   defaultEventTime: Date | null,
+  revived: boolean,
 ): ParsedDecisionTraceInput & { status: Status } {
   const eventTime = dec.event_time ?? defaultEventTime;
   if (stored === null) return { ...dec, status: dec.status ?? DEFAULT_STATUS, event_time: eventTime };
@@ -203,7 +205,7 @@ function restated(
     rationale: dec.rationale ?? stored.rationale,
     outcome_entity: dec.outcome_entity ?? stored.outcome_entity,
     alternative_entities: list(dec.alternative_entities, stored.alternative_entities),
-    status: dec.status ?? stored.status,
+    status: dec.status ?? (revived ? DEFAULT_STATUS : stored.status),
     event_time: eventTime ?? stored.event_time,
   };
 }
@@ -430,7 +432,9 @@ export class Insert {
       for (const given of resolved.decisions) {
         const tid = given.id || ids.decisionId(given.actor_entity, given.title);
         await tx.lockNode(ns, L_TRACE, tid);
-        const dec = restated(given, await ops.getTrace(tx, ns, tid), source.default_event_time);
+        const stored = await ops.getTrace(tx, ns, tid);
+        const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
+        const dec = restated(given, stored, source.default_event_time, revived);
         decisions.push(
           await ops.upsertTrace(tx, ns, {
             tid,

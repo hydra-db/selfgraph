@@ -6170,6 +6170,26 @@ export async function getTrace(runner: Runner, ns: string, tid: string): Promise
 }
 
 /**
+ * Report whether a decision was last marked reversed by an edit or removal of the sources that stated it.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param trace (DecisionTrace): the stored decision.
+ * @return (Promise<boolean>): true when it is reversed and was last written when a version of one of its sources was replaced.
+ */
+export async function reversedBySource(runner: Runner, ns: string, trace: DecisionTrace): Promise<boolean> {
+  if (trace.status !== "reversed") return false;
+  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [trace.id]);
+  const stated = new Set(rows.map((row) => row.source_version));
+  return [...(await evidenceVersions(runner, ns, rows)).values()].some((version) =>
+    loads<Array<Record<string, string | null>>>(version.replacements_json, []).some(
+      (r) =>
+        fromIso(r.known_at!)!.getTime() === trace.updated_at.getTime() && (r.by === version.id || !stated.has(r.by)),
+    ),
+  );
+}
+
+/**
  * Fetch many decision traces by id, in the order given, skipping ids with no trace.
  *
  * @param runner (Runner): the graph runner.
