@@ -241,8 +241,8 @@ HINTS: dict[ErrorCode, str] = {
         "lock."
     ),
     "store_migration_required": (
-        "An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now SQLite. Run "
-        "`selfgraph migrate` to copy the graph into SQLite with its history, or set the store to `kuzu` to keep "
+        "An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now HydraDB. Run "
+        "`selfgraph migrate` to copy the graph into HydraDB with its history, or set the store to `kuzu` to keep "
         "using that file. Do not delete the Kuzu file."
     ),
     "store_not_started": (

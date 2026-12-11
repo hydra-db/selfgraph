@@ -982,7 +982,7 @@ describe("CLI settings", () => {
   });
 
   it("resolves the store kind", () => {
-    expect(storeKind({ ...DEFAULT_SETTINGS })).toBe("sqlite");
+    expect(storeKind({ ...DEFAULT_SETTINGS })).toBe("hydradb");
     expect(storeKind({ ...DEFAULT_SETTINGS, uri: "bolt://x:1" })).toBe("hydradb");
     expect(storeKind({ ...DEFAULT_SETTINGS, store: "Neo4j", uri: "bolt://x:1" })).toBe("neo4j");
   });

@@ -101,10 +101,12 @@ describe("code hook install", () => {
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8").split("\n")[2]).toBe(
       `${run} </dev/null >/dev/null 2>&1 &`,
     );
-    hook(app, ["--namespace", "other", "--auth", "ignored"]);
+    const refused = hook(app, ["--namespace", "other", "--auth", "u:p"]);
+    expect([refused.code, refused.err.includes("--auth holds a credential")]).toEqual([2, true]);
+    hook(app, ["--store", "sqlite", "--namespace", "other", "--auth", "ignored"]);
     const text = readFileSync(join(root, ".git/hooks/post-merge"), "utf8");
     expect(text.split("selfgraph code hook >>>")).toHaveLength(2);
-    expect(text).toContain(`(cd app && ${RUN} --namespace other code index .)`);
+    expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other code index .)`);
   });
 
   it("keeps other hook lines, removes only its own, and honours core.hooksPath", () => {

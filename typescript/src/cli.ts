@@ -102,6 +102,7 @@ import {
   parseJson,
   readJson,
   readText,
+  resolvedKind,
   SETTING_KEYS,
   STORES,
   SYNC_GLOBS,
@@ -460,7 +461,7 @@ function connectSettings(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettin
   const flags = cmd.optsWithGlobals();
   for (const key of ignored) {
     if (flags[key] !== undefined)
-      process.stderr.write(`warning: --${key} is ignored by store ${storeKind(settings)}\n`);
+      process.stderr.write(`warning: --${key} is ignored by store ${resolvedKind(settings)}\n`);
   }
   return { ...settings, ...Object.fromEntries(ignored.map((key) => [key, null])) };
 }
@@ -730,7 +731,7 @@ async function copyGraph(
  * Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or SQLite.
  *
  * @param from (string | undefined): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file.
- * @param to (string | undefined): a new or empty SQLite file to copy into; unset, a SQLite source goes into this project's HydraDB node and a Kuzu source into this project's SQLite file.
+ * @param to (string | undefined): a new or empty SQLite file to copy into instead of this project's HydraDB node.
  * @param start (boolean): start the project's node with graph-node or Docker when none runs.
  * @return (Promise<Record<string, unknown>>): the source path, the target path or URI, and the nodes and edges written per namespace.
  */
@@ -747,7 +748,7 @@ async function migrateGraph(
     });
   }
   const reader = isSqlite(source) ? new SQLiteStore(source) : new KuzuStore(source);
-  if (!to && reader instanceof SQLiteStore) {
+  if (!to) {
     const local = new LocalHydraDBStore(defaultStorePath("hydradb"), null, start);
     const uri = `bolt://127.0.0.1:${local.port}`;
     const copied = await copyGraph(
@@ -759,7 +760,7 @@ async function migrateGraph(
     writeFileSync(join(local.folder, "migrated"), `${source}\n`);
     return { from: source, to: uri, namespaces: copied };
   }
-  const target = databasePath(to || defaultStorePath("sqlite"));
+  const target = databasePath(to);
   if (existsSync(target)) {
     const existing = new SelfGraph(new SQLiteStore(target));
     try {
@@ -1611,7 +1612,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .addOption(
       new Option(
         "--store <store>",
-        "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, or sqlite (default $SELFGRAPH_STORE, else embedded sqlite, or hydradb with --uri)",
+        "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
       )
         .choices(STORES)
         .argParser(choiceArg("--store", STORES)),
@@ -1685,7 +1686,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       emit(cmd, async (g) => {
         await g.initialize();
         const s = settingsOf(cmd);
-        return { ok: true, store: storeKind(s), namespace: s.namespace };
+        return { ok: true, store: resolvedKind(s), namespace: s.namespace };
       }),
     );
   program
@@ -1779,7 +1780,8 @@ export function buildParser(): Command<[], GlobalOptions> {
         readOnly: o.readOnly === true,
       });
       await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
-      if (changes.length && !o.remove && storeKind(settings) === "hydradb" && !parseAuth(settings.auth)?.[1].trim())
+      const remote = settings.uri && storeKind(settings) === "hydradb";
+      if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
         process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
     });
   program
@@ -1936,10 +1938,10 @@ export function buildParser(): Command<[], GlobalOptions> {
   program
     .command("migrate")
     .description(
-      "copy every namespace of a Kuzu or SQLite graph file, history included: a SQLite file into this project's HydraDB node, a Kuzu file into its SQLite file; ignores the store settings",
+      "copy every namespace of a Kuzu or SQLite graph file, history included, into this project's HydraDB node; ignores the store settings",
     )
     .option("--from <path>", "the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file)")
-    .option("--to <path>", "a new or empty SQLite file to copy into instead")
+    .option("--to <path>", "a new or empty SQLite file to copy into instead of HydraDB")
     .action(async (o, cmd) => {
       const start = switchSetting(settingsOf(cmd).start_local, "start_local");
       await writeOut(`${dumps(await migrateGraph(o.from, o.to, start))}\n`);

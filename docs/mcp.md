@@ -129,8 +129,8 @@ launches it from its config:
 
 For TypeScript, use `"command": "npx"` with
 `"args": ["--prefix", "/", "-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk@1", "selfgraph", "mcp"]`.
-Neo4j, Memgraph, HydraDB, and SQLite, the default store on Node 22.13 or later,
-need no extra package. For embedded Kuzu add `-p kuzu`, for FalkorDB
+Neo4j, Memgraph, HydraDB (the default store), and SQLite (on Node 22.13 or
+later) need no extra package. For embedded Kuzu add `-p kuzu`, for FalkorDB
 `-p falkordb`, and for Postgres `-p pg`. The first start with `kuzu` downloads
 about 185 MB. If the client stops the server before the download completes,
 start the server again.
@@ -142,16 +142,20 @@ The `env` block also keeps secrets out of `args`.
 **Flags work too.** The [CLI connection flags](cli.md#connection-flags) work in
 `args` before `mcp`, as in `["--store", "kuzu", "--uri", "graph.kuzu", "mcp"]`.
 
-**Default store.** With no store and no URI from either, the server uses embedded
-SQLite, not the backend your shell points at. Each project gets its own file, named
-from the server's working directory as [Backends](backends.md#from-settings)
-describes, so agents in separate projects never share a graph. SQLite lets the
-CLI and other servers read the file while one writes; an old default Kuzu graph
-needs [switching](backends.md#switching-from-kuzu).
+**Default store.** With no store and no URI from either, the server uses a
+[local HydraDB node](backends.md#the-local-hydradb-node), not the backend your
+shell points at. Each project gets its own node, folder, and token, named from
+the server's working directory as [Backends](backends.md#from-settings)
+describes, so agents in separate projects never share a graph.
+`check_readiness` reports a missing node with the command that starts it; with
+`"SELFGRAPH_START_LOCAL": "1"` in `env` (or `--start-local`) the first tool call
+starts it with `graph-node` or Docker. An old default SQLite graph keeps opening, and an old Kuzu one needs
+[switching](backends.md#switching-from-kuzu-or-sqlite).
 
 **Startup.** The server [validates every setting](cli.md#validation) before it
 serves, as the CLI does. The backend need not be reachable until the first tool
-runs. A SQLite or Kuzu file needs nothing running.
+runs. A SQLite or Kuzu file needs nothing running, and with `start_local` the local
+HydraDB node starts on the first tool call.
 
 The server reports the installed SelfGraph version in its server info. The Python
 server logs only warnings and errors from the MCP SDK on stderr.

@@ -12,7 +12,7 @@ from helpers import run
 
 from selfgraph import runtime
 from selfgraph.errors import StoreError
-from selfgraph.runtime import GraphSettings, build_graph, check_settings
+from selfgraph.runtime import GraphSettings, build_graph, check_settings, store_kind
 from selfgraph.stores._local import LocalHydraDBStore, ensure_node, node_port, node_token
 from selfgraph.stores.hydradb import HydraDBStore
 
@@ -51,9 +51,9 @@ def project(monkeypatch, tmp_path):
     return path
 
 
-def test_hydradb_without_a_uri_opens_this_projects_local_node(project):
+def test_no_store_opens_this_projects_local_hydradb_node(project):
     folder = runtime._default_store_path("hydradb")
-    assert folder.endswith(".hydradb")
+    assert store_kind(GraphSettings()) == "hydradb" and folder.endswith(".hydradb")
     store = runtime._build_store(check_settings(GraphSettings(store="hydradb")))
     assert store.start is False
     assert isinstance(store, LocalHydraDBStore) and store.folder == folder
