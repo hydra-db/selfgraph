@@ -461,6 +461,15 @@ describe("selfgraph install", () => {
     expect(entryEnv('{"s": []}', "s")).toEqual({});
   });
 
+  it("reads an inline or dotted TOML entry env", () => {
+    const head = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\n';
+    const inline = `${head}env = { SELFGRAPH_STORE = "neo4j", "SELFGRAPH_URI" = "bolt://team:7687", N = 1 }\n`;
+    const dotted = `${head}env.SELFGRAPH_STORE = "neo4j"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n`;
+    for (const toml of [inline, dotted])
+      expect(entryEnv(toml, null)).toEqual({ SELFGRAPH_STORE: "neo4j", SELFGRAPH_URI: "bolt://team:7687" });
+    expect(entryEnv(`${head}env = "x"\n`, null)).toEqual({});
+  });
+
   for (const flags of [[], ["--read-only"], ["--tools", "write"], ["--tools", "all", "--read-only"]]) {
     it(`writes instructions that name only the tools it serves with ${flags.join(" ") || "no flags"}`, () => {
       const where = dirs();
@@ -547,6 +556,49 @@ describe("selfgraph install", () => {
       "error[invalid_setting]: cannot update '.codex/config.toml': mcp_servers.selfgraph args is not an array of strings; fix or remove it",
     ]);
     expect(snapshot(where.project)).toEqual(before);
+  });
+
+  it.each([
+    ["inline", 'env = { SELFGRAPH_READ_ONLY = "1", "SELFGRAPH_URI" = "bolt://team:7687" }\n'],
+    ["dotted", 'env.SELFGRAPH_READ_ONLY = "1"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n'],
+  ])("keeps the codex table keys and a %s env on a rerun", (_, env) => {
+    const where = dirs();
+    const path = join(where.project, ".codex/config.toml");
+    mkdirSync(dirname(path));
+    writeFileSync(
+      path,
+      `[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/srv/team"\n${env}enabled = false\n`,
+    );
+    expect(install(where, ["codex", "--namespace", "team"]).code).toBe(0);
+    expect(readFileSync(path, "utf8")).toMatch(
+      /\ncwd = "\/srv\/team"\nenabled = false\n\n\[mcp_servers\.selfgraph\.env\]\nSELFGRAPH_READ_ONLY = "1"\n"SELFGRAPH_URI" = "bolt:\/\/team:7687"\nSELFGRAPH_NAMESPACE = "team"\n$/,
+    );
+    expect(readFileSync(join(where.project, "AGENTS.md"), "utf8")).toContain(READ_ONLY_MEMORY);
+    expect(install(where, ["codex", "--namespace", "team"]).out[0]).toBe("codex: unchanged .codex/config.toml");
+    writeFileSync(path, '[mcp_servers.selfgraph]\ncommand = "selfgraph"\nenv = "x"\n');
+    const res = install(where, ["codex"]);
+    expect([res.code, res.err[0]]).toEqual([
+      2,
+      "error[invalid_setting]: cannot update '.codex/config.toml': mcp_servers.selfgraph.env is not a table; fix or remove it",
+    ]);
+  });
+
+  it.each([
+    ["inline", 'env = { SELFGRAPH_READ_ONLY = "1" }\n'],
+    ["subtable", '\n[mcp_servers.selfgraph.env]\nSELFGRAPH_READ_ONLY = "1"\n'],
+  ])("keeps a comment above a codex %s env on a rerun", (_, env) => {
+    const where = dirs();
+    const path = join(where.project, ".codex/config.toml");
+    mkdirSync(dirname(path));
+    writeFileSync(
+      path,
+      `[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/srv/team"\n# enabled = false\n${env}`,
+    );
+    expect(install(where, ["codex"]).code).toBe(0);
+    expect(readFileSync(path, "utf8")).toMatch(
+      /\ncwd = "\/srv\/team"\n# enabled = false\n\n\[mcp_servers\.selfgraph\.env\]\nSELFGRAPH_READ_ONLY = "1"\n$/,
+    );
+    expect(install(where, ["codex"]).out[0]).toBe("codex: unchanged .codex/config.toml");
   });
 
   it("adds the store package of each existing entry on a flagless rerun and keeps llm enable packages", () => {

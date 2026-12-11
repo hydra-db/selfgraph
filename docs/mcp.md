@@ -65,8 +65,10 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
 - Other servers and keys in the file are kept, and running it again changes
   nothing. In the Codex TOML file only the `[mcp_servers.selfgraph]` table and
   its subtables are rewritten; comments and the rest of the file stay byte for
-  byte. A file that does not parse is left alone, and the command fails before
-  writing any file.
+  byte. Keys such as `cwd` and `enabled` are kept, and an `env` written inline
+  (`env = { ... }`) or as dotted keys (`env.NAME = ...`) is kept and moved into
+  the `[mcp_servers.selfgraph.env]` subtable. A file that does not parse is
+  left alone, and the command fails before writing any file.
 - `--tools PROFILE` (`core`, `write`, `admin`, or `all`) and `--read-only` go
   into the entry's `args` as the same `mcp` flags. A rerun without them keeps
   the ones the entry already has, including ones added by hand; `--tools`

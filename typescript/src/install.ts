@@ -413,14 +413,16 @@ const tomlString = (value: string): string => JSON.stringify(value).replace(/\x7
  * Render the selfgraph server as a TOML table, with its env as a subtable.
  *
  * @param entry (ServerEntry): the command, args, and optional env.
+ * @param kept (string[]): the existing table's other lines, placed after args.
  * @return (string): the table text, ending in a newline.
  */
-function tomlBlock(entry: ServerEntry): string {
+function tomlBlock(entry: ServerEntry, kept: string[] = []): string {
   const lines = [
     `[${TOML_TABLE}]`,
     `command = ${tomlString(entry.command)}`,
     `args = [${entry.args.map(tomlString).join(", ")}]`,
   ];
+  if (kept.length) lines.push(kept.join("").replace(/\n+$/, ""));
   const env = Object.entries(entry.env ?? {}).filter((pair): pair is [string, string] => pair[1] !== null);
   if (env.length) {
     lines.push("", `[${TOML_TABLE}.env]`);
@@ -567,6 +569,99 @@ function tomlLayout(lines: string[], shown: string): [Array<[number, string[]]>,
   return [headers, quiet];
 }
 
+const ENV_DOT = /^[ \t]*(?:env|"env"|'env')[ \t]*\.[ \t]*/;
+
+/**
+ * Split an inline env table into one `KEY = value` line per variable.
+ *
+ * @param text (string): the `env = { ... }` statement.
+ * @param at (number): where the value after `=` starts.
+ * @param shown (string): the file as shown to the user.
+ * @return (string[]): each variable as a line of the env subtable.
+ */
+function inlineEnv(text: string, at: number, shown: string): string[] {
+  const bad = new ValidationError(
+    `cannot update ${pyRepr(shown)}: ${TOML_TABLE}.env is not a table; fix or remove it`,
+    { code: "invalid_setting", field: "env" },
+  );
+  let i = at + stickyAt(TOML_GAP, text, at)![0].length;
+  if (!text.startsWith("{", i)) throw bad;
+  i += 1 + stickyAt(TOML_GAP, text, i + 1)![0].length;
+  const out: string[] = [];
+  while (!text.startsWith("}", i)) {
+    const key = tomlKey(text, i);
+    if (key === null || !text.startsWith("=", key[1])) throw bad;
+    let end = key[1] + 1;
+    let depth = 0;
+    while (end < text.length && (depth || !",}".includes(text[end]!))) {
+      const item = stickyAt(TOML_ITEM, text, end);
+      if (item === null) depth += Number("[{".includes(text[end]!)) - Number("]}".includes(text[end]!));
+      end = item ? end + item[0].length : end + 1;
+    }
+    if (end >= text.length) throw bad;
+    out.push(`${text.slice(i, key[1]).trim()} = ${text.slice(key[1] + 1, end).trim()}\n`);
+    const next = end + Number(text[end] === ",");
+    i = next + stickyAt(TOML_GAP, text, next)![0].length;
+  }
+  return out;
+}
+
+/**
+ * Collect what install keeps from the existing selfgraph table and its env, in whichever form the env is written.
+ *
+ * @param lines (string[]): the file's lines, each with its newline.
+ * @param headers (Array<[number, string[]]>): each table header's line and key.
+ * @param quiet (boolean[]): per line, whether it is blank or a comment outside any value.
+ * @param entry (ServerEntry): the new command, args, and optional env.
+ * @param shown (string): the file as shown to the user.
+ * @return ([string[], string[]]): the table's other lines, and the env lines the new env does not replace.
+ */
+function keptLines(
+  lines: string[],
+  headers: Array<[number, string[]]>,
+  quiet: boolean[],
+  entry: ServerEntry,
+  shown: string,
+): [string[], string[]] {
+  const kept: string[] = [];
+  const env: string[] = [];
+  const given = entry.env ?? {};
+  for (const [index, [first, parts]] of headers.entries()) {
+    const sub = parts.join(".") === `${TOML_TABLE}.env`;
+    if (!sub && parts.join(".") !== TOML_TABLE) continue;
+    const inside = headers[index + 1]?.[1].slice(0, 2).join(".") === TOML_TABLE;
+    let end = headers[index + 1]?.[0] ?? lines.length;
+    while (end > first + 1 && (inside ? !lines[end - 1]!.trim() : quiet[end - 1])) end--;
+    for (let n = first + 1; n < end; n++) {
+      const start = n;
+      const key = tomlKey(lines[n]!, lines[n]!.length - lines[n]!.trimStart().length);
+      const state = { string: null as string | null, depth: 0 };
+      if (key !== null) {
+        scanValue(lines[n]!, key[1] + 1, state);
+        while ((state.string || state.depth) && n + 1 < end) {
+          n++;
+          scanValue(lines[n]!, 0, state);
+        }
+      }
+      const text = lines.slice(start, n + 1).join("");
+      const names = [...parts.slice(2), ...(key?.[0] ?? [])];
+      if (key === null) (sub ? env : kept).push(text);
+      else if (names[0] !== "env") {
+        if (names[0] !== "command" && names[0] !== "args") kept.push(text);
+      } else if (names.length === 1)
+        env.push(
+          ...inlineEnv(text, key[1] + 1, shown).filter((line) => !Object.hasOwn(given, tomlKey(line, 0)![0][0]!)),
+        );
+      else if (!Object.hasOwn(given, names[1]!)) env.push(sub ? text : text.replace(ENV_DOT, ""));
+    }
+  }
+  for (const group of [kept, env]) {
+    while (group.length && !group.at(-1)!.trim()) group.pop();
+    if (group.length && !group.at(-1)!.endsWith("\n")) group.push("\n");
+  }
+  return [kept, env];
+}
+
 /**
  * Set or remove the [mcp_servers.selfgraph] table and its subtables, leaving the rest of the file as it is.
  *
@@ -605,27 +700,8 @@ export function mergeToml(text: string | null, entry: ServerEntry | null, shown:
     }
     blocks.push([n, end]);
   }
-  let block = entry === null ? null : tomlBlock(entry);
-  const preserved: string[] = [];
-  for (const [index, [first, parts]] of headers.entries()) {
-    if (entry === null || parts.join(".") !== `${TOML_TABLE}.env`) continue;
-    let end = headers[index + 1]?.[0] ?? lines.length;
-    while (end > first + 1 && quiet[end - 1]) end--;
-    for (let n = first + 1; n < end; n++) {
-      const start = n;
-      const key = tomlKey(lines[n]!, lines[n]!.length - lines[n]!.trimStart().length);
-      const state = { string: null as string | null, depth: 0 };
-      if (key !== null) {
-        scanValue(lines[n]!, key[1] + 1, state);
-        while ((state.string || state.depth) && n + 1 < end) {
-          n++;
-          scanValue(lines[n]!, 0, state);
-        }
-      }
-      if (key === null || !Object.hasOwn(entry.env ?? {}, key[0][0]!)) preserved.push(...lines.slice(start, n + 1));
-    }
-  }
-  if (preserved.length && !preserved[preserved.length - 1]!.endsWith("\n")) preserved.push("\n");
+  const [kept, preserved] = entry === null ? [[], []] : keptLines(lines, headers, quiet, entry, shown);
+  let block = entry === null ? null : tomlBlock(entry, kept);
   if (preserved.length && block !== null) {
     const header = `[${TOML_TABLE}.env]\n`;
     block = block.includes(header)
@@ -1358,18 +1434,18 @@ export function entryEnv(text: string, key: string | null): Record<string, strin
     return out;
   }
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const [headers] = tomlLayout(lines, "");
-  for (const [index, [first, parts]] of headers.entries()) {
-    if (parts.join(".") !== `${TOML_TABLE}.env`) continue;
-    const table = lines.slice(first + 1, headers[index + 1]?.[0] ?? lines.length).join("");
-    for (let at = 0; at < table.length; at = table.indexOf("\n", at) + 1 || table.length) {
-      const name = tomlKey(table, at);
-      const value = name?.[0].length === 1 ? TOML_STRING.exec(table.slice(name[1])) : null;
-      if (!name || !value) continue;
-      const decoded = tomlText(value[1]!);
-      if (decoded !== null) out[name[0][0]!] = decoded;
-      at = name[1] + value[0].length;
-    }
+  const [headers, quiet] = tomlLayout(lines, "");
+  let env: string[] = [];
+  try {
+    env = keptLines(lines, headers, quiet, { command: "", args: [] }, "")[1];
+  } catch (error) {
+    if (!(error instanceof ValidationError)) throw error;
+  }
+  for (const line of env) {
+    const name = tomlKey(line, 0);
+    const value = name?.[0].length === 1 ? TOML_STRING.exec(line.slice(name[1])) : null;
+    const decoded = value ? tomlText(value[1]!) : null;
+    if (name && decoded !== null) out[name[0][0]!] = decoded;
   }
   return out;
 }

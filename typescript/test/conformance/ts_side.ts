@@ -87,7 +87,7 @@ import {
   toOssie,
   ValidationError,
 } from "../../src/index.js";
-import { applyChanges, hookBlock, mergeHook, planInstall } from "../../src/install.js";
+import { applyChanges, hookBlock, mergeHook, mergeToml, planInstall } from "../../src/install.js";
 import { casefold } from "../../src/internal/casefold.js";
 import { setLogger } from "../../src/internal/log.js";
 import { comparePy } from "../../src/internal/py.js";
@@ -1101,6 +1101,7 @@ export function schemaWarnings(): {
   credential_masking: { mask: string; redact: string; redact_many: string; internal: string };
   refused_connection_reasons: string[];
   install_url_credentials: Array<{ refused: Array<string | null> | null; preview: string[] }>;
+  install_codex_env: Array<string | null | Array<string | null>>;
 } {
   const consistencyErrors: Array<{ code: string; field: string | null; message: string }> = [];
   const neo4jDescriptionErrors: Array<{ code: string; field: string | null; message: string }> = [];
@@ -1400,6 +1401,7 @@ export function schemaWarnings(): {
     credential_masking: credentialMasking(),
     refused_connection_reasons: refusedConnectionReasons(),
     install_url_credentials: installUrlCredentials(),
+    install_codex_env: installCodexEnv(),
   };
 }
 
@@ -1436,6 +1438,30 @@ function installUrlCredentials(): Array<{ refused: Array<string | null> | null; 
       return { refused, preview: applyChanges(changes, true) };
     } finally {
       rmSync(temp, { recursive: true });
+    }
+  });
+}
+
+const CODEX_ENV_TABLES = [
+  'env = { A = "x, }y", SELFGRAPH_URI = "old", B = [1, {c = 2}] }\ncwd = "/a"\nenabled = false # off\n',
+  'env.A = "1"\n"env" . SELFGRAPH_URI = "old"\nstartup_timeout_sec = 20\n',
+  "env = {}\n",
+  'env = "x"\n',
+];
+
+/**
+ * Merge the selfgraph Codex table over tables that set other keys and an inline, dotted, or broken env.
+ *
+ * @return (Array<string | null | Array<string | null>>): per table, the merged text, or the error code, field, and message.
+ */
+function installCodexEnv(): Array<string | null | Array<string | null>> {
+  return CODEX_ENV_TABLES.map((table) => {
+    const text = `[mcp_servers.selfgraph]\ncommand = "old"\n${table}`;
+    try {
+      return mergeToml(text, { command: "selfgraph", args: ["mcp"], env: { SELFGRAPH_URI: "new" } }, "c");
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      return [error.code, error.field ?? null, error.message];
     }
   });
 }

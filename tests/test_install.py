@@ -316,6 +316,57 @@ def test_codex_rerun_reads_multi_line_and_literal_args_and_takes_the_last_tools(
     assert snapshot(project) == before
 
 
+@pytest.mark.parametrize(
+    "env",
+    [
+        'env = { SELFGRAPH_READ_ONLY = "1", "SELFGRAPH_URI" = "bolt://team:7687" }\n',
+        'env.SELFGRAPH_READ_ONLY = "1"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n',
+    ],
+    ids=["inline", "dotted"],
+)
+def test_codex_rerun_keeps_the_table_keys_and_an_inline_or_dotted_env(capsys, dirs, env):
+    project, _ = dirs
+    path = project / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        f'[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/srv/team"\n{env}enabled = false\n'
+    )
+    assert install(capsys, "codex", "--namespace", "team")[0] == 0
+    text = path.read_text()
+    assert text.endswith(
+        '\ncwd = "/srv/team"\nenabled = false\n\n[mcp_servers.selfgraph.env]\nSELFGRAPH_READ_ONLY = "1"\n'
+        '"SELFGRAPH_URI" = "bolt://team:7687"\nSELFGRAPH_NAMESPACE = "team"\n'
+    )
+    assert READ_ONLY_MEMORY in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert install(capsys, "codex", "--namespace", "team")[1][0] == "codex: unchanged .codex/config.toml"
+    path.write_text('[mcp_servers.selfgraph]\ncommand = "selfgraph"\nenv = "x"\n')
+    code, _, err = install(capsys, "codex")
+    assert (code, err[0]) == (
+        2,
+        "error[invalid_setting]: cannot update '.codex/config.toml': mcp_servers.selfgraph.env is not a table; "
+        "fix or remove it",
+    )
+
+
+@pytest.mark.parametrize(
+    "env",
+    ['env = { SELFGRAPH_READ_ONLY = "1" }\n', '\n[mcp_servers.selfgraph.env]\nSELFGRAPH_READ_ONLY = "1"\n'],
+    ids=["inline", "subtable"],
+)
+def test_codex_rerun_keeps_a_comment_above_the_env(capsys, dirs, env):
+    project, _ = dirs
+    path = project / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        f'[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/srv/team"\n# enabled = false\n{env}'
+    )
+    assert install(capsys, "codex")[0] == 0
+    assert path.read_text().endswith(
+        '\ncwd = "/srv/team"\n# enabled = false\n\n[mcp_servers.selfgraph.env]\nSELFGRAPH_READ_ONLY = "1"\n'
+    )
+    assert install(capsys, "codex")[1][0] == "codex: unchanged .codex/config.toml"
+
+
 @pytest.fixture
 def dirs(tmp_path, monkeypatch):
     """Run in an empty project folder with an empty home folder and no SELFGRAPH_* variables.
@@ -463,6 +514,16 @@ def test_reads_the_entry_env_from_json_and_toml():
     assert _install._entry_env(toml, None) == {"A": 'x "y"', "B": "z", "D": "kuzu", "E": "falk\nordb", "F": "ab"}
     assert _install._entry_env('{"s": {"selfgraph": {"env": {"A": "x", "C": 1}}}}', "s") == {"A": "x"}
     assert _install._entry_env('{"s": []}', "s") == {}
+
+
+def test_reads_an_inline_or_dotted_toml_entry_env():
+    head = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\n'
+    inline = f'{head}env = {{ SELFGRAPH_STORE = "neo4j", "SELFGRAPH_URI" = "bolt://team:7687", N = 1 }}\n'
+    dotted = f'{head}env.SELFGRAPH_STORE = "neo4j"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n'
+    for toml in (inline, dotted):
+        assert _install._entry_env(toml, None) == {"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "bolt://team:7687"}
+        assert _install._entry_store(toml, None) == "neo4j"
+    assert _install._entry_env(f'{head}env = "x"\n', None) == {}
 
 
 def test_writes_each_agents_file_shape(capsys, dirs):
