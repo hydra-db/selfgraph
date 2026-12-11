@@ -292,7 +292,10 @@ and values. The absorbed entity adds its name and aliases as aliases, fills
 missing external ids and properties, and its current relations, preferences,
 decisions, and evidence move to the survivor. A moved relation the survivor
 already has keeps the survivor's properties, and the absorbed one fills only
-missing keys. It returns an `InsertResult` with
+missing keys. A moved preference or decision the survivor already has (same
+key and value, or same title) keeps the survivor's as it is, so unmerge leaves
+it unchanged and brings the absorbed one back beside it. It returns an
+`InsertResult` with
 the survivor, the moved objects, the record, and the `entity_merged` and
 `merge_self_loop` warnings.
 
