@@ -2113,9 +2113,10 @@ def server_settings(entry: Mapping[str, str]) -> GraphSettings:
 def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
     """Open the embedded store an installed MCP server will use and read it once, so install fails before writing.
 
-    Only SQLite and Kuzu files are checked: they need no credential, and a server store may start later. An existing
-    file opens read-only, so the check never changes it; a missing one is created, as the server would. A setting with
-    a ${VAR} reference, which the agent expands at launch, skips the check.
+    Only SQLite and Kuzu files are opened: they need no credential, and a server store may start later, so a server
+    store's settings are only validated. An existing file opens read-only, so the check never changes it; a missing one
+    is created, as the server would. A setting with a ${VAR} reference, which the agent expands at launch, or a server
+    URI or database the entry leaves to the agent's environment, skips the check.
 
     @param settings (GraphSettings): the store settings the server entry resolves to.
     @param cwd (Any): the working folder the entry sets, against which the server resolves its store.
@@ -2124,13 +2125,17 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
     """
     kind = store_kind(settings)
     values = (settings.store, settings.uri, settings.database, settings.namespace, settings.read_only)
-    if (kind in STORES and kind not in _CHECKED_STORES) or any("${" in str(v) for v in values if v is not None):
+    server = kind in STORES and kind not in _CHECKED_STORES
+    omitted = server and (settings.uri is None or (kind == "postgres" and settings.database is None))
+    if omitted or any("${" in str(v) for v in values if v is not None):
         return
     head = f"nothing was installed: the MCP server cannot open its {kind} store"
     try:
         settings = check_settings(settings)
     except SelfGraphError as exc:
         raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
+    if server:
+        return
     here = os.getcwd()
     if cwd is not None:
         try:

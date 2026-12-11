@@ -537,6 +537,7 @@ def test_install_keeps_the_code_of_an_error_the_store_raises_on_read(capsys, dir
     "env,code_name",
     [
         ({"SELFGRAPH_STORE": "sqltie"}, "invalid_setting"),
+        ({"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "graph.sqlite"}, "invalid_setting"),
         (
             {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": "graph.sqlite", "SELFGRAPH_READ_ONLY": "maybe"},
             "invalid_setting",
@@ -589,6 +590,7 @@ def test_install_opens_an_existing_store_file_read_only(capsys, dirs, monkeypatc
         ),
         (".cursor/mcp.json", _entry(cwd="/gone", disabled=True)),
         (".cursor/mcp.json", _entry(env={"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "bolt://127.0.0.1:1"})),
+        (".cursor/mcp.json", _entry(env={"SELFGRAPH_STORE": "postgres"})),
         (
             ".cursor/mcp.json",
             _entry(env={"SELFGRAPH_STORE": "postgres", "SELFGRAPH_URI": "${PG_URI}", "SELFGRAPH_DATABASE": "work"}),
