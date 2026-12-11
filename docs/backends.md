@@ -642,7 +642,10 @@ because rows carry no history. A graph that is not registered, is paused for
 the store is open, the next read reads the registration again and tries once
 more; if that also fails, it raises `graph_unavailable` and says that the graph
 changed. A query that runs past `statement_timeout` (10 s by default)
-raises `TransientError` with code `store_busy`.
+raises `TransientError` with code `store_busy`. The timeout must be a positive
+number of seconds, or the store raises `ValidationError` with field
+`statement_timeout`; one past Postgres's cap of 2**31 - 1 milliseconds
+(about 24.8 days) is lowered to that cap.
 
 **What the store runs.** Every statement is fixed in the code. Values are always
 bound parameters, and table and column names come only from the pg_hydradb

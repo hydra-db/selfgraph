@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import math
 import re
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager
@@ -38,6 +39,7 @@ from ..schema import Schema
 __all__ = ["PgHydraDBStore"]
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_MAX_TIMEOUT_MS = 2**31 - 1
 _NAME_COLUMNS = ("name", "full_name", "display_name", "title", "label", "login", "username")
 _CASTS = {"smallint": "bigint", "integer": "bigint", "bigint": "bigint", "uuid": "uuid"}
 _SEEDS_PER_WALK = 128
@@ -209,7 +211,8 @@ class PgHydraDBStore:
         @param names (Mapping[str, str] | None): the display-name column per vertex label; a label left out uses
             its first text column called name, full_name, display_name, title, label, login, or username, else
             its first text column.
-        @param statement_timeout (float): seconds each statement may run before Postgres cancels it.
+        @param statement_timeout (float): seconds each statement may run before Postgres cancels it, at most Postgres's
+            cap of 2**31 - 1 milliseconds.
         @param seed_limit (int): the most rows one name lookup returns per table and query word.
         @param pool_size (int): the most connections the store opens.
         @param namespace (str): the one namespace the rows are read under; a read for another raises ValidationError.
@@ -217,10 +220,19 @@ class PgHydraDBStore:
         require_encoded_userinfo(uri)
         if isinstance(pool_size, bool) or not isinstance(pool_size, int) or pool_size < 1:
             raise ValidationError(f"pool_size must be an integer >= 1, got {pool_size!r}", field="pool_size")
+        if (
+            isinstance(statement_timeout, bool)
+            or not isinstance(statement_timeout, (int, float))
+            or not 0 < statement_timeout < math.inf
+        ):
+            raise ValidationError(
+                f"statement_timeout must be a positive number of seconds, got {statement_timeout!r}",
+                field="statement_timeout",
+            )
         if isinstance(seed_limit, bool) or not isinstance(seed_limit, int) or seed_limit < 1:
             raise ValidationError(f"seed_limit must be an integer >= 1, got {seed_limit!r}", field="seed_limit")
         self._uri, self._graph, self._names = uri, graph, dict(names or {})
-        self._timeout_ms = str(max(1, int(statement_timeout * 1000)))
+        self._timeout_ms = str(max(1, int(min(statement_timeout * 1000, _MAX_TIMEOUT_MS))))
         self._seed_limit, self._pool_size, self._namespace = seed_limit, pool_size, namespace
         self._pool: Any = None
         self._closed = self._ready = self._changed = self._loading = False

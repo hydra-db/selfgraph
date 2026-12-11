@@ -22,6 +22,31 @@ def test_a_pool_size_below_one_is_refused_with_its_field():
         assert caught.value.field == "pool_size"
 
 
+def test_a_statement_timeout_that_is_not_a_positive_number_of_seconds_is_refused_with_its_field():
+    cases = (
+        (0, "0"),
+        (-5, "-5"),
+        (True, "True"),
+        ("10", "'10'"),
+        (float("inf"), "inf"),
+        (float("nan"), "nan"),
+        (None, "None"),
+    )
+    for timeout, shown in cases:
+        with pytest.raises(ValidationError) as caught:
+            PgHydraDBStore(URI, graph="work", statement_timeout=timeout)
+        assert (caught.value.field, str(caught.value)) == (
+            "statement_timeout",
+            f"statement_timeout must be a positive number of seconds, got {shown}",
+        )
+
+
+def test_a_statement_timeout_past_the_postgres_cap_is_clamped_to_it():
+    timeouts = (0.0001, 2.5, 3e6, 1e306)
+    stored = [PgHydraDBStore(URI, graph="work", statement_timeout=t)._timeout_ms for t in timeouts]
+    assert stored == ["1", "2500", "2147483647", "2147483647"]
+
+
 def test_a_text_key_the_sdk_would_change_is_escaped_in_its_id_and_read_back():
     for key in ("ACME Corp", "acme corp", "100%", " pad ", "Chloé", "é", "a\tb", "日本"):
         text = _id_key(key)
