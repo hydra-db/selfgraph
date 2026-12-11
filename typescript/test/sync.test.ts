@@ -184,6 +184,22 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("cat tea")).seeds.map((s) => s.id).sort()).toEqual(["thing:cat", "thing:tea"]);
   });
 
+  it("leaves the entities of a removed source out of entities.find", async () => {
+    const g = open({ extractor: countingExtractor() });
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea" });
+    await g.entities.create("cat", "Zoo");
+    await g.insert.sync({ "a.md": "ann KNOWS bob" }, { remove_missing: true });
+    const found = async (name: string, options = {}) => (await g.entities.find(name, options)).map((m) => m.entity.id);
+    expect([await found("cat"), await found("cat", { limit: 1 }), await found("tea", { fuzzy: true })]).toEqual([
+      ["zoo:cat"],
+      ["zoo:cat"],
+      [],
+    ]);
+    expect(await found("bob")).toEqual(["thing:bob"]);
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea" });
+    expect(await found("cat")).toEqual(["thing:cat", "zoo:cat"]);
+  });
+
   it("stops counting a removed or replaced source toward source counts", async () => {
     const g = open({ extractor: countingExtractor() });
     const first = await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "ann KNOWS bob" });

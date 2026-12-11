@@ -220,6 +220,21 @@ def test_removing_a_source_whose_only_sync_failed_retires_its_version(monkeypatc
     assert run(g.search("quux", kinds=["passage"])).hits == []
 
 
+def test_entities_find_leaves_out_the_entities_of_a_removed_source():
+    g = fresh_graph("sync-find", extractor=CountingExtractor())
+    run(g.insert.sync({"a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea"}))
+    run(g.entities.create("cat", "Zoo"))
+    run(g.insert.sync({"a.md": "ann KNOWS bob"}, remove_missing=True))
+
+    def found(name, **options):
+        return [m.entity.id for m in run(g.entities.find(name, **options))]
+
+    assert (found("cat"), found("cat", limit=1), found("tea", fuzzy=True)) == (["zoo:cat"], ["zoo:cat"], [])
+    assert found("bob") == ["thing:bob"]
+    run(g.insert.sync({"a.md": "ann KNOWS bob", "b.md": "cat LIKES tea"}))
+    assert found("cat") == ["thing:cat", "zoo:cat"]
+
+
 def test_a_none_text_leaves_its_source_as_it_is():
     counter = CountingExtractor()
     g = fresh_graph("sync-none", extractor=counter)

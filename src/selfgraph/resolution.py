@@ -523,7 +523,7 @@ async def find_entities(
     """Rank the entities a name or an external id could mean, by the rules entity resolution merges with.
 
     An exact lookup reads the store's match key table when it has one; a fuzzy one, or a store without it, reads
-    every entity in id order.
+    every entity in id order. An entity only removed or replaced sources state, with no current relation, is left out.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -566,7 +566,7 @@ async def find_entities(
             if hit is not None:
                 found.append(EntityMatch(entity=ent, score=hit[0], matched=hit[1]))
     found.sort(key=lambda m: (-m.score, m.entity.id))
-    return found[:limit]
+    return await _ops.live_ranked(runner, ns, found, limit, lambda m: m.entity.id)
 
 
 def _strength(hit: tuple[float, str]) -> tuple[float, int]:

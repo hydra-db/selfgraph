@@ -86,7 +86,8 @@ print(result.source_diff)  # kept, added, and retired relation ids
   never deleted; one left with no facts shows up in
   [readiness](trust.md#readiness) as `orphan_entity`. When all its evidence is
   from replaced versions and no current relation names it, `search` and
-  `retrieve` no longer seed from it (see [seeding](retrieval.md#seeding-tiers)).
+  `retrieve` no longer seed from it (see [seeding](retrieval.md#seeding-tiers))
+  and `entities.find` no longer returns it.
 - A retired relation the new text states again comes back as its next
   revision, under `contradiction="supersede"` too. There, a relation the new
   text states that a retired relation had displaced at a `max_count` endpoint

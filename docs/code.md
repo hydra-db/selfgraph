@@ -476,8 +476,8 @@ Run `graph.code.index` again after an edit and only what changed is written:
   not index, because it was deleted, renamed, ignored, or skipped as
   `too_large`, `binary`, `not_utf8`, `unreadable`, or `unparsable`, is
   `removed`: its source is retired like a replaced source with no facts. Its
-  entities stay, but no current relation reaches them through it, and `search`
-  and `retrieve` no longer seed from one that nothing else still states.
+  entities stay, but no current relation reaches them through it, and `search`,
+  `retrieve`, and `entities.find` leave out one that nothing else still states.
 - A file this run skipped as `not_selected`, `no_grammar`, or `grammar_missing`
   keeps what an earlier run indexed for it, since its text was not read.
 

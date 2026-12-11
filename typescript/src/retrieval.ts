@@ -134,7 +134,6 @@ const DAY_NAME = new RegExp(
 const PAGE = 500;
 const MAX_POOL = 5000;
 const SEED_PAGE = 5000;
-const LIVE_SLACK = 16;
 const SEED_DOC_UNITS = 1 << 20;
 const SEED_ENTRY_UNITS = 256;
 const SEED_INDEX_MAX = 200_000;
@@ -802,17 +801,7 @@ export async function live(
 ): Promise<Array<[Entity, number]>> {
   const ranked = bestSeeds(scored, scored.length);
   if (asOf !== null) return ranked.slice(0, k);
-  const kept: Array<[Entity, number]> = [];
-  for (let start = 0, size = k + LIVE_SLACK; kept.length < k && start < ranked.length; start += size, size *= 2) {
-    const window = ranked.slice(start, start + size);
-    const retired = await ops.retiredEntities(
-      store,
-      ns,
-      window.map(([e]) => e.id),
-    );
-    kept.push(...window.filter(([e]) => !retired.has(e.id)));
-  }
-  return kept.slice(0, k);
+  return ops.liveRanked(store, ns, ranked, k, ([e]) => e.id);
 }
 
 /**
