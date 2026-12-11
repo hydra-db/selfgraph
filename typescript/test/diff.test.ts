@@ -377,6 +377,20 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("stamps a write after a Date taken just before it in the same millisecond", async () => {
+    const g = open();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 5);
+      const before = new Date();
+      await g.entities.create("Ann", "Person");
+      expect((await g.diff(before)).entities_created.map((e) => e.id)).toEqual(["person:ann"]);
+      expect((await g.search("Ann", { known_at: before })).hits).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([499, 500, 501, 505, 1005])("pages every revision of one relation with %i revisions", async (count) => {
     const g = open();
     await g.entities.create("A", "T");

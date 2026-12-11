@@ -137,21 +137,23 @@ class Maintenance(Resource):
         current relation, current preference, decision, live merge record, or evidence record references, and no
         relation directly. retired_before also compacts history on its own: a relation a contradiction retired before
         that time is deleted with every version, and every other relation loses each older version whose successor was
-        written before it, keeping its newest version. An item never scored by decay has no relevance and never matches
-        min_relevance. With older_than, a relation version, current or retired, whose latest timestamp is not before it
-        keeps both its endpoints, so a newer relation is never removed through an old entity; this covers relations
-        only, and newer preferences and decisions still go with their old entities. types narrows the entities to these
-        entity types and relation_types the relations to these relation types; neither is a criterion on its own. Given
-        only one of them, the other kind is not matched directly, so types alone removes no relation except those of a
-        removed entity, and relation_types alone removes no entity. Removal goes through the normal deletes, so a
-        removed entity takes its relations, evidence, preferences, and decisions with it; those cascaded relations,
-        current or retired, are listed too. Without retired_before only current relations are matched: a relation a
-        contradiction invalidated stays as history unless its entity is removed. Removal runs in batches of up to 1000
-        ids per transaction. A certified relation, and each entity it connects, is kept and listed in certified unless
-        include_certified is set. merge_ids lists the live merge records a removed entity takes with it, whose unmerge
-        is then lost. With max_delete, an applied prune whose plan removes more entities and relations than that fails
-        with delete_limit before it deletes anything; it counts the planned entities and relations, not cascaded
-        preference versions, decisions, or evidence.
+        written before it, keeping its newest version. With orphaned and retired_before, a relation version retired at
+        or after that time keeps both its endpoints, so an orphan prune never takes history the compaction keeps. An
+        item never scored by decay has no relevance and never matches min_relevance. With older_than, a relation
+        version, current or retired, whose latest timestamp is not before it keeps both its endpoints, so a newer
+        relation is never removed through an old entity; this covers relations only, and newer preferences and decisions
+        still go with their old entities. types narrows the entities to these entity types and relation_types the
+        relations to these relation types; neither is a criterion on its own. Given only one of them, the other kind is
+        not matched directly, so types alone removes no relation except those of a removed entity, and relation_types
+        alone removes no entity. Removal goes through the normal deletes, so a removed entity takes its relations,
+        evidence, preferences, and decisions with it; those cascaded relations, current or retired, are listed too.
+        Without retired_before only current relations are matched: a relation a contradiction invalidated stays as
+        history unless its entity is removed. Removal runs in batches of up to 1000 ids per transaction. A certified
+        relation, and each entity it connects, is kept and listed in certified unless include_certified is set.
+        merge_ids lists the live merge records a removed entity takes with it, whose unmerge is then lost. With
+        max_delete, an applied prune whose plan removes more entities and relations than that fails with delete_limit
+        before it deletes anything; it counts the planned entities and relations, not cascaded preference versions,
+        decisions, or evidence.
 
         @param min_relevance (float | None): remove items whose relevance is below this.
         @param older_than (date | str | None): remove items whose latest timestamp is before this; at most one
@@ -236,8 +238,11 @@ class Maintenance(Resource):
         def relation_matches(r: Relation) -> bool:
             return not orphaned and matches(r.relevance, (r.created_at, r.event_time), r.type, rel_types)
 
-        def recent(r: Relation) -> bool:
-            return cutoff is not None and _m.epoch_ms(_m.latest((r.created_at, r.event_time))) >= _m.epoch_ms(cutoff)
+        def holds(r: Relation) -> bool:
+            if cutoff is not None and _m.epoch_ms(_m.latest((r.created_at, r.event_time))) >= _m.epoch_ms(cutoff):
+                return True
+            ended = r.invalidated_known_at or r.invalidated_at
+            return orphaned and before is not None and ended is not None and _m.epoch_ms(ended) >= _m.epoch_ms(before)
 
         ns = self._c.namespace
         reader = await self._c._reader()
@@ -249,7 +254,7 @@ class Maintenance(Resource):
         certified = [] if include_certified else [r for r in relations if r.certified_at is not None]
         kept = {r.id for r in certified}
         touching = await _m.versions_touching(reader, ns, sorted(hit))
-        holding = [*certified, *filter(recent, touching)]
+        holding = [*certified, *filter(holds, touching)]
         doomed = sorted(hit - {eid for r in holding for eid in (r.from_entity, r.to_entity)})
         gone = set(doomed)
         cascaded = _m.taken_by(touching, doomed)
@@ -296,7 +301,7 @@ class Maintenance(Resource):
         kept_now = set(result.certified)
         retired: dict[str, int] = {}
         for op, ids, still in (
-            (partial(_m.prune_entities, orphaned=orphaned, holds=recent), doomed, entity_matches),
+            (partial(_m.prune_entities, orphaned=orphaned, holds=holds), doomed, entity_matches),
             (_m.prune_relations, direct, relation_matches),
         ):
             for batch in _ops._batches(ids):

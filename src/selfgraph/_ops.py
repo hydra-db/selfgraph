@@ -232,16 +232,17 @@ def _require_bool(name: str, value: object) -> None:
         raise ValidationError(f"{name} must be a boolean, got {type_name(value)}", field=name)
 
 
-def _require_optional_text(field: str, value: Any) -> None:
+def _require_optional_text(field: str, value: Any, *, lines: bool = False) -> None:
     """Validate a value is a string or None.
 
     @param field (str): the field name for the error message.
     @param value (Any): the value to check.
+    @param lines (bool): allow tabs and line breaks, for free text such as a rationale.
     @return (None): nothing; raises ValidationError when not a string or None.
     """
     if value is not None and not isinstance(value, str):
         raise ValidationError(f"{field} must be a string or None, got {type_name(value)}")
-    if value is not None and _has_control(value):
+    if value is not None and _has_control(value, lines=lines):
         raise ValidationError(f"{field} cannot contain control or surrogate characters")
 
 
@@ -1340,8 +1341,8 @@ async def validate_facts(
         if dec.status is not None:
             _require_choice("decision status", dec.status, _STATUSES)
         _require_text("decision title", dec.title)
-        _require_optional_text("decision summary", dec.summary)
-        _require_optional_text("decision rationale", dec.rationale)
+        _require_optional_text("decision summary", dec.summary, lines=True)
+        _require_optional_text("decision rationale", dec.rationale, lines=True)
         _require_list("decision steps", dec.steps)
         _require_list("decision alternative_entities", dec.alternative_entities)
         for rel_id in dec.steps:
@@ -1815,6 +1816,7 @@ async def update_entities(
                 raise TransientError(f"entity {eid!r} was changed concurrently; retry")
     existing = {eid: decode_entity(stored[eid]) for eid in eids}
     subjects, befores, rows, results = [], [], [], []
+    renamed: dict[str, str] = {}
     for eid, (_, fields) in zip(eids, updates, strict=True):
         old = existing[eid]
         new_type = _clean_text(fields["type"]) if "type" in fields else old.type
@@ -1828,6 +1830,8 @@ async def update_entities(
             new_type = old.type
         new_name = _clean_text(fields["name"]) if "name" in fields else old.name
         _validate_entity_identity(eid, new_type, new_name)
+        if not old.placeholder and _ids.slug(new_name) != _ids.slug(old.name):
+            renamed[eid] = new_name
         removed = {_clean_text(a) for a in fields.get("remove_aliases", ())}
         aliases = [a for a in _alias_list(new_name, [*old.aliases, *fields.get("aliases", ())]) if a not in removed]
         properties = _merge_props(old.properties, fields.get("properties"), fields.get("remove_properties", ()))
@@ -1863,6 +1867,7 @@ async def update_entities(
         ) | property_history(stored[eid], properties, ts)
         rows.append((eid, props, new_type))
         results.append(decode_entity(props))
+    await _require_renames_uncertified(runner, ns, renamed)
     if schema_check is not None:
         await schema_check(runner, Extraction(entities=subjects), Extraction(entities=befores))
     writes = [(eid, fields) for eid, (_, fields) in zip(eids, updates, strict=True)]
@@ -1877,6 +1882,30 @@ async def update_entities(
         for batch in _batches(group):
             await runner.upsert_nodes(ns, L_ENTITY, batch, extra_label=etype)
     return results
+
+
+async def _require_renames_uncertified(runner: Any, ns: str, renamed: Mapping[str, str]) -> None:
+    """Refuse renaming an endpoint of a current certified relation, since the certification verified the old name.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param renamed (Mapping[str, str]): the new name of each renamed entity, by id.
+    @return (None): nothing; raises ValidationError naming the first certified relation in id order.
+    """
+    edges = [
+        e
+        for side in ("from_in", "to_in")
+        for e in await _edges_into(runner, ns, L_ENTITY, L_ENTITY, side, sorted(renamed), current_only=True)
+        if _is_relation_type(e["type"]) and e["props"].get("certified_at")
+    ]
+    if edges:
+        edge = min(edges, key=lambda e: e["props"]["id"])
+        eid = edge["from_id"] if edge["from_id"] in renamed else edge["to_id"]
+        raise ValidationError(
+            f"relation {edge['props']['id']} is certified, and renaming {eid!r} to {renamed[eid]!r} would change it",
+            code="relation_certified",
+            field="name",
+        )
 
 
 def _split_updates(updates: Any) -> list[tuple[Any, dict[str, Any]]]:
@@ -4528,6 +4557,8 @@ async def relations_as_of(
 
 
 _Sourced = TypeVar("_Sourced", Entity, Relation)
+_Ranked = TypeVar("_Ranked")
+_LIVE_SLACK = 16
 
 
 async def with_known_sources(runner: Any, ns: str, records: list[_Sourced], known: datetime | None) -> list[_Sourced]:
@@ -4835,6 +4866,28 @@ async def retired_entities(runner: Any, ns: str, ids: list[str]) -> set[str]:
     return set(stale) - linked
 
 
+async def live_ranked(
+    runner: Any, ns: str, ranked: list[_Ranked], k: int, entity_id: Callable[[_Ranked], str]
+) -> list[_Ranked]:
+    """Keep the first k ranked items whose entity is not retired, judging a doubling window at a time.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param ranked (list[_Ranked]): the items, best first.
+    @param k (int): the most items to keep.
+    @param entity_id (Callable[[_Ranked], str]): the entity id of an item.
+    @return (list[_Ranked]): up to k items whose entity is not retired, in their order.
+    """
+    kept: list[_Ranked] = []
+    start, size = 0, k + _LIVE_SLACK
+    while len(kept) < k and start < len(ranked):
+        window = ranked[start : start + size]
+        retired = await retired_entities(runner, ns, [entity_id(item) for item in window])
+        kept.extend(item for item in window if entity_id(item) not in retired)
+        start, size = start + size, size * 2
+    return kept[:k]
+
+
 async def source_ids(runner: Any, ns: str, folder: str) -> list[str]:
     """List the source ids a sync of one folder recorded in a namespace.
 
@@ -4948,6 +5001,33 @@ async def replace_source(
     return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated)
 
 
+async def held_targets(runner: Any, ns: str, ids: Iterable[str], names: frozenset[str]) -> set[str]:
+    """List the relations, preferences, and decisions among some ids that touch an entity with one of some names.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param ids (Iterable[str]): the candidate ids.
+    @param names (frozenset[str]): the entity names or aliases to look for, matched by canonical name.
+    @return (set[str]): the candidates with an endpoint, subject, value, actor, or outcome of such a name.
+    """
+    candidates = sorted(set(ids)) if names else []
+    traces = await _nodes_by_id(runner, ns, L_TRACE, candidates)
+    ends: dict[str, set[str]] = {}
+    for rid in candidates:
+        if rid in traces:
+            ends[rid] = {e for e in (traces[rid].get("actor_entity"), traces[rid].get("outcome_entity")) if e}
+        elif (edge := await runner.get_current_edge(ns, rid)) is not None:
+            ends[rid] = {edge["props"].get("subject_entity") or edge["from_id"], edge["to_id"]}
+    rows = await _nodes_by_id(runner, ns, L_ENTITY, sorted({e for held in ends.values() for e in held}))
+    held: dict[str, set[str]] = {}
+    named = set()
+    for eid, row in rows.items():
+        wanted = held.setdefault(row["type"], {_ids._canonical_name(row["type"], n) for n in names})
+        if any(_ids._canonical_name(row["type"], n) in wanted for n in [row["name"], *(row.get("aliases") or [])]):
+            named.add(eid)
+    return {rid for rid, held in ends.items() if held & named}
+
+
 async def remove_source(
     runner: Any,
     ns: str,
@@ -5029,27 +5109,71 @@ async def _stated_elsewhere(runner: Any, ns: str, source_id: str, ids: list[str]
 
 
 async def _written_by_hand(runner: Any, ns: str, ids: list[str], support: Mapping[str, list[dict]]) -> set[str]:
-    """Keep the preferences and decisions written before any source stated them, which withdrawing a source keeps.
+    """Keep the preferences and decisions no current source stated when written, or rewritten since a source retired.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param ids (list[str]): the candidate ids.
     @param support (Mapping[str, list[dict]]): the evidence rows by target id.
-    @return (set[str]): the ids first written by hand.
+    @return (set[str]): the ids written by hand.
     """
     traces = await _nodes_by_id(runner, ns, L_TRACE, ids)
-    hand = set()
+    starts = {tid: from_iso(traces[tid]["created_at"]) for tid in ids if tid in traces}
     for tid in ids:
-        if tid in traces:
-            made = [traces[tid]["created_at"]]
-        elif tid.startswith("preference:"):
-            made = [e["props"]["created_at"] for e in await _typed_edge_versions(runner, ns, tid, _is_preference_type)]
-        else:
+        if tid in traces or not tid.startswith("preference:"):
             continue
-        stated = [from_iso(r["created_at"]) for r in support.get(tid, []) if r.get("created_at")]
-        if made and (not stated or min(map(from_iso, made)) < min(stated)):
-            hand.add(tid)
-    return hand
+        edges = sorted(await _typed_edge_versions(runner, ns, tid, _is_preference_type), key=_revision)
+        ended = _dedup_list(e["props"]["invalidated_by"] for e in edges if e["props"].get("invalidated_by"))
+        retired = await _nodes_by_id(runner, ns, L_SOURCE_VERSION, ended)
+        cut = max((i + 1 for i, e in enumerate(edges) if e["props"].get("invalidated_by") in retired), default=0)
+        if cut < len(edges):
+            starts[tid] = from_iso(edges[cut]["props"]["created_at"])
+    versions = await _evidence_versions(runner, ns, [r for tid in starts for r in support.get(tid, [])])
+    return {
+        tid
+        for tid, start in starts.items()
+        if not any(
+            r.get("created_at")
+            and _known_by(from_iso(r["created_at"]), start)
+            and not _replaced_by(versions.get(r["source_version"]), start)
+            for r in support.get(tid, [])
+        )
+    }
+
+
+async def _stale_stances(runner: Any, ns: str, retired: list[dict]) -> list[dict]:
+    """The newest versions of the opposite stances the given preferences retired.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param retired (list[dict]): the edge rows of the retiring preferences.
+    @return (list[dict]): the newest edge row of each preference one of them retired.
+    """
+    gone = {edge["props"]["id"] for edge in retired}
+    found: dict[str, dict] = {}
+    for key in _dedup_list((e["props"]["subject_entity"], e["props"]["key"]) for e in retired):
+        equals = {"subject_entity": key[0], "key": key[1]}
+        fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None, equals=equals, order_by="id")
+        for edge in await _paged(fetch):
+            if _is_preference_type(edge["type"]):
+                _keep_newest(found, edge)
+    return [e for e in found.values() if not e["props"]["is_current"] and e["props"].get("invalidated_by") in gone]
+
+
+async def reinstate_stances(runner: Any, ns: str, removed: list[dict]) -> None:
+    """Make current again, under its own revision, each opposite stance one of the removed preferences retired.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param removed (list[dict]): the edge rows of the deleted preferences, read before they were deleted.
+    @return (None): nothing.
+    """
+    ends = {"is_current": True, "invalidated_at": None, "invalidated_by": None, "invalidated_known_at": None}
+    stale = await _stale_stances(runner, ns, removed)
+    rows = [(e["type"], e["from_id"], e["to_id"], {**e["props"], **ends}) for e in stale]
+    await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, rows)
+    if rows:
+        await runner.create_edges(ns, L_PROFILE, L_ENTITY, rows)
 
 
 async def _restore_stances(
@@ -5072,15 +5196,7 @@ async def _restore_stances(
     @param known (datetime): the timestamp of the write.
     @return (None): nothing.
     """
-    gone = {edge["props"]["id"] for edge in retired}
-    found: dict[str, dict] = {}
-    for key in _dedup_list((e["props"]["subject_entity"], e["props"]["key"]) for e in retired):
-        equals = {"subject_entity": key[0], "key": key[1]}
-        fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None, equals=equals, order_by="id")
-        for edge in await _paged(fetch):
-            if _is_preference_type(edge["type"]):
-                _keep_newest(found, edge)
-    stale = [e for e in found.values() if not e["props"]["is_current"] and e["props"].get("invalidated_by") in gone]
+    stale = await _stale_stances(runner, ns, retired)
     if not stale:
         return
     ids = [edge["props"]["id"] for edge in stale]
@@ -5289,13 +5405,14 @@ async def preference_exists(runner: Any, ns: str, pid: str) -> bool:
     return bool(await _typed_edge_versions(runner, ns, pid, _is_preference_type))
 
 
-async def _settle_preference(runner: Any, ns: str, pref: Preference) -> list[InsertWarning]:
-    """Retire the current opposite stance of a newly written preference, and flag current same-stance other values.
+async def _settle_preference(runner: Any, ns: str, pref: Preference) -> tuple[Preference, list[InsertWarning]]:
+    """Retire the older of a newly written preference and its current opposite stance, and flag other values.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
     @param pref (Preference): the version just written.
-    @return (list[InsertWarning]): a "preference_superseded" warning per retired preference, and one
+    @return (tuple[Preference, list[InsertWarning]]): the written version, retired when an opposite stance that took
+        effect later stays current, with a "preference_superseded" warning per retired preference, and one
         "preference_value_changed" warning when the subject and key hold other values with the same stance.
     """
     fetch = partial(
@@ -5310,28 +5427,33 @@ async def _settle_preference(runner: Any, ns: str, pref: Preference) -> list[Ins
     rivals = [_preference_of(e) for e in await _paged(fetch) if _is_preference_type(e["type"])]
     warnings = []
     for old in rivals:
-        if old.value_entity == pref.value_entity and old.stance != pref.stance:
-            ended = {"invalidated_at": to_iso(effective_time(pref)), "invalidated_known_at": to_iso(pref.created_at)}
-            await runner.update_current_edge(ns, old.id, {"is_current": False, "invalidated_by": pref.id, **ended})
-            message = f"preference {old.id} was superseded by {pref.id}, its opposite stance on the same value"
-            warnings.append(InsertWarning(code="preference_superseded", message=message))
+        if old.value_entity != pref.value_entity or old.stance == pref.stance or not pref.is_current:
+            continue
+        newer, older = (old, pref) if effective_time(old) > effective_time(pref) else (pref, old)
+        ended = {"is_current": False, "invalidated_by": newer.id}
+        times = {"invalidated_at": effective_time(newer), "invalidated_known_at": pref.created_at}
+        await runner.update_current_edge(ns, older.id, {**ended, **{k: to_iso(v) for k, v in times.items()}})
+        if older is pref:
+            pref = pref.model_copy(update={**ended, **times})
+        message = f"preference {older.id} was superseded by {newer.id}, its opposite stance on the same value"
+        warnings.append(InsertWarning(code="preference_superseded", message=message))
     others = [old.id for old in rivals if old.stance == pref.stance and old.value_entity != pref.value_entity]
-    if others:
+    if others and pref.is_current:
         message = (
             f"preference {pref.id} gives {pref.subject_entity} a new {pref.key!r} value {pref.value_entity}; "
             f"current preference(s) {', '.join(others)} with another value stay current"
         )
         warnings.append(InsertWarning(code="preference_value_changed", message=message))
-    return warnings
+    return pref, warnings
 
 
 def _preference_identity(pref: Preference | PreferenceInput) -> tuple[str, str, str, str]:
-    """The fields that identify a preference and cannot change: subject, stance, normalized key, and value.
+    """The fields that identify a preference and cannot change: subject, stance, folded key, and value.
 
     @param pref (Preference | PreferenceInput): a stored preference or an input to write.
     @return (tuple[str, str, str, str]): its (subject_entity, stance, key, value_entity).
     """
-    return (pref.subject_entity, pref.stance, _ids.normalize_text(pref.key), pref.value_entity)
+    return (pref.subject_entity, pref.stance, _ids.preference_key(pref.key), pref.value_entity)
 
 
 def _require_same_preference(pid: str, stored: tuple[str, ...], given: tuple[str, ...]) -> None:
@@ -5385,7 +5507,8 @@ async def upsert_preference(
     A preference an interrupted update left with no current version is written again from its newest version. One an
     opposite stance retired stays retired unless the write changes it or names an event time after its retirement,
     one a replaced source retired is current again, and a reasserted one does not inherit the retired event time.
-    With settle, a preference that becomes current retires its opposite stance (see _settle_preference).
+    With settle, a preference that becomes current settles with its opposite stance by effective time (see
+    _settle_preference).
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -5425,7 +5548,7 @@ async def upsert_preference(
         id=pid,
         revision=1 if base is None else base.revision + 1,
         subject_entity=pref.subject_entity,
-        key=_ids.normalize_text(pref.key),
+        key=_ids.preference_key(pref.key),
         about_entity=about_entity,
         strength=strength,
         properties=merged_props,
@@ -5453,7 +5576,7 @@ async def upsert_preference(
         runner, ns, profile_id, pref.value_entity, pref.stance, props, retire=current is not None
     )
     if current is None and settle:
-        found = await _settle_preference(runner, ns, written)
+        written, found = await _settle_preference(runner, ns, written)
         if warnings is not None:
             warnings.extend(found)
     return written
@@ -5491,7 +5614,7 @@ async def upsert_preferences(
     for pref in prefs:
         pid = pref.id or _ids.preference_id(pref.subject_entity, pref.stance, pref.key, pref.value_entity)
         order.append(pid)
-        last[(pref.subject_entity, _ids.normalize_text(pref.key), pref.value_entity)] = pref.stance
+        last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] = pref.stance
         first = folded.get(pid)
         if first is None:
             folded[pid] = pref
@@ -5516,7 +5639,7 @@ async def upsert_preferences(
             settle=settle,
         )
         for pid, pref in folded.items()
-        if not settle or last[(pref.subject_entity, _ids.normalize_text(pref.key), pref.value_entity)] == pref.stance
+        if not settle or last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] == pref.stance
     }
     return [stored[pid] for pid in order if pid in stored]
 
@@ -5538,7 +5661,7 @@ async def create_preference(
 ) -> Preference:
     """Create one preference, failing if its id exists, except one an opposite stance retired is reasserted.
 
-    The new preference retires its current opposite stance (see _settle_preference).
+    The new preference settles with its current opposite stance by effective time (see _settle_preference).
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -5560,7 +5683,7 @@ async def create_preference(
     _require_text("preference key", key)
     _require_text("preference value_entity", value_entity)
     subject_entity, value_entity, about_entity = map(_ids._canonical_id, (subject_entity, value_entity, about_entity))
-    key = _ids.normalize_text(key)
+    key = _ids.preference_key(key)
     properties = _merge_props(None, _require_json_mapping("properties", properties))
     event_time = parse_time(event_time, "event_time")
     _validate_own_id("preference", id)
@@ -5591,7 +5714,7 @@ async def create_preference(
         _require_same_preference(pid, _preference_identity(prior), (subject_entity, stance, key, value_entity))
         props["revision"] = prior.revision + 1
     written = await _write_preference_version(runner, ns, profile_id, value_entity, stance, props, retire=False)
-    found = await _settle_preference(runner, ns, written)
+    written, found = await _settle_preference(runner, ns, written)
     if warnings is not None:
         warnings.extend(found)
     return written
@@ -5716,7 +5839,7 @@ async def list_preferences(
     if subject_entity is not None:
         equals["subject_entity"] = _ids._canonical_id(subject_entity)
     if key is not None:
-        equals["key"] = _ids.normalize_text(key)
+        equals["key"] = _ids.preference_key(key)
     etype = preference_edge_type(stance) if stance is not None else None
     rows = await runner.match_edges(
         ns,
@@ -5786,6 +5909,25 @@ async def get_trace(runner: Any, ns: str, tid: str) -> DecisionTrace | None:
     if props is None:
         return None
     return decode_trace(props, await _read_steps(runner, ns, tid))
+
+
+async def reversed_by_source(runner: Any, ns: str, trace: DecisionTrace) -> bool:
+    """Report whether a decision was last marked reversed by an edit or removal of the sources that stated it.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param trace (DecisionTrace): the stored decision.
+    @return (bool): True when it is reversed and was last written when a version of one of its sources was replaced.
+    """
+    if trace.status != "reversed":
+        return False
+    rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", [trace.id])
+    stated = {row.get("source_version") for row in rows}
+    return any(
+        from_iso(r["known_at"]) == trace.updated_at and (r["by"] == version["id"] or r["by"] not in stated)
+        for version in (await _evidence_versions(runner, ns, rows)).values()
+        for r in _loads(version.get("replacements_json"), [])
+    )
 
 
 async def get_traces(runner: Any, ns: str, tids: list[str]) -> list[DecisionTrace]:
@@ -5978,8 +6120,8 @@ async def upsert_trace(
     title = _ids.normalize_text(title)
     if actor_entity is not None:
         _require_text("decision actor_entity", actor_entity)
-    _require_optional_text("decision summary", summary)
-    _require_optional_text("decision rationale", rationale)
+    _require_optional_text("decision summary", summary, lines=True)
+    _require_optional_text("decision rationale", rationale, lines=True)
     _require_list("decision steps", step_rel_ids)
     _require_list("alternative_entities", alternative_entities)
     event_time = parse_time(event_time, "event_time")

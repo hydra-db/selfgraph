@@ -1,9 +1,10 @@
 import asyncio
+import threading
 
 import pytest
 from helpers import ANN_ACME_GLOBEX, HYDRADB, WORKS_AT_SPEC, fresh_graph, make_store, run, unique_ns, works_at
 
-from selfgraph import SelfGraph, StoreError
+from selfgraph import SelfGraph, StoreError, TransientError
 
 pytestmark = pytest.mark.skipif(not HYDRADB, reason="the write queue is HydraDB's")
 
@@ -317,3 +318,71 @@ def test_relation_point_reads_keep_parallel_versions_and_namespace_isolation():
             await store.close()
 
     run(go())
+
+
+def test_a_write_longer_than_the_lease_keeps_it_until_it_ends(monkeypatch):
+    monkeypatch.setattr("selfgraph.stores.hydradb._WRITE_LEASE_MS", 300)
+    first, second = make_store(), make_store()
+
+    async def go():
+        loop, held, ended = asyncio.get_running_loop(), asyncio.Event(), []
+
+        async def hold():
+            async with first.transaction():
+                held.set()
+                await asyncio.sleep(1)
+                ended.append(loop.time())
+
+        holder = asyncio.create_task(hold())
+        await held.wait()
+        async with second.transaction():
+            taken = loop.time()
+        await holder
+        await first.close()
+        await second.close()
+        return taken > ended[0]
+
+    assert run(go()), "a second store took the lease while a write longer than the lease still held it"
+
+
+def test_a_write_that_lost_its_lease_refuses_its_remaining_writes(monkeypatch):
+    monkeypatch.setattr("selfgraph.stores.hydradb._WRITE_LEASE_MS", 300)
+    store, thief, ns = make_store(), make_store(), unique_ns("lease")
+
+    async def go():
+        with pytest.raises(TransientError) as caught:
+            async with store.transaction() as tx:
+                lease = await thief._lease()
+                await thief._set_lease(lease["fence"] + 1, "thief")
+                await asyncio.sleep(0.3)
+                await tx.upsert_node(ns, "Source", "x:late", _props(ns, "x:late"))
+        await thief._pass_lease("thief", "")
+        found = await store.get_node(ns, "Source", "x:late")
+        await store.close()
+        await thief.close()
+        return caught.value.code, found
+
+    assert run(go()) == ("write_conflict", None)
+
+
+def test_a_write_stalled_past_its_lease_refuses_its_writes_after_a_takeover(monkeypatch):
+    monkeypatch.setattr("selfgraph.stores.hydradb._WRITE_LEASE_MS", 300)
+    store, other, ns = make_store(), make_store(), unique_ns("lease")
+
+    async def take_over():
+        async with other.transaction() as tx:
+            await tx.upsert_node(ns, "Source", "x:other", _props(ns, "x:other"))
+        await other.close()
+
+    async def go():
+        with pytest.raises(TransientError) as caught:
+            async with store.transaction() as tx:
+                stall = threading.Thread(target=asyncio.run, args=(take_over(),))
+                stall.start()
+                stall.join()
+                await tx.upsert_node(ns, "Source", "x:late", _props(ns, "x:late"))
+        found = [await store.get_node(ns, "Source", eid) is not None for eid in ("x:other", "x:late")]
+        await store.close()
+        return caught.value.code, found
+
+    assert run(go()) == ("write_conflict", [True, False])

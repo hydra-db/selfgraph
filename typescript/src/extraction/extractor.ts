@@ -284,6 +284,8 @@ export function lenientTime(value: string | null | undefined): Date | null {
  * @param rawDecisions (RawDecision[]): the extracted decisions, by name.
  * @param warnings (InsertWarning[]): receives one warning per dropped invalid item.
  * @param schema (ParsedSchema | null): endpoint types for resolving ambiguous names.
+ * @param lost (string[][]): receives, per relation, preference, or decision dropped with a warning, the names of it that
+ *   did resolve.
  * @return (ParsedExtraction): the assembled facts.
  */
 export function assembleExtraction(
@@ -293,6 +295,7 @@ export function assembleExtraction(
   rawDecisions: RawDecision[],
   warnings: InsertWarning[] = [],
   schema: ParsedSchema | null = null,
+  lost: string[][] = [],
 ): ParsedExtraction {
   const registry = new Map<string, RawEntity>();
   const canonical = new Map<boolean, { type: string; names: Map<string, RawEntity[]> }>();
@@ -423,6 +426,7 @@ export function assembleExtraction(
       return null;
     }
     if (matches.length > 1) {
+      rejected.add(key);
       warnings.push(
         insertWarning(
           "extraction_partial_failure",
@@ -442,6 +446,16 @@ export function assembleExtraction(
       register(ids.entityId(ent.type, ent.name), ent);
     }
     return ids.entityId(ent.type, ent.name);
+  };
+
+  /**
+   * Note the resolved names of an item that a name dropped with a warning keeps out of the facts.
+   *
+   * @param ends (Array<[string | null | undefined, string | null]>): each name of the item with the id it resolved to.
+   */
+  const hold = (ends: Array<[string | null | undefined, string | null]>): void => {
+    if (ends.some(([name, eid]) => eid === null && name != null && rejected.has(norm(name))))
+      lost.push(ends.filter(([name, eid]) => name != null && eid !== null).map(([name]) => name as string));
   };
 
   const endpointTypes = (rtype: string, side: "from" | "to"): string[] => {
@@ -497,7 +511,7 @@ export function assembleExtraction(
     const fromId = resolve(rel.from_name, endpointTypes(rel.type, "from"));
     const toId = resolve(rel.to_name, endpointTypes(rel.type, "to"));
     if (fromId && toId) {
-      admitted(
+      const kept = admitted(
         warnings,
         "relation",
         () => {
@@ -517,6 +531,12 @@ export function assembleExtraction(
         },
         rel.type,
       );
+      if (!kept) lost.push([rel.from_name, rel.to_name]);
+    } else {
+      hold([
+        [rel.from_name, fromId],
+        [rel.to_name, toId],
+      ]);
     }
   }
 
@@ -530,6 +550,10 @@ export function assembleExtraction(
     const valueId = resolve(pref.value_name);
     if (!(subjectId && valueId)) {
       rollback(mark);
+      hold([
+        [pref.subject_name, subjectId],
+        [pref.value_name, valueId],
+      ]);
       continue;
     }
     const triple = JSON.stringify([subjectId, pref.stance, valueId]);
@@ -541,6 +565,7 @@ export function assembleExtraction(
     });
     if (!valid) {
       rollback(mark);
+      lost.push([pref.subject_name, pref.value_name]);
       continue;
     }
     stated.add(triple);
@@ -562,12 +587,14 @@ export function assembleExtraction(
     const actorId = resolve(dec.actor_name);
     let tid = "";
     const valid = admitted(warnings, "decision", () => {
-      requireOptionalText("decision summary", dec.summary);
-      requireOptionalText("decision rationale", dec.rationale);
+      requireOptionalText("decision summary", dec.summary, true);
+      requireOptionalText("decision rationale", dec.rationale, true);
       tid = ids.decisionId(actorId, dec.title);
     });
     if (!valid) {
       rollback(mark);
+      const ends = [dec.actor_name, dec.outcome_name, ...(dec.steps ?? []).flatMap((s) => [s.from_name, s.to_name])];
+      lost.push(ends.filter((name): name is string => name != null));
       continue;
     }
     const stepIds: string[] = [];
@@ -575,12 +602,18 @@ export function assembleExtraction(
       const fromId = resolve(step.from_name, endpointTypes(step.type, "from"));
       const toId = resolve(step.to_name, endpointTypes(step.type, "to"));
       if (fromId && toId) {
-        admitted(
+        const kept = admitted(
           warnings,
           "decision step",
           () => stepIds.push(addRelation(fromId, step.type, toId, null, null, dec.evidence)),
           step.type,
         );
+        if (!kept) lost.push([step.from_name, step.to_name]);
+      } else {
+        hold([
+          [step.from_name, fromId],
+          [step.to_name, toId],
+        ]);
       }
     }
     if (!decisions.has(tid)) {
@@ -647,6 +680,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
   private readonly sourceId: string | null;
   private readonly chunking: Chunking;
   private readonly schema: ParsedSchema | null;
+  held: Set<string> | null = null;
 
   /**
    * Extract entities, relations, preferences, and decisions from text with an LLM, chunk by chunk.
@@ -825,6 +859,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
     });
 
     const failed = this.warnings.length;
+    const lost: string[][] = [];
     const facts = assembleExtraction(
       rawEntities,
       rawRelations,
@@ -832,7 +867,10 @@ export class LLMExtractor extends WarningSink implements Extractor {
       rawDecisions,
       this.warnings,
       this.options.schema,
+      lost,
     );
+    const whole = failed > 0 || lost.some((names) => names.length === 0);
+    this.held = whole ? null : new Set(lost.flat().map(norm));
     const { entities, relations, preferences, decisions } = facts;
     if (failed && !(entities.length || relations.length || preferences.length || decisions.length)) {
       throw new ExtractionError(

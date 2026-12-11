@@ -18,6 +18,7 @@ from ._model import SourceFile
 __all__ = [
     "MAX_ROOTS",
     "SKIPPED_NAMES",
+    "SKIPPED_RULES",
     "IGNORE_FILES",
     "Walk",
     "check_roots",
@@ -50,9 +51,11 @@ SKIPPED_NAMES = frozenset(
     }
 )
 IGNORE_FILES = (".gitignore", ".selfgraphignore")
+SKIPPED_RULES = parse_rules("\n".join(SKIPPED_NAMES), "")
 _NESTED_CONFIGS = {"go.mod": "go", "Cargo.toml": "rust"}
 _GENERATED = re.compile(r"(?:\.min\.[cm]?js|\.d\.[cm]?ts|\.generated\.[jt]sx?)$", re.IGNORECASE)
 _IGNORE_FILE_BYTES = 65_536
+_GIT_CONFIG_BYTES = 4 << 20
 _LIMIT_KEYS = tuple(CodeLimits.model_fields)
 
 
@@ -170,14 +173,15 @@ def ignore_rules(directory: str, rel: str, names: Collection[str]) -> tuple[list
     return rules, failed
 
 
-def _git_file(path: str) -> str | None:
+def _git_file(path: str, limit: int = _IGNORE_FILE_BYTES) -> str | None:
     """Read a file git reads, following a link, or None when it or its link target does not exist.
 
     @param path (str): the file path.
-    @return (str | None): the text; raises OSError when it exists but cannot be read or is over 64 KiB.
+    @param limit (int): the most bytes to read, 64 KiB unless given.
+    @return (str | None): the text; raises OSError when it exists but cannot be read or is over the limit.
     """
     try:
-        data = _read(os.path.realpath(path), _IGNORE_FILE_BYTES)
+        data = _read(os.path.realpath(path), limit)
     except (FileNotFoundError, NotADirectoryError):
         return None
     if data is None:
@@ -201,7 +205,7 @@ def _git_rules(root: str) -> list[Rule]:
     configs = (os.path.join(xdg, "git", "config"), os.path.join(home, ".gitconfig"), os.path.join(common, "config"))
     for config in configs:
         section = ""
-        for raw in (_git_file(config) or "").split("\n"):
+        for raw in (_git_file(config, _GIT_CONFIG_BYTES) or "").split("\n"):
             line = raw.strip()
             if line.startswith("["):
                 section = line[1 : line.find("]")].strip().lower()
@@ -326,12 +330,7 @@ def walk(
             except OSError:
                 continue
             is_dir = stat.S_ISDIR(info.st_mode)
-            if (
-                stat.S_ISLNK(info.st_mode)
-                or name.startswith(".")
-                or name in SKIPPED_NAMES
-                or ignored(local, child, is_dir)
-            ):
+            if stat.S_ISLNK(info.st_mode) or name.startswith(".") or ignored(local, child, is_dir):
                 out.ignored += 1
                 continue
             if is_dir:
@@ -402,7 +401,7 @@ def walk(
             out.files.append(SourceFile(root=index, path=child, source_id=source_id, language=lang["id"], text=text))
 
     for index, root in enumerate(roots):
-        visit(index, root, "", list(extra))
+        visit(index, root, "", [*SKIPPED_RULES, *extra])
     _headers(out.files, available)
     return out
 

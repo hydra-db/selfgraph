@@ -30,25 +30,35 @@ _log = logging.getLogger("selfgraph")
 _SYNTAX_MARKERS = ("syntaxerror", "parsing error")
 _HYDRADB_HINT = "; if this is a HydraDB server use store 'hydradb'"
 _CONFLICT_MARKERS = ("constraintvalidationfailed", "unique constraint violation")
+_OWN_KEY_MARKERS = ("(id, ns)", "(ns, id)")
+
+
+def _own_key_conflict(lowered: str) -> bool:
+    """Report whether a lowercased uniqueness violation is on SelfGraph's own (id, ns) key in Neo4j or Memgraph words.
+
+    @param lowered (str): the lowercased error code and message.
+    @return (bool): True when the violated constraint is the (id, ns) key.
+    """
+    return any(k in lowered for k in _OWN_KEY_MARKERS) or ("`id` = " in lowered and "`ns` = " in lowered)
 
 
 def _cypher_transient(lowered: str) -> bool:
     """Report whether a lowercased Cypher error is a retryable race.
 
-    A uniqueness violation surfaces only after a managed write has already passed its
-    pre-existence check, so it is always a lost race the retry loop resolves: either the
-    retry's check reports the real conflict, or the race has cleared. A syntax error is
-    never retried, even when Memgraph's message lists CONSTRAINT and UNIQUE among the keywords it expected.
+    A violation of SelfGraph's own (id, ns) key surfaces only after a managed write has already
+    passed its pre-existence check, so it is a lost race the retry loop resolves. Any other
+    constraint, such as one the user added, fails the same way on every attempt, so it is not
+    retried, and neither is a syntax error that lists CONSTRAINT and UNIQUE as expected keywords.
 
     @param lowered (str): the lowercased error code and message.
     @return (bool): True when the error is a lost race or a transient conflict.
     """
     if any(k in lowered for k in _SYNTAX_MARKERS):
         return False
-    return (
-        any(k in lowered for k in _CONFLICT_MARKERS)
-        or ("constraint" in lowered and "already exists" in lowered)
-        or any(k in lowered for k in ("transient", "serializ", "conflicting transactions", "cannot get"))
+    if any(k in lowered for k in _CONFLICT_MARKERS):
+        return _own_key_conflict(lowered)
+    return ("constraint" in lowered and "already exists" in lowered) or any(
+        k in lowered for k in ("transient", "serializ", "conflicting transactions", "cannot get")
     )
 
 

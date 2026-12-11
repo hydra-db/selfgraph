@@ -34,7 +34,8 @@ from ._install import (
     server_command,
 )
 from .citations import check_citations
-from .code._files import SKIPPED_NAMES
+from .code._files import SKIPPED_RULES, ignore_rules
+from .code._ignore import ignored, parse_rules
 from .code._remote import _inside, remote_name
 from .errors import (
     WARNING_HINTS,
@@ -69,6 +70,8 @@ from .runtime import (
     ignored_settings,
     maintain,
     migrate_kuzu,
+    misspelt_env,
+    misspelt_env_text,
     namespace_listing,
     parse_json,
     parse_time,
@@ -898,24 +901,30 @@ def _code_options(args) -> dict[str, Any]:
     }
 
 
-def _code_stamps(roots: list[str]) -> dict[str, tuple[int, int]]:
-    """The mtime and size of every file under the roots, outside hidden and dependency folders.
+def _code_stamps(roots: list[str], patterns: list[str]) -> dict[str, tuple[int, int]]:
+    """The mtime and size of every file under the roots, outside hidden folders and folders the ignore rules skip.
 
     @param roots (list[str]): the root directories.
+    @param patterns (list[str]): extra ignore patterns, applied at each root after its ignore files.
     @return (dict[str, tuple[int, int]]): each file's path and its mtime and size.
     """
     found: dict[str, tuple[int, int]] = {}
-    pending = list(roots)
+    extra = parse_rules("\n".join(patterns), "")
+    pending = [(root, "", list(SKIPPED_RULES)) for root in roots]
     while pending:
+        directory, rel, rules = pending.pop()
         try:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
-                    if entry.is_dir(follow_symlinks=False):
-                        if not entry.name.startswith(".") and entry.name not in SKIPPED_NAMES:
-                            pending.append(entry.path)
-                    elif entry.is_file(follow_symlinks=False):
-                        stat = entry.stat(follow_symlinks=False)
-                        found[entry.path] = (stat.st_mtime_ns, stat.st_size)
+            with os.scandir(directory) as listing:
+                entries = list(listing)
+            local = [*rules, *ignore_rules(directory, rel, [entry.name for entry in entries])[0]]
+            for entry in entries:
+                child = f"{rel}/{entry.name}" if rel else entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    if not entry.name.startswith(".") and not ignored([*local, *extra], child, True):
+                        pending.append((entry.path, child, local))
+                elif entry.is_file(follow_symlinks=False):
+                    stat = entry.stat(follow_symlinks=False)
+                    found[entry.path] = (stat.st_mtime_ns, stat.st_size)
         except OSError:
             continue
     return found
@@ -930,7 +939,7 @@ async def _code_watch(graph, args) -> AsyncIterator[str]:
     """
     seen: dict[str, tuple[int, int]] | None = None
     while True:
-        found = _code_stamps(args.directories)
+        found = _code_stamps(args.directories, args.ignore or [])
         if found != seen:
             for entry in _inserted(await graph.code.index(args.directories, **_code_options(args))).files:
                 if entry.status != "unchanged":
@@ -2198,7 +2207,17 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, key, None) is not None:
             print(f"warning: --{key} is ignored by store {args.store}", file=sys.stderr)
     settings = dataclasses.replace(settings, **dict.fromkeys(ignored))
+    misspelt = misspelt_env(settings.llm_api_key_env)
     try:
+        if args.command == "drop-namespace" and misspelt:
+            name, meant = misspelt[0]
+            raise ValidationError(
+                f"not dropping a namespace: {misspelt_env_text(name, meant)}",
+                code="invalid_setting",
+                field=meant[len("SELFGRAPH_") :].lower(),
+            )
+        for name, meant in misspelt:
+            print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
         if args.command != "migrate":
             settings = check_settings(settings)
         if args.command == "mcp":

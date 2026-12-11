@@ -229,6 +229,8 @@ class PgHydraDBStore:
                 f"statement_timeout must be a positive number of seconds, got {statement_timeout!r}",
                 field="statement_timeout",
             )
+        if isinstance(seed_limit, bool) or not isinstance(seed_limit, int) or seed_limit < 1:
+            raise ValidationError(f"seed_limit must be an integer >= 1, got {seed_limit!r}", field="seed_limit")
         self._uri, self._graph, self._names = uri, graph, dict(names or {})
         self._timeout_ms = str(max(1, int(min(statement_timeout * 1000, _MAX_TIMEOUT_MS))))
         self._seed_limit, self._pool_size, self._namespace = seed_limit, pool_size, namespace

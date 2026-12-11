@@ -338,6 +338,11 @@ export class PgHydraDBStore implements GraphStore {
     this.graph = options.graph;
     this.names = { ...(options.names ?? {}) };
     this.seedLimit = options.seedLimit ?? 200;
+    if (!Number.isInteger(this.seedLimit) || this.seedLimit < 1) {
+      throw new ValidationError(`seed_limit must be an integer >= 1, got ${pyRepr(this.seedLimit)}`, {
+        field: "seed_limit",
+      });
+    }
     this.poolSize = options.poolSize ?? 4;
     if (!Number.isInteger(this.poolSize) || this.poolSize < 1) {
       throw new ValidationError(`pool_size must be an integer >= 1, got ${pyRepr(this.poolSize)}`, {

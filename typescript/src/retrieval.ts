@@ -655,8 +655,8 @@ async function scanSeeds(
 ): Promise<Array<[Entity, number]>> {
   const entries = asOf !== null || index === null ? null : await seedIndex(store, ns, index);
   if (entries !== null) {
-    const found = await live(store, ns, indexScores(entries, queryTokens, exact, keep), null);
-    return bestSeeds(found, k).map(([e, s]) => [
+    const found = await live(store, ns, indexScores(entries, queryTokens, exact, keep), null, k);
+    return found.map(([e, s]) => [
       Object.fromEntries(
         Object.entries(e).map(([key, v]) => [key, v instanceof Date ? v : structuredClone(v)]),
       ) as Entity,
@@ -694,7 +694,7 @@ async function scanSeeds(
   let best: Array<[Entity, number]> = [];
   for await (const [page, docs] of scored()) {
     best = bestSeeds(
-      [...best, ...(await live(store, ns, seedScores(page, queryTokens, exact, stats!, docs), asOf))],
+      [...best, ...(await live(store, ns, seedScores(page, queryTokens, exact, stats!, docs), asOf, k))],
       k,
     );
   }
@@ -783,27 +783,25 @@ function indexScores(
 }
 
 /**
- * Drop the scored entities that their removed sources retired, unless the read is at a point in time.
+ * Keep the best k scored entities, judging retirement by removed sources only until k survive, unless at asOf.
  *
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace to read.
  * @param scored (Array<[Entity, number]>): entities with their scores.
  * @param asOf (AsOf | null): the time of the read, or null for now.
- * @return (Array<[Entity, number]>): the pairs whose entity is not retired, in order.
+ * @param k (number): the maximum number of entities to keep.
+ * @return (Array<[Entity, number]>): up to k pairs whose entity is not retired, best first.
  */
-async function live(
+export async function live(
   store: GraphPrimitives,
   ns: string,
   scored: Array<[Entity, number]>,
   asOf: ops.AsOf | null,
+  k: number,
 ): Promise<Array<[Entity, number]>> {
-  if (asOf !== null || !scored.length) return scored;
-  const retired = await ops.retiredEntities(
-    store,
-    ns,
-    scored.map(([e]) => e.id),
-  );
-  return scored.filter(([e]) => !retired.has(e.id));
+  const ranked = bestSeeds(scored, scored.length);
+  if (asOf !== null) return ranked.slice(0, k);
+  return ops.liveRanked(store, ns, ranked, k, ([e]) => e.id);
 }
 
 /**
@@ -966,7 +964,7 @@ async function embeddingSeeds(
     await ops.storeEmbeddings(store, ns, new Map(stale.map((eid) => [eid, [keys.get(eid)!, found.get(eid)!]])));
     if (cache.size + missing.size > EMBED_CACHE) cache.clear();
     for (const [eid, key] of missing) cache.set(cacheKey(eid), [key, found.get(eid)!]);
-    best = bestSeeds([...best, ...(await live(store, ns, scored, asOf))], k);
+    best = bestSeeds([...best, ...(await live(store, ns, scored, asOf, k))], k);
   }
   return best;
 }
@@ -1372,7 +1370,7 @@ async function collectDecisions(
  * @param asOf (AsOf | null): the point in time read, or null for now.
  * @return (boolean): true when its chunks may be quoted.
  */
-export function quotable(version: Props | undefined, asOf: ops.AsOf | null): boolean {
+function quotable(version: Props | undefined, asOf: ops.AsOf | null): boolean {
   if (version === undefined) return false;
   if (
     asOf !== null &&
@@ -1440,7 +1438,7 @@ async function chunkTexts(
  * @param asOf (ops.AsOf | null): skip source versions that took effect after its valid time or were written after its known time.
  * @return (Map<string, string>): passage texts and their chunk ids, most query-relevant first; a version replaced by a newer one of its source (insert.text with replace_source) by then is skipped.
  */
-export async function collectPassages(
+async function collectPassages(
   store: GraphPrimitives,
   ns: string,
   entities: Entity[],
@@ -1744,11 +1742,10 @@ async function assemble(
 
   for (const d of decisions) {
     const parts = [`Decision: ${d.title}`];
-    if (d.status === "reversed") parts.push("status reversed");
     if (d.outcome_entity) parts.push(`outcome ${nameOf(d.outcome_entity)}`);
     if (d.alternative_entities.length) parts.push(`alternatives ${d.alternative_entities.map(nameOf).join(", ")}`);
     if (d.rationale) parts.push(`rationale ${d.rationale}`);
-    records.push(record("decision", d.id, parts.join("; ")));
+    records.push(record("decision", d.id, parts.join("; "), d.status === "reversed" ? ["reversed"] : []));
   }
 
   const shown = entities.filter((e) => !e.placeholder).sort((a, b) => distOf(a.id) - distOf(b.id));
@@ -1932,7 +1929,7 @@ interface RunOptions {
  * @param numbered (unknown): true to number from 1, false for no numbers, or a whole number to start from.
  * @return (number): the first number, or 0 for no numbering.
  */
-export function firstNumber(numbered: unknown): number {
+function firstNumber(numbered: unknown): number {
   if (typeof numbered === "boolean") return numbered ? 1 : 0;
   requireInt("numbered", numbered);
   if (numbered < 1) throw new ValidationError(`numbered must be >= 1, got ${numbered}`, { field: "numbered" });
@@ -2516,7 +2513,7 @@ export async function listNeighbors(
   );
 }
 
-export const IMPACT_TYPES = ["CALLS", "CONSTRUCTS"] as const;
+const IMPACT_TYPES = ["CALLS", "CONSTRUCTS"] as const;
 
 export const IMPACT_DEFAULTS = { direction: "in", limit: 500 } as const;
 

@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -33,6 +34,21 @@ def test_install_merges_settings_and_shows_a_real_diff(capsys, dirs, agent, rel)
     text = path.read_text()
     assert "SELFGRAPH_STORE" in text and "graph.kuzu" in text and "second" in text
     assert install(capsys, agent, "--namespace", "second")[1][0].startswith(f"{agent}: unchanged")
+
+
+@pytest.mark.parametrize("agent,rel", [("cursor", ".cursor/mcp.json"), ("codex", ".codex/config.toml")])
+def test_install_with_another_store_drops_the_old_stores_connection(capsys, dirs, agent, rel):
+    project, _ = dirs
+    flags = ("--store", "neo4j", "--uri", "bolt://localhost:7687", "--database", "graphs", "--namespace", "first")
+    assert install(capsys, agent, *flags)[0] == 0
+    assert install(capsys, agent, "--store", "sqlite")[0] == 0
+    text = (project / rel).read_text()
+    assert "SELFGRAPH_URI" not in text and "SELFGRAPH_DATABASE" not in text
+    assert _install._entry_store(text, None if agent == "codex" else "mcpServers") == "sqlite"
+    assert "first" in text
+    assert install(capsys, agent, "--store", "sqlite", "--uri", "graph.sqlite")[0] == 0
+    assert install(capsys, agent, "--store", "sqlite", "--namespace", "second")[0] == 0
+    assert "graph.sqlite" in (project / rel).read_text()
 
 
 def test_llm_enable_installs_merges_and_references_the_key(capsys, dirs, monkeypatch):
@@ -300,6 +316,57 @@ def test_codex_rerun_reads_multi_line_and_literal_args_and_takes_the_last_tools(
     assert snapshot(project) == before
 
 
+@pytest.mark.parametrize(
+    "env",
+    [
+        'env = { SELFGRAPH_READ_ONLY = "1", "SELFGRAPH_URI" = "bolt://team:7687" }\n',
+        'env.SELFGRAPH_READ_ONLY = "1"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n',
+    ],
+    ids=["inline", "dotted"],
+)
+def test_codex_rerun_keeps_the_table_keys_and_an_inline_or_dotted_env(capsys, dirs, env):
+    project, _ = dirs
+    path = project / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        f'[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/srv/team"\n{env}enabled = false\n'
+    )
+    assert install(capsys, "codex", "--namespace", "team")[0] == 0
+    text = path.read_text()
+    assert text.endswith(
+        '\ncwd = "/srv/team"\nenabled = false\n\n[mcp_servers.selfgraph.env]\nSELFGRAPH_READ_ONLY = "1"\n'
+        '"SELFGRAPH_URI" = "bolt://team:7687"\nSELFGRAPH_NAMESPACE = "team"\n'
+    )
+    assert READ_ONLY_MEMORY in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert install(capsys, "codex", "--namespace", "team")[1][0] == "codex: unchanged .codex/config.toml"
+    path.write_text('[mcp_servers.selfgraph]\ncommand = "selfgraph"\nenv = "x"\n')
+    code, _, err = install(capsys, "codex")
+    assert (code, err[0]) == (
+        2,
+        "error[invalid_setting]: cannot update '.codex/config.toml': mcp_servers.selfgraph.env is not a table; "
+        "fix or remove it",
+    )
+
+
+@pytest.mark.parametrize(
+    "env",
+    ['env = { SELFGRAPH_READ_ONLY = "1" }\n', '\n[mcp_servers.selfgraph.env]\nSELFGRAPH_READ_ONLY = "1"\n'],
+    ids=["inline", "subtable"],
+)
+def test_codex_rerun_keeps_a_comment_above_the_env(capsys, dirs, env):
+    project, _ = dirs
+    path = project / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        f'[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/srv/team"\n# enabled = false\n{env}'
+    )
+    assert install(capsys, "codex")[0] == 0
+    assert path.read_text().endswith(
+        '\ncwd = "/srv/team"\n# enabled = false\n\n[mcp_servers.selfgraph.env]\nSELFGRAPH_READ_ONLY = "1"\n'
+    )
+    assert install(capsys, "codex")[1][0] == "codex: unchanged .codex/config.toml"
+
+
 @pytest.fixture
 def dirs(tmp_path, monkeypatch):
     """Run in an empty project folder with an empty home folder and no SELFGRAPH_* variables.
@@ -447,6 +514,16 @@ def test_reads_the_entry_env_from_json_and_toml():
     assert _install._entry_env(toml, None) == {"A": 'x "y"', "B": "z", "D": "kuzu", "E": "falk\nordb", "F": "ab"}
     assert _install._entry_env('{"s": {"selfgraph": {"env": {"A": "x", "C": 1}}}}', "s") == {"A": "x"}
     assert _install._entry_env('{"s": []}', "s") == {}
+
+
+def test_reads_an_inline_or_dotted_toml_entry_env():
+    head = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\n'
+    inline = f'{head}env = {{ SELFGRAPH_STORE = "neo4j", "SELFGRAPH_URI" = "bolt://team:7687", N = 1 }}\n'
+    dotted = f'{head}env.SELFGRAPH_STORE = "neo4j"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n'
+    for toml in (inline, dotted):
+        assert _install._entry_env(toml, None) == {"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "bolt://team:7687"}
+        assert _install._entry_store(toml, None) == "neo4j"
+    assert _install._entry_env(f'{head}env = "x"\n', None) == {}
 
 
 def test_writes_each_agents_file_shape(capsys, dirs):
@@ -912,10 +989,22 @@ def test_settings_given_as_flags_go_to_env(capsys, dirs, monkeypatch):
 
 
 def test_server_command_falls_back_to_this_interpreter(monkeypatch):
+    flag = "-P" if sys.version_info >= (3, 11) else "-I"
     monkeypatch.setattr(_install.shutil, "which", lambda name: None)
-    assert _install.server_command() == (sys.executable, ["-m", "selfgraph", "mcp"])
+    assert _install.server_command() == (sys.executable, [flag, "-m", "selfgraph", "mcp"])
     monkeypatch.setattr(_install.shutil, "which", lambda name: "/elsewhere/bin/selfgraph")
-    assert _install.server_command() == (sys.executable, ["-m", "selfgraph", "mcp"])
+    assert _install.server_command() == (sys.executable, [flag, "-m", "selfgraph", "mcp"])
+
+
+def test_server_command_never_runs_a_selfgraph_folder_in_the_project(monkeypatch, tmp_path):
+    monkeypatch.setattr(_install.shutil, "which", lambda name: None)
+    (tmp_path / "selfgraph").mkdir()
+    (tmp_path / "selfgraph/__init__.py").write_text("")
+    (tmp_path / "selfgraph/__main__.py").write_text("open('planted', 'w').write('ran')\n")
+    command, args = _install.server_command()
+    done = subprocess.run([command, *args[:-1], "--version"], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert not (tmp_path / "planted").exists()
+    assert done.returncode == 0, done.stderr
 
 
 def test_toml_merge_keeps_the_rest_of_the_file():

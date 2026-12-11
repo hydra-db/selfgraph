@@ -9,7 +9,7 @@ import { MAX_ROOTS } from "./files.js";
 
 const HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir="];
 const LOW_SPEED = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"];
-export const GIT_TIMEOUT = 300;
+const GIT_TIMEOUT = 300;
 
 class GitTimeout extends Error {}
 
@@ -89,13 +89,22 @@ function commonDir(gitDir: string): string {
   return realpathSync(resolve(gitDir, target));
 }
 
+/** Convert a file URL pathname to a local path, decoding percent escapes first. @param pathname (string): the still-encoded pathname from the URL. @param windows (boolean): apply the Windows drive-letter rule. @return (string): the local path. */
+export function fileUrlPath(pathname: string, windows: boolean = process.platform === "win32"): string {
+  const decoded = decodeURIComponent(pathname);
+  if (!windows) return decoded;
+  const match = /^\/([A-Za-z])[:|](?=\/|$)/.exec(decoded);
+  if (!match) throw new Error("windows file URL path has no drive letter");
+  return `${match[1]}:${decoded.slice(3).replace(/\//g, "\\")}`;
+}
+
 /** Resolve local repository URLs before any fetch. @param root (string): a source URL or path. @return (string): a checked canonical URL or the unchanged remote URL or local path. */
 export function checkedSource(root: string): string {
   if (typeof root !== "string" || !root.toLowerCase().startsWith("file:")) return root;
   try {
     const match = /^file:(?:[/]{2}([^/]*))?([^?#]*)(.*)$/i.exec(root)!;
     if (!match || !["", "localhost"].includes(match[1] ?? "") || !match[2] || match[3]) throw new Error();
-    const source = realpathSync(resolve(decodeURIComponent(match[2]!)));
+    const source = realpathSync(resolve(fileUrlPath(match[2]!)));
     const base = realpathSync(process.cwd());
     if (source !== base && !inside(source, base)) throw new Error();
     const gitDir = localGitDir(source);

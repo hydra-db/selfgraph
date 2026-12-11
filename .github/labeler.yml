@@ -1,0 +1,84 @@
+"area: write":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/selfgraph/insert.py
+          - src/selfgraph/provenance.py
+          - src/selfgraph/sync.py
+          - typescript/src/insert.ts
+          - typescript/src/provenance.ts
+
+"area: maintenance":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/selfgraph/_maintenance.py
+          - src/selfgraph/contradiction.py
+          - src/selfgraph/resources/maintenance.py
+          - typescript/src/maintenance.ts
+          - typescript/src/contradiction.ts
+
+"area: retrieval":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/selfgraph/retrieval.py
+          - src/selfgraph/terms.py
+          - src/selfgraph/_diff.py
+          - src/selfgraph/_context.py
+          - typescript/src/retrieval.ts
+          - typescript/src/terms.ts
+          - typescript/src/diff.ts
+          - typescript/src/context.ts
+
+"area: extraction":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/selfgraph/extraction/**
+          - src/selfgraph/llm/**
+          - typescript/src/extraction/**
+          - typescript/src/llm/**
+
+"area: schema":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/selfgraph/schema.py
+          - src/selfgraph/ids.py
+          - src/selfgraph/resolution.py
+          - src/selfgraph/_neo4j_schema.py
+          - src/selfgraph/schema_codegen.py
+          - src/selfgraph/_tables.py
+          - typescript/src/schema.ts
+          - typescript/src/ids.ts
+          - typescript/src/resolution.ts
+          - typescript/src/neo4jSchema.ts
+          - typescript/src/schemaCodegen.ts
+          - typescript/src/tables.ts
+
+"area: store":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/selfgraph/stores/**
+          - typescript/src/stores/**
+
+"area: cli-mcp":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/selfgraph/cli.py
+          - src/selfgraph/__main__.py
+          - src/selfgraph/_install.py
+          - src/selfgraph/runtime.py
+          - src/selfgraph/mcp/**
+          - typescript/src/cli.ts
+          - typescript/src/install.ts
+          - typescript/src/runtime.ts
+          - typescript/src/mcp.ts
+
+"area: errors":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/selfgraph/errors.py
+          - typescript/src/errors.ts
+          - docs/errors.md
+
+"area: parity":
+  - changed-files:
+      - any-glob-to-any-file:
+          - typescript/test/conformance/**

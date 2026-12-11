@@ -1,0 +1,32 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        actions/*: ref-pin
+        "*": hash-pin
+  dangerous-triggers:
+    ignore:
+      - approve-issue.yml
+      - contributors.yml
+      - pr-gate.yml
+      - pr-limit.yml
+      - self-assign.yml
+  excessive-permissions:
+    ignore:
+      - pr-limit.yml
+      - publish.yml
+      - review-precheck.yml
+  artipacked:
+    ignore:
+      - codeql.yml
+      - publish.yml
+      - review-precheck.yml
+  template-injection:
+    ignore:
+      - publish.yml
+  cache-poisoning:
+    ignore:
+      - publish.yml
+  unpinned-images:
+    ignore:
+      - ci.yml

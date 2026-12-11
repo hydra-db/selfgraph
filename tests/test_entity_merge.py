@@ -134,6 +134,55 @@ def test_unmerge_retires_a_survivor_relation_the_merge_reasserted():
     assert _state(g) == before
 
 
+def test_merge_keeps_the_survivors_own_preference_and_decision_and_unmerge_restores_both():
+    g = fresh_graph("merge", resolver="exact")
+    pref = {"key": "partner", "value_entity": GLOBEX, "properties": {"tier": "gold"}}
+    dec = {"title": "pick a supplier", "steps": []}
+    facts = {
+        "entities": FACTS["entities"],
+        "preferences": [
+            {**pref, "subject_entity": ACME, "strength": 0.9},
+            {**pref, "subject_entity": ACME_INC, "strength": 0.1, "properties": {"tier": "bronze", "since": 2020}},
+        ],
+        "decisions": [
+            {**dec, "actor_entity": ACME, "outcome_entity": GLOBEX, "status": "active"},
+            {
+                **dec,
+                "actor_entity": ACME_INC,
+                "outcome_entity": ADA,
+                "alternative_entities": [GLOBEX],
+                "status": "reversed",
+                "summary": "dropped",
+            },
+        ],
+    }
+    run(g.insert.facts(facts))
+    before = _state(g)
+    run(g.entities.merge(ACME, ACME_INC))
+    [p] = run(g.preferences.list()).items
+    assert (p.subject_entity, p.strength, p.properties, p.revision) == (ACME, 0.9, {"tier": "gold"}, 1)
+    [d] = run(g.decisions.list()).items
+    assert (d.actor_entity, d.outcome_entity, d.status, d.summary) == (ACME, GLOBEX, "active", None)
+    run(g.entities.unmerge(run(g.entities.merges(ACME)).items[0].id))
+    assert _state(g)[2:] == before[2:]
+    prefs = {(p.subject_entity, p.strength, p.revision): p.properties for p in run(g.preferences.list()).items}
+    assert prefs == {(ACME, 0.9, 1): {"tier": "gold"}, (ACME_INC, 0.1, 1): {"tier": "bronze", "since": 2020}}
+    decisions = {
+        (d.actor_entity, d.outcome_entity, tuple(d.alternative_entities), d.status, d.summary)
+        for d in run(g.decisions.list()).items
+    }
+    assert decisions == {(ACME, GLOBEX, (), "active", None), (ACME_INC, ADA, (GLOBEX,), "reversed", "dropped")}
+
+
+def test_unmerge_keeps_the_values_of_an_entity_created_since_under_the_absorbed_id():
+    g = _graph()
+    merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+    run(g.entities.create("Acme Widgets", "Company", external_ids={"ticker": "AW"}, properties={"hq": "LA"}))
+    run(g.entities.unmerge(merge.id))
+    ent = run(g.entities.get(ACME_INC))
+    assert (ent.external_ids, ent.properties) == ({"ticker": "AW"}, {"hq": "LA", "size": 5})
+
+
 def test_cli_and_mcp_merge_entities(capsys):
     g = _graph()
     out = cli(g, ["entity", "merge", ACME, ACME_INC], capsys)

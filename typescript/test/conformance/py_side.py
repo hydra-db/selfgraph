@@ -38,7 +38,7 @@ from selfgraph import (
     neighbors_dot,
     neighbors_mermaid,
 )
-from selfgraph._install import apply_changes, hook_block, merge_hook, plan_install
+from selfgraph._install import _merge_toml, apply_changes, hook_block, merge_hook, plan_install
 from selfgraph._ops import parse_interval, parse_time, store_schema, stored_schema
 from selfgraph._serde import json_iso
 from selfgraph._tracing import (
@@ -110,6 +110,8 @@ from selfgraph.runtime import (
     check_settings,
     code_roots,
     dumps,
+    misspelt_env,
+    misspelt_env_text,
     namespace_listing,
     parse_json,
     scan_folder,
@@ -1210,6 +1212,7 @@ def schema_warnings():
         "credential_masking": credential_masking(),
         "refused_connection_reasons": refused_connection_reasons(),
         "install_url_credentials": install_url_credentials(),
+        "install_codex_env": install_codex_env(),
     }
 
 
@@ -1277,6 +1280,31 @@ def install_url_credentials():
                 refused = [exc.code, exc.field]
             changes = plan_install(["cursor"], **plan, user=True, settings=settings)
             out.append({"refused": refused, "preview": apply_changes(changes, dry_run=True)})
+    return out
+
+
+CODEX_ENV_TABLES = [
+    'env = { A = "x, }y", SELFGRAPH_URI = "old", B = [1, {c = 2}] }\ncwd = "/a"\nenabled = false # off\n',
+    'env.A = "1"\n"env" . SELFGRAPH_URI = "old"\nstartup_timeout_sec = 20\n',
+    "env = {}\n",
+    'env = "x"\n',
+]
+
+
+def install_codex_env():
+    """Merge the selfgraph Codex table over tables that set other keys and an inline, dotted, or broken env.
+
+    @return (list): per table, the merged text, or the error code, field, and message.
+    """
+    out = []
+    for table in CODEX_ENV_TABLES:
+        text = f'[mcp_servers.selfgraph]\ncommand = "old"\n{table}'
+        try:
+            out.append(
+                _merge_toml(text, {"command": "selfgraph", "args": ["mcp"], "env": {"SELFGRAPH_URI": "new"}}, "c")
+            )
+        except ValidationError as exc:
+            out.append([exc.code, exc.field, str(exc)])
     return out
 
 
@@ -1494,6 +1522,34 @@ def code_ignore():
         "languages": [lang["id"] if lang else None for lang in found],
         "tables": {lang: tables(lang)["id"] for lang in LANGUAGES},
     }
+
+
+MISSPELT_ENV = {
+    "SELFGRAPH_READONLY": "1",
+    "SELFGRAPH_NAMESPAC": "x",
+    "SELFGRAPH_STOR": "kuzu",
+    "SELFGRAPH_TOKEN": "t",
+    "SELFGRAPH_API_KEY": "k",
+    "SELFGRAPH_MY_KEY": "k",
+    "SELFGRAPH_LLM_KEY": "k",
+    "SELFGRAPH_TEST_STORES": "kuzu",
+    "SELFGRAPH_PY": "python",
+    "SELFGRAPH_STORE": "kuzu",
+    "SELFGRAPH_": "",
+    "selfgraph_readonly": "1",
+    "PATH": "/bin",
+}
+
+
+def misspelt_env_cases():
+    """Report the misspelt SELFGRAPH_* variables of a fixed environment, with and without a named key variable.
+
+    @return (list[list[list[str]]]): each name, the variable it meant, and the warning, per case.
+    """
+    return [
+        [[name, meant, misspelt_env_text(name, meant)] for name, meant in misspelt_env(key_env, MISSPELT_ENV)]
+        for key_env in (None, "SELFGRAPH_API_KEY")
+    ]
 
 
 def sync_globs():
@@ -1843,6 +1899,9 @@ def pinned_unicode():
         "digest": digest.hexdigest(),
         "entity_ids": [ids.entity_id(kind, text) for text in PINNED_UNICODE_TEXTS for kind in ("Person", "Company")],
         "relation_types": [ids.normalize_rel_type(text) for text in PINNED_UNICODE_TEXTS],
+        "preference_ids": [
+            ids.preference_id("person:p", "preference", text, "company:c") for text in PINNED_UNICODE_TEXTS
+        ],
         "lowered": [lower(text) for text in PINNED_UNICODE_TEXTS],
         "tokens": [sorted(_tokens(text)) for text in PINNED_UNICODE_TEXTS],
     }
@@ -2198,7 +2257,7 @@ FACTS = {
             "steps": [ids.relation_id("company:acme", "USES", "database:hydradb")],
             "outcome_entity": "database:hydradb",
             "alternative_entities": ["database:postgres"],
-            "rationale": "temporal history",
+            "rationale": "temporal history\nand audits",
             "summary": "chose a graph",
         }
     ],
@@ -6484,6 +6543,9 @@ async def main():
         return
     if cmd == "code_ignore":
         json.dump(code_ignore(), sys.stdout, ensure_ascii=False)
+        return
+    if cmd == "misspelt_env":
+        json.dump(misspelt_env_cases(), sys.stdout, ensure_ascii=False)
         return
     if cmd == "sync_globs":
         json.dump(sync_globs(), sys.stdout, ensure_ascii=False)

@@ -70,7 +70,7 @@ from ..runtime import (
     sync_glob,
     to_jsonable,
 )
-from ..schema import ContradictionMode, Schema, SchemaMode
+from ..schema import ContradictionMode, Schema, SchemaMode, as_schema, contradiction_caps
 from ..tiers import RerankTier, SeedTier
 
 __all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS"]
@@ -548,6 +548,7 @@ async def _check_write_policy(
     facts: Any,
     schema: dict | None,
     schema_mode: SchemaMode | None,
+    contradiction: ContradictionMode | None,
     replace_source: bool = False,
 ) -> None:
     """Refuse write arguments that would loosen the server's policy under its tool profile.
@@ -555,6 +556,7 @@ async def _check_write_policy(
     @param facts (Any): the facts argument, or None.
     @param schema (dict | None): the per-call schema, or None.
     @param schema_mode (SchemaMode | None): the per-call schema mode, or None.
+    @param contradiction (ContradictionMode | None): the per-call contradiction mode, or None.
     @param replace_source (bool): whether the call replaces a source.
     @return (None): nothing; raises profile_required for an argument the profile does not allow.
     """
@@ -583,6 +585,17 @@ async def _check_write_policy(
     for index, relation in enumerate(relations if isinstance(relations, list) else []):
         if isinstance(relation, dict) and relation.get("certifications") not in (None, []):
             raise refuse(f"facts.relations[{index}] lists certifications", "admin", "facts")
+    if rank >= 1:
+        return
+    ladder = get_args(ContradictionMode)
+    server_mode = (await _graph_handle())._contradiction
+    if contradiction is not None and ladder.index(contradiction) > max(ladder.index(server_mode), 1):
+        reason = f"contradiction '{contradiction}' is stronger than the server's '{server_mode}' and can retire"
+        raise refuse(f"{reason} relations other writers stated", "write", "contradiction")
+    mode = contradiction or server_mode
+    if schema is not None and ladder.index(mode) > 1 and contradiction_caps(as_schema(schema)):
+        reason = f"schema sets a max_count that contradiction '{mode}' enforces by retiring relations other writers"
+        raise refuse(f"{reason} stated", "write", "schema")
 
 
 async def insert_text(
@@ -614,7 +627,9 @@ async def insert_text(
     overrides how a relation that breaks a schema max_count is handled. schema (a SelfGraph schema object) and
     schema_mode (off, warn, strict) override the server's for this call. Below the admin tool profile, schema_mode
     cannot be looser than the server's, schema is refused when the server has one, and relations in facts cannot list
-    certifications. instructions and prompts override the extraction instructions and prompt templates for this call.
+    certifications. In the core profile, contradiction cannot be supersede or llm above the server's, and schema cannot
+    set a max_count while the mode in effect retires relations. instructions and prompts override the extraction
+    instructions and prompt templates for this call.
     replace_source (needs source_id and the write tool profile) treats the text as the new content of that source:
     relations only its older versions stated are retired, and source_diff lists the kept, added, and retired relation
     ids. chunking markdown splits the stored text on headings and keeps each chunk's section, which retrieve shows
@@ -623,7 +638,7 @@ async def insert_text(
     warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every
     list in counts, and sets truncated when a list was cut; full_result returns every full record.
     """
-    await _check_write_policy(facts, schema, schema_mode, replace_source)
+    await _check_write_policy(facts, schema, schema_mode, contradiction, replace_source)
     g = await _graph_handle()
     data = to_jsonable(
         surfaced(
@@ -673,15 +688,16 @@ async def insert_facts(
     is handled: warn keeps both and reports it, supersede retires the older relation. schema (a SelfGraph schema object)
     and schema_mode (off, warn, strict) override the server's for this call. Below the admin tool profile, schema_mode
     cannot be looser than the server's, schema is refused when the server has one, and relations in facts cannot list
-    certifications. placeholders stores a placeholder entity for a reference that is neither in the facts nor in the
-    graph, instead of failing, and reports each one as a placeholder_created warning; inserting an entity with that id
-    later fills it in. Evidence without a source_id cites source_id. To keep the source text for passages and
-    citations, pass it with these facts to insert_text.
+    certifications. In the core profile, contradiction cannot be supersede or llm above the server's, and schema cannot
+    set a max_count while the mode in effect retires relations. placeholders stores a placeholder entity for a
+    reference that is neither in the facts nor in the graph, instead of failing, and reports each one as a
+    placeholder_created warning; inserting an entity with that id later fills it in. Evidence without a source_id
+    cites source_id. To keep the source text for passages and citations, pass it with these facts to insert_text.
     The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50
     warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every
     list in counts, and sets truncated when a list was cut; full_result returns every full record.
     """
-    await _check_write_policy(facts, schema, schema_mode)
+    await _check_write_policy(facts, schema, schema_mode, contradiction)
     at = parse_time(event_time, "event_time")
     g = await _graph_handle()
     data = to_jsonable(

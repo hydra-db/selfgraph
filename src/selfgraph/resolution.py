@@ -87,7 +87,8 @@ _ALIAS_CONFIDENCE = 0.95
 _PREFIX_LIMIT = 4
 _PREFIX_SCALE = 0.1
 _SCORE_SLACK = 1e-9
-_GENERATIONAL = frozenset({"jr", "sr", "ii", "iii", "iv"})
+_GENERATIONAL = frozenset({"jr", "sr"})
+_ROMAN = LazyPattern("x{0,3}(?:ix|iv|v?i{0,3})")
 _DUPLICATE_REASONS = ("external_id", "alias", "similarity")
 _DIGITS = LazyPattern(f"[{DECIMAL_CLASS}]+")
 _NUMBERS = LazyPattern(f"[{DECIMAL_CLASS}]+[{LETTER_CLASS}]*")
@@ -95,6 +96,7 @@ _SYMBOL_WORDS = frozenset({*(word.strip() for _, word in _ids._SYMBOL_WORDS), _i
 _SCAN_SLOTS = threading.BoundedSemaphore(2)
 _SCAN_POLL_S = 0.05
 _Surface = tuple[str, Counter[str], frozenset[tuple[str, int]], frozenset[str]]
+_GATE_SCAN_LIMIT = 256
 _LLM_SYSTEM = (
     "You decide whether two mentions name the same real-world entity. Answer same=true only when you are "
     "confident they are the same entity; different entities with similar names are not the same."
@@ -212,13 +214,46 @@ def _scored(a: _Surface, b: _Surface, floor: float) -> float:
     return max(jaro_winkler(fa, fb), jaccard)
 
 
+@lru_cache(maxsize=1 << 16)
+def _name_words(name: str) -> tuple[str, ...]:
+    """Split a name into its folded word tokens, cached because resolution compares each name against many.
+
+    @param name (str): the entity name.
+    @return (tuple[str, ...]): the folded letter and digit runs, in order.
+    """
+    return tuple(_ids._word_runs(_ids._spell_symbols(_fold(name.strip()))))
+
+
 def _words(name: str) -> list[str]:
     """Split a name into its folded word tokens.
 
     @param name (str): the entity name.
     @return (list[str]): the folded letter and digit runs, in order.
     """
-    return _ids._word_runs(_ids._spell_symbols(_fold(name.strip())))
+    return list(_name_words(name))
+
+
+def _suffix(word: str) -> bool:
+    """Report whether a folded word is a generational or regnal suffix (Jr, Sr, II to XXXIX) or a spelled symbol.
+
+    @param word (str): the folded word token.
+    @return (bool): True when the word must match for two names to merge by similarity.
+    """
+    return word in _GENERATIONAL or word in _SYMBOL_WORDS or (len(word) > 1 and _ROMAN.fullmatch(word) is not None)
+
+
+@lru_cache(maxsize=1 << 16)
+def _distinguisher_tuple(words: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Collect the distinguishing tokens of already split words, cached by the word tuple.
+
+    @param words (tuple[str, ...]): the name's folded word tokens.
+    @return (tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]): the sorted digit runs, single-letter words,
+        and suffixes.
+    """
+    digits = tuple(sorted(d for w in words for d in _NUMBERS.findall(w)))
+    letters = tuple(sorted(t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)))
+    suffixes = tuple(sorted(t for t in words if _suffix(t)))
+    return digits, letters, suffixes
 
 
 def _distinguishers(words: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -226,13 +261,21 @@ def _distinguishers(words: list[str]) -> tuple[list[str], list[str], list[str]]:
 
     @param words (list[str]): the name's folded word tokens.
     @return (tuple[list[str], list[str], list[str]]): the sorted digit runs, each with the letters right after it
-        (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II, III, IV)
+        (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II to XXXIX)
         and spelled-out symbols (plus for +, sharp for #, dot for a dot that starts a word).
     """
-    digits = [d for w in words for d in _NUMBERS.findall(w)]
-    letters = [t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)]
-    suffixes = [t for t in words if t in _GENERATIONAL or t in _SYMBOL_WORDS]
-    return sorted(digits), sorted(letters), sorted(suffixes)
+    digits, letters, suffixes = _distinguisher_tuple(tuple(words))
+    return list(digits), list(letters), list(suffixes)
+
+
+@lru_cache(maxsize=1 << 12)
+def _type_key(etype: str) -> str:
+    """The comparison key of an entity type, cached because every candidate is scored against many entities.
+
+    @param etype (str): the entity type.
+    @return (str): the case-folded type key.
+    """
+    return _ops.entity_type_key(etype)
 
 
 def _covered(words: list[str], others: list[str], threshold: float) -> bool:
@@ -255,12 +298,13 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD) -> boo
     """Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity.
 
     Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and
-    Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II, III, IV)
-    differ (Bobby Tables Jr and Bobby Tables), when their + and # symbols or word-leading dots differ (C, C++, and
-    C#; .NET and NET), when both have single-letter words and those differ (Model A and Model B), or when both have
-    several words and a word of the shorter name (of either, at equal length) has no counterpart in the other: no
-    word that starts with it or that it starts with, and none within the threshold by Jaro-Winkler. So Katherine
-    Zorkfuzzy and Katherine Zorkdefault differ, while Jon Smithers and Jonathan Smithers do not.
+    Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX)
+    differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading
+    dots differ (C, C++, and C#; .NET and NET), when both have single-letter words and those differ (Model A and
+    Model B), or when both have several words and a word of the shorter name (of either, at equal length) has no
+    counterpart in the other: no word that starts with it or that it starts with, and none within the threshold by
+    Jaro-Winkler. So Katherine Zorkfuzzy and Katherine Zorkdefault differ, while Jon Smithers and Jonathan Smithers
+    do not.
 
     @param a (str): the first name.
     @param b (str): the second name.
@@ -366,7 +410,7 @@ class DefaultResolver:
         @return (Callable[[Entity], tuple[float, str] | None]): score for one existing entity.
         """
         ctype = _ops._clean_text(candidate.type)
-        ckey = _ops.entity_type_key(ctype)
+        ckey = _type_key(ctype)
         forms = _forms(candidate)
         names = (candidate.name, *candidate.aliases)
         derived: list[str] = []
@@ -377,7 +421,7 @@ class DefaultResolver:
             return derived[0]
 
         def score(ent: Entity) -> tuple[float, str] | None:
-            ekey = _ops.entity_type_key(ent.type)
+            ekey = _type_key(ent.type)
             if cid() == ent.id:
                 return 1.0, "id"
             if any(
@@ -479,7 +523,7 @@ async def find_entities(
     """Rank the entities a name or an external id could mean, by the rules entity resolution merges with.
 
     An exact lookup reads the store's match key table when it has one; a fuzzy one, or a store without it, reads
-    every entity in id order.
+    every entity in id order. An entity only removed or replaced sources state, with no current relation, is left out.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -522,7 +566,7 @@ async def find_entities(
             if hit is not None:
                 found.append(EntityMatch(entity=ent, score=hit[0], matched=hit[1]))
     found.sort(key=lambda m: (-m.score, m.entity.id))
-    return found[:limit]
+    return await _ops.live_ranked(runner, ns, found, limit, lambda m: m.entity.id)
 
 
 def _strength(hit: tuple[float, str]) -> tuple[float, int]:
@@ -1095,6 +1139,22 @@ def _overlap_needed(la: int, lb: int, floor: float) -> int | None:
     return None
 
 
+def _overlap_reaches(counts: Counter[str], other: Counter[str], need: int) -> bool:
+    """Report whether the multiset overlap of two character counts reaches a bound, stopping as soon as it does.
+
+    @param counts (Counter[str]): the candidate's character counts.
+    @param other (Counter[str]): the indexed entity's character counts.
+    @param need (int): the overlap to reach.
+    @return (bool): True when the overlap is at least need.
+    """
+    total = 0
+    for char, n in counts.items():
+        total += min(n, other[char])
+        if total >= need:
+            return True
+    return False
+
+
 def _shortlist_floor(resolver: EntityResolver) -> float | None:
     """The lowest name similarity a built-in resolver acts on, so only entities that can reach it are offered.
 
@@ -1126,6 +1186,8 @@ class _Offers:
         self._by_char: dict[tuple[str, int, str, int], set[tuple[str, str]]] = {}
         self._lengths: dict[str, set[int]] = {}
         self._counts: dict[tuple[str, str], Counter[str]] = {}
+        self._by_gate: dict[tuple[str, tuple[str, ...], tuple[str, ...]], set[tuple[str, str]]] = {}
+        self._gate_letters: dict[tuple[str, str], tuple[str, ...]] = {}
 
     def add(self, ent: Entity, *, pooled: bool = False) -> None:
         """Index an entity, or index it again under the aliases and external ids a fold added to it.
@@ -1150,6 +1212,9 @@ class _Offers:
             _, counts, _, words = _surface(surface)
             for word in words:
                 self._by_word.setdefault((tkey, word), set()).add(ent.id)
+            digits, letters, suffixes = _distinguisher_tuple(_name_words(surface))
+            self._by_gate.setdefault((tkey, digits, suffixes), set()).add((ent.id, surface))
+            self._gate_letters[(ent.id, surface)] = letters
             self._counts[(ent.id, surface)] = counts
             length = counts.total()
             self._lengths.setdefault(tkey, set()).add(length)
@@ -1157,42 +1222,84 @@ class _Offers:
                 for nth in range(1, n + 1):
                     self._by_char.setdefault((tkey, length, char, nth), set()).add((ent.id, surface))
 
-    def _similar(self, name: str, tkey: str, floor: float) -> set[str]:
+    def _similar(self, name: str, tkey: str, floor: float, gate: bool = False) -> set[str]:
         """The entities of one type whose name or an alias can reach the floor in similarity to a name.
 
         Token Jaccard needs a shared word, and Jaro-Winkler needs enough shared characters (see _overlap_needed), so
-        an entity with neither is left out.
+        an entity with neither is left out. With gate set, entities whose distinguishing tokens differ are left out
+        too: the default resolver's distinct_names rejects them before it ever scores similarity.
 
         @param name (str): the candidate's name.
         @param tkey (str): the type key.
         @param floor (float): the similarity to reach.
+        @param gate (bool): also require equal distinguishing tokens, as the default fuzzy resolver does.
         @return (set[str]): the entity ids, a superset of those that reach the floor.
         """
         if floor > 1:
             return set()
-        if floor <= 0:
-            return set(self._by_type.get(tkey, ()))
+        allowed: set[str] | None = None
+        if gate:
+            digits, letters, suffixes = _distinguisher_tuple(_name_words(name))
+            allowed = {
+                eid
+                for eid, surface in self._by_gate.get((tkey, digits, suffixes), ())
+                if not letters
+                or not self._gate_letters[(eid, surface)]
+                or self._gate_letters[(eid, surface)] == letters
+            }
+            if not allowed:
+                return set()
         _, counts, _, words = _surface(name)
+        if floor <= 0:
+            out = set(self._by_type.get(tkey, ()))
+            return out & allowed if allowed is not None else out
+        if allowed is not None and len(allowed) <= _GATE_SCAN_LIMIT:
+            out = set()
+            for eid in allowed:
+                if any(eid in self._by_word.get((tkey, w), ()) for w in words):
+                    out.add(eid)
+                    continue
+                ent = self.entities[eid]
+                for surface in (ent.name, *ent.aliases):
+                    other_counts = self._counts.get((eid, surface))
+                    if other_counts is None:
+                        continue
+                    other = other_counts.total()
+                    if not other and not counts.total():
+                        out.add(eid)
+                        break
+                    need = _overlap_needed(counts.total(), other, floor) if other else None
+                    if need is not None and _overlap_reaches(counts, other_counts, need):
+                        out.add(eid)
+                        break
+            return out
         out = set().union(*(self._by_word.get((tkey, w), ()) for w in words))
         length = counts.total()
         if not length:
-            return out | {eid for eid, _ in self._by_char.get((tkey, 0, "", 1), ())}
-        held = [(char, nth) for char, n in counts.items() for nth in range(1, n + 1)]
-        for other in self._lengths.get(tkey, ()):
-            need = _overlap_needed(length, other, floor) if other else None
-            if need is None:
-                continue
-            postings = [self._by_char.get((tkey, other, *tok), set()) for tok in held]
-            seen: set[tuple[str, str]] = set()
-            for posting in sorted(postings, key=len)[: length - need + 1]:
-                for surface in posting - seen:
-                    seen.add(surface)
-                    if sum(min(n, self._counts[surface][c]) for c, n in counts.items()) >= need:
-                        out.add(surface[0])
-        return out
+            out |= {eid for eid, _ in self._by_char.get((tkey, 0, "", 1), ())}
+        else:
+            held = [(char, nth) for char, n in counts.items() for nth in range(1, n + 1)]
+            for other in self._lengths.get(tkey, ()):
+                need = _overlap_needed(length, other, floor) if other else None
+                if need is None:
+                    continue
+                postings = [self._by_char.get((tkey, other, *tok), set()) for tok in held]
+                seen: set[tuple[str, str]] = set()
+                for posting in sorted(postings, key=len)[: length - need + 1]:
+                    for surface in posting - seen:
+                        seen.add(surface)
+                        if _overlap_reaches(counts, self._counts[surface], need):
+                            out.add(surface[0])
+        return out & allowed if allowed is not None else out
 
     def offer(
-        self, ent: EntityInput, compatible: set[str], fallback: bool, within: bool, floor: float | None
+        self,
+        ent: EntityInput,
+        compatible: set[str],
+        fallback: bool,
+        within: bool,
+        floor: float | None,
+        gate: bool = False,
     ) -> list[Entity]:
         """The entities offered to the resolver for one candidate: stored ones in id order, then batch ones.
 
@@ -1204,6 +1311,7 @@ class _Offers:
         @param fallback (bool): it has the fallback type, so a surface match of any type is offered too.
         @param within (bool): batch entities of a compatible type are offered.
         @param floor (float | None): the resolver's similarity floor, or None to offer every compatible entity.
+        @param gate (bool): also require equal distinguishing tokens in the similarity shortlist.
         @return (list[Entity]): the offered entities.
         """
         ids = set().union(*(self._by_key.get(k, ()) for k in match_keys(ent.name, ent.aliases, ent.external_ids)))
@@ -1212,7 +1320,7 @@ class _Offers:
                 ids.update(self._by_type.get(tkey, ()))
         else:
             for name in (ent.name, *ent.aliases):
-                ids |= self._similar(name, self._key(ent.type), floor)
+                ids |= self._similar(name, self._key(ent.type), floor, gate)
 
         def eligible(eid: str) -> bool:
             e, tkey = self.entities[eid], self._types[eid]
@@ -1241,7 +1349,7 @@ async def plan_resolution(
     @param created_at (datetime): the insert time.
     @return (Resolution): the rewritten facts, the merges it carries, and merge_self_loop warnings.
     """
-    key = lru_cache(maxsize=None)(_ops.entity_type_key)
+    key = _type_key
     compatible_of = lru_cache(maxsize=None)(partial(compatible_types, schema=schema))
     keyed = []
     for ent in facts.entities:
@@ -1332,7 +1440,14 @@ async def plan_resolution(
                 batch[eid] = _view(ent, eid, etype, ename, created_at)
                 offers.add(batch[eid])
             continue
-        existing = offers.offer(ent, compatible_of(etype), key(etype) == _FALLBACK_KEY, within, floor)
+        existing = offers.offer(
+            ent,
+            compatible_of(etype),
+            key(etype) == _FALLBACK_KEY,
+            within,
+            floor,
+            gate=type(resolver) is DefaultResolver and resolver.fuzzy,
+        )
         decision = await resolver.resolve(ent, existing)
         if not isinstance(decision, ResolutionDecision):
             raise ValidationError(
@@ -1470,7 +1585,8 @@ async def _rewrite_refs(
     @param via (dict[str, dict[str, None]]): receives each written relation's statements (see Resolution.statements).
     @param held (list[tuple[MergeRewrite, list[EvidenceInput]]]): receives each dropped rewrite with the evidence its
         relation stated, which save_merges completes with the insert's source evidence.
-    @param survivor_wins (bool): a moved relation keeps the properties the target's current relation already has.
+    @param survivor_wins (bool): a moved relation keeps the properties the target's current relation already has, and
+        a moved preference or decision the target already has keeps the target's values.
     @param gone (Collection[str]): the relation, preference, and decision ids the merge deletes, read as not stored.
     @return (Extraction): the facts with rewritten relations, preferences, and decisions.
     """
@@ -1537,6 +1653,11 @@ async def _rewrite_refs(
             }
         )
         new_id = new.id or _ids.preference_id(new.subject_entity, new.stance, new.key, new.value_entity)
+        kept = await _ops.get_preference(runner, ns, new_id) if survivor_wins and new_id not in gone else None
+        if kept is not None:
+            new = new.model_copy(
+                update=kept.model_dump(include={"about_entity", "strength", "properties", "event_time"})
+            )
         existed = new_id not in gone and await _ops.preference_exists(runner, ns, new_id)
         note(
             MergeRewrite(kind="preference", id=new_id, original=_dump(pref), rewritten=_dump(new), existed=existed),
@@ -1561,6 +1682,11 @@ async def _rewrite_refs(
             }
         )
         new_id = new.id or _ids.decision_id(new.actor_entity, new.title)
+        trace = await _ops.get_trace(runner, ns, new_id) if survivor_wins and new_id not in gone else None
+        if trace is not None:
+            fields = {"summary", "rationale", "outcome_entity", "alternative_entities", "status", "event_time"}
+            steps = [s.relation_id for s in trace.steps]
+            new = new.model_copy(update={**trace.model_dump(include=fields), "steps": steps})
         existed = new_id not in gone and await runner.node_exists(ns, L_TRACE, new_id)
         note(MergeRewrite(kind="decision", id=new_id, original=_dump(dec), rewritten=_dump(new), existed=existed), refs)
         decisions.append(new)
@@ -2483,7 +2609,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     merges whose rewrite wrote it, so the restored relation takes exactly the rows this merge carried, and a survivor
     relation that a direct statement or another live merge still backs stays, with its other evidence, its recounted
     source_count, and its decision steps. A relation that existed before the merge goes back to the revision it had
-    when only the merge wrote after it, and a survivor relation a removed relation retired is current again. An
+    when only the merge wrote after it, and a survivor relation or preference a removed one retired is current again. An
     object an earlier rewrite of this merge created is this merge's to undo even where a repeat of the merge recorded
     it as existing. A restored relation that keeps the explicit id of the redirected one takes all of its evidence,
     and the redirected edge is deleted before the id is written again. Each restored relation is returned once, as
@@ -2531,7 +2657,15 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     exists = partial(runner.node_exists, ns, L_ENTITY)
 
     absorbed = EntityInput.model_validate({**rec.absorbed, "id": absorbed_id})
-    made_at = at if await exists(absorbed_id) else rec.created_at
+    held = await _ops.get_entity(runner, ns, absorbed_id)
+    if held is not None and not held.placeholder:
+        absorbed = absorbed.model_copy(
+            update={
+                "external_ids": {**absorbed.external_ids, **held.external_ids},
+                "properties": {**absorbed.properties, **held.properties},
+            }
+        )
+    made_at = at if held is not None else rec.created_at
     [entity] = await _ops.upsert_entities(
         runner, ns, [absorbed], evidence=[ev for ev, _ in owned.carried], created_at=made_at
     )
@@ -2665,6 +2799,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
             relations = [ended if r.id == rid else r for r in relations]
 
     preferences = []
+    removed: list[dict[str, Any]] = []
     for rw in (r for r in rec.rewrites if r.kind == "preference"):
         original, rewritten = PreferenceInput.model_validate(rw.original), PreferenceInput.model_validate(rw.rewritten)
         subject = await end(original.subject_entity, rewritten.subject_entity)
@@ -2679,6 +2814,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
             if _backed_elsewhere(rw, rec, siblings):
                 handed.add((rw.kind, rw.id))
             else:
+                removed.append(await runner.get_current_edge(ns, rw.id))
                 await runner.delete_edges(ns, rw.id)
         back = PreferenceInput(
             id=original.id,
@@ -2694,6 +2830,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         pref = await _ops.upsert_preference(runner, ns, back, default_event_time=None, created_at=at, settle=False)
         preferences.append(pref)
         moved.append((rw, _moved_to(rw, pref.id, _dump(back), existed)))
+    await _ops.reinstate_stances(runner, ns, removed)
 
     decisions = []
     decision_rws = [r for r in rec.rewrites if r.kind == "decision"]
@@ -2747,8 +2884,9 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
                 handed.add((rw.kind, rw.id))
             else:
                 await _ops._delete_trace_quietly(runner, ns, rw.id)
+        later = rewritten.alternative_entities
         alternatives = [
-            await end(o, r) for o, r in zip(original.alternative_entities, rewritten.alternative_entities, strict=True)
+            await end(o, later[i] if i < len(later) else None) for i, o in enumerate(original.alternative_entities)
         ]
         if current is not None and not rw.existed and current.alternative_entities != rewritten.alternative_entities:
             alternatives = list(current.alternative_entities)

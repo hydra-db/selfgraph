@@ -127,6 +127,34 @@ def test_replace_source_brings_back_a_preference_the_text_states_again():
     assert run(g.decisions.get(first.decisions[0].id)).status == "active"
 
 
+@pytest.mark.parametrize("removed", [False, True])
+def test_a_decision_its_source_reversed_comes_back_when_the_text_states_it_again_unlike_a_hand_reversal(removed):
+    g = fresh_graph(f"replace-decision-back-{removed}")
+    stated = {**MEMORY, "decisions": [{"title": "Use Stripe", "outcome_entity": "tool:stripe"}]}
+    [dec] = run(g.insert.text("Use Stripe.", source_id="note", facts=stated)).decisions
+    if removed:
+        run(g.insert.sync({"note": ""}))
+    else:
+        run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
+    assert run(g.decisions.get(dec.id)).status == "reversed"
+    run(g.insert.text("Use Stripe.", source_id="note", replace_source=True, facts=stated))
+    assert run(g.decisions.get(dec.id)).status == "completed"
+    run(g.decisions.update(dec.id, status="reversed"))
+    run(g.insert.text("Use Stripe. Fees are low.", source_id="note", replace_source=True, facts=stated))
+    assert run(g.decisions.get(dec.id)).status == "reversed"
+
+
+def test_a_reversal_the_replacing_text_states_stays_when_a_later_version_gives_no_status():
+    g = fresh_graph("replace-decision-text-reversed")
+    stated = {**MEMORY, "decisions": [{"title": "Use Stripe", "outcome_entity": "tool:stripe"}]}
+    [dec] = run(g.insert.text("Use Stripe.", source_id="note", facts=stated)).decisions
+    reversed_ = {**MEMORY, "decisions": [{**stated["decisions"][0], "status": "reversed"}]}
+    run(g.insert.text("Stripe was dropped.", source_id="note", replace_source=True, facts=reversed_))
+    assert run(g.decisions.get(dec.id)).status == "reversed"
+    run(g.insert.text("Use Stripe, dropped.", source_id="note", replace_source=True, facts=stated))
+    assert run(g.decisions.get(dec.id)).status == "reversed"
+
+
 @pytest.mark.parametrize("unmerge", [False, True])
 def test_replace_source_retires_preferences_and_decisions_an_entity_merge_moved(unmerge):
     g = fresh_graph(f"replace-memory-merge-{unmerge}")
@@ -212,6 +240,21 @@ def test_a_source_that_drops_a_hand_written_preference_or_decision_leaves_it_cur
     assert second.warnings == []
     assert run(g.preferences.get(pref.id)).is_current
     assert run(g.decisions.get(dec.id)).status == "active"
+
+
+def test_a_preference_written_by_hand_after_a_source_retired_it_outlives_the_source():
+    stated = {"entities": MEMORY["entities"], "preferences": MEMORY["preferences"]}
+    for by_hand in (True, False):
+        g = fresh_graph(f"replace-memory-rewritten-{by_hand}")
+        [pref] = run(g.insert.text("Ann avoids mocks.", source_id="note", facts=stated)).preferences
+        run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
+        if by_hand:
+            run(g.preferences.create("person:ann-lee", "practice", "practice:mocks", stance="disinterest"))
+        run(g.insert.text("Ann avoids mocks.", source_id="note", replace_source=True, facts=stated))
+        last = run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
+        retired = f"preference {pref.id} was retired: only older versions of source note stated it"
+        assert (retired in [w.message for w in last.warnings]) is not by_hand
+        assert (run(g.preferences.get(pref.id)) is not None) is by_hand
 
 
 @pytest.mark.parametrize("removed", [True, False])

@@ -1,7 +1,7 @@
 import data from "../../../src/selfgraph/code/languages.json";
 import type { Entity } from "../models.js";
 
-export interface GrammarSpec {
+interface GrammarSpec {
   pypi: string;
   module: string;
   function: string;
@@ -41,7 +41,7 @@ export interface CallSpec {
   prefix?: string[];
 }
 
-export interface ImportStep {
+interface ImportStep {
   field?: string;
   types?: string[];
   fieldless?: boolean;
@@ -54,7 +54,7 @@ export interface ImportRule {
   rest?: boolean;
 }
 
-export interface RequireSpec {
+interface RequireSpec {
   callees: Record<string, boolean>;
   argument: string;
   types: string[];

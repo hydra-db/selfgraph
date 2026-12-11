@@ -86,7 +86,8 @@ print(result.source_diff)  # kept, added, and retired relation ids
   never deleted; one left with no facts shows up in
   [readiness](trust.md#readiness) as `orphan_entity`. When all its evidence is
   from replaced versions and no current relation names it, `search` and
-  `retrieve` no longer seed from it (see [seeding](retrieval.md#seeding-tiers)).
+  `retrieve` no longer seed from it (see [seeding](retrieval.md#seeding-tiers))
+  and `entities.find` no longer returns it.
 - A retired relation the new text states again comes back as its next
   revision, under `contradiction="supersede"` too. There, a relation the new
   text states that a retired relation had displaced at a `max_count` endpoint
@@ -106,14 +107,17 @@ print(result.source_diff)  # kept, added, and retired relation ids
   `completed`. Each adds a `fact_retired_by_source` warning. One with evidence
   from another current source stays as it is, and one written without a source
   (by `preferences.create`, `decisions.create`, or an insert with no
-  `source_id`) is never touched, even after a source states it too. A
+  `source_id`) is never touched, even after a source states it too. That
+  holds for a preference written by hand again after a source retired it. A
   preference whose opposite stance had superseded it comes back as current
   when that stance is retired this way and a current source or a hand write
   still states it. A hand edit, such as `preferences.update` or
   `decisions.update`, records no evidence, so it does not keep one a source
   stated. A retired preference the new text states again is current again. A
-  reversed decision the new text states again keeps `reversed` unless it gives
-  a `status`.
+  decision its sources reversed this way that the new text states again is
+  `completed` again, or takes the `status` the text gives, so reverting a note
+  restores it. A decision last reversed by hand keeps `reversed` unless the
+  text gives a `status`.
 
 `replace_source` needs a `source_id`.
 
@@ -174,7 +178,13 @@ Each source gets one status:
   extracted, and `remove_missing` does not retire it.
 - A version is incomplete when a chunk's extraction call failed or an item
   extracted from it was dropped, as an `extraction_partial_failure` warning with
-  a `chunk_id` reports. An incomplete version retires nothing. The next sync
+  a `chunk_id` reports. When an extraction call failed, the version retires
+  nothing. When items were only dropped, the version keeps each fact that
+  touches an entity a dropped relation, preference, or decision named (matched
+  by canonical name or alias; a decision names its actor, its outcome, and the
+  endpoints of its steps) and retires the rest as usual, so a line deleted
+  from the note is retired even while another line keeps a dropped item. A
+  dropped item none of whose names resolved keeps every fact. The next sync
   extracts the whole text again, so the failed chunks are retried, and a run
   with no failed chunk or dropped item marks the version complete.
 - Sources run one at a time in source id order, each in its own transaction. If

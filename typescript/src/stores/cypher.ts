@@ -29,17 +29,30 @@ const SHOW_CONSTRAINTS = ["SHOW CONSTRAINTS", "SHOW CONSTRAINT INFO"];
 const SYNTAX_MARKERS = ["syntaxerror", "parsing error"];
 const HYDRADB_HINT = "; if this is a HydraDB server use store 'hydradb'";
 const CONFLICT_MARKERS = ["constraintvalidationfailed", "unique constraint violation"];
+const OWN_KEY_MARKERS = ["(id, ns)", "(ns, id)"];
 
 /**
- * Report whether a lowercased Cypher error is a retryable race. A uniqueness violation surfaces only after a managed write has passed its pre-existence check, so it is a lost race; a syntax error is never retried, even when Memgraph's message lists CONSTRAINT and UNIQUE among the keywords it expected.
+ * Report whether a lowercased uniqueness violation is on SelfGraph's own (id, ns) key in Neo4j or Memgraph words.
+ *
+ * @param lowered (string): the lowercased error code and message.
+ * @return (boolean): true when the violated constraint is the (id, ns) key.
+ */
+function ownKeyConflict(lowered: string): boolean {
+  return (
+    OWN_KEY_MARKERS.some((k) => lowered.includes(k)) || (lowered.includes("`id` = ") && lowered.includes("`ns` = "))
+  );
+}
+
+/**
+ * Report whether a lowercased Cypher error is a retryable race. A violation of SelfGraph's own (id, ns) key surfaces only after a managed write has passed its pre-existence check, so it is a lost race; any other constraint, such as one the user added, fails the same way on every attempt, so it is not retried, and neither is a syntax error that lists CONSTRAINT and UNIQUE as expected keywords.
  *
  * @param lowered (string): the lowercased error code and message.
  * @return (boolean): true when the error is a lost race or a transient conflict.
  */
-function cypherTransient(lowered: string): boolean {
+export function cypherTransient(lowered: string): boolean {
   if (SYNTAX_MARKERS.some((k) => lowered.includes(k))) return false;
+  if (CONFLICT_MARKERS.some((k) => lowered.includes(k))) return ownKeyConflict(lowered);
   return (
-    CONFLICT_MARKERS.some((k) => lowered.includes(k)) ||
     (lowered.includes("constraint") && lowered.includes("already exists")) ||
     ["transient", "serializ", "conflicting transactions", "cannot get"].some((k) => lowered.includes(k))
   );

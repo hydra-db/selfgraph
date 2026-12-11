@@ -6,7 +6,7 @@ import {
   TransientError,
   ValidationError,
 } from "./errors.js";
-import { activeStores, activeWriteWarnings } from "./internal/execution.js";
+import { activeStores, activeWriteWarnings, warnSchema } from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
 import { log } from "./internal/log.js";
 import { deepEqual, pyRepr } from "./internal/py.js";
@@ -32,7 +32,6 @@ import {
   requireContradictionMode,
   requireSchemaForMode,
   type SchemaMode,
-  warnSchema,
 } from "./schema.js";
 import { clamp, type Level, type RerankTier, requireTier, type SeedTier } from "./tiers.js";
 

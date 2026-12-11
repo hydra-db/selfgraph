@@ -19,8 +19,8 @@ export const L_EDGE_KEY = "EdgeKey";
 export const L_WRITE_GENERATION = "WriteGeneration";
 
 export const R_HAS_PROFILE = "HAS_PROFILE";
-export const R_PREFERS = "PREFERS";
-export const R_AVOIDS = "AVOIDS";
+const R_PREFERS = "PREFERS";
+const R_AVOIDS = "AVOIDS";
 export const R_MADE_DECISION = "MADE_DECISION";
 export const R_HAS_STEP = "HAS_STEP";
 export const R_FROM = "FROM";

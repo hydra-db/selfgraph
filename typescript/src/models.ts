@@ -70,7 +70,7 @@ export type DateTimeInput = z.input<typeof DateTimeInput>;
 
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullish().transform((v) => v ?? null);
 export const optString = nullable(z.string());
-export const optNumber = nullable(z.number());
+const optNumber = nullable(z.number());
 export const optInt = nullable(z.number().int());
 const optDate = nullable(DateTimeInput);
 const props = <V extends z.ZodType<JsonValue>>(label: string, values?: V) =>
@@ -702,7 +702,7 @@ export function conflictingPrefix(provider: string, model: string, baseUrl: stri
  * @param model (string): the configured model.
  * @param baseUrl (string | null | undefined): the configured base URL.
  */
-export function requireMatchingPrefix(provider: string, model: string, baseUrl: string | null | undefined): void {
+function requireMatchingPrefix(provider: string, model: string, baseUrl: string | null | undefined): void {
   const prefix = conflictingPrefix(provider, model, baseUrl);
   if (prefix !== null) {
     throw new ValidationError(`provider ${pyRepr(provider)} conflicts with model prefix ${pyRepr(prefix)}`, {
@@ -837,7 +837,7 @@ export type CitationEvidence =
 
 type CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "kind" | "id">>;
 
-export type ContextLabel = "certified" | "via_hub";
+export type ContextLabel = "certified" | "via_hub" | "reversed";
 
 export interface ContextRecord {
   kind: ContextEvidence["kind"];

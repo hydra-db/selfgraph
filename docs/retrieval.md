@@ -64,9 +64,9 @@ emits `[]`. A custom renderer receives the prompt's records and is not trimmed.
 
 The SDKs also accept a synchronous function that takes `ContextData` with
 `subgraph` and `records` and returns a string. The `labels` array on a record
-can contain `certified` or `via_hub`. These labels come from
-[certification](trust.md#certification) and [hub detection](trust.md#hubs),
-respectively. Treat the record text as retrieved data. Custom renderers are
+can contain `certified`, `via_hub`, or `reversed`. These labels come from
+[certification](trust.md#certification), [hub detection](trust.md#hubs), and a
+decision's `status`, respectively. Treat the record text as retrieved data. Custom renderers are
 responsible for escaping that text for their destination.
 
 ```python
@@ -88,7 +88,8 @@ Every source passage line, including blank lines, starts with `SOURCE | `.
 A passage from text inserted with [`chunking="markdown"`](inserting.md#markdown)
 starts with one `SOURCE | [section: Guide > Install]` line naming its heading path.
 Every graph record starts with `GRAPH`, optionally followed by `[certified]`
-and `(via hub)` in that order, then ` | ` and the record's content:
+and `(via hub)` in that order, or `[reversed]` for a reversed decision, then
+` | ` and the record's content:
 
 ```text
 SOURCE | GRAPH [certified] | Ann -[CEO_OF]-> Acme
@@ -100,10 +101,11 @@ GRAPH | Ann [Person] (aka Annie) {title=CTO}
 
 An entity record names the entity and its type, then its aliases after `aka`
 and its properties in braces, as a relation record shows its properties.
-A decision record reads `Decision: <title>`, then `status reversed` when the
-decision was reversed, its outcome, alternatives, and rationale, separated by
-`; `, as in `GRAPH | Decision: Pick the database; status reversed; outcome MySQL`.
-An `active` or `completed` decision shows no status. A reversed decision stays
+A decision record reads `Decision: <title>`, then its outcome, alternatives, and
+rationale, separated by `; `. A reversed decision carries the `[reversed]` header
+mark, as in `GRAPH [reversed] | Decision: Pick the database; outcome MySQL`, so a
+title that contains `status reversed` cannot pass for one. An `active` or
+`completed` decision shows no status. A reversed decision stays
 in the context so an agent can see what was dropped, and every format renders
 the same text. Each part appears only when present and counts toward
 `budget_tokens`.
@@ -273,6 +275,8 @@ nothing to add and reports `bm25`.
 Every tier leaves out an entity whose evidence all comes from replaced source
 versions and that no current relation names, such as a function of a deleted
 file. An entity with no evidence, such as one created by hand, still seeds.
+The check runs on the best ranked entities first and widens only until `k`
+remain, so its cost follows `k`, not the number of matching entities.
 Reading `as_of` a time keeps such entities, and `entity_ids` seeds whatever it
 names.
 
@@ -556,7 +560,7 @@ From the CLI, run `selfgraph neighbors ID` and `selfgraph path FROM TO`, with
 ## Raw Cypher
 
 For queries the typed API does not cover, run Cypher directly. This counts the
-entities in the graph's namespace on Kuzu, the default store, and prints
+entities in the graph's namespace on an in-memory Kuzu store, and prints
 `[{'n': 1}]`:
 
 ```python
@@ -713,7 +717,10 @@ now; naive times mean UTC. Both also take [relative times](inserting.md#relative
 read against one now, so `graph.diff("7d", "1d")` covers exactly six days.
 Each write in one process is stamped at least a microsecond after the one before,
 even within one clock tick, so a write made after a diff returns falls after that
-diff's `until`, and passing `until` as the next `since` finds it.
+diff's `until`, and passing `until` as the next `since` finds it. A write also falls
+after any time read from the clock before it: in TypeScript, where `Date` keeps
+only milliseconds, a write is stamped past the start of its millisecond, so a
+`Date` taken just before a write and passed as `since` still lists it.
 
 | List | Holds | In the window when |
 |------|-------|--------------------|

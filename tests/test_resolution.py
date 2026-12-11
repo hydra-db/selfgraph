@@ -224,6 +224,14 @@ def test_484_fuzzy_keeps_plus_and_sharp_names_apart():
     assert _ids(g) == ["language:c", "language:c-plus-plus", "language:c-sharp"]
 
 
+def test_fuzzy_keeps_regnal_numbers_apart():
+    g = fresh_graph("res", resolver="fuzzy")
+    names = ("Henry VII", "Henry VIII", "Louis XV", "Louis XVI", "Pope Pius XI", "Pope Pius XII")
+    res = run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in names]}))
+    assert res.merges == []
+    assert len(_ids(g)) == len(names)
+
+
 def test_fuzzy_keeps_leading_dot_names_apart():
     assert name_similarity(".NET", "NET") < 0.92
     assert distinct_names(".NET", "NET")
@@ -573,6 +581,24 @@ def test_unmerge_restores_a_kept_decision_and_preference_without_the_deleted_ref
     assert (pref.subject_entity, pref.value_entity, pref.about_entity) == (BOB_ID, ADA, None)
     [dec] = out.decisions
     assert (dec.actor_entity, dec.alternative_entities) == (BOB_ID, [ADA])
+
+
+def test_unmerge_brings_back_the_survivor_preference_the_merge_superseded():
+    g = fresh_graph("res", resolver="default")
+    hammer = entity_id("Tool", "Hammer")
+    _seed(g, ROBERT, {"type": "Tool", "name": "Hammer"})
+    kept = run(g.preferences.create(ROBERT_ID, "tool", hammer))
+    pref = {"subject_entity": BOB_ID, "stance": "disinterest", "key": "tool", "value_entity": hammer}
+    res = run(g.insert.facts({"entities": [BOB], "preferences": [pref]}))
+    assert "preference_superseded" in [w.code for w in res.warnings]
+    assert run(g.preferences.get(kept.id)) is None
+
+    run(g.entities.unmerge(res.merges[0].id))
+
+    back = run(g.preferences.get(kept.id))
+    assert (back.revision, back.is_current, back.invalidated_by) == (kept.revision, True, None)
+    current = sorted((p.subject_entity, p.stance) for p in run(g.preferences.list(limit=100)).items)
+    assert current == [(BOB_ID, "disinterest"), (ROBERT_ID, "preference")]
 
 
 def test_unmerge_restores_a_retired_merge_relation_without_superseding():
@@ -1069,6 +1095,10 @@ def test_settings_read_the_resolver_from_the_environment(monkeypatch):
         ("Bobby Tables Jr", "Bobby Tables", (), True),
         ("Bobby Tables Sr.", "Bobby Tables Jr.", (), True),
         ("Henry Ford II", "Henry Ford III", (), True),
+        ("Henry VII", "Henry VIII", (), True),
+        ("Louis XV", "Louis XVI", (), True),
+        ("Henry V", "Henry VI", (), True),
+        ("Henry VIII", "henry viii", (), False),
         ("Bobby Tables Jr.", "bobby tables jr", (), False),
         ("C", "C++", (0.5,), True),
         ("C", "C#", (0.5,), True),
@@ -1082,6 +1112,24 @@ def test_settings_read_the_resolver_from_the_environment(monkeypatch):
 )
 def test_distinct_names(a, b, args, distinct):
     assert distinct_names(a, b, *args) is distinct
+
+
+def test_fuzzy_shortlist_does_not_score_every_numbered_pair(monkeypatch):
+    import selfgraph.resolution as resolution
+
+    calls = 0
+    real = resolution.distinct_names
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(resolution, "distinct_names", counted)
+    g = fresh_graph("res", resolver="fuzzy")
+    names = [f"Employee {i}" for i in range(60)]
+    run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in names]}))
+    assert calls < 60 * 5
 
 
 def test_fuzzy_mode_keeps_distinct_names_apart():

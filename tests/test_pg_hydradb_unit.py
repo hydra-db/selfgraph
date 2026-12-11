@@ -8,6 +8,13 @@ from selfgraph.stores.pg_hydradb import PgHydraDBStore, _id_key, _kind_type, _re
 URI = "postgresql://reader:secret@127.0.0.1:1/app"
 
 
+def test_a_seed_limit_below_one_is_refused_with_its_field():
+    for limit in (0, -1, 1.5, True, "5", None):
+        with pytest.raises(ValidationError, match="seed_limit must be an integer >= 1") as caught:
+            PgHydraDBStore(URI, graph="work", seed_limit=limit)
+        assert caught.value.field == "seed_limit"
+
+
 def test_a_pool_size_below_one_is_refused_with_its_field():
     for size in (0, -1, 1.5, True, "4"):
         with pytest.raises(ValidationError, match="pool_size must be an integer >= 1") as caught:

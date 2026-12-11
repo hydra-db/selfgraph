@@ -7,6 +7,8 @@ import { parseIso, toIso } from "./internal/time.js";
 const FORMAT = new RegExp(`[${FORMAT_CLASS}]`, "gu");
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ids and quotes must not hold control characters
 const CONTROL = /[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: free text keeps tabs and line breaks only
+const LINE_CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]/u;
 
 export const MAX_JSON_DEPTH = 64;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -46,10 +48,11 @@ export function isUnstorable(text: string): boolean {
  * Report whether text holds a C0/C1 control character, DEL, or an unpaired surrogate.
  *
  * @param text (string): the text to inspect.
+ * @param lines (boolean): allow tabs, line feeds, and carriage returns, as free text holds.
  * @return (boolean): true when a control or surrogate character is present.
  */
-export function hasControl(text: string): boolean {
-  return CONTROL.test(text);
+export function hasControl(text: string, lines = false): boolean {
+  return (lines ? LINE_CONTROL : CONTROL).test(text);
 }
 
 /**
@@ -338,11 +341,12 @@ export function requireUnit(label: string, value: unknown, finite = false): void
  *
  * @param field (string): the field name for the error message.
  * @param value (unknown): the value.
+ * @param lines (boolean): allow tabs and line breaks, for free text such as a rationale.
  */
-export function requireOptionalText(field: string, value: unknown): void {
+export function requireOptionalText(field: string, value: unknown, lines = false): void {
   if (value === null || value === undefined) return;
   if (typeof value !== "string") throw new ValidationError(`${field} must be a string or null, got ${typeName(value)}`);
-  requireNoControl(field, value);
+  if (hasControl(value, lines)) throw new ValidationError(`${field} cannot contain control or surrogate characters`);
 }
 
 /**

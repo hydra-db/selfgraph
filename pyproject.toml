@@ -74,10 +74,24 @@ target-version = "py310"
 extend-exclude = ["docs", "tests/fixtures/code", "tests/fixtures/code-resolve", "tests/fixtures/code-endpoints"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "BLE"]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "C90", "SIM", "BLE"]
 ignore = ["B008", "SIM105"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 25
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E501"]
 "conftest.py" = ["E501", "BLE001"]
 "typescript/test/**" = ["E501"]
+"typescript/test/conformance/py_side.py" = ["C901"]
+"src/selfgraph/_ops.py" = ["C901"]
+"src/selfgraph/code/_parse.py" = ["C901"]
+"src/selfgraph/extraction/extractor.py" = ["C901"]
+"src/selfgraph/resolution.py" = ["C901"]
+"src/selfgraph/schema.py" = ["C901"]
+
+[tool.pyright]
+include = ["src/selfgraph"]
+typeCheckingMode = "basic"
+pythonVersion = "3.10"

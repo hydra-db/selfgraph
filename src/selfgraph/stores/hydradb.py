@@ -4,15 +4,16 @@ import asyncio
 import hashlib
 import json
 import re
+import secrets
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from typing import Any
 
 from .._ops import _batches
 from .._serde import L_ENTITY, L_EVIDENCE, L_MERGE, decode_entity
-from ..errors import OTHER_ENGINE_HINT, TOKEN_HINT, SelfGraphError, StoreError
+from ..errors import OTHER_ENGINE_HINT, TOKEN_HINT, SelfGraphError, StoreError, TransientError
 from ..ids import quote_label, require_identifier
 from ..models import CypherResult
 from ..resolution import match_keys
@@ -48,6 +49,14 @@ _OTHER_ENGINE_HINT = f"; if this is Neo4j or Memgraph, {OTHER_ENGINE_HINT}"
 _NO_TOKEN = f"HydraDB needs a token: {TOKEN_HINT}"
 _LABEL_KEY = re.compile(r"[A-Za-z0-9_.-]+")
 _MIN_VERSION = (0, 5, 0)
+_WRITE_LEASE_MS = 10_000
+_WRITE_WAIT = 5.0
+_LEASE_READ = "MATCH (n:_SgWriteLock {id: $id}) RETURN n.fence AS fence, n.holder AS holder"
+_LEASE_WRITE = (
+    "UNWIND $rows AS row MERGE (n {id: row.id}) SET n:_SgWriteLock, n.fence = row.fence, n.holder = row.holder, "
+    "n.__hydradb_update_if_newer_by = row.fence"
+)
+_WRITES = re.compile(r"\b(?:CREATE|MERGE|SET|DELETE|REMOVE)\b")
 _SERVER_VERSION = re.compile(
     r"(?:^| )SlateDBGraph/(([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$"
 )
@@ -308,7 +317,11 @@ def _engine_label(label: str | None) -> str | None:
     return label if label is not None and _LABEL_KEY.fullmatch(label) else None
 
 
+_LEASE_ID = _sk("", "selfgraph:write-lock")
+
+
 class HydraDBStore(AutoCommitStore):
+    isolates_processes = True
     parallel_reads = 4
     query_labels = (_EDGE,)
     relation_edge = _EDGE
@@ -332,6 +345,9 @@ class HydraDBStore(AutoCommitStore):
         self._pending_nodes: set[tuple[str, int]] = set()
         self._failure: BaseException | None = None
         self._draining = asyncio.Lock()
+        self._lease_seen: tuple[tuple[int, str], float] | None = None
+        self._lease_lost = False
+        self._lease_until: float | None = None
 
     def _session(self):
         self._require_open()
@@ -363,6 +379,12 @@ class HydraDBStore(AutoCommitStore):
         @param params (Mapping[str, Any] | None): its parameters.
         @return (CypherResult): the rows.
         """
+        expired = self._lease_until is not None and asyncio.get_running_loop().time() >= self._lease_until
+        if (self._lease_lost or expired) and query is not _LEASE_WRITE and _WRITES.search(query):
+            raise TransientError(
+                f"HydraDB database {self._database} write lease was taken over by another writer",
+                code="write_conflict",
+            )
         async with self._session() as session:
             try:
                 result = await session.run(query, dict(params or {}))
@@ -458,6 +480,109 @@ class HydraDBStore(AutoCommitStore):
                         if isinstance(res, BaseException):
                             self._failure = self._failure or res
                             raise res
+
+    async def _lease(self) -> dict | None:
+        """Read the database's write lease.
+
+        @return (dict | None): its fence and holder, or None before any writer took it.
+        """
+        rows = (await self._exec(_LEASE_READ, {"id": _LEASE_ID})).rows
+        return rows[0] if rows else None
+
+    async def _set_lease(self, fence: int, holder: str) -> bool:
+        """Write the lease when fence is newer than the stored one, which HydraDB checks and writes atomically.
+
+        @param fence (int): the stored fence plus one, so only one of several writers that read the same lease wins.
+        @param holder (str): the new holder's token, or "" to free the lease.
+        @return (bool): whether the write won, so holder now holds the lease at fence.
+        """
+        await self._exec(_LEASE_WRITE, {"rows": [{"id": _LEASE_ID, "fence": fence, "holder": holder}]})
+        lease = await self._lease()
+        return lease is not None and lease["fence"] == fence and lease["holder"] == holder
+
+    async def _pass_lease(self, token: str, holder: str) -> bool:
+        """Renew or free the lease this write holds, unless another writer has taken it over.
+
+        @param token (str): this write's token.
+        @param holder (str): the holder to pass it to, token to renew or "" to free it.
+        @return (bool): whether the lease was passed on.
+        """
+        lease = await self._lease()
+        if lease is None or lease["holder"] != token:
+            return False
+        return await self._set_lease(lease["fence"] + 1, holder)
+
+    def _lease_free(self, lease: dict | None, now: float) -> bool:
+        """Whether a writer may take the lease: nobody holds it, or its holder has not renewed it for a lease term.
+
+        Each renewal bumps the fence, so an unchanged fence and holder for a whole term on this store's own monotonic
+        clock means the holder died, whatever the writers' wall clocks say.
+
+        @param lease (dict | None): the lease as read.
+        @param now (float): this store's monotonic clock in seconds.
+        @return (bool): whether the lease is free or dead.
+        """
+        if lease is None or not lease["holder"]:
+            return True
+        seen = (lease["fence"], lease["holder"])
+        if self._lease_seen is None or self._lease_seen[0] != seen:
+            self._lease_seen = (seen, now)
+            return False
+        return now - self._lease_seen[1] >= _WRITE_LEASE_MS / 1000
+
+    @asynccontextmanager
+    async def _hold_writers(self) -> AsyncIterator[None]:
+        """Hold the database's write lease for one write, so writers in other processes or stores wait their turn.
+
+        @return (AsyncIterator[None]): held, and renewed, until the write finishes.
+        """
+        token, loop = secrets.token_hex(16), asyncio.get_running_loop()
+        deadline = loop.time() + _WRITE_WAIT
+        self._lease_lost = False
+        while True:
+            started = loop.time()
+            lease = await self._lease()
+            if self._lease_free(lease, loop.time()) and await self._set_lease(
+                (lease["fence"] if lease else 0) + 1, token
+            ):
+                break
+            if loop.time() >= deadline:
+                raise TransientError(
+                    f"HydraDB database {self._database} is locked by another writer", code="write_conflict"
+                )
+            await asyncio.sleep(0.02)
+        self._lease_seen = None
+        self._lease_until = started + _WRITE_LEASE_MS / 1000
+        done = asyncio.Event()
+        renew = asyncio.create_task(self._renew_lease(token, done))
+        try:
+            yield
+        finally:
+            done.set()
+            with suppress(Exception):
+                await renew
+            with suppress(Exception):
+                await self._pass_lease(token, "")
+            self._lease_lost = False
+            self._lease_until = None
+
+    async def _renew_lease(self, token: str, done: asyncio.Event) -> None:
+        """Bump the write lease's fence while this write runs, so waiters see its holder is alive.
+
+        @param token (str): this write's token.
+        @param done (asyncio.Event): set when the write finishes.
+        @return (None): nothing; returns once done is set, or once the lease was lost, which stops later writes.
+        """
+        while True:
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(done.wait(), _WRITE_LEASE_MS / 3000)
+                return
+            started = asyncio.get_running_loop().time()
+            with suppress(StoreError):
+                if not await self._pass_lease(token, token):
+                    self._lease_lost = True
+                    return
+                self._lease_until = started + _WRITE_LEASE_MS / 1000
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[HydraDBStore]:

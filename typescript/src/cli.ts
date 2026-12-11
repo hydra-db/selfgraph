@@ -19,7 +19,8 @@ import { Command as CommanderCommand, CommanderError, Option as CommanderOption 
 import { CHUNKINGS, type Chunking } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { SelfGraph } from "./client.js";
-import { SKIPPED_NAMES } from "./code/files.js";
+import { ignoreRules, SKIPPED_RULES } from "./code/files.js";
+import { ignored, parseRules, type Rule } from "./code/ignore.js";
 import { inside, remoteName } from "./code/remote.js";
 import { CONTEXT_FORMATS, type ContextFormat } from "./context.js";
 import { DIAGRAM_FORMATS, type DiagramFormat, neighborsDot, neighborsMermaid } from "./diagram.js";
@@ -30,8 +31,8 @@ import {
   AGENTS,
   applyChanges,
   applyHooks,
-  HOOK_COMMAND,
   HYDRADB_INSTALL_WARNING,
+  hookCommand,
   installLlm,
   llmServerArgs,
   planHooks,
@@ -89,6 +90,8 @@ import {
   globPattern,
   ignoredSettings,
   maintain,
+  misspeltEnv,
+  misspeltEnvText,
   namespaceListing,
   parseJson,
   readJson,
@@ -861,21 +864,29 @@ function codeOptions(o: CodeFlags) {
 }
 
 /**
- * The mtime and size of every file under the roots, outside hidden and dependency folders.
+ * The mtime and size of every file under the roots, outside hidden folders and folders the ignore rules skip.
  *
  * @param roots (string[]): the root directories.
+ * @param patterns (string[]): extra ignore patterns, applied at each root after its ignore files.
  * @return (Map<string, string>): each file's path and its mtime and size.
  */
-function codeStamps(roots: string[]): Map<string, string> {
+export function codeStamps(roots: string[], patterns: string[]): Map<string, string> {
   const found = new Map<string, string>();
-  const pending = [...roots];
+  const extra = parseRules(patterns.join("\n"), "");
+  const pending: [string, string, Rule[]][] = roots.map((root) => [root, "", [...SKIPPED_RULES]]);
   while (pending.length) {
-    const directory = pending.pop()!;
+    const [directory, rel, rules] = pending.pop()!;
     try {
-      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const entries = readdirSync(directory, { withFileTypes: true });
+      const names = entries.map((entry) => entry.name);
+      const local = [...rules, ...ignoreRules(directory, rel, names)[0]];
+      for (const entry of entries) {
         const path = join(directory, entry.name);
+        const child = rel ? `${rel}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
-          if (!entry.name.startsWith(".") && !SKIPPED_NAMES.has(entry.name)) pending.push(path);
+          if (!entry.name.startsWith(".") && !ignored([...local, ...extra], child, true)) {
+            pending.push([path, child, local]);
+          }
         } else if (entry.isFile()) {
           const info = statSync(path, { bigint: true });
           found.set(path, `${info.mtimeNs}:${info.size}`);
@@ -898,7 +909,7 @@ export async function* watchCode(graph: SelfGraph, directories: string[], o: Cod
   const seconds = o.watch === true || o.watch === undefined ? 2 : o.watch;
   let seen: Map<string, string> | null = null;
   for (;;) {
-    const found = codeStamps(directories);
+    const found = codeStamps(directories, o.ignore);
     if (seen === null || seen.size !== found.size || [...found].some(([path, stamp]) => seen!.get(path) !== stamp)) {
       for (const entry of inserted(await graph.code.index(directories, codeOptions(o))).files) {
         if (entry.status !== "unchanged") yield changedLine(entry.status, entry.path, entry.source_diff);
@@ -1542,6 +1553,15 @@ export function buildParser(): Command<[], GlobalOptions> {
         .argParser(choiceArg("--max-tier", LEVELS)),
     )
     .hook("preAction", (_program, action) => {
+      const misspelt = misspeltEnv(settingsOf(action).llm_api_key_env);
+      if (action.name() === "drop-namespace" && misspelt.length > 0) {
+        const [name, meant] = misspelt[0]!;
+        throw new ValidationError(`not dropping a namespace: ${misspeltEnvText(name, meant)}`, {
+          code: "invalid_setting",
+          field: meant.slice("SELFGRAPH_".length).toLowerCase(),
+        });
+      }
+      for (const [name, meant] of misspelt) process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
       if (action.name() !== "migrate") checkedSettings.set(action, checkSettings(settingsOf(action)));
     });
 
@@ -2263,7 +2283,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .action(async (directories: string[], o, cmd) => {
       const changes = planHooks(directories, {
         remove: o.remove === true,
-        command: HOOK_COMMAND,
+        command: hookCommand(process.argv[1] ?? ""),
         settings: givenSettings(cmd),
       });
       const lines = applyHooks(changes);

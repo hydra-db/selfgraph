@@ -149,3 +149,52 @@ def test_install_memory_names_only_tools_and_arguments_the_installed_server_serv
                         assert not is_error, (tools, bullet, body)
         finally:
             run(srv.configure())
+
+
+@needs_mcp
+def test_core_profile_refuses_contradiction_arguments_that_retire_other_writers_relations():
+    capped = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]}
+    acme = {"entities": PEOPLE, "relations": [WORKS_AT]}
+    globex = {
+        "entities": [{"id": "company:globex", "name": "Globex", "type": "Company"}],
+        "relations": [{**WORKS_AT, "to_entity": "company:globex"}],
+    }
+    stronger = "contradiction 'supersede' is stronger than the server's 'warn' and can retire relations other writers"
+    enforced = "schema sets a max_count that contradiction '{}' enforces by retiring relations other writers stated"
+    try:
+        with mcp_session(prefix="policy", tools=None):
+            server = srv.build_server()
+            assert _call(server, "insert_facts", {"facts": acme})[0] is False
+            for args, field, reason in [
+                ({"contradiction": "supersede", "schema": capped}, "contradiction", stronger + " stated"),
+                ({"contradiction": "llm"}, "contradiction", stronger.replace("supersede", "llm") + " stated"),
+            ]:
+                is_error, body = _call(server, "insert_facts", {"facts": globex, **args})
+                assert is_error and (body["code"], body["field"]) == ("profile_required", field)
+                assert body["error"] == reason + NEEDS.format("write", "core")
+            assert (
+                _call(server, "insert_facts", {"facts": globex, "contradiction": "off", "schema": capped})[0] is False
+            )
+            graph = run(srv._graph_handle())
+            assert all(r.invalidated_at is None for r in run(graph.relations.list(include_invalidated=True)).items)
+        with mcp_session(prefix="policy", tools=None, contradiction="supersede"):
+            server = srv.build_server()
+            assert _call(server, "insert_facts", {"facts": acme, "contradiction": "supersede"})[0] is False
+            is_error, body = _call(server, "insert_text", {"text": "x", "facts": globex, "schema": capped})
+            assert is_error and (body["code"], body["field"]) == ("profile_required", "schema")
+            assert body["error"] == enforced.format("supersede") + NEEDS.format("write", "core")
+            assert _call(server, "insert_facts", {"facts": globex, "schema": SCHEMA})[0] is False
+        with mcp_session(prefix="policy", tools="write"):
+            server = srv.build_server()
+            assert _call(server, "insert_facts", {"facts": acme})[0] is False
+            assert (
+                _call(server, "insert_facts", {"facts": globex, "contradiction": "supersede", "schema": capped})[0]
+                is False
+            )
+            graph = run(srv._graph_handle())
+            retired = [
+                r.to_entity for r in run(graph.relations.list(include_invalidated=True)).items if r.invalidated_at
+            ]
+            assert retired == ["company:acme"]
+    finally:
+        run(srv.configure())

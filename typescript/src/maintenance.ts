@@ -506,7 +506,7 @@ export async function referencedEntities(
  * @param before (Date): the cutoff.
  * @return (EdgeRow[]): the versions to remove, oldest first.
  */
-export function retiredVersions(edges: readonly EdgeRow[], before: Date): EdgeRow[] {
+function retiredVersions(edges: readonly EdgeRow[], before: Date): EdgeRow[] {
   const sorted = [...edges].sort((a, b) => ops.revisionOf(a) - ops.revisionOf(b));
   const newest = ops.relationOf(sorted[sorted.length - 1]!);
   const ended = newest.invalidated_known_at ?? newest.invalidated_at;
@@ -718,7 +718,7 @@ function movedRows(
  * @param rtype (string | null): the new relation type, or null to keep each one's type.
  * @return (Map<string, string>): each moved relation id to its new id.
  */
-export async function moveRelations(
+async function moveRelations(
   runner: GraphPrimitives,
   ns: string,
   edges: readonly EdgeRow[],
@@ -1099,7 +1099,7 @@ async function takenRelations(
  * @param merged (Iterable<string>): the entity ids a live merge record references.
  * @return (Set<string>): the referenced entity ids.
  */
-export function referenced(
+function referenced(
   relations: Relation[],
   preferences: Preference[],
   decisions: DecisionTrace[],

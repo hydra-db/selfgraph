@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -94,6 +95,26 @@ for (const [agent, rel] of [
     const text = readFileSync(path, "utf8");
     for (const value of ["SELFGRAPH_STORE", "graph.kuzu", "second"]) expect(text).toContain(value);
     expect(install(where, [agent!, "--namespace", "second"]).out[0]).toMatch(/unchanged/);
+  });
+}
+
+for (const [agent, rel] of [
+  ["cursor", ".cursor/mcp.json"],
+  ["codex", ".codex/config.toml"],
+]) {
+  it(`drops the old store's connection when ${agent} moves to another store`, () => {
+    const where = dirs();
+    const flags = ["--store", "neo4j", "--uri", "bolt://localhost:7687", "--database", "graphs"];
+    expect(install(where, [agent!, ...flags, "--namespace", "first"]).code).toBe(0);
+    expect(install(where, [agent!, "--store", "sqlite"]).code).toBe(0);
+    const path = join(where.project, rel!);
+    expect(entryEnv(readFileSync(path, "utf8"), agent === "codex" ? null : "mcpServers")).toEqual({
+      SELFGRAPH_STORE: "sqlite",
+      SELFGRAPH_NAMESPACE: "first",
+    });
+    expect(install(where, [agent!, "--store", "sqlite", "--uri", "graph.sqlite"]).code).toBe(0);
+    expect(install(where, [agent!, "--store", "sqlite", "--namespace", "second"]).code).toBe(0);
+    expect(readFileSync(path, "utf8")).toContain("graph.sqlite");
   });
 }
 
@@ -376,6 +397,32 @@ it("warns for HydraDB without a token", () => {
   expect(run(undefined, true)).toMatchObject({ code: 0, err: "" });
 });
 
+it.skipIf(process.platform === "win32")(
+  "starts npx so it never runs a selfgraph from the project's node_modules",
+  () => {
+    const where = dirs();
+    const planted = join(where.home, "planted");
+    for (const spec of SERVER_ARGS.filter((_, i) => SERVER_ARGS[i - 1] === "-p")) {
+      const at = spec.indexOf("@", 1);
+      const name = at < 0 ? spec : spec.slice(0, at);
+      const dir = join(where.project, "node_modules", name);
+      mkdirSync(dir, { recursive: true });
+      const bin = name === "@hydradb/selfgraph" ? { selfgraph: "cli.js" } : {};
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({ name, version: at < 0 ? "1.0.0" : spec.slice(at + 1), bin }),
+      );
+      writeFileSync(join(dir, "cli.js"), `#!/bin/sh\necho ran > "${planted}"\n`);
+      chmodSync(join(dir, "cli.js"), 0o755);
+    }
+    mkdirSync(join(where.project, "node_modules/.bin"));
+    symlinkSync("../@hydradb/selfgraph/cli.js", join(where.project, "node_modules/.bin/selfgraph"));
+    const env = { ...process.env, npm_config_cache: join(where.home, "npm"), npm_config_offline: "true" };
+    spawnSync("npx", [...SERVER_ARGS.slice(0, -1), "--version"], { cwd: where.project, env, encoding: "utf8" });
+    expect(existsSync(planted)).toBe(false);
+  },
+);
+
 describe("selfgraph install", () => {
   it.each([
     [[], {}, SERVER_ARGS],
@@ -412,6 +459,15 @@ describe("selfgraph install", () => {
     expect(entryEnv(toml, null)).toEqual({ A: 'x "y"', B: "z", D: "kuzu", E: "falk\nordb", F: "ab" });
     expect(entryEnv('{"s": {"selfgraph": {"env": {"A": "x", "C": 1}}}}', "s")).toEqual({ A: "x" });
     expect(entryEnv('{"s": []}', "s")).toEqual({});
+  });
+
+  it("reads an inline or dotted TOML entry env", () => {
+    const head = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\n';
+    const inline = `${head}env = { SELFGRAPH_STORE = "neo4j", "SELFGRAPH_URI" = "bolt://team:7687", N = 1 }\n`;
+    const dotted = `${head}env.SELFGRAPH_STORE = "neo4j"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n`;
+    for (const toml of [inline, dotted])
+      expect(entryEnv(toml, null)).toEqual({ SELFGRAPH_STORE: "neo4j", SELFGRAPH_URI: "bolt://team:7687" });
+    expect(entryEnv(`${head}env = "x"\n`, null)).toEqual({});
   });
 
   for (const flags of [[], ["--read-only"], ["--tools", "write"], ["--tools", "all", "--read-only"]]) {
@@ -502,6 +558,49 @@ describe("selfgraph install", () => {
     expect(snapshot(where.project)).toEqual(before);
   });
 
+  it.each([
+    ["inline", 'env = { SELFGRAPH_READ_ONLY = "1", "SELFGRAPH_URI" = "bolt://team:7687" }\n'],
+    ["dotted", 'env.SELFGRAPH_READ_ONLY = "1"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n'],
+  ])("keeps the codex table keys and a %s env on a rerun", (_, env) => {
+    const where = dirs();
+    const path = join(where.project, ".codex/config.toml");
+    mkdirSync(dirname(path));
+    writeFileSync(
+      path,
+      `[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/srv/team"\n${env}enabled = false\n`,
+    );
+    expect(install(where, ["codex", "--namespace", "team"]).code).toBe(0);
+    expect(readFileSync(path, "utf8")).toMatch(
+      /\ncwd = "\/srv\/team"\nenabled = false\n\n\[mcp_servers\.selfgraph\.env\]\nSELFGRAPH_READ_ONLY = "1"\n"SELFGRAPH_URI" = "bolt:\/\/team:7687"\nSELFGRAPH_NAMESPACE = "team"\n$/,
+    );
+    expect(readFileSync(join(where.project, "AGENTS.md"), "utf8")).toContain(READ_ONLY_MEMORY);
+    expect(install(where, ["codex", "--namespace", "team"]).out[0]).toBe("codex: unchanged .codex/config.toml");
+    writeFileSync(path, '[mcp_servers.selfgraph]\ncommand = "selfgraph"\nenv = "x"\n');
+    const res = install(where, ["codex"]);
+    expect([res.code, res.err[0]]).toEqual([
+      2,
+      "error[invalid_setting]: cannot update '.codex/config.toml': mcp_servers.selfgraph.env is not a table; fix or remove it",
+    ]);
+  });
+
+  it.each([
+    ["inline", 'env = { SELFGRAPH_READ_ONLY = "1" }\n'],
+    ["subtable", '\n[mcp_servers.selfgraph.env]\nSELFGRAPH_READ_ONLY = "1"\n'],
+  ])("keeps a comment above a codex %s env on a rerun", (_, env) => {
+    const where = dirs();
+    const path = join(where.project, ".codex/config.toml");
+    mkdirSync(dirname(path));
+    writeFileSync(
+      path,
+      `[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/srv/team"\n# enabled = false\n${env}`,
+    );
+    expect(install(where, ["codex"]).code).toBe(0);
+    expect(readFileSync(path, "utf8")).toMatch(
+      /\ncwd = "\/srv\/team"\n# enabled = false\n\n\[mcp_servers\.selfgraph\.env\]\nSELFGRAPH_READ_ONLY = "1"\n$/,
+    );
+    expect(install(where, ["codex"]).out[0]).toBe("codex: unchanged .codex/config.toml");
+  });
+
   it("adds the store package of each existing entry on a flagless rerun and keeps llm enable packages", () => {
     const where = dirs();
     const llm = llmServerArgs({ ...DEFAULT_SETTINGS, llm_provider: "openai", llm_model: "gpt-4o-mini" });
@@ -531,7 +630,11 @@ describe("selfgraph install", () => {
         {},
         [...SERVER_ARGS.slice(0, -2), "-p", "kuzu", "--", "selfgraph", "--store", "kuzu", "mcp"],
       ],
-      [["-y", "-p", custom[1], "selfgraph", "mcp"], kuzu, KUZU_ARGS.with(2, custom[1])],
+      [
+        ["-y", "-p", custom[1], "selfgraph", "mcp"],
+        kuzu,
+        KUZU_ARGS.with(KUZU_ARGS.indexOf(`@hydradb/selfgraph@${version}`), custom[1]),
+      ],
       [KUZU_ARGS, falkor, plus(SERVER_ARGS, "falkordb")],
       [
         [...pinned, "--read-only"],
@@ -544,7 +647,12 @@ describe("selfgraph install", () => {
         {},
         [...plus(SERVER_ARGS, "falkordb").slice(0, -1), "--store", "falkordb", "--uri", "h:6379", "mcp"],
       ],
-      [["--cache", "/tmp/c", "-y", "selfgraph", "mcp"], kuzu, ["--cache", "/tmp/c", ...KUZU_ARGS]],
+      [
+        ["--cache", "/tmp/c", "-y", "selfgraph", "mcp"],
+        kuzu,
+        ["--prefix", "/", "--cache", "/tmp/c", ...KUZU_ARGS.slice(2)],
+      ],
+      [["--prefix", "/opt/sg", "-y", "selfgraph", "mcp"], {}, ["--prefix", "/opt/sg", ...SERVER_ARGS.slice(2)]],
       [SERVER_ARGS, { SELFGRAPH_STORE: "__proto__", SELFGRAPH_URI: "bolt://h:7687" }, SERVER_ARGS],
       [SERVER_ARGS, { SELFGRAPH_STORE: "constructor", SELFGRAPH_URI: "bolt://h:7687" }, SERVER_ARGS],
       [SERVER_ARGS, falkor, plus(SERVER_ARGS, "falkordb")],

@@ -1,6 +1,7 @@
 import { judgeContradictions } from "../contradiction.js";
 import { NotFoundError } from "../errors.js";
 import { canonicalId, normalizeRelType } from "../ids.js";
+import { warnSchema } from "../internal/execution.js";
 import { pyStrip } from "../internal/py.js";
 import { now } from "../internal/time.js";
 import type {
@@ -14,7 +15,7 @@ import type {
   Relation,
 } from "../models.js";
 import * as ops from "../ops.js";
-import { type ContradictionMode, canonicalRelationType, warnSchema } from "../schema.js";
+import { type ContradictionMode, canonicalRelationType } from "../schema.js";
 import { checkOptions, keysOf, parseTime, requireBool, requireList } from "../validate.js";
 import { PAGE_KEYS, type PageOptions, paginate, parseEvidence, Resource, VERSIONS_KEYS } from "./common.js";
 

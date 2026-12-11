@@ -139,6 +139,22 @@ await forEachStore("insert.text with facts", (spec) => {
     expect((await g.decisions.get(dec.id))!.status).toBe("active");
   });
 
+  it("keeps a preference written by hand after a source retired it", async () => {
+    const stated = { entities: MEMORY.entities, preferences: MEMORY.preferences };
+    const drop = { source_id: "note", replace_source: true, facts: ADYEN };
+    for (const byHand of [true, false]) {
+      const g = open();
+      const [pref] = (await g.insert.text("Ann avoids mocks.", { source_id: "note", facts: stated })).preferences;
+      await g.insert.text("Use Adyen.", drop);
+      if (byHand) await g.preferences.create("person:ann-lee", "practice", "practice:mocks", { stance: "disinterest" });
+      await g.insert.text("Ann avoids mocks.", { source_id: "note", replace_source: true, facts: stated });
+      const last = await g.insert.text("Use Adyen.", drop);
+      const retired = `preference ${pref!.id} was retired: only older versions of source note stated it`;
+      expect(last.warnings.map((w) => w.message).includes(retired)).toBe(!byHand);
+      expect((await g.preferences.get(pref!.id)) !== null).toBe(byHand);
+    }
+  });
+
   it.each([true, false])(
     "brings back the preference another source states when its opposite stance is withdrawn (removed %s)",
     async (removed) => {
@@ -169,6 +185,34 @@ await forEachStore("insert.text with facts", (spec) => {
     ]);
     expect((await g.preferences.get(first.preferences[0]!.id))!.is_current).toBe(true);
     expect((await g.decisions.get(first.decisions[0]!.id))!.status).toBe("active");
+  });
+
+  const STATED: FactsInput = { ...MEMORY, decisions: [{ title: "Use Stripe", outcome_entity: "tool:stripe" }] };
+
+  it.each([false, true])(
+    "brings back a decision its source reversed, not one reversed by hand, when the text states it again (removed %s)",
+    async (removed) => {
+      const g = open();
+      const [dec] = (await g.insert.text("Use Stripe.", { source_id: "note", facts: STATED })).decisions;
+      if (removed) await g.insert.sync({ note: "" });
+      else await g.insert.text("Use Adyen.", { source_id: "note", replace_source: true, facts: ADYEN });
+      expect((await g.decisions.get(dec!.id))!.status).toBe("reversed");
+      await g.insert.text("Use Stripe.", { source_id: "note", replace_source: true, facts: STATED });
+      expect((await g.decisions.get(dec!.id))!.status).toBe("completed");
+      await g.decisions.update(dec!.id, { status: "reversed" });
+      await g.insert.text("Use Stripe. Fees are low.", { source_id: "note", replace_source: true, facts: STATED });
+      expect((await g.decisions.get(dec!.id))!.status).toBe("reversed");
+    },
+  );
+
+  it("keeps a reversal the replacing text states when a later version gives no status", async () => {
+    const g = open();
+    const [dec] = (await g.insert.text("Use Stripe.", { source_id: "note", facts: STATED })).decisions;
+    const reversed: FactsInput = { ...MEMORY, decisions: [{ ...STATED.decisions![0]!, status: "reversed" }] };
+    await g.insert.text("Stripe was dropped.", { source_id: "note", replace_source: true, facts: reversed });
+    expect((await g.decisions.get(dec!.id))!.status).toBe("reversed");
+    await g.insert.text("Use Stripe, dropped.", { source_id: "note", replace_source: true, facts: STATED });
+    expect((await g.decisions.get(dec!.id))!.status).toBe("reversed");
   });
 
   it.each([false, true])("retires preferences and decisions an entity merge moved (unmerge %s)", async (unmerge) => {

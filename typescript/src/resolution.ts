@@ -72,7 +72,8 @@ const PREFIX_SCALE = 0.1;
 const SCORE_SLACK = 1e-9;
 const DUPLICATE_REASONS = ["external_id", "alias", "similarity"];
 const SCORE_SLICE_MS = 10;
-const GENERATIONAL = new Set(["jr", "sr", "ii", "iii", "iv"]);
+const GENERATIONAL = new Set(["jr", "sr"]);
+const ROMAN = /^x{0,3}(?:ix|iv|v?i{0,3})$/;
 const SYMBOL_WORDS = new Set([...ids.SYMBOL_WORDS.map(([, word]) => word.trim()), ids.DOT_WORD.trim()]);
 const LLM_SYSTEM =
   "You decide whether two mentions name the same real-world entity. Answer same=true only when you are " +
@@ -225,15 +226,25 @@ const NUMBERS = new RegExp(`[${DECIMAL_CLASS}]+[${LETTER_CLASS}]*`, "gu");
 const DECIMAL_CHAR = new RegExp(`^[${DECIMAL_CLASS}]$`, "u");
 
 /**
+ * Report whether a folded word is a generational or regnal suffix (Jr, Sr, II to XXXIX) or a spelled symbol.
+ *
+ * @param word (string): the folded word token.
+ * @return (boolean): true when the word must match for two names to merge by similarity.
+ */
+function isSuffix(word: string): boolean {
+  return GENERATIONAL.has(word) || SYMBOL_WORDS.has(word) || (word.length > 1 && ROMAN.test(word));
+}
+
+/**
  * Collect the tokens that tell apart otherwise similar names: numbers, single-letter words, and suffixes.
  *
  * @param tokens (string[]): the name's folded word tokens.
- * @return ([string[], string[], string[]]): the sorted digit runs, each with the letters right after it (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II, III, IV) and spelled-out symbols (plus for +, sharp for #, dot for a dot that starts a word).
+ * @return ([string[], string[], string[]]): the sorted digit runs, each with the letters right after it (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II to XXXIX) and spelled-out symbols (plus for +, sharp for #, dot for a dot that starts a word).
  */
 function distinguishers(tokens: string[]): [string[], string[], string[]] {
   const digits = tokens.flatMap((t) => [...t.matchAll(NUMBERS)].map((m) => m[0])).sort(comparePy);
   const letters = tokens.filter((t) => cpLen(t) === 1 && !DECIMAL_CHAR.test(t)).sort(comparePy);
-  const suffixes = tokens.filter((t) => GENERATIONAL.has(t) || SYMBOL_WORDS.has(t)).sort(comparePy);
+  const suffixes = tokens.filter(isSuffix).sort(comparePy);
   return [digits, letters, suffixes];
 }
 
@@ -245,6 +256,24 @@ function distinguishers(tokens: string[]): [string[], string[], string[]] {
  */
 function words(name: string): string[] {
   return ids.wordRuns(ids.spellSymbols(folded(name)));
+}
+
+const gateCache = new Map<string, [string[], string[], string[]]>();
+
+/**
+ * The distinguishing tokens of a name, cached since the shortlist gate compares each name against many.
+ *
+ * @param name (string): the name or alias.
+ * @return ([string[], string[], string[]]): the sorted digit runs, single-letter words, and suffixes (see distinguishers).
+ */
+function gateOf(name: string): [string[], string[], string[]] {
+  let hit = gateCache.get(name);
+  if (hit === undefined) {
+    hit = distinguishers(words(name));
+    if (gateCache.size >= FORMS_CACHE_LIMIT) gateCache.clear();
+    gateCache.set(name, hit);
+  }
+  return hit;
 }
 
 /**
@@ -260,7 +289,7 @@ function covered(mine: string[], others: string[], threshold: number): boolean {
 }
 
 /**
- * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II, III, IV) differ (Bobby Tables Jr and Bobby Tables), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single-letter words and those differ (Model A and Model B), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not.
+ * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX) differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single-letter words and those differ (Model A and Model B), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not.
  *
  * @param a (string): the first name.
  * @param b (string): the second name.
@@ -527,7 +556,7 @@ function lookupMatch(name: string, form: string, ent: Entity, fuzzy: boolean): E
 }
 
 /**
- * Rank the entities a name or an external id could mean, by the rules entity resolution merges with. An exact lookup reads the store's match key table when it has one; a fuzzy one, or a store without it, reads every entity in id order.
+ * Rank the entities a name or an external id could mean, by the rules entity resolution merges with. An exact lookup reads the store's match key table when it has one; a fuzzy one, or a store without it, reads every entity in id order. An entity only removed or replaced sources state, with no current relation, is left out.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -574,7 +603,7 @@ export async function findEntities(
     }
   }
   found.sort((a, b) => b.score - a.score || comparePy(a.entity.id, b.entity.id));
-  return found.slice(0, args.limit);
+  return ops.liveRanked(runner, ns, found, args.limit, (m) => m.entity.id);
 }
 
 /**
@@ -864,7 +893,7 @@ export function requireResolver(value: unknown): void {
  * @param llm (LLMClient | null): the graph's LLM, needed for "llm".
  * @return (EntityResolver | null): the resolver, or null for "exact".
  */
-export function asResolver(value: EntityResolver | ResolverMode, llm: LLMClient | null): EntityResolver | null {
+function asResolver(value: EntityResolver | ResolverMode, llm: LLMClient | null): EntityResolver | null {
   requireResolver(value);
   if (value === "exact") return null;
   if (value === "default") return new DefaultResolver();
@@ -1203,6 +1232,24 @@ const add = <K, V>(map: Map<K, Set<V>>, key: K, value: V): void => {
 };
 const charKey = (tkey: string, length: number, char: string, nth: number): string =>
   [tkey, length, char, nth].join("\u0000");
+const GATE_SCAN_LIMIT = 256;
+
+/**
+ * Report whether the multiset overlap of two character counts reaches a bound, stopping as soon as it does.
+ *
+ * @param counts (Map<string, number>): the candidate's character counts.
+ * @param other (Map<string, number>): the indexed entity's character counts.
+ * @param need (number): the overlap to reach.
+ * @return (boolean): true when the overlap is at least need.
+ */
+function overlapReaches(counts: Map<string, number>, other: Map<string, number>, need: number): boolean {
+  let total = 0;
+  for (const [char, n] of counts) {
+    total += Math.min(n, other.get(char) ?? 0);
+    if (total >= need) return true;
+  }
+  return false;
+}
 
 export class Offers {
   readonly entities = new Map<string, Entity>();
@@ -1212,6 +1259,8 @@ export class Offers {
   private readonly byType = new Map<string, Set<string>>();
   private readonly byKey = new Map<string, Set<string>>();
   private readonly byWord = new Map<string, Set<string>>();
+  private readonly byGate = new Map<string, Set<string>>();
+  private readonly gateLetters = new Map<string, string[]>();
   private readonly byChar = new Map<string, Set<string>>();
   private readonly lengths = new Map<string, Set<number>>();
   private readonly counts = new Map<string, [string, Map<string, number>]>();
@@ -1244,6 +1293,9 @@ export class Offers {
       if (this.counts.has(at)) continue;
       const { counts, length, words } = surfaceOf(surface);
       for (const word of words) add(this.byWord, `${tkey}\u0000${word}`, ent.id);
+      const [digits, letters, suffixes] = gateOf(surface);
+      add(this.byGate, `${tkey}\u0000${JSON.stringify([digits, suffixes])}`, at);
+      this.gateLetters.set(at, letters);
       this.counts.set(at, [ent.id, counts]);
       add(this.lengths, tkey, length);
       for (const [char, n] of counts.size ? counts : new Map([["", 1]])) {
@@ -1253,46 +1305,95 @@ export class Offers {
   }
 
   /**
-   * The entities of one type whose name or an alias can reach the floor in similarity to a name. Token Jaccard needs a shared word, and Jaro-Winkler needs enough shared characters (see overlapNeeded), so an entity with neither is left out.
+   * The entities of one type whose name or an alias can reach the floor in similarity to a name. Token Jaccard needs a shared word, and Jaro-Winkler needs enough shared characters (see overlapNeeded), so an entity with neither is left out. With gate set, entities whose distinguishing tokens differ are left out too: the default resolver's distinctNames rejects them before it ever scores similarity.
    *
    * @param name (string): the candidate's name.
    * @param tkey (string): the type key.
    * @param floor (number): the similarity to reach.
+   * @param gate (boolean): also require equal distinguishing tokens, as the default fuzzy resolver does.
    * @return (Set<string>): the entity ids, a superset of those that reach the floor.
    */
-  similar(name: string, tkey: string, floor: number): Set<string> {
+  similar(name: string, tkey: string, floor: number, gate = false): Set<string> {
     if (floor > 1) return new Set();
-    if (floor <= 0) return new Set(this.byType.get(tkey));
-    const out = new Set<string>();
+    let allowed: Set<string> | null = null;
+    if (gate) {
+      const [digits, letters, suffixes] = gateOf(name);
+      allowed = new Set<string>();
+      for (const at of this.byGate.get(`${tkey}\u0000${JSON.stringify([digits, suffixes])}`) ?? []) {
+        const theirs = this.gateLetters.get(at)!;
+        if (
+          !letters.length ||
+          !theirs.length ||
+          (theirs.length === letters.length && theirs.every((t, i) => letters[i] === t))
+        )
+          allowed.add(this.counts.get(at)![0]);
+      }
+      if (!allowed.size) return new Set();
+    }
     const { counts, length, words } = surfaceOf(name);
+    if (floor <= 0) {
+      const out = new Set(this.byType.get(tkey));
+      return allowed !== null ? new Set([...out].filter((eid) => allowed.has(eid))) : out;
+    }
+    if (allowed !== null && allowed.size <= GATE_SCAN_LIMIT) {
+      const out = new Set<string>();
+      for (const eid of allowed) {
+        let sharedWord = false;
+        for (const word of words) {
+          if (this.byWord.get(`${tkey}\u0000${word}`)?.has(eid)) {
+            sharedWord = true;
+            break;
+          }
+        }
+        if (sharedWord) {
+          out.add(eid);
+          continue;
+        }
+        const ent = this.entities.get(eid)!;
+        for (const surface of [ent.name, ...ent.aliases]) {
+          const theirs = this.counts.get(`${eid}\u0000${surface}`)?.[1];
+          if (theirs === undefined) continue;
+          const other = surfaceOf(surface).length;
+          if (!other && !length) {
+            out.add(eid);
+            break;
+          }
+          const need = other ? overlapNeeded(length, other, floor) : null;
+          if (need !== null && overlapReaches(counts, theirs, need)) {
+            out.add(eid);
+            break;
+          }
+        }
+      }
+      return out;
+    }
+    const out = new Set<string>();
     for (const word of words) {
       for (const eid of this.byWord.get(`${tkey}\u0000${word}`) ?? []) out.add(eid);
     }
     if (!length) {
       for (const at of this.byChar.get(charKey(tkey, 0, "", 1)) ?? []) out.add(this.counts.get(at)![0]);
-      return out;
-    }
-    const held = [...counts].flatMap(([char, n]) => Array.from({ length: n }, (_, i) => [char, i + 1] as const));
-    for (const other of this.lengths.get(tkey) ?? []) {
-      const need = other ? overlapNeeded(length, other, floor) : null;
-      if (need === null) continue;
-      const postings = held
-        .map(([char, nth]) => this.byChar.get(charKey(tkey, other, char, nth)) ?? new Set<string>())
-        .sort((a, b) => a.size - b.size)
-        .slice(0, length - need + 1);
-      const seen = new Set<string>();
-      for (const posting of postings) {
-        for (const at of posting) {
-          if (seen.has(at)) continue;
-          seen.add(at);
-          const [eid, theirs] = this.counts.get(at)!;
-          let shared = 0;
-          for (const [char, n] of counts) shared += Math.min(n, theirs.get(char) ?? 0);
-          if (shared >= need) out.add(eid);
+    } else {
+      const held = [...counts].flatMap(([char, n]) => Array.from({ length: n }, (_, i) => [char, i + 1] as const));
+      for (const other of this.lengths.get(tkey) ?? []) {
+        const need = other ? overlapNeeded(length, other, floor) : null;
+        if (need === null) continue;
+        const postings = held
+          .map(([char, nth]) => this.byChar.get(charKey(tkey, other, char, nth)) ?? new Set<string>())
+          .sort((a, b) => a.size - b.size)
+          .slice(0, length - need + 1);
+        const seen = new Set<string>();
+        for (const posting of postings) {
+          for (const at of posting) {
+            if (seen.has(at)) continue;
+            seen.add(at);
+            const [eid, theirs] = this.counts.get(at)!;
+            if (overlapReaches(counts, theirs, need)) out.add(eid);
+          }
         }
       }
     }
-    return out;
+    return allowed !== null ? new Set([...out].filter((eid) => allowed.has(eid))) : out;
   }
 
   /**
@@ -1303,6 +1404,7 @@ export class Offers {
    * @param fallback (boolean): it has the fallback type, so a surface match of any type is offered too.
    * @param within (boolean): batch entities of a compatible type are offered.
    * @param floor (number | null): the resolver's similarity floor, or null to offer every compatible entity.
+   * @param gate (boolean): also require equal distinguishing tokens in the similarity shortlist.
    * @return (Entity[]): the offered entities.
    */
   offer(
@@ -1311,6 +1413,7 @@ export class Offers {
     fallback: boolean,
     within: boolean,
     floor: number | null,
+    gate = false,
   ): Entity[] {
     const found = new Set<string>();
     for (const match of matchKeys(ent.name, ent.aliases, ent.external_ids)) {
@@ -1320,7 +1423,7 @@ export class Offers {
       for (const tkey of compatible) for (const eid of this.byType.get(tkey) ?? []) found.add(eid);
     } else {
       for (const name of [ent.name, ...ent.aliases]) {
-        for (const eid of this.similar(name, this.key(ent.type), floor)) found.add(eid);
+        for (const eid of this.similar(name, this.key(ent.type), floor, gate)) found.add(eid);
       }
     }
     const eligible = (eid: string): boolean => {
@@ -1434,6 +1537,7 @@ export async function planResolution(
 
   const within = resolver.within_batch ?? true;
   const linking = resolver instanceof DefaultResolver && resolver.fuzzy;
+  const gate = resolver instanceof DefaultResolver && resolver.constructor === DefaultResolver && resolver.fuzzy;
   const bridges: Array<[string, string, string, number, string]> = [];
   const batch = new Map<string, Entity>();
   const mapping = new Map<string, string>();
@@ -1470,7 +1574,7 @@ export async function planResolution(
       }
       continue;
     }
-    const existing = offers.offer(ent, compatibleOf(etype), key(etype) === FALLBACK_KEY, within, floor);
+    const existing = offers.offer(ent, compatibleOf(etype), key(etype) === FALLBACK_KEY, within, floor, gate);
     const decision = await resolver.resolve(ent, existing);
     if (
       typeof decision !== "object" ||
@@ -1603,7 +1707,7 @@ export function trimResolution(resolution: Resolution, kept: ParsedExtraction): 
  * @param warnings (InsertWarning[]): receives one merge_self_loop warning per dropped relation.
  * @param via (Map<string, Set<string>>): receives each written relation's statements (see statementsOf).
  * @param held (Array<[MergeRewrite, ParsedRelationInput["evidence"]]>): receives each dropped rewrite with the evidence its relation stated, which saveMerges completes with the insert's source evidence.
- * @param survivorWins (boolean): a moved relation keeps the properties the target's current relation already has.
+ * @param survivorWins (boolean): a moved relation keeps the properties the target's current relation already has, and a moved preference or decision the target already has keeps the target's values.
  * @param gone (ReadonlySet<string>): the relation, preference, and decision ids the merge deletes, read as not stored.
  * @return (ParsedExtraction): the facts with rewritten relations, preferences, and decisions.
  */
@@ -1682,13 +1786,18 @@ async function rewriteRefs(
       preferences.push(pref);
       continue;
     }
-    const next = {
+    let next = {
       ...pref,
       subject_entity: m(pref.subject_entity),
       value_entity: m(pref.value_entity),
       about_entity: m(pref.about_entity),
     };
     const newId = pidOf(next);
+    const kept = survivorWins && !gone.has(newId) ? await ops.getPreference(runner, ns, newId) : null;
+    if (kept !== null) {
+      const { about_entity, strength, properties, event_time } = kept;
+      next = { ...next, about_entity, strength, properties: { ...properties }, event_time };
+    }
     const existed = !gone.has(newId) && (await ops.preferenceExists(runner, ns, newId));
     note(
       {
@@ -1715,7 +1824,7 @@ async function rewriteRefs(
       decisions.push(dec);
       continue;
     }
-    const next = {
+    let next = {
       ...dec,
       actor_entity: m(dec.actor_entity),
       outcome_entity: m(dec.outcome_entity),
@@ -1723,6 +1832,13 @@ async function rewriteRefs(
       steps: dec.steps.filter((s) => !dropped.has(s)).map((s) => relMap.get(s) ?? s),
     };
     const newId = tidOf(next);
+    const trace = survivorWins && !gone.has(newId) ? await ops.getTrace(runner, ns, newId) : null;
+    if (trace !== null) {
+      const { summary, rationale, outcome_entity, status, event_time } = trace;
+      const alternative_entities = [...trace.alternative_entities];
+      const steps = trace.steps.map((s) => s.relation_id);
+      next = { ...next, summary, rationale, outcome_entity, alternative_entities, status, event_time, steps };
+    }
     const existed = !gone.has(newId) && (await runner.nodeExists(ns, L_TRACE, newId));
     note(
       {
@@ -2699,7 +2815,7 @@ async function forwardSiblings(
  * replaced source retired its last version, so an unmerge never reasserts a withdrawn fact; one a contradiction retired comes back current, since the conflict came from the merged identity. Each evidence row records the merges whose
  * rewrite wrote it, so the restored relation takes exactly the rows this merge carried, and a survivor relation that a
  * direct statement or another live merge still backs stays, with its other evidence, its recounted source_count, and
- * its decision steps. A relation that existed before the merge goes back to the revision it had when only the merge wrote after it, and a survivor relation a removed relation retired is current again. An object an earlier rewrite of this merge created is this merge's to undo even where a repeat
+ * its decision steps. A relation that existed before the merge goes back to the revision it had when only the merge wrote after it, and a survivor relation or preference a removed one retired is current again. An object an earlier rewrite of this merge created is this merge's to undo even where a repeat
  * of the merge recorded it as existing. A restored relation that keeps the explicit id of the redirected one takes all
  * of its evidence, and the redirected edge is deleted before the id is written again. Each restored relation is
  * returned once, as stored after the last write. A merge whose moved relation is certified is refused until it is uncertified, since the mark verified other endpoints.
@@ -2759,8 +2875,16 @@ export async function unmerge(
     rec.id,
   );
   const exists = (eid: string): Promise<boolean> => runner.nodeExists(ns, L_ENTITY, eid);
-  const absorbed = parseOrThrow(EntityInput, { ...rec.absorbed, id: absorbedId }, "entity");
-  const madeAt = (await exists(absorbedId)) ? at : rec.created_at;
+  let absorbed = parseOrThrow(EntityInput, { ...rec.absorbed, id: absorbedId }, "entity");
+  const held = await ops.getEntity(runner, ns, absorbedId);
+  if (held !== null && !held.placeholder) {
+    absorbed = {
+      ...absorbed,
+      external_ids: { ...absorbed.external_ids, ...held.external_ids },
+      properties: { ...absorbed.properties, ...held.properties },
+    };
+  }
+  const madeAt = held !== null ? at : rec.created_at;
   const [entity] = await ops.upsertEntities(
     runner,
     ns,
@@ -2880,6 +3004,7 @@ export async function unmerge(
   }
 
   const preferences: Preference[] = [];
+  const removed: EdgeRow[] = [];
   for (const rw of rec.rewrites.filter((r) => r.kind === "preference")) {
     const original = parseOrThrow(PreferenceInput, rw.original, "preference");
     const rewritten = parseOrThrow(PreferenceInput, rw.rewritten, "preference");
@@ -2891,7 +3016,10 @@ export async function unmerge(
     const kept = current !== null && !rw.existed ? current : original;
     if (kept === current) {
       if (backedElsewhere(rw, rec, siblings)) handed.add(JSON.stringify([rw.kind, rw.id]));
-      else await runner.deleteEdges(ns, rw.id);
+      else {
+        removed.push((await runner.getCurrentEdge(ns, rw.id))!);
+        await runner.deleteEdges(ns, rw.id);
+      }
     }
     const back: ParsedPreferenceInput = {
       ...original,
@@ -2907,6 +3035,7 @@ export async function unmerge(
     preferences.push(pref);
     moved.push([rw, { ...rw, id: pref.id, rewritten: dumpPreference(back), existed, dropped: false }]);
   }
+  await ops.reinstateStances(runner, ns, removed);
 
   const decisions: DecisionTrace[] = [];
   const decisionRws = rec.rewrites.filter((r) => r.kind === "decision");
@@ -2951,7 +3080,7 @@ export async function unmerge(
     }
     const alternatives: string[] = [];
     for (const [i, o] of original.alternative_entities.entries()) {
-      const alternative = await end(o, rewritten.alternative_entities[i]!);
+      const alternative = await end(o, rewritten.alternative_entities[i] ?? null);
       if (await exists(alternative)) alternatives.push(alternative);
     }
     if (current !== null && !rw.existed && !deepEqual(current.alternative_entities, rewritten.alternative_entities)) {

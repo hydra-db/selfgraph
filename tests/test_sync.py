@@ -220,6 +220,21 @@ def test_removing_a_source_whose_only_sync_failed_retires_its_version(monkeypatc
     assert run(g.search("quux", kinds=["passage"])).hits == []
 
 
+def test_entities_find_leaves_out_the_entities_of_a_removed_source():
+    g = fresh_graph("sync-find", extractor=CountingExtractor())
+    run(g.insert.sync({"a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea"}))
+    run(g.entities.create("cat", "Zoo"))
+    run(g.insert.sync({"a.md": "ann KNOWS bob"}, remove_missing=True))
+
+    def found(name, **options):
+        return [m.entity.id for m in run(g.entities.find(name, **options))]
+
+    assert (found("cat"), found("cat", limit=1), found("tea", fuzzy=True)) == (["zoo:cat"], ["zoo:cat"], [])
+    assert found("bob") == ["thing:bob"]
+    run(g.insert.sync({"a.md": "ann KNOWS bob", "b.md": "cat LIKES tea"}))
+    assert found("cat") == ["thing:cat", "zoo:cat"]
+
+
 def test_a_none_text_leaves_its_source_as_it_is():
     counter = CountingExtractor()
     g = fresh_graph("sync-none", extractor=counter)
@@ -442,3 +457,57 @@ def test_a_dropped_extracted_relation_keeps_the_source_facts_and_is_extracted_ag
     assert edited.sources[0].source_diff.retired == []
     assert [r.id for r in run(g.relations.list()).items] == [works]
     assert statuses(run(g.insert.sync(sources))) == {"notes.md": "updated"}
+
+
+@pytest.mark.parametrize("entities", [[("Organization", LONG_NAME)], [("Company", "Acme"), ("Organization", "Acme")]])
+def test_a_dropped_extracted_relation_keeps_only_the_facts_of_its_entities(entities):
+    people = [("Person", "Ann"), ("Person", "Bob"), ("Person", "Cy")]
+    llm = extracting_llm([*people, ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme"), ("Bob", "KNOWS", "Cy")])
+    g = fresh_graph("sync-dropped-scope", llm=llm)
+    first = run(g.insert.sync({"notes.md": "Ann works at Acme. Bob knows Cy."}))
+    works = next(r.id for r in first.sources[0].result.relations if r.type == "WORKS_AT")
+    target = entities[0][1]
+    llm.responses = extracting_llm([*people[:1], *entities], [("Ann", "WORKS_AT", target)]).responses
+    for _ in range(2):
+        edited = run(g.insert.sync({"notes.md": f"Ann works at {target}."}))
+        assert edited.sources[0].status == "updated"
+        assert [r.id for r in run(g.relations.list()).items] == [works]
+    llm.responses = extracting_llm(people[:1]).responses
+    gone = run(g.insert.sync({"notes.md": "Ann."}))
+    assert gone.sources[0].source_diff.retired == [works]
+    assert run(g.relations.list()).items == []
+
+
+def test_a_dropped_extracted_relation_matches_a_spelling_variant_of_a_stored_entity():
+    llm = extracting_llm(
+        [("Person", "Dr. Lee"), ("Organization", "MD Anderson"), ("Person", "Bob"), ("Person", "Cy")],
+        [("Dr. Lee", "WORKS_AT", "MD Anderson"), ("Bob", "KNOWS", "Cy")],
+    )
+    g = fresh_graph("sync-dropped-variant", llm=llm)
+    first = run(g.insert.sync({"notes.md": "Dr. Lee works at MD Anderson. Bob knows Cy."}))
+    works = next(r.id for r in first.sources[0].result.relations if r.type == "WORKS_AT")
+    llm.responses = extracting_llm([("Organization", LONG_NAME)], [("Dr Lee", "WORKS_AT", LONG_NAME)]).responses
+    edited = run(g.insert.sync({"notes.md": f"Dr Lee works at {LONG_NAME}."}))
+    assert edited.sources[0].status == "updated"
+    assert [r.id for r in run(g.relations.list()).items] == [works]
+
+
+def test_a_dropped_extracted_decision_keeps_the_facts_of_its_steps():
+    from selfgraph.extraction.extractor import _DecisionsOut, _DecOut, _StepOut
+
+    people = [("Person", "Ann"), ("Service", "Billing"), ("Technology", "Postgres")]
+    llm = extracting_llm([*people, ("Person", "Bob"), ("Person", "Cy")], [("Bob", "KNOWS", "Cy")])
+
+    def decide(rationale):
+        step = _StepOut(from_name="Billing", type="USES", to_name="Postgres")
+        dec = _DecOut(title="Move billing", actor_name="Ann", rationale=rationale, steps=[step])
+        return _DecisionsOut(decisions=[dec])
+
+    llm.responses["_DecisionsOut"] = decide("Cheaper.")
+    g = fresh_graph("sync-dropped-decision", llm=llm)
+    first = run(g.insert.sync({"notes.md": "Ann moved Billing to Postgres. Cheaper. Bob knows Cy."}))
+    uses = next(r.id for r in first.sources[0].result.relations if r.type == "USES")
+    llm.responses = {**extracting_llm(people).responses, "_DecisionsOut": decide("Cheaper.\x1bFaster.")}
+    edited = run(g.insert.sync({"notes.md": "Ann moved Billing to Postgres. Cheaper. Faster."}))
+    assert edited.sources[0].status == "updated"
+    assert [r.id for r in run(g.relations.list()).items] == [uses]

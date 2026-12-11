@@ -30,6 +30,8 @@ export interface StoreSpec {
 
 export const NEO4J_URI = process.env.SG_NEO4J_URI ?? "bolt://localhost:7687";
 export const NEO4J_PASSWORD = process.env.SG_NEO4J_PASSWORD ?? "testpassword123";
+export const HYDRADB_URI = process.env.SG_HYDRADB_URI ?? "bolt://127.0.0.1:17688";
+export const HYDRADB_TOKEN = process.env.SG_HYDRADB_TOKEN ?? "local-dev-auth-token-32-characters-long";
 
 /**
  * Make a temp directory that is removed after the suite.
@@ -143,10 +145,7 @@ export const STORE_SPECS: StoreSpec[] = [
   {
     name: "hydradb",
     transactional: false,
-    make: () =>
-      new HydraDBStore(process.env.SG_HYDRADB_URI ?? "bolt://127.0.0.1:17688", {
-        auth: ["neo4j", process.env.SG_HYDRADB_TOKEN ?? "local-dev-auth-token-32-characters-long"],
-      }),
+    make: () => new HydraDBStore(HYDRADB_URI, { auth: ["neo4j", HYDRADB_TOKEN] }),
   },
 ];
 

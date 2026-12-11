@@ -1,7 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { InsertWarning } from "../models.js";
+import { log } from "./log.js";
 
 export const activeWriteWarnings = new AsyncLocalStorage<InsertWarning[]>();
 
 export const activeStores = new AsyncLocalStorage<Map<object, { started: boolean }>>();
+
+/** Log and collect write warnings. @param warnings (readonly InsertWarning[]): warnings. @return (void): nothing. */
+export function warnSchema(warnings: readonly InsertWarning[]): void {
+  activeWriteWarnings.getStore()?.push(...warnings);
+  for (const w of warnings) log(`schema warning [${w.code}]: ${w.message}`);
+}

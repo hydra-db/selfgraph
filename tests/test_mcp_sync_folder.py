@@ -178,3 +178,67 @@ def test_scan_folder_treats_a_dangling_global_excludes_link_as_absent(tmp_path, 
     scan = scan_folder(repo / "notes", [sync_glob("**/*.md")])
     assert sorted(scan.found) == ["a.md", "plan.draft.md"]
     assert scan.unreadable == []
+
+
+def test_scan_folder_reads_a_git_config_over_64_kib_and_fails_closed_over_4_mib(tmp_path, monkeypatch):
+    home, repo = _repo(tmp_path, monkeypatch)
+    branches = "".join(f'[branch "f{i}"]\n\tremote = origin\n\tmerge = refs/heads/f{i}\n' for i in range(2000))
+    (repo / ".git" / "config").write_text(branches + "[core]\n\texcludesFile = ~/global-ignore\n", encoding="utf-8")
+    (home / "global-ignore").write_text("*.draft.md\n", encoding="utf-8")
+    scan = scan_folder(repo / "notes", [sync_glob("**/*.md")])
+    assert (sorted(scan.found), scan.unreadable) == (["a.md"], [])
+    (home / ".gitconfig").write_text("#" * (4 << 20) + "\n", encoding="utf-8")
+    assert scan_folder(repo / "notes", [sync_glob("**/*.md")]).found == {}
+
+
+def test_mcp_sync_folder_warns_and_retires_nothing_when_the_folder_is_ignored(tmp_path, monkeypatch):
+    _, repo = _repo(tmp_path, monkeypatch)
+    monkeypatch.chdir(repo)
+    with mcp_session(prefix="mcp-sync-ignored-dir") as srv:
+        run(srv.sync_folder("notes"))
+        (repo / ".gitignore").write_text("/notes/\n", encoding="utf-8")
+        out = run(srv.sync_folder("notes", remove_missing=True))
+        (repo / ".gitignore").write_text("notes/private/\n*.secret.md\n", encoding="utf-8")
+        again = run(srv.sync_folder("notes"))
+    assert out["sources"] == []
+    assert [(w["code"], w["message"]) for w in out["warnings"]] == [
+        ("source_skipped", "notes/ was skipped: an ignore rule above it excludes it"),
+    ]
+    assert [(s["source_id"], s["status"]) for s in again["sources"]] == [
+        ("notes/a.md", "unchanged"),
+        ("notes/plan.draft.md", "unchanged"),
+    ]
+
+
+def test_mcp_sync_folder_warns_and_retires_nothing_when_ignore_rules_exclude_every_file(tmp_path, monkeypatch):
+    _, repo = _repo(tmp_path, monkeypatch)
+    (repo / "notes" / ".gitkeep").write_text("", encoding="utf-8")
+    monkeypatch.chdir(repo)
+    outs = []
+    with mcp_session(prefix="mcp-sync-ignored-files") as srv:
+        run(srv.sync_folder("notes"))
+        for rules in ("notes/*\n!notes/.gitkeep\n", "notes/**\n"):
+            (repo / ".gitignore").write_text(rules, encoding="utf-8")
+            outs.append(run(srv.sync_folder("notes", remove_missing=True)))
+        (repo / ".gitignore").write_text("notes/private/\n*.secret.md\n", encoding="utf-8")
+        (repo / "notes" / ".gitignore").write_text("*\n", encoding="utf-8")
+        outs.append(run(srv.sync_folder("notes", remove_missing=True)))
+        (repo / "notes" / ".gitignore").unlink()
+        again = run(srv.sync_folder("notes"))
+        (repo / "logs").mkdir()
+        (repo / "logs" / "a.md").write_text("Alice met Bob at Acme.", encoding="utf-8")
+        run(srv.sync_folder("logs"))
+        (repo / "logs" / "a.md").unlink()
+        (repo / "logs" / "run.tmp").write_text("x", encoding="utf-8")
+        (repo / "logs" / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+        gone = run(srv.sync_folder("logs", remove_missing=True))
+    for out in outs:
+        assert out["sources"] == []
+        assert [(w["code"], w["message"]) for w in out["warnings"]] == [
+            ("source_skipped", "notes/ was skipped: an ignore rule excludes every file it would sync"),
+        ]
+    assert [(s["source_id"], s["status"]) for s in again["sources"]] == [
+        ("notes/a.md", "unchanged"),
+        ("notes/plan.draft.md", "unchanged"),
+    ]
+    assert [(s["source_id"], s["status"]) for s in gone["sources"]] == [("logs/a.md", "removed")]

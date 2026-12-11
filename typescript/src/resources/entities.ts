@@ -124,7 +124,7 @@ export class Entities extends Resource {
    *
    * @param name (string | null): the name or alias, matched ignoring letter case; null to look up options.external_id.
    * @param options (EntityFindOptions): external_id, one {system: id} pair matched exactly in place of a name; the type to keep, which ignores letter case and, with a schema, matches an alias's type; fuzzy, to also return names whose similarity reaches the default resolver threshold; the most matches to return, default 10.
-   * @return (EntityMatch[]): each entity with its score and whether its name, an alias, a similar name, or the external id matched; highest score first, then by id.
+   * @return (EntityMatch[]): each entity with its score and whether its name, an alias, a similar name, or the external id matched; highest score first, then by id. An entity only removed or replaced sources state, with no current relation, is left out.
    */
   async find(name: string | null = null, options: EntityFindOptions = {}): Promise<EntityMatch[]> {
     checkOptions("entities.find", options, FIND_KEYS);

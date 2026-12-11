@@ -4,7 +4,7 @@ import asyncio
 from contextlib import suppress
 
 import pytest
-from helpers import AUTO_COMMIT, CYPHER, FALKORDB, SQLITE, fresh_graph, new_graph, run
+from helpers import AUTO_COMMIT, CYPHER, FALKORDB, HYDRADB, SQLITE, fresh_graph, new_graph, run
 
 from selfgraph.resolution import DefaultResolver
 
@@ -116,3 +116,40 @@ def test_a_write_on_another_store_object_waits_for_the_running_one():
         return waited
 
     assert run(race()), "a write on a second store object ran while the first held the graph"
+
+
+ONE_EMPLOYEE = {
+    "entities": [{"name": "Person"}, {"name": "Company"}],
+    "relations": [{"type": "WORKS_AT", "to": {"types": ["Company"], "max_count": 1}}],
+}
+
+
+def _joins(who: str, alias: str) -> dict:
+    return {
+        "entities": [
+            {"type": "Person", "name": who},
+            {"type": "Company", "name": "Acme", "aliases": [alias]},
+        ],
+        "relations": [{"from_entity": f"person:{who.lower()}", "type": "WORKS_AT", "to_entity": "company:acme"}],
+    }
+
+
+@pytest.mark.skipif(not (HYDRADB or FALKORDB), reason="only a server auto-commit store has store objects to race")
+def test_writers_on_two_store_objects_keep_max_count_and_merge_aliases():
+    first = fresh_graph("two-stores", schema=ONE_EMPLOYEE, contradiction="supersede")
+    second = new_graph(namespace=first.namespace, schema=ONE_EMPLOYEE, contradiction="supersede")
+    run(first.insert.facts({"entities": [{"type": "Company", "name": "Acme"}]}))
+
+    async def race() -> None:
+        a, b = _meeting()
+        await asyncio.gather(
+            first.insert.facts(_joins("Ann", "Acme Inc"), resolver=a),
+            second.insert.facts(_joins("Bob", "Acme Corp"), resolver=b),
+        )
+
+    run(race())
+    current = [r.from_entity for r in run(first.relations.list(to_entity="company:acme")).items]
+    aliases = sorted(run(first.entities.get("company:acme")).aliases)
+    run(second.close())
+    assert len(current) == 1, f"max_count 1 left {current} current"
+    assert aliases == ["Acme Corp", "Acme Inc"], f"a concurrent alias merge was lost: {aliases}"

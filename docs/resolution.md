@@ -118,7 +118,7 @@ the same distinguishing tokens (`distinct_names`). Id derivation is unaffected.
 |------|------------|
 | Digit runs of the case-folded names, each with the letters right after it, must be identical as multisets. | `Employee1` and `Employee2`, `Project 12` and `Project 13`, `Server00` and `Server0`, `GPT-4` and `GPT-4o`, `3rd Avenue` and `3 Avenue` |
 | When both names have single-letter words, those must match. | `Model A` and `Model B` (but `John F Kennedy` and `John Kennedy` can merge) |
-| Generational suffixes `Jr`, `Sr`, `II`, `III`, and `IV` must match. | `Bobby Tables Jr` and `Bobby Tables`, `Henry Ford II` and `Henry Ford III` |
+| Generational and regnal suffixes `Jr`, `Sr`, and the Roman numerals `II` to `XXXIX` must match. | `Bobby Tables Jr` and `Bobby Tables`, `Henry Ford II` and `Henry Ford III`, `Henry VII` and `Henry VIII`, `Louis XV` and `Louis XVI` |
 | The `+` and `#` symbols, read as the words `plus` and `sharp`, must match. | `C`, `C++`, and `C#`, `A` and `A+` (but `C++` and `C plus plus` can merge) |
 | A dot that starts a word, read as the word `dot`, must match. | `.NET` and `NET` (but `.NET` and `Dot NET` can merge) |
 | When both names have several words, every word of the shorter one (of both, at equal length) needs a counterpart in the other. | `Katherine Zorkfuzzy` and `Katherine Zorkdefault` |
@@ -245,7 +245,9 @@ absorbed id would fold them, so unmerging restores them too.
 - Recreates the absorbed entity, with the evidence the merge wrote on the
   survivor (restoring its `source_count`) and the merge's `created_at`. The
   survivor drops that evidence and recounts its `source_count`, unless a direct
-  statement or another live merge wrote the same row.
+  statement or another live merge wrote the same row. An entity created under
+  the absorbed id since the merge keeps its own external ids and property
+  values; the absorbed ones fill only missing keys.
 - Removes from the survivor only what the merge added. Its aliases, external ids,
   and properties end up exactly as they were before.
 - Moves each rewritten object back between its original endpoints, with the
@@ -265,7 +267,8 @@ absorbed id would fold them, so unmerging restores them too.
   backs it, so one the merge made current again goes back retired. A survivor
   relation a removed relation retired is current again.
   One a contradiction retired comes back current, since the conflict came from
-  the merged identity.
+  the merged identity. Likewise a survivor preference that a moved opposite
+  stance superseded is current again.
 - Refuses, with `ValidationError` and before writing anything, when a relation
   it would move is [certified](trust.md#certification). The mark verified the
   merged endpoints, so uncertify the relation first.
@@ -292,7 +295,10 @@ and values. The absorbed entity adds its name and aliases as aliases, fills
 missing external ids and properties, and its current relations, preferences,
 decisions, and evidence move to the survivor. A moved relation the survivor
 already has keeps the survivor's properties, and the absorbed one fills only
-missing keys. It returns an `InsertResult` with
+missing keys. A moved preference or decision the survivor already has (same
+key and value, or same title) keeps the survivor's as it is, so unmerge leaves
+it unchanged and brings the absorbed one back beside it. It returns an
+`InsertResult` with
 the survivor, the moved objects, the record, and the `entity_merged` and
 `merge_self_loop` warnings.
 
@@ -342,7 +348,9 @@ Each match is `{entity, score, matched}`:
 | `similarity` | Only with `fuzzy`: the lexical similarity of the names reaches 0.92 and `distinct_names` keeps them together. | the similarity |
 
 Matches come highest score first, then by id. `type` keeps one type, ignoring
-case, and a schema alias matches its type. Deleted entities are never returned.
+case, and a schema alias matches its type. Deleted entities are never returned,
+and neither is an entity whose evidence all comes from replaced source versions
+and that no current relation names, such as a function of a deleted file.
 
 `external_id={"crm": "42"}` looks up an external id instead of a name. It takes
 one `{system: id}` pair, matched exactly as resolution compares external ids,

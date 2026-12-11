@@ -252,3 +252,86 @@ it("treats a dangling global excludes link as absent", () => {
     vi.unstubAllEnvs();
   }
 });
+
+it("reads a git config over 64 KiB and fails closed over 4 MiB", () => {
+  const [home, repo] = outerRepo("outer-big-config");
+  let branches = "";
+  for (let i = 0; i < 2000; i++) branches += `[branch "f${i}"]\n\tremote = origin\n\tmerge = refs/heads/f${i}\n`;
+  writeFileSync(join(repo, ".git", "config"), `${branches}[core]\n\texcludesFile = ~/global-ignore\n`);
+  writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
+  try {
+    const scan = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
+    expect([[...scan.found.keys()].sort(), scan.unreadable]).toEqual([["a.md"], []]);
+    writeFileSync(join(home, ".gitconfig"), `${"#".repeat(4 << 20)}\n`);
+    expect(scanFolder(join(repo, "notes"), [globPattern("**/*.md")]).found.size).toBe(0);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("warns and retires nothing when the synced folder is ignored", async () => {
+  const [, repo] = outerRepo("outer-ignored-dir");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_ignored_dir") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
+  try {
+    await callTool("sync_folder", { directory: "notes" });
+    writeFileSync(join(repo, ".gitignore"), "/notes/\n");
+    const out = (await callTool("sync_folder", { directory: "notes", remove_missing: true })).result as Synced;
+    writeFileSync(join(repo, ".gitignore"), "notes/private/\n*.secret.md\n");
+    const again = (await callTool("sync_folder", { directory: "notes" })).result as Synced;
+    expect(out.sources).toEqual([]);
+    expect(out.warnings.map((w) => [w.code, w.message])).toEqual([
+      ["source_skipped", "notes/ was skipped: an ignore rule above it excludes it"],
+    ]);
+    expect(again.sources.map((s) => [s.source_id, s.status])).toEqual([
+      ["notes/a.md", "unchanged"],
+      ["notes/plan.draft.md", "unchanged"],
+    ]);
+  } finally {
+    cwd.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("warns and retires nothing when ignore rules exclude every file in the synced folder", async () => {
+  const [, repo] = outerRepo("outer-ignored-files");
+  writeFileSync(join(repo, "notes", ".gitkeep"), "");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_ignored_files") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
+  const sync = async (directory: string, remove_missing = false) =>
+    (await callTool("sync_folder", { directory, remove_missing })).result as Synced;
+  try {
+    await sync("notes");
+    const outs: Synced[] = [];
+    for (const rules of ["notes/*\n!notes/.gitkeep\n", "notes/**\n"]) {
+      writeFileSync(join(repo, ".gitignore"), rules);
+      outs.push(await sync("notes", true));
+    }
+    writeFileSync(join(repo, ".gitignore"), "notes/private/\n*.secret.md\n");
+    writeFileSync(join(repo, "notes", ".gitignore"), "*\n");
+    outs.push(await sync("notes", true));
+    rmSync(join(repo, "notes", ".gitignore"));
+    const again = await sync("notes");
+    mkdirSync(join(repo, "logs"));
+    writeFileSync(join(repo, "logs", "a.md"), "Alice met Bob at Acme.");
+    await sync("logs");
+    rmSync(join(repo, "logs", "a.md"));
+    writeFileSync(join(repo, "logs", "run.tmp"), "x");
+    writeFileSync(join(repo, "logs", ".gitignore"), "*.tmp\n");
+    const gone = await sync("logs", true);
+    for (const out of outs) {
+      expect(out.sources).toEqual([]);
+      expect(out.warnings.map((w) => [w.code, w.message])).toEqual([
+        ["source_skipped", "notes/ was skipped: an ignore rule excludes every file it would sync"],
+      ]);
+    }
+    expect(again.sources.map((s) => [s.source_id, s.status])).toEqual([
+      ["notes/a.md", "unchanged"],
+      ["notes/plan.draft.md", "unchanged"],
+    ]);
+    expect(gone.sources.map((s) => [s.source_id, s.status])).toEqual([["logs/a.md", "removed"]]);
+  } finally {
+    cwd.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});

@@ -66,6 +66,7 @@ from .ids import (
 )
 from .llm.tasks import LLMTasks, check_llm_tasks
 from .models import (
+    _SECRET_MASK,
     LLM_CONCURRENCY,
     LLM_TIMEOUT,
     CodeIndexResult,
@@ -81,6 +82,8 @@ from .models import (
     as_input,
     check_options,
     conflicting_prefix,
+    did_you_mean,
+    suggest_key,
 )
 from .protocols import GraphStore
 from .resolution import require_resolver
@@ -94,6 +97,7 @@ __all__ = [
     "build_graph",
     "check_settings",
     "settings_from_env",
+    "misspelt_env",
     "to_jsonable",
     "dumps",
     "read_json",
@@ -163,8 +167,26 @@ class GraphSettings:
     allow_remote_code: bool | str | None = None
     tools: str | None = None
 
+    def __repr__(self) -> str:
+        """Show the settings with the API key, the auth password, and URI credentials masked.
+
+        @return (str): the dataclass repr with each secret replaced.
+        """
+        shown = {f.name: getattr(self, f.name) for f in fields(self)}
+        if self.llm_api_key:
+            shown["llm_api_key"] = _SECRET_MASK
+        if isinstance(self.auth, tuple | list) and len(self.auth) == 2:
+            shown["auth"] = (self.auth[0], _SECRET_MASK)
+        elif self.auth:
+            shown["auth"] = _SECRET_MASK
+        for key in ("uri", "llm_base_url"):
+            if isinstance(shown[key], str):
+                shown[key] = re.sub(r"([?&]password=)[^&#]+", r"\1***", mask_uri(shown[key]))
+        return f"GraphSettings({', '.join(f'{k}={v!r}' for k, v in shown.items())})"
+
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
+_ENV_KEYS = (*SETTING_KEYS, "mcp_token", "maintenance_every", "maintenance_prune")
 
 
 def settings_from_env(**overrides: Any) -> GraphSettings:
@@ -181,6 +203,33 @@ def settings_from_env(**overrides: Any) -> GraphSettings:
     if values["namespace"] is None:
         values["namespace"] = "default"
     return GraphSettings(**values)
+
+
+def misspelt_env(key_env: str | None = None, env: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+    """Find SELFGRAPH_* variables that are not settings but are spelt close to one.
+
+    @param key_env (str | None): the variable llm_api_key_env names, which is never reported.
+    @param env (Mapping[str, str] | None): the environment to read, defaulting to os.environ.
+    @return (list[tuple[str, str]]): each misspelt name and the variable it most likely meant, sorted by name.
+    """
+    found = []
+    for name in sorted(os.environ if env is None else env):
+        key = name[len("SELFGRAPH_") :].lower()
+        if name.startswith("SELFGRAPH_") and name != key_env and key not in _ENV_KEYS:
+            guess = suggest_key(key, list(_ENV_KEYS))
+            if guess is not None:
+                found.append((name, f"SELFGRAPH_{guess.upper()}"))
+    return found
+
+
+def misspelt_env_text(name: str, meant: str) -> str:
+    """The warning for a misspelt SELFGRAPH_* variable.
+
+    @param name (str): the variable as set.
+    @param meant (str): the variable it most likely meant.
+    @return (str): the warning, such as "SELFGRAPH_READONLY is not a selfgraph setting and is ignored; ...".
+    """
+    return f"{name} is not a selfgraph setting and is ignored{did_you_mean(meant)}"
 
 
 def _stdin_utf8() -> str:
@@ -658,7 +707,7 @@ def _build_store(settings: GraphSettings) -> GraphStore:
                 code="store_migration_required",
                 field="store",
             )
-        return SQLiteStore(path)
+        return SQLiteStore(path, read_only=read_only)
     if kind in ("neo4j", "cypher", "memgraph"):
         from .stores.cypher import CypherStore, Neo4jStore
 
@@ -1137,6 +1186,18 @@ class FolderScan:
     unreadable: list[tuple[str, str]] = field(default_factory=list)
 
 
+def _could_sync(name: str, path: str, is_dir: bool, globs: list[Glob]) -> bool:
+    """Tell whether an ignored folder entry could hold a file that sync would read.
+
+    @param name (str): the entry's name.
+    @param path (str): its relative path.
+    @param is_dir (bool): whether it is a directory.
+    @param globs (list[Glob]): the compiled globs.
+    @return (bool): True for a directory that is not hidden or a file that matches a glob.
+    """
+    return not name.startswith(".") if is_dir else any(glob.fullmatch(path) for glob in globs)
+
+
 def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     """Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones.
 
@@ -1144,14 +1205,18 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     @param globs (list[Glob]): the compiled globs.
     @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other
         entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each
-        directory skipped because it or an ignore file that applies to it could not be read, with the reason.
+        directory skipped because it is ignored from above, ignore rules exclude every file it would sync, or it or an
+        ignore file that applies to it could not be read, with the reason.
     """
     scan = FolderScan()
     lead, outer, excluded, unread = outer_rules(str(folder))
     scan.unreadable += [("", f"{name} above it is a link, over 64 KiB, or cannot be read") for name in unread]
+    if excluded and not unread:
+        scan.unreadable.append(("", "an ignore rule above it excludes it"))
     if excluded or unread:
         return scan
     at = lead + "/" if lead else ""
+    masked = False
     pending: list[tuple[Path, str, list[Rule]]] = [(folder, "", outer)]
     while pending:
         directory, prefix, rules = pending.pop()
@@ -1170,6 +1235,7 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
             path = prefix + entry.name
             is_dir = entry.is_dir(follow_symlinks=False)
             if ignored(rules, at + path, is_dir):
+                masked = masked or _could_sync(entry.name, path, is_dir, globs)
                 continue
             if is_dir:
                 if not entry.name.startswith("."):
@@ -1185,6 +1251,8 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
                 scan.found[path] = (info.st_mtime_ns, info.st_size)
             else:
                 scan.kept.add(path)
+    if masked and not scan.found and not scan.failed and not scan.unreadable:
+        scan.unreadable.append(("", "an ignore rule excludes every file it would sync"))
     return scan
 
 
@@ -1272,8 +1340,8 @@ async def sync_files(
     @param changed (Collection[str]): the files to read and sync.
     @param inside (str | None): the real directory a linked file must lead into, or None to follow any link.
     @param options (Any): remove_missing, resolver, contradiction, chunking, and force for insert.sync; remove_missing
-        retires nothing when a directory could not be read.
-    @return (SyncResult): the result, with a source_skipped warning per directory or file that could not be read.
+        retires nothing when a directory was skipped.
+    @return (SyncResult): the result, with a source_skipped warning per directory or file that was skipped.
     """
     if scan.unreadable:
         options["remove_missing"] = False

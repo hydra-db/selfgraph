@@ -65,8 +65,10 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
 - Other servers and keys in the file are kept, and running it again changes
   nothing. In the Codex TOML file only the `[mcp_servers.selfgraph]` table and
   its subtables are rewritten; comments and the rest of the file stay byte for
-  byte. A file that does not parse is left alone, and the command fails before
-  writing any file.
+  byte. Keys such as `cwd` and `enabled` are kept, and an `env` written inline
+  (`env = { ... }`) or as dotted keys (`env.NAME = ...`) is kept and moved into
+  the `[mcp_servers.selfgraph.env]` subtable. A file that does not parse is
+  left alone, and the command fails before writing any file.
 - `--tools PROFILE` (`core`, `write`, `admin`, or `all`) and `--read-only` go
   into the entry's `args` as the same `mcp` flags. A rerun without them keeps
   the ones the entry already has, including ones added by hand; `--tools`
@@ -83,16 +85,22 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
   `.cursor/rules/`, `.github/` or Windsurf's `memories/`, are kept even when
   empty, since the agent or you may have made them.
 
-The Python command writes `selfgraph mcp`, or `python -m selfgraph mcp` with the
-current interpreter when the `selfgraph` on your path belongs to another
-install. When that Python does not have `mcp` or the package the entry's store
+The Python command writes `selfgraph mcp`, or `python -P -m selfgraph mcp` with
+the current interpreter when the `selfgraph` on your path belongs to another
+install (`-I` on Python 3.10). The flag keeps the working folder off the import
+path, so a `selfgraph/` folder in the project the agent opens cannot run in its
+place. When that Python does not have `mcp` or the package the entry's store
 needs, such as `kuzu`, it fails with code `missing_package` before writing any
 file, and names the command that installs them. The TypeScript command writes
-the `npx` command below, and adds the package the store needs: `-p kuzu` for
+the `npx` command below, with `--prefix /` so npx never runs a
+`@hydradb/selfgraph` found in the project's `node_modules`. npx still puts the
+project's `node_modules/.bin` on PATH, so a `node` or `sh` committed there runs
+when the agent starts the server; use the Python command for projects you do
+not trust. It adds the package the store needs: `-p kuzu` for
 embedded Kuzu, `-p falkordb`, or `-p pg`. Run again over an
 existing `npx` entry, it keeps its arguments and adds whichever of
 `@hydradb/selfgraph`, `@modelcontextprotocol/sdk`, and the store package they
-lack. It pins `@hydradb/selfgraph` to the version that runs the install and
+lack, and `--prefix /` when it has no `--prefix`. It pins `@hydradb/selfgraph` to the version that runs the install and
 `@modelcontextprotocol/sdk` to the major version it supports, such as
 `@modelcontextprotocol/sdk@1`, and replaces an unversioned spec of either with
 that pin; a version already in the entry is kept. Restart or reload the agent afterwards.
@@ -120,7 +128,7 @@ launches it from its config:
 ```
 
 For TypeScript, use `"command": "npx"` with
-`"args": ["-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk@1", "selfgraph", "mcp"]`.
+`"args": ["--prefix", "/", "-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk@1", "selfgraph", "mcp"]`.
 Neo4j, Memgraph, HydraDB, and SQLite, the default store on Node 22.13 or later,
 need no extra package. For embedded Kuzu add `-p kuzu`, for FalkorDB
 `-p falkordb`, and for Postgres `-p pg`. The first start with `kuzu` downloads
@@ -620,6 +628,9 @@ command's flags except `--watch`: `globs` for `--glob`, and `remove_missing`,
   folder excludes are skipped, as with the CLI, so gitignored notes never reach
   the LLM. In a git repository the ignore files above the folder up to the
   repository root, `.git/info/exclude`, and the global excludes file apply too.
+  A `directory` that is itself ignored, or whose files the rules all exclude,
+  syncs nothing and retires nothing, even with `remove_missing`, and warns
+  `source_skipped`.
 - A linked file inside the folder is followed only when it leads inside the
   working directory. One that leads outside it is skipped with a
   [`source_skipped`](errors.md#source_skipped) warning and is never read.
@@ -659,6 +670,11 @@ process can exit, and the next call reopens it.
 | `run_http(settings=None, *, host="127.0.0.1", port=8765, token=None, maintenance_every=None, maintenance_prune=None)`: configures and serves [over HTTP](#over-http) until interrupted; `token=None` reads `SELFGRAPH_MCP_TOKEN`, else makes and prints one | `await runHttp(settings?, { host?, port?, token?, maintenanceEvery?, maintenancePrune? })`: resolves once listening to `{ url, close() }` |
 | `await close()` | `await close()` |
 | `TOOLS`: the tool functions | `TOOLS`, plus `callTool(tool, args, hinted?)`, which runs one tool without a server and resolves to `{ result, isError }`; pass the same `hinted` set across calls to send each code's hint once, as a server session does |
+
+Printing or logging a Python `GraphSettings` shows `llm_api_key` and the `auth` password as
+`**********` and the user and password in `uri` and `llm_base_url`, and a `password=` query
+parameter, as `***`; the fields keep
+the real values.
 
 ## Errors
 

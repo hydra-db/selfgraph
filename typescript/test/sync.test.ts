@@ -184,6 +184,22 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("cat tea")).seeds.map((s) => s.id).sort()).toEqual(["thing:cat", "thing:tea"]);
   });
 
+  it("leaves the entities of a removed source out of entities.find", async () => {
+    const g = open({ extractor: countingExtractor() });
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea" });
+    await g.entities.create("cat", "Zoo");
+    await g.insert.sync({ "a.md": "ann KNOWS bob" }, { remove_missing: true });
+    const found = async (name: string, options = {}) => (await g.entities.find(name, options)).map((m) => m.entity.id);
+    expect([await found("cat"), await found("cat", { limit: 1 }), await found("tea", { fuzzy: true })]).toEqual([
+      ["zoo:cat"],
+      ["zoo:cat"],
+      [],
+    ]);
+    expect(await found("bob")).toEqual(["thing:bob"]);
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea" });
+    expect(await found("cat")).toEqual(["thing:cat", "zoo:cat"]);
+  });
+
   it("stops counting a removed or replaced source toward source counts", async () => {
     const g = open({ extractor: countingExtractor() });
     const first = await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "ann KNOWS bob" });
@@ -526,6 +542,120 @@ function suite(spec: StoreSpec): void {
       expect(statuses(await g.insert.sync(sources))).toEqual({ "notes.md": "updated" });
     },
   );
+
+  it.each([
+    [[["Organization", longName]]],
+    [
+      [
+        ["Company", "Acme"],
+        ["Organization", "Acme"],
+      ],
+    ],
+  ])("keeps only the facts of the entities a dropped extracted relation names", async (dropped) => {
+    const people = [
+      ["Person", "Ann"],
+      ["Person", "Bob"],
+      ["Person", "Cy"],
+    ];
+    let reply = {
+      entities: [...people, ["Company", "Acme"]],
+      relations: [
+        ["Ann", "WORKS_AT", "Acme"],
+        ["Bob", "KNOWS", "Cy"],
+      ],
+    };
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const [field] = Object.keys((output as unknown as { shape: object }).shape);
+        if (field === "entities") return { entities: reply.entities.map(([type, name]) => ({ type, name })) } as never;
+        if (field === "relations")
+          return {
+            relations: reply.relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
+          } as never;
+        return { [field as string]: [] } as never;
+      },
+    };
+    const g = open({ llm });
+    const first = await g.insert.sync({ "notes.md": "Ann works at Acme. Bob knows Cy." });
+    const works = first.sources[0]!.result!.relations.find((r) => r.type === "WORKS_AT")!.id;
+    const target = dropped[0]![1]!;
+    reply = { entities: [people[0]!, ...dropped], relations: [["Ann", "WORKS_AT", target]] };
+    for (let i = 0; i < 2; i++) {
+      const edited = await g.insert.sync({ "notes.md": `Ann works at ${target}.` });
+      expect(edited.sources[0]!.status).toBe("updated");
+      expect((await g.relations.list()).items.map((r) => r.id)).toEqual([works]);
+    }
+    reply = { entities: [people[0]!], relations: [] };
+    const gone = await g.insert.sync({ "notes.md": "Ann." });
+    expect(gone.sources[0]!.source_diff!.retired).toEqual([works]);
+    expect((await g.relations.list()).items).toEqual([]);
+  });
+
+  it("matches a dropped extracted relation to a spelling variant of a stored entity", async () => {
+    let reply = {
+      entities: [
+        ["Person", "Dr. Lee"],
+        ["Organization", "MD Anderson"],
+        ["Person", "Bob"],
+        ["Person", "Cy"],
+      ],
+      relations: [
+        ["Dr. Lee", "WORKS_AT", "MD Anderson"],
+        ["Bob", "KNOWS", "Cy"],
+      ],
+    };
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const [field] = Object.keys((output as unknown as { shape: object }).shape);
+        if (field === "entities") return { entities: reply.entities.map(([type, name]) => ({ type, name })) } as never;
+        if (field === "relations")
+          return {
+            relations: reply.relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
+          } as never;
+        return { [field as string]: [] } as never;
+      },
+    };
+    const g = open({ llm });
+    const first = await g.insert.sync({ "notes.md": "Dr. Lee works at MD Anderson. Bob knows Cy." });
+    const works = first.sources[0]!.result!.relations.find((r) => r.type === "WORKS_AT")!.id;
+    reply = { entities: [["Organization", longName]], relations: [["Dr Lee", "WORKS_AT", longName]] };
+    const edited = await g.insert.sync({ "notes.md": `Dr Lee works at ${longName}.` });
+    expect(edited.sources[0]!.status).toBe("updated");
+    expect((await g.relations.list()).items.map((r) => r.id)).toEqual([works]);
+  });
+
+  it("keeps the facts of the steps of a dropped extracted decision", async () => {
+    const people = [
+      ["Person", "Ann"],
+      ["Service", "Billing"],
+      ["Technology", "Postgres"],
+    ];
+    let reply = {
+      entities: [...people, ["Person", "Bob"], ["Person", "Cy"]],
+      relations: [["Bob", "KNOWS", "Cy"]],
+      rationale: "Cheaper.",
+    };
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const [field] = Object.keys((output as unknown as { shape: object }).shape);
+        if (field === "entities") return { entities: reply.entities.map(([type, name]) => ({ type, name })) } as never;
+        if (field === "relations")
+          return {
+            relations: reply.relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
+          } as never;
+        const step = { from_entity: "Billing", type: "USES", to_entity: "Postgres" };
+        const decision = { title: "Move billing", actor_entity: "Ann", rationale: reply.rationale, steps: [step] };
+        return { [field as string]: field === "decisions" ? [decision] : [] } as never;
+      },
+    };
+    const g = open({ llm });
+    const first = await g.insert.sync({ "notes.md": "Ann moved Billing to Postgres. Cheaper. Bob knows Cy." });
+    const uses = first.sources[0]!.result!.relations.find((r) => r.type === "USES")!.id;
+    reply = { entities: people, relations: [], rationale: "Cheaper.\u001bFaster." };
+    const edited = await g.insert.sync({ "notes.md": "Ann moved Billing to Postgres. Cheaper. Faster." });
+    expect(edited.sources[0]!.status).toBe("updated");
+    expect((await g.relations.list()).items.map((r) => r.id)).toEqual([uses]);
+  });
 }
 
 await forEachStore("sync", suite);

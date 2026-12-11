@@ -236,6 +236,7 @@ class Insert:
             restated=restated,
             chunking=chunking,
             fingerprint=_fingerprint(extractor, tier, chunking),
+            held=extractor.held if isinstance(extractor, LLMExtractor) else None,
         )
 
     def _tier(self, extractor: Any) -> str:

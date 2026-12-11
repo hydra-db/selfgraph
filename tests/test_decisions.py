@@ -108,6 +108,19 @@ def test_conflict_notfound_validation():
         run(g.decisions.create("Bad2", steps=[r1.id], id="decision:bad2", actor_entity="person:ghost"))
 
 
+def test_decision_summary_and_rationale_keep_tabs_and_line_breaks():
+    g = new_graph()
+    text = "Line one.\n\tLine two.\r\nLine three."
+    made = run(g.decisions.create("D", id="decision:d", summary=text, rationale=text))
+    assert (made.summary, made.rationale) == (text, text)
+    run(g.decisions.update("decision:d", rationale="a\nb"))
+    run(g.insert.facts({"decisions": [{"id": "decision:e", "title": "E", "summary": "c\nd"}]}))
+    assert [(d.summary, d.rationale) for d in run(g.decisions.list()).items] == [(text, "a\nb"), ("c\nd", None)]
+    for bad in ("a\x00b", "a\x0bb", "a\x1bb", "a\x85b"):
+        with pytest.raises(ValidationError, match="decision rationale cannot contain control or surrogate characters"):
+            run(g.decisions.update("decision:d", rationale=bad))
+
+
 def test_list_filters():
     g = new_graph()
     r1, r2 = seed(g)

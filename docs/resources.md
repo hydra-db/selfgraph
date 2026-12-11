@@ -220,7 +220,7 @@ raises `ValidationError`.
 
 | Field | Effect |
 |-------|--------|
-| `name` | Replaces the stored name. The id does not change. |
+| `name` | Replaces the stored name. The id does not change. A new name, beyond case or spacing, for an endpoint of a [certified](trust.md#certification) relation raises `ValidationError` with code `relation_certified`. |
 | `type` | May change only case or spacing, since the type is part of the id. Any other type raises `ValidationError`; use [`entities.retype`](#changing-an-entitys-type). The stored type is kept, so `type="person"` on a `Person` is a no-op, unless the new type is a schema type name or alias, which stores the schema's type name. |
 | `aliases`, `remove_aliases` | Add or remove aliases. |
 | `properties`, `remove_properties` | Merge into or remove from the stored properties. The entity keeps the properties it replaced, with when they ended, so `as_of` and `known_at` reads show the properties stored then. |
@@ -367,11 +367,22 @@ await graph.preferences.update("pref-id", strength=0.5)
 await graph.preferences.update("pref-id", clear=["strength", "about_entity"])
 ```
 
+**Keys.** A key is NFKC-normalized and casefolded like an entity name, with `İ`
+folded to `i`, and stored in that form. So `Database`, `DATABASE`, and
+`database` are one key: they share preference ids, an opposite stance on any of
+them retires the other, and `list(key=...)` matches all of them. A graph written
+before keys were folded keeps a key such as `Database` as written; reinsert its
+sources into a fresh namespace to fold it.
+
 **Changed preferences.** Stance and value are part of a preference's id, so a
 changed mind is a new preference. When a preference is created or upserted:
 
 - A current preference with the opposite stance on the same subject, key, and
-  value is retired, with a `preference_superseded` warning. `get` and `list`
+  value is retired, with a `preference_superseded` warning. The two stances
+  rank by effective time (`event_time`, else when written), like relations
+  (see [ranking and retirement](schema.md#ranking-and-retirement)): when the
+  new one took effect earlier, it is written as history instead, retired at
+  the other's effective time, and the other stays current. `get` and `list`
   stop returning it, `versions` still does, and `update` fails with
   `preference_invalidated`. Creating it again reasserts it as its next revision
   and retires the other stance in turn. When a source edit or removal retires
@@ -417,17 +428,22 @@ await graph.decisions.create(
   retired. They are kept in order and not checked to form a path.
 - `retrieve` collects a decision with or without steps: through a step relation
   it keeps, or through its actor, outcome, or an alternative entity it reaches.
-  A reversed decision is still collected, and its context line says
-  `status reversed`.
+  A reversed decision is still collected, and its context line carries the
+  `[reversed]` header mark.
 - `status` defaults to `"completed"`.
+- `summary` and `rationale` are free text and may hold tabs and line breaks.
+  Any other control character, or an unpaired surrogate, raises
+  `ValidationError`, and `insert.text` drops an extracted decision that holds
+  one with an `extraction_partial_failure` warning.
 - The derived id hashes the actor and title. A second `create` with both equal
   raises `ConflictError`, while `insert.facts` and `insert.text` update the
   stored decision. Use distinct titles or an explicit `id` for distinct decisions.
 - An insert that restates a stored decision keeps every field it leaves out. A
   missing field or an empty `steps` or `alternative_entities` keeps the stored
   value, and a given one replaces it. A new decision without a `status` is
-  `"completed"`. `DecisionTraceInput.status` is therefore `None` until the insert
-  fills it. To clear a field, use `decisions.update(clear=[...])`.
+  `"completed"`, and so is one without a `status` that was `reversed` only
+  because its [source stopped stating it](inserting.md#replacing-a-source).
+  `DecisionTraceInput.status` is therefore `None` until the insert fills it. To clear a field, use `decisions.update(clear=[...])`.
 
 ## Listing and iterating
 

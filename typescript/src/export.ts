@@ -10,7 +10,7 @@ import { asSchema, type ParsedSchema, type Schema } from "./schema.js";
 
 type Obj = Record<string, unknown>;
 
-export const OSSIE_VERSION = "0.3.0.dev0";
+const OSSIE_VERSION = "0.3.0.dev0";
 const OSSIE_TYPES: Record<string, string> = {
   string: "String",
   integer: "Integer",

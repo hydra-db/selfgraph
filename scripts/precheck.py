@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import ast
+import json
 import os
 import re
 import shutil
@@ -20,6 +21,12 @@ PY_CONF = "typescript/test/conformance/py_side.py"
 TS_CONF = "typescript/test/conformance/ts_side.ts"
 LIB_PY = "src/selfgraph/"
 LIB_TS = "typescript/src/"
+ERRORS_PY = "src/selfgraph/errors.py"
+PYPROJECT = "pyproject.toml"
+TS_PACKAGE = "typescript/package.json"
+BARE_ERROR = "SelfGraphError without a code; raise the subclass whose code fits, or pass code= ({ code } in TypeScript)"
+NEW_CODE = "use a listed code, or add it to ErrorCode and HINTS in both SDKs and to docs/errors.md"
+TS_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`""", re.S)
 
 PY_PRAGMAS = ("type:", "noqa", "pragma", "ruff:", "mypy:", "nosec", "pylint:")
 TS_DIRECTIVES = (
@@ -474,6 +481,168 @@ def check_size(merge_base):
     ]
 
 
+def _error_names():
+    """Read the SelfGraphError classes and the ErrorCode members from the Python errors module.
+
+    @return (tuple[set[str], set[str]]): the class names and the codes.
+    """
+    try:
+        tree = ast.parse(read_worktree(ERRORS_PY) or "")
+    except SyntaxError:
+        return set(), set()
+    classes = {"SelfGraphError"}
+    codes = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "ErrorCode" for t in node.targets):
+            elts = getattr(node.value, "slice", None)
+            codes = {e.value for e in getattr(elts, "elts", []) if isinstance(e, ast.Constant)}
+    grew = True
+    while grew:
+        grew = False
+        for node in tree.body:
+            if (
+                isinstance(node, ast.ClassDef)
+                and node.name not in classes
+                and any(getattr(b, "id", None) in classes for b in node.bases)
+            ):
+                classes.add(node.name)
+                grew = True
+    return classes, codes
+
+
+def _py_error_calls(path, adds, classes, codes):
+    """Flag added Python SelfGraphError calls that carry no code or a code ErrorCode lacks.
+
+    @param path (str): the file path.
+    @param adds (dict[int, str]): added line numbers to text.
+    @param classes (set[str]): the SelfGraphError class names.
+    @param codes (set[str]): the ErrorCode members.
+    @return (list[str]): one message per bad call.
+    """
+    try:
+        tree = ast.parse(read_worktree(path) or "")
+    except SyntaxError:
+        return []
+    aliases = {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.asname}
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        name = aliases.get(name, name)
+        if name not in classes or not any(ln in adds for ln in range(node.lineno, node.end_lineno + 1)):
+            continue
+        if any(k.arg is None for k in node.keywords):
+            continue
+        code = next((k.value for k in node.keywords if k.arg == "code"), None)
+        if code is None and name == "SelfGraphError":
+            out.append(f"{path}:{node.lineno}: {BARE_ERROR}")
+        elif isinstance(code, ast.Constant) and code.value not in codes:
+            out.append(f"{path}:{node.lineno}: code {code.value!r} is not in ErrorCode; {NEW_CODE}")
+    return out
+
+
+def _blank_ts_literals(source):
+    """Blank the insides of TypeScript strings and comments, keeping offsets and newlines.
+
+    @param source (str): the TypeScript source.
+    @return (str): the source with literal and comment text replaced by spaces.
+    """
+    return TS_LITERAL.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), source)
+
+
+def _ts_error_calls(path, adds):
+    """Flag added TypeScript `new SelfGraphError(...)` calls that pass no code.
+
+    @param path (str): the file path.
+    @param adds (dict[int, str]): added line numbers to text.
+    @return (list[str]): one message per bad call.
+    """
+    source = _blank_ts_literals(read_worktree(path) or "")
+    out = []
+    for m in re.finditer(r"\bnew SelfGraphError\(", source):
+        depth = 0
+        end = m.end() - 1
+        for end in range(m.end() - 1, len(source)):
+            depth += {"(": 1, ")": -1}.get(source[end], 0)
+            if depth == 0:
+                break
+        first = source.count("\n", 0, m.start()) + 1
+        last = source.count("\n", 0, end) + 1
+        if any(ln in adds for ln in range(first, last + 1)) and not re.search(r"\bcode\b", source[m.end() : end]):
+            out.append(f"{path}:{first}: {BARE_ERROR}")
+    return out
+
+
+def check_error_codes(files, merge_base):
+    """Flag added library errors that raise the base SelfGraphError without a code, or name a code ErrorCode lacks.
+
+    @param files (list[tuple[str, str]]): changed files.
+    @param merge_base (str): the merge base commit.
+    @return (list[str]): one message per bad call.
+    """
+    classes, codes = _error_names()
+    problems = []
+    for status, path in files:
+        if status == "D":
+            continue
+        if path.startswith(LIB_PY) and path.endswith(".py"):
+            problems.extend(_py_error_calls(path, added_lines(merge_base, path), classes, codes))
+        elif path.startswith(LIB_TS) and path.endswith(".ts"):
+            problems.extend(_ts_error_calls(path, added_lines(merge_base, path)))
+    return problems
+
+
+def _py_core_deps(text):
+    """Read the package names in pyproject's [project] dependencies.
+
+    @param text (str): the pyproject.toml contents.
+    @return (set[str]): the normalized names.
+    """
+    import tomllib
+
+    deps = tomllib.loads(text).get("project", {}).get("dependencies", [])
+    return {re.sub(r"[-_.]+", "-", re.match(r"\s*([A-Za-z0-9._-]+)", d).group(1)).lower() for d in deps}
+
+
+def _ts_core_deps(text):
+    """Read the package names in package.json dependencies and optionalDependencies, which npm installs by default.
+
+    @param text (str): the package.json contents.
+    @return (set[str]): the names.
+    """
+    manifest = json.loads(text)
+    return {*manifest.get("dependencies", {}), *manifest.get("optionalDependencies", {})}
+
+
+def check_core_deps(merge_base):
+    """Fail a new core runtime dependency in either SDK, unless the PR has the deps-ok label.
+
+    @param merge_base (str): the merge base commit.
+    @return (tuple[str, list[str]]): the status and detail lines.
+    """
+    messages = []
+    for path, read, where in (
+        (PYPROJECT, _py_core_deps, "[project] dependencies; move it to [project.optional-dependencies]"),
+        (TS_PACKAGE, _ts_core_deps, "dependencies or optionalDependencies; move it to peerDependencies"),
+    ):
+        new = read_worktree(path)
+        if new is None:
+            continue
+        old = run_git(["show", f"{merge_base}:{path}"], check=False).stdout
+        try:
+            added = read(new) - (read(old) if old else set())
+        except (ValueError, AttributeError, ImportError):
+            continue
+        messages.extend(f"{path}: new core dependency '{name}' in {where}" for name in sorted(added))
+    if not messages:
+        return "pass", ["no new core dependency"]
+    if "deps-ok" in os.environ.get("PR_LABELS", "").split(","):
+        return "warn", ["allowed for this PR (deps-ok)"] + messages
+    return "fail", messages + ["the core stays small (AGENTS.md); a maintainer can allow it with the deps-ok label"]
+
+
 def check_merge(base_commit):
     """Check that HEAD still merges into the base without conflicts.
 
@@ -769,8 +938,10 @@ def main(argv=None):
     parser.add_argument("--base", default="origin/main", help="base ref to compare against (default origin/main)")
     parser.add_argument("--python", default=sys.executable, help="interpreter used to run tests on main")
     parser.add_argument(
-        "--skip", default="", help="comma separated checks to skip, e.g. tests,text,docstrings,conformance,size,merge"
-    )  # noqa: E501
+        "--skip",
+        default="",
+        help="comma separated checks to skip, e.g. tests,text,docstrings,errors,deps,conformance,size,merge",
+    )
     args = parser.parse_args(argv)
     skip = {s.strip() for s in args.skip.split(",") if s.strip()}
 
@@ -794,6 +965,18 @@ def main(argv=None):
             "fail" if problems else "pass",
             problems or ["every added or changed library function has a docblock"],
         )
+
+    if "errors" not in skip:
+        problems = check_error_codes(files, merge_base)
+        report.add(
+            "error codes",
+            "fail" if problems else "pass",
+            problems or ["every added SelfGraphError carries a code listed in ErrorCode"],
+        )
+
+    if "deps" not in skip:
+        status, lines = check_core_deps(merge_base)
+        report.add("core dependencies", status, lines)
 
     if "conformance" not in skip:
         status, lines = check_conformance(files, merge_base)

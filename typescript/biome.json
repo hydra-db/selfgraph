@@ -12,6 +12,14 @@
     "rules": {
       "style": {
         "noNonNullAssertion": "off"
+      },
+      "complexity": {
+        "noExcessiveCognitiveComplexity": {
+          "level": "error",
+          "options": {
+            "maxAllowedComplexity": 25
+          }
+        }
       }
     }
   },
@@ -21,5 +29,122 @@
         "organizeImports": "on"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "src/code/ignore.ts",
+        "src/contradiction.ts",
+        "src/models.ts",
+        "src/stores/hydradb.ts",
+        "src/validate.ts",
+        "test/glob.test.ts",
+        "test/integration.test.ts"
+      ],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": {
+              "level": "error",
+              "options": {
+                "maxAllowedComplexity": 30
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/internal/py.ts", "src/maintenance.ts", "src/runtime.ts", "src/stores/cypher.ts"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": {
+              "level": "error",
+              "options": {
+                "maxAllowedComplexity": 40
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/access.ts",
+        "src/client.ts",
+        "src/diff.ts",
+        "src/export.ts",
+        "src/resources/maintenance.ts",
+        "test/conformanceGraph.test.ts"
+      ],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": {
+              "level": "error",
+              "options": {
+                "maxAllowedComplexity": 50
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/cli.ts",
+        "src/code/files.ts",
+        "src/extraction/extractor.ts",
+        "src/insert.ts",
+        "src/install.ts",
+        "src/internal/cypherGuard.ts",
+        "src/ops.ts",
+        "src/retrieval.ts",
+        "src/tables.ts"
+      ],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": {
+              "level": "error",
+              "options": {
+                "maxAllowedComplexity": 80
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/schema.ts", "test/conformance/ts_side.ts"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": {
+              "level": "error",
+              "options": {
+                "maxAllowedComplexity": 110
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/code/parse.ts", "src/code/resolve.ts", "src/resolution.ts"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": {
+              "level": "error",
+              "options": {
+                "maxAllowedComplexity": 200
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

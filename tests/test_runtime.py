@@ -49,6 +49,21 @@ def test_settings_from_env_and_overrides(monkeypatch):
     assert settings_from_env(store="hydradb").store == "hydradb"
 
 
+def test_settings_repr_masks_secrets(monkeypatch):
+    monkeypatch.setenv("SELFGRAPH_LLM_API_KEY", "sk-fake-key-0000")
+    s = settings_from_env(store="neo4j", uri="bolt://neo4j:fake-pass-1@localhost:7687", auth=("neo4j", "fake-pass-2"))
+    s.llm_base_url = "https://me:fake-pass-3@llm.example/v1"
+    for text in (repr(s), str(s), f"{s}"):
+        assert "fake" not in text, text
+        assert "llm_api_key='**********'" in text and "auth=('neo4j', '**********')" in text
+        assert "uri='bolt://***@localhost:7687'" in text and "llm_base_url='https://***@llm.example/v1'" in text
+    assert s.llm_api_key == "sk-fake-key-0000" and s.auth == ("neo4j", "fake-pass-2")
+    assert "auth='**********'" in repr(GraphSettings(auth="neo4j:fake-pass-4"))
+    assert "llm_api_key=None" in repr(GraphSettings())
+    pg = GraphSettings(store="postgres", uri="postgresql://me@db:5432/app?sslmode=require&password=fake-pass-5")
+    assert "uri='postgresql://***@db:5432/app?sslmode=require&password=***'" in repr(pg)
+
+
 def test_build_neo4j_graph():
     g = build_graph(GraphSettings(store="neo4j", uri=NEO4J_URI, namespace="ns1"))
     assert isinstance(g.store, Neo4jStore)

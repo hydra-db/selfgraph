@@ -87,7 +87,7 @@ import {
   toOssie,
   ValidationError,
 } from "../../src/index.js";
-import { applyChanges, hookBlock, mergeHook, planInstall } from "../../src/install.js";
+import { applyChanges, hookBlock, mergeHook, mergeToml, planInstall } from "../../src/install.js";
 import { casefold } from "../../src/internal/casefold.js";
 import { setLogger } from "../../src/internal/log.js";
 import { comparePy } from "../../src/internal/py.js";
@@ -135,6 +135,8 @@ import {
   globPattern,
   llmConcurrency,
   llmTimeout,
+  misspeltEnv,
+  misspeltEnvText,
   namespaceListing,
   parseJson,
   SYNC_GLOBS,
@@ -1099,6 +1101,7 @@ export function schemaWarnings(): {
   credential_masking: { mask: string; redact: string; redact_many: string; internal: string };
   refused_connection_reasons: string[];
   install_url_credentials: Array<{ refused: Array<string | null> | null; preview: string[] }>;
+  install_codex_env: Array<string | null | Array<string | null>>;
 } {
   const consistencyErrors: Array<{ code: string; field: string | null; message: string }> = [];
   const neo4jDescriptionErrors: Array<{ code: string; field: string | null; message: string }> = [];
@@ -1398,6 +1401,7 @@ export function schemaWarnings(): {
     credential_masking: credentialMasking(),
     refused_connection_reasons: refusedConnectionReasons(),
     install_url_credentials: installUrlCredentials(),
+    install_codex_env: installCodexEnv(),
   };
 }
 
@@ -1434,6 +1438,30 @@ function installUrlCredentials(): Array<{ refused: Array<string | null> | null; 
       return { refused, preview: applyChanges(changes, true) };
     } finally {
       rmSync(temp, { recursive: true });
+    }
+  });
+}
+
+const CODEX_ENV_TABLES = [
+  'env = { A = "x, }y", SELFGRAPH_URI = "old", B = [1, {c = 2}] }\ncwd = "/a"\nenabled = false # off\n',
+  'env.A = "1"\n"env" . SELFGRAPH_URI = "old"\nstartup_timeout_sec = 20\n',
+  "env = {}\n",
+  'env = "x"\n',
+];
+
+/**
+ * Merge the selfgraph Codex table over tables that set other keys and an inline, dotted, or broken env.
+ *
+ * @return (Array<string | null | Array<string | null>>): per table, the merged text, or the error code, field, and message.
+ */
+function installCodexEnv(): Array<string | null | Array<string | null>> {
+  return CODEX_ENV_TABLES.map((table) => {
+    const text = `[mcp_servers.selfgraph]\ncommand = "old"\n${table}`;
+    try {
+      return mergeToml(text, { command: "selfgraph", args: ["mcp"], env: { SELFGRAPH_URI: "new" } }, "c");
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      return [error.code, error.field ?? null, error.message];
     }
   });
 }
@@ -1715,6 +1743,33 @@ export function codeIgnore(): {
     languages: CODE_LANGUAGE_NAMES.map((name) => languageFor(name)?.id ?? null),
     tables: Object.fromEntries([...LANGUAGES.keys()].map((lang) => [lang, tables(lang).id])),
   };
+}
+
+const MISSPELT_ENV: Record<string, string> = {
+  SELFGRAPH_READONLY: "1",
+  SELFGRAPH_NAMESPAC: "x",
+  SELFGRAPH_STOR: "kuzu",
+  SELFGRAPH_TOKEN: "t",
+  SELFGRAPH_API_KEY: "k",
+  SELFGRAPH_MY_KEY: "k",
+  SELFGRAPH_LLM_KEY: "k",
+  SELFGRAPH_TEST_STORES: "kuzu",
+  SELFGRAPH_PY: "python",
+  SELFGRAPH_STORE: "kuzu",
+  SELFGRAPH_: "",
+  selfgraph_readonly: "1",
+  PATH: "/bin",
+};
+
+/**
+ * Report the misspelt SELFGRAPH_* variables of a fixed environment, with and without a named key variable.
+ *
+ * @return (string[][][]): each name, the variable it meant, and the warning, per case.
+ */
+export function misspeltEnvCases(): string[][][] {
+  return [null, "SELFGRAPH_API_KEY"].map((keyEnv) =>
+    misspeltEnv(keyEnv, MISSPELT_ENV).map(([name, meant]) => [name, meant, misspeltEnvText(name, meant)]),
+  );
 }
 
 /**
@@ -2076,12 +2131,13 @@ const PINNED_UNICODE_TEXTS = [
 /**
  * Derive ids, relation types, and tokens from code points that differ across Unicode versions.
  *
- * @return ({ digest: string; entity_ids: string[]; relation_types: string[]; lowered: string[]; tokens: string[][] }): the entity ids, relation types, lowercased texts, and tokens of each text, and one digest of the lowercase, uppercase, and casefold mapping and the letter, alphanumeric, decimal, and symbol class of every code point.
+ * @return ({ digest: string; entity_ids: string[]; relation_types: string[]; preference_ids: string[]; lowered: string[]; tokens: string[][] }): the entity ids, relation types, preference ids, lowercased texts, and tokens of each text, and one digest of the lowercase, uppercase, and casefold mapping and the letter, alphanumeric, decimal, and symbol class of every code point.
  */
 export function pinnedUnicode(): {
   digest: string;
   entity_ids: string[];
   relation_types: string[];
+  preference_ids: string[];
   lowered: string[];
   tokens: string[][];
 } {
@@ -2098,6 +2154,7 @@ export function pinnedUnicode(): {
     digest: digest.digest("hex"),
     entity_ids: PINNED_UNICODE_TEXTS.flatMap((text) => ["Person", "Company"].map((kind) => ids.entityId(kind, text))),
     relation_types: PINNED_UNICODE_TEXTS.map((text) => ids.normalizeRelType(text)),
+    preference_ids: PINNED_UNICODE_TEXTS.map((text) => ids.preferenceId("person:p", "preference", text, "company:c")),
     lowered: PINNED_UNICODE_TEXTS.map(lower),
     tokens: PINNED_UNICODE_TEXTS.map((text) => [...tokens(text)].sort(comparePy)),
   };
@@ -2319,7 +2376,7 @@ export const FACTS = {
       steps: [ids.relationId("company:acme", "USES", "database:hydradb")],
       outcome_entity: "database:hydradb",
       alternative_entities: ["database:postgres"],
-      rationale: "temporal history",
+      rationale: "temporal history\nand audits",
       summary: "chose a graph",
     },
   ],

@@ -163,7 +163,10 @@ Leave the argument out, or ask the user to restart the server with the
 `--tools` profile the message names or `SELFGRAPH_TOOLS`.
 
 `insert_text` and `insert_facts` (and their `upsert_` aliases) raise it before
-any write. `replace_source` needs the `write` profile or larger. Below the
+any write. `replace_source` needs the `write` profile or larger, and so does a
+`contradiction` of `supersede` or `llm` stronger than the server's, or a
+`schema` with a `max_count` while the contradiction mode in effect is
+`supersede` or `llm`, since each can retire relations other writers stated. Below the
 `admin` profile, `schema_mode` cannot be looser than the server's (`off` below
 `warn` below `strict`), `schema` is refused when the server has a schema, and
 a relation in `facts` cannot list `certifications`. A stricter `schema_mode`,
@@ -313,6 +316,11 @@ result raises `invalid_argument` with field `rows` and message
 The backend rejected a query. The message keeps the engine's reason. Check any
 Cypher you passed yourself.
 
+On Neo4j and Memgraph a write that breaks a uniqueness constraint you added,
+such as one on `name`, raises this code at once with the engine's message. Only
+a clash on SelfGraph's own `(id, ns)` key is a race between writers, which the
+SDK retries and reports as `write_conflict` if it keeps failing.
+
 #### `inexact_value`
 
 The Kuzu driver cannot return a result value exactly. Cast the column in the
@@ -334,9 +342,12 @@ duplicate anything.
 
 On SQLite the message names the locked file. The store waits up to 5 seconds
 for the other writer and the SDK does not retry on top of that wait.
-On FalkorDB the message names the graph whose write lease another writer
-holds. The store waits up to 5 seconds per try and the SDK retries, as
-[Concurrency](backends.md#concurrency) describes.
+On FalkorDB the message names the graph, and on HydraDB the database, whose
+write lease another writer holds. The store waits up to 5 seconds per try and
+the SDK retries, as [Concurrency](backends.md#concurrency) describes. On HydraDB
+it is also raised when a write stalled for longer than its 10 second lease, so
+another writer may have taken it over; the write stops before its next write
+statement and the SDK retries it.
 
 #### `store_busy`
 
@@ -397,7 +408,7 @@ The server does not match the configured store backend. Check which engine is ru
 
 #### `read_only_store`
 
-This store is read-only, so it refuses every write. A Postgres store reads tables the application owns: change the rows through the application. A Kuzu database opens read-only when `read_only` is set or another process holds it: stop that process, then open the store again to write.
+This store is read-only, so it refuses every write. A Postgres store reads tables the application owns: change the rows through the application. A Kuzu or SQLite database opens read-only when `read_only` is set, and a Kuzu one also when another process holds it: drop `read_only` or stop that process, then open the store again to write.
 
 #### `unsupported_read`
 
@@ -681,7 +692,9 @@ permissions or save the file as UTF-8 text, or narrow `--glob` to leave a file
 out.
 
 A directory that cannot be read is skipped with every file under it, and
-`--remove-missing` retires nothing in that run.
+`--remove-missing` retires nothing in that run. So is a synced folder that a
+git or `.selfgraphignore` rule above it ignores, or whose files those rules all
+exclude; stop ignoring it, or sync a folder git does not ignore.
 
 The MCP `sync_folder` tool also skips a linked file that leads outside the
 server's working directory.

@@ -138,14 +138,15 @@ def _warn_unisolated(store: Any) -> None:
 
 
 def _restated(
-    dec: DecisionTraceInput, stored: DecisionTrace | None, default_event_time: datetime | None
+    dec: DecisionTraceInput, stored: DecisionTrace | None, default_event_time: datetime | None, revived: bool
 ) -> DecisionTraceInput:
     """Merge an inserted decision over the stored one, so a restatement keeps every field it leaves out.
 
     @param dec (DecisionTraceInput): the decision as inserted.
     @param stored (DecisionTrace | None): the stored trace with the same id, or None when it is new.
     @param default_event_time (datetime | None): the insert's event_time, for a decision that names none.
-    @return (DecisionTraceInput): the decision to write; a new one without a status is completed.
+    @param revived (bool): the stored trace was reversed only because its sources stopped stating it.
+    @return (DecisionTraceInput): the decision to write; a new or revived one without a status is completed.
     """
     dec = dec.model_copy(update={"event_time": dec.event_time or default_event_time})
     if stored is None:
@@ -157,7 +158,7 @@ def _restated(
         "rationale": stored.rationale,
         "outcome_entity": stored.outcome_entity,
         "alternative_entities": stored.alternative_entities,
-        "status": stored.status,
+        "status": "completed" if revived else stored.status,
         "event_time": stored.event_time,
     }
     return dec.model_copy(update={k: v for k, v in kept.items() if getattr(dec, k) in (None, [])})
@@ -171,7 +172,9 @@ class _ConnectionOptions(TypedDict, total=False):
     namespace: str
     llm_provider: str | None
     llm_model: str | None
+    llm_tasks: LLMTasks | str | None
     llm_api_key: str | None
+    llm_api_key_env: str | None
     llm_base_url: str | None
     llm_timeout: float | str | None
     llm_concurrency: int | str | None
@@ -320,7 +323,7 @@ class SelfGraph:
         tiers.require_level("level", level)
         tiers.require_level("max_tier", max_tier)
         check_run_limits(cypher_timeout, cypher_max_rows, "cypher_")
-        self._cypher_limits = (cypher_timeout, cypher_max_rows)
+        self._cypher_limits = (cypher_timeout, int(cypher_max_rows))
         self.store = store
         self.namespace = namespace
         if provider is not None:
@@ -639,6 +642,7 @@ class SelfGraph:
         timeout = self._cypher_limits[0] if timeout is None else timeout
         max_rows = self._cypher_limits[1] if max_rows is None else max_rows
         check_run_limits(timeout, max_rows)
+        max_rows = int(max_rows)
         await self._ensure_ready()
         try:
             result = await self.store.run_cypher(query, params, timeout=timeout, max_rows=max_rows)
@@ -1346,6 +1350,7 @@ class SelfGraph:
         restated: bool = False,
         chunking: Chunking = "tokens",
         fingerprint: str | None = None,
+        held: frozenset[str] | None = None,
     ) -> InsertResult:
         """Validate and write facts, with optional source provenance, in one store transaction.
 
@@ -1368,6 +1373,8 @@ class SelfGraph:
             what it no longer yields even when the text is unchanged.
         @param chunking (Chunking): how the source text is split into chunks, "tokens" or "markdown".
         @param fingerprint (str | None): the extraction settings that produced the facts, stored on the source version.
+        @param held (frozenset[str] | None): the lowercased names an item dropped from extraction named, whose facts an
+            incomplete version keeps; None keeps every fact of an incomplete version.
         @return (InsertResult): the insert result.
         """
         await self._ensure_ready()
@@ -1520,7 +1527,9 @@ class SelfGraph:
             for dec in resolved.decisions:
                 tid = dec.id or decision_id(dec.actor_entity, dec.title)
                 await tx.lock_node(ns, L_TRACE, tid)
-                dec = _restated(dec, await _ops.get_trace(tx, ns, tid), default_event_time)
+                stored = await _ops.get_trace(tx, ns, tid)
+                revived = stored is not None and await _ops.reversed_by_source(tx, ns, stored)
+                dec = _restated(dec, stored, default_event_time, revived)
                 decisions.append(
                     await _ops.upsert_trace(
                         tx,
@@ -1558,11 +1567,15 @@ class SelfGraph:
             if replace_source and source_id is not None and source_version is not None:
                 produced = {r.id for r in relations}
                 at = aware(default_event_time or created_at)
+                stale = prior - produced - stated
+                kept = await _ops.held_targets(tx, ns, stale, held) if incomplete and held is not None else set()
+                if kept:
+                    await _ops.record_evidence(tx, ns, kept, base_evidence, created_at)
                 retired, notes = (
                     ([], [])
-                    if incomplete
+                    if incomplete and held is None
                     else await _ops.replace_source(
-                        tx, ns, source_id, source_version, prior - produced - stated, at, created_at, restated
+                        tx, ns, source_id, source_version, stale - kept, at, created_at, restated
                     )
                 )
                 found.extend(notes)

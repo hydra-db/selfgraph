@@ -94,6 +94,11 @@ same ids and records as every other store.
   [`unsupported_read`](errors.md#unsupported_read); read through the typed calls.
 - It expands a leading `~` and creates the file's folder if needed. `:memory:`
   opens a database that lives only in that store.
+- `read_only=True` (`SQLiteStore(path, read_only=True)`, or
+  `new SQLiteStore(path, { read_only: true })` in TypeScript) opens an existing
+  file read-only. Reads work as usual and every write raises
+  [`read_only_store`](errors.md#read_only_store). The `read_only` setting (the
+  MCP read-only mode) opens the file this way.
 
 ## Switching from Kuzu
 
@@ -217,8 +222,8 @@ real path>.sqlite`, the same in both SDKs, so the CLI and an MCP server started 
 one project share a graph and separate projects never do. In the home folder or
 the filesystem root it is `~/.selfgraph/default.sqlite`. With `store="kuzu"` and
 no `uri`, the file is the same with a `.kuzu` extension. With `read_only` set (the
-MCP read-only mode), an existing Kuzu file opens read-only, so it never blocks
-other readers. Read-only mode never creates a store: a Kuzu or SQLite file that
+MCP read-only mode), an existing Kuzu or SQLite file opens read-only, so its
+writes raise `read_only_store` and a Kuzu file never blocks other readers. Read-only mode never creates a store: a Kuzu or SQLite file that
 does not exist, or a FalkorDB graph that does not exist, fails with
 [`database_not_found`](errors.md#database_not_found) instead of being created
 empty.
@@ -241,8 +246,8 @@ before writing anything.
 | A failed insert with a `source_id` | Rolls back as one unit. | Rolls back as one unit. | Retires what the source no longer states and links the new version to its source as its last writes, so a failed insert never leaves its new version as the source's only current one, and `insert.sync` writes the text again in full. |
 | A supersede write cut off by a crash | Rolls back as one unit. | Rolls back as one unit. | Writes the retirements ahead of the new versions, so a cut off write can leave a `max_count` endpoint with fewer current relations than before, never with more than `max_count`. Run the same insert again to complete it. |
 | An `entities.merge`, `entities.retype`, or `maintenance.rename_type` cut off part way | Rolls back as one unit. | Rolls back as one unit. | Writes every relation, preference, and decision at its new id before it deletes the old one, and deletes the absorbed or retyped entity last, so a cut off call loses nothing. Run the same call again to finish it: a merge record or new entity that a cut off call already wrote is read as that call, not as a conflict. |
-| Writers in one process | Serialized per subject node. | One write at a time per file, across every store object on it. | One write at a time per store object. Kuzu shares one queue across every store object on the same path, and FalkorDB one lease per graph (next row). HydraDB does not, so two store objects on one graph behave like separate processes. |
-| Writers in separate processes | Each keeps its own version. A loser under heavy contention raises `TransientError` to retry. | One write at a time per file. A write holds the file's write lock from its first read to its commit, so `max_count` and merges hold. A writer that waits too long for the lock raises [`write_conflict`](errors.md#write_conflict), as [SQLite](#sqlite) describes. | Kuzu lets only one process open a database for writing. FalkorDB runs one write at a time per graph: a write holds a lease on the Redis key `selfgraph:write-lock:<graph>` from its first read to its last write, so `max_count` and merges hold and each relation keeps one current version. A writer waits up to 5 seconds per try for the lease and then raises [`write_conflict`](errors.md#write_conflict), which SelfGraph retries. A writer that dies holding the lease frees it after 10 seconds. HydraDB does not serialize them: concurrent writers can leave more current relations than `max_count` allows, lose alias and `source_count` merges, and collapse concurrent updates to last-writer-wins. Concurrent creates of one id can all report success with one write kept. |
+| Writers in one process | Serialized per subject node. | One write at a time per file, across every store object on it. | One write at a time per store object. Kuzu shares one queue across every store object on the same path, FalkorDB one lease per graph, and HydraDB one lease per database (next row). |
+| Writers in separate processes | Each keeps its own version. A loser under heavy contention raises `TransientError` to retry. | One write at a time per file. A write holds the file's write lock from its first read to its commit, so `max_count` and merges hold. A writer that waits too long for the lock raises [`write_conflict`](errors.md#write_conflict), as [SQLite](#sqlite) describes. | Kuzu lets only one process open a database for writing. FalkorDB runs one write at a time per graph: a write holds a lease on the Redis key `selfgraph:write-lock:<graph>` from its first read to its last write, so `max_count` and merges hold and each relation keeps one current version. A writer waits up to 5 seconds per try for the lease and then raises [`write_conflict`](errors.md#write_conflict), which SelfGraph retries. A writer that dies holding the lease frees it after 10 seconds. HydraDB does the same with a lease on one `_SgWriteLock` node per database, which a writer takes with HydraDB's atomic guarded upsert. Every namespace in a database shares that lease, so HydraDB runs one write at a time across the whole database. A live holder renews the lease every few seconds, and a waiter treats it as dead once it has seen no renewal for 10 seconds on its own clock, so clock differences between machines do not matter. A write that stalled for longer than that, so its lease may have been taken over, stops before its next write statement and raises [`write_conflict`](errors.md#write_conflict), which SelfGraph retries. |
 
 Within one process, one concurrent `create` of an id wins and the rest raise
 `ConflictError`. Every backend keeps exactly one current version per relation or
@@ -251,18 +256,7 @@ other, and so do inserts whose new entities share a name, alias, or external id,
 so concurrent writers end as if run in turn. A fuzzy or LLM match between names
 that share no form is not serialized. Memgraph isolates snapshots, so it
 serializes these writes only through a row both update, such as a source written
-before. For strict multi-writer workloads on HydraDB, route
-writes through one store object in one process, or use Neo4j, Memgraph, or
-FalkorDB.
-When a graph on HydraDB starts, SelfGraph logs this warning once
-per store object:
-
-```text
-HydraDBStore isolates writes only within one store object in one process; writers in other processes or on other store objects for the same graph can exceed max_count and lose merges, so route writes through one store object (docs/backends.md#concurrency)
-```
-
-Once writes go through one store object, silence it as
-[Warnings and logging](errors.md#warnings-and-logging) shows.
+before.
 
 ## A custom backend
 
@@ -282,7 +276,12 @@ Property keys and `order_by` columns reach the primitives as plain identifiers
 before each write, so a raise leaves that write undone.
 A store whose writes other processes can interleave sets
 `isolates_processes = False` (`isolatesProcesses` in TypeScript), so SelfGraph
-logs the warning above.
+logs this warning once per store object, which
+[Warnings and logging](errors.md#warnings-and-logging) shows how to silence:
+
+```text
+MyStore isolates writes only within one store object in one process; writers in other processes or on other store objects for the same graph can exceed max_count and lose merges, so route writes through one store object (docs/backends.md#concurrency)
+```
 A store that already waits for another writer's lock before raising
 `TransientError` sets `waits_for_writers = True` (`waitsForWriters`), so
 SelfGraph raises that error at once instead of retrying the write.
@@ -428,6 +427,7 @@ Store failures raise `StoreError`. Common setup mistakes get a plain message:
 | `store="neo4j"` or `cypher` pointed at a HydraDB server | the parse error from `initialize`, ending `if this is a HydraDB server use store 'hydradb'` |
 | Another process has the Kuzu database open | the Kuzu lock error, ending `Kuzu allows one process at a time` |
 | A write to a Kuzu database opened read-only | `Kuzu query failed: this Kuzu database is open read-only and refuses writes` (code `read_only_store`) |
+| A write to a SQLite database opened read-only | `SQLite statement failed: this SQLite database is open read-only and refuses writes` (code `read_only_store`) |
 | Kuzu cannot reserve memory for another database | the Kuzu mmap error, ending `pass a smaller max_db_size` |
 | A kuzu package older than 0.11.3 | `KuzuStore needs kuzu 0.11.3 or later, found <version>; pip install "kuzu>=0.11.3"` (code `outdated_package`; TypeScript ends `npm install kuzu@^0.11.3`) |
 | A second `KuzuStore` on an open path with other options | `KuzuStore('<path>') is already open with different options: <option> <open> vs <new>` (`ValidationError`) |

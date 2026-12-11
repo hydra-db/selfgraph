@@ -77,12 +77,14 @@ import { SQLiteStore } from "./stores/sqlite.js";
 import { clamp, type Level, PRESETS, requireLevel } from "./tiers.js";
 import {
   checkOptions,
+  didYouMean,
   hasControl,
   isBlank,
   isUnstorable,
   MAX_JSON_DEPTH,
   requireCleanJson,
   requireNamespace,
+  suggestKey,
 } from "./validate.js";
 
 export { version } from "../package.json";
@@ -154,6 +156,7 @@ const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkor
 const PARAM_REF = new RegExp(`\\$([${PY_WORD_CLASS}]+)`, "gu");
 
 export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
+const ENV_KEYS = [...SETTING_KEYS, "mcp_token", "maintenance_every", "maintenance_prune"];
 
 /**
  * The namespaces of the graph's store with their counts, and the one the graph reads and writes.
@@ -295,11 +298,23 @@ export interface FolderScan {
 }
 
 /**
+ * Tell whether an ignored folder entry could hold a file that sync would read.
+ *
+ * @param entry (Dirent): the ignored entry.
+ * @param path (string): its relative path.
+ * @param globs (Glob[]): the compiled globs.
+ * @return (boolean): true for a directory that is not hidden or a file that matches a glob.
+ */
+function couldSync(entry: Dirent, path: string, globs: Glob[]): boolean {
+  return entry.isDirectory() ? !entry.name.startsWith(".") : globs.some((glob) => glob.test(path));
+}
+
+/**
  * Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones.
  *
  * @param folder (string): the folder.
  * @param globs (Glob[]): the compiled globs.
- * @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each directory skipped because it or an ignore file that applies to it could not be read, with the reason.
+ * @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each directory skipped because it is ignored from above, ignore rules exclude every file it would sync, or it or an ignore file that applies to it could not be read, with the reason.
  */
 export function scanFolder(folder: string, globs: Glob[]): FolderScan {
   const scan: FolderScan = { found: new Map(), kept: new Set(), failed: [], unreadable: [] };
@@ -307,8 +322,10 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
   scan.unreadable.push(
     ...unread.map((name): [string, string] => ["", `${name} above it is a link, over 64 KiB, or cannot be read`]),
   );
+  if (excluded && !unread.length) scan.unreadable.push(["", "an ignore rule above it excludes it"]);
   if (excluded || unread.length) return scan;
   const at = lead ? `${lead}/` : "";
+  let masked = false;
   const pending: Array<[string, string, Rule[]]> = [[folder, "", outer]];
   while (pending.length) {
     const [directory, prefix, outer] = pending.pop()!;
@@ -334,7 +351,10 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
     for (const entry of entries) {
       const path = prefix + entry.name;
       const full = join(directory, entry.name);
-      if (ignored(rules, at + path, entry.isDirectory())) continue;
+      if (ignored(rules, at + path, entry.isDirectory())) {
+        masked ||= couldSync(entry, path, globs);
+        continue;
+      }
       if (entry.isDirectory()) {
         if (!entry.name.startsWith(".")) pending.push([full, `${path}/`, rules]);
         continue;
@@ -351,6 +371,9 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
       if (stamp === null) scan.kept.add(path);
       else scan.found.set(path, stamp);
     }
+  }
+  if (masked && !scan.found.size && !scan.failed.length && !scan.unreadable.length) {
+    scan.unreadable.push(["", "an ignore rule excludes every file it would sync"]);
   }
   return scan;
 }
@@ -408,9 +431,9 @@ async function sourceText(
  * @param folder (string): the synced folder, whose name also scopes remove_missing.
  * @param scan (FolderScan): the folder's scan.
  * @param changed (ReadonlySet<string>): the files to read and sync.
- * @param options (SyncOptions): remove_missing, resolver, contradiction, chunking, and force for insert.sync; remove_missing retires nothing when a directory could not be read.
+ * @param options (SyncOptions): remove_missing, resolver, contradiction, chunking, and force for insert.sync; remove_missing retires nothing when a directory was skipped.
  * @param inside (string | null): the real directory a linked file must lead into, or null to follow any link.
- * @return (SyncResult): the result, with a source_skipped warning per directory or file that could not be read.
+ * @return (SyncResult): the result, with a source_skipped warning per directory or file that was skipped.
  */
 export async function syncFiles(
   graph: SelfGraph,
@@ -471,7 +494,7 @@ export function surfaced<T extends InsertResult | SyncResult | CodeIndexResult |
   return result;
 }
 
-export const SCHEDULED_PRUNE: Readonly<PruneOptions> = Object.freeze({ orphaned: true, retired_before: "30d" });
+const SCHEDULED_PRUNE: Readonly<PruneOptions> = Object.freeze({ orphaned: true, retired_before: "30d" });
 const PRUNE_CRITERIA = ["min_relevance", "older_than", "orphaned", "retired_before"] as const;
 
 /**
@@ -521,6 +544,38 @@ export function settingsFromEnv(
     if (value != null) Object.assign(out, { [key]: value });
   }
   return out;
+}
+
+/**
+ * Find SELFGRAPH_* variables that are not settings but are spelt close to one.
+ *
+ * @param keyEnv (string | null): the variable llm_api_key_env names, which is never reported.
+ * @param env (Record<string, string | undefined>): the environment to read, defaulting to process.env.
+ * @return (Array<[string, string]>): each misspelt name and the variable it most likely meant, sorted by name.
+ */
+export function misspeltEnv(
+  keyEnv: string | null = null,
+  env: Record<string, string | undefined> = process.env,
+): Array<[string, string]> {
+  const found: Array<[string, string]> = [];
+  for (const name of Object.keys(env).sort(comparePy)) {
+    const key = name.slice("SELFGRAPH_".length).toLowerCase();
+    if (!name.startsWith("SELFGRAPH_") || name === keyEnv || ENV_KEYS.includes(key)) continue;
+    const guess = suggestKey(key, ENV_KEYS);
+    if (guess !== null) found.push([name, `SELFGRAPH_${guess.toUpperCase()}`]);
+  }
+  return found;
+}
+
+/**
+ * The warning for a misspelt SELFGRAPH_* variable.
+ *
+ * @param name (string): the variable as set.
+ * @param meant (string): the variable it most likely meant.
+ * @return (string): the warning, such as "SELFGRAPH_READONLY is not a selfgraph setting and is ignored; ...".
+ */
+export function misspeltEnvText(name: string, meant: string): string {
+  return `${name} is not a selfgraph setting and is ignored${didYouMean(meant)}`;
 }
 
 /**
@@ -974,7 +1029,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
         { code: "store_migration_required", field: "store" },
       );
     }
-    return new SQLiteStore(path);
+    return new SQLiteStore(path, { read_only: readOnly });
   }
   const server = SERVER_STORES[kind];
   if (server === undefined) throw unknownStore(settings);

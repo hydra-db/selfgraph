@@ -136,6 +136,40 @@ it("833 shortlist holds every name a similarity floor reaches", () => {
   }
 });
 
+it("835 gated shortlist keeps every name the fuzzy resolver may merge", () => {
+  let state = 835;
+  const next = (): number => {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    return state / 2147483648;
+  };
+  const offers = new resolution.Offers(ops.entityTypeKey);
+  const names = [...new Set(Array.from({ length: 250 }, () => mutate(next, BASES[Math.floor(next() * 7)]!)))];
+  for (const [i, name] of names.entries()) offers.add(storedEntity({ id: `e${i}`, type: "Person", name }), true);
+  for (let q = 0; q < 40; q++) {
+    const query = mutate(next, BASES[Math.floor(next() * 7)]!);
+    for (const floor of [0.3, 0.6, 0.8, 0.92, 1]) {
+      const reached = names
+        .map((name, i) => [name, `e${i}`] as const)
+        .filter(([name]) => resolution.nameSimilarity(query, name) >= floor && !resolution.distinctNames(query, name))
+        .map(([, eid]) => eid)
+        .filter((eid) => !offers.similar(query, "person", floor, true).has(eid));
+      expect([query, floor, reached]).toEqual([query, floor, []]);
+    }
+  }
+  offers.add(storedEntity({ id: "e-gpt4", type: "Person", name: "GPT-4" }), true);
+  offers.add(storedEntity({ id: "e-gpt45", type: "Person", name: "GPT-45" }), true);
+  expect(offers.similar("GPT-4", "person", 0.92, true).has("e-gpt45")).toBe(false);
+  expect(offers.similar("GPT-4", "person", 0.92).has("e-gpt45")).toBe(true);
+});
+
+it("835 gated shortlist keeps numbered peers apart and empty surfaces", () => {
+  const offers = new resolution.Offers(ops.entityTypeKey);
+  for (let i = 0; i < 60; i++) offers.add(storedEntity({ id: `e${i}`, type: "Person", name: `Employee ${i}` }), true);
+  offers.add(storedEntity({ id: "eempty", type: "Person", name: "Real", aliases: [""] }), true);
+  expect(offers.similar("Employee 7", "person", 0.92, true)).toEqual(new Set(["e7"]));
+  expect(offers.similar("", "person", 0.8, true)).toEqual(new Set(["eempty"]));
+});
+
 it("833 fuzzy resolution offers only a shortlist", () => {
   const offers = new resolution.Offers(ops.entityTypeKey);
   const names = Array.from({ length: 400 }, (_, i) => `${word(i)} ${word(i * 7 + 3)}`);
@@ -176,6 +210,23 @@ function suite(spec: StoreSpec) {
     );
     return [merges.sort((a, b) => (a.join() < b.join() ? -1 : 1)), result.entities.map((e) => e.id).sort(), offered];
   }
+
+  it("835 fuzzy gate does not hand every numbered pair to the resolver", async () => {
+    const resolver = new DefaultResolver({ fuzzy: true });
+    let offered = 0;
+    const resolve = resolver.resolve.bind(resolver);
+    resolver.resolve = async (candidate, existing) => {
+      offered += existing.length;
+      return resolve(candidate, existing);
+    };
+    const g: SelfGraph = open();
+    const result = await g.insert.facts(
+      { entities: Array.from({ length: 60 }, (_, i) => ({ type: "Person", name: `Employee ${i}` })) },
+      { resolver },
+    );
+    expect(result.entities).toHaveLength(60);
+    expect(offered).toBeLessThan(300);
+  });
 
   const cases: Array<[string, EntityResolver, EntityResolver, string[]]> = [
     ["default", new DefaultResolver(), new FullDefault(), ["alias", "external_id"]],

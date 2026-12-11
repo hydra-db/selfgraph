@@ -144,12 +144,10 @@ export function pyFloatRepr(x: number): string {
  * @param x (number): the number to render.
  * @return (string): the rendered number.
  */
-export function pyNum(x: number): string {
+function pyNumber(x: number): string {
   if (Number.isInteger(x) && Math.abs(x) < 1e16 && !Object.is(x, -0)) return String(x);
   return pyFloatRepr(x);
 }
-
-export const pyNumber = pyNum;
 
 function reprString(s: string): string {
   const quote = s.includes("'") && !s.includes('"') ? '"' : "'";

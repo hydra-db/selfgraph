@@ -21,7 +21,7 @@ export interface Declaration {
   id: string;
 }
 
-export interface ModuleRef {
+interface ModuleRef {
   specifier: string;
   module: string;
   relative: boolean;
@@ -30,7 +30,7 @@ export interface ModuleRef {
   id: string;
 }
 
-export interface CallSite {
+interface CallSite {
   callee: string;
   caller: number | null;
   span: Span;

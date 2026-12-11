@@ -86,6 +86,13 @@ first command that opens the graph. `version` and `mcp` still start.
 such as `warning: --database is ignored by store kuzu` on stderr. The same
 settings from the environment are ignored silently.
 
+A `SELFGRAPH_*` variable that is not a setting but is spelt close to one prints a warning such as `warning: SELFGRAPH_READONLY is not a selfgraph
+setting and is ignored; did you mean 'SELFGRAPH_READ_ONLY'?` on stderr, and the
+command runs without it. `drop-namespace` refuses instead, with
+`invalid_setting`, so a misspelt `SELFGRAPH_NAMESPACE` cannot drop `default`.
+Other `SELFGRAPH_*` names, and the key variable named by
+`--llm-api-key-env`, are left alone.
+
 ## Commands
 
 | Command | Does |
@@ -275,8 +282,11 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
   `DIR`, `.git/info/exclude`, and the global excludes file (`core.excludesFile`
   in `~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`, or the repository's config,
   else `$XDG_CONFIG_HOME/git/ignore`, which defaults to `~/.config/git/ignore`).
-  A `DIR` that is itself ignored syncs nothing. One of these files that cannot
-  be read skips the whole sync with a `source_skipped` warning.
+  A `DIR` that is itself ignored, or whose files the rules all exclude (such as
+  `notes/*` next to a kept `notes/.gitkeep`), syncs nothing and retires
+  nothing, even with `--remove-missing`, and warns `source_skipped`. One of these files that
+  cannot be read, an excludes file over 64 KiB, or a config file over 4 MiB
+  skips the whole sync with a `source_skipped` warning.
 - Files are read as UTF-8 text; other formats are not parsed. A file that is not
   valid UTF-8, holds a NUL character, or cannot be read is skipped with a
   [`source_skipped`](errors.md#source_skipped) warning, and its source is left
@@ -413,8 +423,9 @@ It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`
   fails with exit code 2 before writing anything. Set the credential as a
   `SELFGRAPH_*` variable where git runs instead; the hook inherits it.
 - Python writes the `selfgraph` command that [`install`](#install) uses.
-  TypeScript writes `npx --no @hydradb/selfgraph`, which runs the copy installed
-  in the project with its grammars and never downloads one.
+  TypeScript writes the absolute paths of the Node and the `selfgraph` script
+  that ran the install, so it runs that copy with its grammars, never downloads
+  one, and never runs a copy that a checked out branch puts in `node_modules`.
 
 ### `query`
 

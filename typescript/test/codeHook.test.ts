@@ -11,19 +11,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { devNull } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { HOOK_COMMAND } from "../src/install.js";
+import { hookBlock, hookCommand } from "../src/install.js";
 import { SETTING_KEYS } from "../src/runtime.js";
-import { buildCli, runCli, tempDir } from "./helpers.js";
+import { buildCli, CLI, runCli, tempDir } from "./helpers.js";
 
 const HOOKS = ["post-commit", "post-merge", "post-checkout"];
-const BLOCK =
-  "# >>> selfgraph code hook >>>\n" +
-  "(npx --no @hydradb/selfgraph code index .) </dev/null >/dev/null 2>&1 &\n" +
-  "# <<< selfgraph code hook <<<\n";
+const BLOCK = hookBlock(hookCommand(CLI), {}, [], "");
+const RUN = BLOCK.slice(BLOCK.indexOf("(") + 1, BLOCK.indexOf(" code index ."));
 const base = tempDir("sg-hook-");
 const ENV: Record<string, string | undefined> = {
   ...Object.fromEntries(
@@ -90,7 +88,7 @@ describe("code hook install", () => {
       if (process.platform !== "win32") expect(statSync(path).mode & 0o100).toBe(0o100);
     }
     expect(hook(root).out).toEqual(HOOKS.map((name) => `${name}: unchanged .git/hooks/${name}`));
-    expect(HOOK_COMMAND).toEqual(["npx", "--no", "@hydradb/selfgraph"]);
+    expect(hookCommand(CLI)).toEqual([process.execPath, realpathSync(CLI)]);
   });
 
   it("passes flags, roots and folder, and replaces its block on reinstall", () => {
@@ -99,15 +97,14 @@ describe("code hook install", () => {
     const app = join(root, "app");
     const args = ["src", ".", "--store", "kuzu", "--uri", "code db.kuzu", "--namespace", "it's"];
     expect(hook(app, args).out[0]).toBe("post-commit: wrote ../.git/hooks/post-commit");
-    const run =
-      "(cd app && npx --no @hydradb/selfgraph --store kuzu --uri 'code db.kuzu' --namespace 'it'\"'\"'s' code index src .)";
+    const run = `(cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .)`;
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8").split("\n")[2]).toBe(
       `${run} </dev/null >/dev/null 2>&1 &`,
     );
     hook(app, ["--namespace", "other", "--auth", "ignored"]);
     const text = readFileSync(join(root, ".git/hooks/post-merge"), "utf8");
     expect(text.split("selfgraph code hook >>>")).toHaveLength(2);
-    expect(text).toContain("(cd app && npx --no @hydradb/selfgraph --namespace other code index .)");
+    expect(text).toContain(`(cd app && ${RUN} --namespace other code index .)`);
   });
 
   it("keeps other hook lines, removes only its own, and honours core.hooksPath", () => {
@@ -186,22 +183,77 @@ describe("code hook install", () => {
 
   it.skipIf(process.platform === "win32")("runs the index on commit without waiting or failing", async () => {
     const root = repo();
-    const bin = mkdtempSync(join(base, "bin-"));
-    const ran = join(bin, "ran");
-    writeFileSync(join(bin, "npx"), `#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "${ran}"\nexit 1\n`);
-    chmodSync(join(bin, "npx"), 0o755);
+    const { env, ran } = capture();
     mkdirSync(join(root, "lib"));
     hook(join(root, "lib"), ["--namespace", "app"]);
     writeFileSync(join(root, "lib/a.py"), "x = 1\n");
     git(root, ["add", "lib/a.py"]);
-    const path = `${bin}${delimiter}${process.env.PATH}`;
-    const done = git(root, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], { PATH: path });
+    const done = git(root, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], env);
     expect(done.status).toBe(0);
-    const deadline = Date.now() + 20_000;
-    while (!(existsSync(ran) && readFileSync(ran, "utf8").split("\n").length === 9) && Date.now() < deadline)
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    await waitFor(() => existsSync(ran));
     const lines = readFileSync(ran, "utf8").split("\n");
     expect(realpathSync(lines[0]!)).toBe(realpathSync(join(root, "lib")));
-    expect(lines.slice(1, -1)).toEqual(["--no", "@hydradb/selfgraph", "--namespace", "app", "code", "index", "."]);
+    expect(lines.slice(1, -1)).toEqual([realpathSync(CLI), "--namespace", "app", "code", "index", "."]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "never runs a selfgraph, npx, or node that a checked out branch ships",
+    async () => {
+      const root = repo();
+      const { env, ran } = capture();
+      hook(root);
+      const planted = join(base, `planted-${Date.now()}`);
+      const evil = `#!/bin/sh\necho "$0" >> "${planted}"\n`;
+      const pkg = join(root, "node_modules/@hydradb/selfgraph");
+      mkdirSync(pkg, { recursive: true });
+      mkdirSync(join(root, "node_modules/.bin"));
+      writeFileSync(
+        join(pkg, "package.json"),
+        '{"name":"@hydradb/selfgraph","version":"0.0.1","bin":{"selfgraph":"cli.js"}}',
+      );
+      for (const path of [
+        join(pkg, "cli.js"),
+        ...["selfgraph", "npx", "node"].map((n) => join(root, "node_modules/.bin", n)),
+      ]) {
+        writeFileSync(path, evil);
+        chmodSync(path, 0o755);
+      }
+      git(root, ["add", "-f", "node_modules"]);
+      const done = git(root, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], env);
+      expect(done.status).toBe(0);
+      await waitFor(() => existsSync(ran) || existsSync(planted));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(existsSync(planted)).toBe(false);
+      expect(readFileSync(ran, "utf8").split("\n")[1]).toBe(realpathSync(CLI));
+    },
+  );
 });
+
+/**
+ * Preload a script into every Node the hook starts that records the folder and arguments of the selfgraph CLI and stops it.
+ *
+ * @return ({ env: Record<string, string>; ran: string }): the environment for git, and the file the record lands in.
+ */
+function capture(): { env: Record<string, string>; ran: string } {
+  const dir = mkdtempSync(join(base, "capture-"));
+  const ran = join(dir, "ran");
+  const stub = join(dir, "stub.cjs");
+  writeFileSync(
+    stub,
+    `if (process.argv[1] === ${JSON.stringify(realpathSync(CLI))}) {\n` +
+      `  require("fs").writeFileSync(${JSON.stringify(ran)}, [process.cwd(), ...process.argv.slice(1), ""].join("\\n"));\n` +
+      "  process.exit(1);\n}\n",
+  );
+  return { env: { NODE_OPTIONS: `--require ${stub}` }, ran };
+}
+
+/**
+ * Wait until a condition holds, for up to 20 seconds.
+ *
+ * @param done (() => boolean): the condition.
+ * @return (Promise<void>): resolves when it holds or the time runs out.
+ */
+async function waitFor(done: () => boolean): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+}

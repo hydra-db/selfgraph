@@ -5,14 +5,14 @@ import type { FileModel, ProjectModel, ResolvedEdge, Span } from "./model.js";
 
 export const MAX_ID_BYTES = 1000;
 
-export interface EvidenceFact {
+interface EvidenceFact {
   source_id: string;
   quote: string;
   start_offset: number;
   end_offset: number;
 }
 
-export interface EntityFact {
+interface EntityFact {
   id: string;
   type: string;
   name: string;
@@ -20,7 +20,7 @@ export interface EntityFact {
   properties: Record<string, string | number | boolean>;
 }
 
-export interface RelationFact {
+interface RelationFact {
   from_entity: string;
   type: string;
   to_entity: string;

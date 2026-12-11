@@ -344,6 +344,7 @@ class LLMExtractor(_WarningSink):
         self._call_prompts = call_prompts
         self._call_instructions = call_instructions
         self._warnings: list[InsertWarning] = []
+        self.held: frozenset[str] | None = None
         entity_catalog, relation_catalog = render_schema_catalog(schema) if schema is not None else ("", "")
         self._catalogs = {"entities": entity_catalog, "relations": relation_catalog}
 
@@ -457,9 +458,12 @@ class LLMExtractor(_WarningSink):
                 sink.extend(outcome)
 
         failed = len(self._warnings)
+        lost: list[list[str]] = []
         facts = self._assemble(
-            raw_entities, raw_relations, raw_preferences, raw_decisions, self._warnings, self._schema
+            raw_entities, raw_relations, raw_preferences, raw_decisions, self._warnings, self._schema, lost
         )
+        whole = failed or not all(lost)
+        self.held = None if whole else frozenset(_norm(name) for names in lost for name in names)
         if failed and not (facts.entities or facts.relations or facts.preferences or facts.decisions):
             raise ExtractionError(
                 f"extraction failed for the whole input ({failed} of {len(tasks)} LLM calls failed); "
@@ -482,6 +486,7 @@ class LLMExtractor(_WarningSink):
         raw_decisions: list[DecisionOut],
         warnings: list[InsertWarning] | None = None,
         schema: Schema | None = None,
+        lost: list[list[str]] | None = None,
     ) -> Extraction:
         """Resolve extracted names to ids and assemble deduplicated facts, dropping invalid items.
 
@@ -491,9 +496,12 @@ class LLMExtractor(_WarningSink):
         @param raw_decisions (list[DecisionOut]): the extracted decisions, by name.
         @param warnings (list[InsertWarning] | None): receives one warning per dropped invalid item.
         @param schema (Schema | None): endpoint types for resolving ambiguous names.
+        @param lost (list[list[str]] | None): receives, per relation, preference, or decision dropped with a warning,
+            the names of it that did resolve.
         @return (Extraction): the assembled facts.
         """
         sink = warnings if warnings is not None else []
+        lost = lost if lost is not None else []
         registry: dict[str, EntityInput] = {}
         canonical: dict[bool, tuple[str, dict[str, list[EntityInput]]]] = {}
         rejected: set[str] = set()
@@ -620,6 +628,7 @@ class LLMExtractor(_WarningSink):
                     _dropped(sink, "entity", exc)
                 return None
             if len(matches) > 1:
+                rejected.add(key)
                 sink.append(
                     InsertWarning(
                         code="extraction_partial_failure",
@@ -637,6 +646,15 @@ class LLMExtractor(_WarningSink):
                     return None
                 register(_ids.entity_id(ent.type, ent.name), ent)
             return _ids.entity_id(ent.type, ent.name)
+
+        def hold(ends: list[tuple[str | None, str | None]]) -> None:
+            """Note the resolved names of an item that a name dropped with a warning keeps out of the facts.
+
+            @param ends (list[tuple[str | None, str | None]]): each name of the item with the id it resolved to.
+            @return (None): nothing.
+            """
+            if any(eid is None and name is not None and _norm(name) in rejected for name, eid in ends):
+                lost.append([name for name, eid in ends if name is not None and eid is not None])
 
         def endpoint_types(rtype: str, side: str) -> list[str]:
             for rel in schema.relations if schema else []:
@@ -688,6 +706,9 @@ class LLMExtractor(_WarningSink):
                     )
                 except ValidationError as exc:
                     _dropped(sink, "relation", exc, rel.type)
+                    lost.append([rel.from_name, rel.to_name])
+            else:
+                hold([(rel.from_name, from_id), (rel.to_name, to_id)])
 
         preferences: dict[str, PreferenceInput] = {}
         stated: set[tuple[str, str, str]] = set()
@@ -697,6 +718,7 @@ class LLMExtractor(_WarningSink):
             value_id = resolve(pref.value_name)
             if not (subject_id and value_id):
                 rollback(mark)
+                hold([(pref.subject_name, subject_id), (pref.value_name, value_id)])
                 continue
             if index >= len(raw_preferences) and (subject_id, pref.stance, value_id) in stated:
                 continue
@@ -706,6 +728,7 @@ class LLMExtractor(_WarningSink):
             except ValidationError as exc:
                 rollback(mark)
                 _dropped(sink, "preference", exc)
+                lost.append([pref.subject_name, pref.value_name])
                 continue
             stated.add((subject_id, pref.stance, value_id))
             if pid not in preferences:
@@ -723,12 +746,14 @@ class LLMExtractor(_WarningSink):
             mark = len(journal)
             actor_id = resolve(dec.actor_name)
             try:
-                _require_optional_text("decision summary", dec.summary)
-                _require_optional_text("decision rationale", dec.rationale)
+                _require_optional_text("decision summary", dec.summary, lines=True)
+                _require_optional_text("decision rationale", dec.rationale, lines=True)
                 tid = _ids.decision_id(actor_id, dec.title)
             except ValidationError as exc:
                 rollback(mark)
                 _dropped(sink, "decision", exc)
+                ends = [dec.actor_name, dec.outcome_name, *(n for s in dec.steps for n in (s.from_name, s.to_name))]
+                lost.append([name for name in ends if name is not None])
                 continue
             step_ids: list[str] = []
             for step in dec.steps:
@@ -739,6 +764,9 @@ class LLMExtractor(_WarningSink):
                         step_ids.append(add_relation(from_id, step.type, to_id, evidence=dec._evidence))
                     except ValidationError as exc:
                         _dropped(sink, "decision step", exc, step.type)
+                        lost.append([step.from_name, step.to_name])
+                else:
+                    hold([(step.from_name, from_id), (step.to_name, to_id)])
             if tid not in decisions:
                 decisions[tid] = DecisionTraceInput(
                     title=dec.title,

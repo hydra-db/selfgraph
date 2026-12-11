@@ -1,5 +1,6 @@
 import { NotFoundError } from "../errors.js";
-import { canonicalId, normalizeText } from "../ids.js";
+import { canonicalId, preferenceKey } from "../ids.js";
+import { warnSchema } from "../internal/execution.js";
 import {
   type DateTimeInput,
   DEFAULT_STANCE,
@@ -11,7 +12,6 @@ import {
   type Stance,
 } from "../models.js";
 import * as ops from "../ops.js";
-import { warnSchema } from "../schema.js";
 import { checkOptions, keysOf, parseTime, requireBool } from "../validate.js";
 import { paginate, Resource, VERSIONS_KEYS } from "./common.js";
 
@@ -129,7 +129,7 @@ export class Preferences extends Resource {
       opts,
       [
         canonicalId(subject ?? null),
-        typeof opts.key === "string" ? normalizeText(opts.key) : (opts.key ?? null),
+        typeof opts.key === "string" ? preferenceKey(opts.key) : (opts.key ?? null),
         opts.stance ?? null,
       ],
       (store, ns, window) =>

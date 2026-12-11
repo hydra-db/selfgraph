@@ -121,6 +121,11 @@ function nodesFrom(
 
 const WRITE_QUEUES = new Map<string, object>();
 
+export interface SQLiteStoreOptions {
+  /** Open an existing file read-only, so every write raises read_only_store. */
+  read_only?: boolean;
+}
+
 export class SQLiteStore extends AutoCommitStore implements GraphStore {
   readonly queryLabels: readonly string[] = [];
   override readonly isolatesProcesses = true;
@@ -133,9 +138,10 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   /**
    * Open a SQLite store on a file path, or ":memory:" for a database that lives only in this store.
    *
-   * @param file (string): the database file, created with its folder when missing.
+   * @param file (string): the database file, created with its folder when missing unless read_only is set.
+   * @param options (SQLiteStoreOptions): read_only opens an existing file read-only, so every write raises read_only_store.
    */
-  constructor(file = "selfgraph.sqlite") {
+  constructor(file = "selfgraph.sqlite", options: SQLiteStoreOptions = {}) {
     super();
     if (splitScheme(file)[0]) {
       throw new StoreError(
@@ -145,11 +151,12 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     }
     const sqlite = loadSqlite();
     this.path = databasePath(file) || ":memory:";
+    const readOnly = options.read_only === true && this.path !== ":memory:";
     try {
-      if (this.path !== ":memory:") mkdirSync(dirname(this.path), { recursive: true });
-      this.db = new sqlite.DatabaseSync(this.path);
+      if (this.path !== ":memory:" && !readOnly) mkdirSync(dirname(this.path), { recursive: true });
+      this.db = new sqlite.DatabaseSync(this.path, { readOnly });
       this.db.exec(`PRAGMA busy_timeout = ${BUSY_MS}`);
-      if (this.path !== ":memory:") this.db.exec("PRAGMA journal_mode = WAL");
+      if (this.path !== ":memory:" && !readOnly) this.db.exec("PRAGMA journal_mode = WAL");
       this.db.exec("PRAGMA busy_timeout = 0");
     } catch (exc) {
       throw new StoreError(`could not open SQLite database ${pyRepr(this.path)}`, {
@@ -192,6 +199,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       if (message.includes("database is locked")) {
         throw new TransientError(`SQLite database ${pyRepr(this.path)} is locked by another writer`, {
           code: "write_conflict",
+        });
+      }
+      if (message.includes(READONLY)) {
+        throw new StoreError("SQLite statement failed: this SQLite database is open read-only and refuses writes", {
+          code: "read_only_store",
         });
       }
       throw new StoreError(`SQLite statement failed: ${message}`);
@@ -299,7 +311,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
         try {
           this.write(stmt);
         } catch (exc) {
-          if (!(exc instanceof StoreError && exc.message.includes(READONLY))) throw exc;
+          if (!(exc instanceof StoreError && exc.code === "read_only_store")) throw exc;
         }
       }
     });

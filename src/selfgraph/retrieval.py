@@ -691,8 +691,8 @@ async def _scan_seeds(
     """
     entries = None if as_of is not None else await _seed_index(graph, ns)
     if entries is not None:
-        found = await _live(graph, ns, _index_scores(entries, query_tokens, exact, keep), None)
-        return [(e.model_copy(deep=True), s) for e, s in heapq.nsmallest(k, found, key=_seed_rank)]
+        found = await _live(graph, ns, _index_scores(entries, query_tokens, exact, keep), None, k)
+        return [(e.model_copy(deep=True), s) for e, s in found]
     stats = None
     kept: tuple[list[tuple[Entity, tuple[str, list[str]]]], int] | None = ([], 0)
     first: list[Entity] = []
@@ -723,7 +723,7 @@ async def _scan_seeds(
 
     best: list[tuple[Entity, float]] = []
     async for page, docs in scored():
-        found = await _live(graph, ns, _seed_scores(page, query_tokens, exact, stats, docs), as_of)
+        found = await _live(graph, ns, _seed_scores(page, query_tokens, exact, stats, docs), as_of, k)
         best = heapq.nsmallest(k, [*best, *found], key=_seed_rank)
     return best
 
@@ -800,20 +800,20 @@ def _index_scores(
 
 
 async def _live(
-    graph: SelfGraph, ns: str, scored: list[tuple[Entity, float]], as_of: AsOf | None
+    graph: SelfGraph, ns: str, scored: list[tuple[Entity, float]], as_of: AsOf | None, k: int
 ) -> list[tuple[Entity, float]]:
-    """Drop the scored entities that their removed sources retired, unless the read is at a point in time.
+    """Keep the best k scored entities, judging retirement by removed sources only until k survive, unless at as_of.
 
     @param graph (SelfGraph): the open graph.
     @param ns (str): the namespace to read.
     @param scored (list[tuple[Entity, float]]): entities with their scores.
     @param as_of (AsOf | None): the time of the read, or None for now.
-    @return (list[tuple[Entity, float]]): the pairs whose entity is not retired, in order.
+    @param k (int): the maximum number of entities to keep.
+    @return (list[tuple[Entity, float]]): up to k pairs whose entity is not retired, best first.
     """
-    if as_of is not None or not scored:
-        return scored
-    retired = await _ops.retired_entities(graph.store, ns, [e.id for e, _ in scored])
-    return [(e, s) for e, s in scored if e.id not in retired]
+    if as_of is not None:
+        return heapq.nsmallest(k, scored, key=_seed_rank)
+    return await _ops.live_ranked(graph.store, ns, sorted(scored, key=_seed_rank), k, lambda pair: pair[0].id)
 
 
 async def _entity_pages(
@@ -921,7 +921,7 @@ async def _embedding_seeds(
         if len(cache) + len(missing) > _EMBED_CACHE:
             cache.clear()
         cache.update(((ns, eid), (key, found[eid])) for eid, key in missing.items())
-        found = await _live(graph, ns, [(e, s) for e, s in scored if s > 0], as_of)
+        found = await _live(graph, ns, [(e, s) for e, s in scored if s > 0], as_of, k)
         best = heapq.nsmallest(k, [*best, *found], key=_seed_rank)
     return best
 
@@ -1599,15 +1599,14 @@ async def _assemble(
 
     for d in decisions:
         parts = [f"Decision: {d.title}"]
-        if d.status == "reversed":
-            parts.append("status reversed")
         if d.outcome_entity:
             parts.append(f"outcome {names.get(d.outcome_entity, d.outcome_entity)}")
         if d.alternative_entities:
             parts.append("alternatives " + ", ".join(names.get(a, a) for a in d.alternative_entities))
         if d.rationale:
             parts.append(f"rationale {d.rationale}")
-        records.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts)))
+        labels = ["reversed"] if d.status == "reversed" else []
+        records.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts), labels=labels))
 
     entities = sorted((e for e in entities if not e.placeholder), key=lambda e: dist.get(e.id, far))
     nodes = [ContextRecord(kind="entity", id=e.id, text=_entity_line(e)) for e in entities]

@@ -1,7 +1,7 @@
 import pytest
-from helpers import KUZU, make_store, run
+from helpers import KUZU, make_store, run, skip_without_cypher
 
-from selfgraph import CypherStore, HydraDBStore, KuzuStore, Neo4jStore, SelfGraph, SyncSelfGraph
+from selfgraph import CypherStore, HydraDBStore, KuzuStore, Neo4jStore, SelfGraph, StoreError, SyncSelfGraph
 from selfgraph.errors import HINTS, ValidationError
 from selfgraph.ids import _has_control, _has_surrogate, _unstorable
 
@@ -201,3 +201,39 @@ def test_866_entity_names_with_control_characters_are_rejected(name):
         with pytest.raises(ValidationError) as exc:
             graph.entities.create(name, "T")
         assert str(exc.value) == "entity name cannot contain control or surrogate characters"
+
+
+def test_run_cypher_accepts_a_whole_float_row_cap_like_typescript():
+    from selfgraph._cypher_guard import check_run_limits
+
+    check_run_limits(1, 1.0)
+    check_run_limits(1, 10)
+    for bad in (True, False, 0, 0.0, 1.5, float("inf"), float("nan"), 2**53):
+        with pytest.raises(ValidationError):
+            check_run_limits(1, bad)
+
+
+@skip_without_cypher
+def test_run_cypher_accepts_a_whole_float_row_cap():
+    store = make_store()
+    run(store.initialize())
+    graph = SelfGraph(store)
+    assert len(run(graph.run_cypher("UNWIND range(1, 3) AS n RETURN n", max_rows=3.0)).rows) == 3
+
+
+@skip_without_cypher
+def test_a_whole_float_row_cap_reports_an_integer_cap():
+    from selfgraph._cypher_guard import cypher_rows_error
+
+    assert str(cypher_rows_error(2.0)) == "run_cypher stopped the query at its max_rows cap of 2 rows"
+    store = make_store()
+    run(store.initialize())
+    graph = SelfGraph(store)
+    with pytest.raises(StoreError) as caught:
+        run(graph.run_cypher("UNWIND range(1, 3) AS n RETURN n", max_rows=2.0))
+    assert str(caught.value) == "run_cypher stopped the query at its max_rows cap of 2 rows"
+    defaulted = SelfGraph(store, cypher_max_rows=2.0)
+    assert type(defaulted._cypher_limits[1]) is int
+    with pytest.raises(StoreError) as caught:
+        run(defaulted.run_cypher("UNWIND range(1, 3) AS n RETURN n"))
+    assert str(caught.value) == "run_cypher stopped the query at its max_rows cap of 2 rows"

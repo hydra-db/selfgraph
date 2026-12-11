@@ -5,7 +5,7 @@ import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { withRoots } from "../src/code/remote.js";
+import { fileUrlPath, withRoots } from "../src/code/remote.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { codeRoots, DEFAULT_SETTINGS, settingsFromEnv } from "../src/runtime.js";
 import {
@@ -345,5 +345,19 @@ function suite(spec: StoreSpec): void {
     }
   });
 }
+
+it("applies one windows drive rule to file URL paths on any platform", () => {
+  expect(fileUrlPath("/C:/repo", true)).toBe("C:\\repo");
+  expect(fileUrlPath("/C%3A/repo", true)).toBe("C:\\repo");
+  expect(fileUrlPath("/C|/repo", true)).toBe("C:\\repo");
+  expect(fileUrlPath("/c:/repo", true)).toBe("c:\\repo");
+  expect(fileUrlPath("/C:/repo%20x", true)).toBe("C:\\repo x");
+  expect(fileUrlPath("/C%3A", true)).toBe("C:");
+  for (const path of ["/home/user/repo", "/C/repo", "/1:/repo", "/CC:/repo", "/C|repo", "/C:/%FF"]) {
+    expect(() => fileUrlPath(path, true)).toThrow();
+  }
+  expect(fileUrlPath("/home/user/repo", false)).toBe("/home/user/repo");
+  expect(fileUrlPath("/C:/repo", false)).toBe("/C:/repo");
+});
 
 await forEachStore("remote code", suite);

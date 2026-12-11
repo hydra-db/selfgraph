@@ -5,7 +5,7 @@ import * as ops from "./ops.js";
 import type { EdgeWrite, GraphPrimitives, NodeRow, Props } from "./protocols.js";
 import { typeName } from "./validate.js";
 
-export const SNAPSHOT_VERSION = 1;
+const SNAPSHOT_VERSION = 1;
 const SNAPSHOT_LABELS = LABELS.filter((label) => label !== L_EDGE_KEY && label !== L_WRITE_GENERATION);
 
 export type SnapshotRow = Record<string, unknown>;
