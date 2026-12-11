@@ -89,6 +89,8 @@ import {
   globPattern,
   ignoredSettings,
   maintain,
+  misspeltEnv,
+  misspeltEnvText,
   namespaceListing,
   parseJson,
   readJson,
@@ -1542,6 +1544,15 @@ export function buildParser(): Command<[], GlobalOptions> {
         .argParser(choiceArg("--max-tier", LEVELS)),
     )
     .hook("preAction", (_program, action) => {
+      const misspelt = misspeltEnv(settingsOf(action).llm_api_key_env);
+      if (action.name() === "drop-namespace" && misspelt.length > 0) {
+        const [name, meant] = misspelt[0]!;
+        throw new ValidationError(`not dropping a namespace: ${misspeltEnvText(name, meant)}`, {
+          code: "invalid_setting",
+          field: meant.slice("SELFGRAPH_".length).toLowerCase(),
+        });
+      }
+      for (const [name, meant] of misspelt) process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
       if (action.name() !== "migrate") checkedSettings.set(action, checkSettings(settingsOf(action)));
     });
 

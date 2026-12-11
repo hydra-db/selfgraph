@@ -77,12 +77,14 @@ import { SQLiteStore } from "./stores/sqlite.js";
 import { clamp, type Level, PRESETS, requireLevel } from "./tiers.js";
 import {
   checkOptions,
+  didYouMean,
   hasControl,
   isBlank,
   isUnstorable,
   MAX_JSON_DEPTH,
   requireCleanJson,
   requireNamespace,
+  suggestKey,
 } from "./validate.js";
 
 export { version } from "../package.json";
@@ -154,6 +156,7 @@ const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkor
 const PARAM_REF = new RegExp(`\\$([${PY_WORD_CLASS}]+)`, "gu");
 
 export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
+const ENV_KEYS = [...SETTING_KEYS, "mcp_token", "maintenance_every", "maintenance_prune"];
 
 /**
  * The namespaces of the graph's store with their counts, and the one the graph reads and writes.
@@ -541,6 +544,38 @@ export function settingsFromEnv(
     if (value != null) Object.assign(out, { [key]: value });
   }
   return out;
+}
+
+/**
+ * Find SELFGRAPH_* variables that are not settings but are spelt close to one.
+ *
+ * @param keyEnv (string | null): the variable llm_api_key_env names, which is never reported.
+ * @param env (Record<string, string | undefined>): the environment to read, defaulting to process.env.
+ * @return (Array<[string, string]>): each misspelt name and the variable it most likely meant, sorted by name.
+ */
+export function misspeltEnv(
+  keyEnv: string | null = null,
+  env: Record<string, string | undefined> = process.env,
+): Array<[string, string]> {
+  const found: Array<[string, string]> = [];
+  for (const name of Object.keys(env).sort(comparePy)) {
+    const key = name.slice("SELFGRAPH_".length).toLowerCase();
+    if (!name.startsWith("SELFGRAPH_") || name === keyEnv || ENV_KEYS.includes(key)) continue;
+    const guess = suggestKey(key, ENV_KEYS);
+    if (guess !== null) found.push([name, `SELFGRAPH_${guess.toUpperCase()}`]);
+  }
+  return found;
+}
+
+/**
+ * The warning for a misspelt SELFGRAPH_* variable.
+ *
+ * @param name (string): the variable as set.
+ * @param meant (string): the variable it most likely meant.
+ * @return (string): the warning, such as "SELFGRAPH_READONLY is not a selfgraph setting and is ignored; ...".
+ */
+export function misspeltEnvText(name: string, meant: string): string {
+  return `${name} is not a selfgraph setting and is ignored${didYouMean(meant)}`;
 }
 
 /**

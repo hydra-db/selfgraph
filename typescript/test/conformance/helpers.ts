@@ -26,6 +26,7 @@ export function py(
     | "insert_with_facts"
     | "code_ignore"
     | "sync_globs"
+    | "misspelt_env"
     | "code_walk"
     | "code_parse"
     | "code_facts"

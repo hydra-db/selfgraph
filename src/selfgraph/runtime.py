@@ -81,6 +81,8 @@ from .models import (
     as_input,
     check_options,
     conflicting_prefix,
+    did_you_mean,
+    suggest_key,
 )
 from .protocols import GraphStore
 from .resolution import require_resolver
@@ -94,6 +96,7 @@ __all__ = [
     "build_graph",
     "check_settings",
     "settings_from_env",
+    "misspelt_env",
     "to_jsonable",
     "dumps",
     "read_json",
@@ -165,6 +168,7 @@ class GraphSettings:
 
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
+_ENV_KEYS = (*SETTING_KEYS, "mcp_token", "maintenance_every", "maintenance_prune")
 
 
 def settings_from_env(**overrides: Any) -> GraphSettings:
@@ -181,6 +185,33 @@ def settings_from_env(**overrides: Any) -> GraphSettings:
     if values["namespace"] is None:
         values["namespace"] = "default"
     return GraphSettings(**values)
+
+
+def misspelt_env(key_env: str | None = None, env: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+    """Find SELFGRAPH_* variables that are not settings but are spelt close to one.
+
+    @param key_env (str | None): the variable llm_api_key_env names, which is never reported.
+    @param env (Mapping[str, str] | None): the environment to read, defaulting to os.environ.
+    @return (list[tuple[str, str]]): each misspelt name and the variable it most likely meant, sorted by name.
+    """
+    found = []
+    for name in sorted(os.environ if env is None else env):
+        key = name[len("SELFGRAPH_") :].lower()
+        if name.startswith("SELFGRAPH_") and name != key_env and key not in _ENV_KEYS:
+            guess = suggest_key(key, list(_ENV_KEYS))
+            if guess is not None:
+                found.append((name, f"SELFGRAPH_{guess.upper()}"))
+    return found
+
+
+def misspelt_env_text(name: str, meant: str) -> str:
+    """The warning for a misspelt SELFGRAPH_* variable.
+
+    @param name (str): the variable as set.
+    @param meant (str): the variable it most likely meant.
+    @return (str): the warning, such as "SELFGRAPH_READONLY is not a selfgraph setting and is ignored; ...".
+    """
+    return f"{name} is not a selfgraph setting and is ignored{did_you_mean(meant)}"
 
 
 def _stdin_utf8() -> str:

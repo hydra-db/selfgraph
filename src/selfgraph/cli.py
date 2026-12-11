@@ -69,6 +69,8 @@ from .runtime import (
     ignored_settings,
     maintain,
     migrate_kuzu,
+    misspelt_env,
+    misspelt_env_text,
     namespace_listing,
     parse_json,
     parse_time,
@@ -2198,7 +2200,17 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, key, None) is not None:
             print(f"warning: --{key} is ignored by store {args.store}", file=sys.stderr)
     settings = dataclasses.replace(settings, **dict.fromkeys(ignored))
+    misspelt = misspelt_env(settings.llm_api_key_env)
     try:
+        if args.command == "drop-namespace" and misspelt:
+            name, meant = misspelt[0]
+            raise ValidationError(
+                f"not dropping a namespace: {misspelt_env_text(name, meant)}",
+                code="invalid_setting",
+                field=meant[len("SELFGRAPH_") :].lower(),
+            )
+        for name, meant in misspelt:
+            print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
         if args.command != "migrate":
             settings = check_settings(settings)
         if args.command == "mcp":

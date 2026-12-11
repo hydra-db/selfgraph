@@ -305,6 +305,33 @@ def test_sqlite_is_a_store_name_with_a_per_project_default_file(capsys, monkeypa
     assert "error[unsupported_read]: the sqlite store cannot run Cypher" in capsys.readouterr().err
 
 
+def test_misspelt_env_warns_and_drop_namespace_refuses(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("SELFGRAPH_STORE", "sqlite")
+    monkeypatch.setenv("SELFGRAPH_URI", str(tmp_path / "typo.sqlite"))
+    monkeypatch.setenv("SELFGRAPH_LLM_KEY", "fake")
+    for ns, name in (("default", "Ann"), ("work", "Bob")):
+        assert main(["--namespace", ns, "entity", "create", "--name", name, "--type", "Person"]) == 0
+    capsys.readouterr()
+    monkeypatch.setenv("SELFGRAPH_NAMESPAC", "work")
+    assert main(["drop-namespace", "--yes"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(
+        "error[invalid_setting]: not dropping a namespace: SELFGRAPH_NAMESPAC is not a selfgraph setting and is "
+        "ignored; did you mean 'SELFGRAPH_NAMESPACE'?\n"
+    )
+    assert "field: namespace" in err
+    monkeypatch.delenv("SELFGRAPH_NAMESPAC")
+    monkeypatch.setenv("SELFGRAPH_READONLY", "1")
+    monkeypatch.setenv("SELFGRAPH_API_KEY", "fake")
+    monkeypatch.setenv("SELFGRAPH_LLM_API_KEY_ENV", "SELFGRAPH_API_KEY")
+    assert main(["namespaces"]) == 0
+    listing = capsys.readouterr()
+    assert [n["namespace"] for n in json.loads(listing.out)["namespaces"]] == ["default", "work"]
+    assert listing.err == (
+        "warning: SELFGRAPH_READONLY is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_READ_ONLY'?\n"
+    )
+
+
 def test_no_store_means_sqlite_and_refuses_while_only_the_project_kuzu_file_exists(capsys, monkeypatch, tmp_path):
     from selfgraph import SQLiteStore, runtime
 

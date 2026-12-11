@@ -86,6 +86,13 @@ first command that opens the graph. `version` and `mcp` still start.
 such as `warning: --database is ignored by store kuzu` on stderr. The same
 settings from the environment are ignored silently.
 
+A `SELFGRAPH_*` variable that is not a setting but is spelt close to one prints a warning such as `warning: SELFGRAPH_READONLY is not a selfgraph
+setting and is ignored; did you mean 'SELFGRAPH_READ_ONLY'?` on stderr, and the
+command runs without it. `drop-namespace` refuses instead, with
+`invalid_setting`, so a misspelt `SELFGRAPH_NAMESPACE` cannot drop `default`.
+Other `SELFGRAPH_*` names, and the key variable named by
+`--llm-api-key-env`, are left alone.
+
 ## Commands
 
 | Command | Does |
