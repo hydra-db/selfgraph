@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { available, parseFile } from "../src/code/parse.js";
-import type { Relation, SelfGraph } from "../src/index.js";
-import { freshGraphs, KUZU_SPEC, tempDir } from "./helpers.js";
+import { KuzuStore, type Relation, type SelfGraph } from "../src/index.js";
+import { freshGraphs, KUZU_SPEC, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
 const RESOLVE = fileURLToPath(new URL("../../tests/fixtures/code-resolve", import.meta.url));
 const SELF = fileURLToPath(new URL("../../tests/fixtures/code-self", import.meta.url));
@@ -178,8 +178,18 @@ async function resolved(g: SelfGraph): Promise<string[]> {
     .map((r) => [r.type, r.from_entity, r.to_entity, r.properties.resolution].join(" "));
 }
 
+/**
+ * A Kuzu spec on a database of its own, so one block's graphs do not fill the buffer pool of the next.
+ *
+ * @return (StoreSpec): the spec, with the database closed and removed after the block.
+ */
+function ownKuzu(): StoreSpec {
+  const path = tempKuzu("sg-code-resolve-");
+  return { ...KUZU_SPEC, make: () => new KuzuStore(path, { buffer_pool_size: 128 << 20 }) };
+}
+
 describe.skipIf(!available("go"))("Go call resolution", () => {
-  const open = freshGraphs(KUZU_SPEC, "code_go");
+  const open = freshGraphs(ownKuzu(), "code_go");
 
   it("resolves calls through versioned modules, literals, assertions, and embedding", async () => {
     const g = open();
@@ -201,7 +211,7 @@ describe.skipIf(!available("go"))("Go call resolution", () => {
 });
 
 describe.skipIf(!available("rust"))("Rust call resolution", () => {
-  const open = freshGraphs(KUZU_SPEC, "code_rust");
+  const open = freshGraphs(ownKuzu(), "code_rust");
 
   it("resolves calls through the crate name, modules, and trait bounds", async () => {
     const g = open();
@@ -227,7 +237,7 @@ describe.skipIf(!available("rust"))("Rust call resolution", () => {
 });
 
 describe.skipIf(NO_JVM)("Java and Kotlin call resolution", () => {
-  const open = freshGraphs(KUZU_SPEC, "code_jvm");
+  const open = freshGraphs(ownKuzu(), "code_jvm");
 
   it("resolves Kotlin calls through extension functions and local functions", async () => {
     const g = open();
@@ -268,7 +278,7 @@ describe.skipIf(NO_JVM)("Java and Kotlin call resolution", () => {
 });
 
 describe.skipIf(NO_SCALA_CSHARP)("Scala and C# call resolution", () => {
-  const open = freshGraphs(KUZU_SPEC, "code_scala_csharp");
+  const open = freshGraphs(ownKuzu(), "code_scala_csharp");
 
   it("resolves calls through packages, namespaces, usings, and traits", async () => {
     const g = open();
@@ -303,7 +313,7 @@ describe.skipIf(NO_SCALA_CSHARP)("Scala and C# call resolution", () => {
 });
 
 describe.skipIf(!available("ruby") || !available("php"))("Ruby and PHP call resolution", () => {
-  const open = freshGraphs(KUZU_SPEC, "code_ruby_php");
+  const open = freshGraphs(ownKuzu(), "code_ruby_php");
 
   it("resolves calls through modules, mixins, and namespaces", async () => {
     const g = open();
@@ -343,7 +353,7 @@ describe.skipIf(!available("ruby") || !available("php"))("Ruby and PHP call reso
 });
 
 describe.skipIf(!available("cpp") || !available("c"))("C++ call resolution", () => {
-  const open = freshGraphs(KUZU_SPEC, "code_cpp");
+  const open = freshGraphs(ownKuzu(), "code_cpp");
   const roots = tempDir("sg-code-cpp-headers-");
 
   it("resolves calls through headers, macros, out-of-line members, and split namespaces", async () => {
@@ -384,7 +394,7 @@ describe.skipIf(!available("cpp") || !available("c"))("C++ call resolution", () 
 });
 
 describe.skipIf(!available("python") || !available("typescript"))("code call resolution in scope", () => {
-  const open = freshGraphs(KUZU_SPEC, "code_scope");
+  const open = freshGraphs(ownKuzu(), "code_scope");
   const dir = tempDir("sg-code-scope-");
   const copy = tempDir("sg-code-reresolve-");
   const inline = tempDir("sg-code-members-");
