@@ -98,6 +98,26 @@ for (const [agent, rel] of [
   });
 }
 
+for (const [agent, rel] of [
+  ["cursor", ".cursor/mcp.json"],
+  ["codex", ".codex/config.toml"],
+]) {
+  it(`drops the old store's connection when ${agent} moves to another store`, () => {
+    const where = dirs();
+    const flags = ["--store", "neo4j", "--uri", "bolt://localhost:7687", "--database", "graphs"];
+    expect(install(where, [agent!, ...flags, "--namespace", "first"]).code).toBe(0);
+    expect(install(where, [agent!, "--store", "sqlite"]).code).toBe(0);
+    const path = join(where.project, rel!);
+    expect(entryEnv(readFileSync(path, "utf8"), agent === "codex" ? null : "mcpServers")).toEqual({
+      SELFGRAPH_STORE: "sqlite",
+      SELFGRAPH_NAMESPACE: "first",
+    });
+    expect(install(where, [agent!, "--store", "sqlite", "--uri", "graph.sqlite"]).code).toBe(0);
+    expect(install(where, [agent!, "--store", "sqlite", "--namespace", "second"]).code).toBe(0);
+    expect(readFileSync(path, "utf8")).toContain("graph.sqlite");
+  });
+}
+
 it("enables the LLM with a key reference and preserves it on rerun", () => {
   const where = dirs();
   install(where, ["cursor", "--store", "kuzu", "--uri", "graph.kuzu"]);

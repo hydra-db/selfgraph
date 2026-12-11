@@ -41,6 +41,7 @@ const READ_ONLY_MEMORY = "references/memory-read-only.md";
 const WRITE_MEMORY = "references/memory-write.md";
 const PACKAGE = "@hydradb/selfgraph";
 const SECRETS = ["auth", "llm_api_key"];
+const CONNECTION_ENV = ["SELFGRAPH_URI", "SELFGRAPH_AUTH", "SELFGRAPH_DATABASE"];
 const TOML_TABLE = "mcp_servers.selfgraph";
 const BARE_KEY = /[A-Za-z0-9_-]+/y;
 const HOOKS = ["post-commit", "post-merge", "post-checkout"];
@@ -133,7 +134,7 @@ export function hookCommand(script: string): string[] {
 const STORE_PACKAGES: Record<string, string> = { kuzu: "kuzu", falkordb: "falkordb", postgres: "pg" };
 const STORE_PACKAGE_NAMES = Object.values(STORE_PACKAGES);
 
-type ServerEntry = { command: string; args: string[]; env?: Record<string, string> };
+type ServerEntry = { command: string; args: string[]; env?: Record<string, string | null> };
 export type Change = {
   agent: string;
   path: string;
@@ -388,10 +389,12 @@ function merge(
     const previous = servers?.[SERVER] ?? {};
     if (!isPlainObject(previous) || (previous.env !== undefined && !isPlainObject(previous.env)))
       throw new ValidationError(`cannot update ${pyRepr(shown)}: selfgraph and its env must be objects`);
-    const env = {
-      ...(previous.env as Record<string, unknown> | undefined),
-      ...(entry.env as Record<string, unknown> | undefined),
-    };
+    const env = Object.fromEntries(
+      Object.entries({
+        ...(previous.env as Record<string, unknown> | undefined),
+        ...(entry.env as Record<string, unknown> | undefined),
+      }).filter(([, value]) => value !== null),
+    );
     if (previous.command === SERVER_COMMAND && entry.command === SERVER_COMMAND) {
       const next = entry.args as string[];
       entry = {
@@ -399,7 +402,7 @@ function merge(
         args: [...withoutProfile(keepArgs(previous.args, next)), ...profileFlags(next, null, false)],
       };
     }
-    data[key] = { ...servers, [SERVER]: { ...previous, ...entry, ...(Object.keys(env).length && { env }) } };
+    data[key] = { ...servers, [SERVER]: { ...previous, ...entry, env: Object.keys(env).length ? env : undefined } };
   }
   return `${JSON.stringify(data, null, 2)}\n`;
 }
@@ -418,9 +421,10 @@ function tomlBlock(entry: ServerEntry): string {
     `command = ${tomlString(entry.command)}`,
     `args = [${entry.args.map(tomlString).join(", ")}]`,
   ];
-  if (entry.env && Object.keys(entry.env).length) {
+  const env = Object.entries(entry.env ?? {}).filter((pair): pair is [string, string] => pair[1] !== null);
+  if (env.length) {
     lines.push("", `[${TOML_TABLE}.env]`);
-    for (const [name, value] of Object.entries(entry.env)) lines.push(`${name} = ${tomlString(value)}`);
+    for (const [name, value] of env) lines.push(`${name} = ${tomlString(value)}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -744,7 +748,7 @@ export function planInstall(
           "--global to write the user config, or keep the credential in the agent's environment",
         { code: "credential_in_project", field: secret },
       );
-    const entry = options.remove
+    const entry: ServerEntry | null = options.remove
       ? null
       : {
           ...(agent.stdio && { type: "stdio" }),
@@ -775,6 +779,11 @@ export function planInstall(
             ...profileFlags(previousArgs(old, agent.key, shown), options.tools ?? null, options.readOnly === true),
           ];
         text = write(entry);
+        const store = (config: string) => entryStore(entryEnv(config, agent.key), entryArgs(config, agent.key));
+        if (entry && text !== null && old?.trim() && store(text) !== store(old)) {
+          entry.env = { ...Object.fromEntries(CONNECTION_ENV.map((name) => [name, null])), ...entry.env };
+          text = write(entry);
+        }
         const pkg =
           entry?.command === SERVER_COMMAND && text !== null
             ? storePackage(entryEnv(text, agent.key), entryArgs(text, agent.key))
@@ -1402,13 +1411,13 @@ function entryArgs(text: string, key: string | null, shown = ""): string[] {
 }
 
 /**
- * Name the package that npx must add for the store an entry resolves to, from its env and the flags in its args.
+ * Name the store an entry resolves to, from its env and the flags in its args.
  *
  * @param env (Record<string, string>): the entry's env.
  * @param args (string[]): the entry's args; --store and --uri after the selfgraph command override the env.
- * @return (string | null): the package, such as kuzu, or null when the store needs none.
+ * @return (string): the lowercase store name.
  */
-export function storePackage(env: Record<string, string>, args: string[] = []): string | null {
+function entryStore(env: Record<string, string>, args: string[] = []): string {
   const flags: Record<string, string> = {};
   for (const [i, arg] of args.slice(commandAt(args) + 1).entries()) {
     const [name, value] = arg.includes("=")
@@ -1419,7 +1428,18 @@ export function storePackage(env: Record<string, string>, args: string[] = []): 
   }
   const merged = { ...env, ...flags };
   const settings = { ...DEFAULT_SETTINGS, store: merged.SELFGRAPH_STORE || null, uri: merged.SELFGRAPH_URI || null };
-  const kind = storeKind(settings as GraphSettings);
+  return storeKind(settings as GraphSettings);
+}
+
+/**
+ * Name the package that npx must add for the store an entry resolves to, from its env and the flags in its args.
+ *
+ * @param env (Record<string, string>): the entry's env.
+ * @param args (string[]): the entry's args; --store and --uri after the selfgraph command override the env.
+ * @return (string | null): the package, such as kuzu, or null when the store needs none.
+ */
+export function storePackage(env: Record<string, string>, args: string[] = []): string | null {
+  const kind = entryStore(env, args);
   return Object.hasOwn(STORE_PACKAGES, kind) ? STORE_PACKAGES[kind]! : null;
 }
 

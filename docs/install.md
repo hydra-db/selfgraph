@@ -64,6 +64,8 @@ For TypeScript, run `npm install @hydradb/selfgraph`. See
 
 `selfgraph install` merges new settings into the existing server environment.
 Rerunning it with only LLM flags preserves the store, URI, namespace, and unrelated settings.
+When the flags move the entry to another store, the old store's `SELFGRAPH_URI`, `SELFGRAPH_AUTH`, and
+`SELFGRAPH_DATABASE` are dropped unless given again, so `--store kuzu` on a SQLite entry does not keep the `.sqlite` path.
 `--dry-run` prints a unified diff and writes nothing. Credential values in the diff are masked.
 
 After an initial install, enable extraction with one command in either CLI:

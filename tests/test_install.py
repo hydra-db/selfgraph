@@ -36,6 +36,21 @@ def test_install_merges_settings_and_shows_a_real_diff(capsys, dirs, agent, rel)
     assert install(capsys, agent, "--namespace", "second")[1][0].startswith(f"{agent}: unchanged")
 
 
+@pytest.mark.parametrize("agent,rel", [("cursor", ".cursor/mcp.json"), ("codex", ".codex/config.toml")])
+def test_install_with_another_store_drops_the_old_stores_connection(capsys, dirs, agent, rel):
+    project, _ = dirs
+    flags = ("--store", "neo4j", "--uri", "bolt://localhost:7687", "--database", "graphs", "--namespace", "first")
+    assert install(capsys, agent, *flags)[0] == 0
+    assert install(capsys, agent, "--store", "sqlite")[0] == 0
+    text = (project / rel).read_text()
+    assert "SELFGRAPH_URI" not in text and "SELFGRAPH_DATABASE" not in text
+    assert _install._entry_store(text, None if agent == "codex" else "mcpServers") == "sqlite"
+    assert "first" in text
+    assert install(capsys, agent, "--store", "sqlite", "--uri", "graph.sqlite")[0] == 0
+    assert install(capsys, agent, "--store", "sqlite", "--namespace", "second")[0] == 0
+    assert "graph.sqlite" in (project / rel).read_text()
+
+
 def test_llm_enable_installs_merges_and_references_the_key(capsys, dirs, monkeypatch):
     project, _ = dirs
     assert install(capsys, "cursor", "--store", "kuzu", "--uri", "graph.kuzu")[0] == 0
