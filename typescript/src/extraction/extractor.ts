@@ -593,7 +593,8 @@ export function assembleExtraction(
     });
     if (!valid) {
       rollback(mark);
-      lost.push(dec.actor_name == null ? [] : [dec.actor_name]);
+      const ends = [dec.actor_name, dec.outcome_name, ...(dec.steps ?? []).flatMap((s) => [s.from_name, s.to_name])];
+      lost.push(ends.filter((name): name is string => name != null));
       continue;
     }
     const stepIds: string[] = [];

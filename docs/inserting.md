@@ -177,7 +177,8 @@ Each source gets one status:
   a `chunk_id` reports. When an extraction call failed, the version retires
   nothing. When items were only dropped, the version keeps each fact that
   touches an entity a dropped relation, preference, or decision named (matched
-  by canonical name or alias) and retires the rest as usual, so a line deleted
+  by canonical name or alias; a decision names its actor, its outcome, and the
+  endpoints of its steps) and retires the rest as usual, so a line deleted
   from the note is retired even while another line keeps a dropped item. A
   dropped item none of whose names resolved keeps every fact. The next sync
   extracts the whole text again, so the failed chunks are retried, and a run

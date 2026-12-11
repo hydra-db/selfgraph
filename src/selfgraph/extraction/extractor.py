@@ -752,7 +752,8 @@ class LLMExtractor(_WarningSink):
             except ValidationError as exc:
                 rollback(mark)
                 _dropped(sink, "decision", exc)
-                lost.append([name for name in (dec.actor_name,) if name is not None])
+                ends = [dec.actor_name, dec.outcome_name, *(n for s in dec.steps for n in (s.from_name, s.to_name))]
+                lost.append([name for name in ends if name is not None])
                 continue
             step_ids: list[str] = []
             for step in dec.steps:

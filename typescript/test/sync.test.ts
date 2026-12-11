@@ -607,6 +607,39 @@ function suite(spec: StoreSpec): void {
     expect(edited.sources[0]!.status).toBe("updated");
     expect((await g.relations.list()).items.map((r) => r.id)).toEqual([works]);
   });
+
+  it("keeps the facts of the steps of a dropped extracted decision", async () => {
+    const people = [
+      ["Person", "Ann"],
+      ["Service", "Billing"],
+      ["Technology", "Postgres"],
+    ];
+    let reply = {
+      entities: [...people, ["Person", "Bob"], ["Person", "Cy"]],
+      relations: [["Bob", "KNOWS", "Cy"]],
+      rationale: "Cheaper.",
+    };
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const [field] = Object.keys((output as unknown as { shape: object }).shape);
+        if (field === "entities") return { entities: reply.entities.map(([type, name]) => ({ type, name })) } as never;
+        if (field === "relations")
+          return {
+            relations: reply.relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
+          } as never;
+        const step = { from_entity: "Billing", type: "USES", to_entity: "Postgres" };
+        const decision = { title: "Move billing", actor_entity: "Ann", rationale: reply.rationale, steps: [step] };
+        return { [field as string]: field === "decisions" ? [decision] : [] } as never;
+      },
+    };
+    const g = open({ llm });
+    const first = await g.insert.sync({ "notes.md": "Ann moved Billing to Postgres. Cheaper. Bob knows Cy." });
+    const uses = first.sources[0]!.result!.relations.find((r) => r.type === "USES")!.id;
+    reply = { entities: people, relations: [], rationale: "Cheaper.\u001bFaster." };
+    const edited = await g.insert.sync({ "notes.md": "Ann moved Billing to Postgres. Cheaper. Faster." });
+    expect(edited.sources[0]!.status).toBe("updated");
+    expect((await g.relations.list()).items.map((r) => r.id)).toEqual([uses]);
+  });
 }
 
 await forEachStore("sync", suite);
