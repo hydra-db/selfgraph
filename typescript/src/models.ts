@@ -238,6 +238,7 @@ export interface MergeRewrite {
   existed: boolean;
   dropped: boolean;
   evidence: Evidence[];
+  evidence_via: string[][];
 }
 
 export interface MergeRecord {

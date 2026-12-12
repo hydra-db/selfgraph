@@ -192,6 +192,45 @@ function suite(spec: StoreSpec) {
     expect([ent.external_ids, ent.properties]).toEqual([{ ticker: "AW" }, { hq: "LA", size: 5 }]);
   });
 
+  const undoChain = async (g: SelfGraph, pairs: Array<[string, string]>): Promise<void> => {
+    const start = await state(g);
+    const ids: string[] = [];
+    for (const [survivor, absorbed] of pairs) ids.push((await g.entities.merge(survivor, absorbed)).merges[0]!.id);
+    const merged = await state(g);
+    for (const mid of ids.slice(0, -1)) {
+      const err = await g.entities.unmerge(mid).catch((e: ValidationError) => e);
+      expect(err).toBeInstanceOf(ValidationError);
+      expect([(err as ValidationError).code, (err as ValidationError).field]).toEqual(["merge_order", "merge_id"]);
+      expect((err as ValidationError).message).toMatch(
+        new RegExp(`moved what it wrote; unmerge '${ids.at(-1)}' first$`),
+      );
+      expect(await state(g)).toEqual(merged);
+    }
+    for (const mid of [...ids].reverse()) await g.entities.unmerge(mid);
+    expect(await state(g)).toEqual(start);
+  };
+
+  for (const [name, second] of [
+    ["other-endpoint", ["person:ada-l", ADA]],
+    ["survivor", [GLOBEX, ACME]],
+  ] as Array<[string, [string, string]]>) {
+    it(`unmerges chained merges newest first and refuses oldest first (${name})`, async () => {
+      const g = await graph();
+      await g.insert.facts({ entities: [{ type: "Person", name: "Ada L" }] }, { source_id: "s3" });
+      await undoChain(g, [[ACME, ACME_W], second]);
+    });
+  }
+
+  it("unmerges a chain of three merges newest first", async () => {
+    const g = await graph();
+    await g.insert.facts({ entities: [{ type: "Company", name: "Initech" }] }, { source_id: "s3" });
+    await undoChain(g, [
+      [ACME, ACME_W],
+      [GLOBEX, ACME],
+      ["company:initech", GLOBEX],
+    ]);
+  });
+
   it("follows schema type compatibility", async () => {
     const schema = { entities: [{ name: "Org" }, { name: "Company", parent: "Org" }, { name: "Person" }] };
     const g = open({ schema });

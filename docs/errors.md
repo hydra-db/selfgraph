@@ -271,6 +271,13 @@ preference. Create it again only when the facts say it holds again.
 
 The merge was already reverted. There is nothing left to undo.
 
+#### `merge_order`
+
+A later merge moved what this merge wrote. Unmerge the later merge named in the
+message first, then this one.
+
+See [merge records and unmerge](resolution.md#merge-records-and-unmerge).
+
 #### `invalid_cursor`
 
 The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.

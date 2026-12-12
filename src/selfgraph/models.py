@@ -562,6 +562,7 @@ class MergeRewrite(BaseModel):
     existed: bool = False
     dropped: bool = False
     evidence: list[Evidence] = Field(default_factory=list)
+    evidence_via: list[list[str]] = Field(default_factory=list)
 
 
 class MergeRecord(BaseModel):

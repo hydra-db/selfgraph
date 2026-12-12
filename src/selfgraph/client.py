@@ -1593,7 +1593,9 @@ class SelfGraph:
                 evidence=list(base_evidence),
                 created_at=created_at,
                 schema_types=frozenset(t.name for t in active_schema.entities) if active_schema is not None else (),
-                via=None if resolution is None else resolution.entity_via,
+                via=None
+                if resolution is None
+                else {eid: [list(s)] * len(base_evidence) for eid, s in resolution.entity_via.items()},
             )
             if missing:
                 found.extend(map(_ops.placeholder_warning, await _ops.upsert_placeholders(tx, ns, missing, created_at)))
