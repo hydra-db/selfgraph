@@ -109,6 +109,23 @@ describe("code hook install", () => {
     expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other code index .)`);
   });
 
+  it("refuses a hook whose block lost its end marker and leaves every hook alone", () => {
+    const root = repo();
+    const hooks = join(root, ".git/hooks");
+    const text = "#!/bin/sh\n# >>> selfgraph code hook >>>\nold\necho mine\n";
+    writeFileSync(join(hooks, "post-merge"), text);
+    const message =
+      "error[invalid_argument]: cannot update '.git/hooks/post-merge': line 2 has '# >>> selfgraph code hook >>>' " +
+      "with no matching '# <<< selfgraph code hook <<<'; add the missing marker or delete line 2, " +
+      "then run install again";
+    for (const flags of [[], ["--remove"]]) {
+      const res = hook(root, flags);
+      expect([res.code, res.out, res.err.split("\n")[0]]).toEqual([2, [], message]);
+      expect(readFileSync(join(hooks, "post-merge"), "utf8")).toBe(text);
+      expect(existsSync(join(hooks, "post-commit"))).toBe(false);
+    }
+  });
+
   it("keeps other hook lines, removes only its own, and honours core.hooksPath", () => {
     const root = repo();
     writeFileSync(join(root, ".git/hooks/post-commit"), "#!/bin/sh\necho mine");

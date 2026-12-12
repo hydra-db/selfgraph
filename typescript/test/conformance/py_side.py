@@ -1363,9 +1363,11 @@ def code_hooks():
     ]
     merged = []
     for text in HOOK_TEXTS:
-        first = merge_hook(text, blocks[0])
-        second = merge_hook(first, blocks[1])
-        merged.append([first, second, merge_hook(second, blocks[1]), merge_hook(second, None), merge_hook(text, None)])
+        first = merge_hook(text, blocks[0], "hook")
+        second = merge_hook(first, blocks[1], "hook")
+        merged.append(
+            [first, second, *(merge_hook(t, b, "hook") for t, b in ((second, blocks[1]), (second, None), (text, None)))]
+        )
     import tempfile
 
     with tempfile.TemporaryDirectory() as temp:
