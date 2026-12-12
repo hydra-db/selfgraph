@@ -49,6 +49,7 @@ const scanOf = (paths: string[]): FolderScan => ({
   kept: new Set(),
   failed: [],
   unreadable: [],
+  named: [],
 });
 afterEach(() => {
   hooks.afterResolve = () => {};

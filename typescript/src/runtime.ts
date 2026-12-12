@@ -18,6 +18,7 @@ import { ignored, type Rule } from "./code/ignore.js";
 import { checkedSource, remoteName } from "./code/remote.js";
 import {
   ExtractionError,
+  escapeControls,
   MALFORMED_USERINFO_ESCAPE,
   maskUri,
   missingStore,
@@ -302,18 +303,47 @@ export interface FolderScan {
   kept: Set<string>;
   failed: string[];
   unreadable: Array<[string, string]>;
+  named: string[];
 }
 
 /**
  * Tell whether an ignored folder entry could hold a file that sync would read.
  *
- * @param entry (Dirent): the ignored entry.
+ * @param name (string): the entry's name.
  * @param path (string): its relative path.
+ * @param isDir (boolean): whether it is a directory.
  * @param globs (Glob[]): the compiled globs.
  * @return (boolean): true for a directory that is not hidden or a file that matches a glob.
  */
-function couldSync(entry: Dirent, path: string, globs: Glob[]): boolean {
-  return entry.isDirectory() ? !entry.name.startsWith(".") : globs.some((glob) => glob.test(path));
+function couldSync(name: string, path: string, isDir: boolean, globs: Glob[]): boolean {
+  return isDir ? !name.startsWith(".") : globs.some((glob) => glob.test(path));
+}
+
+/**
+ * Record a folder file in a scan as matched, misnamed, unreadable, or kept.
+ *
+ * @param scan (FolderScan): the scan to add to.
+ * @param path (string): the file's relative path.
+ * @param full (string): its full path.
+ * @param misnamed (boolean): whether its name is not valid UTF-8 or holds a control character.
+ * @param globs (Glob[]): the compiled globs.
+ */
+function scanFile(scan: FolderScan, path: string, full: string, misnamed: boolean, globs: Glob[]): void {
+  let stamp: string | null = null;
+  if (globs.some((glob) => glob.test(path))) {
+    if (misnamed) {
+      scan.named.push(path);
+      return;
+    }
+    try {
+      const stat = statSync(full, { bigint: true });
+      if (stat.isFile()) stamp = `${stat.mtimeNs}:${stat.size}`;
+    } catch {
+      scan.failed.push(path);
+    }
+  }
+  if (stamp === null) scan.kept.add(path);
+  else scan.found.set(path, stamp);
 }
 
 /**
@@ -321,10 +351,10 @@ function couldSync(entry: Dirent, path: string, globs: Glob[]): boolean {
  *
  * @param folder (string): the folder.
  * @param globs (Glob[]): the compiled globs.
- * @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each directory skipped because it is ignored from above, ignore rules exclude every file it would sync, or it or an ignore file that applies to it could not be read, with the reason.
+ * @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each directory skipped because it is ignored from above, ignore rules exclude every file it would sync, or it or an ignore file that applies to it could not be read, with the reason; and each matched file or directory whose name is not valid UTF-8 or holds a control character.
  */
 export function scanFolder(folder: string, globs: Glob[]): FolderScan {
-  const scan: FolderScan = { found: new Map(), kept: new Set(), failed: [], unreadable: [] };
+  const scan: FolderScan = { found: new Map(), kept: new Set(), failed: [], unreadable: [], named: [] };
   const [lead, outer, excluded, unread] = outerRules(folder);
   scan.unreadable.push(
     ...unread.map((name): [string, string] => ["", `${name} above it is a link, over 64 KiB, or cannot be read`]),
@@ -336,18 +366,15 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
   const pending: Array<[string, string, Rule[]]> = [[folder, "", outer]];
   while (pending.length) {
     const [directory, prefix, outer] = pending.pop()!;
-    let entries: Dirent[];
+    let entries: Dirent<Buffer>[];
     try {
-      entries = readdirSync(directory, { withFileTypes: true });
+      entries = readdirSync(directory, { withFileTypes: true, encoding: "buffer" });
     } catch {
       scan.unreadable.push([prefix, "it cannot be read"]);
       continue;
     }
-    const [found, failed] = ignoreRules(
-      directory,
-      (at + prefix).replace(/\/$/, ""),
-      entries.map((entry) => entry.name),
-    );
+    const names = entries.map((entry) => entry.name.toString());
+    const [found, failed] = ignoreRules(directory, (at + prefix).replace(/\/$/, ""), names);
     if (failed.length) {
       scan.unreadable.push(
         ...failed.map((name): [string, string] => [prefix, `its ${name} is a link, over 64 KiB, or cannot be read`]),
@@ -355,31 +382,26 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
       continue;
     }
     const rules = [...outer, ...found];
-    for (const entry of entries) {
-      const path = prefix + entry.name;
-      const full = join(directory, entry.name);
-      if (ignored(rules, at + path, entry.isDirectory())) {
-        masked ||= couldSync(entry, path, globs);
+    for (const [index, entry] of entries.entries()) {
+      const name = names[index]!;
+      const path = prefix + name;
+      const full = join(directory, name);
+      const isDir = entry.isDirectory();
+      const misnamed = hasControl(name) || !Buffer.from(name).equals(entry.name);
+      if (ignored(rules, at + path, isDir)) {
+        masked ||= couldSync(name, path, isDir, globs);
         continue;
       }
-      if (entry.isDirectory()) {
-        if (!entry.name.startsWith(".")) pending.push([full, `${path}/`, rules]);
+      if (isDir) {
+        if (name.startsWith(".")) continue;
+        if (misnamed) scan.named.push(`${path}/`);
+        else pending.push([full, `${path}/`, rules]);
         continue;
       }
-      let stamp: string | null = null;
-      if (globs.some((glob) => glob.test(path))) {
-        try {
-          const stat = statSync(full, { bigint: true });
-          if (stat.isFile()) stamp = `${stat.mtimeNs}:${stat.size}`;
-        } catch {
-          scan.failed.push(path);
-        }
-      }
-      if (stamp === null) scan.kept.add(path);
-      else scan.found.set(path, stamp);
+      scanFile(scan, path, full, misnamed, globs);
     }
   }
-  if (masked && !scan.found.size && !scan.failed.length && !scan.unreadable.length) {
+  if (masked && !scan.found.size && !scan.failed.length && !scan.unreadable.length && !scan.named.length) {
     scan.unreadable.push(["", "an ignore rule excludes every file it would sync"]);
   }
   return scan;
@@ -466,6 +488,15 @@ export async function syncFiles(
       ...insertWarning("source_skipped", `${prefix}${path} was skipped: it cannot be read`),
       source_id: prefix + path,
     })),
+    ...scan.named
+      .map(escapeControls)
+      .sort(comparePy)
+      .map((shown) =>
+        insertWarning(
+          "source_skipped",
+          `${prefix}${shown} was skipped: its name is not valid UTF-8 or holds a control character`,
+        ),
+      ),
   ];
   for (const path of [...scan.found.keys()].sort(comparePy)) {
     const [text, reason] = changed.has(path) ? await sourceText(folder, path, inside) : [null, null];

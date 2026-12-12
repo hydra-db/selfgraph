@@ -304,6 +304,9 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
   valid UTF-8, holds a NUL character, or cannot be read is skipped with a
   [`source_skipped`](errors.md#source_skipped) warning, and its source is left
   as it is, even with `--remove-missing`.
+- A file or subdirectory whose name is not valid UTF-8 or holds a control
+  character, such as a line break, is skipped with a `source_skipped` warning
+  that shows the name escaped, and the rest of `DIR` still syncs.
 - A subdirectory that cannot be read is skipped with a `source_skipped` warning
   and the rest of `DIR` still syncs. `--remove-missing` then retires nothing in
   that run, since the files under it cannot be checked.
