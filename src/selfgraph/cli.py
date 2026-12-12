@@ -2079,10 +2079,11 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     if missing:
         raise ValidationError(missing, code="missing_package")
     if not args.remove and not args.dry_run:
+        inherited = {k: v for k in _INHERITED_KEYS if (v := os.environ.get(f"SELFGRAPH_{k.upper()}")) is not None}
         for server, cwd in dict.fromkeys(
             (tuple(sorted(c.settings.items())), c.cwd) for c in changes if c.settings is not None
         ):
-            check_server_store(server_settings(dict(server)), cwd)
+            check_server_store(server_settings({**inherited, **dict(server)}), cwd)
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
     if changes and not args.remove and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
@@ -2092,12 +2093,15 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
 
 
 _CHECKED_STORES = ("sqlite", "kuzu")
+# The store settings an MCP server also takes from the environment the agent starts it with, which is the shell's when
+# the agent inherits it, so they fill what an entry leaves unset. SELFGRAPH_AUTH is never read: no credential is sent.
+_INHERITED_KEYS = ("store", "uri", "database", "read_only")
 
 
 def server_settings(entry: Mapping[str, str]) -> GraphSettings:
-    """The store settings an installed server starts with, from its entry alone: no credential and no LLM.
+    """The store settings an installed server starts with: no credential and no LLM.
 
-    @param entry (Mapping[str, str]): the entry's settings, from its env and args.
+    @param entry (Mapping[str, str]): the entry's settings, from its env and args, over the inherited store settings.
     @return (GraphSettings): the store, uri, database, namespace, and read_only settings, with every other one unset.
     """
     namespace = entry.get("namespace")

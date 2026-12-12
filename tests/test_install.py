@@ -492,6 +492,22 @@ def test_install_writes_nothing_and_fails_when_the_server_cannot_open_its_store(
     assert (project / ".mcp.json").is_file()
 
 
+@pytest.mark.parametrize(
+    "env", [{"SELFGRAPH_STORE": "kuzu"}, {"SELFGRAPH_STORE": "hydradb", "SELFGRAPH_URI": "bolt://127.0.0.1:1"}]
+)
+def test_install_checks_the_store_the_server_inherits_from_the_environment(capsys, dirs, monkeypatch, env):
+    project, home = dirs
+    if env["SELFGRAPH_STORE"] == "kuzu":
+        pytest.importorskip("kuzu")
+    _leave_an_old_kuzu_graph(project, home)
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    code, out, err = install(capsys, "claude")
+    assert (code, out[-1:]) == (0, ["Restart or reload the agent to pick up the change."]), err
+    assert not Path(default_store_path("sqlite")).exists()
+
+
 def _entry(**fields):
     return json.dumps(
         {"mcpServers": {"selfgraph": {"type": "stdio", "command": "selfgraph", "args": ["mcp"], **fields}}}

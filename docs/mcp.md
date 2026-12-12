@@ -93,7 +93,10 @@ place. When that Python does not have `mcp` or the package the entry's store
 needs, such as `kuzu`, it fails with code `missing_package` before writing any
 file, and names the command that installs them. It then opens the embedded
 SQLite or Kuzu store that each planned entry resolves to, from the settings in
-its `env` and its `cwd`, and reads it once, as the [readiness](trust.md#readiness)
+its `env` and its `cwd`. A store setting the entry leaves
+unset comes from `SELFGRAPH_STORE`, `SELFGRAPH_URI`, `SELFGRAPH_DATABASE`, or
+`SELFGRAPH_READ_ONLY` in your shell, as the server inherits them from the agent.
+It reads the store once, as the [readiness](trust.md#readiness)
 check does. An existing file opens read-only, so the check never changes it; a
 missing one is created, as the server would create it. When a store does not
 open or cannot be read, install fails with the store's own code, such as
