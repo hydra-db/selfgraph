@@ -18,6 +18,8 @@ const COUNT_CLAIM = /\b\d+ (?:\[?MCP\]?(?:\([^)]*\))? )?tools\b|\btool count\b|\
 const FENCE = /^( *)```.*?^\1```/gms;
 const DOC_LINK = /\]\(([^)\s#]*)#([^)\s]+)\)/g;
 const REPO = "https://github.com/hydra-db/selfgraph/blob/main/";
+const EMBEDDED_DEFAULT =
+  /\bdefault:? (?:embedded )?`?(?:sqlite|kuzu)`? (?:store|at)\b|\b(?:sqlite|kuzu)`?,? \(?the default\b/gi;
 const STATED_COUNTS =
   /Both servers register the same (\d+) tools with `--tools all`\. Read-only mode serves (\d+) of them\./;
 
@@ -101,6 +103,13 @@ it("states tool counts only in the MCP tools section", () => {
   };
   const claims = files.flatMap((file) =>
     [...strip(file, read(file)).matchAll(COUNT_CLAIM)].map((m) => `${file}: ${m[0]}`),
+  );
+  expect(claims).toEqual([]);
+});
+
+it("does not call an embedded store the default in the docs", () => {
+  const claims = docFiles().flatMap((file) =>
+    [...read(file).matchAll(EMBEDDED_DEFAULT)].map((m) => `${file}: ${m[0]}`),
   );
   expect(claims).toEqual([]);
 });

@@ -676,7 +676,7 @@ def _falkor_store(uri: str, settings: GraphSettings) -> GraphStore:
 
 
 def _default_store_path(kind: str = "kuzu") -> str:
-    """The default embedded store file: one per project, the nearest folder up to home holding .git, else this folder.
+    """The default store path: one per project, the nearest folder up to home holding .git, else this folder.
 
     @param kind (str): kuzu or sqlite, which names the file extension, or hydradb for the local node's folder.
     @return (str): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when

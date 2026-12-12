@@ -105,7 +105,7 @@ npx @hydradb/selfgraph --store neo4j --uri bolt://localhost:7687 insert text "Ja
 npx @hydradb/selfgraph --store neo4j --uri bolt://localhost:7687 mcp
 ```
 
-The CLI and MCP server match the Python ones. Stdio MCP clients do not pass your shell environment, so set the connection in `env`. This entry uses Neo4j. For embedded SQLite, the default store, leave out `SELFGRAPH_STORE` and `SELFGRAPH_URI`; for embedded Kuzu, set `SELFGRAPH_STORE` to `kuzu` and add `"-p", "kuzu"` before `"selfgraph"` (or run `selfgraph install`, which does it):
+The CLI and MCP server match the Python ones. Stdio MCP clients do not pass your shell environment, so set the connection in `env`. This entry uses Neo4j. For the default store, a local HydraDB node per project, leave out `SELFGRAPH_STORE` and `SELFGRAPH_URI` and add `"SELFGRAPH_START_LOCAL": "1"` so the first tool call starts the node with `graph-node` or Docker; for embedded SQLite, which needs nothing running, set `SELFGRAPH_STORE` to `sqlite`; for embedded Kuzu, set `SELFGRAPH_STORE` to `kuzu` and add `"-p", "kuzu"` before `"selfgraph"` (or run `selfgraph install`, which does it):
 
 ```json
 {

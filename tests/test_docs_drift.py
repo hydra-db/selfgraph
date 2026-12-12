@@ -10,6 +10,10 @@ COUNT_CLAIM = re.compile(r"\b\d+ (?:\[?MCP\]?(?:\([^)]*\))? )?tools\b|\btool cou
 FENCE = re.compile(r"^( *)```.*?^\1```", re.M | re.S)
 DOC_LINK = re.compile(r"\]\(([^)\s#]*)#([^)\s]+)\)")
 REPO = "https://github.com/hydra-db/selfgraph/blob/main/"
+EMBEDDED_DEFAULT = re.compile(
+    r"\bdefault:? (?:embedded )?`?(?:sqlite|kuzu)`? (?:store|at)\b|\b(?:sqlite|kuzu)`?,? \(?the default\b",
+    re.IGNORECASE,
+)
 STATED_COUNTS = re.compile(
     r"Both servers register the same (\d+) tools with `--tools all`\. Read-only mode serves (\d+) of them\."
 )
@@ -55,6 +59,14 @@ def test_docs_state_tool_counts_only_in_the_mcp_tools_section():
     section = tools_section(texts["docs/mcp.md"])
     texts["docs/mcp.md"] = texts["docs/mcp.md"].replace(section, STATED_COUNTS.sub("", section, count=1))
     claims = [f"{name}: {match.group(0)}" for name in sorted(texts) for match in COUNT_CLAIM.finditer(texts[name])]
+    assert claims == []
+
+
+def test_docs_do_not_call_an_embedded_store_the_default():
+    texts = {
+        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8") for g in DOC_GLOBS for path in ROOT.glob(g)
+    }
+    claims = [f"{name}: {match.group(0)}" for name in sorted(texts) for match in EMBEDDED_DEFAULT.finditer(texts[name])]
     assert claims == []
 
 

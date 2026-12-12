@@ -43,7 +43,7 @@ Then restart the agent. Install adds the MCP server and a short block that tells
 ## Install
 
 ```bash
-pip install selfgraph             # embedded SQLite (the default), Neo4j, Memgraph, and HydraDB
+pip install selfgraph             # HydraDB (the default), embedded SQLite, Neo4j, and Memgraph
 pip install "selfgraph[llm]"      # plus LLM extraction
 ```
 

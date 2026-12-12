@@ -6,8 +6,15 @@ library.
 
 | SDK | Needs |
 |-----|-------|
-| Python | `pip install "selfgraph[mcp]"`; the default embedded SQLite store needs nothing more |
-| TypeScript | the `@modelcontextprotocol/sdk` peer package, on Node 22.13 or later for the default embedded SQLite store |
+| Python | `pip install "selfgraph[mcp]"` |
+| TypeScript | the `@modelcontextprotocol/sdk` peer package |
+
+The default store is a [local HydraDB node per project](backends.md#the-local-hydradb-node), and the first
+tool call fails with [`store_not_started`](errors.md#store_not_started) until it runs. Set
+`SELFGRAPH_START_LOCAL=1` in the entry's `env` (or pass `--start-local` before `mcp`) and the server starts it
+with HydraDB's `graph-node` or Docker from `PATH`, or start it yourself with the command `check_readiness`
+reports. For a store that needs nothing running, use embedded SQLite with `selfgraph --store sqlite install`
+(on Node 22.13 or later for TypeScript).
 
 ## Quick setup
 
