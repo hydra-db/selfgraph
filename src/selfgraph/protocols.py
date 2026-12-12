@@ -10,6 +10,7 @@ __all__ = [
     "Embedder",
     "Reranker",
     "GraphStore",
+    "GraphPrimitives",
     "Provider",
     "EmbeddingVectors",
     "RerankScores",
@@ -82,7 +83,8 @@ class Provider(LLMClient, Embedder, Protocol):
         ...
 
 
-class _GraphTransaction(Protocol):
+@runtime_checkable
+class GraphPrimitives(Protocol):
     async def run_cypher(
         self,
         query: str,
@@ -101,18 +103,155 @@ class _GraphTransaction(Protocol):
         """
         ...
 
+    async def get_node(self, ns: str, label: str, id: str, /) -> dict | None:
+        """Read one node's properties by id, or None when it is absent."""
+        ...
+
+    async def node_exists(self, ns: str, label: str, id: str, /) -> bool:
+        """Report whether a node exists."""
+        ...
+
+    async def lock_node(self, ns: str, label: str, id: str, /) -> None:
+        """Take a write lock on a node so read-modify-write updates serialize; a no-op on auto-commit stores."""
+        ...
+
+    async def upsert_node(
+        self, ns: str, label: str, id: str, props: dict, /, *, extra_label: str | None = None
+    ) -> None:
+        """Merge one node by id and set its properties, optionally adding a second label."""
+        ...
+
+    async def upsert_nodes(
+        self, ns: str, label: str, rows: list[tuple[str, dict]], /, *, extra_label: str | None = None
+    ) -> None:
+        """Merge many nodes of one label from (id, properties) rows, optionally adding a second label to each."""
+        ...
+
+    async def remove_node_label(self, ns: str, label: str, id: str, drop_label: str, /) -> None:
+        """Remove a second label from a node."""
+        ...
+
+    async def match_nodes(
+        self,
+        ns: str,
+        label: str,
+        /,
+        *,
+        equals: dict | None = None,
+        any_of: dict | None = None,
+        order_by: str = "id",
+        skip: int = 0,
+        limit: int = 1000,
+        id_gt: str | None = None,
+    ) -> list[dict]:
+        """Read one page of a label's nodes matching exact values or any of some values per property."""
+        ...
+
+    async def count_nodes_by_ns(self, label: str, /) -> dict[str, int]:
+        """Count the nodes of a label in each namespace that holds any."""
+        ...
+
+    async def delete_node(self, ns: str, label: str, id: str, /) -> None:
+        """Detach-delete one node by id."""
+        ...
+
+    async def delete_nodes(self, ns: str, label: str, ids: list[str], /) -> None:
+        """Detach-delete many nodes of a label by id, skipping unknown ids."""
+        ...
+
+    async def delete_nodes_by(self, ns: str, label: str, /, *, equals: dict) -> int:
+        """Detach-delete the nodes of a label matching exact property values and return how many went."""
+        ...
+
+    async def create_edge(
+        self, ns: str, type: str, from_label: str, from_id: str, to_label: str, to_id: str, props: dict, /
+    ) -> bool:
+        """Create or update one directed typed edge and return whether both endpoints existed."""
+        ...
+
+    async def create_edges(
+        self, ns: str, from_label: str, to_label: str, rows: list[tuple[str, str, str, dict]], /
+    ) -> None:
+        """Create or update many edges from (type, from id, to id, properties) rows, skipping a missing endpoint."""
+        ...
+
+    async def get_current_edge(self, ns: str, id: str, /) -> dict | None:
+        """Read the current version of an edge by id, or None."""
+        ...
+
+    async def list_edge_versions(self, ns: str, id: str, /) -> list[dict]:
+        """Read every version of an edge by id."""
+        ...
+
+    async def update_current_edge(self, ns: str, id: str, props: dict, /) -> None:
+        """Set properties on the current version of an edge."""
+        ...
+
+    async def delete_edges(self, ns: str, id: str, revisions: list[int] | None = None, /) -> int:
+        """Delete every version of an edge by id, or only the given revisions, and return how many went."""
+        ...
+
+    async def match_edges(
+        self,
+        ns: str,
+        /,
+        *,
+        from_label: str,
+        to_label: str | None = None,
+        type: str | None = None,
+        from_id: str | None = None,
+        to_id: str | None = None,
+        from_in: list[str] | None = None,
+        to_in: list[str] | None = None,
+        current_only: bool = False,
+        equals: dict | None = None,
+        order_by: str = "id",
+        skip: int = 0,
+        limit: int = 1000,
+        id_gt: str | None = None,
+    ) -> list[dict]:
+        """Read one page of edges between labels, as dicts with props, from_id, to_id, and type."""
+        ...
+
+    async def count_edges_by_ns(
+        self, from_label: str, to_label: str, /, *, current_only: bool = False
+    ) -> dict[str, int]:
+        """Count the edges between two labels in each namespace that holds any."""
+        ...
+
+    async def child_nodes(
+        self,
+        ns: str,
+        parent_label: str,
+        parent_id: str,
+        edge_type: str,
+        child_label: str,
+        /,
+        *,
+        order_by: str | None = None,
+    ) -> list[dict]:
+        """Read the nodes one parent points to along one edge type."""
+        ...
+
+    async def delete_edges_touching_by_type(self, ns: str, label: str, id: str, type: str, /) -> None:
+        """Delete every edge of one type into or out of a node."""
+        ...
+
 
 @runtime_checkable
-class GraphStore(_GraphTransaction, Protocol):
+class GraphStore(GraphPrimitives, Protocol):
     async def initialize(self) -> None:
         """Create the ID constraints and any indexes the store needs."""
         ...
 
-    def transaction(self) -> AbstractAsyncContextManager[_GraphTransaction]:
+    def transaction(self) -> AbstractAsyncContextManager[GraphPrimitives]:
         """Group writes so an insert or relation update is all-or-nothing.
 
-        @return (AbstractAsyncContextManager[_GraphTransaction]): a context manager
-            whose ``run_cypher`` joins the transaction; it commits on clean exit
+        @return (AbstractAsyncContextManager[GraphPrimitives]): a context manager
+            whose primitives join the transaction; it commits on clean exit
             and rolls back if the block raises.
         """
         ...
+
+
+STORE_METHODS = tuple(name for cls in (GraphPrimitives, GraphStore) for name in vars(cls) if not name.startswith("_"))

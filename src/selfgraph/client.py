@@ -71,7 +71,7 @@ from .models import (
     as_input,
     check_options,
 )
-from .protocols import Extractor, GraphStore, Provider, Reranker
+from .protocols import STORE_METHODS, Extractor, GraphStore, Provider, Reranker
 from .provenance import link_version, record_source
 from .resolution import (
     EntityResolver,
@@ -325,6 +325,9 @@ class SelfGraph:
         tiers.require_level("max_tier", max_tier)
         check_run_limits(cypher_timeout, cypher_max_rows, "cypher_")
         self._cypher_limits = (cypher_timeout, int(cypher_max_rows))
+        missing = next((name for name in STORE_METHODS if not callable(getattr(store, name, None))), None)
+        if missing is not None:
+            raise ValidationError(f"store must have a {missing} method, got {type_name(store)}", field="store")
         self.store = store
         self.namespace = namespace
         if provider is not None:

@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import unquote, unquote_to_bytes
 
 from .._serde import EDGE_TYPES, L_ENTITY, encode_entity_props, encode_relation_props
@@ -85,20 +85,6 @@ _READS = (
     "match_edges",
     "get_current_edge",
     "list_edge_versions",
-)
-_WRITES = (
-    "lock_node",
-    "upsert_node",
-    "upsert_nodes",
-    "create_edge",
-    "create_edges",
-    "update_current_edge",
-    "remove_node_label",
-    "delete_node",
-    "delete_nodes",
-    "delete_nodes_by",
-    "delete_edges",
-    "delete_edges_touching_by_type",
 )
 
 
@@ -190,6 +176,21 @@ class _Table:
         @return (str): the condition; one JSON parameter needs no driver array type.
         """
         return f"{self.key} = ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb)::{self.cast}))"
+
+
+def _refuse(name: str):
+    """Build a write primitive that refuses with read_only_store.
+
+    @param name (str): the primitive name.
+    @return (Callable[..., Awaitable[NoReturn]]): the refusing method.
+    """
+
+    async def refuse(self: PgHydraDBStore, *args: Any, **kwargs: Any) -> NoReturn:
+        """Refuse the write."""
+        raise read_only_store(name)
+
+    refuse.__name__ = name
+    return refuse
 
 
 class PgHydraDBStore:
@@ -809,20 +810,18 @@ class PgHydraDBStore:
         raise read_only_store("a write transaction")
         yield self
 
-
-def _refuse(name: str):
-    """Build a write primitive that refuses with read_only_store.
-
-    @param name (str): the primitive name.
-    @return (Callable[..., Awaitable[None]]): the refusing method.
-    """
-
-    async def refuse(self: PgHydraDBStore, *args: Any, **kwargs: Any) -> None:
-        """Refuse the write."""
-        raise read_only_store(name)
-
-    refuse.__name__ = name
-    return refuse
+    lock_node = _refuse("lock_node")
+    upsert_node = _refuse("upsert_node")
+    upsert_nodes = _refuse("upsert_nodes")
+    create_edge = _refuse("create_edge")
+    create_edges = _refuse("create_edges")
+    update_current_edge = _refuse("update_current_edge")
+    remove_node_label = _refuse("remove_node_label")
+    delete_node = _refuse("delete_node")
+    delete_nodes = _refuse("delete_nodes")
+    delete_nodes_by = _refuse("delete_nodes_by")
+    delete_edges = _refuse("delete_edges")
+    delete_edges_touching_by_type = _refuse("delete_edges_touching_by_type")
 
 
 def _reloading(read):
@@ -860,8 +859,6 @@ def _reusable(value: Any) -> Any:
     return value
 
 
-for _name in _WRITES:
-    setattr(PgHydraDBStore, _name, _refuse(_name))
 for _name in _READS:
     setattr(PgHydraDBStore, _name, _reloading(getattr(PgHydraDBStore, _name)))
 

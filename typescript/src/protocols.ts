@@ -332,3 +332,34 @@ export interface GraphStore extends GraphPrimitives {
   releaseRead?(): void;
   close?(): Promise<void>;
 }
+
+type RequiredStoreMethod = {
+  [K in keyof GraphStore]-?: Record<string, never> extends Pick<GraphStore, K> ? never : K;
+}[keyof GraphStore];
+
+export const STORE_METHODS = Object.keys({
+  runCypher: true,
+  getNode: true,
+  nodeExists: true,
+  lockNode: true,
+  upsertNode: true,
+  upsertNodes: true,
+  removeNodeLabel: true,
+  matchNodes: true,
+  countNodesByNs: true,
+  deleteNode: true,
+  deleteNodes: true,
+  deleteNodesBy: true,
+  createEdge: true,
+  createEdges: true,
+  getCurrentEdge: true,
+  listEdgeVersions: true,
+  updateCurrentEdge: true,
+  deleteEdges: true,
+  matchEdges: true,
+  countEdgesByNs: true,
+  childNodes: true,
+  deleteEdgesTouchingByType: true,
+  initialize: true,
+  transaction: true,
+} satisfies Record<RequiredStoreMethod, true>) as RequiredStoreMethod[];
