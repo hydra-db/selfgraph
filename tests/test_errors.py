@@ -371,6 +371,9 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     }
     run(g.relations.uncertify(moved))
     run(g.entities.unmerge(merge_id))
+    chained = run(g.entities.merge("company:acme", "company:globex")).merges[0].id
+    run(g.entities.create("Initech", "Company"))
+    run(g.entities.merge("company:initech", "company:acme"))
     schema = {"relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}]}
     gs = new_graph(store=g.store, namespace=unique_ns("codes"), schema=schema, contradiction="supersede")
     run(
@@ -423,6 +426,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "relation_invalidated": lambda: gs.relations.certify(retired, by="test"),
         "preference_invalidated": lambda: gs.preferences.update(liked, strength=0.5),
         "merge_reverted": lambda: g.entities.unmerge(merge_id),
+        "merge_order": lambda: g.entities.unmerge(chained),
         "invalid_cursor": lambda: g.entities.list(cursor="bogus"),
         "invalid_resolver_decision": lambda: g.insert.facts(
             {"entities": [{"name": "Cy", "type": "Person"}]}, resolver=_Resolver("person:nobody")

@@ -153,6 +153,7 @@ const USAGE_CODES: ReadonlySet<string> = new Set([
   "relation_invalidated",
   "preference_invalidated",
   "merge_reverted",
+  "merge_order",
   "invalid_cursor",
   "invalid_resolver_decision",
   "read_only_query",

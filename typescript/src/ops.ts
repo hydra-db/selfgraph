@@ -742,6 +742,18 @@ export function viaOf(mergeIds: Iterable<string>): string {
 }
 
 /**
+ * The via entries of an evidence row a later merge moves: each it held, with that merge's statements added.
+ *
+ * @param row (Props): the stored evidence row.
+ * @param statements (readonly string[]): the moving merge's statements, as viaOf gives them.
+ * @return (string[]): the entries to record on the moved row.
+ */
+export function movedVia(row: Props, statements: readonly string[]): string[] {
+  const words = (entry: string): string[] => entry.split(" ").filter(Boolean);
+  return dedupList(evidenceVia(row).flatMap((held) => statements.map((s) => viaOf([...words(held), ...words(s)]))));
+}
+
+/**
  * Find which evidence records are not stored yet and how many distinct sources each target then holds.
  *
  * Records are looked up by id first; only a target missing a record is then read for the sources it already has.
@@ -1314,7 +1326,7 @@ export async function lockKeys(runner: Runner, ns: string, keys: Iterable<string
  * @param evidence (Evidence[]): evidence recorded for every entity.
  * @param createdAt (Date): the timestamp for the created and updated fields.
  * @param schemaTypes (ReadonlySet<string>): the schema's entity type names, which a stored entity's type may adopt.
- * @param via (ReadonlyMap<string, Iterable<string>> | null): the statements behind each entity's evidence (see evidenceVia), by entity id; an entity not listed, or null, records direct statements.
+ * @param via (ReadonlyMap<string, ReadonlyArray<Iterable<string>>> | null): the statements behind each record of each entity's evidence (see evidenceVia), by entity id; an entity not listed, or null, records direct statements.
  * @return (Entity[]): each input's stored entity, in input order.
  */
 export async function upsertEntities(
@@ -1324,7 +1336,7 @@ export async function upsertEntities(
   evidence: Evidence[],
   createdAt: Date,
   schemaTypes: ReadonlySet<string> = new Set(),
-  via: ReadonlyMap<string, Iterable<string>> | null = null,
+  via: ReadonlyMap<string, ReadonlyArray<Iterable<string>>> | null = null,
 ): Promise<Entity[]> {
   const keyed = ents.map((ent) => {
     const etype = cleanText(ent.type);
@@ -1343,7 +1355,7 @@ export async function upsertEntities(
     ns,
     eids.flatMap((eid) => evidence.map((ev) => [eid, ev] as const)),
     new Set(eids.filter((eid) => !stored.has(eid))),
-    via === null ? null : eids.flatMap((eid) => evidence.map(() => [...(via.get(eid) ?? [DIRECT])])),
+    via === null ? null : eids.flatMap((eid) => evidence.map((_, i) => [...(via.get(eid)?.[i] ?? [DIRECT])])),
   );
 
   const current = new Map(stored);

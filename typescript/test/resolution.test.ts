@@ -357,7 +357,16 @@ function suite(spec: StoreSpec) {
     });
     const [record] = (await g.entities.merges("person:ann-lee")).items;
     const [rewrite] = record!.rewrites;
-    expect(Object.keys(rewrite!)).toEqual(["kind", "id", "original", "rewritten", "existed", "dropped", "evidence"]);
+    expect(Object.keys(rewrite!)).toEqual([
+      "kind",
+      "id",
+      "original",
+      "rewritten",
+      "existed",
+      "dropped",
+      "evidence",
+      "evidence_via",
+    ]);
     expect(rewrite!.evidence.map((ev) => Object.keys(ev))).toEqual([
       ["source_id", "source_version", "chunk_id", "quote", "start_offset", "end_offset", "confidence"],
     ]);

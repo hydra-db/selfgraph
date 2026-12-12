@@ -4,7 +4,7 @@ import asyncio
 import math
 import re
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
@@ -899,6 +899,16 @@ def via_of(merge_ids: Iterable[str]) -> str:
     return " ".join(sorted(set(merge_ids)))
 
 
+def moved_via(row: dict[str, Any], statements: Iterable[str]) -> list[str]:
+    """The via entries of an evidence row a later merge moves: each it held, with that merge's statements added.
+
+    @param row (dict[str, Any]): the stored evidence row.
+    @param statements (Iterable[str]): the moving merge's statements, as via_of gives them.
+    @return (list[str]): the entries to record on the moved row.
+    """
+    return _dedup_list(via_of([*held.split(), *s.split()]) for held in evidence_via(row) for s in statements)
+
+
 async def _plan_evidence(
     runner: Any,
     ns: str,
@@ -1463,7 +1473,7 @@ async def upsert_entities(
     evidence: list[Evidence],
     created_at: datetime,
     schema_types: Collection[str] = (),
-    via: Mapping[str, Iterable[str]] | None = None,
+    via: Mapping[str, Sequence[Iterable[str]]] | None = None,
 ) -> list[Entity]:
     """Insert-semantics upsert of many entities: keep stored names, record new surface forms as aliases, merge the rest.
 
@@ -1475,8 +1485,8 @@ async def upsert_entities(
     @param evidence (list[Evidence]): evidence recorded for every entity.
     @param created_at (datetime): timestamp for created and updated fields.
     @param schema_types (Collection[str]): the schema's entity type names, which a stored entity's type may adopt.
-    @param via (Mapping[str, Iterable[str]] | None): the statements behind each entity's evidence (see
-        evidence_via), by entity id; an entity not listed, or None, records direct statements.
+    @param via (Mapping[str, Sequence[Iterable[str]]] | None): the statements behind each record of each entity's
+        evidence (see evidence_via), by entity id; an entity not listed, or None, records direct statements.
     @return (list[Entity]): each input's stored entity, in input order.
     """
     keyed = []
@@ -1495,7 +1505,9 @@ async def upsert_entities(
         ns,
         [(eid, ev) for eid in eids for ev in evidence],
         new_targets=set(eids) - set(stored),
-        via=None if via is None else [list(via.get(eid, [DIRECT])) for eid in eids for _ in evidence],
+        via=None
+        if via is None
+        else [list(via[eid][i]) if eid in via else [DIRECT] for eid in eids for i in range(len(evidence))],
     )
 
     current: dict[str, Entity] = dict(stored)

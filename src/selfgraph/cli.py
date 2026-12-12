@@ -161,6 +161,7 @@ _USAGE_CODES = frozenset(
         "relation_invalidated",
         "preference_invalidated",
         "merge_reverted",
+        "merge_order",
         "invalid_cursor",
         "invalid_resolver_decision",
         "read_only_query",
