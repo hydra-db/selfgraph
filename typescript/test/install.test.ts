@@ -1398,3 +1398,40 @@ it.skipIf(!NATIVE_READER)("adds the native reader when updating an old agent ent
   expect(args).toContain("ai");
   expect(args.slice(-2)).toEqual(["selfgraph", "mcp"]);
 });
+
+const DENIED = "permission denied; make it and its folder writable and try again";
+const POSIX = process.platform !== "win32" && process.getuid?.() !== 0;
+
+it.skipIf(!POSIX).each([[[]], [["--dry-run"]]])("writes nothing when a config file is read-only %#", (flags) => {
+  const where = dirs();
+  const config = join(where.project, ".vscode/mcp.json");
+  mkdirSync(dirname(config));
+  writeFileSync(config, "{}\n");
+  chmodSync(config, 0o444);
+  let res: ReturnType<typeof install>;
+  try {
+    res = install(where, ["claude", "vscode", "--namespace", "zz", ...flags]);
+  } finally {
+    chmodSync(config, 0o644);
+  }
+  expect([res.code, res.err[0]]).toEqual([2, `error[invalid_argument]: cannot write '.vscode/mcp.json': ${DENIED}`]);
+  expect(readdirSync(where.project)).toEqual([".vscode"]);
+});
+
+it.skipIf(!POSIX)("writes nothing when a skill folder without a record is read-only", () => {
+  const where = dirs();
+  const folder = join(where.project, ".claude/skills/selfgraph");
+  expect(install(where, ["claude"]).code).toBe(0);
+  unlinkSync(join(folder, ".selfgraph-install.json"));
+  const before = snapshot(where.project);
+  chmodSync(folder, 0o555);
+  let res: ReturnType<typeof install>;
+  try {
+    res = install(where, ["claude", "--namespace", "zz"]);
+  } finally {
+    chmodSync(folder, 0o755);
+  }
+  const record = ".claude/skills/selfgraph/.selfgraph-install.json";
+  expect([res.code, res.err[0]]).toEqual([2, `error[invalid_argument]: cannot write '${record}': ${DENIED}`]);
+  expect(snapshot(where.project)).toEqual(before);
+});

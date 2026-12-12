@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   lstatSync,
@@ -1042,6 +1044,100 @@ function leftEmpty(folder: string, gone: Set<string>): string[] {
 }
 
 /**
+ * The record of what install wrote, as it reads once the writes are done.
+ *
+ * @param folder (string): the skill folder.
+ * @param files (Record<string, string>): every skill file install writes.
+ * @param writes (Array<[string, string]>): the files to write now, with their text.
+ * @param kept (string[]): the edited files left as they are.
+ * @return (string): the record file's content.
+ */
+function skillRecord(
+  folder: string,
+  files: Record<string, string>,
+  writes: Array<[string, string]>,
+  kept: string[],
+): string {
+  const written = new Map(writes);
+  const record = Object.fromEntries(
+    Object.keys(files)
+      .filter((rel) => !kept.includes(rel))
+      .map((rel) => {
+        const text = written.get(rel);
+        if (text === undefined) return [rel, digest(join(folder, rel))];
+        return [rel, createHash("sha256").update(text.replaceAll("\r\n", "\n")).digest("hex")];
+      }),
+  );
+  return `${JSON.stringify(record, null, 2)}\n`;
+}
+
+/**
+ * The skill files a change writes now: those not kept that are missing or differ on disk.
+ *
+ * @param c (Change): the planned change.
+ * @return (Array<[string, string]>): the files relative to the skill folder, with their text.
+ */
+function skillWrites(c: Change): Array<[string, string]> {
+  const kept = c.kept ?? [];
+  return Object.entries(c.files ?? {}).filter(
+    ([rel, text]) => !kept.includes(rel) && differs(join(dirname(c.path), rel), text, c.shown),
+  );
+}
+
+/**
+ * Tell whether this process may write or remove a file, creating its missing folders.
+ *
+ * @param path (string): the file.
+ * @param remove (boolean): the file is removed rather than written.
+ * @return (boolean): true when the write or removal would be allowed.
+ */
+function writable(path: string, remove: boolean): boolean {
+  let target = path;
+  if (remove || !existsSync(path)) {
+    target = dirname(path);
+    while (!existsSync(target) && dirname(target) !== target) target = dirname(target);
+  }
+  try {
+    accessSync(target, target === path ? constants.W_OK : constants.W_OK | constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Refuse, before anything is written, when any file the changes write or remove is not writable.
+ *
+ * @param changes (Change[]): the planned changes.
+ * @return (void): nothing.
+ */
+function checkWritable(changes: Change[]): void {
+  for (const c of changes) {
+    const base = c.shown.slice(0, -"SKILL.md".length);
+    const folder = dirname(c.path);
+    let paths: Array<[string, string]>;
+    if (c.files === undefined) paths = c.changed ? [[c.path, c.shown]] : [];
+    else if (c.text === null) {
+      const gone = c.changed ? [...Object.keys(installedSkill()), RECORD] : [];
+      paths = gone.filter((rel) => existsSync(join(folder, rel))).map((rel) => [join(folder, rel), base + rel]);
+    } else if (!Object.keys(c.files).length) paths = [];
+    else {
+      const writes = skillWrites(c);
+      const record = skillRecord(folder, c.files, writes, c.kept ?? []);
+      const stale = !existsSync(join(folder, RECORD)) || readFileSync(join(folder, RECORD), "utf8") !== record;
+      paths = [...writes.map(([rel]) => rel), ...(stale ? [RECORD] : [])].map((rel) => [join(folder, rel), base + rel]);
+    }
+    for (const [path, shown] of paths) {
+      if (writable(path, c.text === null)) continue;
+      const verb = c.text === null ? "remove" : "write";
+      throw new ValidationError(
+        `cannot ${verb} ${pyRepr(shown)}: permission denied; make it and its folder writable and try again`,
+      );
+    }
+  }
+}
+
+/**
  * Write the changed skill files, and the record of what install wrote when it is missing or stale.
  *
  * @param folder (string): the skill folder.
@@ -1051,18 +1147,13 @@ function leftEmpty(folder: string, gone: Set<string>): string[] {
  * @return (void): nothing.
  */
 function writeSkill(folder: string, files: Record<string, string>, writes: Array<[string, string]>, kept: string[]) {
-  for (const [rel, text] of writes) {
+  const text = skillRecord(folder, files, writes, kept);
+  for (const [rel, body] of writes) {
     const target = join(folder, rel);
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, text, "utf8");
+    writeFileSync(target, body, "utf8");
     if (rel.startsWith("scripts/")) chmodSync(target, statSync(target).mode | 0o111);
   }
-  const record = Object.fromEntries(
-    Object.keys(files)
-      .filter((rel) => !kept.includes(rel))
-      .map((rel) => [rel, digest(join(folder, rel))]),
-  );
-  const text = `${JSON.stringify(record, null, 2)}\n`;
   if (!existsSync(join(folder, RECORD)) || readFileSync(join(folder, RECORD), "utf8") !== text)
     writeFileSync(join(folder, RECORD), text, "utf8");
 }
@@ -1075,15 +1166,14 @@ function writeSkill(folder: string, files: Record<string, string>, writes: Array
  * @return (string[]): the output lines.
  */
 export function applyChanges(changes: Change[], dryRun: boolean): string[] {
+  checkWritable(changes);
   const lines: string[] = [];
   for (const c of changes) {
     let verb = !c.changed ? "unchanged" : c.text === null ? "removed" : "wrote";
     if (dryRun && c.changed) verb = `would ${c.text === null ? "remove" : "write"}`;
     const base = c.shown.slice(0, -"SKILL.md".length);
     const kept = c.kept ?? [];
-    const writes = Object.entries(c.files ?? {}).filter(
-      ([rel, text]) => !kept.includes(rel) && differs(join(dirname(c.path), rel), text, c.shown),
-    );
+    const writes = skillWrites(c);
     const targets = writes.map(([rel, text]) => ({ ...c, path: join(dirname(c.path), rel), shown: base + rel, text }));
     for (const t of targets.length || kept.length ? targets : [c]) {
       lines.push(`${c.agent}: ${verb} ${t.shown}`);
@@ -1116,7 +1206,7 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
       }
     }
     if (dryRun || (c.files !== undefined && c.text === null)) continue;
-    if (c.files !== undefined) writeSkill(dirname(c.path), c.files, writes, kept);
+    if (c.files !== undefined && Object.keys(c.files).length) writeSkill(dirname(c.path), c.files, writes, kept);
     else if (!c.changed) continue;
     else if (c.text === null) unlinkSync(c.path);
     else {

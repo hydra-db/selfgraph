@@ -174,7 +174,10 @@ The connection flags you pass go into the entry's `env` as `SELFGRAPH_*`
 variables. It prints one line per file, such as `claude: wrote .mcp.json`, and
 one per skill file it writes or keeps, then
 a reminder to restart or reload the agent. A file that does not parse fails
-with exit code 2 before any file is written. In Python, a server that could not
+with exit code 2 before any file is written. So does a file install would write or remove
+that this user may not write, such as a read-only config file or skill folder, with
+`cannot write '.vscode/mcp.json': permission denied; make it and its folder writable and try again`;
+`--dry-run` reports it the same way. In Python, a server that could not
 start fails with code `missing_package` and exit code 1 before any file is
 written: the Python that runs it lacks `mcp`, or the package its store needs,
 such as `kuzu`. The message names the command that installs them. File locations and the credential
