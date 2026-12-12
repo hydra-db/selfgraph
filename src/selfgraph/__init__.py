@@ -108,7 +108,17 @@ from .models import (
     UnmergeResult,
     UnsupportedSentence,
 )
-from .protocols import Embedder, EmbeddingVectors, Extractor, GraphStore, LLMClient, Provider, Reranker, RerankScores
+from .protocols import (
+    Embedder,
+    EmbeddingVectors,
+    Extractor,
+    GraphPrimitives,
+    GraphStore,
+    LLMClient,
+    Provider,
+    Reranker,
+    RerankScores,
+)
 from .resolution import DefaultResolver, EntityResolver, LLMResolver, ResolutionDecision, ResolverMode, SameEntity
 from .schema import Definition, EntityType, PropertySpec, RelationEndpoint, RelationType, Schema, TermMapping
 from .sync import SyncSelfGraph
@@ -160,6 +170,7 @@ __all__ = [
     "KuzuStore",
     "SQLiteStore",
     "GraphStore",
+    "GraphPrimitives",
     "LLMClient",
     "SameEntity",
     "Verdict",

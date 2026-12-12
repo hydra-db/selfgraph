@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from selfgraph import ExtractionError, LLMConfig, SelfGraph, SetupError, ValidationError, build_llm_client
+from selfgraph import ExtractionError, LLMConfig, SelfGraph, SetupError, SQLiteStore, ValidationError, build_llm_client
 from selfgraph.models import _KNOWN_PROVIDERS
 
 
@@ -23,7 +23,7 @@ def test_config_rejects_unknown_provider_without_optional_packages(monkeypatch):
 def test_missing_llm_package_is_a_setup_error_at_construction(monkeypatch, package):
     config = LLMConfig(provider=sorted(_KNOWN_PROVIDERS)[0], model="m")
     monkeypatch.setitem(sys.modules, package, None)
-    for construct in (lambda: build_llm_client(config), lambda: SelfGraph(store=object(), llm=config)):
+    for construct in (lambda: build_llm_client(config), lambda: SelfGraph(store=SQLiteStore(":memory:"), llm=config)):
         with pytest.raises(SetupError) as caught:
             construct()
         assert caught.value.code == "missing_package"

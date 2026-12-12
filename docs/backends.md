@@ -312,9 +312,21 @@ before.
 
 ## A custom backend
 
-Implement the `GraphStore` primitives (`upsert_node`, `create_edge`, `get_node`,
-`match_nodes`, `match_edges`, `update_current_edge`, and the rest) and pass your
-store to `SelfGraph`. Keep the dialect inside the store. In TypeScript, a Cypher
+Implement every `GraphStore` method and pass your store to `SelfGraph`:
+`initialize`, `transaction`, `run_cypher`, `get_node`, `node_exists`, `lock_node`,
+`upsert_node`, `upsert_nodes`, `remove_node_label`, `match_nodes`,
+`count_nodes_by_ns`, `delete_node`, `delete_nodes`, `delete_nodes_by`,
+`create_edge`, `create_edges`, `get_current_edge`, `list_edge_versions`,
+`update_current_edge`, `delete_edges`, `match_edges`, `count_edges_by_ns`,
+`child_nodes`, and `delete_edges_touching_by_type` (camelCase in TypeScript).
+`SelfGraph(store)` raises `ValidationError` with field `store` naming the first
+one missing. The rest are optional, and SelfGraph uses them when present:
+`nodes_exist`, `lock_nodes`, `lock_keys`, `upsert_new_nodes`, `delete_edges_from`,
+`iter_nodes`, `iter_edges`, `edge_versions`, `children_of`, `entities_matching`,
+`seed_candidates`, `missing_name_indexes`, `check_node_writes`,
+`check_edge_writes`, `close`, and the flags `parallel_reads`,
+`lock_refreshes_reads`, `isolates_processes`, and `waits_for_writers`.
+Keep the dialect inside the store. In TypeScript, a Cypher
 engine can instead extend `CypherPrimitives` and implement `_run`. A custom
 `run_cypher` takes keyword arguments `timeout` (seconds) and `max_rows`
 (a third `{ timeout, max_rows }` argument in TypeScript); apply the timeout when

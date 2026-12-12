@@ -51,7 +51,14 @@ import {
   type SearchResult,
 } from "./models.js";
 import * as ops from "./ops.js";
-import type { Embedder, Extractor, GraphStore, Provider, Reranker } from "./protocols.js";
+import {
+  type Embedder,
+  type Extractor,
+  type GraphStore,
+  type Provider,
+  type Reranker,
+  STORE_METHODS,
+} from "./protocols.js";
 import { type EntityResolver, type ResolverMode, resolverFor } from "./resolution.js";
 import { pageLimit } from "./resources/common.js";
 import { Decisions, Entities, Maintenance, Preferences, Relations } from "./resources/index.js";
@@ -237,6 +244,10 @@ export class SelfGraph {
       options.cypher_max_rows ?? CYPHER_MAX_ROWS,
     ] as const;
     checkRunLimits(...cypherLimits, "cypher_");
+    const missing = STORE_METHODS.find((name) => typeof (store as Partial<GraphStore> | null)?.[name] !== "function");
+    if (missing !== undefined) {
+      throw new ValidationError(`store must have a ${missing} method, got ${typeName(store)}`, { field: "store" });
+    }
     const provider = options.provider ?? null;
     if (
       provider !== null &&

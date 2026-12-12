@@ -19,7 +19,7 @@ import {
   SQLiteStore,
   setLogger,
 } from "../src/index.js";
-import type { GraphStore } from "../src/protocols.js";
+import { type GraphStore, STORE_METHODS } from "../src/protocols.js";
 import type { Schema } from "../src/schema.js";
 
 export interface StoreSpec {
@@ -445,6 +445,23 @@ export async function captureLog<T>(fn: () => T | Promise<T>): Promise<{ result:
   } finally {
     setLogger(previous);
   }
+}
+
+/**
+ * Give a partial fake store every GraphStore method it lacks, each throwing when called.
+ *
+ * @param store (T): the fake, with the methods a test needs.
+ * @return (T & GraphStore): the same object.
+ */
+export function stubStore<T extends object>(store: T): T & GraphStore {
+  for (const name of STORE_METHODS.filter((method) => !(method in store))) {
+    Object.defineProperty(store, name, {
+      value: async () => {
+        throw new Error(`${name} is not stubbed`);
+      },
+    });
+  }
+  return store as T & GraphStore;
 }
 
 export const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));

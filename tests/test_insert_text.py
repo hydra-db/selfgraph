@@ -16,6 +16,7 @@ from selfgraph import (
     PromptTemplateError,
     Schema,
     SelfGraph,
+    SQLiteStore,
     ValidationError,
 )
 from selfgraph import ids as _ids
@@ -519,13 +520,13 @@ def test_prompt_templates_are_checked_and_rendered_without_resubstitution():
     missing = r"^prompt 'entities' is missing required variable \{text\}$"
     no_text = PromptTemplate(system="s", user="no placeholder", version="v1")
     with pytest.raises(PromptTemplateError, match=missing):
-        SelfGraph(store=object(), prompts=ExtractionPrompts(entities=no_text))
+        SelfGraph(store=SQLiteStore(":memory:"), prompts=ExtractionPrompts(entities=no_text))
     with pytest.raises(PromptTemplateError, match=missing):
         render(no_text, text="hello", instructions=None, name="entities")
     bogus = ExtractionPrompts(relations=PromptTemplate(system="s", user="{text} {bogus}", version="v1"))
     expected = r"^prompt 'relations' uses unknown variable \{bogus\}; allowed variables: \{text\}, \{instructions\}$"
     with pytest.raises(PromptTemplateError, match=expected):
-        SelfGraph(store=object(), prompts=bogus)
+        SelfGraph(store=SQLiteStore(":memory:"), prompts=bogus)
     with pytest.raises(PromptTemplateError, match=expected):
         LLMExtractor(FakeLLM({}), call_prompts=bogus)
     ok = PromptTemplate(system="s", user='{instructions} {text} {"json": 1}', version="v1")
