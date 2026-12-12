@@ -195,19 +195,23 @@ class GraphSettings:
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
 _ENV_KEYS = (*SETTING_KEYS, "mcp_token", "maintenance_every", "maintenance_prune")
+_KEY_SETTINGS = ("llm_api_key", "llm_api_key_env")
 
 
 def settings_from_env(**overrides: Any) -> GraphSettings:
-    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set.
+    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, and a given LLM key skips both key vars.
 
     @param overrides (Any): field values that take precedence over the environment.
     @return (GraphSettings): the resolved settings.
     """
     check_options("settings_from_env", overrides, SETTING_KEYS)
+    keyed = any(overrides.get(key) is not None for key in _KEY_SETTINGS)
     values: dict[str, Any] = {}
     for key in SETTING_KEYS:
         value = overrides.get(key)
-        values[key] = value if value is not None else os.environ.get(f"SELFGRAPH_{key.upper()}")
+        if value is None and not (keyed and key in _KEY_SETTINGS):
+            value = os.environ.get(f"SELFGRAPH_{key.upper()}")
+        values[key] = value
     if values["namespace"] is None:
         values["namespace"] = "default"
     return GraphSettings(**values)

@@ -41,6 +41,9 @@ These flags go before or after the subcommand. Each falls back to its
 `SELFGRAPH_*` environment variable, so `--llm-api-key` reads
 `SELFGRAPH_LLM_API_KEY`. A subcommand's own flag of the same name (`--resolver`
 or `--contradiction` on an insert or `relation create`) wins after it.
+The LLM key is one setting with two forms, `--llm-api-key` and `--llm-api-key-env`:
+either flag ignores both `SELFGRAPH_LLM_API_KEY` and `SELFGRAPH_LLM_API_KEY_ENV`.
+When both forms come from the same place, `--llm-api-key-env` wins.
 
 | Flag | Meaning |
 |------|---------|
