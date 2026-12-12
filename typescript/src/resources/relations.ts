@@ -17,7 +17,7 @@ import type {
 } from "../models.js";
 import * as ops from "../ops.js";
 import type { Redactor } from "../redact.js";
-import { type ContradictionMode, canonicalRelationType } from "../schema.js";
+import { type ContradictionMode, canonicalRelationType, relationTypeForms } from "../schema.js";
 import { checkOptions, keysOf, parseTime, requireBool, requireList } from "../validate.js";
 import { PAGE_KEYS, type PageOptions, paginate, parseEvidence, Resource, VERSIONS_KEYS } from "./common.js";
 
@@ -163,7 +163,7 @@ export class Relations extends Resource {
   /**
    * List current relations, optionally filtered by endpoints and type.
    *
-   * @param options (RelationListOptions): from_entity, type, to_entity, cursor, limit, and include_invalidated; with a schema, an alias matches its type. valid_from (inclusive) and valid_to (exclusive) list instead the versions valid at some time in that event-time range, either bound alone open on the other side; valid_mode "starts" keeps only those that took effect in it.
+   * @param options (RelationListOptions): from_entity, type, to_entity, cursor, limit, and include_invalidated; with a schema, a type or alias matches the type and every alias of it, so relations stored under a type that later became an alias are listed too. valid_from (inclusive) and valid_to (exclusive) list instead the versions valid at some time in that event-time range, either bound alone open on the other side; valid_mode "starts" keeps only those that took effect in it.
    * @return (Page<Relation>): relations ordered by id.
    */
   async list(options: RelationListOptions = {}): Promise<Page<Relation>> {
@@ -171,10 +171,9 @@ export class Relations extends Resource {
     requireBool("include_invalidated", options.include_invalidated ?? false);
     const given = ops.parseAsOf(null, null, options.valid_from, options.valid_to, options.valid_mode);
     await this.graph.ensureReady();
-    const rtype =
-      typeof options.type === "string" && pyStrip(options.type)
-        ? normalizeRelType(canonicalRelationType(options.type, this.graph.schema))
-        : options.type;
+    const named = typeof options.type === "string" && pyStrip(options.type) ? options.type : null;
+    const rtype = named === null ? options.type : normalizeRelType(canonicalRelationType(named, this.graph.schema));
+    const forms = named === null ? [] : relationTypeForms(named, this.graph.schema);
     const scope = [
       canonicalId(options.from_entity ?? null),
       rtype ?? null,
@@ -187,6 +186,7 @@ export class Relations extends Resource {
       ops.listRelations(store, ns, {
         from_entity: options.from_entity,
         type: rtype,
+        aliases: forms,
         to_entity: options.to_entity,
         include_invalidated: options.include_invalidated,
         at: await ops.readAt(store, ns, given),

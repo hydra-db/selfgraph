@@ -11,7 +11,7 @@ from .._serde import now, to_iso
 from ..errors import NotFoundError
 from ..ids import _canonical_id, normalize_rel_type
 from ..models import DeleteResult, Evidence, EvidenceInput, JsonValue, Page, Relation, _NoOptions, check_options
-from ..schema import ContradictionMode, canonical_relation_type
+from ..schema import ContradictionMode, canonical_relation_type, relation_type_forms
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Relations"]
@@ -106,7 +106,8 @@ class Relations(Resource):
         """List current relations, optionally filtered by endpoints and type.
 
         @param from_entity (str | None): filter by source entity.
-        @param type (str | None): filter by relation type; with a schema, an alias matches its type.
+        @param type (str | None): filter by relation type; with a schema, a type or alias matches the type and every
+            alias of it, so relations stored under a type that later became an alias are listed too.
         @param to_entity (str | None): filter by target entity.
         @param cursor (str | None): the cursor from a previous page, or None to start.
         @param limit (int): page size.
@@ -135,15 +136,15 @@ class Relations(Resource):
         )
         _ops._require_bool("include_invalidated", include_invalidated)
         at = await self._c._read_at(None, None, valid_from, valid_to, valid_mode)
-        rtype = (
-            normalize_rel_type(canonical_relation_type(type, self._c.schema))
-            if isinstance(type, str) and type.strip()
-            else type
-        )
+        rtype, forms = type, frozenset[str]()
+        if isinstance(type, str) and type.strip():
+            rtype = normalize_rel_type(canonical_relation_type(type, self._c.schema))
+            forms = relation_type_forms(type, self._c.schema)
         return await self._page(
             _ops.list_relations,
             from_entity=from_entity,
             type=rtype,
+            aliases=forms,
             to_entity=to_entity,
             cursor=cursor,
             limit=limit,

@@ -28,7 +28,7 @@ from ..models import (
     _NoOptions,
     check_options,
 )
-from ..schema import _relation_index, canonical_entity_type, canonical_relation_type
+from ..schema import _relation_index, canonical_entity_type, canonical_relation_type, relation_type_forms
 from ._common import Resource
 
 __all__ = ["Maintenance"]
@@ -222,7 +222,7 @@ class Maintenance(Resource):
         type_key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=self._c.schema))
         entity_types = {type_key(t) for t in types or ()} if narrowed else None
         rel_types = (
-            {normalize_rel_type(canonical_relation_type(t, self._c.schema)) for t in relation_types or ()}
+            {form for t in relation_types or () for form in relation_type_forms(t, self._c.schema)}
             if narrowed
             else None
         )

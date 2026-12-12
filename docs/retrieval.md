@@ -627,8 +627,9 @@ Both reads share these rules:
   who both work at Acme connect only by walking one relation against its
   direction. Pass `out` for a chain that must follow the relations, such as
   dependencies.
-- `types` limits the relation types followed. With a schema, an alias matches its
-  type.
+- `types` limits the relation types followed. With a schema, a type or alias
+  follows the type and every alias of it, including relations stored under a
+  type that later became an alias.
 - Only current relations are walked. With `as_of` or `known_at`, the walk reads
   each relation as the version valid then, as `retrieve` does (see
   [As of a point in time](#as-of-a-point-in-time)).

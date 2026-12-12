@@ -4697,7 +4697,7 @@ async function settleUncertified(
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
- * @param args (object): the endpoint and type filters, the page window, include_invalidated, and the id to list after for keyset paging.
+ * @param args (object): the endpoint and type filters, aliases (other stored types the type filter also matches), the page window, include_invalidated, and the id to list after for keyset paging.
  * @return (Relation[]): the current relations, and the invalidated ones when asked.
  */
 export async function listRelations(
@@ -4714,6 +4714,7 @@ export async function listRelations(
     include_invalidated?: boolean;
     after?: string | null;
     at?: AsOf | null;
+    aliases?: Iterable<string>;
   },
 ): Promise<Relation[]> {
   requireOptionalText("from_entity filter", args.from_entity);
@@ -4722,10 +4723,11 @@ export async function listRelations(
   if (args.from_in != null) requireList("from_in filter", args.from_in);
   if (args.to_in != null) requireList("to_in filter", args.to_in);
   const all = args.include_invalidated === true;
+  const rtype = args.type ? ids.normalizeRelType(args.type) : null;
+  const types = new Set(rtype === null ? [] : [rtype, ...[...(args.aliases ?? [])].map(ids.normalizeRelType)]);
   const filter = {
     from_label: L_ENTITY,
     to_label: L_ENTITY,
-    type: args.type ? ids.normalizeRelType(args.type) : null,
     from_id: ids.canonicalId(args.from_entity ?? null),
     to_id: ids.canonicalId(args.to_entity ?? null),
     from_in: args.from_in ?? null,
@@ -4733,25 +4735,36 @@ export async function listRelations(
     current_only: !all && !explicit(args.at),
     id_gt: args.after,
   };
+  const filters = types.size
+    ? [...types].sort(comparePy).map((type) => ({ ...filter, type }))
+    : [{ ...filter, type: null }];
+  const byId = (a: EdgeRow, b: EdgeRow) => comparePy(idOf(a.props), idOf(b.props));
+  const fetch = async (skip: number, limit: number): Promise<EdgeRow[]> => {
+    if (filters.length === 1) return runner.matchEdges(ns, { ...filters[0]!, skip, limit });
+    const rows: EdgeRow[] = [];
+    for (const f of filters) rows.push(...(await runner.matchEdges(ns, { ...f, skip: 0, limit: skip + limit })));
+    return rows.sort(byId).slice(skip, skip + limit);
+  };
+  const every = async (): Promise<EdgeRow[]> => {
+    const rows: EdgeRow[] = [];
+    for (const f of filters) rows.push(...(await allEdges(runner, ns, f)));
+    return filters.length === 1 ? rows : rows.sort(byId);
+  };
   if (args.at?.scheduled && !all) {
     const keep = (r: Relation) =>
       [
         [filter.from_id, r.from_entity],
         [filter.to_id, r.to_entity],
-        [filter.type, r.type],
       ].every(([want, got]) => want == null || want === got) &&
+      (types.size === 0 || types.has(r.type)) &&
       (filter.from_in === null || filter.from_in.includes(r.from_entity)) &&
       (filter.to_in === null || filter.to_in.includes(r.to_entity));
-    return scheduledPage(runner, ns, filter, relationOf, args.at, "relation", keep, args);
+    return scheduledPage(fetch, relationOf, args.at, "relation", keep, args);
   }
-  if (args.at)
-    return pickAsOf(await allEdges(runner, ns, filter), relationOf, args.at, all).slice(
-      args.skip,
-      args.skip + args.limit,
-    );
-  if (!all) return (await runner.matchEdges(ns, { ...filter, skip: args.skip, limit: args.limit })).map(relationOf);
+  if (args.at) return pickAsOf(await every(), relationOf, args.at, all).slice(args.skip, args.skip + args.limit);
+  if (!all) return (await fetch(args.skip, args.limit)).map(relationOf);
   const newest = new Map<string, EdgeRow>();
-  for (const edge of await allEdges(runner, ns, filter)) keepNewest(newest, edge);
+  for (const edge of await every()) keepNewest(newest, edge);
   return [...newest.values()]
     .filter((e) => e.props.is_current || e.props.invalidated_at)
     .slice(args.skip, args.skip + args.limit)
@@ -4814,9 +4827,7 @@ export function withScheduled<T extends Relation | Preference>(
  * It reads as many current rows as fill the page after dropping each scheduled id, and adds only the scheduled
  * versions that sort within the rows read.
  *
- * @param runner (Runner): the graph runner.
- * @param ns (string): the namespace.
- * @param filter (Omit<MatchEdgesOptions, "skip" | "limit">): the current-version edge read.
+ * @param fetch ((skip: number, limit: number) => Promise<EdgeRow[]>): the current-version edge read.
  * @param decode ((e: EdgeRow) => T): turns an edge row into a Relation or Preference.
  * @param at (AsOf): the default read's time, with its scheduled versions.
  * @param kind ("relation" | "preference"): the kind of the rows.
@@ -4825,9 +4836,7 @@ export function withScheduled<T extends Relation | Preference>(
  * @return (Promise<T[]>): the page, in id order.
  */
 async function scheduledPage<T extends Relation | Preference>(
-  runner: Runner,
-  ns: string,
-  filter: Omit<MatchEdgesOptions, "skip" | "limit">,
+  fetch: (skip: number, limit: number) => Promise<EdgeRow[]>,
   decode: (e: EdgeRow) => T,
   at: AsOf,
   kind: "relation" | "preference",
@@ -4835,7 +4844,7 @@ async function scheduledPage<T extends Relation | Preference>(
   window: { skip: number; limit: number; after?: string | null },
 ): Promise<T[]> {
   const wanted = window.skip + window.limit + (at.scheduled?.size ?? 0);
-  const rows = (await runner.matchEdges(ns, { ...filter, skip: 0, limit: wanted })).map(decode);
+  const rows = (await fetch(0, wanted)).map(decode);
   const last = rows.length === wanted ? rows[rows.length - 1]!.id : null;
   const after = window.after ?? null;
   const page = withScheduled(
@@ -6797,7 +6806,8 @@ export async function listPreferences(
         [equals.key, p.key],
         [args.stance, p.stance],
       ].every(([want, got]) => want == null || want === got);
-    return scheduledPage(runner, ns, filter, preferenceOf, args.at, "preference", keep, args);
+    const fetch = (skip: number, limit: number) => runner.matchEdges(ns, { ...filter, skip, limit });
+    return scheduledPage(fetch, preferenceOf, args.at, "preference", keep, args);
   }
   if (args.at) {
     const edges = (await allEdges(runner, ns, filter)).filter((e) => isPreferenceType(e.type));

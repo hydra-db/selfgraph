@@ -536,6 +536,19 @@ def canonical_relation_type(rtype: str, schema: Schema | None) -> str:
     return rtype if matched is None or normalize_rel_type(matched.type) == given else normalize_rel_type(matched.type)
 
 
+def relation_type_forms(rtype: str, schema: Schema | None) -> frozenset[str]:
+    """The normalized stored relation types a type filter matches: its schema type and aliases, else itself.
+
+    @param rtype (str): the relation type.
+    @param schema (Schema | None): the active schema.
+    @return (frozenset[str]): the normalized types.
+    """
+    given = normalize_rel_type(rtype)
+    index = _relation_index(schema) if schema is not None else {}
+    matched = index.get(given)
+    return frozenset({given} if matched is None else (form for form, rel in index.items() if rel is matched))
+
+
 def canonicalize_types(facts: Extraction, schema: Schema | None) -> Extraction:
     """Rename entity and relation types written as schema aliases to the schema names and follow the moved ids.
 

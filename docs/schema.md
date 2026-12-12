@@ -109,6 +109,10 @@ is derived. This applies on insert and in `entities.create` and
   `person` becomes `Person`. Relation types match after UPPER_SNAKE
   normalization.
 - The extraction prompt lists type aliases for entity types.
+- A relation type filter (`relations.list`, `neighbors`, `find_path`, and
+  `relation_types` in `maintenance.prune`) given a type or an alias matches the
+  type and every alias of it. Relations stored under a type that a later schema
+  made an alias, such as `EMPLOYED_BY` before `WORKS_AT` listed it, still match.
 
 **Ontology synonyms.** Add `synonyms` to a schema type or definition to match
 question terms such as `employer` to `Company`. See [retrieval seeds](retrieval.md#seeding-tiers).
