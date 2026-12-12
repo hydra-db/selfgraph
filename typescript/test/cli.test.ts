@@ -968,6 +968,22 @@ describe("built CLI against Kuzu", () => {
     expect(closed.stderr).toBe("");
     expect(closed.stdout.trim()).toBe("status=141");
   });
+
+  it("reads '-' from a pipe whose writer sends the rest of its input later", () => {
+    const ns = ["--namespace", "cli_slow_stdin"];
+    const facts = JSON.stringify(A_KNOWS_B);
+    const half = Math.floor(facts.length / 2);
+    const writer = `process.stdout.write(${JSON.stringify(facts.slice(0, half))}); setTimeout(() => process.stdout.write(${JSON.stringify(facts.slice(half))}), 2500);`;
+    const args = [CLI, ...kuzu, ...ns, "insert", "facts", "-"].map((a) => `'${a}'`).join(" ");
+    const res = spawnSync(
+      "sh",
+      ["-c", `'${process.execPath}' -e '${writer.replaceAll("'", "'\\''")}' | '${process.execPath}' ${args}`],
+      { encoding: "utf8", env: { ...process.env, ...ENV } },
+    );
+    expect(res.stderr).not.toContain("error[");
+    expect(res.status).toBe(0);
+    expect(JSON.parse(res.stdout).relations).toHaveLength(1);
+  });
 });
 
 describe("CLI settings", () => {
