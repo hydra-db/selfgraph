@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { KuzuStore, SelfGraph, StoreError } from "../src/index.js";
 import { buildStore, DEFAULT_SETTINGS } from "../src/runtime.js";
+import { kuzuError } from "../src/stores/kuzu.js";
 import { buildCli, holdKuzuLock, runCli } from "./helpers.js";
 
 const root = mkdtempSync(join(tmpdir(), "selfgraph-ts-open-"));
@@ -36,6 +37,107 @@ describe("kuzu open failures", () => {
     });
     expect([run.code, run.err.startsWith(`error[invalid_setting]: ${error.message}\n`)]).toEqual([2, true]);
   });
+
+  it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+    "reports a path the OS denies as invalid_setting on uri, and still reads read-only",
+    async () => {
+      const locked = mkdtempSync(join(root, "ro-"));
+      const seed = new SelfGraph(new KuzuStore(join(locked, "seed.kuzu")));
+      await seed.initialize();
+      await seed.entities.create("Ann", "Person");
+      await seed.close();
+      chmodSync(locked, 0o555);
+      try {
+        const path = join(locked, "g.kuzu");
+        const error = await failure(() => new SelfGraph(new KuzuStore(path)).initialize());
+        expect([error.code, error.field, error.message]).toEqual([
+          "invalid_setting",
+          "uri",
+          `could not open Kuzu database '${path}': cannot open file '${path}' (EACCES); make the file and its directory writable by this process, pass a path it can write, or set read_only to read an existing database`,
+        ]);
+        const run = runCli(["--store", "kuzu", "--uri", path, "entity", "list"], {
+          env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
+        });
+        expect([run.code, run.err.startsWith(`error[invalid_setting]: ${error.message}\n`)]).toEqual([2, true]);
+        const g = new SelfGraph(new KuzuStore(join(locked, "seed.kuzu"), { read_only: true }));
+        await g.initialize();
+        expect((await g.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
+        await g.close();
+        const write = await failure(async () => {
+          const w = new SelfGraph(new KuzuStore(join(locked, "seed.kuzu")));
+          try {
+            await w.initialize();
+            await w.entities.create("Bob", "Person");
+          } finally {
+            await w.close();
+          }
+        });
+        expect([write.code, write.message.split(" (")[0]]).toEqual([
+          "invalid_setting",
+          `Kuzu query failed: cannot open file '${join(locked, "seed.kuzu.wal")}'`,
+        ]);
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    },
+  );
+
+  it("reports a read-only filesystem as invalid_setting on uri", () => {
+    const error = kuzuError(
+      new Error("IO exception: Cannot open file /mnt/g.kuzu: Read-only file system"),
+      "x",
+      "/mnt/g.kuzu",
+    );
+    expect([error.code, error.field, error.message.startsWith("x: cannot open file '/mnt/g.kuzu' (EROFS); ")]).toEqual([
+      "invalid_setting",
+      "uri",
+      true,
+    ]);
+  });
+
+  it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+    "keeps an unreadable file in a query on a writable store as query_failed",
+    async () => {
+      const dir = mkdtempSync(join(root, "csv-"));
+      const csv = join(dir, "s.csv");
+      writeFileSync(csv, "a\n");
+      chmodSync(csv, 0o000);
+      const g = new SelfGraph(new KuzuStore(join(dir, "g.kuzu")));
+      try {
+        await g.initialize();
+        const error = await failure(() => g.runCypher(`LOAD FROM '${csv}' RETURN *`));
+        expect([error.code, error.field, error.message.includes("Permission denied")]).toEqual([
+          "query_failed",
+          undefined,
+          true,
+        ]);
+      } finally {
+        await g.close();
+        chmodSync(csv, 0o644);
+      }
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+    "tells a read-only open of an unreadable database to make it readable",
+    async () => {
+      const path = join(mkdtempSync(join(root, "unreadable-")), "g.kuzu");
+      const seed = new SelfGraph(new KuzuStore(path));
+      await seed.initialize();
+      await seed.close();
+      chmodSync(path, 0o000);
+      try {
+        const error = await failure(() => new SelfGraph(new KuzuStore(path, { read_only: true })).initialize());
+        expect([error.code, error.field, error.message]).toEqual([
+          "invalid_setting",
+          "uri",
+          `could not open Kuzu database '${path}': cannot open file '${path}' (EACCES); make the file readable by this process`,
+        ]);
+      } finally {
+        chmodSync(path, 0o644);
+      }
+    },
+  );
 
   it("reports a database another process holds as store_locked, and opens once it is freed", async () => {
     const path = join(root, "lock.kuzu");

@@ -268,14 +268,18 @@ function makeParent(path: string): void {
   }
 }
 
+const DENIED_ERRNO: Record<string, string> = { "Permission denied": "EACCES", "Read-only file system": "EROFS" };
+
 /**
- * Map a Kuzu error to a StoreError, adding what to do for the lock and mmap failures.
+ * Map a Kuzu error to a StoreError, adding what to do for the lock, file access and mmap failures.
  *
  * @param exc (unknown): the Kuzu error.
  * @param prefix (string): what failed, for the message.
+ * @param path (string): the database path; a denied file maps to invalid_setting only when it is this path or path.*.
+ * @param readOnly (boolean): whether the database is opened read-only, which changes the file access hint.
  * @return (StoreError): the error to throw.
  */
-export function kuzuError(exc: unknown, prefix: string): StoreError {
+export function kuzuError(exc: unknown, prefix: string, path = "", readOnly = false): StoreError {
   const detail = escapeControls(errorMessage(exc))
     .replace(/[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/g, " ")
     .trim();
@@ -290,6 +294,17 @@ export function kuzuError(exc: unknown, prefix: string): StoreError {
       cause: exc,
       code: "read_only_store",
     });
+  }
+  const denied = /Cannot open file (.+?): (Permission denied|Read-only file system)/.exec(errorMessage(exc));
+  const file = denied?.[1] ?? "";
+  if (denied && path && (file === path || file.startsWith(`${path}.`))) {
+    const fix = readOnly
+      ? "make the file readable by this process"
+      : "make the file and its directory writable by this process, pass a path it can write, or set read_only to read an existing database";
+    return new StoreError(
+      `${prefix}: cannot open file ${pyRepr(file)} (${DENIED_ERRNO[denied[2] as string]}); ${fix}`,
+      { cause: exc, code: "invalid_setting", field: "uri" },
+    );
   }
   let message = `${prefix}: ${detail}`;
   if (detail.includes("Buffer manager exception: Mmap for size")) {
@@ -489,7 +504,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
           checkpointThreshold,
         );
       } catch (exc) {
-        throw kuzuError(exc, opening);
+        throw kuzuError(exc, opening, this.path, options.read_only);
       }
       DATABASES.set(this.cacheKey, opened);
       DATABASE_OPTIONS.set(this.cacheKey, options);
@@ -516,7 +531,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     const init = async (): Promise<KuzuConnection> => {
       const conn = this.connect();
       await conn.init().catch((exc) => {
-        throw kuzuError(exc, opening);
+        throw kuzuError(exc, opening, this.path, DATABASE_OPTIONS.get(this.cacheKey)?.read_only);
       });
       return conn;
     };
@@ -741,7 +756,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       return await this.onPath(() => this.exec(query, params, raw, limits));
     } catch (exc) {
       if (exc instanceof SelfGraphError) throw exc;
-      throw kuzuError(exc, "Kuzu query failed");
+      throw kuzuError(exc, "Kuzu query failed", this.path, DATABASE_OPTIONS.get(this.cacheKey)?.read_only);
     }
   }
 
