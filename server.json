@@ -13,7 +13,6 @@
   "packages": [
     {
       "registryType": "pypi",
-      "registryBaseUrl": "https://pypi.org",
       "identifier": "selfgraph",
       "version": "0.3.0",
       "runtimeHint": "uvx",
@@ -38,24 +37,8 @@
       "environmentVariables": [
         {
           "name": "SELFGRAPH_START_LOCAL",
-          "description": "Set to 1 to start this project's local HydraDB graph node with graph-node or Docker on the first tool call."
-        },
-        {
-          "name": "SELFGRAPH_STORE",
-          "description": "Graph backend, for example neo4j, memgraph, falkordb, postgres or kuzu. Unset means the local HydraDB node."
-        },
-        {
-          "name": "SELFGRAPH_URI",
-          "description": "Bolt URI, host:port, or file path of the store."
-        },
-        {
-          "name": "SELFGRAPH_AUTH",
-          "description": "Store credentials as user:password.",
-          "isSecret": true
-        },
-        {
-          "name": "SELFGRAPH_NAMESPACE",
-          "description": "Graph namespace. Use one per project."
+          "description": "1 starts this project's local HydraDB graph node with graph-node or Docker on the first tool call. For Neo4j, Memgraph, FalkorDB, Postgres or Kuzu, see docs/mcp.md.",
+          "default": "1"
         }
       ]
     }
