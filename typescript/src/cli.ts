@@ -48,6 +48,7 @@ import {
 import { log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr } from "./internal/py.js";
 import { sleep, toIso } from "./internal/time.js";
+import { flushSpans } from "./internal/tracing.js";
 import { L_TOMBSTONE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import { boundedSync, type MaintenanceOptions, runHttp, runStdio } from "./mcp.js";
@@ -2841,5 +2842,8 @@ if (invokedDirectly()) {
     if (err.code === "EPIPE") process.exit(141);
     throw err;
   });
-  main().then((code) => process.stdout.write("", () => process.exit(code)));
+  main().then(async (code) => {
+    await flushSpans();
+    process.stdout.write("", () => process.exit(code));
+  });
 }
