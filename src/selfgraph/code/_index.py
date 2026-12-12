@@ -38,6 +38,8 @@ from ._changes import change_impact as _change_impact
 from ._changes import read_changes
 from ._facts import assign_ids, file_facts
 from ._files import check_limits, check_roots, walk
+from ._git import COMMIT_SOURCE, work_tree_commit
+from ._ignore import ignored, parse_rules
 from ._languages import LANGUAGES, constructs, language_for
 from ._model import FileModel, ProjectModel, ResolvedEdge, SourceFile
 from ._parse import available, parse_file
@@ -261,12 +263,14 @@ class Code:
                 raise ValidationError(
                     f"code index exceeds {bound} {kind}; index a narrower folder or raise the {kind} limit"
                 )
+        commits = await asyncio.to_thread(lambda: [work_tree_commit(root) for root in real])
         files, warnings = await self._write(facts)
         if remove_missing:
             kept = {model.source.source_id for model in models} | {s.path for s in skipped if s.reason in _KEPT_SKIPS}
             removed, notes = await self._remove(kept)
             files.extend(removed)
             warnings.extend(notes)
+        await self._mark(models, commits, patterns)
         missing = sorted(
             {language_for(s.path.rpartition("/")[2])["name"] for s in skipped if s.reason == "grammar_missing"}
         )
@@ -299,6 +303,7 @@ class Code:
         limit: int = 500,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
+        at_commit: str | None = None,
         **options: Unpack[_NoOptions],
     ) -> ImpactResult:
         """Follow calls from a code entity transitively: what reaches it, or what it reaches, nearest first.
@@ -310,13 +315,17 @@ class Code:
         @param limit (int): the most entities to return, nearest first, then by id.
         @param as_of (date | str | None): walk the relations valid at this time, or None for the current ones.
         @param known_at (date | str | None): walk only what the graph held at this time; alone, it also sets as_of.
+        @param at_commit (str | None): walk the graph as of this git commit: known_at becomes the end of the last index
+            run with a clean work tree at it, or at its nearest indexed ancestor.
         @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached
             it, and whether limit cut the list; raises NotFoundError when the entity does not exist.
         """
-        check_options("code.impact", options, ["direction", "types", "max_depth", "limit", "as_of", "known_at"])
+        check_options(
+            "code.impact", options, ["direction", "types", "max_depth", "limit", "as_of", "known_at", "at_commit"]
+        )
         entity_id = canonical_entity_id(entity_id)
         follow = await self._follow(direction, types, max_depth, limit)
-        at = await self._c._read_at(as_of, known_at)
+        at = await self._c._read_at(as_of, known_at, at_commit=at_commit)
         return await _impact(
             self._c,
             entity_id,
@@ -338,6 +347,8 @@ class Code:
         limit: int = 500,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
+        at_commit: str | None = None,
+        **options: Unpack[_NoOptions],
     ) -> ChangeImpactResult:
         """Find the declarations some changed lines fall in, and follow calls from all of them as impact does.
 
@@ -349,13 +360,19 @@ class Code:
         @param limit (int): the most entities to return, nearest first, then by id.
         @param as_of (date | str | None): read the graph at this time, or None for now.
         @param known_at (date | str | None): read only what the graph held at this time; alone, it also sets as_of.
+        @param at_commit (str | None): read the graph as of this git commit, as impact does.
         @return (ChangeImpactResult): the innermost declarations each range overlaps, or the file when none does,
             each entity reached from them, the ids of the declarations the diff deleted, a notice per unknown path or
             range in no declaration, and whether limit cut the list.
         """
+        check_options(
+            "code.change_impact",
+            options,
+            ["direction", "types", "max_depth", "limit", "as_of", "known_at", "at_commit"],
+        )
         parsed = read_changes(changes)
         follow = await self._follow(direction, types, max_depth, limit)
-        at = await self._c._read_at(as_of, known_at)
+        at = await self._c._read_at(as_of, known_at, at_commit=at_commit)
         return await _change_impact(
             self._c,
             parsed,
@@ -447,6 +464,41 @@ class Code:
             retired = len(result.source_diff.retired) if result.source_diff is not None else 0
             warnings.extend(_retired(path, notes, retired, "no longer states them"))
         return files, warnings
+
+    async def _mark(
+        self,
+        models: list[FileModel],
+        commits: list[tuple[str, frozenset[str], frozenset[str]] | None],
+        patterns: list[str],
+    ) -> None:
+        """Record each HEAD commit of the roots, unless a file indexed or indexable under it differs, as a new version.
+
+        @param models (list[FileModel]): the files this run indexed.
+        @param commits (list[tuple[str, frozenset[str], frozenset[str]] | None]): per root, its HEAD commit, the paths
+            that match it, and the paths deleted from it, or None outside git.
+        @param patterns (list[str]): the run's extra ignore patterns.
+        @return (None): nothing; at_commit reads the newest version of a commit's source as the commit's known_at.
+        """
+        dirty = {
+            stamp[0] for m in models if (stamp := commits[m.source.root]) is not None and m.source.path not in stamp[1]
+        }
+        rules = parse_rules("\n".join(patterns), "")
+        for stamp in filter(None, commits):
+            for path in stamp[2]:
+                parts = path.split("/")
+                kept = not any(ignored(rules, "/".join(parts[:i]), i < len(parts)) for i in range(1, len(parts) + 1))
+                if kept and language_for(parts[-1]) is not None:
+                    dirty.add(stamp[0])
+        for sha in sorted({stamp[0] for stamp in commits if stamp is not None} - dirty):
+            await self._c._apply_facts(
+                Extraction(),
+                source_id=COMMIT_SOURCE + sha,
+                parsed_text=now().isoformat(),
+                media_type="text/plain",
+                metadata={"commit": sha},
+                default_event_time=None,
+                replace_source=True,
+            )
 
     async def _remove(self, kept: set[str]) -> tuple[list[CodeFile], list[InsertWarning]]:
         """Retire the sources of indexed files that this run did not index or keep.

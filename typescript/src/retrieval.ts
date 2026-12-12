@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { type GraphAccess, rerankTier, seedTier } from "./access.js";
 import { loadTokenizer } from "./chunking.js";
 import { locate, readChanges } from "./code/changes.js";
+import { readAtCommit } from "./code/git.js";
 import { constructs } from "./code/languages.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
 import { NotFoundError, ValidationError } from "./errors.js";
@@ -1867,6 +1868,8 @@ export interface RetrieveOptions {
   valid_to?: DateTimeInput | null;
   /** "overlaps" matches a version valid at some time in the range, "starts" one that took effect in it. */
   valid_mode?: ops.ValidMode;
+  /** A git commit whose indexed code sets known_at, or its nearest indexed ancestor's. */
+  at_commit?: string | null;
   /** Seeding tier. Defaults to the graph's tier. */
   seeds?: SeedTier | null;
   /** Stop traversal at entities with at least 50 relations, except seeds. */
@@ -1890,6 +1893,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
   valid_from: true,
   valid_to: true,
   valid_mode: true,
+  at_commit: true,
   seeds: true,
   skip_hubs: true,
   numbered: true,
@@ -1904,7 +1908,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
  * @param query (string | null): the natural-language query to seed from, or null to seed from options.entity_ids.
  * Entities with at least HUB_DEGREE relations reached by the walk are listed in hubs, and a context line through one that is not a seed is marked "(via hub)": a link through a hub is weak evidence of a real connection.
  *
- * @param options (RetrieveOptions): entity_ids, the entities to start from in place of a query (canonicalized as neighbors does; a missing one throws NotFoundError), the strategy and seeding tier (the graph's defaults when null), hop depth, seed count, entity cap, token budget, and as_of, the point in time to read the graph at (no offset means UTC; null for now), known_at, to read only what the graph held at that time (alone, it also sets as_of), valid_from (inclusive) and valid_to (exclusive), to read instead the relation and preference versions valid at some time in that event-time range with passages and decisions as as_of valid_to reads them, valid_mode, "overlaps" or "starts" to keep only the versions that took effect in the range, skip_hubs, to not walk through hubs other than the seeds, and rerank, the tier that reorders the context records before the budget (the graph's when null).
+ * @param options (RetrieveOptions): entity_ids, the entities to start from in place of a query (canonicalized as neighbors does; a missing one throws NotFoundError), the strategy and seeding tier (the graph's defaults when null), hop depth, seed count, entity cap, token budget, and as_of, the point in time to read the graph at (no offset means UTC; null for now), known_at, to read only what the graph held at that time (alone, it also sets as_of), valid_from (inclusive) and valid_to (exclusive), to read instead the relation and preference versions valid at some time in that event-time range with passages and decisions as as_of valid_to reads them, valid_mode, "overlaps" or "starts" to keep only the versions that took effect in the range, at_commit, to read the code graph as of a git commit (known_at becomes the end of the last index run with a clean work tree at it, or at its nearest indexed ancestor), skip_hubs, to not walk through hubs other than the seeds, and rerank, the tier that reorders the context records before the budget (the graph's when null).
  * @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
  */
 export async function retrieve(
@@ -1970,7 +1974,7 @@ export async function retrieve(
   validateContextFormat(format);
   return flagsPartial(() =>
     graph.read(async (store, ns) =>
-      run(graph, store, ns, query, { ...opts, asOf: await ops.readAt(store, ns, asOf), format }),
+      run(graph, store, ns, query, { ...opts, asOf: await readAtCommit(store, ns, asOf, options), format }),
     ),
   );
 }
@@ -2345,6 +2349,7 @@ export interface NeighborsOptions {
   valid_from?: DateTimeInput | null;
   valid_to?: DateTimeInput | null;
   valid_mode?: ops.ValidMode;
+  at_commit?: string | null;
 }
 
 const NEIGHBORS_KEYS = keysOf<NeighborsOptions>({
@@ -2357,6 +2362,7 @@ const NEIGHBORS_KEYS = keysOf<NeighborsOptions>({
   valid_from: true,
   valid_to: true,
   valid_mode: true,
+  at_commit: true,
 });
 
 export interface FindPathOptions {
@@ -2571,7 +2577,7 @@ async function walk(
  *
  * @param graph (GraphAccess): the graph to read.
  * @param entityId (string): the entity to start from.
- * @param options (NeighborsOptions): depth (1 to 4, default 1), direction ("out", "in", or "both", the default), types (the relation types to follow; with a schema, an alias matches its type), limit (default 100), as_of, known_at, valid_from, valid_to, and valid_mode.
+ * @param options (NeighborsOptions): depth (1 to 4, default 1), direction ("out", "in", or "both", the default), types (the relation types to follow; with a schema, an alias matches its type), limit (default 100), as_of, known_at, valid_from, valid_to, valid_mode, and at_commit.
  * @return (NeighborsResult): the start, each entity reached with its distance, the relations walked among them, and whether limit cut the list; throws NotFoundError when the start does not exist.
  */
 export async function listNeighbors(
@@ -2598,7 +2604,7 @@ export async function listNeighbors(
   );
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
-      const asOf = await ops.readAt(store, ns, given);
+      const asOf = await readAtCommit(store, ns, given, options);
       const start = await endpoint(store, ns, eid);
       const { entities, dist, walked, truncated } = await walk(
         store,
@@ -2632,6 +2638,7 @@ export interface CodeImpactOptions {
   limit?: number;
   as_of?: DateTimeInput | null;
   known_at?: DateTimeInput | null;
+  at_commit?: string | null;
 }
 
 const IMPACT_KEYS = keysOf<CodeImpactOptions>({
@@ -2641,6 +2648,7 @@ const IMPACT_KEYS = keysOf<CodeImpactOptions>({
   limit: true,
   as_of: true,
   known_at: true,
+  at_commit: true,
 });
 
 /**
@@ -2648,7 +2656,7 @@ const IMPACT_KEYS = keysOf<CodeImpactOptions>({
  *
  * @param graph (GraphAccess): the graph to read.
  * @param entityId (string): the declaration or file to start from.
- * @param options (CodeImpactOptions): direction ("in", the default, for the callers that reach it, or "out" for what it reaches), types (the relation types to follow; null follows CALLS and CONSTRUCTS), max_depth (the most hops, or null to follow until nothing new is reached), limit (default 500), as_of, and known_at.
+ * @param options (CodeImpactOptions): direction ("in", the default, for the callers that reach it, or "out" for what it reaches), types (the relation types to follow; null follows CALLS and CONSTRUCTS), max_depth (the most hops, or null to follow until nothing new is reached), limit (default 500), as_of, known_at, and at_commit, a git commit whose indexed code sets known_at, or its nearest indexed ancestor's.
  * @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached it, and whether limit cut the list; throws NotFoundError when the entity does not exist.
  */
 export async function codeImpact(
@@ -2661,7 +2669,7 @@ export async function codeImpact(
   const walkOptions = await impactWalk(graph, options);
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
-      const asOf = await ops.readAt(store, ns, walkOptions.given);
+      const asOf = await readAtCommit(store, ns, walkOptions.given, options);
       const start = await endpoint(store, ns, eid);
       const { entities, dist, via, truncated } = await impactFrom(store, ns, [start], walkOptions, asOf);
       const [first, ...rest] = entities;
@@ -2692,7 +2700,7 @@ export async function codeChangeImpact(
   const walkOptions = await impactWalk(graph, options);
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
-      const asOf = await ops.readAt(store, ns, walkOptions.given);
+      const asOf = await readAtCommit(store, ns, walkOptions.given, options);
       const adjacency = (nodes: string[]) => neighbors(store, ns, nodes, asOf);
       const { changed, deleted, notices } = await locate(store, ns, parsed, asOf, adjacency);
       const { entities, dist, via, truncated } = await impactFrom(store, ns, changed, walkOptions, asOf);

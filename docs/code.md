@@ -306,6 +306,7 @@ const callees = await graph.code.impact("function:src/app/main.py:main", { direc
 | `max_depth` | none | The most hops. Without it the walk goes on until nothing new is reached. |
 | `limit` | 500 | The most entities to return. `truncated` is true when more were reachable. |
 | `as_of`, `known_at` | now | Walk the relations valid then, or only what the graph held then, as `neighbors` does. |
+| `at_commit` | none | Walk the graph as indexed at a git commit; see [Reading at a commit](#reading-at-a-commit). |
 
 The result has `start`, `reached`, and `truncated`. Each entry in `reached` is
 `{entity, distance, via}`: `distance` counts hops from the start, and `via` is
@@ -353,6 +354,43 @@ uncommitted ones. Run it from the folder you indexed, so the diff's paths
 match the indexed ones. An index of several roots, such as
 `code index packages/api packages/web`, can't be matched from one folder.
 `code_impact` takes the diff or the ranges as `changes`.
+
+### Reading at a commit
+
+When a root is in a git work tree, each `code index` run records its `HEAD`
+commit once it has written and removed every file, as a new version of the
+source `git-commit:<sha>` with `{"commit": "<sha>"}` in its metadata. A run
+records the commit only when every file it indexed under that root matches it:
+an uncommitted change or an untracked file leaves the commit out. A remote root
+records the commit it fetched. A root outside git records nothing.
+
+`at_commit` on `code.impact`, `code.change_impact`, `neighbors`, and
+`retrieve` reads the graph as it stood at the end of the newest run that
+recorded that commit, so a revert, a file rewritten only because another file
+changed, and a deleted file all read as the commit has them. It sets
+`known_at` to that time, so `known_at` and `at_commit` cannot both be given,
+while `as_of` or a `valid_from` and `valid_to` range on `neighbors` and
+`retrieve` still applies. A
+short SHA works when it matches one recorded commit; when it matches several,
+the call raises `ValidationError` naming them.
+
+```python
+result = await graph.code.impact("function:stats.py:total", at_commit="abc1234")
+```
+
+```ts
+const result = await graph.code.impact("function:stats.py:total", { at_commit: "abc1234" });
+```
+
+A commit that was never indexed with a clean work tree has no record. Then
+`at_commit` runs `git rev-list` in the current folder and takes the nearest
+ancestor that has one; index on commit with `code hook install` to record each
+commit. With no recorded ancestor, or outside the repository, it raises
+`NotFoundError`. Commits that were never indexed are not back-filled.
+
+From the CLI, pass `--at-commit SHA` to `code impact`, `neighbors`, and
+`retrieve`; the MCP `code_impact`, `neighbors`, and `retrieve` tools take
+`at_commit`.
 
 ## Endpoints
 

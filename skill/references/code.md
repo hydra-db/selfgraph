@@ -21,7 +21,10 @@ a change, `graph.code.impact(id)` follows `CALLS` and `CONSTRUCTS` inward to a f
 (`direction="out"` for callees, `types`, `max_depth`, `limit` 500, `as_of`, `known_at`); `reached` lists
 `{entity, distance, via}` nearest first, then by id. `graph.code.change_impact(diff_or_ranges)` starts from every
 declaration a unified diff or `{path: [[start, end]]}` touches and adds `changed`, `deleted`, and `notices`.
-CLI `selfgraph code impact ID [--out] [--depth N]`, or `--diff main...HEAD` / `--since REF`. See `docs/code.md`.
+CLI `selfgraph code impact ID [--out] [--depth N]`, or `--diff main...HEAD` / `--since REF`. An index run in a git
+work tree with no uncommitted changes records its HEAD commit as source `git-commit:<sha>`; `at_commit=SHA` on
+`code.impact`, `neighbors`, and `retrieve` (CLI `--at-commit`) reads the graph as indexed at that commit or its
+nearest indexed ancestor. See `docs/code.md`.
 
 Recognized literal model declarations also produce `Table` entities and `MAPS`, `READS`, `WRITES` relations.
 Table access uses exact convention names and resolved receivers; see `docs/code.md` for supported conventions.
