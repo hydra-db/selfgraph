@@ -10,7 +10,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from helpers import run
+from helpers import empty_reply, run
 
 from selfgraph import ExtractionError, LLMConfig, SelfGraph, ValidationError
 from selfgraph._ops import _require_text
@@ -519,7 +519,7 @@ def test_chunks_extract_concurrently_up_to_the_setting_and_merge_in_order():
             if output is _EntitiesOut:
                 await asyncio.sleep(0.03 if "Chunk0" in user else 0)
                 return _EntitiesOut(entities=[_EntityOut(type="Word", name=re.search(r"Chunk\d+", user).group(0))])
-            return output()
+            return empty_reply(output)
 
     text = " ".join(f"Chunk{i} filler words here. " * 300 for i in range(6))
     document = ParsedDocument(text=text, media_type="text/plain")
@@ -790,3 +790,27 @@ def test_models_that_reject_a_forced_tool_get_auto_tool_choice_without_a_litellm
             )
         )
         assert run(llm.generate(system="s", user="u", output=_RelationsOut)).model_dump() == out.model_dump()
+
+
+def test_a_reply_without_the_pass_list_is_retried_and_fails_extraction(monkeypatch):
+    pytest.importorskip("instructor")
+    litellm = pytest.importorskip("litellm")
+    calls: list[str] = []
+
+    async def acompletion(**kwargs):
+        name = kwargs["tools"][0]["function"]["name"]
+        calls.append(name)
+        function = {"name": name, "arguments": json.dumps({"items": [{"type": "Person", "name": "Ann"}]})}
+        message = {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function", "function": function}]}
+        return litellm.ModelResponse(choices=[{"index": 0, "message": message, "finish_reason": "tool_calls"}])
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    llm = resolve_llm(LLMConfig(provider="openai", model="gpt-4o-mini", api_key="sk-test", max_retries=1))
+    document = ParsedDocument(text="Ann works at Acme.", media_type="text/plain")
+    with pytest.raises(ExtractionError) as caught:
+        run(LLMExtractor(llm).extract(document))
+    assert caught.value.code == "extraction_failed"
+    assert str(caught.value).startswith(
+        "extraction failed for the whole input (4 of 4 LLM calls failed); first: entities extraction failed on chunk 0:"
+    )
+    assert sorted(calls) == sorted(["EntitiesOut", "RelationsOut", "PreferencesOut", "DecisionsOut"] * 2)

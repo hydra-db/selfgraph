@@ -245,7 +245,7 @@ def test_a_none_text_leaves_its_source_as_it_is():
 
 
 def test_a_source_with_a_failed_chunk_is_extracted_again_on_the_next_sync():
-    from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut, _RelationsOut
+    from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut
 
     failing = [True]
 
@@ -254,7 +254,7 @@ def test_a_source_with_a_failed_chunk_is_extracted_again_on_the_next_sync():
             raise RuntimeError("provider 500")
         return _EntitiesOut(entities=[_EntityOut(type="Person", name=n) for n in ("Ann", "Bob") if n in user])
 
-    g = fresh_graph("sync-partial", llm=FakeLLM({"_EntitiesOut": entities, "_RelationsOut": _RelationsOut()}))
+    g = fresh_graph("sync-partial", llm=FakeLLM({"_EntitiesOut": entities}))
     sources = {"notes.md": "Ann likes tea. " * 400 + "\n\n" + "Bob likes coffee. " * 400}
     first = run(g.insert.sync(sources))
     assert statuses(first) == {"notes.md": "added"}
@@ -339,7 +339,7 @@ def test_a_re_extraction_that_failed_mid_write_is_extracted_again(monkeypatch):
 
 
 def test_a_retry_of_a_failed_chunk_that_failed_mid_write_is_extracted_again(monkeypatch):
-    from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut, _RelationsOut
+    from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut
 
     failing = [True]
 
@@ -348,7 +348,7 @@ def test_a_retry_of_a_failed_chunk_that_failed_mid_write_is_extracted_again(monk
             raise RuntimeError("provider 500")
         return _EntitiesOut(entities=[_EntityOut(type="Person", name=n) for n in ("Ann", "Bob") if n in user])
 
-    g = fresh_graph("sync-partial-crash", llm=FakeLLM({"_EntitiesOut": entities, "_RelationsOut": _RelationsOut()}))
+    g = fresh_graph("sync-partial-crash", llm=FakeLLM({"_EntitiesOut": entities}))
     sources = {"notes.md": "Ann likes tea. " * 400 + "\n\n" + "Bob likes coffee. " * 400}
     assert "extraction_partial_failure" in [w.code for w in run(g.insert.sync(sources)).warnings]
     failing[0] = False

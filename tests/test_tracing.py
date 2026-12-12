@@ -2,7 +2,7 @@ import asyncio
 import sys
 
 import pytest
-from helpers import fresh_graph, run
+from helpers import FakeLLM, fresh_graph, run
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -14,11 +14,6 @@ FACTS = {
     "entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}],
     "relations": [{"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}],
 }
-
-
-class EmptyLLM:
-    async def generate(self, *, system, user, output):
-        return output()
 
 
 @pytest.fixture
@@ -93,7 +88,7 @@ def test_inserts_and_reads_emit_spans_with_counts_and_tiers(spans):
 
 
 def test_text_sync_and_llm_calls_nest_without_text_in_attributes(spans):
-    g = fresh_graph("trace", llm=EmptyLLM())
+    g = fresh_graph("trace", llm=FakeLLM())
     run(g.insert.sync({"doc": "Ann works at Acme in Paris."}))
     by_name = {s.name: s for s in spans.get_finished_spans()}
     assert by_name["selfgraph.insert.text"].parent.span_id == by_name["selfgraph.insert.sync"].context.span_id

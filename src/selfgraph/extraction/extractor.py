@@ -67,7 +67,7 @@ class EntityOut(BaseModel):
 
 
 class EntitiesOut(BaseModel):
-    entities: list[EntityOut] = Field(default_factory=list)
+    entities: list[EntityOut]
 
 
 class RelationOut(BaseModel):
@@ -111,7 +111,7 @@ def _lenient_event_time(value: str | None) -> datetime | None:
 
 
 class RelationsOut(BaseModel):
-    relations: list[RelationOut] = Field(default_factory=list)
+    relations: list[RelationOut]
 
 
 class PreferenceOut(BaseModel):
@@ -149,7 +149,7 @@ class PreferenceOut(BaseModel):
 
 
 class PreferencesOut(BaseModel):
-    preferences: list[PreferenceOut] = Field(default_factory=list)
+    preferences: list[PreferenceOut]
 
 
 class StepOut(BaseModel):
@@ -213,7 +213,7 @@ class DecisionOut(BaseModel):
 
 
 class DecisionsOut(BaseModel):
-    decisions: list[DecisionOut] = Field(default_factory=list)
+    decisions: list[DecisionOut]
 
 
 _EntityOut = EntityOut
