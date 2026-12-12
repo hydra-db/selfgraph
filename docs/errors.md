@@ -390,7 +390,7 @@ Another process has the embedded database open. Stop the process holding that da
 
 An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now HydraDB. Run `selfgraph migrate` to copy the graph into HydraDB with its history, or set the store to `kuzu` to keep using that file. Do not delete the Kuzu file.
 
-No store is set, this project has no default SQLite file and has not been migrated, and its default Kuzu file exists. SelfGraph refuses to start an empty HydraDB graph beside it ([switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite)).
+No store is set, this project has no default SQLite file and has not been migrated, and its default Kuzu file exists, or with none `~/.selfgraph/default.kuzu` exists and the project has no local node folder yet. In the shared-file case the message also names `--store hydradb` to start this project empty. SelfGraph refuses to start an empty HydraDB graph beside it ([switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite)).
 
 #### `store_not_started`
 

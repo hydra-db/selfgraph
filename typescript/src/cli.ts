@@ -97,6 +97,7 @@ import {
   type GraphSettings,
   globPattern,
   ignoredSettings,
+  kuzuFile,
   maintain,
   misspeltEnv,
   misspeltEnvText,
@@ -742,7 +743,7 @@ async function copyGraph(
 /**
  * Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or SQLite.
  *
- * @param from (string | undefined): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file.
+ * @param from (string | undefined): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file, else ~/.selfgraph/default.kuzu.
  * @param to (string | undefined): a new or empty SQLite file to copy into instead of this project's HydraDB node.
  * @param start (boolean): start the project's node with graph-node or Docker when none runs.
  * @return (Promise<Record<string, unknown>>): the source path, the target path or URI, and the nodes and edges written per namespace.
@@ -753,7 +754,7 @@ async function migrateGraph(
   start: boolean,
 ): Promise<Record<string, unknown>> {
   const sqlite = defaultStorePath("sqlite");
-  const source = databasePath(from || (existsSync(sqlite) ? sqlite : defaultStorePath()));
+  const source = databasePath(from || (existsSync(sqlite) ? sqlite : kuzuFile()));
   if (!existsSync(source)) {
     throw new ValidationError(`there is no Kuzu or SQLite graph at ${pyRepr(source)}; pass --from with its path`, {
       field: "from",
@@ -1962,7 +1963,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description(
       "copy every namespace of a Kuzu or SQLite graph file, history included, into this project's HydraDB node; ignores the store settings",
     )
-    .option("--from <path>", "the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file)")
+    .option(
+      "--from <path>",
+      "the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file, else ~/.selfgraph/default.kuzu)",
+    )
     .option("--to <path>", "a new or empty SQLite file to copy into instead of HydraDB")
     .action(async (o, cmd) => {
       const start = switchSetting(settingsOf(cmd).start_local, "start_local");
