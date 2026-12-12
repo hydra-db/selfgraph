@@ -54,6 +54,46 @@ def test_replace_source_with_facts_retires_what_only_older_versions_stated():
     assert [relation.type for relation in second.relations] == ["JOINED"]
 
 
+def test_replace_source_with_the_same_text_retires_what_the_facts_no_longer_state():
+    g = fresh_graph("replace-same")
+    joined = {"from_entity": "person:bob-diaz", "type": "JOINED", "to_entity": "team:payments"}
+    entities = [*FACTS["entities"], {"type": "Person", "name": "Bob Diaz"}]
+    both = {"entities": entities, "relations": [*FACTS["relations"], joined]}
+    first = run(g.insert.text(TEXT, source_id="doc1", facts=both))
+    leads, bob = (next(r.id for r in first.relations if r.type == kind) for kind in ("LEADS", "JOINED"))
+    second = run(g.insert.text(TEXT, source_id="doc1", replace_source=True, facts=FACTS))
+    assert second.source_version == first.source_version
+    assert second.source_diff.model_dump() == {"kept": [leads], "added": [], "retired": [bob]}
+    assert [(w.code, w.message) for w in second.warnings] == [
+        ("fact_retired_by_source", f"relation {bob} was retired: source doc1 no longer states it")
+    ]
+    [retired] = run(g.relations.versions(bob))
+    assert (retired.is_current, retired.invalidated_by) == (False, second.source_version)
+
+
+def test_replace_source_back_to_an_older_text_retires_what_the_facts_no_longer_state():
+    g = fresh_graph("replace-revert")
+
+    def uses(*tools):
+        people = [{"type": "Person", "name": "Ann Lee"}]
+        relations = [{"from_entity": "person:ann-lee", "type": "USES", "to_entity": f"tool:{t}"} for t in tools]
+        return {"entities": people + [{"type": "Tool", "name": t} for t in tools], "relations": relations}
+
+    first = run(g.insert.text("Ann uses x, y and z.", source_id="a", facts=uses("x", "y", "z")))
+    x, y = (next(r.id for r in first.relations if r.to_entity == f"tool:{t}") for t in "xy")
+    second = run(g.insert.text("Ann uses x, y and w.", source_id="a", replace_source=True, facts=uses("x", "y", "w")))
+    w = next(r.id for r in second.relations if r.to_entity == "tool:w")
+    run(g.insert.text("Ann uses w.", source_id="b", facts=uses("w")))
+    third = run(g.insert.text("Ann uses x, y and z.", source_id="a", replace_source=True, facts=uses("x")))
+    assert third.source_version == first.source_version
+    assert third.source_diff.retired == [y]
+    assert [(wr.code, wr.message) for wr in third.warnings] == [
+        ("fact_retired_by_source", f"relation {y} was retired: source a no longer states it")
+    ]
+    assert run(g.relations.get(y)) is None
+    assert {rid: run(g.relations.get(rid)).source_count for rid in (x, w)} == {x: 1, w: 1}
+
+
 MEMORY = {
     "entities": [
         {"type": "Person", "name": "Ann Lee"},
@@ -252,7 +292,7 @@ def test_a_preference_written_by_hand_after_a_source_retired_it_outlives_the_sou
             run(g.preferences.create("person:ann-lee", "practice", "practice:mocks", stance="disinterest"))
         run(g.insert.text("Ann avoids mocks.", source_id="note", replace_source=True, facts=stated))
         last = run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
-        retired = f"preference {pref.id} was retired: only older versions of source note stated it"
+        retired = f"preference {pref.id} was retired: source note no longer states it"
         assert (retired in [w.message for w in last.warnings]) is not by_hand
         assert (run(g.preferences.get(pref.id)) is not None) is by_hand
 

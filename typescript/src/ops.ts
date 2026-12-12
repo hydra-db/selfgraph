@@ -6104,8 +6104,8 @@ async function restoreStances(
 
 /**
  * Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
- * recount the sources of each candidate unless restated and, when the kept version was replaced before, of each of
- * its targets.
+ * recount the sources of each candidate, counting the kept version's evidence even when restated, and, when the kept
+ * version was replaced before, of each of its targets.
  *
  * A relation or preference is retired at the effective time, and a decision is marked reversed. A preference or
  * decision written by hand stays, and a preference a retired opposite stance superseded comes back when still stated.
@@ -6205,11 +6205,9 @@ async function supersedeSource(
     }
   }
   if (marks.length) await runner.upsertNodes(ns, L_SOURCE_VERSION, marks);
+  const held = restated ? (await sourceSupport(runner, ns, sourceId, keep, candidates))[1] : active;
   const counts = new Map(
-    (restated ? [] : candidates).map((rid) => [
-      rid,
-      new Set((support.get(rid) ?? []).filter(active).map((r) => r.source_id)).size,
-    ]),
+    candidates.map((rid) => [rid, new Set((support.get(rid) ?? []).filter(held).map((r) => r.source_id)).size]),
   );
   if (rows.some((row) => row.id === keep && (row.replaced_by ?? null) !== null)) {
     const equals = { source_id: sourceId, source_version: keep };

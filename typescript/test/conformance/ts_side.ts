@@ -55,6 +55,7 @@ import type {
   DuplicateEntitiesOptions,
   EntityMatch,
   Evidence,
+  FactsInput,
   GraphStore,
   ImpactResult,
   NeighborsResult,
@@ -4666,6 +4667,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.rename_type = await renamedTypes(graph);
   out.duplicate_entities = await duplicateGroups(graph);
   out.restated_source = await restatedSource(graph);
+  out.restated_facts = await restatedFacts(graph);
   out.retrieval_passage_ranking = await passageRanking(graph);
   out.retrieval_rerank = await rerankTiers(graph);
   out.retrieval_plural_seeds = await pluralSeeds(graph);
@@ -5851,6 +5853,29 @@ async function restatedSource(graph: SelfGraph): Promise<unknown> {
     current: await Promise.all([bob, cy, dan, eve].map(async (rid) => (await g.relations.get(rid))!.is_current)),
     now: (await g.retrieve("ann fay")).context,
     as_of: (await g.retrieve("ann fay", { as_of: "2024-06-01T00:00:00Z" })).context,
+  });
+}
+
+/**
+ * Replace a source with its own text and facts that drop a relation, then with the same facts again.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (unknown): each write's version, diff, and warnings, and whether the dropped relation is current.
+ */
+async function restatedFacts(graph: SelfGraph): Promise<unknown> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_restated_facts` });
+  const facts = (names: string[]): FactsInput => ({
+    entities: ["ann", ...names].map((name) => ({ type: "Thing", name })),
+    relations: names.map((n) => ({ from_entity: "thing:ann", type: "CALLS", to_entity: `thing:${n}` })),
+  });
+  const first = await g.insert.text("ann's file", { source_id: "file", facts: facts(["bob", "cy"]) });
+  const steps = [];
+  for (const _ of "ab") {
+    steps.push(await g.insert.text("ann's file", { source_id: "file", replace_source: true, facts: facts(["bob"]) }));
+  }
+  return toJsonable({
+    steps: steps.map((s) => [s.source_version, s.source_diff, s.warnings.map((w) => [w.code, w.message])]),
+    current: await Promise.all(first.relations.map(async (r) => (await g.relations.get(r.id)) !== null)),
   });
 }
 

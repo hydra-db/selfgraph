@@ -25,7 +25,7 @@ from ._execution import _WRITE_WARNINGS, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, scan_entities, scan_relations
 from ._redact import Redact, redactor
-from ._serde import L_EVIDENCE, L_TRACE, aware, decode_evidence, now
+from ._serde import L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
 from .citations import CitationEvidence, check_citations
@@ -44,7 +44,16 @@ from .errors import (
 from .extraction.chunking import Chunking
 from .extraction.extractor import LLMExtractor
 from .extraction.prompts import check_prompts
-from .ids import _require_namespace, canonical_entity_id, decision_id, entity_id, source_node_id, type_name
+from .ids import (
+    _require_namespace,
+    canonical_entity_id,
+    content_hash,
+    decision_id,
+    entity_id,
+    source_node_id,
+    source_version_id,
+    type_name,
+)
 from .insert import Insert
 from .llm.base import EmbedderArg, LLMArg, build_embedder, resolve_llm
 from .llm.tasks import PASSES, LLMTasks, check_llm_tasks, resolved_passes, task_tier
@@ -1475,8 +1484,8 @@ class SelfGraph:
         @param extraction (str | None): the extraction tier that ran, named in the result's tiers.
         @param replace_source (bool): retire what earlier versions of the source stated and this one does not.
         @param placeholders (bool): store a placeholder for each entity reference the graph does not hold yet.
-        @param restated (bool): set by an internal writer that restates the whole source, so replace_source retires
-            what it no longer yields even when the text is unchanged.
+        @param restated (bool): set by a writer that restates the whole source, so when the text's version is already
+            stored replace_source retires what it no longer yields.
         @param chunking (Chunking): how the source text is split into chunks, "tokens" or "markdown".
         @param fingerprint (str | None): the extraction settings that produced the facts, stored on the source version.
         @param held (frozenset[str] | None): the lowercased names an item dropped from extraction named, whose facts an
@@ -1555,6 +1564,10 @@ class SelfGraph:
             source_version: str | None = None
             base_evidence = []
             prior = await _ops.source_targets(tx, ns, source_id) if replace_source and source_id else set()
+            restates = False
+            if restated and source_id is not None:
+                version = source_version_id(source_id, content_hash((parsed_text or "").encode("utf-8")))
+                restates = await tx.get_node(ns, L_SOURCE_VERSION, version) is not None
 
             incomplete = any(w.code == "extraction_partial_failure" and w.chunk_id is not None for w in warnings)
             if source_id is not None:
@@ -1681,7 +1694,7 @@ class SelfGraph:
                     ([], [])
                     if incomplete and held is None
                     else await _ops.replace_source(
-                        tx, ns, source_id, source_version, stale - kept, at, created_at, restated
+                        tx, ns, source_id, source_version, stale - kept, at, created_at, restates
                     )
                 )
                 found.extend(notes)

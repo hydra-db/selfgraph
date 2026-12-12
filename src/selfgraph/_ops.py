@@ -5688,8 +5688,8 @@ async def _supersede_source(
     restated: bool = False,
 ) -> tuple[list[str], list[InsertWarning]]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
-    recount the sources of each candidate unless restated and, when the kept version was replaced before, of each of
-    its targets.
+    recount the sources of each candidate, counting the kept version's evidence even when restated, and, when the kept
+    version was replaced before, of each of its targets.
 
     A relation or preference is retired at the effective time, and a decision is marked reversed. A preference or
     decision written by hand stays, and a preference a retired opposite stance superseded comes back when still stated.
@@ -5769,11 +5769,8 @@ async def _supersede_source(
             marks.append((row["id"], {**row, **mark}))
     if marks:
         await runner.upsert_nodes(ns, L_SOURCE_VERSION, marks)
-    counts = (
-        {}
-        if restated
-        else {rid: len({r["source_id"] for r in support.get(rid, []) if active(r)}) for rid in candidates}
-    )
+    held = (await _source_support(runner, ns, source_id, keep, candidates))[1] if restated else active
+    counts = {rid: len({r["source_id"] for r in support.get(rid, []) if held(r)}) for rid in candidates}
     if any(row["id"] == keep and row.get("replaced_by") is not None for row in rows):
         equals = {"source_id": source_id, "source_version": keep}
         fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals=equals, order_by="id")

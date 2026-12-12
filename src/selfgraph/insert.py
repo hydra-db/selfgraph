@@ -80,7 +80,8 @@ class Insert:
 
         With replace_source, the text is the new content of source_id: every current relation that only older
         versions of the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing
-        deleted, still visible to as_of), and the result's source_diff lists what was kept, added, and retired.
+        deleted, still visible to as_of), and the result's source_diff lists what was kept, added, and retired. Facts
+        given with a text the source held before restate it, so what they no longer state is retired the same way.
 
         Args:
             text: the text.
@@ -222,6 +223,7 @@ class Insert:
                 resolver=resolver,
                 contradiction=contradiction,
                 replace_source=replace_source,
+                restated=replace_source,
                 chunking=chunking,
             )
         extractor = self._c._build_extractor(
