@@ -177,14 +177,18 @@ def _empty_container(value: Any, path: str) -> tuple[str, str] | None:
 
 _MIN_KUZU = (0, 11, 3)
 _VERSION = re.compile(r"([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
+_DENIED = re.compile(r"Cannot open file (.+?): (Permission denied|Read-only file system)")
+_DENIED_ERRNO = {"Permission denied": "EACCES", "Read-only file system": "EROFS"}
 _WS_RUN = re.compile("[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")
 
 
-def _kuzu_error(exc: BaseException, prefix: str) -> StoreError:
-    """Map a Kuzu error to a StoreError, adding what to do for the lock and mmap failures.
+def _kuzu_error(exc: BaseException, prefix: str, path: str = "", read_only: bool = False) -> StoreError:
+    """Map a Kuzu error to a StoreError, adding what to do for the lock, file access and mmap failures.
 
     @param exc (BaseException): the Kuzu exception.
     @param prefix (str): what failed, for the message.
+    @param path (str): the database path; a denied file maps to invalid_setting only when it is this path or path.*.
+    @param read_only (bool): whether the database is opened read-only, which changes the file access hint.
     @return (StoreError): the error to raise.
     """
     if "Could not set lock on file" in str(exc):
@@ -195,6 +199,19 @@ def _kuzu_error(exc: BaseException, prefix: str) -> StoreError:
         )
     if "Cannot execute write operations in a read-only database" in str(exc):
         return StoreError(f"{prefix}: this Kuzu database is open read-only and refuses writes", code="read_only_store")
+    denied = _DENIED.search(str(exc))
+    if denied and path and (denied[1] == path or denied[1].startswith(f"{path}.")):
+        fix = (
+            "make the file readable by this process"
+            if read_only
+            else "make the file and its directory writable by this process, pass a path it can write, or set "
+            "read_only to read an existing database"
+        )
+        return StoreError(
+            f"{prefix}: cannot open file {denied[1]!r} ({_DENIED_ERRNO[denied[2]]}); {fix}",
+            code="invalid_setting",
+            field="uri",
+        )
     message = f"{prefix}: {_WS_RUN.sub(' ', escape_controls(str(exc))).strip()}"
     if "Buffer manager exception: Mmap for size" in str(exc):
         message += "; too many Kuzu databases open in this process or max_db_size too large; pass a smaller max_db_size"
@@ -213,14 +230,14 @@ def _open_database(kuzu: Any, path: str, options: dict[str, Any], *, fallback: b
     try:
         return kuzu.Database(path, **options)
     except Exception as exc:  # noqa: BLE001
-        error = _kuzu_error(exc, f"could not open Kuzu database {path!r}")
+        error = _kuzu_error(exc, f"could not open Kuzu database {path!r}", path, bool(options.get("read_only")))
         if not fallback or error.code != "store_locked":
             raise error from exc
     options["read_only"] = True
     try:
         return kuzu.Database(path, **options)
     except Exception as exc:  # noqa: BLE001
-        raise _kuzu_error(exc, f"could not open Kuzu database {path!r}") from exc
+        raise _kuzu_error(exc, f"could not open Kuzu database {path!r}", path, True) from exc
 
 
 def _make_parent(path: str) -> None:
@@ -507,6 +524,7 @@ class KuzuStore(AutoCommitStore):
             self._lock = _LOCKS.setdefault(key, _PathLock())
             self._write_lock = _WRITE_LOCKS.setdefault(key, _PathLock())
         self._cache_key = key
+        self._path = path
         self._read_only = _DATABASE_OPTIONS[key]["read_only"]
         self._db = db
         self._connect = partial(kuzu.Connection, db)
@@ -684,7 +702,7 @@ class KuzuStore(AutoCommitStore):
         except SelfGraphError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise _kuzu_error(exc, "Kuzu query failed") from exc
+            raise _kuzu_error(exc, "Kuzu query failed", self._path, self._read_only) from exc
         finally:
             if not state["deferred"]:
                 token.set_result(None)
