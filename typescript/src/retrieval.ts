@@ -6,15 +6,7 @@ import { readAtCommit } from "./code/git.js";
 import { constructs } from "./code/languages.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
 import { NotFoundError, ValidationError } from "./errors.js";
-import {
-  canonicalEntityId,
-  contentHash,
-  embeddingKey,
-  normalizeRelType,
-  normalizeText,
-  profileId,
-  wordRuns,
-} from "./ids.js";
+import { canonicalEntityId, contentHash, embeddingKey, normalizeText, profileId, wordRuns } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
 import { loads } from "./internal/json.js";
 import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
@@ -57,7 +49,7 @@ import type {
 } from "./models.js";
 import * as ops from "./ops.js";
 import type { Embedder, GraphPrimitives, Props } from "./protocols.js";
-import { canonicalEntityType, canonicalRelationType, type ParsedSchema } from "./schema.js";
+import { canonicalEntityType, type ParsedSchema, relationTypeForms } from "./schema.js";
 import { decodeEntity } from "./serde.js";
 import { definitionIndex, expandTokens, groundedTerms, schemaForms, spells, stem } from "./terms.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
@@ -2401,7 +2393,7 @@ function requireHops(name: string, value: unknown): asserts value is number {
  *
  * @param direction (unknown): "out", "in", or "both".
  * @param types (readonly string[] | null): the relation types to follow, or null for every type.
- * @param schema (ParsedSchema | null): the active schema; a relation type alias follows its type.
+ * @param schema (ParsedSchema | null): the active schema; a type or alias follows its type and every alias of it.
  * @return (Set<string> | null): the normalized relation types, or null for every type.
  */
 function followed(
@@ -2417,7 +2409,7 @@ function followed(
   if (types === null) return null;
   requireList("types", types);
   if (!types.length) throw new ValidationError("types must name at least one relation type", { field: "types" });
-  return new Set(types.map((t) => normalizeRelType(canonicalRelationType(t, schema))));
+  return new Set(types.flatMap((t) => [...relationTypeForms(t, schema)]));
 }
 
 /**

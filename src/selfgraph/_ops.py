@@ -4437,6 +4437,7 @@ async def list_relations(
     include_invalidated: bool = False,
     after: str | None = None,
     at: AsOf | None = None,
+    aliases: Collection[str] = (),
 ) -> list[Relation]:
     """List current relations, optionally filtered by endpoints and type.
 
@@ -4455,6 +4456,7 @@ async def list_relations(
     @param include_invalidated (bool): also list invalidated relations.
     @param after (str | None): list only relations whose id sorts after this one, for keyset paging.
     @param at (AsOf | None): list the versions valid at this time (see read_at) instead of the current ones.
+    @param aliases (Collection[str]): other stored relation types the type filter also matches.
     @return (list[Relation]): the current relations, and the invalidated ones when asked.
     """
     _require_optional_text("from_entity filter", from_entity)
@@ -4465,12 +4467,12 @@ async def list_relations(
         if ids is not None:
             _require_list(name, ids)
     rtype = _ids.normalize_rel_type(type) if type else None
-    fetch = partial(
+    types = set() if rtype is None else {rtype, *map(_ids.normalize_rel_type, aliases)}
+    read = partial(
         runner.match_edges,
         ns,
         from_label=L_ENTITY,
         to_label=L_ENTITY,
-        type=rtype,
         from_id=from_entity,
         to_id=to_entity,
         from_in=from_in,
@@ -4479,6 +4481,28 @@ async def list_relations(
         order_by="id",
         id_gt=after,
     )
+    reads = [partial(read, type=t) for t in sorted(types)] or [partial(read, type=None)]
+
+    async def fetch(*, skip: int, limit: int) -> list[dict]:
+        """Read one page of the matching edges, merging the read of each matched type in id order.
+
+        @param skip (int): rows to skip.
+        @param limit (int): maximum rows.
+        @return (list[dict]): the edges.
+        """
+        if len(reads) == 1:
+            return await reads[0](skip=skip, limit=limit)
+        rows = [e for each in reads for e in await each(skip=0, limit=skip + limit)]
+        return sorted(rows, key=lambda e: e["props"]["id"])[skip : skip + limit]
+
+    async def every() -> list[dict]:
+        """Read every matching edge, in id order.
+
+        @return (list[dict]): the edges.
+        """
+        rows = [e for each in reads for e in await _paged(each, page=_BATCH)]
+        return rows if len(reads) == 1 else sorted(rows, key=lambda e: e["props"]["id"])
+
     if at is not None and at.scheduled is not None and not include_invalidated:
 
         def keep(r: Relation) -> bool:
@@ -4487,18 +4511,20 @@ async def list_relations(
             @param r (Relation): the scheduled version.
             @return (bool): True when it belongs on the page.
             """
-            ends = (from_entity, r.from_entity), (to_entity, r.to_entity), (rtype, r.type)
-            return all(want is None or want == got for want, got in ends) and (
-                (from_in is None or r.from_entity in from_in) and (to_in is None or r.to_entity in to_in)
+            ends = (from_entity, r.from_entity), (to_entity, r.to_entity)
+            return (
+                all(want is None or want == got for want, got in ends)
+                and (not types or r.type in types)
+                and ((from_in is None or r.from_entity in from_in) and (to_in is None or r.to_entity in to_in))
             )
 
         return await _scheduled_page(fetch, _relation_of, at, Relation, keep, skip=skip, limit=limit, after=after)
     if at is not None:
-        return _pick_as_of(await _paged(fetch, page=_BATCH), _relation_of, at, include_invalidated)[skip : skip + limit]
+        return _pick_as_of(await every(), _relation_of, at, include_invalidated)[skip : skip + limit]
     if not include_invalidated:
         return [_relation_of(r) for r in await fetch(skip=skip, limit=limit)]
     newest: dict[str, dict] = {}
-    for edge in await _paged(fetch, page=_BATCH):
+    for edge in await every():
         _keep_newest(newest, edge)
     rows = [e for e in newest.values() if e["props"]["is_current"] or e["props"].get("invalidated_at")]
     return [_relation_of(r) for r in rows[skip : skip + limit]]

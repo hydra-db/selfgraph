@@ -69,7 +69,7 @@ compacts history with `retired_before`. At least one of `min_relevance`,
 | `older_than` | Items whose latest timestamp is before this time. A relation, current or retired, whose latest timestamp is not before it keeps both its endpoints. A time more than one minute ahead raises `ValidationError`. |
 | `orphaned` | Entities that no current relation, current preference, decision, live merge record, or evidence record references. No relation matches. With `retired_before`, a relation version retired at or after that time keeps both its endpoints. |
 | `types` | Narrows the entities to these entity types, ignoring letter case; with a schema, an alias matches its type. Not a criterion on its own. |
-| `relation_types` | Narrows the relations to these relation types, normalized like any relation type. Not a criterion on its own. |
+| `relation_types` | Narrows the relations to these relation types, normalized like any relation type; with a schema, a type or alias matches the type and every alias of it. Not a criterion on its own. |
 
 Each narrowing filter applies only to its own kind:
 

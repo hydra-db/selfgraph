@@ -20,7 +20,7 @@ import type {
 import * as ops from "../ops.js";
 import type { EdgeRow } from "../protocols.js";
 import { DefaultResolver, duplicateEntities } from "../resolution.js";
-import { canonicalEntityType, canonicalRelationType, relationIndex } from "../schema.js";
+import { canonicalEntityType, canonicalRelationType, relationIndex, relationTypeForms } from "../schema.js";
 import {
   checkOptions,
   keysOf,
@@ -223,7 +223,7 @@ export class Maintenance extends Resource {
     const typeKey = (etype: string): string => ops.entityTypeKey(etype, (type) => canonicalEntityType(type, schema));
     const entityTypes = narrowed ? new Set((types ?? []).map(typeKey)) : null;
     const relationTypes = narrowed
-      ? new Set((relTypes ?? []).map((type) => normalizeRelType(canonicalRelationType(type, schema))))
+      ? new Set((relTypes ?? []).flatMap((type) => [...relationTypeForms(type, schema)]))
       : null;
     const matches = (
       relevance: number | null,

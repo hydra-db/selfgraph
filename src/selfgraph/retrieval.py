@@ -33,7 +33,7 @@ from ._serde import (
 from ._unicode import WORD_CLASS, LazyPattern, casefold
 from .errors import NotFoundError, ValidationError
 from .extraction.chunking import count_tokens
-from .ids import _word_runs, content_hash, embedding_key, normalize_rel_type, normalize_text, profile_id
+from .ids import _word_runs, content_hash, embedding_key, normalize_text, profile_id
 from .models import (
     AnswerabilityReport,
     ContextData,
@@ -59,7 +59,7 @@ from .models import (
     Subgraph,
     TermCoverage,
 )
-from .schema import canonical_entity_type, canonical_relation_type, contradiction_caps
+from .schema import canonical_entity_type, contradiction_caps, relation_type_forms
 from .terms import definition_index, expand_tokens, grounded_terms, schema_forms, spells, stem
 
 _log = logging.getLogger("selfgraph")
@@ -2029,7 +2029,7 @@ def followed(direction: object, types: list[str] | None, schema: Schema | None) 
 
     @param direction (object): "out", "in", or "both".
     @param types (list[str] | None): the relation types to follow, or None for every type.
-    @param schema (Schema | None): the active schema; a relation type alias follows its type.
+    @param schema (Schema | None): the active schema; a type or alias follows its type and every alias of it.
     @return (frozenset[str] | None): the normalized relation types, or None for every type.
     """
     if direction not in DIRECTIONS:
@@ -2039,7 +2039,7 @@ def followed(direction: object, types: list[str] | None, schema: Schema | None) 
     _ops._require_list("types", types)
     if not types:
         raise ValidationError("types must name at least one relation type", field="types")
-    return frozenset(normalize_rel_type(canonical_relation_type(t, schema)) for t in types)
+    return frozenset(form for t in types for form in relation_type_forms(t, schema))
 
 
 def _steps(relations: list[Relation], node: str, direction: str, types: frozenset[str] | None):
