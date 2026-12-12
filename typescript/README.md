@@ -27,6 +27,16 @@ npm install @hydradb/selfgraph ai @ai-sdk/anthropic   # plus LLM extraction (any
 
 Node 20 or newer, ESM and CommonJS. SQLite, the embedded store, uses the built-in `node:sqlite` and needs Node 22.13 or newer with no extra package; an older Node raises `missing_package` for it, so use Kuzu there with `--store kuzu` (or `SELFGRAPH_STORE=kuzu`). Other optional packages (FalkorDB, js-tiktoken, the MCP SDK) and the provider list are in [TypeScript](https://github.com/hydra-db/selfgraph/blob/main/docs/typescript.md#install).
 
+Each store needs this package next to `@hydradb/selfgraph`:
+
+| Store | Package to install |
+|-------|--------------------|
+| `SQLiteStore` | none; needs Node 22.13 or newer |
+| `HydraDBStore` (the default), `Neo4jStore`, `CypherStore` (Memgraph) | none; `neo4j-driver` is a dependency |
+| `KuzuStore` | `kuzu` |
+| `FalkorDBStore` | `falkordb` |
+| `PgHydraDBStore` | `pg` |
+
 ## Quickstart
 
 The examples use top-level `await`, so run them as an ES module: set `"type": "module"` in `package.json` or name the file `.mts`.

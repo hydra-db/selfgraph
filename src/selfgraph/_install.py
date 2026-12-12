@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ValidationError, mask_uri
-from .runtime import GraphSettings, _switch, _tool_profile, parse_json, store_kind
+from .runtime import SETTING_KEYS, GraphSettings, _switch, _tool_profile, parse_json, store_kind
 
 __all__ = [
     "AGENTS",
@@ -115,6 +115,8 @@ class Change:
     store: str | None = None
     private: bool = False
     secret: bool = False
+    settings: Mapping[str, str] | None = None
+    cwd: str | None = None
     kept: tuple[str, ...] = ()
 
 
@@ -287,6 +289,59 @@ def _entry_store(text: str, key: str | None) -> str:
     return store_kind(
         GraphSettings(store=settings.get("SELFGRAPH_STORE") or None, uri=settings.get("SELFGRAPH_URI") or None)
     )
+
+
+_ARG_SETTINGS = ("store", "uri", "database", "namespace")
+
+
+def entry_settings(text: str, key: str | None) -> dict[str, str]:
+    """The settings the entry's server starts with: its SELFGRAPH_* env, then the connection flags in its args.
+
+    @param text (str): the config text.
+    @param key (str | None): the object that holds the servers, or None for a TOML file.
+    @return (dict[str, str]): each setting key, such as uri, and its value.
+    """
+    names = {f"SELFGRAPH_{k.upper()}": k for k in SETTING_KEYS}
+    found = {names[n]: v for n, v in _entry_env(text, key).items() if n in names}
+    args = _entry_args(text, key)
+    for i, arg in enumerate(args):
+        name, sep, value = arg.partition("=")
+        setting = name[2:].replace("-", "_") if name.startswith("--") else ""
+        if setting == "read_only" and not sep:
+            found["read_only"] = "1"
+        elif setting in _ARG_SETTINGS:
+            found[setting] = value if sep else (args[i + 1] if i + 1 < len(args) else "")
+    return found
+
+
+def entry_value(text: str, key: str | None, name: str) -> Any:
+    """Read one top-level key of the selfgraph entry, such as cwd or enabled.
+
+    @param text (str): the config text.
+    @param key (str | None): the object that holds the servers, or None for a TOML file.
+    @param name (str): the key.
+    @return (Any): the value, a TOML string or boolean decoded, or None when the entry does not set it.
+    """
+    if key is not None:
+        data = parse_json(text)
+        servers = data.get(key) if isinstance(data, dict) else None
+        entry = servers.get(_SERVER) if isinstance(servers, dict) else None
+        return entry.get(name) if isinstance(entry, dict) else None
+    lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
+    headers, _ = _toml_layout(lines, "")
+    for index, (first, parts) in enumerate(headers):
+        if parts != list(_TOML_TABLE):
+            continue
+        for line in lines[first + 1 : headers[index + 1][0] if index + 1 < len(headers) else len(lines)]:
+            found = _toml_key(line, 0)
+            if not found or found[0] != [name]:
+                continue
+            value = _TOML_STRING.match(line, found[1])
+            if value:
+                return _toml_text(value[1])
+            flag = re.match(r"[ \t]*=[ \t]*(true|false)\b", line[found[1] :])
+            return None if flag is None else flag[1] == "true"
+    return None
 
 
 def _entry_env(text: str, key: str | None) -> dict[str, str]:
@@ -1020,6 +1075,8 @@ def plan_install(
             drop = not path.is_symlink()
             files = None
             store = None
+            server: dict[str, str] | None = None
+            where = None
             kept: tuple[str, ...] = ()
             if rel == notes:
                 block = None if remove else f"{_NOTES_START}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
@@ -1041,6 +1098,10 @@ def plan_install(
                 if entry is not None and new is not None:
                     store = _entry_store(new, agent.key)
                     memory = _entry_memory(new, agent.key)
+                    off = entry_value(new, agent.key, "disabled") is True or entry_value(new, agent.key, "envFile")
+                    if not off and entry_value(new, agent.key, "enabled") is not False:
+                        server, where = entry_settings(new, agent.key), entry_value(new, agent.key, "cwd")
+                        where = where if isinstance(where, str) and where else None
             elif remove:
                 new = old if path.parent.is_symlink() else None
                 files = {}
@@ -1056,7 +1117,9 @@ def plan_install(
                 )
                 private = scope == "user" and rel == agent.files[scope]
                 holds_secret = private and not remove and new is not None and _holds_secret(new, agent.key)
-                changes.append(Change(name, path, shown, new, changed, files, store, private, holds_secret, kept))
+                changes.append(
+                    Change(name, path, shown, new, changed, files, store, private, holds_secret, server, where, kept)
+                )
     return changes
 
 

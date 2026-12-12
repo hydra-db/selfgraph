@@ -1,21 +1,22 @@
 # Quickstart
 
 Build a graph, read an entity back, iterate a type, and retrieve context. This
-uses the embedded Kuzu backend, so there is no server to start and no LLM to
-configure.
+uses the embedded SQLite store, so there is no server to start, no
+extra to install, and no LLM to configure. Use Python 3.10 or newer, in a
+virtual environment ([install](install.md)).
 
 ```bash
-pip install "selfgraph[kuzu]"
+pip install selfgraph
 ```
 
 ```python
 import asyncio
 
-from selfgraph import KuzuStore, SelfGraph
+from selfgraph import SelfGraph, SQLiteStore
 
 
 async def main() -> None:
-    async with SelfGraph(store=KuzuStore("graph.kuzu")) as graph:
+    async with SelfGraph(store=SQLiteStore("graph.sqlite")) as graph:
         await graph.insert.facts({
             "entities": [
                 {"type": "Person", "name": "Jane Doe"},
@@ -56,9 +57,9 @@ These entities derive the ids `person:jane-doe` and `company:acme` from their
 `SyncSelfGraph` has the same API without `await`:
 
 ```python
-from selfgraph import KuzuStore, SyncSelfGraph
+from selfgraph import SQLiteStore, SyncSelfGraph
 
-with SyncSelfGraph(store=KuzuStore(":memory:")) as graph:
+with SyncSelfGraph(store=SQLiteStore(":memory:")) as graph:
     graph.entities.create("Acme", "Company")
 ```
 
@@ -75,12 +76,17 @@ project, and with `SELFGRAPH_START_LOCAL=1` starts it with `graph-node` from
 `PATH` or with Docker ([the local HydraDB node](backends.md#the-local-hydradb-node)). Run one yourself
 when you want a node shared by several projects or a build from source.
 
-Use HydraDB 0.5.0 or newer. Follow [Run a local node](https://github.com/hydra-db/hydradb/blob/v0.5.0/README.md#run-a-local-node)
-in the HydraDB repository to configure local storage and the token file, then
-start `cargo run --locked --features server-runtime --bin graph-node`.
-The example listens on Bolt at `127.0.0.1:7687`.
+Use HydraDB 0.5.0 or newer. The fastest way is the published Docker image: one
+`docker run` command, with no Rust toolchain. Follow
+[Run with Docker](https://github.com/hydra-db/hydradb/blob/main/README.md#run-with-docker)
+in the HydraDB repository. On Linux, do its `chown` step too, or the node exits
+with `Permission denied`. To build from source instead, follow
+[Run a local node](https://github.com/hydra-db/hydradb/blob/v0.5.0/README.md#run-a-local-node)
+to configure local storage and the token file, then start
+`cargo run --locked --features server-runtime --bin graph-node`.
+Both listen on Bolt at `127.0.0.1:7687` and keep the token in `.hydradb/auth-token`.
 
-In a second shell in the HydraDB checkout, export the token and connection settings.
+In a second shell, in the folder that holds `.hydradb/`, export the token and connection settings.
 
 ```bash
 export SELFGRAPH_STORE=hydradb

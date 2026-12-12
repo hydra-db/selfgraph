@@ -186,8 +186,10 @@ that this user may not write, such as a read-only config file or skill folder, w
 `--dry-run` reports it the same way. In Python, a server that could not
 start fails with code `missing_package` and exit code 1 before any file is
 written: the Python that runs it lacks `mcp`, or the package its store needs,
-such as `kuzu`. The message names the command that installs them. File locations and the credential
-rule are in [MCP quick setup](mcp.md#quick-setup).
+such as `kuzu`. The message names the command that installs them. When the embedded store an entry
+resolves to does not open or cannot be read, install fails with the store's own code, such as
+`store_unreachable` or `store_migration_required`, before any file is written. File locations, this
+store check, and the credential rule are in [MCP quick setup](mcp.md#quick-setup).
 
 ### `retrieve`
 

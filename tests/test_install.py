@@ -2,16 +2,18 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from selfgraph import _install
-from selfgraph.cli import main
-from selfgraph.errors import ExtractionError, ValidationError, setting_hint
+from selfgraph import SelfGraph, _install
+from selfgraph.cli import check_server_store, main
+from selfgraph.errors import ExtractionError, StoreError, ValidationError, setting_hint
 from selfgraph.runtime import SETTING_KEYS
+from selfgraph.runtime import _default_store_path as default_store_path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = (ROOT / ("skill/SKILL.md" if (ROOT / "skill/SKILL.md").is_file() else "SKILL.md")).read_text(encoding="utf-8")
@@ -440,6 +442,7 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setattr("selfgraph.cli.server_command", lambda: ("selfgraph", ["mcp"]))
     monkeypatch.setattr("selfgraph.cli.missing_store_package", lambda store: None)
     monkeypatch.setattr("selfgraph.cli.missing_server_packages", lambda stores: None)
+    monkeypatch.setattr("selfgraph.cli.check_server_store", lambda settings, cwd=None: None)
     return project, home
 
 
@@ -511,6 +514,197 @@ def test_fails_when_a_server_package_is_missing(capsys, dirs, monkeypatch, argv,
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None)
     assert install(capsys, "cursor", "codex", "--remove")[0] == 0
     assert not (project / ".cursor/mcp.json").exists()
+
+
+def _block_the_store_path(project, home):
+    (project / "blocked").write_text("")
+    return ("--store", "sqlite", "--uri", "blocked/graph.sqlite"), 1, "store_unreachable", (project / "blocked").unlink
+
+
+def _leave_an_old_kuzu_graph(project, home):
+    kuzu = Path(default_store_path("kuzu"))
+    kuzu.parent.mkdir(parents=True)
+    kuzu.write_text("")
+    return (), 2, "store_migration_required", kuzu.unlink
+
+
+@pytest.mark.parametrize("arrange", [_block_the_store_path, _leave_an_old_kuzu_graph])
+def test_install_writes_nothing_and_fails_when_the_server_cannot_open_its_store(capsys, dirs, monkeypatch, arrange):
+    project, home = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    argv, exit_code, code_name, fix = arrange(project, home)
+    before = snapshot(project, home)
+    code, out, err = install(capsys, "claude", *argv)
+    assert (code, out) == (exit_code, [])
+    assert err[0].startswith(
+        f"error[{code_name}]: nothing was installed: the MCP server cannot open its "
+        f"{'sqlite' if argv else 'kuzu'} store: "
+    )
+    assert snapshot(project, home) == before
+    fix()
+    code, out, err = install(capsys, "claude", *argv)
+    assert (code, out[-1], err) == (0, "Restart or reload the agent to pick up the change.", [])
+    assert (project / ".mcp.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "env", [{"SELFGRAPH_STORE": "kuzu"}, {"SELFGRAPH_STORE": "hydradb", "SELFGRAPH_URI": "bolt://127.0.0.1:1"}]
+)
+def test_install_checks_the_store_the_server_inherits_from_the_environment(capsys, dirs, monkeypatch, env):
+    project, home = dirs
+    if env["SELFGRAPH_STORE"] == "kuzu":
+        pytest.importorskip("kuzu")
+    _leave_an_old_kuzu_graph(project, home)
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    code, out, err = install(capsys, "claude")
+    assert (code, out[-1:]) == (0, ["Restart or reload the agent to pick up the change."]), err
+    assert not Path(default_store_path("sqlite")).exists()
+
+
+def _entry(**fields):
+    return json.dumps(
+        {"mcpServers": {"selfgraph": {"type": "stdio", "command": "selfgraph", "args": ["mcp"], **fields}}}
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"env": {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": "blocked/graph.sqlite"}},
+        {"cwd": "sub", "env": {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": "blocked/graph.sqlite"}},
+    ],
+)
+def test_install_checks_the_store_each_kept_entry_resolves_to(capsys, dirs, monkeypatch, fields):
+    project, home = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    (project / "sub").mkdir()
+    (project / ("sub" if "cwd" in fields else "") / "blocked").write_text("")
+    (project / ".cursor").mkdir()
+    (project / ".cursor/mcp.json").write_text(_entry(**fields))
+    before = snapshot(project)
+    code, out, err = install(capsys, "claude", "cursor", "--namespace", "team")
+    assert (code, out) == (1, [])
+    assert err[0].startswith("error[store_unreachable]: nothing was installed: the MCP server cannot open its sqlite")
+    assert snapshot(project) == before
+
+
+def test_install_keeps_the_code_of_an_error_the_store_raises_on_read(capsys, dirs, monkeypatch):
+    async def refused(self):
+        raise StoreError("stored document 'x' in namespace 'default' is malformed", code="invalid_stored_data")
+
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    monkeypatch.setattr(SelfGraph, "namespaces", refused)
+    code, out, err = install(capsys, "claude", "--store", "sqlite")
+    assert (code, out) == (1, [])
+    assert err[0] == (
+        "error[invalid_stored_data]: nothing was installed: the MCP server cannot open its sqlite store: "
+        "stored document 'x' in namespace 'default' is malformed"
+    )
+
+
+@pytest.mark.parametrize(
+    "env,code_name",
+    [
+        ({"SELFGRAPH_STORE": "sqltie"}, "invalid_setting"),
+        ({"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "graph.sqlite"}, "invalid_setting"),
+        (
+            {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": "graph.sqlite", "SELFGRAPH_READ_ONLY": "maybe"},
+            "invalid_setting",
+        ),
+    ],
+)
+def test_install_rejects_a_kept_entry_whose_settings_the_server_rejects(capsys, dirs, monkeypatch, env, code_name):
+    project, _ = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    (project / "graph.sqlite").write_bytes(b"")
+    (project / ".cursor").mkdir()
+    (project / ".cursor/mcp.json").write_text(_entry(env=env))
+    before = snapshot(project)
+    code, out, err = install(capsys, "cursor")
+    assert (code != 0, out) == (True, [])
+    assert err[0].startswith(f"error[{code_name}]: nothing was installed: the MCP server cannot open its ")
+    assert snapshot(project) == before
+
+
+def test_install_creates_the_store_in_an_empty_placeholder_file(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    (project / "graph.sqlite").write_bytes(b"")
+    code, out, err = install(capsys, "claude", "--store", "sqlite", "--uri", "graph.sqlite")
+    assert (code, out[-1], err) == (0, "Restart or reload the agent to pick up the change.", [])
+    assert (project / "graph.sqlite").stat().st_size > 0
+
+
+def test_install_opens_an_existing_store_file_read_only(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    other = project / "other.db"
+    with sqlite3.connect(other) as db:
+        db.execute("create table notes (body text)")
+    db.close()
+    before = other.read_bytes()
+    code, out, err = install(capsys, "claude", "--store", "sqlite", "--uri", "other.db")
+    assert (code, out) == (1, [])
+    assert err[0].startswith("error[")
+    assert other.read_bytes() == before
+    assert sorted(p.name for p in project.iterdir()) == ["other.db"]
+
+
+@pytest.mark.parametrize(
+    "rel,text",
+    [
+        (
+            ".codex/config.toml",
+            '[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\ncwd = "/gone"\nenabled = false\n',
+        ),
+        (".cursor/mcp.json", _entry(cwd="/gone", disabled=True)),
+        (".cursor/mcp.json", _entry(env={"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "bolt://127.0.0.1:1"})),
+        (".cursor/mcp.json", _entry(env={"SELFGRAPH_STORE": "postgres"})),
+        (".cursor/mcp.json", _entry(env={"SELFGRAPH_URI": "graph.sqlite"})),
+        (
+            ".vscode/mcp.json",
+            json.dumps({"servers": {"selfgraph": {"command": "x", "envFile": ".env", "cwd": "/gone"}}}),
+        ),
+        (
+            ".cursor/mcp.json",
+            _entry(env={"SELFGRAPH_STORE": "postgres", "SELFGRAPH_URI": "${PG_URI}", "SELFGRAPH_DATABASE": "work"}),
+        ),
+        (".cursor/mcp.json", _entry(env={"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": "${HOME}/blocked/g.sqlite"})),
+        (
+            ".cursor/mcp.json",
+            _entry(
+                env={
+                    "SELFGRAPH_LLM_PROVIDER": "openai",
+                    "SELFGRAPH_LLM_MODEL": "gpt-4o-mini",
+                    "SELFGRAPH_LLM_API_KEY_ENV": "TEAM_LLM_KEY",
+                    "TEAM_LLM_KEY": "entry-only",
+                }
+            ),
+        ),
+    ],
+)
+def test_install_skips_entries_it_cannot_or_should_not_open(capsys, dirs, monkeypatch, rel, text):
+    project, _ = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    monkeypatch.delenv("TEAM_LLM_KEY", raising=False)
+    (project / rel).parent.mkdir()
+    (project / rel).write_text(text)
+    agent = rel.split("/")[0][1:]
+    code, out, err = install(capsys, "claude", agent)
+    assert (code, out[-1]) == (0, "Restart or reload the agent to pick up the change.")
+    assert not (project / "${HOME}").exists()
+
+
+def test_install_passes_a_store_another_process_holds(capsys, dirs, monkeypatch):
+    def locked(settings):
+        raise StoreError("another process has this Kuzu database open", code="store_locked")
+
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    monkeypatch.setattr("selfgraph.cli.build_graph", locked)
+    code, out, err = install(capsys, "claude", "--store", "kuzu", "--uri", "graph.kuzu")
+    assert (code, out[-1], err) == (0, "Restart or reload the agent to pick up the change.", [])
 
 
 def test_llm_enable_warns_when_its_store_package_is_missing(capsys, dirs, monkeypatch):

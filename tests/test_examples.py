@@ -12,7 +12,7 @@ KUZU_EXAMPLES = sorted(p for p in (ROOT / "examples").glob("*.py") if "KuzuStore
 QUICKSTART_BLOCKS = [
     b
     for b in re.findall(r"```python\n(.*?)```", (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8"), re.S)
-    if "KuzuStore(" in b
+    if "SQLiteStore(" in b
 ]
 
 
@@ -42,8 +42,7 @@ def test_kuzu_examples_run_twice_in_one_directory(tmp_path):
         assert second.stdout == first.stdout, path.name
 
 
-def test_quickstart_doc_kuzu_snippets_run_in_order_twice(tmp_path):
-    pytest.importorskip("kuzu")
+def test_quickstart_doc_sqlite_snippets_run_in_order_twice(tmp_path):
     assert len(QUICKSTART_BLOCKS) >= 2
     for i, block in enumerate(QUICKSTART_BLOCKS):
         (tmp_path / f"snippet_{i}.py").write_text(block, encoding="utf-8")

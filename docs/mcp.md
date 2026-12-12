@@ -113,7 +113,27 @@ install (`-I` on Python 3.10). The flag keeps the working folder off the import
 path, so a `selfgraph/` folder in the project the agent opens cannot run in its
 place. When that Python does not have `mcp` or the package the entry's store
 needs, such as `kuzu`, it fails with code `missing_package` before writing any
-file, and names the command that installs them. The TypeScript command writes
+file, and names the command that installs them. It then opens the embedded
+SQLite or Kuzu store that each planned entry resolves to, from the settings in
+its `env` and its `cwd`. A store setting the entry leaves
+unset comes from `SELFGRAPH_STORE`, `SELFGRAPH_URI`, `SELFGRAPH_DATABASE`, or
+`SELFGRAPH_READ_ONLY` in your shell, as the server inherits them from the agent.
+It reads the store once, as the [readiness](trust.md#readiness)
+check does. An existing file opens read-only, so the check never changes it; a
+missing one is created, as the server would create it. When a store does not
+open or cannot be read, install fails with the store's own code, such as
+`store_unreachable` or `store_migration_required`, writes no file, and does not
+tell you to restart the agent. An empty graph passes, and so does a Kuzu file
+that another process, such as the running server, holds. Server stores (Neo4j,
+Memgraph, FalkorDB, HydraDB, Postgres) are not opened: they need a credential
+from the agent's environment and may start later; run `selfgraph readiness` for
+them. Their settings are still validated without a connection, so an unknown
+store name or a file path given as a server URI fails with `invalid_setting`. An
+entry whose store settings hold a `${VAR}` reference, which the agent expands
+when it starts the server, that loads an `envFile`, that sets a URI with no
+store, or that leaves a server URI or Postgres database to the agent's
+environment, is not checked. A disabled entry (`enabled = false` in Codex, `"disabled": true` in JSON),
+`--dry-run`, and `--remove` skip the check. The TypeScript command writes
 the `npx` command below, with `--prefix /` so npx never runs a
 `@hydradb/selfgraph` found in the project's `node_modules`. npx still puts the
 project's `node_modules/.bin` on PATH, so a `node` or `sh` committed there runs

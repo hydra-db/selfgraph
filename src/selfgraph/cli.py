@@ -11,7 +11,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import AsyncIterator, Callable, Collection, Iterator
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
 from operator import attrgetter
 from pathlib import Path
 from typing import Any, NoReturn, get_args
@@ -42,6 +42,7 @@ from .errors import (
     WARNING_HINTS,
     NotFoundError,
     SelfGraphError,
+    StoreError,
     ValidationError,
     internal_error,
     redact_uris,
@@ -62,6 +63,8 @@ from .runtime import (
     SYNC_GLOBS,
     FolderScan,
     GraphSettings,
+    _default_store_path,
+    _legacy_file,
     bind_params,
     build_graph,
     check_settings,
@@ -2194,12 +2197,108 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
         raise ValidationError(missing, code="missing_package")
+    if not args.remove and not args.dry_run:
+        inherited = {k: v for k in _INHERITED_KEYS if (v := os.environ.get(f"SELFGRAPH_{k.upper()}")) is not None}
+        for server, cwd in dict.fromkeys(
+            (tuple(sorted(c.settings.items())), c.cwd) for c in changes if c.settings is not None
+        ):
+            check_server_store(server_settings({**inherited, **dict(server)}), cwd)
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
     if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
     return 0
+
+
+_CHECKED_STORES = ("sqlite", "kuzu")
+_INHERITED_KEYS = ("store", "uri", "database", "read_only")
+
+
+def server_settings(entry: Mapping[str, str]) -> GraphSettings:
+    """The store settings an installed server starts with: no credential and no LLM.
+
+    @param entry (Mapping[str, str]): the entry's settings, from its env and args, over the store settings the server
+        inherits from the shell through the agent. SELFGRAPH_AUTH is never inherited here, so no credential is sent.
+    @return (GraphSettings): the store, uri, database, namespace, and read_only settings, with every other one unset.
+    """
+    namespace = entry.get("namespace")
+    return GraphSettings(
+        store=entry.get("store"),
+        uri=entry.get("uri"),
+        database=entry.get("database"),
+        namespace="default" if namespace is None else namespace,
+        read_only=entry.get("read_only"),
+    )
+
+
+def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
+    """Open the embedded store an installed MCP server will use and read it once, so install fails before writing.
+
+    Only SQLite and Kuzu files are opened: they need no credential, and a server store may start later, so a server
+    store's settings are only validated. An existing file opens read-only, so the check never changes it; a missing one
+    is created, as the server would. A setting with a ${VAR} reference, which the agent expands at launch, a URI with
+    no store named, or a server URI or database the entry leaves to the agent's environment, skips the check. With no
+    store and no URI the server opens this project's local HydraDB node, which is not opened here either, unless an
+    older SQLite or Kuzu file not yet migrated holds the graph: that file is checked as the server opens or refuses it.
+
+    @param settings (GraphSettings): the store settings the server entry resolves to.
+    @param cwd (Any): the working folder the entry sets, against which the server resolves its store.
+    @return (None): nothing; raises StoreError with the cause's code when the store does not open or cannot be read. A
+        store another process holds, such as the server install set up before, passes.
+    """
+    kind = store_kind(settings)
+    values = (settings.store, settings.uri, settings.database, settings.namespace, settings.read_only)
+    server = kind in STORES and kind not in _CHECKED_STORES
+    default = settings.store is None and settings.uri is None
+    omitted = (settings.store is None and settings.uri is not None) or (
+        server and not default and (settings.uri is None or (kind == "postgres" and settings.database is None))
+    )
+    if omitted or any("${" in str(v) for v in values if v is not None):
+        return
+    head = f"nothing was installed: the MCP server cannot open its {kind} store"
+    try:
+        settings = check_settings(settings)
+    except SelfGraphError as exc:
+        raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
+    if server and not default:
+        return
+    here = os.getcwd()
+    if cwd is not None:
+        try:
+            os.chdir(Path(os.path.expanduser(str(cwd))))
+        except OSError as exc:
+            raise StoreError(f"{head}: its cwd {cwd!r} is not a folder", code="store_unreachable", field="cwd") from exc
+    try:
+        if default:
+            legacy = _legacy_file(settings)
+            if legacy is None:
+                return
+            kind = legacy
+            head = f"nothing was installed: the MCP server cannot open its {kind} store"
+        path = os.path.expanduser(settings.uri or _default_store_path(kind))
+        if path != ":memory:" and os.path.exists(path) and (os.path.isdir(path) or os.path.getsize(path) > 0):
+            settings = dataclasses.replace(settings, read_only=True)
+        asyncio.run(_open_and_read(settings))
+    except SelfGraphError as exc:
+        if exc.code == "store_locked":
+            return
+        raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
+    finally:
+        os.chdir(here)
+
+
+async def _open_and_read(settings: GraphSettings) -> None:
+    """Open the graph the settings describe, read its namespaces once as readiness does, and close it.
+
+    @param settings (GraphSettings): the server's store settings.
+    @return (None): nothing; a store error propagates with its code.
+    """
+    graph = build_graph(settings)
+    try:
+        await graph.namespaces()
+    finally:
+        await graph.close()
 
 
 def _warn_missing_store_packages(changes: list[Change]) -> None:
