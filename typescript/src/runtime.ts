@@ -8,6 +8,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -643,6 +644,33 @@ export function parseJson(text: string, where: string, field?: string): unknown 
   return value;
 }
 
+const STDIN_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * Read stdin to its end, waiting while a pipe or terminal has no data yet.
+ *
+ * @return (Buffer): every byte read.
+ */
+function readStdin(): Buffer {
+  const chunks: Buffer[] = [];
+  const chunk = Buffer.alloc(1 << 16);
+  for (;;) {
+    let size: number;
+    try {
+      size = readSync(0, chunk, 0, chunk.length, null);
+    } catch (exc) {
+      const code = (exc as NodeJS.ErrnoException).code;
+      if (code === "EOF") break;
+      if (code !== "EAGAIN") throw exc;
+      Atomics.wait(STDIN_WAIT, 0, 0, 10);
+      continue;
+    }
+    if (size === 0) break;
+    chunks.push(Buffer.from(chunk.subarray(0, size)));
+  }
+  return Buffer.concat(chunks);
+}
+
 /**
  * Read a UTF-8 text file, or stdin when the path is "-".
  *
@@ -651,8 +679,7 @@ export function parseJson(text: string, where: string, field?: string): unknown 
  */
 export function readText(path: string): string {
   try {
-    const input = path === "-" ? 0 : path;
-    const bytes = readFileSync(input);
+    const bytes = path === "-" ? readStdin() : readFileSync(path);
     const text = bytes.toString("utf8");
     if (text.includes("\uFFFD") && !bytes.equals(Buffer.from(text, "utf8"))) {
       throw new ValidationError(`cannot read ${pyRepr(path)}: not valid UTF-8; save the file as UTF-8 and try again`, {

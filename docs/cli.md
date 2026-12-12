@@ -98,6 +98,9 @@ Other `SELFGRAPH_*` names, and the key variable named by
 
 ## Commands
 
+A `-` file argument reads stdin to its end, so a pipe from a slow writer
+such as `curl URL | selfgraph insert facts -` gets the whole input.
+
 | Command | Does |
 |---------|------|
 | `init` | Checks the connection, creates the store's indexes or constraints where the backend has them, and prints the store and namespace in use. |
