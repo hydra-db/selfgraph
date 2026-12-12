@@ -191,12 +191,12 @@ class _Parser(argparse.ArgumentParser):
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Make the parser read a flag-like value the same way on every Python version and in the TypeScript CLI.
+        """Make the parser read flags and flag-like values the same way on every Python version and in TypeScript.
 
         @param args (Any): the ArgumentParser arguments.
         @param kwargs (Any): the ArgumentParser keyword arguments.
         """
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs, allow_abbrev=False)
         self._negative_number_matcher = _NEGATIVE_NUMBER
 
     def error(self, message: str) -> NoReturn:
