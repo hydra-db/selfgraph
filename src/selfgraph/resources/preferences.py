@@ -68,7 +68,13 @@ class Preferences(Resource):
         log_schema_warnings(found)
         return pref
 
-    async def get(self, id: str) -> Preference | None:
+    async def get(self, id: str, **options: Unpack[_NoOptions]) -> Preference | None:
+        """Look up the current version of a preference by its id.
+
+        @param id (str): the preference id.
+        @return (Preference | None): the current version, or None when there is none.
+        """
+        check_options("preferences.get", options, [])
         _ops._validate_own_id("preference", id)
         return await _ops.get_preference(await self._c._reader(), self._c.namespace, id, await self._c._read_at())
 
@@ -178,6 +184,12 @@ class Preferences(Resource):
             clear=clear,
         )
 
-    async def delete(self, id: str) -> DeleteResult:
+    async def delete(self, id: str, **options: Unpack[_NoOptions]) -> DeleteResult:
+        """Delete a preference and every version of it.
+
+        @param id (str): the preference id.
+        @return (DeleteResult): the count of preference versions removed; raises NotFoundError when the id is unknown.
+        """
+        check_options("preferences.delete", options, [])
         _ops._validate_own_id("preference", id)
         return DeleteResult(**await self._c._write(_ops.delete_preference, id))

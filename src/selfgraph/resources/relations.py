@@ -76,7 +76,7 @@ class Relations(Resource):
             placeholders=placeholders,
         )
 
-    async def get(self, id: str) -> Relation | None:
+    async def get(self, id: str, **options: Unpack[_NoOptions]) -> Relation | None:
         """Fetch the current version of a relation.
 
         @param id (str): the relation id.
@@ -84,6 +84,7 @@ class Relations(Resource):
             it, or it is scheduled for later; versions and list(include_invalidated=True) still return a retired
             relation.
         """
+        check_options("relations.get", options, [])
         _ops._validate_own_id("relation", id)
         at = await self._c._read_at()
         return await _ops.get_relation_current(await self._c._reader(), self._c.namespace, id, at)
@@ -219,7 +220,7 @@ class Relations(Resource):
             caps=self._c._caps(),
         )
 
-    async def update_many(self, updates: list[Mapping[str, Any]]) -> list[Relation]:
+    async def update_many(self, updates: list[Mapping[str, Any]], **options: Unpack[_NoOptions]) -> list[Relation]:
         """Create a new version of many relations in one write, reading and writing them in batches, as update does.
 
         Every relation is read and every change checked before anything is written, so a missing relation or an
@@ -230,6 +231,7 @@ class Relations(Resource):
             (set_properties, remove_properties, event_time, evidence).
         @return (list[Relation]): the new versions, in the order given.
         """
+        check_options("relations.updateMany", options, [])
         pairs = _ops._split_updates(updates)
         for rid, change in pairs:
             check_options("relations.updateMany", change, _ops._RELATION_UPDATE_FIELDS)
@@ -292,12 +294,13 @@ class Relations(Resource):
         _ops._validate_own_id("relation", id)
         return await self._c._write(_ops.certify_relation, id, by, now())
 
-    async def uncertify(self, id: str) -> Relation:
+    async def uncertify(self, id: str, **options: Unpack[_NoOptions]) -> Relation:
         """Remove certification and settle endpoint limits, including retries after a failed settlement.
 
         @param id (str): the relation id.
         @return (Relation): the stored version after removing certification and settling endpoint limits.
         """
+        check_options("relations.uncertify", options, [])
         _ops._validate_own_id("relation", id)
         await self._c._ensure_ready()
         mode, caps = self._c._contradiction_for(None, self._c._schema)
@@ -305,18 +308,19 @@ class Relations(Resource):
             _ops.certify_relation, id, None, now(), "supersede" if mode == "llm" else mode, caps
         )
 
-    async def delete(self, id: str) -> DeleteResult:
+    async def delete(self, id: str, **options: Unpack[_NoOptions]) -> DeleteResult:
         """Delete a relation, all its versions, and any decision trace that uses it as a step.
 
         @param id (str): the relation id.
         @return (DeleteResult): counts of relation versions and decisions removed, and relations restored, with a
             certified_deleted warning for each certified relation removed.
         """
+        check_options("relations.delete", options, [])
         _ops._validate_own_id("relation", id)
         await self._c._ensure_ready()
         return DeleteResult(**await self._c._write(_ops.delete_relation, id, self._c._caps()))
 
-    async def delete_many(self, ids: list[str]) -> DeleteResult:
+    async def delete_many(self, ids: list[str], **options: Unpack[_NoOptions]) -> DeleteResult:
         """Delete many relations in one write, with what delete removes for each, reading and deleting in batches.
 
         Ids that are not stored are skipped, so the counts say what was removed. Endpoints are settled once after
@@ -326,6 +330,7 @@ class Relations(Resource):
         @return (DeleteResult): counts of relation versions and decisions removed, and relations restored, with a
             certified_deleted warning for each certified relation removed.
         """
+        check_options("relations.deleteMany", options, [])
         _ops._require_list("ids", ids)
         for rid in ids:
             _ops._validate_own_id("relation", rid)

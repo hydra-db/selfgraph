@@ -649,6 +649,7 @@ class SelfGraph:
         *,
         timeout: float | None = None,
         max_rows: int | None = None,
+        **options: Unpack[_NoOptions],
     ) -> CypherResult:
         """Run one raw Cypher statement directly against the store, subject to size, nesting, time, and row limits.
 
@@ -674,6 +675,7 @@ class SelfGraph:
         if not query.strip():
             raise ValidationError("query cannot be empty")
         _ops._require_json_mapping("params", params, safe_ints=False)
+        check_options("run_cypher", options, ["timeout", "max_rows"])
         timeout = self._cypher_limits[0] if timeout is None else timeout
         max_rows = self._cypher_limits[1] if max_rows is None else max_rows
         check_run_limits(timeout, max_rows)
@@ -822,7 +824,9 @@ class SelfGraph:
             context_format=context_format,
         )
 
-    async def check_citations(self, answer: str, evidence: CitationEvidence) -> CitationReport:
+    async def check_citations(
+        self, answer: str, evidence: CitationEvidence, **options: Unpack[_NoOptions]
+    ) -> CitationReport:
         """Check an answer's [n] citations against numbered retrieve evidence, without an LLM.
 
         Args:
@@ -832,6 +836,7 @@ class SelfGraph:
         Returns:
             ok, unknown numbers, uncited sentences, and unsupported cited sentences.
         """
+        check_options("check_citations", options, [])
         return check_citations(answer, evidence)
 
     @traced_method("selfgraph.search", search_attributes)
@@ -850,6 +855,7 @@ class SelfGraph:
         valid_from: date | str | None = None,
         valid_to: date | str | None = None,
         valid_mode: Literal["overlaps", "starts"] = "overlaps",
+        **options: Unpack[_NoOptions],
     ) -> SearchResult:
         """Rank the entities and source passages that match a query, without walking the graph or building context.
         See also entities.find for identity lookup, retrieve for context, and check_answerable for coverage rather than
@@ -872,6 +878,11 @@ class SelfGraph:
             the hits as {kind, id, score, matched, entity or passage}, best first, ties by id, and
             the tiers that ran.
         """
+        check_options(
+            "search",
+            options,
+            ["types", "kinds", "k", "seeds", "rerank", "as_of", "known_at", "valid_from", "valid_to", "valid_mode"],
+        )
         if not isinstance(query, str):
             raise ValidationError(f"query must be a string, got {type_name(query)}")
         if not query.strip():
@@ -966,6 +977,7 @@ class SelfGraph:
         valid_from: date | str | None = None,
         valid_to: date | str | None = None,
         valid_mode: Literal["overlaps", "starts"] = "overlaps",
+        **options: Unpack[_NoOptions],
     ) -> NeighborsResult:
         """List the entities within depth hops of one entity, nearest first, with the relations walked to them.
         See also retrieve(entity_ids=) for budgeted context; this walks from a known entity with direction and relation
@@ -989,6 +1001,11 @@ class SelfGraph:
             the start, each entity reached with its distance, the relations walked, and
             whether limit cut the list; raises NotFoundError when the entity does not exist.
         """
+        check_options(
+            "neighbors",
+            options,
+            ["depth", "direction", "types", "limit", "as_of", "known_at", "valid_from", "valid_to", "valid_mode"],
+        )
         entity_id = canonical_entity_id(entity_id)
         require_hops("depth", depth)
         await self._ensure_ready()
@@ -1011,6 +1028,7 @@ class SelfGraph:
         types: list[str] | None = None,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
+        **options: Unpack[_NoOptions],
     ) -> PathResult:
         """Find one shortest path between two entities; among equal paths, the lowest ids at each step win.
 
@@ -1028,6 +1046,7 @@ class SelfGraph:
             the ends, found, and the steps, each a relation, the way it was walked, and the entity it
             reaches; found is false with no steps when no path fits. Raises NotFoundError when an end does not exist.
         """
+        check_options("find_path", options, ["max_depth", "direction", "types", "as_of", "known_at"])
         from_id, to_id = canonical_entity_id(from_id), canonical_entity_id(to_id)
         require_hops("max_depth", max_depth)
         await self._ensure_ready()
@@ -1044,6 +1063,7 @@ class SelfGraph:
         entity: str | None = None,
         cursor: str | None = None,
         limit: int | None = None,
+        **options: Unpack[_NoOptions],
     ) -> GraphDiff:
         """List the history stored in the known-time window (since, until], defaulting until to now.
 
@@ -1056,6 +1076,7 @@ class SelfGraph:
         @return (GraphDiff): the change lists per kind: entities, relations, certifications, deletes, and history,
             with next_cursor set when a later page holds more.
         """
+        check_options("diff", options, ["entity", "cursor", "limit"])
         at = now()
         start = _ops.parse_time(since, "since", at)
         end = _ops.parse_time(until, "until", at)
@@ -1106,7 +1127,9 @@ class SelfGraph:
         return Readiness(ready=counts["entities"] > 0, reachable=True, counts=counts, lint=lint, **fields)
 
     @_store_call
-    async def suggest_schema(self, *, extend: bool = False, min_count: int = 1) -> Schema:
+    async def suggest_schema(
+        self, *, extend: bool = False, min_count: int = 1, **options: Unpack[_NoOptions]
+    ) -> Schema:
         """Suggest a schema from what the namespace stores, reading every entity and current relation a page at a time.
 
         Each entity type gets its property names, each typed integer, float, boolean, datetime, string, or json as
@@ -1118,6 +1141,7 @@ class SelfGraph:
         @param min_count (int): the fewest entities, relations, or values a type or property needs, at least 1.
         @return (Schema): the suggested schema, every list in name order.
         """
+        check_options("suggest_schema", options, ["extend", "min_count"])
         _ops._require_bool("extend", extend)
         _ops._require_int("min_count", min_count)
         if min_count < 1:
@@ -1196,7 +1220,7 @@ class SelfGraph:
         return await snapshot_rows(await self._reader(), self.namespace)
 
     @_store_call
-    async def import_snapshot(self, rows: list[dict[str, Any]]) -> dict[str, int]:
+    async def import_snapshot(self, rows: list[dict[str, Any]], **options: Unpack[_NoOptions]) -> dict[str, int]:
         """Restore an export_snapshot into this graph's namespace, which must hold no data.
 
         Rows are written as stored, with their ids, versions, and timestamps; nothing is extracted, merged, or
@@ -1206,6 +1230,7 @@ class SelfGraph:
         @param rows (list[dict[str, Any]]): the rows export_snapshot returned.
         @return (dict[str, int]): the nodes and edges written.
         """
+        check_options("import_snapshot", options, [])
         checked = check_snapshot(rows)
         written = await self._in_tx(lambda tx: restore_rows(tx, self.namespace, checked))
         if self._schema is None:

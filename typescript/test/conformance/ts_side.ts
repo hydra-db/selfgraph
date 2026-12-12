@@ -3732,6 +3732,15 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
       throw kuzuError(new Error("a\tb  c\x85d\u202ee"), "Kuzu query failed");
     }),
     entity_missing_near: await errorOf(() => graph.entities.delete("person:jane-do")),
+    unknown_options: [
+      await errorOf(() => graph.search("x", { kind: ["entity"] } as never)),
+      await errorOf(() => graph.neighbors("person:jane-doe", { dept: 2 } as never)),
+      await errorOf(() => graph.findPath("person:jane-doe", "company:acme", { depth: 2 } as never)),
+      await errorOf(() => graph.diff("2020-01-01", null, { entty: "person:jane-doe" } as never)),
+      await errorOf(() => graph.runCypher("RETURN 1", null, { timeot: 1 } as never)),
+      await errorOf(() => graph.suggestSchema({ min: 2 } as never)),
+      await errorOf(() => graph.code.impact("person:jane-doe", { dept: 2 } as never)),
+    ],
   };
 }
 

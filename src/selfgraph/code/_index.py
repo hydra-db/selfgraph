@@ -9,6 +9,8 @@ from datetime import date
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
+from typing_extensions import Unpack
+
 from .. import _ops
 from .._serde import L_ENTITY, L_SOURCE_VERSION, decode_entity, now
 from .._tracing import code_index_attributes, traced_method
@@ -24,7 +26,9 @@ from ..models import (
     ImpactResult,
     InsertWarning,
     SourceDiff,
+    _NoOptions,
     as_input,
+    check_options,
     key_hint,
 )
 from ..retrieval import followed
@@ -156,6 +160,7 @@ class Code:
         limits: CodeLimits | Mapping[str, Any] | None = None,
         remove_missing: bool = True,
         ref: str | None = None,
+        **options: Unpack[_NoOptions],
     ) -> CodeIndexResult:
         """Index local directories or shallow remote repositories without executing them.
 
@@ -182,6 +187,7 @@ class Code:
         @param ref (str | None): the branch, tag or commit to fetch for remote roots.
         @return (CodeIndexResult): each file's status, the skipped files with reasons, the notices, and the warnings.
         """
+        check_options("code.index", options, ["ref", "languages", "ignore", "limits", "remove_missing"])
         if isinstance(roots, str | os.PathLike):
             roots = [roots]
         if not isinstance(roots, Sequence):
@@ -290,6 +296,7 @@ class Code:
         limit: int = 500,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
+        **options: Unpack[_NoOptions],
     ) -> ImpactResult:
         """Follow calls from a code entity transitively: what reaches it, or what it reaches, nearest first.
 
@@ -303,6 +310,7 @@ class Code:
         @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached
             it, and whether limit cut the list; raises NotFoundError when the entity does not exist.
         """
+        check_options("code.impact", options, ["direction", "types", "max_depth", "limit", "as_of", "known_at"])
         entity_id = canonical_entity_id(entity_id)
         if direction not in ("in", "out"):
             raise ValidationError(f"direction must be one of in, out, got {direction!r}", field="direction")
