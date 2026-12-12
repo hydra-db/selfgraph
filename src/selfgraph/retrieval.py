@@ -5,9 +5,10 @@ import heapq
 import logging
 import math
 import re
+import sys
 import unicodedata
 from collections import deque
-from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from functools import partial, wraps
 from typing import TYPE_CHECKING, Literal, cast
@@ -193,6 +194,7 @@ _EMBED_BATCH = 64
 _EMBED_CACHE = 50_000
 _PASSAGE_CACHE = 20_000
 _passage_docs: dict[str, tuple[int, dict[str, int]]] = {}
+_passage_stems: dict[str, set[str]] = {}
 _RRF_K = 60
 _CASE_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[a-z])")
 KINDS = ("entity", "passage")
@@ -1437,6 +1439,21 @@ async def _collect_passages(
     return {text: best[text][2] for text in sorted(best, key=best.__getitem__)}
 
 
+def _quoted_stems(passage: str) -> set[str]:
+    """Stem the content runs of a quoted passage once per process, kept by its text, so a later check reuses them.
+
+    @param passage (str): the passage as _quoted renders it.
+    @return (set[str]): the stems of its accent-free content runs.
+    """
+    stems = _passage_stems.get(passage)
+    if stems is None:
+        stems = _stems(_plain_runs(_fold(passage)))
+        if len(_passage_stems) >= _PASSAGE_CACHE:
+            _passage_stems.clear()
+        _passage_stems[passage] = stems
+    return stems
+
+
 def _quoted(section: str, text: str) -> str:
     """Render a chunk as retrieve quotes it, its section above its text.
 
@@ -2515,6 +2532,7 @@ def answerability(
     keys: Iterable[str],
     schema: Schema | None,
     depth: int,
+    passages: Mapping[str, str] | None = None,
 ) -> AnswerabilityReport:
     """Judge whether a graph holds what a question asks about, by lexical matching only.
 
@@ -2526,6 +2544,9 @@ def answerability(
     @param keys (Iterable[str]): the property and preference keys to match.
     @param schema (Schema | None): its entity types, definitions, and relation types match too.
     @param depth (int): the most hops between matched entities.
+    @param passages (Mapping[str, str] | None): quotable passage texts and their chunk ids; a term no graph record
+        covers is covered when one passage holds all its words, and the terms so covered connect when one passage
+        covers them all.
     @return (AnswerabilityReport): the coverage of each term, the connectivity, and the verdict.
     """
     entities = [e for e in entities if not e.placeholder]
@@ -2558,6 +2579,11 @@ def answerability(
         matched[term] = (words, exact, found)
         if found:
             linked[term] = found
+    passages = passages or {}
+    anchors = [_stems(matched[t][0]) for t in linked]
+    said = {text: _quoted_stems(text) for text in passages}
+    said = {text: stems for text, stems in said.items() if not anchors or any(a <= stems for a in anchors)}
+    kinds = (*kinds, ("passage", {text: [(passages[text], False)] for text in said}))
     adjacency: dict[str, set[str]] = {}
     degree: dict[str, int] = {}
     for r in relations:
@@ -2572,19 +2598,23 @@ def answerability(
         near = (r.type for r in relations if r.from_entity in around or r.to_entity in around)
         held["relation"] = grounded_terms(schema, (), near)["relation"]
     coverage: list[TermCoverage] = []
+    quoted: list[set[str]] = []
     for term in terms:
         words, exact, found = matched[term]
         status, certified = "entity" if found else "missing", False
         if not found and not exact:
             declared: list[tuple[str, bool]] = []
             stems = _stems(_tokens(question) | _tokens(term))
+            need = _stems(words)
             for kind, named in kinds:
                 covered = [
                     form
                     for form in named
                     if words
                     and (
-                        _covers(words, form)
+                        need <= said[form]
+                        if kind == "passage"
+                        else _covers(words, form)
                         if kind != "type" or form in type_names
                         else _covers(words, form, False) and spells(form, stems, _tokens)
                     )
@@ -2607,6 +2637,8 @@ def answerability(
                 status, found, certified = "schema_only", {t for t, _ in declared}, any(c for _, c in declared)
         if status == "missing" and term in dates:
             continue
+        if status == "passage":
+            quoted.append(found)
         coverage.append(
             TermCoverage(term=term, status=status, matches=sorted(found)[:_MAX_MATCHES], certified=certified)
         )
@@ -2614,7 +2646,7 @@ def answerability(
     joined = [(a, b) for a, b in pairs if _reaches(linked[a], linked[b], adjacency, depth, ())]
     hub_only = [[a, b] for a, b in joined if not _reaches(linked[a], linked[b], adjacency, depth, hubs)]
     missing = [c.term for c in coverage if c.status in ("schema_only", "missing")]
-    connected = len(joined) == len(pairs)
+    connected = len(joined) == len(pairs) and (not quoted or bool(set.intersection(*quoted)))
     if len(missing) == len(coverage):
         verdict = "not_answerable"
     elif missing:
@@ -2634,7 +2666,8 @@ async def check_answerable(
     """Read the namespace and judge whether it holds what a question asks about; see answerability.
 
     A store with a seed_candidates read is judged, when as_of is None, over the entities the question names and
-    those within depth hops of them, and the report has truncated set to true.
+    those within depth hops of them, and the report has truncated set to true. A term no graph record covers is
+    then looked for in the quotable source passages, as retrieve quotes them.
 
     @param graph (SelfGraph): the open graph to read.
     @param question (str): the question.
@@ -2666,5 +2699,9 @@ async def check_answerable(
     keys = [k for item in (*entities, *relations) for k in item.properties]
     keys += [p.key for p in preferences]
     report = answerability(question, terms, entities, relations, keys, graph.schema, depth)
+    if report.missing:
+        hits = await _passage_hits(graph, ns, _tokens(" ".join(report.missing)), sys.maxsize, as_of)
+        passages = {_quoted(h.passage.section, h.passage.text): h.id for h in hits if h.passage is not None}
+        report = answerability(question, terms, entities, relations, keys, graph.schema, depth, passages)
     report.truncated = seeded
     return report

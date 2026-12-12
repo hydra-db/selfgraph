@@ -1989,6 +1989,30 @@ async def term_folding():
     }
 
 
+ANSWERABLE_PASSAGE_QUESTIONS = [
+    "When do backups run?",
+    "When do backups fail?",
+    "Where is the Zurich office?",
+    "Who signs the backup reports?",
+]
+
+
+async def answerable_passages():
+    """Check questions whose terms only passage text holds, before and after the source is replaced.
+
+    @return (list): the answerability reports.
+    """
+    async with SelfGraph(KuzuStore(":memory:")) as g:
+        none = {"entities": [], "relations": []}
+        await g.insert.text("Backups run nightly at 02:00 UTC.", source_id="ops", facts=none)
+        await g.insert.text("The Zürich office signs reports.", source_id="hr", facts=none)
+        reports = [await g.check_answerable(q) for q in ANSWERABLE_PASSAGE_QUESTIONS]
+        reports.append(await g.check_answerable("x", terms=["backup run", "back"]))
+        await g.insert.text("Restores are tested weekly.", source_id="ops", facts=none, replace_source=True)
+        reports.append(await g.check_answerable("When do backups run?"))
+    return to_jsonable(reports)
+
+
 def datetime_errors():
     """Return validation errors for offsets that shift dates beyond Python's datetime range.
 
@@ -6817,6 +6841,9 @@ async def main():
         return
     if cmd == "pinned_unicode":
         json.dump(pinned_unicode(), sys.stdout, ensure_ascii=False)
+        return
+    if cmd == "answerable_passages":
+        json.dump(await answerable_passages(), sys.stdout, ensure_ascii=False)
         return
     if cmd == "term_folding":
         json.dump(await term_folding(), sys.stdout, ensure_ascii=False)

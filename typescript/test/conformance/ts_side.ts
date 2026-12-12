@@ -2273,6 +2273,35 @@ export async function termFolding(): Promise<{ tokens: string[][]; hits: unknown
   }
 }
 
+const ANSWERABLE_PASSAGE_QUESTIONS = [
+  "When do backups run?",
+  "When do backups fail?",
+  "Where is the Zurich office?",
+  "Who signs the backup reports?",
+];
+
+/**
+ * Check questions whose terms only passage text holds, before and after the source is replaced.
+ *
+ * @return (Promise<unknown>): the answerability reports.
+ */
+export async function answerablePassages(): Promise<unknown> {
+  const g = new SelfGraph(new KuzuStore(":memory:"));
+  try {
+    const none = { entities: [], relations: [] };
+    await g.insert.text("Backups run nightly at 02:00 UTC.", { source_id: "ops", facts: none });
+    await g.insert.text("The Zürich office signs reports.", { source_id: "hr", facts: none });
+    const reports = [];
+    for (const q of ANSWERABLE_PASSAGE_QUESTIONS) reports.push(await g.checkAnswerable(q));
+    reports.push(await g.checkAnswerable("x", { terms: ["backup run", "back"] }));
+    await g.insert.text("Restores are tested weekly.", { source_id: "ops", facts: none, replace_source: true });
+    reports.push(await g.checkAnswerable("When do backups run?"));
+    return toJsonable(reports);
+  } finally {
+    await g.close();
+  }
+}
+
 const EXPORT_FACTS: Extraction = {
   entities: [
     { type: "Person", name: "Ann", aliases: ["Annie"], external_ids: { hr: "7" }, properties: { age: 40 } },

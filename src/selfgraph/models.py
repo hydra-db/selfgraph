@@ -1381,7 +1381,7 @@ class PathResult(BaseModel):
 
 class TermCoverage(BaseModel):
     term: str
-    status: Literal["entity", "type", "definition", "relation", "property", "schema_only", "missing"]
+    status: Literal["entity", "type", "definition", "relation", "property", "passage", "schema_only", "missing"]
     matches: list[str] = Field(default_factory=list)
     certified: bool = False
 
