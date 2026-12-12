@@ -241,46 +241,52 @@ export class Code {
     requireInt("limit", limit);
     if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
     const pull = readPullRequest(options.pull_request);
-    await this.graph.ensureReady();
-    const folders = real.map((root, i): [string, string] => [root, prefixes[i]!]);
-    const [commits, targets] = await withUserConfig(async (config) => {
-      const read = folders.map(([root, prefix], i) => readCommits(root, paths[i]!, prefix, revisions, limit, config));
-      const commits = mergeCommits(read);
-      const found = await this.graph.read((store, ns) =>
-        commitTargets(store, ns, folders, commits, config, (nodes) => neighbors(store, ns, nodes)),
+    return this.graph.tracked(async () => {
+      await this.graph.ensureReady();
+      const folders = real.map((root, i): [string, string] => [root, prefixes[i]!]);
+      const [commits, targets] = await withUserConfig(async (config) => {
+        const read = folders.map(([root, prefix], i) => readCommits(root, paths[i]!, prefix, revisions, limit, config));
+        const commits = mergeCommits(read);
+        const found = await this.graph.read((store, ns) =>
+          commitTargets(store, ns, folders, commits, config, (nodes) => neighbors(store, ns, nodes)),
+        );
+        return [commits, found] as const;
+      });
+      const texts = new Map(commits.map((c) => [`commit:${c.sha}`, this.masked(c.text)]));
+      if (pull !== null) {
+        texts.set(`pullrequest:${pull.number}`, this.masked(pull.title + (pull.body ? `\n\n${pull.body}` : "")));
+      }
+      const sourceIds = [...texts.keys()];
+      const state = await this.graph.read(
+        async (store, ns): Promise<SourceState> => [
+          await ops.nodesById(
+            store,
+            ns,
+            L_ENTITY,
+            sourceIds.map((id) => canonicalEntityId(id)),
+          ),
+          await currentVersions(store, ns, sourceIds),
+        ],
       );
-      return [commits, found] as const;
+      const synced: SyncedSource[] = [];
+      const warnings: InsertWarning[] = [];
+      for (const commit of [...commits].reverse()) {
+        const sid = `commit:${commit.sha}`;
+        const facts = commitFacts(commit, texts.get(sid)![0], targets.get(commit.sha)!);
+        const meta = {
+          author: commit.author,
+          parents: commit.parents,
+          files: [...commit.blobs.keys()].sort(comparePy),
+        };
+        synced.push(await this.source(sid, texts.get(sid)!, facts, meta, commit.time, state, warnings));
+      }
+      if (pull !== null) {
+        const sid = `pullrequest:${pull.number}`;
+        const facts = pullRequestFacts(pull, texts.get(sid)![0], commits);
+        synced.push(await this.source(sid, texts.get(sid)!, facts, { number: pull.number }, null, state, warnings));
+      }
+      return { sources: synced.sort((a, b) => comparePy(a.source_id, b.source_id)), warnings };
     });
-    const texts = new Map(commits.map((c) => [`commit:${c.sha}`, this.masked(c.text)]));
-    if (pull !== null) {
-      texts.set(`pullrequest:${pull.number}`, this.masked(pull.title + (pull.body ? `\n\n${pull.body}` : "")));
-    }
-    const sourceIds = [...texts.keys()];
-    const state = await this.graph.read(
-      async (store, ns): Promise<SourceState> => [
-        await ops.nodesById(
-          store,
-          ns,
-          L_ENTITY,
-          sourceIds.map((id) => canonicalEntityId(id)),
-        ),
-        await currentVersions(store, ns, sourceIds),
-      ],
-    );
-    const synced: SyncedSource[] = [];
-    const warnings: InsertWarning[] = [];
-    for (const commit of [...commits].reverse()) {
-      const sid = `commit:${commit.sha}`;
-      const facts = commitFacts(commit, texts.get(sid)![0], targets.get(commit.sha)!);
-      const meta = { author: commit.author, parents: commit.parents, files: [...commit.blobs.keys()].sort(comparePy) };
-      synced.push(await this.source(sid, texts.get(sid)!, facts, meta, commit.time, state, warnings));
-    }
-    if (pull !== null) {
-      const sid = `pullrequest:${pull.number}`;
-      const facts = pullRequestFacts(pull, texts.get(sid)![0], commits);
-      synced.push(await this.source(sid, texts.get(sid)!, facts, { number: pull.number }, null, state, warnings));
-    }
-    return { sources: synced.sort((a, b) => comparePy(a.source_id, b.source_id)), warnings };
   }
 
   /**
@@ -389,7 +395,9 @@ export class Code {
         if (!Array.isArray(paths)) {
           throw new ValidationError(`roots must be a path or a list of paths, got ${typeName(roots)}`);
         }
-        return withRoots([...paths], options.ref, (local, remote) => this.indexRoots(local, options, remote));
+        return this.graph.tracked(() =>
+          withRoots([...paths], options.ref, (local, remote) => this.indexRoots(local, options, remote)),
+        );
       },
       codeIndexAttributes,
     );

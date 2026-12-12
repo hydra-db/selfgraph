@@ -1,12 +1,14 @@
 import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from threading import Event
 
 import pytest
-from helpers import AB_FACTS, make_store, new_graph, run, unique_ns
+from helpers import AB_FACTS, extracting_llm, make_store, new_graph, run, unique_ns
 
-from selfgraph import Schema, SelfGraph, StoreError, SyncSelfGraph, ValidationError
+from selfgraph import Schema, SelfGraph, SQLiteStore, StoreError, SyncSelfGraph, ValidationError
+from selfgraph.errors import CLOSED_MESSAGE, CLOSED_WRITE_MESSAGE
 
 
 def test_namespaces_lists_each_graph_with_counts():
@@ -146,3 +148,165 @@ def test_sync_graph_close_waits_for_a_call():
         closing.result()
     with pytest.raises(StoreError, match="closed"):
         g.entities.get(entity.id)
+
+
+def _gated(g: SelfGraph) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold every write of g inside its open transaction until the returned gate is set.
+
+    @param g (SelfGraph): the graph whose store is wrapped.
+    @return (tuple[asyncio.Event, asyncio.Event]): the event set once a write is inside, and the gate.
+    """
+    entered, gate = asyncio.Event(), asyncio.Event()
+    inner = g.store.transaction
+
+    @asynccontextmanager
+    async def transaction():
+        """Open the real transaction, then wait at the gate. @return (Any): the transaction."""
+        async with inner() as tx:
+            entered.set()
+            await gate.wait()
+            yield tx
+
+    g.store.transaction = transaction
+    return entered, gate
+
+
+def test_close_waits_for_a_running_write():
+    g = new_graph(namespace=unique_ns("close-wait"))
+
+    async def body():
+        entered, gate = _gated(g)
+        write = asyncio.create_task(g.entities.create("Ann", "Person"))
+        await entered.wait()
+        closing = asyncio.create_task(g.close())
+        await asyncio.sleep(0.05)
+        assert not closing.done()
+        gate.set()
+        await closing
+        return await write
+
+    assert run(body()).name == "Ann"
+
+
+def test_close_past_the_wait_fails_the_write_as_graph_closed(monkeypatch):
+    monkeypatch.setattr("selfgraph.client._CLOSE_WAIT", 0.05)
+
+    g = new_graph(namespace=unique_ns("close-late"))
+
+    async def body():
+        entered, gate = _gated(g)
+        write = asyncio.create_task(g.entities.create("Ann", "Person"))
+        await entered.wait()
+        await g.close()
+        gate.set()
+        with pytest.raises(StoreError) as err:
+            await write
+        assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_WRITE_MESSAGE)
+
+    run(body())
+
+
+def test_close_after_cancelling_a_sqlite_write_keeps_the_cancel(tmp_path):
+    async def body():
+        g = SelfGraph(store=SQLiteStore(str(tmp_path / "g.sqlite")))
+        await g.initialize()
+        entered, _ = _gated(g)
+        write = asyncio.create_task(g.entities.create("Ann", "Person"))
+        await entered.wait()
+        write.cancel()
+        await g.close()
+        with pytest.raises(asyncio.CancelledError):
+            await write
+
+    run(body())
+
+
+def _held(owner, name: str) -> tuple[asyncio.Event, asyncio.Event]:
+    """Make owner's async method wait at a gate before it runs.
+
+    @param owner (Any): the object whose method is wrapped.
+    @param name (str): the method's name.
+    @return (tuple[asyncio.Event, asyncio.Event]): the event set once the method is called, and the gate.
+    """
+    entered, gate = asyncio.Event(), asyncio.Event()
+    inner = getattr(owner, name)
+
+    async def held(*args, **kwargs):
+        """Wait at the gate, then run the method. @return (Any): its result."""
+        entered.set()
+        await gate.wait()
+        return await inner(*args, **kwargs)
+
+    setattr(owner, name, held)
+    return entered, gate
+
+
+async def _close_while_held(write, entered: asyncio.Event, gate: asyncio.Event, g: SelfGraph):
+    """Close g while write is held at the gate, check close waits, then open the gate.
+
+    @param write (Awaitable[Any]): the write to start.
+    @param entered (asyncio.Event): set once the write reaches the gate.
+    @param gate (asyncio.Event): holds the write.
+    @param g (SelfGraph): the graph to close.
+    @return (Any): the write's result.
+    """
+    task = asyncio.create_task(write)
+    await entered.wait()
+    closing = asyncio.create_task(g.close())
+    await asyncio.sleep(0.05)
+    assert not closing.done()
+    gate.set()
+    await closing
+    return await task
+
+
+def test_close_waits_for_first_use_initialize():
+    g = SelfGraph(store=make_store(), namespace=unique_ns("close-init"))
+
+    async def body():
+        entered, gate = _held(g.store, "initialize")
+        with pytest.raises(StoreError) as err:
+            await _close_while_held(g.entities.create("Ann", "Person"), entered, gate, g)
+        assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_MESSAGE)
+
+    run(body())
+
+
+def test_close_waits_for_a_text_insert_still_extracting():
+    ns = unique_ns("close-extract")
+    llm = extracting_llm([("Person", "Ann")])
+    g = new_graph(namespace=ns, llm=llm)
+
+    async def body():
+        entered, gate = _held(llm, "generate")
+        return await _close_while_held(g.insert.text("Ann is here."), entered, gate, g)
+
+    assert [e.name for e in run(body()).entities] == ["Ann"]
+    assert [e.name for e in run(new_graph(namespace=ns).entities.list()).items] == ["Ann"]
+
+
+def test_cancelled_close_still_closes_the_store(monkeypatch):
+    g = new_graph(namespace=unique_ns("close-cancel"))
+    closed = []
+    store_close = g.store.close
+
+    async def close():
+        """Record the store close, then close it. @return (None): nothing."""
+        closed.append(True)
+        await store_close()
+
+    monkeypatch.setattr(g.store, "close", close)
+
+    async def body():
+        entered, gate = _gated(g)
+        write = asyncio.create_task(g.entities.create("Ann", "Person"))
+        await entered.wait()
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(g.close(), 0.05)
+        assert closed == [True]
+        gate.set()
+        with pytest.raises(StoreError) as err:
+            await write
+        assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_WRITE_MESSAGE)
+
+    run(body())

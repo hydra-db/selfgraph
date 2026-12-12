@@ -28,7 +28,15 @@ HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"))
 Neo4j and Memgraph are tested on Bolt.
 
 `SelfGraph.close()`, or leaving `async with`, closes the store you passed in.
-Build a new store for each `SelfGraph` ([errors](errors.md#messages)). In
+Build a new store for each `SelfGraph` ([errors](errors.md#messages)).
+`close()` waits up to 30 seconds for writes that are already running before it
+closes the store, and still closes it when the wait is cancelled. That covers
+the whole of `insert.text`, `insert.facts`, `insert.sync`, `code.index` and
+`code.commits`, extraction included, the first-use setup of the store, and the
+transaction of every other write. A write still running after that fails with
+`graph_closed` and did not finish, so run it again on a new graph. Calls made
+after `close()` starts fail with `graph_closed`, and so does any other write
+that was still in its first-use setup when `close()` started; it did not run. In
 TypeScript, an unclosed graph on a server store keeps the Node process alive
 ([differences](typescript.md#differences)).
 

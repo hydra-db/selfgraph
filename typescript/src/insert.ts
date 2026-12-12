@@ -633,7 +633,7 @@ export class Insert {
    * @returns The inserted facts and, for replacements, a source diff.
    */
   async text(text: string, options: InsertTextOptions = {}): Promise<InsertResult> {
-    return this.tracedText(text, options, false, this.rules(options?.redact));
+    return this.graph.tracked(() => this.tracedText(text, options, false, this.rules(options?.redact)));
   }
 
   /**
@@ -817,7 +817,7 @@ export class Insert {
     return traced(
       "selfgraph.insert.sync",
       { "selfgraph.namespace": this.graph.namespace },
-      () => this.syncSources(sources, options),
+      () => this.graph.tracked(() => this.syncSources(sources, options)),
       syncAttributes,
     );
   }
@@ -990,7 +990,7 @@ export class Insert {
     return traced(
       "selfgraph.insert.facts",
       { "selfgraph.namespace": this.graph.namespace },
-      () => this.applyFacts(facts, options),
+      () => this.graph.tracked(() => this.applyFacts(facts, options)),
       insertAttributes,
     );
   }
