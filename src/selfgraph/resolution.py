@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from . import _ops
 from . import ids as _ids
 from ._maintenance import _move_evidence, scan_live_merges
+from ._marks import UPPERCASE_CLASS
 from ._payload import context_payload
 from ._serde import (
     L_ENTITY,
@@ -92,6 +93,7 @@ _ROMAN = LazyPattern("x{0,3}(?:ix|iv|v?i{0,3})")
 _DUPLICATE_REASONS = ("external_id", "alias", "similarity")
 _DIGITS = LazyPattern(f"[{DECIMAL_CLASS}]+")
 _NUMBERS = LazyPattern(f"[{DECIMAL_CLASS}]+[{LETTER_CLASS}]*")
+_TRAILING_CAPITAL = LazyPattern(f"(?<=[{LETTER_CLASS}])(?<![{UPPERCASE_CLASS}])[{UPPERCASE_CLASS}](?![{LETTER_CLASS}])")
 _SYMBOL_WORDS = frozenset({*(word.strip() for _, word in _ids._SYMBOL_WORDS), _ids._DOT_WORD.strip()})
 _SCAN_SLOTS = threading.BoundedSemaphore(2)
 _SCAN_POLL_S = 0.05
@@ -243,28 +245,31 @@ def _suffix(word: str) -> bool:
 
 
 @lru_cache(maxsize=1 << 16)
-def _distinguisher_tuple(words: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """Collect the distinguishing tokens of already split words, cached by the word tuple.
+def _distinguisher_tuple(name: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Collect the distinguishing tokens of a name, cached by the name.
 
-    @param words (tuple[str, ...]): the name's folded word tokens.
-    @return (tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]): the sorted digit runs, single-letter words,
-        and suffixes.
+    @param name (str): the entity name.
+    @return (tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]): the sorted digit runs, single letters, and
+        suffixes.
     """
+    words = _name_words(name)
     digits = tuple(sorted(d for w in words for d in _NUMBERS.findall(w)))
-    letters = tuple(sorted(t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)))
+    capitals = [_fold(c) for c in _TRAILING_CAPITAL.findall(name)]
+    letters = tuple(sorted([*(t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)), *capitals]))
     suffixes = tuple(sorted(t for t in words if _suffix(t)))
     return digits, letters, suffixes
 
 
-def _distinguishers(words: list[str]) -> tuple[list[str], list[str], list[str]]:
-    """Collect the tokens that tell apart otherwise similar names: numbers, single-letter words, and suffixes.
+def _distinguishers(name: str) -> tuple[list[str], list[str], list[str]]:
+    """Collect the tokens that tell apart otherwise similar names: numbers, single letters, and suffixes.
 
-    @param words (list[str]): the name's folded word tokens.
+    @param name (str): the entity name.
     @return (tuple[list[str], list[str], list[str]]): the sorted digit runs, each with the letters right after it
-        (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II to XXXIX)
-        and spelled-out symbols (plus for +, sharp for #, dot for a dot that starts a word).
+        (4o, 3rd), the sorted single letters (single-letter words and a lone capital ending a word after a letter that
+        is not a capital, as in CompanyA), and the sorted generational suffixes (Jr, Sr, II to XXXIX) and spelled-out
+        symbols (plus for +, sharp for #, dot for a dot that starts a word).
     """
-    digits, letters, suffixes = _distinguisher_tuple(tuple(words))
+    digits, letters, suffixes = _distinguisher_tuple(name)
     return list(digits), list(letters), list(suffixes)
 
 
@@ -300,11 +305,11 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD) -> boo
     Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and
     Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX)
     differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading
-    dots differ (C, C++, and C#; .NET and NET), when both have single-letter words and those differ (Model A and
-    Model B), or when both have several words and a word of the shorter name (of either, at equal length) has no
-    counterpart in the other: no word that starts with it or that it starts with, and none within the threshold by
-    Jaro-Winkler. So Katherine Zorkfuzzy and Katherine Zorkdefault differ, while Jon Smithers and Jonathan Smithers
-    do not.
+    dots differ (C, C++, and C#; .NET and NET), when both have single letters and those differ (Model A and
+    Model B, CompanyA and CompanyB), or when both have several words and a word of the shorter name (of either, at
+    equal length) has no counterpart in the other: no word that starts with it or that it starts with, and none within
+    the threshold by Jaro-Winkler. So Katherine Zorkfuzzy and Katherine Zorkdefault differ, while Jon Smithers and
+    Jonathan Smithers do not.
 
     @param a (str): the first name.
     @param b (str): the second name.
@@ -312,8 +317,8 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD) -> boo
     @return (bool): True when a similarity or LLM merge between the names is not allowed.
     """
     words_a, words_b = _words(a), _words(b)
-    digits_a, letters_a, suffixes_a = _distinguishers(words_a)
-    digits_b, letters_b, suffixes_b = _distinguishers(words_b)
+    digits_a, letters_a, suffixes_a = _distinguishers(a)
+    digits_b, letters_b, suffixes_b = _distinguishers(b)
     if digits_a != digits_b or suffixes_a != suffixes_b or (letters_a and letters_b and letters_a != letters_b):
         return True
     if len(words_a) < 2 or len(words_b) < 2:
@@ -708,7 +713,7 @@ def _similar_later(bucket: list[Entity], floor: float) -> Iterator[set[int]]:
     for ent in bucket:
         tagged = []
         for name in (ent.name, *ent.aliases):
-            digits, _, suffixes = _distinguishers(_words(name))
+            digits, _, suffixes = _distinguishers(name)
             tagged.append(((tuple(digits), tuple(suffixes)), _surface(name)))
         forms.append(tagged)
     lengths = {len(s[0]) for tagged in forms for _, s in tagged}
@@ -1212,7 +1217,7 @@ class _Offers:
             _, counts, _, words = _surface(surface)
             for word in words:
                 self._by_word.setdefault((tkey, word), set()).add(ent.id)
-            digits, letters, suffixes = _distinguisher_tuple(_name_words(surface))
+            digits, letters, suffixes = _distinguisher_tuple(surface)
             self._by_gate.setdefault((tkey, digits, suffixes), set()).add((ent.id, surface))
             self._gate_letters[(ent.id, surface)] = letters
             self._counts[(ent.id, surface)] = counts
@@ -1239,7 +1244,7 @@ class _Offers:
             return set()
         allowed: set[str] | None = None
         if gate:
-            digits, letters, suffixes = _distinguisher_tuple(_name_words(name))
+            digits, letters, suffixes = _distinguisher_tuple(name)
             allowed = {
                 eid
                 for eid, surface in self._by_gate.get((tkey, digits, suffixes), ())

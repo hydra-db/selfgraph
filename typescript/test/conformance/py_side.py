@@ -5498,6 +5498,11 @@ async def duplicate_groups(graph):
         {"type": "Place", "name": "Ecole Normale", "aliases": ["nyc"]},
         {"type": "Project", "name": "Project 12"},
         {"type": "Project", "name": "Project 13"},
+        {"type": "Team", "name": "TeamA"},
+        {"type": "Team", "name": "TeamB"},
+        {"type": "Team", "name": "Team B"},
+        {"type": "Team", "name": "\u00c9quipe\u0394"},
+        {"type": "Team", "name": "\u00c9quipe\u03a3"},
     ]
     entities.extend(
         [

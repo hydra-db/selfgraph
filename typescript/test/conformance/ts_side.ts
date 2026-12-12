@@ -5952,6 +5952,11 @@ async function duplicateGroups(graph: SelfGraph): Promise<unknown> {
     { type: "Place", name: "Ecole Normale", aliases: ["nyc"] },
     { type: "Project", name: "Project 12" },
     { type: "Project", name: "Project 13" },
+    { type: "Team", name: "TeamA" },
+    { type: "Team", name: "TeamB" },
+    { type: "Team", name: "Team B" },
+    { type: "Team", name: "\u00c9quipe\u0394" },
+    { type: "Team", name: "\u00c9quipe\u03a3" },
   ];
   entities.push(
     { id: "contact:a", type: "Contact", name: "Augusta King", aliases: ["ADA\u00a0\u2003Lovelace"] },
