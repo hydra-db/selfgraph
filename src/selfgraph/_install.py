@@ -46,12 +46,11 @@ _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _HOOKS = ("post-commit", "post-merge", "post-checkout")
 _HOOK_START = "# >>> selfgraph code hook >>>"
 _HOOK_END = "# <<< selfgraph code hook <<<"
-_HOOK_BLOCK = re.compile(rf"^{re.escape(_HOOK_START)}\r?\n.*?^{re.escape(_HOOK_END)}(?:\r?\n)?", re.M | re.S)
 _SH_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
 _HOOK_EXEC = re.compile(r"^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S", re.M)
 _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
 _NOTES_END = "<!-- <<< selfgraph memory <<< -->"
-_NOTES_BLOCK = re.compile(rf"^{re.escape(_NOTES_START)}\r?\n.*?^{re.escape(_NOTES_END)}(?:\r?\n)?", re.M | re.S)
+_FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _MDC_HEAD = "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n"
 _log = logging.getLogger(__name__)
 
@@ -870,14 +869,14 @@ def _merge_entry(
 
 
 def _read(path: Path, shown: str) -> str | None:
-    """Read a config file as it is on disk, newlines included.
+    """Read a config file as it is on disk, newlines included and a leading byte order mark dropped.
 
     @param path (Path): the file.
     @param shown (str): the file as shown to the user.
     @return (str | None): the text, or None when the file does not exist.
     """
     try:
-        return path.read_bytes().decode("utf-8")
+        return path.read_bytes().decode("utf-8-sig")
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError):
@@ -978,7 +977,8 @@ def plan_install(
             store = None
             if rel == notes:
                 block = None if remove else f"{_NOTES_START}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
-                new = _merge_block(old, block, _NOTES_BLOCK, _MDC_HEAD if rel.endswith(".mdc") else "", drop)
+                head = _MDC_HEAD if rel.endswith(".mdc") else ""
+                new = _merge_block(old, block, (_NOTES_START, _NOTES_END), head, shown, drop, fenced=True)
             elif rel != _SKILL:
                 if entry is not None:
                     entry["args"] = [*args, *_profile_flags(_previous_args(old, agent.key, shown), tools, read_only)]
@@ -1177,39 +1177,104 @@ def hook_block(
     return f"{_HOOK_START}\n({run}) </dev/null >/dev/null 2>&1 &\n{_HOOK_END}\n"
 
 
-def merge_hook(text: str | None, block: str | None) -> str | None:
+def merge_hook(text: str | None, block: str | None, shown: str) -> str | None:
     """Put the selfgraph block into a hook script, replacing an earlier one, or take it out.
 
     @param text (str | None): the hook's text, or None when it does not exist.
     @param block (str | None): the block, or None to remove it.
+    @param shown (str): the hook as shown to the user.
     @return (str | None): the new text, or None when nothing but a shebang would be left.
     """
-    return _merge_block(text, block, _HOOK_BLOCK, "#!/bin/sh\n")
+    return _merge_block(text, block, (_HOOK_START, _HOOK_END), "#!/bin/sh\n", shown)
+
+
+def _find_block(
+    text: str, markers: tuple[str, str], shown: str, fenced: bool = False, plain: frozenset[int] = frozenset()
+) -> tuple[int, int] | None:
+    """Find the first marked block, each marker on a line of its own, refusing markers that do not pair up.
+
+    @param text (str): the file's text.
+    @param markers (tuple[str, str]): the start and end marker lines.
+    @param shown (str): the file as shown to the user.
+    @param fenced (bool): skip markers inside markdown code fences.
+    @param plain (frozenset[int]): lines read as plain text rather than as fence openers.
+    @return (tuple[int, int] | None): the block's start and end offsets, end marker line included, or None.
+    """
+    found = None
+    opened: tuple[int, int] | None = None
+    fence = ""
+    opener = 0
+    at = 0
+    for n, line in enumerate(text.split("\n"), 1):
+        bare = line.removesuffix("\r")
+        start, at = at, at + len(line) + 1
+        mark = _FENCE.match(bare) if fenced and n not in plain else None
+        if mark and (not fence or (mark[1][0] == fence[0] and len(mark[1]) >= len(fence) and bare.strip() == mark[1])):
+            fence, opener = ("", 0) if fence else (mark[1], n)
+            continue
+        if fence or bare not in markers:
+            continue
+        if bare == markers[0] and opened is None:
+            opened = (n, start)
+        elif bare == markers[1] and opened is not None:
+            found = found or (opened[1], min(at, len(text)))
+            opened = None
+        else:
+            raise _unpaired(shown, markers, opened[0] if opened else n, opened is not None)
+    if fence:
+        return _find_block(text, markers, shown, fenced, plain | {opener})
+    if opened is not None:
+        raise _unpaired(shown, markers, opened[0], True)
+    return found
+
+
+def _unpaired(shown: str, markers: tuple[str, str], n: int, start: bool) -> ValidationError:
+    """Build the error for a block marker with no partner.
+
+    @param shown (str): the file as shown to the user.
+    @param markers (tuple[str, str]): the start and end marker lines.
+    @param n (int): the line of the unpaired marker, counting from 1.
+    @param start (bool): the unpaired marker is the start marker.
+    @return (ValidationError): the error.
+    """
+    have, want = markers if start else markers[::-1]
+    return ValidationError(
+        f"cannot update {shown!r}: line {n} has {have!r} with no matching {want!r}; "
+        f"add the missing marker or delete line {n}, then run install again"
+    )
 
 
 def _merge_block(
-    text: str | None, block: str | None, pattern: re.Pattern[str], head: str, drop: bool = True
+    text: str | None,
+    block: str | None,
+    markers: tuple[str, str],
+    head: str,
+    shown: str,
+    drop: bool = True,
+    fenced: bool = False,
 ) -> str | None:
     """Put a marked block into a file, replacing an earlier one, or take it out.
 
     @param text (str | None): the file's text, or None when it does not exist.
     @param block (str | None): the block, or None to remove it.
-    @param pattern (re.Pattern[str]): matches the block from its start marker to its end marker.
+    @param markers (tuple[str, str]): the start and end marker lines.
     @param head (str): what a new file starts with before the block.
+    @param shown (str): the file as shown to the user.
     @param drop (bool): return None instead of the emptied text when nothing else is left.
+    @param fenced (bool): skip markers inside markdown code fences.
     @return (str | None): the new text, or None when nothing but the head or a shebang would be left.
     """
-    found = pattern.search(text or "")
+    found = _find_block(text or "", markers, shown, fenced)
     if block is None:
         if found is None or text is None:
             return text
-        rest = text[: found.start()] + text[found.end() :]
+        rest = text[: found[0]] + text[found[1] :]
         left = rest.strip().replace("\r\n", "\n")
         return None if drop and (left in ("", head.strip()) or (left.startswith("#!") and "\n" not in left)) else rest
     if found is not None and text is not None:
-        if "\r\n" in found.group():
+        if "\r\n" in text[found[0] : found[1]]:
             block = re.sub(r"\r?\n", "\r\n", block)
-        return text[: found.start()] + block + text[found.end() :]
+        return text[: found[0]] + block + text[found[1] :]
     if text is None or not text.strip():
         return head + block
     return text + ("" if text.endswith("\n") else "\n") + block
@@ -1261,7 +1326,7 @@ def _check_hook(path: Path, shown: str, text: str | None) -> None:
             f"{shown} is a symlink and code hook install never writes through one; add the selfgraph "
             "lines to the script it points to by hand, or replace the link with a file"
         )
-    if not text or not text.strip() or _HOOK_BLOCK.search(text):
+    if not text or not text.strip() or _find_block(text, (_HOOK_START, _HOOK_END), shown):
         return
     shell = _hook_shell(text)
     if shell not in _SH_SHELLS:
@@ -1311,7 +1376,7 @@ def plan_hooks(
     for name in _HOOKS:
         shown = f"{hooks}/{name}"
         old = _read(Path(shown), shown)
-        new = merge_hook(old, block)
+        new = merge_hook(old, block, shown)
         if new != old:
             _check_hook(Path(shown), shown, old)
         if old is not None or new is not None:

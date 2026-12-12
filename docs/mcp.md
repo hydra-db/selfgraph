@@ -54,6 +54,11 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
   `<!-- >>> selfgraph memory >>> -->` markers; the rest of the file is kept as is.
   The block is found whether its lines end in LF or CRLF, and a CRLF block is
   rewritten with CRLF, so a checkout with git `autocrlf` gets no second block.
+  Each marker must sit on a line of its own, and markers inside a closed markdown
+  code fence are left alone. A fence that is never closed does not count. When a
+  start marker has no end marker before the next start marker, or an end marker
+  has no start marker, install and `--remove` stop with `invalid_argument`
+  naming the file and line, and change nothing.
 
   | Agent | Project file | User file (`--global`) |
   |-------|--------------|------------------------|

@@ -1564,9 +1564,15 @@ export function codeHooks(): {
     hookBlock(["selfgraph"], {}, ["src", "a b"], "app", true),
   ];
   const merged = HOOK_TEXTS.map((text) => {
-    const first = mergeHook(text, blocks[0]!);
-    const second = mergeHook(first, blocks[1]!);
-    return [first, second, mergeHook(second, blocks[1]!), mergeHook(second, null), mergeHook(text, null)];
+    const first = mergeHook(text, blocks[0]!, "hook");
+    const second = mergeHook(first, blocks[1]!, "hook");
+    return [
+      first,
+      second,
+      mergeHook(second, blocks[1]!, "hook"),
+      mergeHook(second, null, "hook"),
+      mergeHook(text, null, "hook"),
+    ];
   });
   const temp = mkdtempSync(join(tmpdir(), "sg-conf-install-"));
   try {

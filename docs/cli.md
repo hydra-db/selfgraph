@@ -456,7 +456,9 @@ It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`
   `exit`, since lines added at its end would never run. Call `code index` from
   such a hook by hand. It also never writes through a hook that is a symlink, so
   a script tracked in the repository is never changed; add the lines to that
-  script by hand, or replace the link with a file.
+  script by hand, or replace the link with a file. Install and `--remove` also
+  refuse, naming the hook and line, when a marker has lost its partner, rather
+  than guess where the block ends.
 - Installing again replaces the block, so the latest flags and roots win, and
   prints `unchanged` when nothing differs.
 - `--commits` also runs `code commits` on the same roots once `code index` is done.

@@ -95,6 +95,21 @@ def test_keeps_other_hook_lines_and_removes_only_its_own(capsys, repo):
     assert hook(capsys, "--remove")[1] == ["post-commit: unchanged .git/hooks/post-commit"]
 
 
+def test_refuses_a_hook_whose_block_lost_its_end_marker(capsys, repo):
+    hooks = repo / ".git/hooks"
+    text = "#!/bin/sh\n# >>> selfgraph code hook >>>\nold\necho mine\n"
+    (hooks / "post-merge").write_text(text)
+    message = (
+        "error[invalid_argument]: cannot update '.git/hooks/post-merge': line 2 has '# >>> selfgraph code hook >>>' "
+        "with no matching '# <<< selfgraph code hook <<<'; add the missing marker or delete line 2, "
+        "then run install again"
+    )
+    for flags in ((), ("--remove",)):
+        code, out, err = hook(capsys, *flags)
+        assert (code, out, err.splitlines()[0]) == (2, [], message)
+        assert (hooks / "post-merge").read_text() == text and not (hooks / "post-commit").exists()
+
+
 def test_honours_core_hooks_path(capsys, repo):
     git("config", "core.hooksPath", "githooks")
     assert hook(capsys)[1][0] == "post-commit: wrote githooks/post-commit"

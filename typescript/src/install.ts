@@ -47,12 +47,11 @@ const BARE_KEY = /[A-Za-z0-9_-]+/y;
 const HOOKS = ["post-commit", "post-merge", "post-checkout"];
 const HOOK_START = "# >>> selfgraph code hook >>>";
 const HOOK_END = "# <<< selfgraph code hook <<<";
-const HOOK_BLOCK = /^# >>> selfgraph code hook >>>\r?\n[\s\S]*?^# <<< selfgraph code hook <<<(?:\r?\n)?/m;
 const SH_SHELLS = new Set(["sh", "bash", "dash", "ash", "ksh", "zsh"]);
 const HOOK_EXEC = /^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S/m;
 const NOTES_START = "<!-- >>> selfgraph memory >>> -->";
 const NOTES_END = "<!-- <<< selfgraph memory <<< -->";
-const NOTES_BLOCK = /^<!-- >>> selfgraph memory >>> -->\r?\n[\s\S]*?^<!-- <<< selfgraph memory <<< -->(?:\r?\n)?/m;
+const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
 const MDC_HEAD = "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n";
 
 type Scope = "project" | "user";
@@ -731,7 +730,7 @@ export function mergeToml(text: string | null, entry: ServerEntry | null, shown:
 }
 
 /**
- * Read a config file as it is on disk, newlines included.
+ * Read a config file as it is on disk, newlines included and a leading byte order mark dropped.
  *
  * @param path (string): the file.
  * @param shown (string): the file as shown to the user.
@@ -845,7 +844,8 @@ export function planInstall(
       let files: Record<string, string> | undefined;
       if (rel === notes) {
         const block = options.remove ? null : `${NOTES_START}\n${installedSkill(memory)[MEMORY]}${NOTES_END}\n`;
-        text = mergeBlock(old, block, NOTES_BLOCK, rel.endsWith(".mdc") ? MDC_HEAD : "", drop);
+        const head = rel.endsWith(".mdc") ? MDC_HEAD : "";
+        text = mergeBlock(old, block, [NOTES_START, NOTES_END], head, shown, drop, true);
       } else if (rel !== SKILL) {
         const write = (value: ServerEntry | null) =>
           agent.key === null ? mergeToml(old, value, shown, drop) : merge(old, agent.key!, value, shown, drop);
@@ -1078,10 +1078,75 @@ export function hookBlock(
  *
  * @param text (string | null): the hook's text, or null when it does not exist.
  * @param block (string | null): the block, or null to remove it.
+ * @param shown (string): the hook as shown to the user.
  * @return (string | null): the new text, or null when nothing but a shebang would be left.
  */
-export function mergeHook(text: string | null, block: string | null): string | null {
-  return mergeBlock(text, block, HOOK_BLOCK, "#!/bin/sh\n");
+export function mergeHook(text: string | null, block: string | null, shown: string): string | null {
+  return mergeBlock(text, block, [HOOK_START, HOOK_END], "#!/bin/sh\n", shown);
+}
+
+/**
+ * Find the first marked block, each marker on a line of its own, refusing markers that do not pair up.
+ *
+ * @param text (string): the file's text.
+ * @param markers ([string, string]): the start and end marker lines.
+ * @param shown (string): the file as shown to the user.
+ * @param fenced (boolean): skip markers inside markdown code fences.
+ * @param plain (ReadonlySet<number>): lines read as plain text rather than as fence openers.
+ * @return ([number, number] | null): the block's start and end offsets, end marker line included, or null.
+ */
+function findBlock(
+  text: string,
+  markers: [string, string],
+  shown: string,
+  fenced = false,
+  plain: ReadonlySet<number> = new Set(),
+): [number, number] | null {
+  let found: [number, number] | null = null;
+  let opened: [number, number] | null = null;
+  let fence = "";
+  let opener = 0;
+  let at = 0;
+  for (const [i, line] of text.split("\n").entries()) {
+    const n = i + 1;
+    const bare = line.endsWith("\r") ? line.slice(0, -1) : line;
+    const start = at;
+    at += line.length + 1;
+    const mark = fenced && !plain.has(n) ? FENCE.exec(bare)?.[1] : undefined;
+    if (mark && (!fence || (mark[0] === fence[0] && mark.length >= fence.length && bare.trim() === mark))) {
+      [fence, opener] = fence ? ["", 0] : [mark, n];
+      continue;
+    }
+    if (fence || !markers.includes(bare)) continue;
+    if (bare === markers[0] && opened === null) {
+      opened = [n, start];
+    } else if (bare === markers[1] && opened !== null) {
+      found ??= [opened[1], Math.min(at, text.length)];
+      opened = null;
+    } else {
+      throw unpaired(shown, markers, opened ? opened[0] : n, opened !== null);
+    }
+  }
+  if (fence) return findBlock(text, markers, shown, fenced, new Set([...plain, opener]));
+  if (opened !== null) throw unpaired(shown, markers, opened[0], true);
+  return found;
+}
+
+/**
+ * Build the error for a block marker with no partner.
+ *
+ * @param shown (string): the file as shown to the user.
+ * @param markers ([string, string]): the start and end marker lines.
+ * @param n (number): the line of the unpaired marker, counting from 1.
+ * @param start (boolean): the unpaired marker is the start marker.
+ * @return (ValidationError): the error.
+ */
+function unpaired(shown: string, markers: [string, string], n: number, start: boolean): ValidationError {
+  const [have, want] = start ? markers : [markers[1], markers[0]];
+  return new ValidationError(
+    `cannot update ${pyRepr(shown)}: line ${n} has ${pyRepr(have)} with no matching ${pyRepr(want)}; ` +
+      `add the missing marker or delete line ${n}, then run install again`,
+  );
 }
 
 /**
@@ -1089,28 +1154,32 @@ export function mergeHook(text: string | null, block: string | null): string | n
  *
  * @param text (string | null): the file's text, or null when it does not exist.
  * @param block (string | null): the block, or null to remove it.
- * @param pattern (RegExp): matches the block from its start marker to its end marker.
+ * @param markers ([string, string]): the start and end marker lines.
  * @param head (string): what a new file starts with before the block.
+ * @param shown (string): the file as shown to the user.
  * @param drop (boolean): return null instead of the emptied text when nothing else is left.
+ * @param fenced (boolean): skip markers inside markdown code fences.
  * @return (string | null): the new text, or null when nothing but the head or a shebang would be left.
  */
 function mergeBlock(
   text: string | null,
   block: string | null,
-  pattern: RegExp,
+  markers: [string, string],
   head: string,
+  shown: string,
   drop = true,
+  fenced = false,
 ): string | null {
-  const found = pattern.exec(text ?? "");
+  const found = findBlock(text ?? "", markers, shown, fenced);
   if (block === null) {
     if (found === null || text === null) return text;
-    const rest = text.slice(0, found.index) + text.slice(found.index + found[0].length);
+    const rest = text.slice(0, found[0]) + text.slice(found[1]);
     const left = rest.trim().replaceAll("\r\n", "\n");
     return drop && (!left || left === head.trim() || (left.startsWith("#!") && !left.includes("\n"))) ? null : rest;
   }
   if (found !== null && text !== null) {
-    if (found[0].includes("\r\n")) block = block.replace(/\r?\n/g, "\r\n");
-    return text.slice(0, found.index) + block + text.slice(found.index + found[0].length);
+    if (text.slice(found[0], found[1]).includes("\r\n")) block = block.replace(/\r?\n/g, "\r\n");
+    return text.slice(0, found[0]) + block + text.slice(found[1]);
   }
   if (text === null || !text.trim()) return head + block;
   return text + (text.endsWith("\n") ? "" : "\n") + block;
@@ -1161,7 +1230,7 @@ function checkHook(shown: string, text: string | null): void {
       `${shown} is a symlink and code hook install never writes through one; add the selfgraph ` +
         "lines to the script it points to by hand, or replace the link with a file",
     );
-  if (!text?.trim() || HOOK_BLOCK.test(text)) return;
+  if (!text?.trim() || findBlock(text, [HOOK_START, HOOK_END], shown)) return;
   const shell = hookShell(text);
   if (!SH_SHELLS.has(shell))
     throw new ValidationError(
@@ -1211,7 +1280,7 @@ export function planHooks(
   for (const name of HOOKS) {
     const shown = `${hooks}/${name}`;
     const old = read(shown, shown);
-    const text = mergeHook(old, block);
+    const text = mergeHook(old, block, shown);
     if (text !== old) checkHook(shown, old);
     if (old !== null || text !== null) changes.push({ agent: name, path: shown, shown, text, changed: text !== old });
   }

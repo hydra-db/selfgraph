@@ -728,6 +728,72 @@ def test_memory_block_with_crlf_line_endings_is_found(capsys, dirs, agent, rel, 
     assert (path.read_bytes() if path.exists() else None) == (b"# my notes\r\n" if head else None)
 
 
+NOTES = ("<!-- >>> selfgraph memory >>> -->", "<!-- <<< selfgraph memory <<< -->")
+
+
+@pytest.mark.parametrize(
+    "text,line,start",
+    [
+        (f"# mine\n{NOTES[0]}\nold\n## user after\nimportant\n", 2, True),
+        (f"# mine\n{NOTES[0]}\nold\n{NOTES[0]}\nnew\n{NOTES[1]}\nimportant\n", 2, True),
+        (f"# mine\r\n{NOTES[1]}\r\nimportant\r\n{NOTES[0]}\r\nold\r\n", 2, False),
+    ],
+)
+def test_unpaired_memory_markers_are_refused_and_the_file_kept(capsys, dirs, text, line, start):
+    project, _ = dirs
+    path = project / "GEMINI.md"
+    path.write_bytes(text.encode())
+    have, want = NOTES if start else NOTES[::-1]
+    message = (
+        f"error[invalid_argument]: cannot update 'GEMINI.md': line {line} has {have!r} with no matching {want!r}; "
+        f"add the missing marker or delete line {line}, then run install again"
+    )
+    for flags in ((), ("--remove",)):
+        code, out, err = install(capsys, "gemini", *flags)
+        assert (code, out, err[0]) == (2, [], message)
+        assert path.read_bytes() == text.encode() and not (project / ".gemini").exists()
+
+
+@pytest.mark.parametrize(
+    "quoted", [f"```md\n{NOTES[0]}\nexample\n{NOTES[1]}\n```\n", f" ~~~~\n{NOTES[0]}\n~~~\n{NOTES[1]}\n~~~~\n"]
+)
+def test_memory_markers_in_a_code_fence_are_left_alone(capsys, dirs, quoted):
+    project, _ = dirs
+    path = project / "GEMINI.md"
+    text = f"# mine\n{quoted}important\n"
+    path.write_text(text, encoding="utf-8")
+    assert install(capsys, "gemini")[0] == 0
+    new = path.read_text(encoding="utf-8")
+    assert new.startswith(text) and new.count(NOTES[0]) == text.count(NOTES[0]) + 1
+    assert install(capsys, "gemini")[1][1] == "gemini: unchanged GEMINI.md"
+    assert install(capsys, "gemini", "--remove")[0] == 0
+    assert path.read_text(encoding="utf-8") == text
+
+
+EXAMPLE = f"```md\n{NOTES[0]}\nexample\n{NOTES[1]}\n```\n"
+
+
+@pytest.mark.parametrize(
+    "text,kept",
+    [
+        (f"# Notes\n{EXAMPLE}Run ```npm test``` before pushing.\n```npm test```\n", 1),
+        (f"# Notes\n{EXAMPLE}```sh\nnpm test\n{NOTES[0]}\nold\n{NOTES[1]}\n", 1),
+        (f"\ufeff{NOTES[0]}\nold\n{NOTES[1]}\n# mine\n", 0),
+        (f"\ufeff{NOTES[0]}\nold\n{NOTES[1]}\n", 0),
+    ],
+)
+def test_memory_block_behind_an_unclosed_fence_or_a_bom_is_found(capsys, dirs, text, kept):
+    project, _ = dirs
+    path = project / "GEMINI.md"
+    path.write_text(text, encoding="utf-8")
+    counts = []
+    for flags in ((), (), ("--remove",)):
+        assert install(capsys, "gemini", *flags)[0] == 0
+        counts.append(path.read_text(encoding="utf-8").count(NOTES[0]) if path.exists() else 0)
+    assert counts == [kept + 1, kept + 1, kept]
+    assert (path.read_text(encoding="utf-8") if path.exists() else "").count(EXAMPLE) == text.count(EXAMPLE)
+
+
 @pytest.mark.parametrize(
     "agent,rel,head",
     [

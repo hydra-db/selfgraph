@@ -938,6 +938,68 @@ describe("selfgraph install", () => {
     });
   }
 
+  const NOTES = ["<!-- >>> selfgraph memory >>> -->", "<!-- <<< selfgraph memory <<< -->"] as const;
+
+  for (const [text, line, start] of [
+    [`# mine\n${NOTES[0]}\nold\n## user after\nimportant\n`, 2, true],
+    [`# mine\n${NOTES[0]}\nold\n${NOTES[0]}\nnew\n${NOTES[1]}\nimportant\n`, 2, true],
+    [`# mine\r\n${NOTES[1]}\r\nimportant\r\n${NOTES[0]}\r\nold\r\n`, 2, false],
+  ] as const) {
+    it(`refuses unpaired memory markers and keeps the file: ${JSON.stringify(text)}`, () => {
+      const where = dirs();
+      const path = join(where.project, "GEMINI.md");
+      writeFileSync(path, text);
+      const [have, want] = start ? NOTES : [NOTES[1], NOTES[0]];
+      const message =
+        `error[invalid_argument]: cannot update 'GEMINI.md': line ${line} has '${have}' with no matching ` +
+        `'${want}'; add the missing marker or delete line ${line}, then run install again`;
+      for (const flags of [[], ["--remove"]]) {
+        const res = install(where, ["gemini", ...flags]);
+        expect([res.code, res.out, res.err[0]]).toEqual([2, [], message]);
+        expect(readFileSync(path, "utf8")).toBe(text);
+        expect(existsSync(join(where.project, ".gemini"))).toBe(false);
+      }
+    });
+  }
+
+  for (const quoted of [
+    `\`\`\`md\n${NOTES[0]}\nexample\n${NOTES[1]}\n\`\`\`\n`,
+    ` ~~~~\n${NOTES[0]}\n~~~\n${NOTES[1]}\n~~~~\n`,
+  ]) {
+    it(`leaves memory markers in a code fence alone: ${JSON.stringify(quoted)}`, () => {
+      const where = dirs();
+      const path = join(where.project, "GEMINI.md");
+      const text = `# mine\n${quoted}important\n`;
+      writeFileSync(path, text);
+      expect(install(where, ["gemini"]).code).toBe(0);
+      const added = readFileSync(path, "utf8");
+      expect(added.startsWith(text)).toBe(true);
+      expect(added.split(NOTES[0]).length).toBe(text.split(NOTES[0]).length + 1);
+      expect(install(where, ["gemini"]).out[1]).toBe("gemini: unchanged GEMINI.md");
+      expect(install(where, ["gemini", "--remove"]).code).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(text);
+    });
+  }
+
+  const EXAMPLE = `\`\`\`md\n${NOTES[0]}\nexample\n${NOTES[1]}\n\`\`\`\n`;
+
+  for (const text of [
+    `# Notes\n${EXAMPLE}Run \`\`\`npm test\`\`\` before pushing.\n\`\`\`npm test\`\`\`\n`,
+    `# Notes\n${EXAMPLE}\`\`\`sh\nnpm test\n${NOTES[0]}\nold\n${NOTES[1]}\n`,
+  ]) {
+    it(`finds the memory block behind an unclosed fence: ${JSON.stringify(text)}`, () => {
+      const where = dirs();
+      const path = join(where.project, "GEMINI.md");
+      writeFileSync(path, text);
+      const counts = [[], [], ["--remove"]].map((flags) => {
+        expect(install(where, ["gemini", ...flags]).code).toBe(0);
+        return readFileSync(path, "utf8").split(NOTES[0]).length - 1;
+      });
+      expect(counts).toEqual([2, 2, 1]);
+      expect(readFileSync(path, "utf8")).toContain(EXAMPLE);
+    });
+  }
+
   it("writes nothing on --dry-run", () => {
     const where = dirs();
     mkdirSync(join(where.project, ".gemini"));
