@@ -5,12 +5,13 @@ only implements a small set of graph primitives, so the same graph runs on any
 backend.
 
 ```python
-from selfgraph import CypherStore, FalkorDBStore, HydraDBStore, KuzuStore, Neo4jStore, SQLiteStore
+from selfgraph import CypherStore, FalkorDBStore, HydraDBStore, KuzuStore, LadybugStore, Neo4jStore, SQLiteStore
 
 Neo4jStore("bolt://localhost:7687", auth=("neo4j", "password"))
 CypherStore("bolt://localhost:7687", auth=("user", "password"))
 FalkorDBStore(host="localhost", port=6379)
 KuzuStore("graph.kuzu")
+LadybugStore("graph.lbug")
 SQLiteStore("graph.sqlite")
 HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"))
 ```
@@ -21,6 +22,7 @@ HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"))
 | `CypherStore` | Any Bolt and openCypher database, Memgraph included. Creates the id uniqueness constraints on `initialize()`. | core |
 | `FalkorDBStore` | FalkorDB over its Redis protocol. | `falkordb` |
 | `KuzuStore` | Embedded Kuzu, in process, no server. | `kuzu` |
+| `LadybugStore` | Embedded LadybugDB, the maintained fork of Kuzu, in process, no server ([details](#ladybugdb)). | `ladybug` |
 | `SQLiteStore` | Embedded SQLite, in process, no server ([details](#sqlite)). | core |
 | `HydraDBStore` | HydraDB 0.5.0 or newer. | core |
 | `PgHydraDBStore` | Postgres tables that a pg_hydradb graph registers, read-only ([details](#postgres-tables-read-only)). | `postgres` |
@@ -52,8 +54,66 @@ long time, use a server store: `Neo4jStore`, `CypherStore` with Memgraph,
 `FalkorDBStore`, or `HydraDBStore`. `PgHydraDBStore` is read-only, so it cannot
 hold a graph that SelfGraph writes.
 
-`SQLiteStore` is a maintained embedded store. The default store is now a local
+`SQLiteStore` is a maintained embedded store, and so is
+[`LadybugStore`](#ladybugdb), the fork of Kuzu. The default store is now a local
 HydraDB node per project ([the local HydraDB node](#the-local-hydradb-node)).
+
+## LadybugDB
+
+[LadybugDB](https://github.com/LadybugDB/ladybug) is the maintained fork of
+Kuzu. `LadybugStore` is `KuzuStore` on the `ladybug` package: the same schema,
+the same Cypher dialect, and the same options. Select it with
+`store="ladybug"`, `--store ladybug`, or `SELFGRAPH_STORE=ladybug`.
+
+```bash
+pip install "selfgraph[ladybug]"
+npm install @ladybugdb/core
+```
+
+- The Python package needs Python 3.11 or newer; on 3.10 the extra installs
+  nothing, and the store's `missing_package` error says so.
+- Both SDKs need ladybug 0.23.1 or later, and refuse an older one with
+  [`outdated_package`](errors.md#outdated_package).
+- Download size: about 10 MB as a Python wheel. For Node, npm installs
+  `@ladybugdb/core`, the build for your platform, and their dependencies,
+  about 80 MB on disk on Linux x64, where the `kuzu` package takes about
+  520 MB.
+- Disk size: about 11 MB for 1,000 entities and 1,000 relations. A graph is
+  one file, plus a `.wal` file while it is open.
+- LadybugDB ships its JSON functions as an extension: native code that the
+  first store opened with a LadybugDB release downloads over HTTPS from
+  `extension.ladybugdb.com` into `~/.lbdb/extension` and loads into the
+  process. Every later open loads that file. So the first open needs network
+  access, and later opens work offline. When the download fails, the store
+  raises [`missing_package`](errors.md#missing_package).
+- Memory works as for [`KuzuStore`](#store-options): each open database
+  reserves 8 TB of virtual memory unless you pass `max_db_size`.
+- Locking: one process writes a file. LadybugDB itself takes no lock for a
+  read-only open, so the SDKs differ from Kuzu here:
+  - Python on Linux and macOS holds a shared lock on the file while a
+    read-only store has it open, so it works as on Kuzu: a second store
+    opened without `read_only` falls back to read-only and its writes raise
+    `read_only_store`, and a read-only open of a file another process holds
+    read-write raises `store_locked`.
+  - TypeScript, and Python on Windows, hold no lock. A read-only store opens
+    even while another process writes the file, and that process may write
+    while the store is open. A read-only database does not see later writes,
+    so once the file changes every read raises `store_locked` ("another
+    process wrote this LadybugDB database after this process opened it
+    read-only"). Close every store on the file and open it again. Any other
+    process that opens the file without `read_only` counts as a writer, even
+    one that only reads, because LadybugDB rewrites the file when it closes.
+- In Python, the `kuzu` and `ladybug` packages cannot both load into one
+  process, so a store on the second one raises `invalid_setting` naming both.
+  Node loads both.
+- `selfgraph migrate --to-store ladybug` copies a Kuzu or SQLite file into a
+  new or empty LadybugDB file through
+  [snapshots](retrieval.md#snapshot-backup-and-restore), history and
+  timestamps included. `--from` names the source (default this project's
+  SQLite file, else its Kuzu file) and `--to` the target (default this
+  project's `.ladybug` file). It refuses a target that holds data and leaves
+  the source as it was. In Python it reads a Kuzu source in a child process.
+  LadybugDB does not open a Kuzu file in place.
 
 ## SQLite
 
@@ -163,7 +223,8 @@ Both SDKs do the same. Then either:
   names another Kuzu or SQLite file, and `--to` copies into a new or empty
   SQLite file instead, which it renames into place only when every namespace
   copied. A Kuzu source needs the `kuzu` package. It leaves the source file for
-  you to delete;
+  you to delete. `--to-store ladybug` copies into a LadybugDB file instead
+  ([LadybugDB](#ladybugdb));
 - or keep the old store with `--store sqlite` or `--store kuzu`
   (`SELFGRAPH_STORE`, or `"SELFGRAPH_STORE": "sqlite"` in an MCP entry's `env`).
 
@@ -494,6 +555,9 @@ Store failures raise `StoreError`. Common setup mistakes get a plain message:
 | A write to a SQLite database opened read-only | `SQLite statement failed: this SQLite database is open read-only and refuses writes` (code `read_only_store`) |
 | Kuzu cannot reserve memory for another database | the Kuzu mmap error, ending `pass a smaller max_db_size` |
 | A kuzu package older than 0.11.3 | `KuzuStore needs kuzu 0.11.3 or later, found <version>; pip install "kuzu>=0.11.3"` (code `outdated_package`; TypeScript ends `npm install kuzu@^0.11.3`) |
+| A ladybug package older than 0.23.1 | `LadybugStore needs ladybug 0.23.1 or later, found <version>; pip install "ladybug>=0.23.1"` (code `outdated_package`; TypeScript names `@ladybugdb/core` and ends `npm install @ladybugdb/core@^0.23.1`) |
+| LadybugDB cannot download its JSON extension on the first open | `LadybugStore could not install the LadybugDB json extension, which LadybugDB downloads once per release on first use: <reason>; open the store once with network access, then it works offline` (code `missing_package`) |
+| A `LadybugStore` in a Python process that already loaded kuzu, or a `KuzuStore` after ladybug | `LadybugStore cannot load the 'ladybug' package into a Python process that already loaded 'kuzu'; open it in another process` (code `invalid_setting`, field `store`) |
 | A second `KuzuStore` on an open path with other options | `KuzuStore('<path>') is already open with different options: <option> <open> vs <new>` (`ValidationError`) |
 | A HydraDB row over the write cap | `HydraDB rejects this write at <n> bytes; ...` |
 | A store URI whose user or password has an unencoded `/`, `?`, `#`, `@`, `[` or `]` (brackets around an IPv6 host are fine), or whose user, password or host has a lookalike such as fullwidth `＠` that NFKC turns into one of `/ ? # @ : [ ]` | `the store URI has an unencoded character in its user or password; percent-encode it (/ as %2F, ? as %3F, # as %23, @ as %40, [ as %5B, ] as %5D)` (`ValidationError`, raised before any driver reads the URI) |

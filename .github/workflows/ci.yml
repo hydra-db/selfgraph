@@ -155,7 +155,7 @@ jobs:
         with:
           name: python-dist
           path: dist
-      - run: uv pip install --system "$(ls dist/*.whl)[dev,tokenizer,kuzu,code,llm]"
+      - run: uv pip install --system "$(ls dist/*.whl)[dev,tokenizer,kuzu,code,llm,ladybug]"
       - name: Run every test on every Python version
         run: |
           cov=()
@@ -282,7 +282,7 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        store: [neo4j, memgraph, falkordb, sqlite]
+        store: [neo4j, memgraph, falkordb, sqlite, ladybug]
         shard: [1, 2, 3, 4]
     services:
       neo4j:
@@ -322,7 +322,7 @@ jobs:
         with:
           name: python-dist
           path: dist
-      - run: uv pip install --system "$(ls dist/*.whl)[dev,tokenizer,falkordb,code]"
+      - run: uv pip install --system "$(ls dist/*.whl)[dev,tokenizer,falkordb,code,ladybug]"
       - if: matrix.store == 'memgraph'
         run: |
           for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/7688) 2>/dev/null && break; sleep 2; done
@@ -334,7 +334,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        store: [neo4j, memgraph, falkordb, sqlite]
+        store: [neo4j, memgraph, falkordb, sqlite, ladybug]
         shard: [1, 2]
     services:
       neo4j:

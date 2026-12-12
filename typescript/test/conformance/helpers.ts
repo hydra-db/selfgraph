@@ -130,7 +130,7 @@ export function bySource(snapshot: unknown): unknown {
   };
 }
 
-export const specs = PY ? selectedStores() : [];
+export const specs = PY ? selectedStores().filter((spec) => !spec.label) : [];
 export const live = new Map<string, boolean>();
 for (const spec of specs) live.set(spec.name, await reachable(spec));
 if (PY)

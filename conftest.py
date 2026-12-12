@@ -18,10 +18,12 @@ from helpers import (  # noqa: E402
     FALKOR_PORT,
     HYDRADB_TOKEN,
     HYDRADB_URI,
+    KUZU,
     KUZU_PATH,
     NEO4J_URI,
     SQLITE_PATH,
     TEST_STORE,
+    EmbeddedStore,
     neo4j_auth,
 )
 
@@ -60,9 +62,9 @@ def _wipe_bolt(uri, auth, database=None):
 
 
 def _wipe_kuzu():
-    from selfgraph.stores.kuzu import _SCHEMA, KuzuStore
+    from selfgraph.stores.kuzu import _SCHEMA
 
-    store = KuzuStore(KUZU_PATH)
+    store = EmbeddedStore(KUZU_PATH)
     for stmt in _SCHEMA:
         try:
             store._conn.execute(stmt)
@@ -94,7 +96,7 @@ def _wipe_falkordb():
 
 @pytest.fixture(autouse=True)
 def _wipe_store():
-    if TEST_STORE == "kuzu":
+    if KUZU:
         _wipe_kuzu()
     elif TEST_STORE == "sqlite":
         _wipe_sqlite()

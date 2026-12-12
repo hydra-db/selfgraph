@@ -28,7 +28,7 @@ if __name__ == "__main__" and "--emit" in sys.argv:
 
 
 import pytest  # noqa: E402
-from helpers import KUZU  # noqa: E402
+from helpers import KUZU, EmbeddedStore  # noqa: E402
 
 
 @pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
@@ -45,14 +45,14 @@ def test_noop_batches_versions_without_evidence_churn(tmp_path, monkeypatch):
     import asyncio
     import re
 
-    from selfgraph import KuzuStore, SelfGraph
+    from selfgraph import SelfGraph
 
     async def measure():
         root = tmp_path / "sources"
         root.mkdir()
         for index in range(12):
             (root / f"file{index}.py").write_text("def helper():\n    return 1\ndef use():\n    helper()\n")
-        store = KuzuStore(str(tmp_path / "store"))
+        store = EmbeddedStore(str(tmp_path / "store"))
         graph = SelfGraph(store, namespace="quality")
         try:
             await graph.code.index(root)

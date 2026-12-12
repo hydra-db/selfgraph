@@ -8,6 +8,7 @@ from helpers import (
     HYDRADB,
     KUZU,
     SQLITE,
+    EmbeddedStore,
     create_entities,
     employment_graph,
     fresh_graph,
@@ -21,7 +22,6 @@ from helpers import (
 
 from selfgraph import (
     ConflictError,
-    KuzuStore,
     NotFoundError,
     Relation,
     SelfGraph,
@@ -39,7 +39,7 @@ def seed(g):
 @pytest.mark.skipif(not KUZU, reason="fixed-size embedded buffer pool")
 def test_relation_updates_fit_in_the_kuzu_buffer_pool(tmp_path):
     async def check():
-        async with SelfGraph(KuzuStore(str(tmp_path / "graph.kuzu"), buffer_pool_size=64 * 1024**2)) as graph:
+        async with SelfGraph(EmbeddedStore(str(tmp_path / "graph.kuzu"), buffer_pool_size=64 * 1024**2)) as graph:
             await graph.insert.facts(
                 {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}
             )
@@ -84,7 +84,7 @@ def test_relation_by_id_reads_seek_the_source_node(monkeypatch):
 
 
 def _edge_ids_and_keys(store, ns: str) -> tuple[set[str], set[str]]:
-    if isinstance(store, KuzuStore):
+    if isinstance(store, EmbeddedStore):
         edges = run(
             store._run("MATCH ()-[r:R]->() WHERE r.ns = $ns AND r.sid IS NOT NULL RETURN r.sid AS id", {"ns": ns})
         )
@@ -112,7 +112,7 @@ def test_deleting_an_entity_drops_the_edge_keys_of_its_relations():
 
 
 def _drop_edge_keys(store, ns: str | None = None, id: str | None = None) -> None:
-    kuzu = isinstance(store, KuzuStore)
+    kuzu = isinstance(store, EmbeddedStore)
     if id is None:
         run(store._run("MATCH (e:E) DELETE e" if kuzu else "MATCH (k:EdgeKey) DELETE k"))
     elif kuzu:

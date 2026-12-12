@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ids } from "../src/index.js";
-import { bySource, live, mask, PY, py, roundFloats, specs, ts } from "./conformance/helpers.js";
+import { bySource, live, mask, py, roundFloats, specs, ts } from "./conformance/helpers.js";
 import { dump, write } from "./conformance/ts_side.js";
 import { uniqueNs } from "./helpers.js";
 
-describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
+describe.skipIf(!specs.length)("cross-language conformance with the Python SDK", () => {
   for (const { name: store } of specs) {
     it.skipIf(!live.get(store))(
       `${store}: Python and TypeScript read, write, and agree on the same graph`,

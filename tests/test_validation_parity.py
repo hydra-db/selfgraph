@@ -1,9 +1,9 @@
 import inspect
 
 import pytest
-from helpers import KUZU, make_store, run, skip_without_cypher
+from helpers import KUZU, EmbeddedStore, make_store, run, skip_without_cypher
 
-from selfgraph import CypherStore, HydraDBStore, KuzuStore, Neo4jStore, SelfGraph, StoreError, SyncSelfGraph
+from selfgraph import CypherStore, HydraDBStore, Neo4jStore, SelfGraph, StoreError, SyncSelfGraph
 from selfgraph.errors import HINTS, ValidationError
 from selfgraph.ids import _has_control, _has_surrogate, _unstorable
 
@@ -122,10 +122,10 @@ def test_399_unknown_options_are_coded(call, key, message):
 @pytest.mark.skipif(not KUZU, reason="KuzuStore option validation is backend specific")
 def test_399_unknown_store_option_is_coded():
     with pytest.raises(ValidationError) as exc:
-        KuzuStore(":memory:", max_db_sise=1)
+        EmbeddedStore(":memory:", max_db_sise=1)
     assert (exc.value.code, exc.value.field, exc.value.hint) == ("unknown_key", "max_db_sise", HINTS["unknown_key"])
     assert str(exc.value) == (
-        "unknown option 'max_db_sise' for KuzuStore; did you mean 'max_db_size'? "
+        f"unknown option 'max_db_sise' for {EmbeddedStore.__name__}; did you mean 'max_db_size'? "
         "(valid options: buffer_pool_size, max_db_size, compression, read_only)"
     )
 

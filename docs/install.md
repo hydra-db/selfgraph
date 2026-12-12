@@ -33,13 +33,14 @@ To add the MCP server to an agent such as Claude Code or Cursor, run
 | `falkordb` | The FalkorDB backend. | `--store falkordb`. |
 | `falkordb-fast` | The FalkorDB backend plus the native `hiredis` RESP parser. | Faster `--store falkordb` replies. |
 | `kuzu` | The embedded Kuzu backend. | `--store kuzu`, and `selfgraph migrate` from a Kuzu graph. The default HydraDB store and the SQLite store need no extra. |
+| `ladybug` | The embedded LadybugDB backend, the maintained fork of Kuzu ([Backends](backends.md#ladybugdb)). | `--store ladybug`, and `selfgraph migrate --to-store ladybug`. |
 | `postgres` | The asyncpg driver. | `PgHydraDBStore` over Postgres tables ([Backends](backends.md#postgres-tables-read-only)). |
 | `mcp` | The MCP server. | `selfgraph mcp`. |
 | `code` | Source code parsing with tree-sitter grammars at pinned versions. | `graph.code.index` ([Code](code.md)). |
 | `otel` | The OpenTelemetry API. | Spans for inserts, retrieval, and LLM calls ([Tracing](tracing.md)). |
-| `all` | Everything above except `falkordb-fast` and `postgres`. | All of the above except those two. |
+| `all` | Everything above except `falkordb-fast`, `ladybug`, and `postgres`. | All of the above except those three. |
 
-`all` leaves out `hiredis` and the Postgres driver, so add those extras by name,
+`all` leaves out `hiredis`, `ladybug`, and the Postgres driver, so add those extras by name,
 for example `pip install "selfgraph[all,postgres]"`.
 
 ```bash

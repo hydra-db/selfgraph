@@ -7,9 +7,10 @@ if TYPE_CHECKING:
     from .falkordb import FalkorDBStore
     from .hydradb import HydraDBStore
     from .kuzu import KuzuStore
+    from .ladybug import LadybugStore
     from .sqlite import SQLiteStore
 
-__all__ = ["CypherStore", "Neo4jStore", "FalkorDBStore", "HydraDBStore", "KuzuStore", "SQLiteStore"]
+__all__ = ["CypherStore", "Neo4jStore", "FalkorDBStore", "HydraDBStore", "KuzuStore", "LadybugStore", "SQLiteStore"]
 
 _LAZY = {
     "CypherStore": ("selfgraph.stores.cypher", "CypherStore"),
@@ -17,6 +18,7 @@ _LAZY = {
     "FalkorDBStore": ("selfgraph.stores.falkordb", "FalkorDBStore"),
     "HydraDBStore": ("selfgraph.stores.hydradb", "HydraDBStore"),
     "KuzuStore": ("selfgraph.stores.kuzu", "KuzuStore"),
+    "LadybugStore": ("selfgraph.stores.ladybug", "LadybugStore"),
     "SQLiteStore": ("selfgraph.stores.sqlite", "SQLiteStore"),
 }
 

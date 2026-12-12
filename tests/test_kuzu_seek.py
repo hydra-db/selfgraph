@@ -4,22 +4,20 @@ import asyncio
 import random
 
 import pytest
-from helpers import KUZU
-
-from selfgraph import KuzuStore
+from helpers import KUZU, EmbeddedStore
 
 pytestmark = pytest.mark.skipif(not KUZU, reason="list reads by primary key are KuzuStore's")
 
 NS = "default"
 
 
-async def _seeded(rng: random.Random) -> tuple[KuzuStore, list[str]]:
+async def _seeded(rng: random.Random) -> tuple[EmbeddedStore, list[str]]:
     """Open an in-memory store holding random entities and relations with unique sort keys.
 
     @param rng (random.Random): the random source.
     @return (tuple[KuzuStore, list[str]]): the store and its entity ids.
     """
-    store = KuzuStore(":memory:", max_db_size=1 << 30)
+    store = EmbeddedStore(":memory:", max_db_size=1 << 30)
     await store.initialize()
     ids = [f"t:{i:02d}" for i in range(30)]
     await store.upsert_nodes(NS, "Entity", [(id, {"id": id, "name": id}) for id in ids])

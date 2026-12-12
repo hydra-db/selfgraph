@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib
 import os
 import subprocess
 import sys
@@ -10,9 +11,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from helpers import KUZU, run
+from helpers import KUZU, LADYBUG, TEST_STORE, EmbeddedStore, run
 
-from selfgraph import KuzuStore, SelfGraph, StoreError, SyncSelfGraph, runtime
+from selfgraph import SelfGraph, StoreError, SyncSelfGraph, runtime
 from selfgraph.runtime import GraphSettings
 
 FACTS = {
@@ -23,10 +24,13 @@ FACTS = {
     "relations": [{"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}],
 }
 BOB = {"entities": [{"id": "person:bob", "type": "Person", "name": "Bob"}]}
-HOLD = "import sys, time, kuzu\ndb = kuzu.Database(sys.argv[1], read_only=True)\nprint('ready', flush=True)\ntime.sleep(60)"
+HOLD = (
+    f"import sys, time\nfrom selfgraph import {EmbeddedStore.__name__} as Store\nstore = Store(sys.argv[1], read_only=True)"
+    "\nprint('ready', flush=True)\ntime.sleep(60)"
+)
 
 
-class FailsToInitialize(KuzuStore):
+class FailsToInitialize(EmbeddedStore):
     async def initialize(self) -> None:
         raise StoreError("setup failed")
 
@@ -35,7 +39,7 @@ def built() -> str:
     path = str(Path(tempfile.mkdtemp()) / "graph.kuzu")
 
     async def build() -> None:
-        async with SelfGraph(store=KuzuStore(path)) as graph:
+        async with SelfGraph(store=EmbeddedStore(path)) as graph:
             await graph.insert.facts(FACTS)
 
     run(build())
@@ -43,7 +47,7 @@ def built() -> str:
 
 
 def drop_key_table(path: str) -> None:
-    import kuzu
+    kuzu = importlib.import_module(EmbeddedStore.package)
 
     db = kuzu.Database(path)
     conn = kuzu.Connection(db)
@@ -68,15 +72,15 @@ def held_read_only(path: str):
         proc.wait()
 
 
-async def read_only(path: str, store: KuzuStore | None = None) -> tuple[list[str], str]:
-    async with SelfGraph(store=store or KuzuStore(path, read_only=True)) as graph:
+async def read_only(path: str, store: EmbeddedStore | None = None) -> tuple[list[str], str]:
+    async with SelfGraph(store=store or EmbeddedStore(path, read_only=True)) as graph:
         ids = sorted(e.id for e in (await graph.entities.list()).items)
         context = (await graph.retrieve("who works at Acme")).context
     return ids, context
 
 
 async def write_bob(path: str) -> str:
-    async with SelfGraph(store=KuzuStore(path)) as graph:
+    async with SelfGraph(store=EmbeddedStore(path)) as graph:
         await graph.insert.facts(BOB)
         return (await graph.entities.get("person:bob")).name
 
@@ -118,20 +122,22 @@ def test_a_failed_sync_read_only_open_leaves_the_path_open_to_a_read_write_store
     assert run(write_bob(path)) == "Bob"
 
 
-@pytest.mark.skipif(not KUZU, reason="read_only is Kuzu's")
+@pytest.mark.skipif(
+    not KUZU or (LADYBUG and sys.platform == "win32"), reason="LadybugStore holds no read lock on Windows"
+)
 def test_a_store_on_a_file_another_process_reads_opens_read_only_and_refuses_writes():
     path = built()
     with held_read_only(path):
-        ids, context = run(read_only(path, KuzuStore(path)))
+        ids, context = run(read_only(path, EmbeddedStore(path)))
         with pytest.raises(StoreError) as write:
             run(write_bob(path))
         with pytest.raises(StoreError) as locked:
-            KuzuStore(path, read_only=False)
+            EmbeddedStore(path, read_only=False)
     assert ids == ["company:acme", "person:ann"]
     assert "Ann -[WORKS_AT]-> Acme" in context
     assert (write.value.code, str(write.value)) == (
         "read_only_store",
-        "Kuzu query failed: this Kuzu database is open read-only and refuses writes",
+        f"{EmbeddedStore.engine} query failed: this {EmbeddedStore.engine} database is open read-only and refuses writes",
     )
     assert locked.value.code == "store_locked"
     assert run(write_bob(path)) == "Bob"
@@ -142,7 +148,7 @@ def test_two_stores_on_a_file_another_process_reads_both_open_read_only():
     path = built()
 
     async def both() -> list[tuple[list[str], str]]:
-        return list(await asyncio.gather(read_only(path, KuzuStore(path)), read_only(path, KuzuStore(path))))
+        return list(await asyncio.gather(read_only(path, EmbeddedStore(path)), read_only(path, EmbeddedStore(path))))
 
     with held_read_only(path):
         results = run(both())
@@ -163,31 +169,31 @@ def test_the_default_kuzu_file_is_one_per_project_and_opens_read_only_for_a_read
 
     def default_in(folder: Path) -> str:
         monkeypatch.chdir(folder)
-        return runtime._default_store_path()
+        return runtime._default_store_path(TEST_STORE)
 
     digest = hashlib.sha256(os.path.realpath(app).encode()).hexdigest()[:12]
-    expected = str(home / ".selfgraph" / "projects" / f"app-{digest}.kuzu")
+    expected = str(home / ".selfgraph" / "projects" / f"app-{digest}.{TEST_STORE}")
     assert default_in(app) == default_in(app / "src") == expected
     other = default_in(home / "other")
     assert other != expected and Path(other).name.startswith("other-")
-    assert default_in(home) == str(home / ".selfgraph" / "default.kuzu")
+    assert default_in(home) == str(home / ".selfgraph" / f"default.{TEST_STORE}")
     monkeypatch.chdir(app / "src")
     with pytest.raises(StoreError) as missing:
-        runtime._build_store(GraphSettings(store="kuzu", read_only=True))
+        runtime._build_store(GraphSettings(store=TEST_STORE, read_only=True))
     assert (missing.value.code, os.path.exists(expected)) == ("database_not_found", False)
-    fresh = runtime._build_store(GraphSettings(store="kuzu"))
-    joined = runtime._build_store(GraphSettings(store="kuzu", read_only=True))
+    fresh = runtime._build_store(GraphSettings(store=TEST_STORE))
+    joined = runtime._build_store(GraphSettings(store=TEST_STORE, read_only=True))
     assert (fresh._read_only, joined._read_only, os.path.exists(expected)) == (False, False, True)
     run(joined.close())
     run(fresh.close())
-    store = runtime._build_store(GraphSettings(store="kuzu", read_only="1"))
+    store = runtime._build_store(GraphSettings(store=TEST_STORE, read_only="1"))
     assert store._read_only is True
     run(store.close())
 
 
 @pytest.mark.skipif(not KUZU, reason="read_only is Kuzu's")
 def test_read_only_keeps_in_memory_kuzu_writable():
-    assert runtime._build_store(GraphSettings(store="kuzu", uri=":memory:", read_only=True))._read_only is False
+    assert runtime._build_store(GraphSettings(store=TEST_STORE, uri=":memory:", read_only=True))._read_only is False
 
 
 def test_read_only_masks_a_server_uri_given_to_sqlite():
