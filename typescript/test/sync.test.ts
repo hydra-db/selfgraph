@@ -693,6 +693,26 @@ function suite(spec: StoreSpec): void {
     expect(edited.sources[0]!.status).toBe("updated");
     expect((await g.relations.list()).items.map((r) => r.id)).toEqual([uses]);
   });
+
+  it("keeps one source version across line endings and a BOM", async () => {
+    const counter = countingExtractor();
+    const g = open({ extractor: counter });
+    const lf = "ann KNOWS bob\nbob WORKS_AT acme";
+    const first = await g.insert.text(lf, { source_id: "a.md", replace_source: true });
+    for (const text of [
+      lf.replaceAll("\n", "\r\n"),
+      lf.replaceAll("\n", "\r"),
+      `\uFEFF${lf.replaceAll("\n", "\r\n")}`,
+    ]) {
+      const again = await g.insert.text(text, { source_id: "a.md", replace_source: true });
+      expect(again.source_version).toBe(first.source_version);
+    }
+    const calls = counter.calls;
+    const synced = await g.insert.sync({ "a.md": `\uFEFF${lf.replaceAll("\n", "\r\n")}` });
+    expect([statuses(synced), counter.calls]).toEqual([{ "a.md": "unchanged" }, calls]);
+    const chunks = await g.store.childNodes(g.namespace, "SourceVersion", first.source_version!, "HAS_CHUNK", "Chunk");
+    expect(chunks.map((c) => [c.text, lf.slice(c.start_offset as number, c.end_offset as number)])).toEqual([[lf, lf]]);
+  });
 }
 
 await forEachStore("sync", suite);

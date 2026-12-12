@@ -173,6 +173,16 @@ ISO_INPUTS = [
     "2026-11-06 10:00:00.1234567+00:00",
 ]
 
+SOURCE_TEXTS = [
+    "a\nb\n",
+    "a\r\nb\r\n",
+    "a\rb\r",
+    "\ufeffa\r\nb\n",
+    "\ufeff\ufeffa\n\r\n",
+    "a\u2028b\u0085c\r\r\n",
+    "\ufeff",
+]
+
 TEXTS = [
     "Jane Doe works at Acme. She met Bob Smith in Paris! Then Acme Corp hired Carol.",
     "Zoë Ångström visited São Paulo. Émile Zola wrote books.",
@@ -1299,6 +1309,10 @@ def main():
         ],
         "source_version_id": ids.source_version_id("notes", "abc"),
         "source_node_id": ids.source_node_id("notes"),
+        "source_text_versions": [
+            [t, ids.source_version_id("notes", ids.content_hash(ids.normalize_source_text(t).encode("utf-8")))]
+            for t in SOURCE_TEXTS
+        ],
         "bad_strings": {
             b: [attempt(ids.entity_id, "Person", b), attempt(ids.normalize_rel_type, b)] for b in BAD_STRINGS
         },

@@ -160,3 +160,8 @@ it("checks and prefixes roots", async () => {
     await expect(checkRoots(roots)).rejects.toThrow(message);
   }
 });
+
+it("reads a file with LF line endings and no BOM", async () => {
+  const out = await scan(fresh(), { "a.py": "\uFEFFx = 1\r\ny = 2\rz = 3\n" });
+  expect(out.files.map((f) => f.text)).toEqual(["x = 1\ny = 2\nz = 3\n"]);
+});

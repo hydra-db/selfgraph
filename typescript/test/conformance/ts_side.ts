@@ -3336,6 +3336,28 @@ async function failedSync(graph: SelfGraph): Promise<object> {
 }
 
 /**
+ * Insert and sync one text with LF, CRLF, CR, and a BOM, as the Python side does.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<object>): how many versions the inserts made, the sync statuses, and the stored chunk texts and offsets.
+ */
+async function lineEndingSync(graph: SelfGraph): Promise<object> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_eol`, extraction: "regex" });
+  const lf = "Ann Lee works at Acme.\nBob Ray works at Beta.\n";
+  const texts = [lf, lf.replaceAll("\n", "\r\n"), lf.replaceAll("\n", "\r"), `\uFEFF${lf.replaceAll("\n", "\r\n")}`];
+  const versions: (string | null)[] = [];
+  for (const text of texts)
+    versions.push((await g.insert.text(text, { source_id: "a.md", replace_source: true })).source_version);
+  const synced = await g.insert.sync({ "a.md": texts[3]!, "b.md": "\uFEFF" });
+  const chunks = await g.store.childNodes(g.namespace, "SourceVersion", versions[0]!, "HAS_CHUNK", "Chunk");
+  return {
+    versions: new Set(versions).size,
+    sources: synced.sources.map((s) => [s.source_id, s.status, s.source_version === versions[0]]),
+    chunks: chunks.map((c) => [c.text, c.start_offset, c.end_offset]),
+  };
+}
+
+/**
  * Call MCP tools with text, boolean, and null arguments the servers must reject before running the tool.
  *
  * @return (Promise<object[]>): the error text, code, and field each call reports, or "accepted".
@@ -4135,6 +4157,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.mcp_insert_reply = mcpInsertReply();
   out.synced_folder = await syncedFolder(graph);
   out.failed_sync = await failedSync(graph);
+  out.line_ending_sync = await lineEndingSync(graph);
   out.merge_key_order = await mergeKeyOrder(graph);
   const externalIdErrors: unknown[] = [];
   for (const bad of [{ crm: "" }, { crm: " \t" }]) {

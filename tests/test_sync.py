@@ -553,3 +553,17 @@ def test_a_dropped_extracted_decision_keeps_the_facts_of_its_steps():
     edited = run(g.insert.sync({"notes.md": "Ann moved Billing to Postgres. Cheaper. Faster."}))
     assert edited.sources[0].status == "updated"
     assert [r.id for r in run(g.relations.list()).items] == [uses]
+
+
+def test_line_endings_and_a_bom_keep_one_source_version():
+    counter = CountingExtractor()
+    g = fresh_graph("sync-crlf", extractor=counter)
+    lf = "ann KNOWS bob\nbob WORKS_AT acme\n"
+    first = run(g.insert.text(lf, source_id="a.md", replace_source=True))
+    for text in (lf.replace("\n", "\r\n"), lf.replace("\n", "\r"), "\ufeff" + lf.replace("\n", "\r\n")):
+        assert run(g.insert.text(text, source_id="a.md", replace_source=True)).source_version == first.source_version
+    calls = counter.calls
+    synced = run(g.insert.sync({"a.md": "\ufeff" + lf.replace("\n", "\r\n")}))
+    assert statuses(synced) == {"a.md": "unchanged"} and counter.calls == calls
+    chunks = run(g.store.child_nodes(g.namespace, "SourceVersion", first.source_version, "HAS_CHUNK", "Chunk"))
+    assert [(c["text"], lf[c["start_offset"] : c["end_offset"]]) for c in chunks] == [(lf, lf)]

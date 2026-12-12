@@ -702,6 +702,7 @@ export class Insert {
     requireJsonMapping("metadata", options.metadata);
     if (options.resolver != null) this.resolverFor(options.resolver);
     const eventTime = parseTime(options.event_time, "event_time");
+    text = ids.normalizeSourceText(text);
     if (!pyStrip(text)) throw new ValidationError("text cannot be empty or whitespace");
     let secrets = 0;
     let hidden = 0;
@@ -870,7 +871,7 @@ export class Insert {
       .filter((sourceId) => sources[sourceId] != null)
       .sort(comparePy);
     for (const [index, sourceId] of given.entries()) {
-      const text = sources[sourceId]!;
+      const text = ids.normalizeSourceText(sources[sourceId]!);
       if (!pyStrip(text)) {
         await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction);
         continue;

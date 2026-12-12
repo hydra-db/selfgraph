@@ -61,7 +61,11 @@ out of extraction even when `llm=` is set, and `"llm"` requires one. The result'
 Sources are content-addressed. Inserting changed text under the same
 `source_id` records a new version, and the facts extracted from the old version
 stay current. Inserting the same text again keeps the version as first stored,
-with its `event_time` and metadata. When the new text replaces the old one, say so:
+with its `event_time` and metadata. Line endings are turned into LF and one
+leading byte order mark (U+FEFF) is dropped before the text is hashed, chunked,
+and stored, so the same text with CRLF, CR, or LF endings, or saved with a BOM,
+is the same version, and chunk offsets count into the LF text. When the new
+text replaces the old one, say so:
 
 ```python
 result = await graph.insert.text(handbook_v2, source_id="handbook", replace_source=True)
@@ -147,7 +151,7 @@ Each source gets one status:
 
 | Status | When | Cost |
 |--------|------|------|
-| `unchanged` | The source's only current version has exactly this text, is complete, and was extracted with the same extraction settings. Versions are content-addressed, so this takes a hash and two reads. | No extraction and no writes. |
+| `unchanged` | The source's only current version has exactly this text (line endings and a leading BOM aside), is complete, and was extracted with the same extraction settings. Versions are content-addressed, so this takes a hash and two reads. | No extraction and no writes. |
 | `added` | The source has no current version. | One `insert.text` with `replace_source`. |
 | `updated` | The source has a current version with other text, or an incomplete one, or one with this text extracted with other settings, or `force` is set. | One `insert.text` with `replace_source`, which retires what the new text or extraction no longer says. |
 | `removed` | The text is empty, or `remove_missing` is set and the mapping does not name a source an earlier sync with the same `folder` wrote. | Its relations and preferences are retired and its decisions are marked `reversed`. Nothing is extracted. |

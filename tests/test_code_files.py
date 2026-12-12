@@ -133,3 +133,8 @@ def test_the_watch_poll_sees_edits_in_a_folder_a_not_rule_keeps(tmp_path):
     ]
     (tmp_path / "src" / "build" / "a.py").write_text("x = 22\n")
     assert _code_stamps([str(tmp_path)], ["!vendor/"]) != before
+
+
+def test_a_file_is_read_with_lf_line_endings_and_no_bom(tmp_path):
+    out = scan(tmp_path, {"a.py": b"\xef\xbb\xbfx = 1\r\ny = 2\rz = 3\n"})
+    assert [f.text for f in out.files] == ["x = 1\ny = 2\nz = 3\n"]
