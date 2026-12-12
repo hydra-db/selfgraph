@@ -69,6 +69,21 @@ export async function traced<T>(
   });
 }
 
+/** Flush the spans a batching tracer provider still holds before the process exits, waiting at most two seconds. */
+export async function flushSpans(): Promise<void> {
+  const otel = await loading?.catch(() => null);
+  if (!otel) return;
+  const proxy = otel.trace.getTracerProvider() as { getDelegate?: () => unknown };
+  const provider = (proxy.getDelegate?.() ?? proxy) as { forceFlush?: () => Promise<void> };
+  if (typeof provider.forceFlush !== "function") return;
+  let timer: NodeJS.Timeout | undefined;
+  const capped = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, 2000);
+  });
+  await Promise.race([provider.forceFlush().catch(() => undefined), capped]);
+  clearTimeout(timer);
+}
+
 /**
  * Name each tier that ran as a selfgraph.tier attribute.
  *
