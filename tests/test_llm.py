@@ -716,6 +716,9 @@ def test_853_client_side_timeout_is_not_retried(provider):
     try:
         with pytest.raises(Exception, match="Timeout"):
             run(resolve_llm(config).generate(system="s", user="u", output=_EntityOut))
+        deadline = time.monotonic() + 10
+        while not hits and time.monotonic() < deadline:
+            time.sleep(0.01)
     finally:
         server.shutdown()
         server.server_close()
