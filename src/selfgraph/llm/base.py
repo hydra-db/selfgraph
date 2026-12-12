@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
+import importlib.util
 import logging
 import re
+import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import TypeVar
@@ -45,6 +47,8 @@ _RERAISED = ("API call failed on attempt", "Max retries exceeded")
 _SUMMARY_LIMIT = 300
 _RETRY_DELAY = 2.0
 _RETRY_AFTER_LIMIT = 60.0
+_ROUTED_PROVIDERS = _KNOWN_PROVIDERS - {"fireworks", "gateway", "google", "togetherai", "vertex"}
+_MISSING_LLM_PACKAGE = "an LLM needs the 'instructor' and 'litellm' packages; pip install \"selfgraph[llm]\""
 
 
 def _drop_reraised(record: logging.LogRecord) -> bool:
@@ -306,7 +310,7 @@ def check_llm_config(config: LLMConfig) -> None:
     @param config (LLMConfig): the LLM settings.
     @return (None): nothing; raises ValidationError on an unknown provider.
     """
-    if config.base_url:
+    if config.base_url or ("litellm" not in sys.modules and config.provider.lower() in _ROUTED_PROVIDERS):
         return
     try:
         import litellm
@@ -318,34 +322,43 @@ def check_llm_config(config: LLMConfig) -> None:
 
 class _UnifiedLLMClient:
     def __init__(self, config: LLMConfig) -> None:
-        try:
-            import instructor
-            import litellm
-            from litellm import acompletion
-        except ImportError as exc:  # pragma: no cover
-            raise SetupError(
-                "an LLM needs the 'instructor' and 'litellm' packages; pip install \"selfgraph[llm]\"",
-                code="missing_package",
-            ) from exc
+        if any(importlib.util.find_spec(name) is None for name in ("instructor", "litellm")):
+            raise SetupError(_MISSING_LLM_PACKAGE, code="missing_package")
         check_llm_config(config)
-        litellm.suppress_debug_info = True
-        litellm.set_verbose = False
-        retry_logger = logging.getLogger("instructor.v2.retry")
-        if _drop_reraised not in retry_logger.filters:
-            retry_logger.addFilter(_drop_reraised)
         self._config = config
         self.concurrency = config.concurrency
         self.base_url = config.base_url
         prefixed = config.model.lower().startswith(f"{config.provider.lower()}/")
         self._model = config.model if prefixed else f"{config.provider}/{config.model}"
         self.model_id = self._model
+        self._built = None
+
+    def _instructor(self) -> object:
+        """Build the client on first use, so commands that never call the LLM do not import instructor or litellm.
+
+        @return (instructor.AsyncInstructor): the instructor client over litellm.
+        """
+        if self._built is not None:
+            return self._built
+        try:
+            import instructor
+            import litellm
+            from litellm import acompletion
+        except ImportError as exc:  # pragma: no cover
+            raise SetupError(_MISSING_LLM_PACKAGE, code="missing_package") from exc
+        litellm.suppress_debug_info = True
+        litellm.set_verbose = False
+        retry_logger = logging.getLogger("instructor.v2.retry")
+        if _drop_reraised not in retry_logger.filters:
+            retry_logger.addFilter(_drop_reraised)
         family = self._model.split("/", 1)[0].lower()
         mode = instructor.Mode.JSON if family in _JSON_MODE_PROVIDERS else instructor.Mode.TOOLS
         if mode is instructor.Mode.TOOLS and _rejects_forced_tools(self._model):
             acompletion = _auto_tool_choice(acompletion)
-        if config.api_key is not None:
-            acompletion = _with_key(acompletion, config.api_key)
-        self._client = instructor.from_litellm(acompletion, mode=mode)
+        if self._config.api_key is not None:
+            acompletion = _with_key(acompletion, self._config.api_key)
+        self._built = instructor.from_litellm(acompletion, mode=mode)
+        return self._built
 
     async def generate(self, *, system: str, user: str, output: type[T]) -> T:
         """Call the model and parse its reply into the requested type.
@@ -366,9 +379,10 @@ class _UnifiedLLMClient:
             kwargs["api_base"] = self._config.base_url
         if self._config.timeout is not None:
             kwargs["timeout"] = self._config.timeout
+        client = self._instructor()
         for attempt in range(self._config.max_retries + 1):
             try:
-                return await self._client.chat.completions.create(
+                return await client.chat.completions.create(
                     model=self._model, messages=messages, response_model=output, **kwargs
                 )
             except Exception as exc:

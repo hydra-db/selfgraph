@@ -294,7 +294,9 @@ Text longer than one chunk logs `extracting chunk 3/12` at INFO on the
 `selfgraph` logger. The CLI prints these lines on stderr.
 
 A missing LLM package raises `SetupError` with code `missing_package` when the
-client or graph is constructed, before any extraction call. In TypeScript,
+client or graph is constructed, before any extraction call. The LLM library itself
+loads on the first model call, so a graph with an LLM configured opens as fast as one
+without, and read-only commands never load it. In TypeScript,
 `LLMConfig.parse(...)` validates config fields when the config is built.
 
 #### When extraction fails
