@@ -185,6 +185,25 @@ def test_the_default_kuzu_file_is_one_per_project_and_opens_read_only_for_a_read
     run(store.close())
 
 
+def test_a_git_repo_in_the_home_folder_does_not_make_home_every_folder_s_project(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    (home / ".git").mkdir(parents=True)
+    (home / "notes" / "a").mkdir(parents=True)
+    (home / "client").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    def default_in(folder: Path) -> str:
+        monkeypatch.chdir(folder)
+        return runtime._default_store_path("sqlite")
+
+    projects = home / ".selfgraph" / "projects"
+    notes, client = default_in(home / "notes" / "a"), default_in(home / "client")
+    assert (Path(notes).parent, Path(client).parent) == (projects, projects)
+    assert Path(notes).name.startswith("a-") and Path(client).name.startswith("client-")
+    assert default_in(home) == str(home / ".selfgraph" / "default.sqlite")
+
+
 @pytest.mark.skipif(not KUZU, reason="read_only is Kuzu's")
 def test_read_only_keeps_in_memory_kuzu_writable():
     assert runtime._build_store(GraphSettings(store="kuzu", uri=":memory:", read_only=True))._read_only is False

@@ -684,7 +684,7 @@ def _falkor_store(uri: str, settings: GraphSettings) -> GraphStore:
 
 
 def _default_store_path(kind: str = "kuzu") -> str:
-    """The default store path: one per project, the nearest folder up to home holding .git, else this folder.
+    """The default store path: one per project, the nearest folder below home holding .git, else this folder.
 
     @param kind (str): kuzu or sqlite, which names the file extension, or hydradb for the local node's folder.
     @return (str): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when
@@ -695,7 +695,7 @@ def _default_store_path(kind: str = "kuzu") -> str:
     root = here = os.path.realpath(os.getcwd())
     while not os.path.exists(os.path.join(root, ".git")) and root != top and os.path.dirname(root) != root:
         root = os.path.dirname(root)
-    if not os.path.exists(os.path.join(root, ".git")):
+    if root == top or not os.path.exists(os.path.join(root, ".git")):
         root = here
     if root == top or os.path.dirname(root) == root:
         return os.path.join(home, ".selfgraph", f"default.{kind}")

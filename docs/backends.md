@@ -275,8 +275,9 @@ SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:passwo
 | `namespace` | Unset means `default`. An empty or blank one is a `ValidationError`, as for `SelfGraph(namespace="")`. |
 
 The default file belongs to the project: the working directory, or the
-nearest folder above it up to the home folder, that holds `.git`, else the
-working directory. It is
+nearest folder above it below the home folder, that holds `.git`, else the
+working directory. A `.git` in the home folder itself, as in a dotfiles repo,
+does not make home the project. It is
 `~/.selfgraph/projects/<folder name>-<first 12 hex digits of the SHA-256 of its
 real path>.sqlite` for SQLite, the same in both SDKs, so the CLI and an MCP
 server started in one project share a graph and separate projects never do,
