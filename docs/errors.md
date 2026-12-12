@@ -734,6 +734,19 @@ The message names the folder, the directory its sources were synced from, and
 the directory this sync read. Only `insert.sync` calls that pass `path`, such as
 [`selfgraph sync`](cli.md#sync) and the MCP `sync_folder` tool, check this.
 
+#### `extraction_settings_changed`
+
+`insert.sync` extracted sources whose text had not changed again, because they
+were last extracted with other extraction settings, and what the new extraction
+no longer yields was retired. Sync a graph with the same settings everywhere:
+pin `extraction` on every host, to `regex` when Python and TypeScript share it,
+since spaCy runs only in Python. After a change you made on purpose, this shows
+once.
+
+One warning covers the whole sync. The message counts the sources and names the
+tier this sync runs, and the tier they were last extracted with when it was
+`regex`, `spacy`, or `custom` under the same chunking.
+
 #### `grammar_missing`
 
 `code.index` parsed no file, because no grammar is installed for the languages of

@@ -419,6 +419,12 @@ WARNING_HINTS: dict[str, str] = {
         "into its own namespace, or rename it. If you copied the folder rather than moved it, delete or rename the "
         "old copy first."
     ),
+    "extraction_settings_changed": (
+        "`insert.sync` extracted sources whose text had not changed again, because they were last extracted with "
+        "other extraction settings, and what the new extraction no longer yields was retired. Sync a graph with the "
+        "same settings everywhere: pin `extraction` on every host, to `regex` when Python and TypeScript share it, "
+        "since spaCy runs only in Python. After a change you made on purpose, this shows once."
+    ),
     "grammar_missing": (
         "`code.index` parsed no file, because no grammar is installed for the languages of the files it found. "
         'Install them with `pip install "selfgraph[code]"` in Python, or `web-tree-sitter` and the grammar packages '

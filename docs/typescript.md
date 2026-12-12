@@ -122,6 +122,11 @@ Python:
 - There is no spaCy path. Without an LLM, `insert.text` uses the regex fallback.
   `extraction: "spacy"` is accepted and runs as `"regex"`, and `graph.tiers.extraction`
   reads `"regex"` wherever Python reads `"spacy"` (the balanced level, for one).
+  When Python with a spaCy model and TypeScript sync the same graph, each side
+  sees the other's extraction settings as changed, extracts every source again,
+  and retires what the other extracted, on every sync, with an
+  [`extraction_settings_changed`](errors.md#extraction_settings_changed)
+  warning. Pin `extraction: "regex"` (or one LLM) on both sides.
 - Token counting uses js-tiktoken once `loadTokenizer()` has loaded it. It
   returns `{ countTokens, chunkText, exact }`. Without js-tiktoken, `exact` is
   `false`, counts and chunks use the character estimate and differ from Python

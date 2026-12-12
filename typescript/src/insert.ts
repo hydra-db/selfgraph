@@ -207,15 +207,32 @@ function isDirectory(path: string): boolean {
 /**
  * Digest the extraction settings that decide what a source yields, so a change to them reads as a change.
  *
- * @param extractor (Extractor): the extractor of the insert.
+ * @param extractor (Extractor | null): the extractor of the insert, or null for none.
  * @param tier (string): the extraction tier it runs.
  * @param chunking (Chunking): how the text is chunked.
  * @return (string): the digest.
  */
-function fingerprint(extractor: Extractor, tier: string, chunking: Chunking): string {
+function fingerprint(extractor: Extractor | null, tier: string, chunking: Chunking): string {
   const settings: Record<string, unknown> = { chunking, extraction: tier };
   if (extractor instanceof LLMExtractor) settings.passes = extractor.settings();
   return ids.contentHash(utf8(pyJsonDumps(settings, { sortKeys: true })));
+}
+
+/**
+ * Warn that sources with unchanged text were extracted again only because the extraction settings changed.
+ *
+ * @param stored (string[]): the fingerprint each such source was last extracted with.
+ * @param tier (string): the extraction tier this sync runs.
+ * @param chunking (Chunking): how this sync chunks the text.
+ * @return (InsertWarning): the extraction_settings_changed warning.
+ */
+function settingsChanged(stored: string[], tier: string, chunking: Chunking): InsertWarning {
+  const named = new Map(["custom", "regex", "spacy"].map((t) => [t, fingerprint(null, t, chunking)]));
+  const digests = new Set(named.values());
+  const known = [...named].filter(([, digest]) => stored.includes(digest)).map(([t]) => `tier ${pyRepr(t)}`);
+  const was = [...known, ...(stored.some((digest) => !digests.has(digest)) ? ["other chunking or LLM settings"] : [])];
+  const message = `extracted ${stored.length} source(s) with unchanged text again because they were last extracted with ${was.join(" or ")} and this sync runs tier ${pyRepr(tier)}; hosts that sync one graph with different extraction settings extract it all again on every sync`;
+  return insertWarning("extraction_settings_changed", message);
 }
 
 /**
@@ -788,7 +805,8 @@ export class Insert {
    * same folder wrote is retired the same way. A source that throws is reported as failed with a source_failed
    * warning, the rest still run, and remove_missing then retires nothing. With a path, remove_missing also retires
    * nothing, with a folder_conflict warning, while a source it would retire was synced from another directory that
-   * still exists.
+   * still exists. Sources whose text is unchanged but whose extraction settings changed add one
+   * extraction_settings_changed warning.
    *
    * @param sources (Record<string, string | null>): each source id with its full text, empty to retire it; null leaves that source as it is.
    * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), the path of the directory the sources were read from, force to extract every given source again, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
@@ -843,9 +861,11 @@ export class Insert {
       null,
       chunking,
     );
-    const settings = fingerprint(extractor, this.tierOf(extractor), chunking);
+    const tier = this.tierOf(extractor);
+    const settings = fingerprint(extractor, tier, chunking);
     const synced: SyncedSource[] = [];
     const warnings: InsertWarning[] = [];
+    const changed: string[] = [];
     const given = Object.keys(sources)
       .filter((sourceId) => sources[sourceId] != null)
       .sort(comparePy);
@@ -894,7 +914,11 @@ export class Insert {
         result,
       });
       warnings.push(...result.warnings);
+      if (same && !force && !stored?.incomplete && stored?.extraction_fingerprint) {
+        changed.push(stored.extraction_fingerprint as string);
+      }
     }
+    if (changed.length) warnings.push(settingsChanged(changed, tier, chunking));
     const key = folder ?? "";
     for (const source of synced.filter((s) => s.status !== "removed")) {
       await this.graph.write((tx, ns) => ops.markSynced(tx, ns, source.source_id, key, path));

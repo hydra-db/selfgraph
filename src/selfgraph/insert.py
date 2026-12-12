@@ -318,7 +318,8 @@ class Insert:
         the same folder wrote is retired the same way. A source that raises is reported as failed with a
         source_failed warning, the rest still run, and remove_missing then retires nothing. With a path, remove_missing
         also retires nothing, with a folder_conflict warning, while a source it would retire was synced from another
-        directory that still exists.
+        directory that still exists. Sources whose text is unchanged but whose extraction settings changed add one
+        extraction_settings_changed warning.
 
         Args:
             sources: each source id with its full text, empty to retire it; None leaves that source as it is.
@@ -374,10 +375,12 @@ class Insert:
         prompts = as_input(ExtractionPrompts, prompts, "prompts")
         active = as_schema(schema)
         extractor = self._c._build_extractor(instructions, prompts, schema=active, chunking=chunking)
-        fingerprint = _fingerprint(extractor, self._tier(extractor), chunking)
+        tier = self._tier(extractor)
+        fingerprint = _fingerprint(extractor, tier, chunking)
         ns = self._c.namespace
         synced: list[SyncedSource] = []
         warnings: list[InsertWarning] = []
+        changed: list[str] = []
         given = sorted((source_id, text) for source_id, text in sources.items() if text is not None)
         for position, (source_id, text) in enumerate(given, 1):
             if not text.strip():
@@ -425,6 +428,10 @@ class Insert:
                 )
             )
             warnings.extend(result.warnings)
+            if same and not force and not stored.get("incomplete") and stored.get("extraction_fingerprint"):
+                changed.append(stored["extraction_fingerprint"])
+        if changed:
+            warnings.append(_settings_changed(changed, tier, chunking))
         key = folder or ""
         for source in [s for s in synced if s.status != "removed"]:
             await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_id=source.source_id, folder=key, path=path))
@@ -556,6 +563,26 @@ def _fingerprint(extractor: Any, tier: str, chunking: Chunking) -> str:
     if isinstance(extractor, LLMExtractor):
         settings["passes"] = extractor.settings()
     return content_hash(json.dumps(settings, sort_keys=True).encode("utf-8"))
+
+
+def _settings_changed(stored: list[str], tier: str, chunking: Chunking) -> InsertWarning:
+    """Warn that sources with unchanged text were extracted again only because the extraction settings changed.
+
+    @param stored (list[str]): the fingerprint each such source was last extracted with.
+    @param tier (str): the extraction tier this sync runs.
+    @param chunking (Chunking): how this sync chunks the text.
+    @return (InsertWarning): the extraction_settings_changed warning.
+    """
+    named = {t: _fingerprint(None, t, chunking) for t in ("custom", "regex", "spacy")}
+    known = sorted(t for t, digest in named.items() if digest in stored)
+    other = ["other chunking or LLM settings"] if set(stored) - set(named.values()) else []
+    was = [f"tier {t!r}" for t in known] + other
+    message = (
+        f"extracted {len(stored)} source(s) with unchanged text again because they were last extracted with "
+        f"{' or '.join(was)} and this sync runs tier {tier!r}; hosts that sync one graph with different extraction "
+        "settings extract it all again on every sync"
+    )
+    return InsertWarning(code="extraction_settings_changed", message=message)
 
 
 def _elsewhere(path: str | None, stored: Iterable[str | None]) -> str | None:
