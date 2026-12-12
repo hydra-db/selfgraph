@@ -17,6 +17,7 @@ import {
   evidenceId,
   isMark,
   normalizeRelType,
+  normalizeSourceText,
   preferenceId,
   profileId,
   relationId,
@@ -120,6 +121,10 @@ describe("ids match Python byte for byte", () => {
     for (const [target, ev, expected] of fx.evidence_id) expect(evidenceId(target, ev)).toBe(expected);
     expect(sourceVersionId("notes", "abc")).toBe(fx.source_version_id);
     expect(sourceNodeId("notes")).toBe(fx.source_node_id);
+    for (const [text, expected] of fx.source_text_versions)
+      expect(sourceVersionId("notes", contentHash(utf8(normalizeSourceText(text)))), JSON.stringify(text)).toBe(
+        expected,
+      );
     for (const [text, expected] of Object.entries(fx.content_hash)) expect(contentHash(utf8(text))).toBe(expected);
     expect([
       preferenceId("person:jane", "preference", "cafe\u0301", "x:y"),

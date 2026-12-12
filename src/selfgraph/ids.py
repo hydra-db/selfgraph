@@ -367,6 +367,15 @@ def normalize_text(value: str) -> str:
     return unicodedata.normalize("NFC", value)
 
 
+def normalize_source_text(text: str) -> str:
+    """Turn CRLF and lone CR into LF and drop one leading U+FEFF, so line endings and a BOM never make a new version.
+
+    @param text (str): the source text.
+    @return (str): the text as it is hashed and stored.
+    """
+    return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _fold_name(value: str) -> str:
     """NFKC-normalize and casefold text, folding the Turkic dotted capital I to i, so name variants share one form.
 

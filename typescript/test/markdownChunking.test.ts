@@ -74,7 +74,7 @@ it("numbered retrieve numbers the section line with its passage", async () => {
   const result = await g.retrieve("Ann widget install", { numbered: true });
   const install = result.evidence?.find((r) => r.id === `${sv}:chunk:2`);
   expect(install?.kind).toBe("passage");
-  expect(install?.text).toBe("[section: Guide > Install]\n## Install\r\nAnn installs the Widget.");
+  expect(install?.text).toBe("[section: Guide > Install]\n## Install\nAnn installs the Widget.");
   const n = install?.n;
   const lines = result.context.split("\n");
   const at = lines.indexOf(`SOURCE #${n} | [section: Guide > Install]`);

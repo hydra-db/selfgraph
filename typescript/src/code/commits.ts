@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { maskUri, ValidationError } from "../errors.js";
-import { canonicalEntityId, contentHash, sourceVersionId } from "../ids.js";
+import { canonicalEntityId, contentHash, normalizeSourceText, sourceVersionId } from "../ids.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "../internal/py.js";
 import { L_ENTITY, L_SOURCE_VERSION } from "../labels.js";
 import type { Relation } from "../models.js";
@@ -227,7 +227,8 @@ function worktreeBlobs(
     } catch {
       continue;
     }
-    if (sourceVersionId(path, contentHash(data)) === current.get(path)) files.set(path, name);
+    const text = normalizeSourceText(data.toString("utf8"));
+    if (sourceVersionId(path, contentHash(utf8(text))) === current.get(path)) files.set(path, name);
   }
   if (!files.size) return new Map();
   const input = utf8([...files.values()].map((name) => `${name}\n`).join(""));

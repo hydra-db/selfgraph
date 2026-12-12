@@ -65,7 +65,7 @@ def test_numbered_retrieve_numbers_the_section_line_with_its_passage():
     result = run(g.retrieve("Ann widget install", numbered=True))
     install = next(r for r in result.evidence if r.id == f"{sv}:chunk:2")
     assert install.kind == "passage"
-    assert install.text == "[section: Guide > Install]\n## Install\r\nAnn installs the Widget."
+    assert install.text == "[section: Guide > Install]\n## Install\nAnn installs the Widget."
     lines = result.context.split("\n")
     at = lines.index(f"SOURCE #{install.n} | [section: Guide > Install]")
     assert lines[at + 1 : at + 3] == [

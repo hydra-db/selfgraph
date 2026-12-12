@@ -18,7 +18,7 @@ from ._tracing import insert_attributes, sync_attributes, traced_method
 from .errors import ExtractionError, SelfGraphError, ValidationError
 from .extraction.chunking import Chunking, require_chunking
 from .extraction.extractor import LLMExtractor
-from .ids import _require_str, _unstorable, content_hash, source_version_id, type_name
+from .ids import _require_str, _unstorable, content_hash, normalize_source_text, source_version_id, type_name
 from .llm.base import summarize_error
 from .models import (
     Extraction,
@@ -191,6 +191,7 @@ class Insert:
             raise ValidationError("replace_source needs a source_id: it replaces that source's earlier versions")
         metadata = _require_json_mapping("metadata", metadata)
         event_time = parse_time(event_time, "event_time")
+        text = normalize_source_text(text)
         if not text.strip():
             raise ValidationError("text cannot be empty or whitespace")
         secrets = private = 0
@@ -381,7 +382,9 @@ class Insert:
         synced: list[SyncedSource] = []
         warnings: list[InsertWarning] = []
         changed: list[str] = []
-        given = sorted((source_id, text) for source_id, text in sources.items() if text is not None)
+        given = sorted(
+            (source_id, normalize_source_text(text)) for source_id, text in sources.items() if text is not None
+        )
         for position, (source_id, text) in enumerate(given, 1):
             if not text.strip():
                 await self._remove(source_id, synced, warnings, active, contradiction)

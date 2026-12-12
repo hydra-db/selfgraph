@@ -2499,6 +2499,25 @@ async def failed_sync(graph):
     }
 
 
+async def line_ending_sync(graph):
+    """Insert and sync one text with LF, CRLF, CR, and a BOM, as the TypeScript side does.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): how many versions the inserts made, the sync statuses, and the stored chunk texts and offsets.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_eol", extraction="regex")
+    lf = "Ann Lee works at Acme.\nBob Ray works at Beta.\n"
+    texts = [lf, lf.replace("\n", "\r\n"), lf.replace("\n", "\r"), "\ufeff" + lf.replace("\n", "\r\n")]
+    versions = [(await g.insert.text(t, source_id="a.md", replace_source=True)).source_version for t in texts]
+    synced = await g.insert.sync({"a.md": texts[3], "b.md": "\ufeff"})
+    chunks = await g.store.child_nodes(g.namespace, "SourceVersion", versions[0], "HAS_CHUNK", "Chunk")
+    return {
+        "versions": len(set(versions)),
+        "sources": [[s.source_id, s.status, s.source_version == versions[0]] for s in synced.sources],
+        "chunks": [[c["text"], c["start_offset"], c["end_offset"]] for c in chunks],
+    }
+
+
 async def mcp_argument_errors():
     """Check MCP tool arguments that both servers must reject, with the pydantic rules the Python server applies.
 
@@ -3498,6 +3517,7 @@ async def write(graph):
     out["mcp_insert_reply"] = mcp_insert_reply()
     out["synced_folder"] = await synced_folder(graph)
     out["failed_sync"] = await failed_sync(graph)
+    out["line_ending_sync"] = await line_ending_sync(graph)
     out["merge_key_order"] = await merge_key_order(graph)
     out["external_id_errors"] = []
     for bad in ({"crm": ""}, {"crm": " \t"}):

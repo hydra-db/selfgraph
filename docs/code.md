@@ -602,7 +602,10 @@ indexed with its `reason`:
 Run `graph.code.index` again after an edit and only what changed is written:
 
 - A file whose text and facts match its current source version is `unchanged`.
-  It costs no write and its `source_diff` is null.
+  It costs no write and its `source_diff` is null. Text is read as
+  [`insert.text`](inserting.md#replacing-a-source) reads it, with LF line
+  endings and no leading BOM, so a checkout that only changes line endings
+  leaves every file `unchanged`, and lines and offsets count into that text.
 - A changed file is `updated`: its source is replaced, so a declaration, import,
   or call it no longer holds is retired, and `source_diff` lists the relations
   added, kept, and retired.
