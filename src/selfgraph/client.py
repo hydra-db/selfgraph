@@ -1240,7 +1240,7 @@ class SelfGraph:
         evidence, merge records, profiles, and decisions, each with its stored timestamps, so a restored graph
         answers as_of, known_at, and passage search as the original did.
 
-        @return (list[dict[str, Any]]): a header row, then a row per node and per edge, JSON-ready.
+        @return (list[dict[str, Any]]): the header row, node and edge rows, then the end row with their counts.
         """
         return await snapshot_rows(await self._reader(), self.namespace)
 
@@ -1250,7 +1250,8 @@ class SelfGraph:
 
         Rows are written as stored, with their ids, versions, and timestamps; nothing is extracted, merged, or
         validated against the schema. The namespace may differ from the one the snapshot was exported from. The
-        snapshot's stored schema is restored and adopted only when this graph has none.
+        snapshot's stored schema is restored and adopted only when this graph has none. Rows cut off before the end
+        row, or whose end row counts differ, raise ValidationError before anything is written.
 
         @param rows (list[dict[str, Any]]): the rows export_snapshot returned.
         @return (dict[str, int]): the nodes and edges written.

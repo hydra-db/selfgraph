@@ -26,7 +26,7 @@ def leaks(value) -> bool:
 
 
 def stored(g) -> list:
-    return [row for row in run(g.export_snapshot()) if row.get("kind") != "snapshot"]
+    return run(g.export_snapshot())[1:-1]
 
 
 def test_the_shared_patterns_and_cases_match_the_fixture_both_sdks_read():

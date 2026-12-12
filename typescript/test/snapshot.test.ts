@@ -18,6 +18,7 @@ import {
 } from "../src/labels.js";
 import { toJsonable } from "../src/output.js";
 import { defaultStorePath } from "../src/runtime.js";
+import type { SnapshotRow } from "../src/snapshot.js";
 import {
   buildCli,
   forEachStore,
@@ -30,6 +31,9 @@ import {
 } from "./helpers.js";
 
 const sqlite = process.getBuiltinModule?.("node:sqlite");
+const END = { kind: "end", nodes: 0, edges: 0 };
+const CUT =
+  "snapshot has no end row with kind 'end' and its node and edge counts, so it may be cut off; nothing was written";
 
 vi.mock("../src/stores/localHydradb.js", async (importOriginal) => {
   const { SQLiteStore } = await import("../src/stores/sqlite.js");
@@ -115,7 +119,7 @@ function suite(spec: StoreSpec) {
     const held = await fill(g);
     const rows = await g.exportSnapshot();
     const back = employer();
-    expect(await back.importSnapshot(rows)).toEqual({ nodes: rows.length - 6, edges: 4 });
+    expect(await back.importSnapshot(rows)).toEqual({ nodes: rows.length - 7, edges: 4 });
     const again = await back.exportSnapshot();
     expect(again[0]).toEqual({ kind: "snapshot", version: 1, namespace: back.namespace });
     expect(again.slice(1)).toEqual(rows.slice(1));
@@ -142,8 +146,15 @@ function suite(spec: StoreSpec) {
       [{ rows }, "snapshot must be a list of rows, got object"],
       [[], "snapshot row 0 must be a header with kind 'snapshot' and version 1"],
       [[{ ...rows[0], version: 2 }], "snapshot row 0 must be a header with kind 'snapshot' and version 1"],
-      [[rows[0], { ...rows[1], label: "Nope" }], "snapshot row 1 is not a valid node or edge row"],
-      [[rows[0], { ...rows.at(-1), from_id: null }], "snapshot row 1 is not a valid node or edge row"],
+      [
+        [rows[0], { ...rows[1], label: "Nope" }, { ...END, nodes: 1 }],
+        "snapshot row 1 is not a valid node or edge row",
+      ],
+      [
+        [rows[0], { ...rows.at(-2), from_id: null }, { ...END, edges: 1 }],
+        "snapshot row 1 is not a valid node or edge row",
+      ],
+      [[rows[0], { ...END, nodes: true }], CUT],
     ];
     for (const [given, message] of bad) {
       const thrown = await employer()
@@ -168,7 +179,7 @@ function suite(spec: StoreSpec) {
     const nodes = rows.filter((row) => row.kind === "node").length;
     expect(await g.dropNamespace()).toEqual({ nodes });
     expect(await stored(g)).toEqual({});
-    expect((await g.exportSnapshot()).slice(1)).toEqual([]);
+    expect((await g.exportSnapshot()).slice(1)).toEqual([END]);
     expect((await g.diff(since)).entities_deleted).toEqual([]);
     expect([await kept.exportSnapshot(), await stored(kept)]).toEqual(other);
     const listed = (await g.namespaces()).map((n) => n.namespace);
@@ -186,7 +197,10 @@ function suite(spec: StoreSpec) {
     const g = employer();
     await g.insert.facts({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme", 2020)] });
     const rows = await g.exportSnapshot();
-    const kept = rows.filter((r) => !(r.kind === "node" && (r.props as { id: string }).id === "company:acme"));
+    const kept = rows
+      .slice(0, -1)
+      .filter((r) => !(r.kind === "node" && (r.props as { id: string }).id === "company:acme"));
+    kept.push({ ...rows.at(-1), nodes: (rows.at(-1)!.nodes as number) - 1 });
     const edge = kept.findIndex((r) => r.kind === "edge" && r.to_id === "company:acme");
     const thrown = await employer()
       .importSnapshot(kept)
@@ -196,6 +210,29 @@ function suite(spec: StoreSpec) {
       "invalid_argument",
       "snapshot",
     ]);
+  });
+
+  it("refuses a cut-off snapshot before writing", async () => {
+    const g = employer();
+    await fill(g);
+    const rows = await g.exportSnapshot();
+    const back = employer();
+    const [nodes, edges] = [rows.at(-1)!.nodes as number, rows.at(-1)!.edges as number];
+    const cut: [SnapshotRow[], string][] = [
+      [rows.slice(0, -1), CUT],
+      [rows.slice(0, 5), CUT],
+      [
+        [...rows.slice(0, -3), rows.at(-1)!],
+        `snapshot end row counts ${nodes} nodes and ${edges} edges, but the snapshot holds ${nodes} nodes and ${edges - 2} edges, so it may be cut off; nothing was written`,
+      ],
+    ];
+    for (const [given, message] of cut) {
+      const thrown = await back.importSnapshot(given).catch((e: unknown) => e);
+      const { code, field } = thrown as ValidationError;
+      expect([(thrown as Error).message, code, field]).toEqual([message, "invalid_argument", "snapshot"]);
+    }
+    expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
+    expect(await back.importSnapshot(rows)).toEqual({ nodes: nodes - 1, edges });
   });
 }
 
@@ -216,7 +253,8 @@ it("drop-namespace deletes the active namespace", () => {
   const lines = (cli("dropped", ["export", "snapshot"]).out as string).trim().split("\n");
   const nodes = lines.filter((line) => JSON.parse(line).kind === "node").length;
   expect(cli("dropped", ["drop-namespace", "--yes"]).out).toEqual({ namespace: "dropped", nodes });
-  expect(cli("dropped", ["export", "snapshot"]).out).toEqual({ kind: "snapshot", version: 1, namespace: "dropped" });
+  const left = (cli("dropped", ["export", "snapshot"]).out as string).trim().split("\n");
+  expect(left.map((line) => JSON.parse(line))).toEqual([{ kind: "snapshot", version: 1, namespace: "dropped" }, END]);
 });
 
 it("exports snapshot JSONL that import snapshot restores", () => {
@@ -233,6 +271,11 @@ it("exports snapshot JSONL that import snapshot restores", () => {
   expect(cli("copy", ["import", "snapshot", file]).out).toEqual({ file, ...counts });
   const copied = (cli("copy", ["export", "snapshot"]).out as string).trim().split("\n");
   expect(copied.slice(1)).toEqual(lines.slice(1));
+  const cut = join(dir, "cut.jsonl");
+  writeFileSync(cut, `${lines.slice(0, 2).join("\n")}\n`);
+  const failed = cli("cut", ["import", "snapshot", cut]);
+  expect([failed.code, failed.err.split("\n")[0]]).toEqual([2, `error[invalid_argument]: ${CUT}`]);
+  expect((cli("cut", ["export", "snapshot"]).out as string).trim().split("\n").length).toBe(2);
 });
 
 it.skipIf(sqlite === undefined)("migrates a SQLite source into the project's local HydraDB node", () => {
@@ -298,7 +341,7 @@ async function held(path: string, namespaces: string[]): Promise<string[]> {
   const g = new SelfGraph(new SQLiteStore(path));
   const found: string[] = [];
   for (const namespace of namespaces) {
-    if ((await new SelfGraph(g.store, { namespace }).exportSnapshot()).length > 1) found.push(namespace);
+    if ((await new SelfGraph(g.store, { namespace }).exportSnapshot()).length > 2) found.push(namespace);
   }
   await g.close();
   return found;

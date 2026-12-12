@@ -33,9 +33,9 @@ function leaks(value: unknown): boolean {
   return text.includes("FAKEfake") || text.includes("Elm Street");
 }
 
-/** Export a graph's stored rows without the snapshot header. @param g (SelfGraph): the graph. @return (Promise<unknown[]>): the rows. */
+/** Export a graph's stored rows without the snapshot header and end row. @param g (SelfGraph): the graph. @return (Promise<unknown[]>): the rows. */
 async function stored(g: SelfGraph): Promise<unknown[]> {
-  return (await g.exportSnapshot()).filter((row) => (row as { kind?: string }).kind !== "snapshot");
+  return (await g.exportSnapshot()).slice(1, -1);
 }
 
 /** An LLM that records every prompt and reads Ann WORKS_AT Acme. @return (LLMClient & { users: string[] }): the client. */

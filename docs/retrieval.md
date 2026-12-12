@@ -768,7 +768,14 @@ for moving a namespace to another store.
 - The first row is a header, `{"kind": "snapshot", "version": 1, "namespace": ...}`.
   Then come a `node` row per stored node, with its `label` and stored `props`,
   and an `edge` row per stored edge version, with its `type`, `from_label`,
-  `from_id`, `to_label`, `to_id`, and `props`.
+  `from_id`, `to_label`, `to_id`, and `props`. The last row is
+  `{"kind": "end", "nodes": N, "edges": M}`, with the number of node and edge
+  rows.
+- `import_snapshot` checks every row before it writes any. A snapshot without
+  the end row, or whose end row counts other than the node and edge rows it
+  holds, fails with `invalid_argument` on field `snapshot` and writes nothing,
+  so a file cut off by a full disk, a stopped export, or a partial copy never
+  restores as a partial graph.
 - It keeps what `export_facts` leaves out: retired relation versions, sources,
   source versions and their passages, evidence, merge records, profiles, and
   decisions, with every stored timestamp and id.

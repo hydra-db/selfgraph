@@ -22,6 +22,7 @@ from selfgraph.runtime import to_jsonable
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
 ANN_GLOBEX = relation_id("person:ann", "WORKS_AT", "company:globex")
 ENTITIES = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
+END = {"kind": "end", "nodes": 0, "edges": 0}
 
 
 def _graph():
@@ -55,7 +56,7 @@ def test_snapshot_restores_sources_passages_versions_merges_and_timestamps():
     g, held = _filled()
     rows = run(g.export_snapshot())
     back = _graph()
-    assert run(back.import_snapshot(rows)) == {"nodes": len(rows) - 1 - 4 - 1, "edges": 4}
+    assert run(back.import_snapshot(rows)) == {"nodes": len(rows) - 1 - 4 - 1 - 1, "edges": 4}
     again = run(back.export_snapshot())
     assert again[0] == {"kind": "snapshot", "version": 1, "namespace": back.namespace}
     assert again[1:] == rows[1:]
@@ -78,8 +79,15 @@ def test_import_snapshot_needs_an_empty_namespace_and_valid_rows():
         ({"rows": rows}, "snapshot must be a list of rows, got object"),
         ([], "snapshot row 0 must be a header with kind 'snapshot' and version 1"),
         ([{**rows[0], "version": 2}], "snapshot row 0 must be a header"),
-        ([rows[0], {**rows[1], "label": "Nope"}], "snapshot row 1 is not a valid node or edge row"),
-        ([rows[0], {**rows[-1], "from_id": None}], "snapshot row 1 is not a valid node or edge row"),
+        (
+            [rows[0], {**rows[1], "label": "Nope"}, {**END, "nodes": 1}],
+            "snapshot row 1 is not a valid node or edge row",
+        ),
+        (
+            [rows[0], {**rows[-2], "from_id": None}, {**END, "edges": 1}],
+            "snapshot row 1 is not a valid node or edge row",
+        ),
+        ([rows[0], {**END, "nodes": True}], "snapshot has no end row with kind 'end'"),
     ]
     for given, message in bad:
         with pytest.raises(ValidationError, match=message) as err:
@@ -91,7 +99,8 @@ def test_import_snapshot_rejects_an_edge_whose_endpoint_is_not_a_node_row():
     g = _graph()
     run(g.insert.facts({"entities": ENTITIES, "relations": [works_at("acme", 2020)]}))
     rows = run(g.export_snapshot())
-    kept = [r for r in rows if not (r["kind"] == "node" and r["props"]["id"] == "company:acme")]
+    kept = [r for r in rows[:-1] if not (r["kind"] == "node" and r["props"]["id"] == "company:acme")]
+    kept.append({**rows[-1], "nodes": rows[-1]["nodes"] - 1})
     edge = next(i for i, r in enumerate(kept) if r["kind"] == "edge" and r["to_id"] == "company:acme")
     with pytest.raises(ValidationError) as err:
         run(_graph().import_snapshot(kept))
@@ -110,11 +119,47 @@ def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_pa
     run(dispatch(g, build_parser().parse_args(["export", "snapshot"])))
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows
     path = str(tmp_path / "graph.jsonl")
-    counts = {"nodes": len(rows) - 5, "edges": 4}
+    counts = {"nodes": len(rows) - 6, "edges": 4}
     assert cli(g, ["export", "snapshot", path], capsys) == {"file": path, **counts}
     back = _graph()
-    assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 6}
+    assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 7}
     assert run(back.export_snapshot())[1:] == rows[1:]
+
+
+def test_import_snapshot_refuses_a_cut_off_snapshot_before_writing():
+    g, _ = _filled()
+    rows = run(g.export_snapshot())
+    back = _graph()
+    held = rows[-1]["nodes"], rows[-1]["edges"]
+    cut = [
+        (rows[:-1], "snapshot has no end row with kind 'end' and its node and edge counts, so it may be cut off"),
+        (rows[:5], "snapshot has no end row with kind 'end'"),
+        (
+            [*rows[:-3], rows[-1]],
+            f"snapshot end row counts {held[0]} nodes and {held[1]} edges, but the snapshot holds "
+            f"{held[0]} nodes and {held[1] - 2} edges, so it may be cut off; nothing was written",
+        ),
+    ]
+    for given, message in cut:
+        with pytest.raises(ValidationError, match=message) as err:
+            run(back.import_snapshot(given))
+        assert (err.value.code, err.value.field) == ("invalid_argument", "snapshot")
+    assert run(back.export_snapshot())[1:] == [END]
+    assert run(back.import_snapshot(rows)) == {"nodes": held[0] - 1, "edges": held[1]}
+
+
+def test_cli_import_snapshot_fails_on_a_file_cut_at_a_line(capsys, tmp_path):
+    g, _ = _filled()
+    path = tmp_path / "graph.jsonl"
+    cli(g, ["export", "snapshot", str(path)], capsys)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[-1]) == run(g.export_snapshot())[-1]
+    cut = tmp_path / "cut.jsonl"
+    cut.write_text("\n".join(lines[:5]) + "\n", encoding="utf-8")
+    back = _graph()
+    with pytest.raises(ValidationError, match="it may be cut off; nothing was written"):
+        cli(back, ["import", "snapshot", str(cut)], capsys)
+    assert run(back.export_snapshot())[1:] == [END]
 
 
 async def _stored(store, ns):
@@ -144,7 +189,7 @@ def test_drop_namespace_deletes_a_populated_graph_and_leaves_other_namespaces(ca
     nodes = sum(row["kind"] == "node" for row in rows)
     assert run(g.drop_namespace()) == {"nodes": nodes}
     assert run(_stored(g.store, g.namespace)) == {}
-    assert run(g.export_snapshot())[1:] == []
+    assert run(g.export_snapshot())[1:] == [END]
     assert run(g.diff(since)).entities_deleted == []
     assert (run(kept.export_snapshot()), run(_stored(kept.store, kept.namespace))) == other
     assert [n.namespace for n in run(g.namespaces()) if n.namespace in (g.namespace, kept.namespace)] == [
@@ -211,7 +256,7 @@ def _fill(path, ns, *, delete=False):
 def _held(path, namespaces):
     g = SelfGraph(store=SQLiteStore(path))
     try:
-        return [ns for ns in namespaces if len(run(SelfGraph(store=g.store, namespace=ns).export_snapshot())) > 1]
+        return [ns for ns in namespaces if len(run(SelfGraph(store=g.store, namespace=ns).export_snapshot())) > 2]
     finally:
         run(g.close())
 

@@ -6053,13 +6053,16 @@ async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> 
     {},
     [],
     [{ kind: "snapshot", version: true }],
-    [rows[0], { kind: "node", label: "Entity", props: {} }],
-    [rows[0], rows.at(-1)],
+    [rows[0], { kind: "node", label: "Entity", props: {} }, { kind: "end", nodes: 1, edges: 0 }],
+    [rows[0], rows.at(-2), { kind: "end", nodes: 0, edges: 1 }],
+    rows.slice(0, -1),
+    [...rows.slice(0, -2), rows.at(-1)],
+    [...rows.slice(0, -1), { kind: "end", nodes: true, edges: 0 }],
   ];
   const errors = [];
   for (const given of bad) errors.push(await errorOf(() => empty.importSnapshot(given as never)));
   return {
-    rows: rows.slice(1).map((r) => [r.kind, r.label ?? r.type, r.from_label ?? null, r.to_label ?? null]),
+    rows: rows.slice(1).map((r) => [r.kind, r.label ?? r.type ?? null, r.from_label ?? null, r.to_label ?? null]),
     errors,
   };
 }

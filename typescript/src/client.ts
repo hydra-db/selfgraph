@@ -703,7 +703,7 @@ export class SelfGraph {
    *
    * Unlike exportFacts, the snapshot keeps retired relation versions, sources with their versions and passages, evidence, merge records, profiles, and decisions, each with its stored timestamps, so a restored graph answers as_of, known_at, and passage search as the original did.
    *
-   * @return (SnapshotRow[]): a header row, then a row per node and per edge, JSON-ready.
+   * @return (SnapshotRow[]): the header row, node and edge rows, then the end row with their counts.
    */
   async exportSnapshot(): Promise<SnapshotRow[]> {
     return this.graph.read((store, ns) => snapshotRows(store, ns));
@@ -712,7 +712,7 @@ export class SelfGraph {
   /**
    * Restore an exportSnapshot into this graph's namespace, which must hold no data.
    *
-   * Rows are written as stored, with their ids, versions, and timestamps; nothing is extracted, merged, or validated against the schema. The namespace may differ from the one the snapshot was exported from. The snapshot's stored schema is restored and adopted only when this graph has none.
+   * Rows are written as stored, with their ids, versions, and timestamps; nothing is extracted, merged, or validated against the schema. The namespace may differ from the one the snapshot was exported from. The snapshot's stored schema is restored and adopted only when this graph has none. Rows cut off before the end row, or whose end row counts differ, throw ValidationError before anything is written.
    *
    * @param rows (SnapshotRow[]): the rows exportSnapshot returned.
    * @return ({ nodes: number; edges: number }): the nodes and edges written.

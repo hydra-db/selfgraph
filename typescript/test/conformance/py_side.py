@@ -5790,8 +5790,11 @@ async def snapshot_case(graph):
         {},
         [],
         [{"kind": "snapshot", "version": True}],
-        [rows[0], {"kind": "node", "label": "Entity", "props": {}}],
-        [rows[0], rows[-1]],
+        [rows[0], {"kind": "node", "label": "Entity", "props": {}}, {"kind": "end", "nodes": 1, "edges": 0}],
+        [rows[0], rows[-2], {"kind": "end", "nodes": 0, "edges": 1}],
+        rows[:-1],
+        [*rows[:-2], rows[-1]],
+        [*rows[:-1], {"kind": "end", "nodes": True, "edges": 0}],
     ]
     return {
         "rows": [[r["kind"], r.get("label", r.get("type")), r.get("from_label"), r.get("to_label")] for r in rows[1:]],
