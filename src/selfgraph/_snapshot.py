@@ -26,7 +26,7 @@ async def snapshot_rows(reader: Any, ns: str) -> list[dict[str, Any]]:
 
     @param reader (Any): graph runner.
     @param ns (str): namespace.
-    @return (list[dict[str, Any]]): the header row, then nodes by label and id, then edges by label pair.
+    @return (list[dict[str, Any]]): the header row, nodes by label and id, edges by label pair, then the end row.
     """
     rows: list[dict[str, Any]] = [{"kind": "snapshot", "version": SNAPSHOT_VERSION, "namespace": ns}]
     held = []
@@ -49,7 +49,8 @@ async def snapshot_rows(reader: Any, ns: str) -> list[dict[str, Any]]:
                 }
                 for edge in edges
             )
-    return rows
+    kinds = [row["kind"] for row in rows]
+    return [*rows, {"kind": "end", "nodes": kinds.count("node"), "edges": kinds.count("edge")}]
 
 
 def _valid_row(row: Any) -> bool:
@@ -73,8 +74,32 @@ def _valid_row(row: Any) -> bool:
     )
 
 
+def _check_end(rows: list | tuple) -> None:
+    """Check that the snapshot closes with an end row whose counts match its node and edge rows.
+
+    @param rows (list | tuple): the rows, header first.
+    @return (None): raises ValidationError for a missing end row or a count that differs.
+    """
+    end = rows[-1] if len(rows) > 1 and isinstance(rows[-1], dict) else {}
+    counts = [end.get(key) for key in ("nodes", "edges")]
+    if end.get("kind") != "end" or not all(type(n) is int for n in counts):
+        raise ValidationError(
+            "snapshot has no end row with kind 'end' and its node and edge counts, so it may be cut off; "
+            "nothing was written",
+            field="snapshot",
+        )
+    kinds = [row.get("kind") if isinstance(row, dict) else None for row in rows[1:-1]]
+    held = [kinds.count("node"), kinds.count("edge")]
+    if counts != held:
+        raise ValidationError(
+            f"snapshot end row counts {counts[0]} nodes and {counts[1]} edges, but the snapshot holds "
+            f"{held[0]} nodes and {held[1]} edges, so it may be cut off; nothing was written",
+            field="snapshot",
+        )
+
+
 def check_snapshot(rows: Any) -> list[dict[str, Any]]:
-    """Validate snapshot rows: a version 1 header, then node rows and edge rows between those nodes.
+    """Validate snapshot rows: a version 1 header, node rows, edge rows between those nodes, and a matching end row.
 
     @param rows (Any): the rows, as export_snapshot returns them.
     @return (list[dict[str, Any]]): the node and edge rows.
@@ -87,11 +112,12 @@ def check_snapshot(rows: Any) -> list[dict[str, Any]]:
         raise ValidationError(
             f"snapshot row 0 must be a header with kind 'snapshot' and version {SNAPSHOT_VERSION}", field="snapshot"
         )
-    for i, row in enumerate(rows[1:], 1):
+    _check_end(rows)
+    for i, row in enumerate(rows[1:-1], 1):
         if not _valid_row(row):
             raise ValidationError(f"snapshot row {i} is not a valid node or edge row", field="snapshot")
-    held = {(row["label"], row["props"]["id"]) for row in rows[1:] if row["kind"] == "node"}
-    for i, row in enumerate(rows[1:], 1):
+    held = {(row["label"], row["props"]["id"]) for row in rows[1:-1] if row["kind"] == "node"}
+    for i, row in enumerate(rows[1:-1], 1):
         for end in ("from", "to") if row["kind"] == "edge" else ():
             label, node_id = row[f"{end}_label"], row[f"{end}_id"]
             if (label, node_id) not in held:
@@ -100,7 +126,7 @@ def check_snapshot(rows: Any) -> list[dict[str, Any]]:
                     "is not a node row in the snapshot",
                     field="snapshot",
                 )
-    return list(rows[1:])
+    return list(rows[1:-1])
 
 
 async def holds_rows(runner: Any, ns: str) -> bool:
