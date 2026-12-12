@@ -1171,3 +1171,39 @@ def test_toml_merge_keeps_arrays_of_tables_after_the_selfgraph_table():
     assert _install._merge_toml(merged, None, "c.toml") == "\n" + arrays
     only = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\n\n[[skills.config]]\npath = "/a"\n'
     assert _install._merge_toml(only, None, "c.toml") == '\n[[skills.config]]\npath = "/a"\n'
+
+
+DENIED = "permission denied; make it and its folder writable and try again"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions")
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_install_writes_nothing_when_a_config_file_is_read_only(capsys, dirs, flags):
+    project, _ = dirs
+    config = project / ".vscode/mcp.json"
+    config.parent.mkdir()
+    config.write_text("{}\n")
+    config.chmod(0o444)
+    try:
+        code, _, err = install(capsys, "claude", "vscode", "--namespace", "zz", *flags)
+    finally:
+        config.chmod(0o644)
+    assert code == 2 and err[0] == f"error[invalid_argument]: cannot write '.vscode/mcp.json': {DENIED}"
+    assert [p.name for p in project.iterdir()] == [".vscode"]
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_install_writes_nothing_when_a_skill_folder_without_a_record_is_read_only(capsys, dirs):
+    project, _ = dirs
+    folder = project / ".claude/skills/selfgraph"
+    assert install(capsys, "claude")[0] == 0
+    (folder / ".selfgraph-install.json").unlink()
+    before = snapshot(project)
+    folder.chmod(0o555)
+    try:
+        code, _, err = install(capsys, "claude", "--namespace", "zz")
+    finally:
+        folder.chmod(0o755)
+    record = ".claude/skills/selfgraph/.selfgraph-install.json"
+    assert code == 2 and err[0] == f"error[invalid_argument]: cannot write '{record}': {DENIED}"
+    assert snapshot(project) == before

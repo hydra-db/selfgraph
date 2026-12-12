@@ -1145,6 +1145,81 @@ def _left_empty(folder: Path, gone: set[Path]) -> list[Path]:
     return [*found, folder] if empty else found
 
 
+def _skill_record(folder: Path, files: Mapping[str, str], writes: Mapping[str, str], kept: Sequence[str]) -> bytes:
+    """The record of what install wrote, as it reads once the writes are done.
+
+    @param folder (Path): the skill folder.
+    @param files (Mapping[str, str]): every skill file install writes.
+    @param writes (Mapping[str, str]): the files to write now, with their text.
+    @param kept (Sequence[str]): the edited files left as they are.
+    @return (bytes): the record file's content.
+    """
+    digests = {
+        rel: hashlib.sha256(writes[rel].encode().replace(b"\r\n", b"\n")).hexdigest()
+        if rel in writes
+        else _digest(folder / rel)
+        for rel in files
+        if rel not in kept
+    }
+    return (json.dumps(digests, indent=2) + "\n").encode()
+
+
+def _skill_writes(c: Change) -> dict[str, str]:
+    """The skill files a change writes now: those not kept that are missing or differ on disk.
+
+    @param c (Change): the planned change.
+    @return (dict[str, str]): the files relative to the skill folder, with their text.
+    """
+    return {
+        rel: text
+        for rel, text in (c.files or {}).items()
+        if rel not in c.kept and _differs(c.path.parent / rel, text, c.shown)
+    }
+
+
+def _writable(path: Path, remove: bool) -> bool:
+    """Tell whether this process may write or remove a file, creating its missing folders.
+
+    @param path (Path): the file.
+    @param remove (bool): the file is removed rather than written.
+    @return (bool): True when the write or removal would be allowed.
+    """
+    if not remove and path.exists():
+        return os.access(path, os.W_OK)
+    folder = path.parent
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return os.access(folder, os.W_OK | os.X_OK)
+
+
+def _check_writable(changes: Sequence[Change]) -> None:
+    """Refuse, before anything is written, when any file the changes write or remove is not writable.
+
+    @param changes (Sequence[Change]): the planned changes.
+    @return (None): nothing.
+    """
+    for c in changes:
+        base = c.shown.removesuffix("SKILL.md")
+        if c.files is None:
+            paths = [(c.path, c.shown)] if c.changed else []
+        elif c.text is None:
+            gone = [*_installed_skill(), _RECORD] if c.changed else []
+            paths = [(c.path.parent / rel, base + rel) for rel in gone if (c.path.parent / rel).exists()]
+        elif not c.files:
+            paths = []
+        else:
+            writes = _skill_writes(c)
+            record = _skill_record(c.path.parent, c.files, writes, c.kept)
+            stale = not (c.path.parent / _RECORD).is_file() or (c.path.parent / _RECORD).read_bytes() != record
+            paths = [(c.path.parent / rel, base + rel) for rel in [*writes, *([_RECORD] if stale else [])]]
+        for path, shown in paths:
+            if not _writable(path, c.text is None):
+                verb = "remove" if c.text is None else "write"
+                raise ValidationError(
+                    f"cannot {verb} {shown!r}: permission denied; make it and its folder writable and try again"
+                )
+
+
 def _write_skill(folder: Path, files: Mapping[str, str], writes: Mapping[str, str], kept: Sequence[str]) -> None:
     """Write the changed skill files, and the record of what install wrote when it is missing or stale.
 
@@ -1154,13 +1229,13 @@ def _write_skill(folder: Path, files: Mapping[str, str], writes: Mapping[str, st
     @param kept (Sequence[str]): the edited files left as they are.
     @return (None): nothing.
     """
+    record = _skill_record(folder, files, writes, kept)
     for rel, text in writes.items():
         target = folder / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
         if rel.startswith("scripts/"):
             target.chmod(target.stat().st_mode | 0o111)
-    record = (json.dumps({rel: _digest(folder / rel) for rel in files if rel not in kept}, indent=2) + "\n").encode()
     if not (folder / _RECORD).is_file() or (folder / _RECORD).read_bytes() != record:
         (folder / _RECORD).write_bytes(record)
 
@@ -1172,17 +1247,14 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
     @param dry_run (bool): describe the changes without writing anything.
     @return (list[str]): the output lines.
     """
+    _check_writable(changes)
     lines = []
     for c in changes:
         verb = "unchanged" if not c.changed else "removed" if c.text is None else "wrote"
         if dry_run and c.changed:
             verb = f"would {'remove' if c.text is None else 'write'}"
         base = c.shown.removesuffix("SKILL.md")
-        writes = {
-            rel: text
-            for rel, text in (c.files or {}).items()
-            if rel not in c.kept and _differs(c.path.parent / rel, text, c.shown)
-        }
+        writes = _skill_writes(c)
         targets = [replace(c, path=c.path.parent / rel, shown=base + rel, text=text) for rel, text in writes.items()]
         for t in targets or ([] if c.kept else [c]):
             lines.append(f"{c.agent}: {verb} {t.shown}")
@@ -1210,7 +1282,7 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
                 lines.append(f"{c.agent}: {verb} {name}/")
         if dry_run or (c.files is not None and c.text is None):
             continue
-        if c.files is not None:
+        if c.files:
             _write_skill(c.path.parent, c.files, writes, c.kept)
         elif not c.changed:
             continue
