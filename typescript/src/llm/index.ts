@@ -1,5 +1,3 @@
-import { createRequire } from "node:module";
-
 import type { z } from "zod";
 
 import {
@@ -14,7 +12,7 @@ import {
   ValidationError,
 } from "../errors.js";
 import { Lazy } from "../internal/lazy.js";
-import { isMissing, loadOptional } from "../internal/optional.js";
+import { isMissing, loadOptional, packageRequire } from "../internal/optional.js";
 import { pyRepr } from "../internal/py.js";
 import { LLM_DEFAULTS, LLMConfig, type ParsedLLMConfig, parseOrThrow } from "../models.js";
 import type { Embedder, LLMClient, Provider, Reranker } from "../protocols.js";
@@ -338,7 +336,7 @@ class AISDKClient implements LLMClient {
     readonly concurrency: number = LLM_DEFAULTS.concurrency,
   ) {
     const packages = "config" in this.source ? ["ai", providerEntry(this.source.config)[0]] : ["ai"];
-    const require = createRequire(import.meta.url);
+    const require = packageRequire();
     for (const name of packages) {
       try {
         require.resolve(name);

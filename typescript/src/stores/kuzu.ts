@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -22,7 +21,7 @@ import {
 } from "../internal/cypherGuard.js";
 import { activeStores } from "../internal/execution.js";
 import { Lazy } from "../internal/lazy.js";
-import { isMissing, loadOptional } from "../internal/optional.js";
+import { isMissing, loadOptional, packageRequire } from "../internal/optional.js";
 import { comparePy, pyJsonDumps, pyRepr, pyStr } from "../internal/py.js";
 import { L_ENTITY } from "../labels.js";
 import { type CypherResult, type CypherRow, checkResultDepth, type JsonValue } from "../models.js";
@@ -342,7 +341,7 @@ const MISSING_KUZU =
 function checkKuzuPackage(): void {
   let kuzu: KuzuModule;
   try {
-    kuzu = createRequire(import.meta.url)("kuzu") as KuzuModule;
+    kuzu = packageRequire()("kuzu") as KuzuModule;
   } catch (exc) {
     if (isMissing(exc, "kuzu")) throw new StoreError(MISSING_KUZU, { code: "missing_package", cause: exc });
     throw exc;

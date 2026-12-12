@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { version } from "../package.json";
+import { moduleUrl } from "./internal/optional.js";
 import { pyRepr } from "./internal/py.js";
 
 export const HINTS = {
@@ -186,7 +187,7 @@ let agentGuide: string | undefined;
  */
 function agentGuideFile(): string {
   if (agentGuide === undefined) {
-    const root = dirname(dirname(fileURLToPath(import.meta.url)));
+    const root = dirname(dirname(fileURLToPath(moduleUrl(import.meta.url))));
     const paths = [join(root, "errors.md"), join(root, "..", "docs", "errors.md")];
     agentGuide = paths.find((path) => existsSync(path)) ?? paths[0]!;
   }

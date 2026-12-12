@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import type { Language, Node, Parser, Query } from "web-tree-sitter";
+import { packageRequire, runtimeImport } from "../internal/optional.js";
 import { comparePy, cpLen, PY_WS_CLASS, pyCollapseWs, pyStrip } from "../internal/py.js";
 import type { CodeNotice } from "../models.js";
 import { hasControl } from "../validate.js";
@@ -48,7 +48,6 @@ const DIRECTIVE = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|end
 const USING = /^using[ \t\r\n]+((?:[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*::[ \t\r\n]*)+([A-Za-z_][A-Za-z0-9_]*))[ \t\r\n]*;$/;
 const WS_RUN = new RegExp(`[${PY_WS_CLASS}]+`, "u");
 
-const requireFrom = createRequire(import.meta.url);
 let runtime: Promise<TreeSitter> | null = null;
 const grammars = new Map<string, Promise<[Language, Query]>>();
 const resolutionQueries = new Map<string, Promise<Query | null>>();
@@ -74,8 +73,9 @@ export function available(language: string): boolean {
   const spec = LANGUAGES.get(language)?.grammar;
   if (!spec) return false;
   try {
-    requireFrom.resolve(RUNTIME);
-    requireFrom.resolve(`${spec.npm}/${spec.wasm}`);
+    const require = packageRequire();
+    require.resolve(RUNTIME);
+    require.resolve(`${spec.npm}/${spec.wasm}`);
     return true;
   } catch {
     return false;
@@ -92,13 +92,13 @@ function grammar(language: string): Promise<[Language, Query]> {
   let loading = grammars.get(language);
   if (loading === undefined) {
     loading = (async () => {
-      runtime ??= import(/* webpackIgnore: true */ /* @vite-ignore */ RUNTIME).then(async (mod: TreeSitter) => {
+      runtime ??= runtimeImport<TreeSitter>(RUNTIME).then(async (mod: TreeSitter) => {
         await mod.Parser.init();
         return mod;
       });
       const { Language, Query } = await runtime;
       const spec = LANGUAGES.get(language)!.grammar!;
-      const lang = await Language.load(requireFrom.resolve(`${spec.npm}/${spec.wasm}`));
+      const lang = await Language.load(packageRequire().resolve(`${spec.npm}/${spec.wasm}`));
       const t = tables(language);
       const parts: string[] = [];
       for (const [name, types] of [
@@ -138,7 +138,7 @@ function resolutionQuery(language: string): Promise<Query | null> {
         }
         try {
           const npm = LANGUAGES.get(name.slice(0, slash))!.grammar!.npm;
-          sources.push(readFileSync(requireFrom.resolve(`${npm}/queries/${name.slice(slash + 1)}`), "utf8"));
+          sources.push(readFileSync(packageRequire().resolve(`${npm}/queries/${name.slice(slash + 1)}`), "utf8"));
         } catch {}
       }
       return sources.length ? new Query(lang, sources.join("\n")) : null;

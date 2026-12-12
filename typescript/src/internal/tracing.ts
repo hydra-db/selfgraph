@@ -9,7 +9,7 @@ import type {
   SearchResult,
   SyncResult,
 } from "../models.js";
-import { isMissing } from "./optional.js";
+import { isMissing, runtimeImport } from "./optional.js";
 
 type Api = typeof import("@opentelemetry/api");
 
@@ -23,7 +23,7 @@ let loading: Promise<Api | null> | null = null;
  * @return (Api | null): the @opentelemetry/api module, or null when the optional peer is absent.
  */
 function api(): Promise<Api | null> {
-  loading ??= import(/* webpackIgnore: true */ /* @vite-ignore */ "@opentelemetry/api").then(
+  loading ??= runtimeImport<Api>("@opentelemetry/api").then(
     (mod: Api) => mod,
     (exc: unknown) => {
       if (!isMissing(exc, "@opentelemetry/api")) {
