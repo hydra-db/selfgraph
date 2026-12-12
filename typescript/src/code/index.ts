@@ -27,6 +27,8 @@ import { decodeEntity } from "../serde.js";
 import { checkOptions, keyHint, keysOf, requireBool, typeName } from "../validate.js";
 import { assignIds, type FileFacts, fileFacts } from "./facts.js";
 import { checkRoots, limitsOf, walk } from "./files.js";
+import { COMMIT_SOURCE, workTreeCommit } from "./git.js";
+import { ignored, parseRules } from "./ignore.js";
 import { LANGUAGES, languageFor } from "./languages.js";
 import type { FileModel, ResolvedEdge } from "./model.js";
 import { available, parseFile } from "./parse.js";
@@ -157,7 +159,7 @@ export class Code {
    * Find the declarations some changed lines fall in, and follow calls from all of them as impact does.
    *
    * @param changes (string | Readonly<Record<string, ReadonlyArray<readonly number[]>>>): unified diff text, such as git diff prints, or each path's changed [start, end] line ranges.
-   * @param options (CodeImpactOptions): the impact options: direction, types, max_depth, limit, as_of, and known_at.
+   * @param options (CodeImpactOptions): the impact options: direction, types, max_depth, limit, as_of, known_at, and at_commit.
    * @return (ChangeImpactResult): the innermost declarations each range overlaps, or the file when none does, each entity reached from them, the ids of the declarations the diff deleted, a notice per unknown path or range in no declaration, and whether limit cut the list.
    */
   async changeImpact(
@@ -251,6 +253,7 @@ export class Code {
         );
       }
     }
+    const commits = real.map((root) => workTreeCommit(root));
     const [files, warnings] = await this.write(facts);
     if (removeMissing) {
       const kept = new Set([
@@ -261,6 +264,7 @@ export class Code {
       files.push(...removed);
       warnings.push(...notes);
     }
+    await this.mark(models, commits, patterns);
     const missing = [
       ...new Set(
         skipped.filter((s) => s.reason === "grammar_missing").map((s) => languageFor(s.path.split("/").pop()!)!.name),
@@ -372,6 +376,54 @@ export class Code {
       warnings.push(...retiredNotes(path, notes, result.source_diff?.retired.length ?? 0, "no longer states them"));
     }
     return [files, warnings];
+  }
+
+  /**
+   * Record each HEAD commit of the roots, unless a file indexed or indexable under it differs, as a new version.
+   *
+   * @param models (readonly FileModel[]): the files this run indexed.
+   * @param commits (readonly ([string, Set<string>, string[]] | null)[]): per root, its HEAD commit, the paths that match it, and the paths deleted from it, or null outside git.
+   * @param patterns (string[]): the run's extra ignore patterns.
+   * @return (Promise<void>): nothing; at_commit reads the newest version of a commit's source as the commit's known_at.
+   */
+  private async mark(
+    models: readonly FileModel[],
+    commits: readonly ([string, Set<string>, string[]] | null)[],
+    patterns: string[],
+  ): Promise<void> {
+    const dirty = new Set(
+      models.flatMap((m) => {
+        const stamp = commits[m.source.root];
+        return stamp && !stamp[1].has(m.source.path) ? [stamp[0]] : [];
+      }),
+    );
+    const rules = parseRules(patterns.join("\n"), "");
+    for (const stamp of commits) {
+      for (const path of stamp?.[2] ?? []) {
+        const parts = path.split("/");
+        const kept = !parts.some((_, i) => ignored(rules, parts.slice(0, i + 1).join("/"), i < parts.length - 1));
+        if (stamp && kept && languageFor(parts.at(-1)!) !== null) dirty.add(stamp[0]);
+      }
+    }
+    const shas = new Set(commits.flatMap((stamp) => (stamp && !dirty.has(stamp[0]) ? [stamp[0]] : [])));
+    for (const sha of [...shas].sort(comparePy)) {
+      await this.insert.apply(
+        parseOrThrow(Extraction, {}, "facts"),
+        {
+          source_id: COMMIT_SOURCE + sha,
+          parsed_text: now().toISOString(),
+          media_type: "text/plain",
+          metadata: { commit: sha },
+          default_event_time: null,
+          warnings: [],
+          replace_source: true,
+        },
+        null,
+        null,
+        null,
+        null,
+      );
+    }
   }
 
   /**

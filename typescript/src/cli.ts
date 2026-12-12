@@ -134,6 +134,7 @@ const Option = CommanderOption as typeof import("@commander-js/extra-typings").O
 
 const JSON_VALUE = "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number), else kept as text";
 const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d";
+const AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor";
 const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
 const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_argument",
@@ -2159,6 +2160,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
     .option("--valid-to <iso>", `exclusive end of the event-time range (${ISO})`, timeArg("valid_to"))
     .addOption(validModeOption())
+    .option("--at-commit <SHA>", AT_COMMIT)
     .option("--skip-hubs", "do not walk through entities with 50 or more relations")
     .option("--context-format <name>", `context format: ${CONTEXT_FORMATS.join(", ")}`, "prompt")
     .option("--context-only", "print only the context text, not the JSON result")
@@ -2177,6 +2179,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           valid_from: o.validFrom,
           valid_to: o.validTo,
           valid_mode: o.validMode,
+          at_commit: o.atCommit,
           seeds: o.seeds,
           skip_hubs: o.skipHubs === true,
           numbered: o.numbered === true,
@@ -2247,6 +2250,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
     .option("--valid-to <iso>", `exclusive end of the event-time range (${ISO})`, timeArg("valid_to"))
     .addOption(validModeOption())
+    .option("--at-commit <SHA>", AT_COMMIT)
     .option("--limit <n>", "most entities to return", intArg("--limit"), NEIGHBORS_DEFAULTS.limit)
     .addOption(formatOption())
     .action((id, o, cmd) =>
@@ -2262,6 +2266,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             valid_from: o.validFrom,
             valid_to: o.validTo,
             valid_mode: o.validMode,
+            at_commit: o.atCommit,
           }),
           o.format,
         ),
@@ -2419,6 +2424,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--limit <n>", "most entities to return", intArg("--limit"), IMPACT_DEFAULTS.limit)
     .option("--as-of <iso>", `walk the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
+    .option("--at-commit <SHA>", AT_COMMIT)
     .action((id: string | undefined, o, cmd) =>
       emit(cmd, (g) => {
         if ([id, o.diff, o.since].filter((v) => v === undefined).length !== 2) {
@@ -2433,6 +2439,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           limit: o.limit,
           as_of: o.asOf,
           known_at: o.knownAt,
+          at_commit: o.atCommit,
         };
         if (id !== undefined) return g.code.impact(id, options);
         const [revisions, field] = o.since === undefined ? [o.diff!, "diff"] : [`${o.since}...HEAD`, "since"];

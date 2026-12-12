@@ -30,6 +30,7 @@ from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
 from .citations import CitationEvidence, check_citations
 from .code import Code
+from .code._git import commit_known_at
 from .contradiction import judge_contradictions
 from .errors import (
     CLOSED_MESSAGE,
@@ -230,6 +231,7 @@ class _RetrieveOptions(TypedDict, total=False):
     valid_from: date | str | None
     valid_to: date | str | None
     valid_mode: Literal["overlaps", "starts"]
+    at_commit: str | None
     seeds: tiers.SeedTier | None
     skip_hubs: bool
     numbered: bool | int
@@ -606,6 +608,7 @@ class SelfGraph:
         valid_from: Any = None,
         valid_to: Any = None,
         valid_mode: Any = "overlaps",
+        at_commit: Any = None,
     ) -> _ops.AsOf | None:
         """Parse the read's times, and read a default read at now while a scheduled fact may be ahead (see read_at).
 
@@ -614,10 +617,15 @@ class SelfGraph:
         @param valid_from (Any): the start of the event-time range asked for, or None.
         @param valid_to (Any): the end of the range, or None.
         @param valid_mode (Any): how a version matches the range (see parse_as_of).
+        @param at_commit (Any): a git commit whose indexed code sets known_at, or None.
         @return (AsOf | None): the time to read at, or None for the current versions.
         """
         at = _ops.parse_as_of(as_of, known_at, valid_from, valid_to, valid_mode)
-        return await _ops.read_at(await self._reader(), self.namespace, at)
+        reader = await self._reader()
+        if at_commit is not None:
+            known = await commit_known_at(reader, self.namespace, at_commit, known_at)
+            at = _ops.parse_as_of(as_of, known, valid_from, valid_to, valid_mode)
+        return await _ops.read_at(reader, self.namespace, at)
 
     async def close(self) -> None:
         """Close the underlying store connection if it has one; later calls raise StoreError."""
@@ -716,6 +724,7 @@ class SelfGraph:
         valid_from: date | str | None = None,
         valid_to: date | str | None = None,
         valid_mode: Literal["overlaps", "starts"] = "overlaps",
+        at_commit: str | None = None,
         seeds: tiers.SeedTier | None = None,
         skip_hubs: bool = False,
         numbered: bool | int = False,
@@ -745,6 +754,8 @@ class SelfGraph:
             valid_to: the exclusive end of that range.
             valid_mode: "overlaps" matches a version valid at some time in the range, "starts" one that took
                 effect in it.
+            at_commit: read the code graph as of this git commit: known_at becomes the end of the last
+                index run with a clean work tree at it, or at its nearest indexed ancestor.
             seeds: how to seed: "bm25", "synonyms" to also expand schema synonyms, "embeddings"
                 to fuse embedder similarity with BM25, or None for the graph's tier.
             skip_hubs: do not walk through hubs, entities with at least 50 relations, other than seeds.
@@ -772,6 +783,7 @@ class SelfGraph:
                 "valid_from",
                 "valid_to",
                 "valid_mode",
+                "at_commit",
                 "seeds",
                 "skip_hubs",
                 "numbered",
@@ -806,7 +818,7 @@ class SelfGraph:
         _ops._require_bool("skip_hubs", skip_hubs)
         first = first_number(numbered)
         validate_context_format(context_format)
-        as_of = await self._read_at(as_of, known_at, valid_from, valid_to, valid_mode)
+        as_of = await self._read_at(as_of, known_at, valid_from, valid_to, valid_mode, at_commit)
         return await _retrieve(
             self,
             query,
@@ -977,6 +989,7 @@ class SelfGraph:
         valid_from: date | str | None = None,
         valid_to: date | str | None = None,
         valid_mode: Literal["overlaps", "starts"] = "overlaps",
+        at_commit: str | None = None,
         **options: Unpack[_NoOptions],
     ) -> NeighborsResult:
         """List the entities within depth hops of one entity, nearest first, with the relations walked to them.
@@ -996,6 +1009,7 @@ class SelfGraph:
             valid_from: walk the relations valid at some time over a range of event time from here, as retrieve does.
             valid_to: the exclusive end of that range.
             valid_mode: "overlaps" or "starts", as retrieve takes it.
+            at_commit: walk the code graph as of this git commit, as retrieve reads it.
 
         Returns:
             the start, each entity reached with its distance, the relations walked, and
@@ -1004,7 +1018,18 @@ class SelfGraph:
         check_options(
             "neighbors",
             options,
-            ["depth", "direction", "types", "limit", "as_of", "known_at", "valid_from", "valid_to", "valid_mode"],
+            [
+                "depth",
+                "direction",
+                "types",
+                "limit",
+                "as_of",
+                "known_at",
+                "valid_from",
+                "valid_to",
+                "valid_mode",
+                "at_commit",
+            ],
         )
         entity_id = canonical_entity_id(entity_id)
         require_hops("depth", depth)
@@ -1013,7 +1038,7 @@ class SelfGraph:
         _ops._require_int("limit", limit)
         if limit < 1:
             raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
-        at = await self._read_at(as_of, known_at, valid_from, valid_to, valid_mode)
+        at = await self._read_at(as_of, known_at, valid_from, valid_to, valid_mode, at_commit)
         return await _neighbors(self, entity_id, depth=depth, direction=direction, types=follow, limit=limit, as_of=at)
 
     @traced_method("selfgraph.find_path", path_attributes)

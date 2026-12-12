@@ -3941,6 +3941,7 @@ async def write(graph):
     out["navigation"] = await navigation(graph)
     out["code_impact"] = await code_impact(graph)
     out["code_change_impact"] = await code_change_impact(graph)
+    out["code_at_commit"] = await code_at_commit(graph)
     out["diagrams"] = await diagrams(graph)
     out["retrieval_entity_ids"] = await retrieval_entity_ids(graph)
     out["citations"] = await citations(graph)
@@ -5291,6 +5292,40 @@ async def code_change_impact(graph):
             ],
         }
     )
+
+
+async def code_at_commit(graph):
+    """Read code impact at recorded commits by full and short SHA, skip a dirty write, and fail bad commits.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): the callers reached at each commit, and the errors.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_commit")
+    first, second = "aaaa1111" + "0" * 32, "aaaa2222" + "0" * 32
+    call = {"from_entity": "function:s.py:avg", "type": "CALLS", "to_entity": "function:s.py:total"}
+    for sha, calls, dirty in ((first, True, False), (second, False, False), (second, True, True)):
+        entities = [{"id": f"function:s.py:{name}", "type": "Function", "name": name} for name in ("total", "avg")]
+        relations = [call] if calls else []
+        facts = {"entities": entities, "relations": relations}
+        await g.insert.text(f"{sha} {dirty}", source_id="s.py", facts=facts, replace_source=True)
+        if not dirty:
+            await g.insert.text(sha, source_id=f"git-commit:{sha}", metadata={"commit": sha}, facts={"entities": []})
+
+    async def callers(commit):
+        result = await g.code.impact("function:s.py:total", at_commit=commit)
+        return [hit.entity.id for hit in result.reached]
+
+    return {
+        "first": await callers("AAAA1"),
+        "second": await callers(second),
+        "errors": [
+            await error_of(g.code.impact("function:s.py:total", at_commit="xyz")),
+            await error_of(g.code.impact("function:s.py:total", at_commit=first, known_at="2020")),
+            await error_of(g.code.impact("function:s.py:total", at_commit="aaaa")),
+            await error_of(g.neighbors("function:s.py:total", at_commit="deadbeef")),
+            await error_of(g.neighbors("function:s.py:total", as_of="bogus", at_commit="deadbeef")),
+        ],
+    }
 
 
 async def code_impact(graph):

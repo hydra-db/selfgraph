@@ -535,6 +535,10 @@ relation is gone at every `known_at`, while a relation the delete restored still
 reads as retired before the delete. If B superseded A and B is deleted, a
 `known_at` read from while B was current shows neither.
 
+For an indexed codebase, `retrieve`, `neighbors`, and `code.impact` also take
+`at_commit`, a git commit SHA that sets `known_at` to when the graph held that
+commit's code. See [Reading at a commit](code.md#reading-at-a-commit).
+
 ## Over a range of event time
 
 `valid_from` and `valid_to` read the graph over a range of event time instead of
@@ -557,8 +561,9 @@ await graph.relations.list(valid_from="2024-07-01", valid_to="2024-10-01", valid
 | Entities, entity properties, decisions, and passages | Read as `as_of` at `valid_to`, or at `known_at` or now when the range has no end. An entity is also visible as an endpoint, subject, value, or about entity of a matched version. |
 
 `known_at` works with a range, so "what did the graph hold on 2024-10-15 about
-Q3" is one call. Passing `as_of` with a range, `valid_from` at or after
-`valid_to`, or `valid_mode="starts"` without a range raises `ValidationError`.
+Q3" is one call. `at_commit` sets `known_at`, so it works with a range too.
+Passing `as_of` with a range, `valid_from` at or after `valid_to`, or
+`valid_mode="starts"` without a range raises `ValidationError`.
 Paging `relations.list` with a range reads every version of the matching
 relations, as `as_of` does. A range already lists versions retired inside it, so
 `include_invalidated` adds nothing retired before the range. A `relations.list`

@@ -99,6 +99,7 @@ __all__ = ["main", "build_parser"]
 
 _JSON_VALUE = "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number), else kept as text"
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
+_AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
 _QUERY_EXAMPLES = """examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
     selfgraph query 'MATCH (n:Entity {ns: $ns}) RETURN n.id, n.name LIMIT 5' --param ns=default
@@ -365,6 +366,7 @@ async def _retrieve(graph, args):
         as_of=args.as_of,
         known_at=args.known_at,
         **_window(args),
+        at_commit=args.at_commit,
         seeds=args.seeds,
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
@@ -972,6 +974,7 @@ def _code_impact(graph, args):
         "limit": args.limit,
         "as_of": args.as_of,
         "known_at": args.known_at,
+        "at_commit": args.at_commit,
     }
     if args.id is not None:
         return graph.code.impact(args.id, **options)
@@ -1405,6 +1408,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     rt.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     _add_window(rt)
+    rt.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
     rt.add_argument("--skip-hubs", action="store_true", help="do not walk through entities with 50 or more relations")
     rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
@@ -1447,6 +1451,7 @@ def build_parser() -> argparse.ArgumentParser:
     nb.add_argument("--depth", type=int, default=1, help=f"hops to walk, 1 to {MAX_DEPTH} (default 1)")
     _add_walk(nb)
     _add_window(nb)
+    nb.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
     nb.add_argument("--limit", type=int, default=100, help="most entities to return (default 100)")
     nb.set_defaults(
         func=lambda g, a: _drawn(
@@ -1459,6 +1464,7 @@ def build_parser() -> argparse.ArgumentParser:
                 as_of=a.as_of,
                 known_at=a.known_at,
                 **_window(a),
+                at_commit=a.at_commit,
             ),
             a.format,
         )
@@ -1720,6 +1726,7 @@ def build_parser() -> argparse.ArgumentParser:
     cm.add_argument("--limit", type=int, default=500, help="most entities to return (default 500)")
     cm.add_argument("--as-of", type=_time("as_of"), help=f"walk the graph as of this time ({_ISO})")
     cm.add_argument("--known-at", type=_time("known_at"), help=f"walk only what the graph held at this time ({_ISO})")
+    cm.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
     cm.set_defaults(func=_code_impact)
     hook_help = (
         "write post-commit, post-merge, and post-checkout hooks in this git repository that run code index in the "

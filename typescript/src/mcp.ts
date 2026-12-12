@@ -687,7 +687,7 @@ export const TOOLS: Tool[] = [
       "as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's " +
       "changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none " +
       "does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each " +
-      "unknown path or range in no declaration.",
+      "unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve.",
     input: {
       entity_id: optStr,
       direction: z.enum(["in", "out"]).default(IMPACT_DEFAULTS.direction),
@@ -697,6 +697,7 @@ export const TOOLS: Tool[] = [
       as_of: optStr,
       known_at: optStr,
       changes: z.union([z.string(), z.record(z.string(), z.array(z.array(safeInt())))]).nullish(),
+      at_commit: optStr,
     },
     run: (g, a) => {
       if ((a.entity_id == null) === (a.changes == null)) {
@@ -709,6 +710,7 @@ export const TOOLS: Tool[] = [
         limit: a.limit,
         as_of: a.as_of,
         known_at: a.known_at,
+        at_commit: a.at_commit,
       };
       return a.entity_id == null ? g.code.changeImpact(a.changes!, options) : g.code.impact(a.entity_id, options);
     },
@@ -1159,7 +1161,8 @@ export const TOOLS: Tool[] = [
       "graph held at that time, leaving out facts and corrections written later; alone it also sets as_of. valid_from " +
       "(inclusive) and valid_to (exclusive) read instead the relations and preferences valid at some time in that " +
       "event-time range, with passages and decisions as as_of valid_to reads them; valid_mode starts keeps only the " +
-      "versions that took effect in it. strategy, " +
+      "versions that took effect in it. at_commit (a git commit SHA, or a unique prefix) reads the code graph as " +
+      "indexed at that commit, or at its nearest indexed ancestor, by setting known_at. strategy, " +
       "seeds (bm25, synonyms, embeddings), and rerank (off, lexical, embeddings), which reorders passages and graph " +
       "records by relevance before the budget, default to the server's level. hubs lists entities with 50 or more " +
       "relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the " +
@@ -1189,6 +1192,7 @@ export const TOOLS: Tool[] = [
       rerank,
       context_format: z.enum(CONTEXT_FORMATS).default("prompt"),
       include_subgraph: z.boolean().default(false),
+      at_commit: optStr,
     },
     run: async (g, a) => {
       const held = heldEvidence();
@@ -1206,6 +1210,7 @@ export const TOOLS: Tool[] = [
           valid_from: a.valid_from,
           valid_to: a.valid_to,
           valid_mode: a.valid_mode,
+          at_commit: a.at_commit,
           seeds: a.seeds,
           numbered: a.numbered ? held.length + 1 : false,
           rerank: a.rerank,
@@ -1274,8 +1279,8 @@ export const TOOLS: Tool[] = [
     description:
       "List the entities within depth hops (1 to 4) of an entity, nearest first, with their distance and the " +
       "relations walked. direction is out (what it points at), in (what points at it, for impact), or both. types " +
-      "limits the relation types followed. truncated is true when limit cut the list. as_of and known_at read the graph " +
-      "at a time, and valid_from, valid_to, and valid_mode over a range of event time, as in retrieve.",
+      "limits the relation types followed. truncated is true when limit cut the list. as_of, known_at, and at_commit read " +
+      "the graph at a time, and valid_from, valid_to, and valid_mode over a range of event time, as in retrieve.",
     input: {
       entity_id: str,
       depth: hops.default(NEIGHBORS_DEFAULTS.depth),
@@ -1287,6 +1292,7 @@ export const TOOLS: Tool[] = [
       valid_from: optStr,
       valid_to: optStr,
       valid_mode: z.enum(VALID_MODES).default("overlaps"),
+      at_commit: optStr,
     },
     run: (g, a) =>
       g.neighbors(a.entity_id, {
@@ -1299,6 +1305,7 @@ export const TOOLS: Tool[] = [
         valid_from: a.valid_from,
         valid_to: a.valid_to,
         valid_mode: a.valid_mode,
+        at_commit: a.at_commit,
       }),
   }),
   tool({

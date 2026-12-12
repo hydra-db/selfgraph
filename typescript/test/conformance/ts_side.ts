@@ -4633,6 +4633,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.navigation = await navigation(graph);
   out.code_impact = await codeImpact(graph);
   out.code_change_impact = await codeChangeImpact(graph);
+  out.code_at_commit = await codeAtCommit(graph);
   out.diagrams = await diagrams(graph);
   out.retrieval_entity_ids = await retrievalEntityIds(graph);
   out.citations = await citations(graph);
@@ -5571,6 +5572,43 @@ async function codeChangeImpact(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.code.changeImpact(CHANGE_DIFF, { limit: 0 })),
     ],
   });
+}
+
+/**
+ * Read code impact at recorded commits by full and short SHA, skip a dirty write, and fail bad commits.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<unknown>): the callers reached at each commit, and the errors.
+ */
+async function codeAtCommit(graph: SelfGraph): Promise<unknown> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_commit` });
+  const [first, second] = [`aaaa1111${"0".repeat(32)}`, `aaaa2222${"0".repeat(32)}`];
+  const call = { from_entity: "function:s.py:avg", type: "CALLS", to_entity: "function:s.py:total" };
+  for (const [sha, calls, dirty] of [
+    [first, true, false],
+    [second, false, false],
+    [second, true, true],
+  ] as const) {
+    const entities = ["total", "avg"].map((name) => ({ id: `function:s.py:${name}`, type: "Function", name }));
+    const facts = { entities, relations: calls ? [call] : [] };
+    await g.insert.text(`${sha} ${dirty ? "True" : "False"}`, { source_id: "s.py", facts, replace_source: true });
+    if (!dirty) {
+      await g.insert.text(sha, { source_id: `git-commit:${sha}`, metadata: { commit: sha }, facts: { entities: [] } });
+    }
+  }
+  const callers = async (commit: string) =>
+    (await g.code.impact("function:s.py:total", { at_commit: commit })).reached.map((hit) => hit.entity.id);
+  return {
+    first: await callers("AAAA1"),
+    second: await callers(second),
+    errors: [
+      await errorOf(() => g.code.impact("function:s.py:total", { at_commit: "xyz" })),
+      await errorOf(() => g.code.impact("function:s.py:total", { at_commit: first, known_at: "2020" })),
+      await errorOf(() => g.code.impact("function:s.py:total", { at_commit: "aaaa" })),
+      await errorOf(() => g.neighbors("function:s.py:total", { at_commit: "deadbeef" })),
+      await errorOf(() => g.neighbors("function:s.py:total", { as_of: "bogus", at_commit: "deadbeef" })),
+    ],
+  };
 }
 
 /**

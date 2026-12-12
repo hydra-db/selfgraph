@@ -195,6 +195,7 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--as-of` | | Read the graph at this time. |
 | `--known-at` | | Read only what the graph held at this time. See [As the graph knew it](retrieval.md#as-the-graph-knew-it). |
 | `--valid-from`, `--valid-to`, `--valid-mode` | `overlaps` | Read over a range of event time instead. See [Over a range of event time](retrieval.md#over-a-range-of-event-time). |
+| `--at-commit SHA` | | Read the code graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |
 | `--skip-hubs` | | Do not walk through [hubs](trust.md#hubs). |
 | `--context-only` | | Print just the context text instead of the JSON result. |
 | `--numbered` | | Number each context record and list it in `evidence`. See [citing the context](retrieval.md#citing-the-context). |
@@ -248,6 +249,7 @@ escape `\`, `"`, and line breaks with a backslash.
 | `--as-of` | both | | Walk the graph at this time. |
 | `--known-at` | both | | Walk only what the graph held at this time. |
 | `--valid-from`, `--valid-to`, `--valid-mode` | `neighbors` | `overlaps` | Walk the relations valid over a range of event time instead. |
+| `--at-commit SHA` | `neighbors` | | Walk the code graph as indexed at this git commit. See [Reading at a commit](code.md#reading-at-a-commit). |
 | `--format` | both | `json` | `json`, `mermaid`, or `dot`. |
 
 An entity that does not exist exits 1 with `error[not_found]: Entity 'ID' does not exist`.
@@ -404,6 +406,7 @@ declarations the range changes. Give one of an id, `--diff`, or `--since`.
 | `--type TYPE` | `CALLS`, `CONSTRUCTS` | Follow this relation type instead, repeatable. |
 | `--limit N` | 500 | Most entities to print. `truncated` is true when more were reachable. |
 | `--as-of`, `--known-at` | now | Walk the graph as of a time, or only what it held then. |
+| `--at-commit SHA` | | Walk the graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |
 
 ### `code hook install`
 

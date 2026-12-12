@@ -792,6 +792,7 @@ async def code_impact(
     as_of: str | None = None,
     known_at: str | None = None,
     changes: str | dict[str, list[list[int]]] | None = None,
+    at_commit: str | None = None,
 ) -> dict[str, Any]:
     """Follow CALLS and CONSTRUCTS from a code entity, such as a function id from index_code, transitively and
     beyond the 4 hops of neighbors: direction in (default) lists what reaches it, for the impact of a change, and out
@@ -802,7 +803,7 @@ async def code_impact(
     as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's
     changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none
     does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each
-    unknown path or range in no declaration."""
+    unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve."""
     if (entity_id is None) == (changes is None):
         raise ValidationError("code_impact takes entity_id or changes, exactly one of them", field="changes")
     g = await _graph_handle()
@@ -813,6 +814,7 @@ async def code_impact(
         "limit": limit,
         "as_of": as_of,
         "known_at": known_at,
+        "at_commit": at_commit,
     }
     if entity_id is not None:
         return to_jsonable(await g.code.impact(entity_id, **options))
@@ -1284,17 +1286,19 @@ async def retrieve(
     rerank: RerankTier | None = None,
     context_format: ContextFormat = "prompt",
     include_subgraph: StrictBool = False,
+    at_commit: str | None = None,
 ) -> dict[str, Any]:
     """Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking.
     as_of (ISO 8601, no offset means UTC, or relative such as 7d) reads the graph as it stood at that time. known_at
     reads only what the graph held at that time, leaving out facts and corrections written later; alone it also sets
     as_of. valid_from (inclusive) and valid_to (exclusive) read instead the relations and preferences valid at some
     time in that event-time range, with passages and decisions as as_of valid_to reads them; valid_mode starts keeps
-    only the versions that took effect in it. strategy, seeds (bm25, synonyms, embeddings), and rerank (off, lexical,
-    embeddings), which reorders passages and graph records by relevance before the budget, default to the server's
-    level. hubs lists entities with 50 or more relations the walk reached; context lines through one are marked (via
-    hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from find_entities) instead of query to
-    start from those entities as the seeds.
+    only the versions that took effect in it. at_commit (a git commit SHA, or a unique prefix) reads the code graph as
+    indexed at that commit, or at its nearest indexed ancestor, by setting known_at. strategy, seeds (bm25, synonyms,
+    embeddings), and rerank (off, lexical, embeddings), which reorders passages and graph records by relevance before
+    the budget, default to the server's level. hubs lists entities with 50 or more relations the walk reached; context
+    lines through one are marked (via hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from
+    find_entities) instead of query to start from those entities as the seeds.
     context_format can be prompt (default), compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
     text}, continuing from the last number of this session, so cite records as [n] and check with check_citations.
@@ -1317,6 +1321,7 @@ async def retrieve(
             valid_from=valid_from,
             valid_to=valid_to,
             valid_mode=valid_mode,
+            at_commit=at_commit,
             seeds=seeds,
             skip_hubs=skip_hubs,
             numbered=len(held) + 1 if numbered else False,
@@ -1388,11 +1393,12 @@ async def neighbors(
     valid_from: str | None = None,
     valid_to: str | None = None,
     valid_mode: Literal["overlaps", "starts"] = "overlaps",
+    at_commit: str | None = None,
 ) -> dict[str, Any]:
     """List the entities within depth hops (1 to 4) of an entity, nearest first, with their distance and the
     relations walked. direction is out (what it points at), in (what points at it, for impact), or both. types
-    limits the relation types followed. truncated is true when limit cut the list. as_of and known_at read the graph
-    at a time, and valid_from, valid_to, and valid_mode over a range of event time, as in retrieve."""
+    limits the relation types followed. truncated is true when limit cut the list. as_of, known_at, and at_commit read
+    the graph at a time, and valid_from, valid_to, and valid_mode over a range of event time, as in retrieve."""
     g = await _graph_handle()
     return to_jsonable(
         await g.neighbors(
@@ -1406,6 +1412,7 @@ async def neighbors(
             valid_from=valid_from,
             valid_to=valid_to,
             valid_mode=valid_mode,
+            at_commit=at_commit,
         )
     )
 
