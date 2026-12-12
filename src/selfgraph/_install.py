@@ -117,7 +117,12 @@ class Change:
 
 
 HYDRADB_INSTALL_WARNING = "HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server."
-_STORE_PACKAGES = {"kuzu": ("kuzu", "kuzu"), "falkordb": ("falkordb", "falkordb"), "postgres": ("asyncpg", "postgres")}
+_STORE_PACKAGES = {
+    "kuzu": ("kuzu", "kuzu"),
+    "ladybug": ("ladybug", "ladybug"),
+    "falkordb": ("falkordb", "falkordb"),
+    "postgres": ("asyncpg", "postgres"),
+}
 
 
 def _pip_command() -> list[str]:

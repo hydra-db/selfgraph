@@ -122,6 +122,7 @@ import { generateSchemaTypes } from "./schemaCodegen.js";
 import { holdsRows } from "./snapshot.js";
 import { parseAuth } from "./stores/bolt.js";
 import { databasePath, KuzuStore } from "./stores/kuzu.js";
+import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
 import { SQLiteStore } from "./stores/sqlite.js";
 import { fromTables } from "./tables.js";
@@ -293,6 +294,7 @@ const choiceArg =
   };
 
 const MCP_TRANSPORTS = ["stdio", "http"] as const;
+const MIGRATE_STORES = ["ladybug"] as const;
 
 const SETTING_CHOICES = new Set(["--store", "--schema-mode", "--resolver", "--contradiction", "--level", "--max-tier"]);
 
@@ -633,12 +635,12 @@ async function emit(cmd: { optsWithGlobals(): GlobalOptions }, call: (graph: Sel
 }
 
 /**
- * Delete a SQLite file and its WAL sidecars, skipping any that are missing.
+ * Delete a database file and its WAL sidecars, skipping any that are missing.
  *
  * @param path (string): the database file.
  * @param suffixes (string[]): the suffixes to delete, the main file being "".
  */
-function removeSqlite(path: string, suffixes = ["", "-wal", "-shm"]): void {
+function removeFiles(path: string, suffixes = ["", "-wal", "-shm"]): void {
   for (const suffix of suffixes) {
     if (existsSync(path + suffix)) unlinkSync(path + suffix);
   }
@@ -740,17 +742,19 @@ async function copyGraph(
 }
 
 /**
- * Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or SQLite.
+ * Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or a new file.
  *
  * @param from (string | undefined): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file.
- * @param to (string | undefined): a new or empty SQLite file to copy into instead of this project's HydraDB node.
+ * @param to (string | undefined): a new or empty SQLite file to copy into instead of this project's HydraDB node, or the LadybugDB file with toStore ladybug (default this project's).
  * @param start (boolean): start the project's node with graph-node or Docker when none runs.
+ * @param toStore (string | undefined): ladybug to copy into a LadybugDB file, else undefined.
  * @return (Promise<Record<string, unknown>>): the source path, the target path or URI, and the nodes and edges written per namespace.
  */
 async function migrateGraph(
   from: string | undefined,
   to: string | undefined,
   start: boolean,
+  toStore?: string,
 ): Promise<Record<string, unknown>> {
   const sqlite = defaultStorePath("sqlite");
   const source = databasePath(from || (existsSync(sqlite) ? sqlite : defaultStorePath()));
@@ -760,6 +764,10 @@ async function migrateGraph(
     });
   }
   const reader = isSqlite(source) ? new SQLiteStore(source) : new KuzuStore(source);
+  const ladybug = toStore === "ladybug";
+  const open = (path: string): GraphStore => (ladybug ? new LadybugStore(path) : new SQLiteStore(path));
+  const sidecars = ladybug ? ["", ".wal"] : ["", "-wal", "-shm"];
+  if (ladybug) to ||= defaultStorePath("ladybug");
   if (!to) {
     const local = new LocalHydraDBStore(defaultStorePath("hydradb"), null, start);
     const uri = `bolt://127.0.0.1:${local.port}`;
@@ -774,7 +782,7 @@ async function migrateGraph(
   }
   const target = databasePath(to);
   if (existsSync(target)) {
-    const existing = new SelfGraph(new SQLiteStore(target));
+    const existing = new SelfGraph(open(target));
     try {
       if ((await existing.namespaces()).length) {
         throw new ValidationError(
@@ -787,15 +795,15 @@ async function migrateGraph(
     }
   }
   const work = `${target}.migrating`;
-  removeSqlite(work);
+  removeFiles(work, sidecars);
   let copied: Record<string, unknown>[];
   try {
-    copied = await copyGraph(reader, new SQLiteStore(work), work, "pass --to with a new file");
+    copied = await copyGraph(reader, open(work), work, "pass --to with a new file");
   } catch (exc) {
-    removeSqlite(work);
+    removeFiles(work, sidecars);
     throw exc;
   }
-  removeSqlite(target, ["-wal", "-shm"]);
+  removeFiles(target, sidecars.slice(1));
   renameSync(work, target);
   return { from: source, to: target, namespaces: copied };
 }
@@ -1630,22 +1638,22 @@ export function buildParser(): Command<[], GlobalOptions> {
     .addOption(
       new Option(
         "--store <store>",
-        "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
+        "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
       )
         .choices(STORES)
         .argParser(choiceArg("--store", STORES)),
     )
     .option(
       "--uri <uri>",
-      "Bolt URI for neo4j/cypher/hydradb, host:port for falkordb, file path for kuzu or sqlite (default: one per project under ~/.selfgraph/projects)",
+      "Bolt URI for neo4j/cypher/hydradb, host:port for falkordb, file path for kuzu, ladybug, or sqlite (default: one per project under ~/.selfgraph/projects)",
     )
     .option(
       "--auth <auth>",
-      "'user:password', or a bare token (user neo4j); falkordb takes 'user:password' or a bare password for the default user; ignored by kuzu and sqlite",
+      "'user:password', or a bare token (user neo4j); falkordb takes 'user:password' or a bare password for the default user; ignored by kuzu, ladybug, and sqlite",
     )
     .option(
       "--database <db>",
-      "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); ignored by kuzu and sqlite",
+      "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); ignored by kuzu, ladybug, and sqlite",
     )
     .option("--namespace <ns>", `graph namespace (default '${DEFAULT_SETTINGS.namespace}')`)
     .option("--llm-provider <provider>", "an AI SDK provider, e.g. anthropic, openai, google, ollama")
@@ -1963,10 +1971,21 @@ export function buildParser(): Command<[], GlobalOptions> {
       "copy every namespace of a Kuzu or SQLite graph file, history included, into this project's HydraDB node; ignores the store settings",
     )
     .option("--from <path>", "the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file)")
-    .option("--to <path>", "a new or empty SQLite file to copy into instead of HydraDB")
+    .option(
+      "--to <path>",
+      "a new or empty SQLite file to copy into instead of HydraDB, or the LadybugDB file with --to-store ladybug",
+    )
+    .addOption(
+      new Option(
+        "--to-store <store>",
+        "ladybug copies into a new or empty LadybugDB file (default: this project's) instead",
+      )
+        .choices(MIGRATE_STORES)
+        .argParser(choiceArg("--to-store", MIGRATE_STORES)),
+    )
     .action(async (o, cmd) => {
       const start = switchSetting(settingsOf(cmd).start_local, "start_local");
-      await writeOut(`${dumps(await migrateGraph(o.from, o.to, start))}\n`);
+      await writeOut(`${dumps(await migrateGraph(o.from, o.to, start, o.toStore))}\n`);
     });
   program
     .command("check-answerable <question...>")

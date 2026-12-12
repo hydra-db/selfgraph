@@ -140,6 +140,7 @@ message, or ask the user to.
 kuzu older than 0.11.3 with this code. The message names the version it found.
 A pre-release of 0.11.3 or later passes, and so does a version string that the
 check cannot read.
+`LadybugStore` does the same for a ladybug package older than 0.23.1.
 
 #### `read_only_query`
 

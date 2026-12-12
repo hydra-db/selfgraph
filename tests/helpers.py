@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import selfgraph
-from selfgraph import Neo4jStore, SelfGraph
+from selfgraph import KuzuStore, LadybugStore, Neo4jStore, SelfGraph
 from selfgraph.client import _UNISOLATED_WARNED
 from selfgraph.errors import HINTS, _agent_guide
 
@@ -34,7 +34,9 @@ TEST_STORE = (
 HYDRADB = TEST_STORE == "hydradb"
 CYPHER = TEST_STORE in ("cypher", "memgraph")
 FALKORDB = TEST_STORE == "falkordb"
-KUZU = TEST_STORE == "kuzu"
+LADYBUG = TEST_STORE == "ladybug"
+KUZU = TEST_STORE == "kuzu" or LADYBUG
+EmbeddedStore = LadybugStore if LADYBUG else KuzuStore
 SQLITE = TEST_STORE == "sqlite"
 RAW_CYPHER = not (HYDRADB or KUZU or SQLITE)
 AUTO_COMMIT = HYDRADB or KUZU or FALKORDB
@@ -115,9 +117,7 @@ def make_store():
 
         store = FalkorDBStore(host=FALKOR_HOST, port=FALKOR_PORT, graph="selfgraph_test")
     elif KUZU:
-        from selfgraph import KuzuStore
-
-        store = KuzuStore(KUZU_PATH)
+        store = EmbeddedStore(KUZU_PATH)
     elif SQLITE:
         from selfgraph import SQLiteStore
 
@@ -140,7 +140,7 @@ def store_settings(**over):
     if FALKORDB:
         return GraphSettings(store="falkordb", uri=f"{FALKOR_HOST}:{FALKOR_PORT}", **over)
     if KUZU:
-        return GraphSettings(store="kuzu", uri=KUZU_PATH, **over)
+        return GraphSettings(store=TEST_STORE, uri=KUZU_PATH, **over)
     if SQLITE:
         return GraphSettings(store="sqlite", uri=SQLITE_PATH, **over)
     return GraphSettings(store="neo4j", uri=NEO4J_URI, auth=_auth_str(), **over)

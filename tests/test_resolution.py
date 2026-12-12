@@ -6,6 +6,7 @@ from helpers import (
     KUZU,
     RAW_CYPHER,
     WORKS_AT_SPEC,
+    EmbeddedStore,
     FakeLLM,
     cli,
     fresh_graph,
@@ -925,9 +926,8 @@ def test_cypher_entity_keys_follow_rewrites_and_entities_stored_without_keys_sti
 
 @pytest.mark.skipif(not KUZU, reason="the match key table is Kuzu's")
 def test_kuzu_initialize_indexes_entities_stored_before_the_key_table(tmp_path):
-    from selfgraph import KuzuStore
 
-    store = KuzuStore(str(tmp_path / "graph.kuzu"), max_db_size=1 << 30)
+    store = EmbeddedStore(str(tmp_path / "graph.kuzu"), max_db_size=1 << 30)
     g = SelfGraph(store=store, namespace="old", resolver="default")
     run(g.initialize())
     _seed(g, IBM_SEED)
@@ -944,9 +944,8 @@ def test_kuzu_initialize_indexes_entities_stored_before_the_key_table(tmp_path):
 
 @pytest.mark.skipif(not KUZU, reason="the match key table is Kuzu's")
 def test_kuzu_initialize_skips_a_corrupt_entity_document_while_indexing(tmp_path):
-    from selfgraph import KuzuStore
 
-    store = KuzuStore(str(tmp_path / "graph.kuzu"), max_db_size=1 << 30)
+    store = EmbeddedStore(str(tmp_path / "graph.kuzu"), max_db_size=1 << 30)
     g = SelfGraph(store=store, namespace="old", resolver="default")
     run(g.initialize())
     _seed(g, IBM_SEED, {"type": "Person", "name": "Ada"})

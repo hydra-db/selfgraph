@@ -73,6 +73,7 @@ import { CypherStore, Neo4jStore } from "./stores/cypher.js";
 import { FalkorDBStore } from "./stores/falkordb.js";
 import { HydraDBStore } from "./stores/hydradb.js";
 import { databasePath, KuzuStore, openHere } from "./stores/kuzu.js";
+import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
 import { PgHydraDBStore } from "./stores/pgHydradb.js";
 import { SQLiteStore } from "./stores/sqlite.js";
@@ -154,6 +155,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
 
 const IGNORED_BY_STORE: Record<string, ReadonlyArray<"auth" | "database">> = {
   kuzu: ["auth", "database"],
+  ladybug: ["auth", "database"],
   sqlite: ["auth", "database"],
   postgres: ["auth"],
 };
@@ -911,7 +913,7 @@ function requirePostgres(uri: string, database: string | null): void {
   }
 }
 
-const FILE_STORES: readonly string[] = ["kuzu", "sqlite"];
+const FILE_STORES: readonly string[] = ["kuzu", "ladybug", "sqlite"];
 export const STORES: readonly string[] = [...Object.keys(SERVER_STORES), ...FILE_STORES];
 
 /**
@@ -1002,7 +1004,7 @@ function requireStoreUri(kind: string, uri: string | null): void {
 /**
  * The default store path: one per project, the nearest folder up to home holding .git, else this folder.
  *
- * @param kind (string): kuzu or sqlite, which names the file extension, or hydradb for the local node's folder.
+ * @param kind (string): kuzu, ladybug, or sqlite, which names the file extension, or hydradb for the local node's folder.
  * @return (string): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when the project is the home folder or the filesystem root.
  */
 export function defaultStorePath(kind = "kuzu"): string {
@@ -1038,12 +1040,13 @@ export function buildStore(settings: GraphSettings): GraphStore {
   const kind = storeKind(settings);
   for (const key of ignoredSettings(settings)) log(`${key} is ignored by store ${resolvedKind(settings)}`);
   const readOnly = switchSetting(settings.read_only);
-  if (kind === "kuzu") {
-    const path = settings.uri || defaultStorePath();
+  if (kind === "kuzu" || kind === "ladybug") {
+    const Embedded = kind === "ladybug" ? LadybugStore : KuzuStore;
+    const path = settings.uri || defaultStorePath(kind);
     requireStoreFile(path, readOnly);
     return readOnly && path !== ":memory:" && !openHere(path)
-      ? new KuzuStore(path, { read_only: true })
-      : new KuzuStore(path);
+      ? new Embedded(path, { read_only: true })
+      : new Embedded(path);
   }
   if (kind === "sqlite") {
     const path = settings.uri || defaultStorePath(kind);

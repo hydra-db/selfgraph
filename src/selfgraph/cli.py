@@ -1131,29 +1131,29 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--store",
             {
                 "choices": STORES,
-                "help": "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, or sqlite "
+                "help": "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite "
                 "(default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
             },
         ),
         (
             "--uri",
             {
-                "help": "Bolt URI for neo4j/cypher/hydradb, host:port for falkordb, file path for kuzu or sqlite "
-                "(default: one per project under ~/.selfgraph/projects)"
+                "help": "Bolt URI for neo4j/cypher/hydradb, host:port for falkordb, file path for kuzu, ladybug, or "
+                "sqlite (default: one per project under ~/.selfgraph/projects)"
             },
         ),
         (
             "--auth",
             {
                 "help": "'user:password', or a bare token (user neo4j); falkordb takes 'user:password' or a bare "
-                "password for the default user; ignored by kuzu and sqlite"
+                "password for the default user; ignored by kuzu, ladybug, and sqlite"
             },
         ),
         (
             "--database",
             {
                 "help": "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); "
-                "ignored by kuzu and sqlite"
+                "ignored by kuzu, ladybug, and sqlite"
             },
         ),
         ("--namespace", {"help": "graph namespace (default 'default')"}),
@@ -1331,9 +1331,21 @@ def build_parser() -> argparse.ArgumentParser:
         dest="source",
         help="the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file)",
     )
-    mg.add_argument("--to", dest="target", help="a new or empty SQLite file to copy into instead of HydraDB")
+    mg.add_argument(
+        "--to",
+        dest="target",
+        help="a new or empty SQLite file to copy into instead of HydraDB, or the LadybugDB file with --to-store "
+        "ladybug",
+    )
+    mg.add_argument(
+        "--to-store",
+        choices=("ladybug",),
+        help="ladybug copies into a new or empty LadybugDB file (default: this project's) instead",
+    )
     mg.set_defaults(
-        func=lambda g, a: migrate_graph(a.source, a.target, settings_from_env(start_local=a.start_local).start_local)
+        func=lambda g, a: migrate_graph(
+            a.source, a.target, settings_from_env(start_local=a.start_local).start_local, a.to_store
+        )
     )
     ca = sub.add_parser(
         "check-answerable", help="judge whether the graph holds what a question asks about; words join into one"

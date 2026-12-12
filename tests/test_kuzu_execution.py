@@ -3,16 +3,16 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from helpers import KUZU
+from helpers import KUZU, EmbeddedStore
 
-from selfgraph import KuzuStore, SelfGraph
+from selfgraph import SelfGraph
 
 pytestmark = pytest.mark.skipif(not KUZU, reason="KuzuStore connection reuse is Kuzu's")
 
 
 def test_adjacent_writes_share_execution():
     async def check():
-        store = KuzuStore(":memory:", max_db_size=1 << 30, buffer_pool_size=64 << 20)
+        store = EmbeddedStore(":memory:", max_db_size=1 << 30, buffer_pool_size=64 << 20)
         graph = SelfGraph(store=store, resolver="exact")
         try:
             await graph.initialize()
@@ -51,7 +51,7 @@ def test_adjacent_writes_share_execution():
 
 def test_read_reuses_connection_at_rotation_boundary():
     async def check():
-        store = KuzuStore(":memory:", max_db_size=1 << 30, buffer_pool_size=64 << 20)
+        store = EmbeddedStore(":memory:", max_db_size=1 << 30, buffer_pool_size=64 << 20)
         graph = SelfGraph(store=store, resolver="exact")
         try:
             await graph.insert.facts({"entities": [{"type": "T", "name": "a"}]})
@@ -69,7 +69,7 @@ def test_read_reuses_connection_at_rotation_boundary():
 
 def test_multi_statement_read_keeps_one_connection():
     async def check():
-        store = KuzuStore(":memory:", max_db_size=1 << 30, buffer_pool_size=64 << 20)
+        store = EmbeddedStore(":memory:", max_db_size=1 << 30, buffer_pool_size=64 << 20)
         graph = SelfGraph(store=store, resolver="exact")
         try:
             await graph.insert.facts(
@@ -91,7 +91,7 @@ def test_multi_statement_read_keeps_one_connection():
 
 def test_independent_read_does_not_rotate_during_pinned_read():
     async def check():
-        store = KuzuStore(":memory:", max_db_size=1 << 30, buffer_pool_size=64 << 20)
+        store = EmbeddedStore(":memory:", max_db_size=1 << 30, buffer_pool_size=64 << 20)
         graph = SelfGraph(store=store, resolver="exact")
         try:
             await graph.insert.facts({"entities": [{"type": "T", "name": "a"}, {"type": "T", "name": "b"}]})

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import importlib.util
 import inspect
 import json
 import os
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -54,6 +56,7 @@ _BACKFILL_EDGE_KEYS = (
 _SEEK_BATCH = 256
 _DATABASES: dict[object, Any] = {}
 _DATABASE_OPTIONS: dict[object, dict[str, Any]] = {}
+_HOLDS: dict[object, Any] = {}
 
 
 _PENDING: ContextVar[tuple[Future[None], ...]] = ContextVar("selfgraph_kuzu_locks", default=())
@@ -116,7 +119,9 @@ _DEFAULT_CHECKPOINT_THRESHOLD = 16 * 1024**2
 _CHECKPOINT_POOL_DIVISOR = 512
 _NOW = "RETURN current_timestamp()"
 _CLOCK_TICK = 0.02
-_MULTI_STATEMENT = "Kuzu runs one statement per query; pass one statement, not several joined by ';'"
+_MULTI_STATEMENT = "{} runs one statement per query; pass one statement, not several joined by ';'"
+_NATIVE = {"kuzu": "kuzu._kuzu", "ladybug": "ladybug._lbug"}
+_ENGINE_DEFAULTS = {"buffer_pool_size": 0, "compression": True, "read_only": False, "max_db_size": 1 << 43}
 
 
 def _non_empty_statements(query: str) -> int:
@@ -130,10 +135,11 @@ def _non_empty_statements(query: str) -> int:
     return sum(1 for part in blank_lexical_tokens(query).split(";") if part.replace("\x00", "").split())
 
 
-def _require_typed_params(params: Mapping[str, Any] | None) -> None:
+def _require_typed_params(params: Mapping[str, Any] | None, engine: str = "Kuzu") -> None:
     """Reject empty lists and maps in Kuzu parameters, which it cannot give a type.
 
     @param params (Mapping[str, Any] | None): the query parameters.
+    @param engine (str): the engine name for the message, Kuzu or LadybugDB.
     @return (None): nothing; raises ValidationError naming the parameter.
     """
     for name, value in (params or {}).items():
@@ -141,7 +147,7 @@ def _require_typed_params(params: Mapping[str, Any] | None) -> None:
         if found is not None:
             kind, path = found
             raise ValidationError(
-                f"parameter {path!r} is an empty {kind}, which Kuzu cannot type; pass a non-empty {kind}",
+                f"parameter {path!r} is an empty {kind}, which {engine} cannot type; pass a non-empty {kind}",
                 field=name,
             )
 
@@ -180,53 +186,70 @@ _VERSION = re.compile(r"([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
 _WS_RUN = re.compile("[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")
 
 
-def _kuzu_error(exc: BaseException, prefix: str) -> StoreError:
+def _locked_error(prefix: str, engine: str) -> StoreError:
+    """Build the error for a database file another process holds.
+
+    @param prefix (str): what failed, for the message.
+    @param engine (str): the engine name for the message, Kuzu or LadybugDB.
+    @return (StoreError): the error to raise, with code store_locked.
+    """
+    return StoreError(
+        f"{prefix}: another process (an MCP server or script) has this {engine} database open; {engine} allows one "
+        "process at a time",
+        code="store_locked",
+    )
+
+
+def _kuzu_error(exc: BaseException, prefix: str, engine: str = "Kuzu") -> StoreError:
     """Map a Kuzu error to a StoreError, adding what to do for the lock and mmap failures.
 
     @param exc (BaseException): the Kuzu exception.
     @param prefix (str): what failed, for the message.
+    @param engine (str): the engine name for the message, Kuzu or LadybugDB.
     @return (StoreError): the error to raise.
     """
     if "Could not set lock on file" in str(exc):
-        return StoreError(
-            f"{prefix}: another process (an MCP server or script) has this Kuzu database open; Kuzu allows one "
-            "process at a time",
-            code="store_locked",
-        )
+        return _locked_error(prefix, engine)
     if "Cannot execute write operations in a read-only database" in str(exc):
-        return StoreError(f"{prefix}: this Kuzu database is open read-only and refuses writes", code="read_only_store")
+        return StoreError(
+            f"{prefix}: this {engine} database is open read-only and refuses writes", code="read_only_store"
+        )
     message = f"{prefix}: {_WS_RUN.sub(' ', escape_controls(str(exc))).strip()}"
     if "Buffer manager exception: Mmap for size" in str(exc):
-        message += "; too many Kuzu databases open in this process or max_db_size too large; pass a smaller max_db_size"
+        message += (
+            f"; too many {engine} databases open in this process or max_db_size too large; pass a smaller max_db_size"
+        )
     return StoreError(message)
 
 
-def _open_database(kuzu: Any, path: str, options: dict[str, Any], *, fallback: bool) -> Any:
+def _open_database(kuzu: Any, path: str, options: dict[str, Any], *, fallback: bool, engine: str = "Kuzu") -> Any:
     """Open a Kuzu database, read-only when another process holds it and the caller left read_only unset.
 
     @param kuzu (Any): the loaded kuzu module.
     @param path (str): the database path.
     @param options (dict[str, Any]): the kuzu.Database options; read_only is set to True on a fallback.
     @param fallback (bool): whether a locked database may be opened read-only.
+    @param engine (str): the engine name for the message, Kuzu or LadybugDB.
     @return (Any): the database; raises StoreError with code store_locked when no open succeeds.
     """
     try:
         return kuzu.Database(path, **options)
     except Exception as exc:  # noqa: BLE001
-        error = _kuzu_error(exc, f"could not open Kuzu database {path!r}")
+        error = _kuzu_error(exc, f"could not open {engine} database {path!r}", engine)
         if not fallback or error.code != "store_locked":
             raise error from exc
     options["read_only"] = True
     try:
         return kuzu.Database(path, **options)
     except Exception as exc:  # noqa: BLE001
-        raise _kuzu_error(exc, f"could not open Kuzu database {path!r}") from exc
+        raise _kuzu_error(exc, f"could not open {engine} database {path!r}", engine) from exc
 
 
-def _make_parent(path: str) -> None:
+def _make_parent(path: str, engine: str = "Kuzu") -> None:
     """Create the directory a Kuzu database path sits in.
 
     @param path (str): the database path.
+    @param engine (str): the engine name for the message, Kuzu or LadybugDB.
     @return (None): nothing; raises StoreError with code invalid_setting when the directory cannot be created.
     """
     parent = os.path.dirname(path) or "."
@@ -235,7 +258,7 @@ def _make_parent(path: str) -> None:
     except OSError as exc:
         reason = errno.errorcode.get(exc.errno or 0, type(exc).__name__)
         raise StoreError(
-            f"could not open Kuzu database {path!r}: cannot create directory {parent!r} ({reason})",
+            f"could not open {engine} database {path!r}: cannot create directory {parent!r} ({reason})",
             code="invalid_setting",
             field="uri",
         ) from exc
@@ -251,17 +274,23 @@ def _open_here(path: str) -> bool:
         return os.path.abspath(os.path.expanduser(path)) in _DATABASES
 
 
-def _check_kuzu_version(version: object) -> None:
-    """Refuse a kuzu older than 0.11.3, the first release whose JSON functions are built in.
+def _check_kuzu_version(
+    version: object, minimum: tuple[int, int, int] = _MIN_KUZU, store: str = "KuzuStore", package: str = "kuzu"
+) -> None:
+    """Refuse a package older than a store needs, kuzu 0.11.3 being the first whose JSON functions are built in.
 
-    @param version (object): the kuzu package's __version__, or None when it has none.
-    @return (None): nothing; raises StoreError with code outdated_package for an older kuzu.
+    @param version (object): the package's __version__, or None when it has none.
+    @param minimum (tuple[int, int, int]): the oldest version the store takes.
+    @param store (str): the store class name, for the message.
+    @param package (str): the package name, for the message.
+    @return (None): nothing; raises StoreError with code outdated_package for an older package.
     """
     match = _VERSION.match(version) if isinstance(version, str) else None
-    if match is None or tuple(int(part or 0) for part in match.groups()) >= _MIN_KUZU:
+    if match is None or tuple(int(part or 0) for part in match.groups()) >= minimum:
         return
+    least = ".".join(map(str, minimum))
     raise StoreError(
-        f'KuzuStore needs kuzu 0.11.3 or later, found {escape_controls(version)}; pip install "kuzu>=0.11.3"',
+        f'{store} needs {package} {least} or later, found {escape_controls(version)}; pip install "{package}>={least}"',
         code="outdated_package",
     )
 
@@ -289,6 +318,9 @@ def _release_store(key: object) -> None:
         if _OPEN_STORES[key] == 0:
             del _OPEN_STORES[key]
             _DATABASES.pop(key).close()
+            hold = _HOLDS.pop(key, None)
+            if hold is not None:
+                hold.close()
             _DATABASE_OPTIONS.pop(key, None)
             _LOCKS.pop(key, None)
             _WRITE_LOCKS.pop(key, None)
@@ -316,7 +348,7 @@ def _bump_schema_gen(key: object) -> None:
 
 
 def _db_options(kuzu: Any, db_kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Resolve Kuzu database kwargs against the kuzu.Database defaults.
+    """Resolve database kwargs against the Database defaults, reading a None default as the engine's own value.
 
     @param kuzu (Any): the lazily imported kuzu module.
     @param db_kwargs (dict[str, Any]): options a store was constructed with.
@@ -324,7 +356,8 @@ def _db_options(kuzu: Any, db_kwargs: dict[str, Any]) -> dict[str, Any]:
     """
     params = inspect.signature(kuzu.Database.__init__).parameters
     defaults = {n: p.default for n, p in params.items() if p.default is not inspect.Parameter.empty}
-    return {**defaults, **db_kwargs}
+    unset = {key: value for key, value in _ENGINE_DEFAULTS.items() if defaults.get(key) is None}
+    return {**defaults, **unset, **db_kwargs}
 
 
 def _pk(ns: str, id: str) -> str:
@@ -443,6 +476,11 @@ class KuzuStore(AutoCommitStore):
     query_labels = ("N", "R")
     relation_edge = "R"
     isolates_processes = True
+    engine = "Kuzu"
+    package = "kuzu"
+    extra = "kuzu"
+    minimum = _MIN_KUZU
+    python = (3, 10)
 
     def __init__(self, path: str = "selfgraph_kuzu", **db_kwargs: Any) -> None:
         """Open a Kuzu store on a path, sharing one cached database per path in this process.
@@ -452,15 +490,30 @@ class KuzuStore(AutoCommitStore):
             a second store on the path must not pass different values.
         @return (None): nothing.
         """
-        try:
-            import kuzu
-        except ImportError as exc:  # pragma: no cover
+        name = type(self).__name__
+        installed = self.package not in sys.modules and importlib.util.find_spec(self.package) is not None
+        loaded = next((p for p, native in _NATIVE.items() if p != self.package and native in sys.modules), None)
+        if installed and loaded:
             raise StoreError(
-                "the 'kuzu' package is required for KuzuStore; pip install \"selfgraph[kuzu]\"", code="missing_package"
+                f"{name} cannot load the {self.package!r} package into a Python process that already loaded "
+                f"{loaded!r}; open it in another process",
+                code="invalid_setting",
+                field="store",
+            )
+        try:
+            kuzu = importlib.import_module(self.package)
+        except ImportError as exc:  # pragma: no cover
+            fix = f'pip install "selfgraph[{self.extra}]"'
+            if sys.version_info[:2] < self.python:
+                fix = "it needs Python {}.{} or newer, and this is Python {}.{}".format(
+                    *self.python, *sys.version_info[:2]
+                )
+            raise StoreError(
+                f"the {self.package!r} package is required for {name}; {fix}", code="missing_package"
             ) from exc
-        _check_kuzu_version(_kuzu_version(kuzu))
+        _check_kuzu_version(_kuzu_version(kuzu), self.minimum, name, self.package)
         check_options(
-            "KuzuStore",
+            name,
             (key for key in db_kwargs if key not in inspect.signature(kuzu.Database).parameters),
             ("buffer_pool_size", "max_db_size", "compression", "read_only"),
         )
@@ -471,8 +524,8 @@ class KuzuStore(AutoCommitStore):
         if scheme:
             store = _SCHEME_STORES.get(scheme.lower(), "a server store")
             raise StoreError(
-                f"KuzuStore takes a local path, not the server URI {mask_uri(path)!r}; use {store} for that "
-                "scheme, or pass a file path for Kuzu",
+                f"{name} takes a local path, not the server URI {mask_uri(path)!r}; use {store} for that "
+                f"scheme, or pass a file path for {self.engine}",
                 code="invalid_setting",
                 field="uri",
             )
@@ -484,7 +537,7 @@ class KuzuStore(AutoCommitStore):
         with _CACHE_LOCK:
             db = _DATABASES.get(key)
             if db is None:
-                _make_parent(path)
+                _make_parent(path, self.engine)
                 options = dict(db_kwargs)
                 pool_size = options.get("buffer_pool_size", 0)
                 if path not in ("", ":memory:") and type(pool_size) is int and pool_size > 0:
@@ -492,7 +545,18 @@ class KuzuStore(AutoCommitStore):
                         "checkpoint_threshold",
                         min(_DEFAULT_CHECKPOINT_THRESHOLD, max(1, pool_size // _CHECKPOINT_POOL_DIVISOR)),
                     )
-                db = _DATABASES[key] = _open_database(kuzu, path, options, fallback="read_only" not in db_kwargs)
+                hold = self._hold(path)
+                db = _open_database(kuzu, path, options, fallback="read_only" not in db_kwargs, engine=self.engine)
+                try:
+                    self._load_extensions(kuzu, db)
+                    if hold is not None:
+                        hold = hold.lock() if options.get("read_only", False) else None
+                except BaseException:
+                    db.close()
+                    raise
+                if hold is not None:
+                    _HOLDS[key] = hold
+                _DATABASES[key] = db
                 _DATABASE_OPTIONS[key] = _db_options(kuzu, options)
             else:
                 open_options = _DATABASE_OPTIONS[key]
@@ -502,7 +566,7 @@ class KuzuStore(AutoCommitStore):
                     if v != open_options.get(k)
                 )
                 if diffs:
-                    raise ValidationError(f"KuzuStore({path!r}) is already open with different options: {diffs}")
+                    raise ValidationError(f"{name}({path!r}) is already open with different options: {diffs}")
             _OPEN_STORES[key] = _OPEN_STORES.get(key, 0) + 1
             self._lock = _LOCKS.setdefault(key, _PathLock())
             self._write_lock = _WRITE_LOCKS.setdefault(key, _PathLock())
@@ -521,6 +585,22 @@ class KuzuStore(AutoCommitStore):
         self._plans: OrderedDict[str, Any] = OrderedDict()
         self._plans_conn = self._conn
         self._plans_gen = _schema_gen(key)
+
+    def _load_extensions(self, kuzu: Any, db: Any) -> None:
+        """Load the extensions the store's queries need into a newly opened database; Kuzu builds its JSON functions in.
+
+        @param kuzu (Any): the loaded package.
+        @param db (Any): the database.
+        @return (None): nothing.
+        """
+
+    def _hold(self, path: str) -> Any:
+        """Start guarding a database about to open against writes from other processes; Kuzu's file lock does that.
+
+        @param path (str): the database path, or "" or ":memory:" in memory.
+        @return (Any): an object whose lock() returns one with check() and close() once it opened read-only, or None.
+        """
+        return None
 
     async def _in_thread(self, fn: Any, conn: Any, token: Future[None], state: dict[str, bool]) -> Any:
         """Run a Kuzu call in a worker thread, holding the path lock until the thread leaves the native call.
@@ -636,7 +716,7 @@ class KuzuStore(AutoCommitStore):
                     if timeout is not None:
                         conn.set_query_timeout(0)
                 if isinstance(qr, list):
-                    raise StoreError(_MULTI_STATEMENT)
+                    raise StoreError(_MULTI_STATEMENT.format(self.engine))
                 if max_rows is not None and qr.get_num_tuples() > max_rows:
                     raise cypher_rows_error(max_rows)
                 columns = qr.get_column_names()
@@ -679,12 +759,19 @@ class KuzuStore(AutoCommitStore):
                 self._leases += 1
             self._raw = self._raw or raw
             conn = self._conn
-            columns, rows = await self._in_thread(lambda: _exec(conn), conn, token, state)
+            hold = _HOLDS.get(self._cache_key)
+            if hold is not None:
+                hold.check()
+            try:
+                columns, rows = await self._in_thread(lambda: _exec(conn), conn, token, state)
+            finally:
+                if hold is not None:
+                    hold.check()
             return CypherResult(columns=columns, rows=rows)
         except SelfGraphError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise _kuzu_error(exc, "Kuzu query failed") from exc
+            raise _kuzu_error(exc, f"{self.engine} query failed", self.engine) from exc
         finally:
             if not state["deferred"]:
                 token.set_result(None)
@@ -760,8 +847,8 @@ class KuzuStore(AutoCommitStore):
         @return (CypherResult): the rows.
         """
         if _non_empty_statements(query) > 1:
-            raise StoreError(_MULTI_STATEMENT)
-        _require_typed_params(params)
+            raise StoreError(_MULTI_STATEMENT.format(self.engine))
+        _require_typed_params(params, self.engine)
         await self._flush_writes()
         return await self._execute(query, params, raw=True, timeout=timeout, max_rows=max_rows)
 

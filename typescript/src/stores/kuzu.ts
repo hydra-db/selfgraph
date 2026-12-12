@@ -81,7 +81,7 @@ interface KuzuPreparedStatement {
   isSuccess(): boolean;
 }
 
-interface KuzuConnection {
+export interface KuzuConnection {
   init(): Promise<void>;
   query(statement: string): Promise<KuzuQueryResult | KuzuQueryResult[]>;
   prepare(statement: string): Promise<KuzuPreparedStatement>;
@@ -128,6 +128,11 @@ interface KuzuModule {
   readonly VERSION?: unknown;
 }
 
+/** A guard that refuses reads once another process wrote a database opened read-only. */
+export interface FileHold {
+  check(): void;
+}
+
 interface KuzuDatabaseOptions {
   buffer_pool_size: number;
   compression: boolean;
@@ -137,6 +142,7 @@ interface KuzuDatabaseOptions {
 
 const DATABASES = new Map<string | symbol, KuzuDatabase>();
 const DATABASE_OPTIONS = new Map<string | symbol, KuzuDatabaseOptions>();
+const HOLDS = new Map<string | symbol, FileHold>();
 const OPEN_STORES = new Map<string | symbol, number>();
 const WRITE_QUEUES = new Map<string | symbol, object>();
 const PATH_QUEUES = new Map<string | symbol, Promise<unknown>>();
@@ -148,9 +154,19 @@ const CHECKPOINT_POOL_DIVISOR = 512;
 const MAX_DB_SIZE_DEFAULT = 8_796_093_022_208;
 const NOW = "RETURN current_timestamp() AS now";
 const CLOCK_TICK_MS = 20;
-const MIN_KUZU = [0, 11, 3];
 const KUZU_VERSION = /^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?/;
-const MULTI_STATEMENT = "Kuzu runs one statement per query; pass one statement, not several joined by ';'";
+const MULTI_STATEMENT = (engine: string) =>
+  `${engine} runs one statement per query; pass one statement, not several joined by ';'`;
+
+/** The package an embedded store loads, and how its messages name the engine and the install. */
+export interface EnginePackage {
+  readonly store: string;
+  readonly engine: string;
+  readonly module: string;
+  readonly minimum: readonly number[];
+  readonly missing: string;
+  readonly upgrade: string;
+}
 
 /**
  * Count the ';'-separated statements in a query, ignoring semicolons inside string literals and comments.
@@ -197,14 +213,15 @@ function emptyContainer(value: unknown, path: string): [string, string] | null {
  * Reject empty lists and maps in Kuzu parameters, which it cannot give a type.
  *
  * @param params (Record<string, unknown> | null | undefined): the query parameters.
+ * @param engine (string): the engine name for the message, Kuzu or LadybugDB.
  */
-function requireTypedParams(params: Record<string, unknown> | null | undefined): void {
+function requireTypedParams(params: Record<string, unknown> | null | undefined, engine: string): void {
   for (const [name, value] of Object.entries(params ?? {})) {
     const found = emptyContainer(value, name);
     if (found) {
       const [kind, path] = found;
       throw new ValidationError(
-        `parameter ${pyRepr(path)} is an empty ${kind}, which Kuzu cannot type; pass a non-empty ${kind}`,
+        `parameter ${pyRepr(path)} is an empty ${kind}, which ${engine} cannot type; pass a non-empty ${kind}`,
         { field: name },
       );
     }
@@ -254,16 +271,17 @@ const SCHEME_STORES: Record<string, string> = {
  * Create the directory a Kuzu database path sits in.
  *
  * @param path (string): the database path.
+ * @param engine (string): the engine name for the message, Kuzu or LadybugDB.
  * @return (void): nothing; throws StoreError with code invalid_setting when the directory cannot be created.
  */
-function makeParent(path: string): void {
+function makeParent(path: string, engine: string): void {
   const parent = dirname(path);
   try {
     mkdirSync(parent, { recursive: true });
   } catch (exc) {
     const reason = (exc as NodeJS.ErrnoException).code ?? (exc as Error).name;
     throw new StoreError(
-      `could not open Kuzu database ${pyRepr(path)}: cannot create directory ${pyRepr(parent)} (${reason})`,
+      `could not open ${engine} database ${pyRepr(path)}: cannot create directory ${pyRepr(parent)} (${reason})`,
       { code: "invalid_setting", field: "uri", cause: exc },
     );
   }
@@ -274,45 +292,57 @@ function makeParent(path: string): void {
  *
  * @param exc (unknown): the Kuzu error.
  * @param prefix (string): what failed, for the message.
+ * @param engine (string): the engine name for the message, Kuzu or LadybugDB.
  * @return (StoreError): the error to throw.
  */
-export function kuzuError(exc: unknown, prefix: string): StoreError {
-  const detail = escapeControls(errorMessage(exc))
-    .replace(/[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/g, " ")
-    .trim();
+export function kuzuError(exc: unknown, prefix: string, engine = "Kuzu"): StoreError {
+  const detail = errorDetail(exc);
   if (detail.includes("Could not set lock on file")) {
     return new StoreError(
-      `${prefix}: another process (an MCP server or script) has this Kuzu database open; Kuzu allows one process at a time`,
+      `${prefix}: another process (an MCP server or script) has this ${engine} database open; ${engine} allows one process at a time`,
       { cause: exc, code: "store_locked" },
     );
   }
   if (detail.includes("Cannot execute write operations in a read-only database")) {
-    return new StoreError(`${prefix}: this Kuzu database is open read-only and refuses writes`, {
+    return new StoreError(`${prefix}: this ${engine} database is open read-only and refuses writes`, {
       cause: exc,
       code: "read_only_store",
     });
   }
   let message = `${prefix}: ${detail}`;
   if (detail.includes("Buffer manager exception: Mmap for size")) {
-    message += "; too many Kuzu databases open in this process or max_db_size too large; pass a smaller max_db_size";
+    message += `; too many ${engine} databases open in this process or max_db_size too large; pass a smaller max_db_size`;
   }
   return new StoreError(message, { cause: exc });
 }
 
 /**
- * Refuse a kuzu older than 0.11.3, the first release whose JSON functions are built in.
+ * The text of a driver error on one line, with control characters escaped.
  *
- * @param version (unknown): the kuzu package's VERSION, or undefined when it has none.
- * @return (void): nothing; throws StoreError with code outdated_package for an older kuzu.
+ * @param exc (unknown): the error.
+ * @return (string): the text.
  */
-export function checkKuzuVersion(version: unknown): void {
+export function errorDetail(exc: unknown): string {
+  return escapeControls(errorMessage(exc))
+    .replace(/[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/g, " ")
+    .trim();
+}
+
+/**
+ * Refuse a package older than a store needs, kuzu 0.11.3 being the first whose JSON functions are built in.
+ *
+ * @param version (unknown): the package's VERSION, or undefined when it has none.
+ * @param pkg (EnginePackage): the package and the oldest version the store takes.
+ * @return (void): nothing; throws StoreError with code outdated_package for an older package.
+ */
+export function checkKuzuVersion(version: unknown, pkg: EnginePackage = KUZU_PACKAGE): void {
   const match = typeof version === "string" ? KUZU_VERSION.exec(version) : null;
   if (match === null) return;
   const found = match.slice(1).map((part) => Number(part ?? 0));
-  const diff = found.findIndex((part, i) => part !== MIN_KUZU[i]);
-  if (diff === -1 || found[diff]! > MIN_KUZU[diff]!) return;
+  const diff = found.findIndex((part, i) => part !== pkg.minimum[i]);
+  if (diff === -1 || found[diff]! > pkg.minimum[diff]!) return;
   throw new StoreError(
-    `KuzuStore needs kuzu 0.11.3 or later, found ${escapeControls(version as string)}; npm install kuzu@^0.11.3`,
+    `${pkg.store} needs ${pkg.module} ${pkg.minimum.join(".")} or later, found ${escapeControls(version as string)}; ${pkg.upgrade}`,
     { code: "outdated_package" },
   );
 }
@@ -331,23 +361,30 @@ function kuzuVersion(kuzu: KuzuModule): unknown {
   }
 }
 
-const MISSING_KUZU =
-  "the 'kuzu' package is required for KuzuStore; npm install kuzu, or add -p kuzu to the npx arguments";
+const KUZU_PACKAGE: EnginePackage = {
+  store: "KuzuStore",
+  engine: "Kuzu",
+  module: "kuzu",
+  minimum: [0, 11, 3],
+  missing: "the 'kuzu' package is required for KuzuStore; npm install kuzu, or add -p kuzu to the npx arguments",
+  upgrade: "npm install kuzu@^0.11.3",
+};
 
 /**
- * Load the kuzu package now and refuse a missing or old one, as the Python store does when it is constructed.
+ * Load a store's package now and refuse a missing or old one, as the Python store does when it is constructed.
  *
+ * @param pkg (EnginePackage): the package.
  * @return (void): nothing; throws StoreError with code missing_package or outdated_package.
  */
-function checkKuzuPackage(): void {
+function checkKuzuPackage(pkg: EnginePackage): void {
   let kuzu: KuzuModule;
   try {
-    kuzu = createRequire(import.meta.url)("kuzu") as KuzuModule;
+    kuzu = createRequire(import.meta.url)(pkg.module) as KuzuModule;
   } catch (exc) {
-    if (isMissing(exc, "kuzu")) throw new StoreError(MISSING_KUZU, { code: "missing_package", cause: exc });
+    if (isMissing(exc, pkg.module)) throw new StoreError(pkg.missing, { code: "missing_package", cause: exc });
     throw exc;
   }
-  checkKuzuVersion(kuzuVersion(kuzu));
+  checkKuzuVersion(kuzuVersion(kuzu), pkg);
 }
 
 const pk = (ns: string, id: string): string => `${ns}\x00${id}`;
@@ -459,11 +496,12 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   private readonly path: string;
   private readonly cacheKey: string | symbol;
   private readonly conn = new Lazy<KuzuConnection>(async () => {
-    const mod = await loadOptional<KuzuModule & { default?: KuzuModule }>("kuzu", MISSING_KUZU, StoreError);
+    const pkg = this.package;
+    const mod = await loadOptional<KuzuModule & { default?: KuzuModule }>(pkg.module, pkg.missing, StoreError);
     const kuzu = mod.default ?? mod;
-    checkKuzuVersion(kuzuVersion(kuzu));
+    checkKuzuVersion(kuzuVersion(kuzu), pkg);
     const o = this.options;
-    const opening = `could not open Kuzu database ${pyRepr(this.path)}`;
+    const opening = `could not open ${pkg.engine} database ${pyRepr(this.path)}`;
     const options: KuzuDatabaseOptions = {
       buffer_pool_size: o.buffer_pool_size ?? 0,
       compression: o.compression ?? true,
@@ -478,6 +516,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
               Math.max(1, Math.floor(options.buffer_pool_size / CHECKPOINT_POOL_DIVISOR)),
             )
           : -1;
+      const hold = typeof this.cacheKey === "string" ? this.hold(this.path) : undefined;
       let opened: KuzuDatabase;
       try {
         opened = new kuzu.Database(
@@ -490,16 +529,18 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
           checkpointThreshold,
         );
       } catch (exc) {
-        throw kuzuError(exc, opening);
+        throw kuzuError(exc, opening, pkg.engine);
       }
       DATABASES.set(this.cacheKey, opened);
       DATABASE_OPTIONS.set(this.cacheKey, options);
+      if (hold && options.read_only) HOLDS.set(this.cacheKey, hold);
+      else HOLDS.delete(this.cacheKey);
       return opened;
     };
     let db = DATABASES.get(this.cacheKey);
     const created = db === undefined;
     if (db === undefined) {
-      makeParent(this.path);
+      makeParent(this.path, pkg.engine);
       db = openDatabase();
     } else {
       const open = DATABASE_OPTIONS.get(this.cacheKey);
@@ -509,7 +550,9 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
         .map((k) => `${k} ${pyRepr(open?.[k])} vs ${pyRepr(o[k])}`)
         .join(", ");
       if (diffs) {
-        throw new ValidationError(`KuzuStore(${pyRepr(this.path)}) is already open with different options: ${diffs}`);
+        throw new ValidationError(
+          `${pkg.store}(${pyRepr(this.path)}) is already open with different options: ${diffs}`,
+        );
       }
     }
     OPEN_STORES.set(this.cacheKey, (OPEN_STORES.get(this.cacheKey) ?? 0) + 1);
@@ -517,8 +560,9 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     const init = async (): Promise<KuzuConnection> => {
       const conn = this.connect();
       await conn.init().catch((exc) => {
-        throw kuzuError(exc, opening);
+        throw kuzuError(exc, opening, pkg.engine);
       });
+      await this.loadExtensions(conn);
       return conn;
     };
     const connected = init().catch(async (exc: StoreError) => {
@@ -547,6 +591,29 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     }
   });
   private connect!: () => KuzuConnection;
+
+  /** The package this store loads. */
+  protected get package(): EnginePackage {
+    return KUZU_PACKAGE;
+  }
+
+  /**
+   * Load the extensions the store's queries need on a new connection; Kuzu builds its JSON functions in.
+   *
+   * @param _conn (KuzuConnection): the connection.
+   * @return (Promise<void>): resolves once loaded.
+   */
+  protected async loadExtensions(_conn: KuzuConnection): Promise<void> {}
+
+  /**
+   * Start guarding a database about to open against writes from other processes; Kuzu's file lock does that.
+   *
+   * @param _path (string): the database file.
+   * @return (FileHold | undefined): the guard to keep once it opened read-only, or undefined.
+   */
+  protected hold(_path: string): FileHold | undefined {
+    return undefined;
+  }
   private readonly pendingWrites = new AsyncLocalStorage<Array<readonly [string, Record<string, unknown>]>>();
   private statements = 0;
   private leases = 0;
@@ -587,7 +654,8 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     private readonly options: KuzuStoreOptions = {},
   ) {
     super();
-    checkOptions("KuzuStore", options, OPTION_KEYS);
+    const pkg = this.package;
+    checkOptions(pkg.store, options, OPTION_KEYS);
     const size = options.max_db_size;
     if (size !== undefined && (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1)) {
       throw new ValidationError(`max_db_size must be a positive integer of bytes, got ${pyRepr(size)}`);
@@ -596,15 +664,15 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     if (scheme) {
       const store = SCHEME_STORES[scheme.toLowerCase()] ?? "a server store";
       throw new StoreError(
-        `KuzuStore takes a local path, not the server URI ${pyRepr(maskUri(path))}; ` +
-          `use ${store} for that scheme, or pass a file path for Kuzu`,
+        `${pkg.store} takes a local path, not the server URI ${pyRepr(maskUri(path))}; ` +
+          `use ${store} for that scheme, or pass a file path for ${pkg.engine}`,
         { code: "invalid_setting", field: "uri" },
       );
     }
     this.path = databasePath(path);
     this.cacheKey = this.path === "" || this.path === ":memory:" ? Symbol() : this.path;
-    checkKuzuPackage();
-    if (!DATABASES.has(this.cacheKey)) makeParent(this.path);
+    checkKuzuPackage(pkg);
+    if (!DATABASES.has(this.cacheKey)) makeParent(this.path, pkg.engine);
   }
 
   /**
@@ -659,7 +727,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     }
     if (Array.isArray(res)) {
       for (const r of res) r.close?.();
-      throw new StoreError(MULTI_STATEMENT);
+      throw new StoreError(MULTI_STATEMENT(this.package.engine));
     }
     try {
       if (max_rows != null && res.getNumTuples() > max_rows) throw cypherRowsError(max_rows);
@@ -709,8 +777,8 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     params?: Record<string, JsonValue> | null,
     limits: CypherLimits = {},
   ): Promise<CypherResult> {
-    if (nonEmptyStatements(query) > 1) throw new StoreError(MULTI_STATEMENT);
-    requireTypedParams(params);
+    if (nonEmptyStatements(query) > 1) throw new StoreError(MULTI_STATEMENT(this.package.engine));
+    requireTypedParams(params, this.package.engine);
     await this.flushWrites();
     return this.executeQuery(query, params, true, limits);
   }
@@ -738,11 +806,15 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     limits: CypherLimits = {},
   ): Promise<CypherResult> {
     this.requireOpen();
+    HOLDS.get(this.cacheKey)?.check();
     try {
-      return await this.onPath(() => this.exec(query, params, raw, limits));
+      const result = await this.onPath(() => this.exec(query, params, raw, limits));
+      HOLDS.get(this.cacheKey)?.check();
+      return result;
     } catch (exc) {
+      HOLDS.get(this.cacheKey)?.check();
       if (exc instanceof SelfGraphError) throw exc;
-      throw kuzuError(exc, "Kuzu query failed");
+      throw kuzuError(exc, `${this.package.engine} query failed`, this.package.engine);
     }
   }
 
@@ -892,6 +964,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     const db = DATABASES.get(key);
     DATABASES.delete(key);
     DATABASE_OPTIONS.delete(key);
+    HOLDS.delete(key);
     WRITE_QUEUES.delete(key);
     PATH_QUEUES.delete(key);
     await db?.close?.();

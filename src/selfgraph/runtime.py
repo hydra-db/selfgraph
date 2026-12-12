@@ -10,8 +10,8 @@ import re
 import stat
 import sys
 import threading
-from collections.abc import Collection, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
@@ -47,6 +47,7 @@ from .errors import (
     STORE_SQLITE_HINT,
     ExtractionError,
     NotFoundError,
+    SelfGraphError,
     StoreError,
     ValidationError,
     mask_uri,
@@ -126,9 +127,14 @@ __all__ = [
 
 _log = logging.getLogger("selfgraph")
 
-STORES = ("neo4j", "cypher", "memgraph", "hydradb", "falkordb", "postgres", "kuzu", "sqlite")
-_FILE_STORES = ("kuzu", "sqlite")
-_IGNORED_BY_STORE = {"kuzu": ("auth", "database"), "sqlite": ("auth", "database"), "postgres": ("auth",)}
+STORES = ("neo4j", "cypher", "memgraph", "hydradb", "falkordb", "postgres", "kuzu", "ladybug", "sqlite")
+_FILE_STORES = ("kuzu", "ladybug", "sqlite")
+_IGNORED_BY_STORE = {
+    "kuzu": ("auth", "database"),
+    "ladybug": ("auth", "database"),
+    "sqlite": ("auth", "database"),
+    "postgres": ("auth",),
+}
 _POSTGRES_SCHEMES = ("postgres", "postgresql")
 _FALKOR_SCHEMES = ("redis", "rediss", "falkor", "falkors")
 _FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL"
@@ -680,7 +686,7 @@ def _falkor_store(uri: str, settings: GraphSettings) -> GraphStore:
 def _default_store_path(kind: str = "kuzu") -> str:
     """The default store path: one per project, the nearest folder up to home holding .git, else this folder.
 
-    @param kind (str): kuzu or sqlite, which names the file extension, or hydradb for the local node's folder.
+    @param kind (str): kuzu, ladybug, or sqlite, which names the file extension, or hydradb for the local node's folder.
     @return (str): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when
         the project is the home folder or the filesystem root.
     """
@@ -713,14 +719,16 @@ def _build_store(settings: GraphSettings) -> GraphStore:
     for key in ignored_settings(settings):
         _log.warning("%s is ignored by store %s", key, resolved_kind(settings))
     read_only = _switch(settings.read_only)
-    if kind == "kuzu":
+    if kind in ("kuzu", "ladybug"):
         from .stores.kuzu import KuzuStore, _open_here
+        from .stores.ladybug import LadybugStore
 
-        path = os.path.expanduser(settings.uri or _default_store_path())
+        embedded = LadybugStore if kind == "ladybug" else KuzuStore
+        path = os.path.expanduser(settings.uri or _default_store_path(kind))
         _require_store_file(path, read_only)
         if read_only and path != ":memory:" and not _open_here(path):
-            return KuzuStore(path, read_only=True)
-        return KuzuStore(path)
+            return embedded(path, read_only=True)
+        return embedded(path)
     if kind == "sqlite":
         from .stores.sqlite import SQLiteStore
 
@@ -780,8 +788,8 @@ def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
     return local
 
 
-def _remove_sqlite(path: str, suffixes: tuple[str, ...] = ("", "-wal", "-shm")) -> None:
-    """Delete a SQLite file and its WAL sidecars, skipping any that are missing.
+def _remove_files(path: str, suffixes: tuple[str, ...] = ("", "-wal", "-shm")) -> None:
+    """Delete a database file and its WAL sidecars, skipping any that are missing.
 
     @param path (str): the database file.
     @param suffixes (tuple[str, ...]): the suffixes to delete, the main file being "".
@@ -807,19 +815,94 @@ def _is_sqlite(path: str) -> bool:
         raise
 
 
-async def _copy_graph(source: GraphStore, target: GraphStore, to: str, hint: str) -> list[dict[str, Any]]:
+_Reading = tuple[list[str], list[str], Callable[[str], Awaitable[list[dict[str, Any]]]]]
+_DUMP = (
+    "import sys; sys.path = [p for p in sys.path if p]; from selfgraph.runtime import dump_graph; "
+    "dump_graph(sys.argv[1])"
+)
+
+
+@asynccontextmanager
+async def _read_store(source: GraphStore) -> AsyncIterator[_Reading]:
+    """Read a store's namespaces, those holding only deletion records, and each namespace's snapshot.
+
+    @param source (GraphStore): the store to read, closed on exit.
+    @return (AsyncIterator[_Reading]): the namespaces, the skipped ones, and the snapshot reader.
+    """
+    async with SelfGraph(store=source) as reader:
+        names = [info.namespace for info in await reader.namespaces()]
+        runner: Any = source
+        skipped = sorted(set(await runner.count_nodes_by_ns(L_TOMBSTONE)) - set(names))
+        yield names, skipped, lambda ns: SelfGraph(store=source, namespace=ns).export_snapshot()
+
+
+def dump_graph(path: str) -> None:
+    """Print a Kuzu file's namespaces as one JSON line, then each namespace's snapshot rows as one line each.
+
+    @param path (str): the Kuzu file.
+    @return (None): nothing; a SelfGraphError is printed as an error line.
+    """
+    from .stores.kuzu import KuzuStore
+
+    def put(value: Any) -> None:
+        sys.stdout.write(json.dumps(value) + "\n")
+        sys.stdout.flush()
+
+    async def dump() -> None:
+        async with _read_store(KuzuStore(path)) as (names, skipped, export):
+            put({"namespaces": names, "skipped": skipped})
+            for ns in names:
+                put(await export(ns))
+
+    try:
+        asyncio.run(dump())
+    except SelfGraphError as exc:
+        put({"error": str(exc), "code": exc.code, "field": exc.field})
+
+
+@asynccontextmanager
+async def _read_apart(path: str) -> AsyncIterator[_Reading]:
+    """Read a Kuzu file in a child process, since the kuzu and ladybug packages cannot load into one Python process.
+
+    @param path (str): the Kuzu file.
+    @return (AsyncIterator[_Reading]): the namespaces, the skipped ones, and the snapshot reader.
+    """
+    child = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", _DUMP, path, stdout=asyncio.subprocess.PIPE, limit=sys.maxsize
+    )
+    out = child.stdout
+    assert out is not None
+
+    async def line() -> Any:
+        text = await out.readline()
+        if not text:
+            raise StoreError(f"could not read the Kuzu graph at {path!r}; the reader stopped, see its error above")
+        value = json.loads(text)
+        if isinstance(value, dict) and "error" in value:
+            raise StoreError(value["error"], code=value["code"], field=value["field"])
+        return value
+
+    try:
+        head = await line()
+        yield head["namespaces"], head["skipped"], lambda _ns: line()
+    finally:
+        if child.returncode is None:
+            child.kill()
+        await child.wait()
+
+
+async def _copy_graph(source: GraphStore | str, target: GraphStore, to: str, hint: str) -> list[dict[str, Any]]:
     """Copy every namespace of one store, history included, into another that holds none, through snapshots.
 
-    @param source (GraphStore): the store to read.
+    @param source (GraphStore | str): the store to read, or a Kuzu file to read in a child process.
     @param target (GraphStore): the store to write; the namespaces this call wrote are dropped when it fails.
     @param to (str): the target's path or URI, for the error when it already holds data.
     @param hint (str): how to proceed when the target already holds data.
     @return (list[dict[str, Any]]): the nodes and edges written per namespace.
     """
-    async with SelfGraph(store=source) as reader, SelfGraph(store=target) as writer:
-        names = [info.namespace for info in await reader.namespaces()]
-        runner: Any = source
-        for ns in sorted(set(await runner.count_nodes_by_ns(L_TOMBSTONE)) - set(names)):
+    reading = _read_apart(source) if isinstance(source, str) else _read_store(source)
+    async with reading as (names, skipped, export), SelfGraph(store=target) as writer:
+        for ns in skipped:
             print(f"note: namespace {ns!r} holds only deletion records, so migrate skips it", file=sys.stderr)
         held = {info.namespace for info in await writer.namespaces()}
         held.update([ns for ns in names if await holds_rows(target, ns)])
@@ -831,7 +914,7 @@ async def _copy_graph(source: GraphStore, target: GraphStore, to: str, hint: str
         copied, written = [], []
         try:
             for ns in names:
-                rows = await SelfGraph(store=source, namespace=ns).export_snapshot()
+                rows = await export(ns)
                 written.append(ns)
                 copied.append({"namespace": ns, **await SelfGraph(store=target, namespace=ns).import_snapshot(rows)})
         except BaseException:
@@ -843,17 +926,23 @@ async def _copy_graph(source: GraphStore, target: GraphStore, to: str, hint: str
 
 
 async def migrate_graph(
-    source: str | None = None, target: str | None = None, start: bool | str | None = None
+    source: str | None = None,
+    target: str | None = None,
+    start: bool | str | None = None,
+    to_store: str | None = None,
 ) -> dict[str, Any]:
-    """Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or SQLite.
+    """Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or a new file.
 
     @param source (str | None): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file.
-    @param target (str | None): a new or empty SQLite file to copy into instead of this project's HydraDB node.
+    @param target (str | None): a new or empty SQLite file to copy into instead of this project's HydraDB node, or
+        the LadybugDB file with to_store ladybug (default this project's).
     @param start (bool | str | None): the start_local setting: start the project's node when none runs.
+    @param to_store (str | None): ladybug to copy into a LadybugDB file, else None.
     @return (dict[str, Any]): the source path, the target path or URI, and the nodes and edges written per namespace.
     """
     from .stores._local import LocalHydraDBStore
     from .stores.kuzu import KuzuStore
+    from .stores.ladybug import LadybugStore
     from .stores.sqlite import SQLiteStore
 
     if source is None:
@@ -864,7 +953,14 @@ async def migrate_graph(
         raise ValidationError(
             f"there is no Kuzu or SQLite graph at {source!r}; pass --from with its path", field="from"
         )
-    reader = SQLiteStore(source) if _is_sqlite(source) else KuzuStore(source)
+    sqlite = _is_sqlite(source)
+    if to_store == "ladybug":
+        reader: GraphStore | str = SQLiteStore(source) if sqlite else source
+        open_target, sidecars = LadybugStore, ("", ".wal")
+        target = target or _default_store_path("ladybug")
+    else:
+        reader = SQLiteStore(source) if sqlite else KuzuStore(source)
+        open_target, sidecars = SQLiteStore, ("", "-wal", "-shm")
     if target is None:
         local = LocalHydraDBStore(_default_store_path("hydradb"), start=_switch(start, "start_local"))
         to = f"bolt://127.0.0.1:{local.port}"
@@ -880,19 +976,19 @@ async def migrate_graph(
         return {"from": source, "to": to, "namespaces": copied}
     target = os.path.abspath(os.path.expanduser(target))
     if os.path.exists(target):
-        async with SelfGraph(store=SQLiteStore(target)) as existing:
+        async with SelfGraph(store=open_target(target)) as existing:
             if await existing.namespaces():
                 raise ValidationError(
                     f"cannot migrate into {target!r}: it already holds data; pass --to with a new file", field="to"
                 )
     work = target + ".migrating"
-    _remove_sqlite(work)
+    _remove_files(work, sidecars)
     try:
-        copied = await _copy_graph(reader, SQLiteStore(work), work, "pass --to with a new file")
+        copied = await _copy_graph(reader, open_target(work), work, "pass --to with a new file")
     except BaseException:
-        _remove_sqlite(work)
+        _remove_files(work, sidecars)
         raise
-    _remove_sqlite(target, ("-wal", "-shm"))
+    _remove_files(target, sidecars[1:])
     os.replace(work, target)
     return {"from": source, "to": target, "namespaces": copied}
 

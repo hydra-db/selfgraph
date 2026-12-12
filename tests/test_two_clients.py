@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import tempfile
 import threading
 from pathlib import Path
 
 import pytest
-from helpers import KUZU, run
+from helpers import KUZU, EmbeddedStore, run
 
-from selfgraph import KuzuStore, SelfGraph, SyncSelfGraph, ValidationError
+from selfgraph import SelfGraph, SyncSelfGraph, ValidationError
 from selfgraph.stores.kuzu import _DATABASE_OPTIONS, _DATABASES, _LOCKS, _OPEN_STORES, _WRITE_LOCKS
 
 MAX_ONE = {
@@ -24,8 +25,8 @@ def a_path() -> str:
 @pytest.mark.skipif(not KUZU, reason="two stores over one embedded database")
 def test_two_clients_on_one_database_serialize_their_writes():
     path = a_path()
-    first = SelfGraph(store=KuzuStore(path), namespace="two", schema=MAX_ONE, contradiction="supersede")
-    second = SelfGraph(store=KuzuStore(path), namespace="two", schema=MAX_ONE, contradiction="supersede")
+    first = SelfGraph(store=EmbeddedStore(path), namespace="two", schema=MAX_ONE, contradiction="supersede")
+    second = SelfGraph(store=EmbeddedStore(path), namespace="two", schema=MAX_ONE, contradiction="supersede")
     run(
         first.insert.facts(
             {
@@ -54,7 +55,7 @@ def test_two_clients_on_one_database_serialize_their_writes():
 @pytest.mark.skipif(not KUZU, reason="the lock caches are Kuzu's")
 def test_the_shared_locks_are_dropped_with_the_database():
     path = a_path()
-    store = KuzuStore(path)
+    store = EmbeddedStore(path)
     assert store._cache_key == path
     assert path in _LOCKS and path in _WRITE_LOCKS and path in _DATABASE_OPTIONS
     run(store.close())
@@ -66,13 +67,13 @@ def test_the_shared_locks_are_dropped_with_the_database():
 @pytest.mark.skipif(not KUZU, reason="the database cache is Kuzu's")
 def test_a_second_store_must_pass_the_same_options():
     path = a_path()
-    store = KuzuStore(path, compression=True)
+    store = EmbeddedStore(path, compression=True)
     try:
         with pytest.raises(ValidationError, match="read_only False vs True"):
-            KuzuStore(path, read_only=True)
+            EmbeddedStore(path, read_only=True)
         with pytest.raises(ValidationError, match="max_db_size"):
-            KuzuStore(path, max_db_size=1024)
-        same = KuzuStore(path, read_only=False)
+            EmbeddedStore(path, max_db_size=1024)
+        same = EmbeddedStore(path, read_only=False)
         assert same._db is store._db
         run(same.close())
     finally:
@@ -80,9 +81,9 @@ def test_a_second_store_must_pass_the_same_options():
     assert path not in _DATABASE_OPTIONS
 
     path = a_path()
-    store = KuzuStore(path, max_num_threads=1)
+    store = EmbeddedStore(path, max_num_threads=1)
     try:
-        bare = KuzuStore(path)
+        bare = EmbeddedStore(path)
         assert bare._db is store._db
         run(bare.close())
     finally:
@@ -91,16 +92,16 @@ def test_a_second_store_must_pass_the_same_options():
 
 @pytest.mark.skipif(not KUZU, reason="the database cache is Kuzu's")
 def test_a_failed_connect_rolls_back_the_cache(monkeypatch):
-    import kuzu
+    kuzu = importlib.import_module(EmbeddedStore.package)
 
     def refuse(db):
         raise RuntimeError("connection refused")
 
     path = a_path()
-    store = KuzuStore(path)
+    store = EmbeddedStore(path)
     monkeypatch.setattr(kuzu, "Connection", refuse)
     with pytest.raises(RuntimeError, match="connection refused"):
-        KuzuStore(path)
+        EmbeddedStore(path)
     assert _OPEN_STORES[path] == 1
     assert store._db is _DATABASES[path]
     run(store.close())
@@ -108,18 +109,18 @@ def test_a_failed_connect_rolls_back_the_cache(monkeypatch):
 
     path = a_path()
     with pytest.raises(RuntimeError, match="connection refused"):
-        KuzuStore(path)
+        EmbeddedStore(path)
     monkeypatch.undo()
     for cache in (_DATABASES, _OPEN_STORES, _LOCKS, _WRITE_LOCKS):
         assert path not in cache
-    store = KuzuStore(path)
+    store = EmbeddedStore(path)
     run(store.close())
 
 
 @pytest.mark.skipif(not KUZU, reason="anonymous stores each get their own cache key")
 def test_two_in_memory_stores_share_neither_data_nor_locks():
-    first = KuzuStore(":memory:")
-    second = KuzuStore(":memory:")
+    first = EmbeddedStore(":memory:")
+    second = EmbeddedStore(":memory:")
     assert first._lock is not second._lock
     assert first._write_lock is not second._write_lock
     run(first.initialize())
@@ -144,8 +145,8 @@ def test_a_second_event_loop_uses_the_path_after_the_first_closes():
     path = a_path()
 
     async def pair(tag: str) -> int:
-        first = SelfGraph(store=KuzuStore(path), namespace="loops")
-        second = SelfGraph(store=KuzuStore(path), namespace="loops")
+        first = SelfGraph(store=EmbeddedStore(path), namespace="loops")
+        second = SelfGraph(store=EmbeddedStore(path), namespace="loops")
         await first.initialize()
         await second.initialize()
         await asyncio.gather(
@@ -169,7 +170,7 @@ def test_two_threads_with_their_own_loops_write_once_each():
 
     def worker(name: str) -> None:
         try:
-            graph = SyncSelfGraph(store=KuzuStore(path), namespace="threads")
+            graph = SyncSelfGraph(store=EmbeddedStore(path), namespace="threads")
             graph.insert.facts({"entities": [{"type": "Thing", "name": name}]})
             done.append(name)
         except BaseException as exc:  # noqa: BLE001
@@ -183,14 +184,14 @@ def test_two_threads_with_their_own_loops_write_once_each():
     assert not any(thread.is_alive() for thread in threads), "a thread hung: the path lock is not safe across loops"
     assert not errors, errors
     assert sorted(done) == ["alpha", "beta"]
-    tally = SyncSelfGraph(store=KuzuStore(path), namespace="threads")
+    tally = SyncSelfGraph(store=EmbeddedStore(path), namespace="threads")
     assert len(tally.entities.list().items) == 2, "a thread wrote to a database the other one never saw"
 
 
 @pytest.mark.skipif(not KUZU, reason="one embedded database per path")
 def test_a_cancelled_waiter_does_not_unblock_the_waiter_behind_it():
     path = a_path()
-    store = KuzuStore(path)
+    store = EmbeddedStore(path)
     lock = store._lock
     holding = asyncio.Event()
     released = asyncio.Event()

@@ -134,6 +134,7 @@ if TYPE_CHECKING:
     from .stores.falkordb import FalkorDBStore
     from .stores.hydradb import HydraDBStore
     from .stores.kuzu import KuzuStore
+    from .stores.ladybug import LadybugStore
     from .stores.sqlite import SQLiteStore
 
 _LAZY = {
@@ -143,6 +144,7 @@ _LAZY = {
     "FalkorDBStore": ("selfgraph.stores.falkordb", "FalkorDBStore"),
     "HydraDBStore": ("selfgraph.stores.hydradb", "HydraDBStore"),
     "KuzuStore": ("selfgraph.stores.kuzu", "KuzuStore"),
+    "LadybugStore": ("selfgraph.stores.ladybug", "LadybugStore"),
     "SQLiteStore": ("selfgraph.stores.sqlite", "SQLiteStore"),
 }
 
@@ -170,6 +172,7 @@ __all__ = [
     "FalkorDBStore",
     "HydraDBStore",
     "KuzuStore",
+    "LadybugStore",
     "SQLiteStore",
     "GraphStore",
     "GraphPrimitives",

@@ -13,6 +13,7 @@ import {
   FalkorDBStore,
   HydraDBStore,
   KuzuStore,
+  LadybugStore,
   Neo4jStore,
   SelfGraph,
   type SelfGraphOptions,
@@ -24,6 +25,7 @@ import type { Schema } from "../src/schema.js";
 
 export interface StoreSpec {
   name: string;
+  label?: string;
   make(): GraphStore;
   transactional: boolean;
 }
@@ -113,6 +115,7 @@ export function tempKuzu(prefix: string): string {
 }
 
 const KUZU_PATH = tempKuzu("selfgraph-ts-kuzu-");
+const LADYBUG_PATH = tempKuzu("selfgraph-ts-ladybug-");
 const SQLITE_PATH = join(tempDir("selfgraph-ts-sqlite-"), "graph.sqlite");
 
 export const STORE_SPECS: StoreSpec[] = [
@@ -138,6 +141,12 @@ export const STORE_SPECS: StoreSpec[] = [
     make: () => new KuzuStore(KUZU_PATH, { buffer_pool_size: 128 << 20 }),
   },
   {
+    name: "kuzu",
+    label: "ladybug",
+    transactional: false,
+    make: () => new LadybugStore(LADYBUG_PATH, { buffer_pool_size: 256 << 20 }),
+  },
+  {
     name: "sqlite",
     transactional: true,
     make: () => new SQLiteStore(SQLITE_PATH),
@@ -152,13 +161,21 @@ export const STORE_SPECS: StoreSpec[] = [
 export const KUZU_SPEC = STORE_SPECS.find((s) => s.name === "kuzu")!;
 
 /**
+ * The name a spec is selected and titled by: its label, else its dialect name.
+ *
+ * @param spec (StoreSpec): the store spec.
+ * @return (string): the name.
+ */
+export const specLabel = (spec: StoreSpec): string => spec.label ?? spec.name;
+
+/**
  * The store specs selected by SELFGRAPH_TEST_STORES (comma-separated), or all of them.
  *
  * @return (StoreSpec[]): the selected specs.
  */
 export function selectedStores(): StoreSpec[] {
   const wanted = process.env.SELFGRAPH_TEST_STORES?.split(",").map((s) => s.trim());
-  return wanted ? STORE_SPECS.filter((s) => wanted.includes(s.name)) : STORE_SPECS;
+  return wanted ? STORE_SPECS.filter((s) => wanted.includes(specLabel(s))) : STORE_SPECS;
 }
 
 /**
@@ -190,7 +207,7 @@ export async function reachable(spec: StoreSpec): Promise<boolean> {
 export async function forEachStore(title: string, suite: (spec: StoreSpec) => void): Promise<void> {
   for (const spec of selectedStores()) {
     const run = (await reachable(spec)) ? describe : describe.skip;
-    run(`${title}: ${spec.name}`, () => suite(spec));
+    run(`${title}: ${specLabel(spec)}`, () => suite(spec));
   }
 }
 

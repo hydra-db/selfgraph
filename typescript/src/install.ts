@@ -131,7 +131,12 @@ export function hookCommand(script: string): string[] {
   return [process.execPath, realpathSync(script)];
 }
 
-const STORE_PACKAGES: Record<string, string> = { kuzu: "kuzu", falkordb: "falkordb", postgres: "pg" };
+const STORE_PACKAGES: Record<string, string> = {
+  kuzu: "kuzu",
+  ladybug: "@ladybugdb/core",
+  falkordb: "falkordb",
+  postgres: "pg",
+};
 const STORE_PACKAGE_NAMES = Object.values(STORE_PACKAGES);
 
 type ServerEntry = { command: string; args: string[]; env?: Record<string, string | null> };
@@ -1309,7 +1314,7 @@ function withPackages(args: string[], packages: string[], keep: (spec: string) =
  * Whether a package spec names a package that a store loads.
  *
  * @param spec (string): the spec, such as kuzu@0.11.3.
- * @return (boolean): true for kuzu, falkordb, or pg.
+ * @return (boolean): true for kuzu, @ladybugdb/core, falkordb, or pg.
  */
 const isStorePackage = (spec: string): boolean => STORE_PACKAGE_NAMES.includes(packageName(spec));
 

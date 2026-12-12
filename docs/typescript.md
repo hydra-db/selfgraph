@@ -24,6 +24,7 @@ optional feature is a peer package:
 |---------|------|
 | `koffi` | Sandboxed MCP folder reads on macOS and Windows. |
 | `kuzu` | The embedded Kuzu backend (a native addon). |
+| `@ladybugdb/core` | The embedded LadybugDB backend, the maintained fork of Kuzu ([Backends](backends.md#ladybugdb)). |
 | `falkordb` | The FalkorDB backend. |
 | `ai` (6 or newer) plus a provider such as `@ai-sdk/anthropic` | LLM text extraction. |
 | `js-tiktoken` | Token-aware chunking and budgets. |
@@ -157,6 +158,7 @@ JSON. `npx @hydradb/selfgraph mcp` serves the same [MCP tools](mcp.md#tools).
   with jitter. This is safe because nothing has run yet.
 - The `kuzu` npm package is deprecated upstream. The Python SDK depends on the
   same release.
+  `LadybugStore` runs the same store on `@ladybugdb/core`.
 
 ## Development
 
@@ -167,7 +169,8 @@ npm run lint && npm run typecheck && npm run build && npm test
 ```
 
 - Integration tests run against whichever backends are reachable.
-  `SELFGRAPH_TEST_STORES=neo4j,kuzu` selects some.
+  `SELFGRAPH_TEST_STORES=neo4j,kuzu` selects some, and `ladybug` runs the Kuzu
+  suites on `LadybugStore`.
 - The cross-language conformance test runs when `SELFGRAPH_PY` points at a Python
   that has `selfgraph` installed. `test/fixtures/generate_parity.py` regenerates
   the parity fixture.
