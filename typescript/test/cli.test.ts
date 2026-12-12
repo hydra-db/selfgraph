@@ -183,7 +183,7 @@ describe("built CLI against Kuzu", () => {
     expect(summary.out).toContain(`+ decision ${decision.id}: Pick a tool`);
     expect(summary.out).toContain(
       "2 entities created, 1 relations added, 0 revised, 0 retired, 1 certified, 0 uncertified, " +
-        "1 preferences added, 0 revised, 1 decisions created, 0 updated, 0 merges, 0 unmerges, " +
+        "1 preferences added, 0 revised, 0 retired, 1 decisions created, 0 updated, 0 merges, 0 unmerges, " +
         "0 source versions added",
     );
     const json = cli([...args, "--json"]);
@@ -217,6 +217,18 @@ describe("built CLI against Kuzu", () => {
     const bad = cli([...args, "--entity", "anvil"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("entity id must be 'type:name'");
+  });
+
+  it("prints a preference retired by its opposite stance in the diff summary", () => {
+    const ns = ["--namespace", "cli_diff_pref_retired"];
+    seed(ns, "Jane", "Postgres");
+    const pref = ["preference", "create", "t:jane", "database", "t:postgres"];
+    const old = cli([...kuzu, ...ns, ...pref]).out as { id: string };
+    const now = cli([...kuzu, ...ns, ...pref, "--stance", "disinterest"]).out as { id: string };
+    const summary = cli([...kuzu, ...ns, "diff", "--since", "1900-01-01", "--until", "2100-01-01"]);
+    expect(summary.code).toBe(0);
+    expect(summary.out).toContain(`- preference ${old.id}: t:jane database -> t:postgres invalidated_by=${now.id}`);
+    expect(summary.out).toContain("2 preferences added, 0 revised, 1 retired, ");
   });
 
   it("reports an export filesystem error with a code, a field, and no traceback", () => {
@@ -956,6 +968,22 @@ describe("built CLI against Kuzu", () => {
     expect(closed.stderr).toBe("");
     expect(closed.stdout.trim()).toBe("status=141");
   });
+
+  it("reads '-' from a pipe whose writer sends the rest of its input later", () => {
+    const ns = ["--namespace", "cli_slow_stdin"];
+    const facts = JSON.stringify(A_KNOWS_B);
+    const half = Math.floor(facts.length / 2);
+    const writer = `process.stdout.write(${JSON.stringify(facts.slice(0, half))}); setTimeout(() => process.stdout.write(${JSON.stringify(facts.slice(half))}), 2500);`;
+    const args = [CLI, ...kuzu, ...ns, "insert", "facts", "-"].map((a) => `'${a}'`).join(" ");
+    const res = spawnSync(
+      "sh",
+      ["-c", `'${process.execPath}' -e '${writer.replaceAll("'", "'\\''")}' | '${process.execPath}' ${args}`],
+      { encoding: "utf8", env: { ...process.env, ...ENV } },
+    );
+    expect(res.stderr).not.toContain("error[");
+    expect(res.status).toBe(0);
+    expect(JSON.parse(res.stdout).relations).toHaveLength(1);
+  });
 });
 
 describe("CLI settings", () => {
@@ -969,8 +997,36 @@ describe("CLI settings", () => {
     expect(buildGraph({ ...neo4j, namespace: undefined as never }).namespace).toBe("default");
   });
 
+  it("lets a given LLM key ignore both key variables", async () => {
+    const env = {
+      SELFGRAPH_LLM_API_KEY: "sk-fake-env",
+      SELFGRAPH_LLM_API_KEY_ENV: "NOPE_UNSET",
+      MY_KEY: "sk-fake-named",
+    };
+    const pick = (s: GraphSettings) => [s.llm_api_key, s.llm_api_key_env];
+    expect(pick(settingsFromEnv({}, env))).toEqual(["sk-fake-env", "NOPE_UNSET"]);
+    expect(pick(settingsFromEnv({ llm_api_key: "sk-fake-flag" }, env))).toEqual(["sk-fake-flag", null]);
+    expect(pick(settingsFromEnv({ llm_api_key_env: "MY_KEY" }, env))).toEqual([null, "MY_KEY"]);
+    expect(pick(settingsFromEnv({ llm_api_key: "sk-fake-flag", llm_api_key_env: "MY_KEY" }, env))).toEqual([
+      "sk-fake-flag",
+      "MY_KEY",
+    ]);
+    const llm = { store: "kuzu", uri: join(dir, "key.kuzu"), llm_provider: "openai", llm_model: "gpt-4o-mini" };
+    vi.stubEnv("SELFGRAPH_LLM_API_KEY_ENV", "NOPE_UNSET");
+    try {
+      await SelfGraph.fromEnv({ ...llm, llm_api_key: "sk-fake-flag" }).close();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const flags = ["--store", "kuzu", "--uri", llm.uri, "--llm-provider", "openai", "--llm-model", "gpt-4o-mini"];
+    expect(cli([...flags, "--llm-api-key", "sk-fake-flag", "entity", "list"], { env }).code).toBe(0);
+    const res = cli([...flags, "entity", "list"], { env });
+    expect(res.code).toBe(1);
+    expect(res.err).toContain("NOPE_UNSET, named by --llm-api-key-env (or SELFGRAPH_LLM_API_KEY_ENV)");
+  });
+
   it("resolves the store kind", () => {
-    expect(storeKind({ ...DEFAULT_SETTINGS })).toBe("sqlite");
+    expect(storeKind({ ...DEFAULT_SETTINGS })).toBe("hydradb");
     expect(storeKind({ ...DEFAULT_SETTINGS, uri: "bolt://x:1" })).toBe("hydradb");
     expect(storeKind({ ...DEFAULT_SETTINGS, store: "Neo4j", uri: "bolt://x:1" })).toBe("neo4j");
   });

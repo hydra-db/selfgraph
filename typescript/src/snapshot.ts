@@ -26,7 +26,7 @@ function local(props: Props): Props {
  *
  * @param reader (GraphPrimitives): the store.
  * @param ns (string): the namespace.
- * @return (SnapshotRow[]): the header row, then nodes by label and id, then edges by label pair.
+ * @return (SnapshotRow[]): the header row, nodes by label and id, edges by label pair, then the end row.
  */
 export async function snapshotRows(reader: GraphPrimitives, ns: string): Promise<SnapshotRow[]> {
   const rows: SnapshotRow[] = [{ kind: "snapshot", version: SNAPSHOT_VERSION, namespace: ns }];
@@ -45,7 +45,8 @@ export async function snapshotRows(reader: GraphPrimitives, ns: string): Promise
       }
     }
   }
-  return rows;
+  const count = (kind: string) => rows.filter((row) => row.kind === kind).length;
+  return [...rows, { kind: "end", nodes: count("node"), edges: count("edge") }];
 }
 
 /**
@@ -69,7 +70,32 @@ function validRow(row: unknown): boolean {
 }
 
 /**
- * Validate snapshot rows: a version 1 header, then node rows and edge rows between those nodes.
+ * Check that the snapshot closes with an end row whose counts match its node and edge rows.
+ *
+ * @param rows (unknown[]): the rows, header first.
+ * @return (void): throws ValidationError for a missing end row or a count that differs.
+ */
+function checkEnd(rows: unknown[]): void {
+  const end = rows.length > 1 && isPlainObject(rows.at(-1)) ? (rows.at(-1) as Record<string, unknown>) : {};
+  const [nodes, edges] = [end.nodes, end.edges];
+  if (end.kind !== "end" || !Number.isInteger(nodes) || !Number.isInteger(edges)) {
+    throw new ValidationError(
+      "snapshot has no end row with kind 'end' and its node and edge counts, so it may be cut off; nothing was written",
+      { field: "snapshot" },
+    );
+  }
+  const kinds = rows.slice(1, -1).map((row) => (isPlainObject(row) ? row.kind : undefined));
+  const [heldNodes, heldEdges] = ["node", "edge"].map((kind) => kinds.filter((k) => k === kind).length);
+  if (nodes !== heldNodes || edges !== heldEdges) {
+    throw new ValidationError(
+      `snapshot end row counts ${nodes} nodes and ${edges} edges, but the snapshot holds ${heldNodes} nodes and ${heldEdges} edges, so it may be cut off; nothing was written`,
+      { field: "snapshot" },
+    );
+  }
+}
+
+/**
+ * Validate snapshot rows: a version 1 header, node rows, edge rows between those nodes, and a matching end row.
  *
  * @param rows (unknown): the rows, as exportSnapshot returns them.
  * @return (SnapshotRow[]): the node and edge rows.
@@ -84,12 +110,13 @@ export function checkSnapshot(rows: unknown): SnapshotRow[] {
       field: "snapshot",
     });
   }
+  checkEnd(rows);
   rows.forEach((row, i) => {
-    if (i > 0 && !validRow(row)) {
+    if (i > 0 && i < rows.length - 1 && !validRow(row)) {
       throw new ValidationError(`snapshot row ${i} is not a valid node or edge row`, { field: "snapshot" });
     }
   });
-  const checked = rows.slice(1) as SnapshotRow[];
+  const checked = rows.slice(1, -1) as SnapshotRow[];
   const key = (label: unknown, id: unknown) => JSON.stringify([label, id]);
   const held = new Set(
     checked.filter((row) => row.kind === "node").map((row) => key(row.label, (row.props as Props).id)),
@@ -109,6 +136,20 @@ export function checkSnapshot(rows: unknown): SnapshotRow[] {
 }
 
 /**
+ * Whether a namespace holds any stored row other than its schema, deletion records included.
+ *
+ * @param runner (GraphPrimitives): the store.
+ * @param ns (string): the namespace.
+ * @return (Promise<boolean>): true when a snapshot could not restore into it.
+ */
+export async function holdsRows(runner: GraphPrimitives, ns: string): Promise<boolean> {
+  for (const label of SNAPSHOT_LABELS) {
+    if (label !== L_SCHEMA && (await runner.matchNodes(ns, label, { limit: 1 })).length) return true;
+  }
+  return false;
+}
+
+/**
  * Write checked snapshot rows into an empty namespace as stored, keeping a schema the namespace already stores.
  *
  * @param runner (GraphPrimitives): the store, inside a transaction.
@@ -121,13 +162,11 @@ export async function restoreRows(
   ns: string,
   rows: SnapshotRow[],
 ): Promise<{ nodes: number; edges: number }> {
-  for (const label of SNAPSHOT_LABELS) {
-    if (label !== L_SCHEMA && (await runner.matchNodes(ns, label, { limit: 1 })).length) {
-      throw new ValidationError(
-        `cannot import a snapshot into namespace ${pyRepr(ns)}: it already holds data; import into an empty namespace`,
-        { field: "namespace" },
-      );
-    }
+  if (await holdsRows(runner, ns)) {
+    throw new ValidationError(
+      `cannot import a snapshot into namespace ${pyRepr(ns)}: it already holds data; import into an empty namespace`,
+      { field: "namespace" },
+    );
   }
   const nodes = new Map<string, { label: string; extra: string | null; rows: NodeRow[] }>();
   const edges = new Map<string, { from: string; to: string; rows: EdgeWrite[] }>();

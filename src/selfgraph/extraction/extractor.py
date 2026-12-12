@@ -21,7 +21,7 @@ from .._ops import (
 from .._serde import EDGE_TYPES, preference_stance_of
 from .._tracing import traced
 from .._unicode import LETTER_CLASS, LazyPattern, lower
-from ..errors import ExtractionError, ValidationError
+from ..errors import ExtractionError, SetupError, ValidationError
 from ..llm.base import resolve_llm, summarize_error
 from ..llm.tasks import LLMTasks, check_llm_tasks, extraction_models
 from ..models import (
@@ -67,7 +67,7 @@ class EntityOut(BaseModel):
 
 
 class EntitiesOut(BaseModel):
-    entities: list[EntityOut] = Field(default_factory=list)
+    entities: list[EntityOut]
 
 
 class RelationOut(BaseModel):
@@ -111,7 +111,7 @@ def _lenient_event_time(value: str | None) -> datetime | None:
 
 
 class RelationsOut(BaseModel):
-    relations: list[RelationOut] = Field(default_factory=list)
+    relations: list[RelationOut]
 
 
 class PreferenceOut(BaseModel):
@@ -149,7 +149,7 @@ class PreferenceOut(BaseModel):
 
 
 class PreferencesOut(BaseModel):
-    preferences: list[PreferenceOut] = Field(default_factory=list)
+    preferences: list[PreferenceOut]
 
 
 class StepOut(BaseModel):
@@ -213,7 +213,7 @@ class DecisionOut(BaseModel):
 
 
 class DecisionsOut(BaseModel):
-    decisions: list[DecisionOut] = Field(default_factory=list)
+    decisions: list[DecisionOut]
 
 
 _EntityOut = EntityOut
@@ -423,7 +423,7 @@ class LLMExtractor(_WarningSink):
                         model.generate(system=system, user=user, output=schema),
                     )
                     return getattr(_checked_output(result, schema, kind), kind)
-                except ExtractionError:
+                except (ExtractionError, SetupError):
                     raise
                 except Exception as exc:  # noqa: BLE001
                     return InsertWarning(

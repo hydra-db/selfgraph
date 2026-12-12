@@ -1,9 +1,10 @@
+import type { GraphAccess } from "../access.js";
 import { judgeContradictions } from "../contradiction.js";
 import { NotFoundError } from "../errors.js";
 import { canonicalId, normalizeRelType } from "../ids.js";
 import { warnSchema } from "../internal/execution.js";
 import { pyStrip } from "../internal/py.js";
-import { now } from "../internal/time.js";
+import { now, toIso } from "../internal/time.js";
 import type {
   DateTimeInput,
   DeleteResult,
@@ -15,7 +16,8 @@ import type {
   Relation,
 } from "../models.js";
 import * as ops from "../ops.js";
-import { type ContradictionMode, canonicalRelationType } from "../schema.js";
+import type { Redactor } from "../redact.js";
+import { type ContradictionMode, canonicalRelationType, relationTypeForms } from "../schema.js";
 import { checkOptions, keysOf, parseTime, requireBool, requireList } from "../validate.js";
 import { PAGE_KEYS, type PageOptions, paginate, parseEvidence, Resource, VERSIONS_KEYS } from "./common.js";
 
@@ -35,6 +37,9 @@ export interface RelationListOptions {
   cursor?: string | null;
   limit?: number;
   include_invalidated?: boolean;
+  valid_from?: DateTimeInput | null;
+  valid_to?: DateTimeInput | null;
+  valid_mode?: ops.ValidMode;
 }
 
 export interface RelationUpdateOptions {
@@ -60,6 +65,9 @@ const LIST_KEYS = keysOf<RelationListOptions>({
   cursor: true,
   limit: true,
   include_invalidated: true,
+  valid_from: true,
+  valid_to: true,
+  valid_mode: true,
 });
 const UPDATE_KEYS = keysOf<RelationUpdateOptions>({
   set_properties: true,
@@ -71,6 +79,19 @@ const UPDATE_KEYS = keysOf<RelationUpdateOptions>({
 const CERTIFY_KEYS = keysOf<{ by: string }>({ by: true });
 
 export class Relations extends Resource {
+  /**
+   * Bind the relation resource to a graph and the redactor its evidence quotes go through.
+   *
+   * @param graph (GraphAccess): the graph.
+   * @param redact (Redactor | null): masks evidence quotes, or null when redaction is off.
+   */
+  constructor(
+    graph: GraphAccess,
+    private readonly redact: Redactor | null = null,
+  ) {
+    super(graph);
+  }
+
   /**
    * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use content.upsert_facts for idempotent upserts.
    *
@@ -94,7 +115,7 @@ export class Relations extends Resource {
   ): Promise<Relation> {
     checkOptions("relations.create", options, CREATE_KEYS);
     const eventTime = parseTime(options.event_time, "event_time");
-    const evidence = parseEvidence(options.evidence ?? []);
+    const evidence = maskedEvidence(parseEvidence(options.evidence ?? []), this.redact);
     await this.graph.ensureReady();
     const { judged, ...conflicts } = this.graph.contradictionFor(options.contradiction, this.graph.schema);
     const strict = this.graph.schemaMode === "strict" && conflicts.contradiction === "warn";
@@ -132,39 +153,43 @@ export class Relations extends Resource {
    * Fetch the current version of a relation.
    *
    * @param id (string): the relation id.
-   * @return (Relation | null): the current version, or null when the id is unknown or a contradiction retired it; versions and list({ include_invalidated: true }) still return a retired relation.
+   * @return (Relation | null): the current version, or null when the id is unknown, a contradiction retired it, or it is scheduled for later; versions and list({ include_invalidated: true }) still return a retired relation.
    */
   async get(id: string): Promise<Relation | null> {
     ops.validateOwnId("relation", id);
-    return this.graph.read((store, ns) => ops.getRelationCurrent(store, ns, id));
+    return this.graph.read(async (store, ns) => ops.getRelationCurrent(store, ns, id, await ops.readAt(store, ns)));
   }
 
   /**
    * List current relations, optionally filtered by endpoints and type.
    *
-   * @param options (RelationListOptions): from_entity, type, to_entity, cursor, limit, and include_invalidated; with a schema, an alias matches its type.
+   * @param options (RelationListOptions): from_entity, type, to_entity, cursor, limit, and include_invalidated; with a schema, a type or alias matches the type and every alias of it, so relations stored under a type that later became an alias are listed too. valid_from (inclusive) and valid_to (exclusive) list instead the versions valid at some time in that event-time range, either bound alone open on the other side; valid_mode "starts" keeps only those that took effect in it.
    * @return (Page<Relation>): relations ordered by id.
    */
   async list(options: RelationListOptions = {}): Promise<Page<Relation>> {
     checkOptions("relations.list", options, LIST_KEYS);
     requireBool("include_invalidated", options.include_invalidated ?? false);
+    const given = ops.parseAsOf(null, null, options.valid_from, options.valid_to, options.valid_mode);
     await this.graph.ensureReady();
-    const rtype =
-      typeof options.type === "string" && pyStrip(options.type)
-        ? normalizeRelType(canonicalRelationType(options.type, this.graph.schema))
-        : options.type;
+    const named = typeof options.type === "string" && pyStrip(options.type) ? options.type : null;
+    const rtype = named === null ? options.type : normalizeRelType(canonicalRelationType(named, this.graph.schema));
+    const forms = named === null ? [] : relationTypeForms(named, this.graph.schema);
     const scope = [
       canonicalId(options.from_entity ?? null),
       rtype ?? null,
       canonicalId(options.to_entity ?? null),
       options.include_invalidated ?? false,
+      ...[options.valid_from, options.valid_to].map((v) => (typeof v === "string" ? v : toIso(v))),
+      options.valid_mode ?? "overlaps",
     ];
-    return this.pageById("relation", options, scope, (store, ns, window) =>
+    return this.pageById("relation", options, scope, async (store, ns, window) =>
       ops.listRelations(store, ns, {
         from_entity: options.from_entity,
         type: rtype,
+        aliases: forms,
         to_entity: options.to_entity,
         include_invalidated: options.include_invalidated,
+        at: await ops.readAt(store, ns, given),
         ...window,
       }),
     );
@@ -176,11 +201,13 @@ export class Relations extends Resource {
    * @param options (object): the list filters, and limit: the page size per fetch, not a cap; iteration yields every match; with a schema, an alias matches its type.
    * @return (AsyncGenerator<Relation>): every matching relation.
    */
-  iterate(options: Omit<RelationListOptions, "cursor"> = {}): AsyncGenerator<Relation> {
+  iterate(
+    options: Omit<RelationListOptions, "cursor" | "valid_from" | "valid_to" | "valid_mode"> = {},
+  ): AsyncGenerator<Relation> {
     checkOptions(
       "relations.iterate",
       options,
-      LIST_KEYS.filter((k) => k !== "cursor"),
+      LIST_KEYS.filter((k) => k !== "cursor" && !k.startsWith("valid_")),
     );
     return paginate((cursor) => this.list({ ...options, cursor }));
   }
@@ -195,7 +222,7 @@ export class Relations extends Resource {
   async update(id: string, options: RelationUpdateOptions = {}): Promise<Relation> {
     checkOptions("relations.update", options, UPDATE_KEYS);
     ops.validateOwnId("relation", id);
-    const args = updateArgs(options);
+    const args = updateArgs(options, this.redact);
     await this.graph.ensureReady();
     const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
     return this.graph.write((tx, ns) =>
@@ -217,7 +244,7 @@ export class Relations extends Resource {
     const pairs = ops.splitUpdates(updates).map(([id, options]) => {
       checkOptions("relations.updateMany", options, UPDATE_KEYS);
       ops.validateOwnId("relation", id);
-      return [id as string, updateArgs(options as RelationUpdateOptions)] as const;
+      return [id as string, updateArgs(options as RelationUpdateOptions, this.redact)] as const;
     });
     if (!pairs.length) return [];
     await this.graph.ensureReady();
@@ -320,15 +347,27 @@ export class Relations extends Resource {
  * Convert relation update options to the change updateRelations writes.
  *
  * @param options (RelationUpdateOptions): properties to set and remove, a new valid time, and evidence records to add.
+ * @param redact (Redactor | null): masks the evidence quotes, or null when redaction is off.
  * @return (ops.UpdateRelationArgs): the parsed change.
  */
-function updateArgs(options: RelationUpdateOptions): ops.UpdateRelationArgs {
+function updateArgs(options: RelationUpdateOptions, redact: Redactor | null): ops.UpdateRelationArgs {
   requireList("clear", options.clear === undefined ? [] : options.clear);
   requireList("remove_properties", options.remove_properties === undefined ? [] : options.remove_properties);
   return {
     set_properties: options.set_properties ?? null,
     remove_properties: [...(options.remove_properties ?? []), ...(options.clear ?? [])],
     event_time: options.event_time ?? null,
-    evidence: options.evidence == null ? null : parseEvidence(options.evidence),
+    evidence: options.evidence == null ? null : maskedEvidence(parseEvidence(options.evidence), redact),
   };
+}
+
+/**
+ * Mask the quotes of parsed evidence when the graph redacts.
+ *
+ * @param evidence (Evidence[]): the parsed evidence.
+ * @param redact (Redactor | null): the redactor, or null when redaction is off.
+ * @return (Evidence[]): the evidence to store.
+ */
+function maskedEvidence(evidence: Evidence[], redact: Redactor | null): Evidence[] {
+  return redact === null ? evidence : redact.maskEvidence(evidence)[0];
 }

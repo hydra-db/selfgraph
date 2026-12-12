@@ -100,6 +100,32 @@ def test_duplicate_entities_groups_pairs_the_default_resolver_would_merge():
     assert _groups(g, threshold=0.5, type="project") == []
 
 
+def test_duplicate_entities_keeps_names_ending_in_different_capitals_apart():
+    g = fresh_graph("dupes", resolver="exact")
+    teams = [
+        *({"type": "Team", "name": f"Team{c}"} for c in "ABCDE"),
+        {"type": "Team", "name": "Team B"},
+        {"type": "Team", "name": "Server 1"},
+        {"type": "Team", "name": "Server 2"},
+        {"type": "Team", "name": "Lovelace"},
+        {"type": "Team", "name": "Lovelase"},
+        {"type": "Team", "name": "Widget"},
+        {"type": "Team", "name": "Widgets"},
+        {"id": "team:acme-dot", "type": "Team", "name": "Acme Corp."},
+        {"type": "Team", "name": "Acme Corp"},
+        {"id": "team:initech-caps", "type": "Team", "name": "INITECH"},
+        {"type": "Team", "name": "Initech"},
+    ]
+    run(g.insert.facts({"entities": teams}))
+    assert _groups(g) == [
+        (["team:acme-corp", "team:acme-dot"], "similarity", 1.0),
+        (["team:widget", "team:widgets"], "similarity", 0.9714),
+        (["team:team-b", "team:teamb"], "similarity", 0.9667),
+        (["team:initech", "team:initech-caps"], "alias", 0.95),
+        (["team:lovelace", "team:lovelase"], "similarity", 0.95),
+    ]
+
+
 def test_duplicate_entities_follows_schema_type_compatibility_and_feeds_merge():
     schema = {"entities": [{"name": "Org"}, {"name": "Company", "parent": "Org"}, {"name": "Person"}]}
     g = fresh_graph("dupes", schema=schema, resolver="exact")

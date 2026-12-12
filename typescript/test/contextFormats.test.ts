@@ -6,6 +6,64 @@ import { buildCli, forEachStore, freshGraphs, runCli, tempDir, tempKuzu } from "
 
 await forEachStore("context formats", (spec) => {
   const open = freshGraphs(spec, "context_formats");
+  it("marks relations over a max_count as conflicts at read time", async () => {
+    const graph = open({
+      schema: {
+        entities: [{ name: "Person" }, { name: "Company" }],
+        relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
+      },
+      contradiction: "warn",
+    });
+    await graph.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        ...["Acme", "Globex", "Initech"].map((name) => ({ type: "Company", name })),
+      ],
+    });
+    const ids: string[] = [];
+    for (const [company, year] of [
+      ["acme", 2020],
+      ["globex", 2022],
+      ["initech", 2024],
+    ] as const) {
+      const options = { event_time: `${year}-01-01T00:00:00Z` };
+      ids.push((await graph.relations.create("person:ann", "WORKS_AT", `company:${company}`, options)).id);
+    }
+    const [acme, globex, initech] = ids as [string, string, string];
+    await graph.relations.delete(initech);
+    const expected = [{ endpoint: "person:ann", side: "from", type: "WORKS_AT", relations: [acme, globex].sort() }];
+
+    const prompt = await graph.retrieve("where does Ann work");
+    expect(prompt.context.split("\n").slice(0, 2)).toEqual([
+      "GRAPH [conflict] | Ann -[WORKS_AT]-> Globex",
+      "GRAPH [conflict] | Ann -[WORKS_AT]-> Acme",
+    ]);
+    expect(prompt.conflicts).toEqual(expected);
+    const compact = await graph.retrieve("where does Ann work", { context_format: "compact" });
+    expect(compact.context).toMatch(
+      /^GRAPH \[conflict\] \| Ann -\[WORKS_AT\]-> Globex \|\| GRAPH \[conflict\] \| Ann -\[WORKS_AT\]-> Acme/,
+    );
+    const markdown = await graph.retrieve("where does Ann work", { context_format: "markdown" });
+    expect(markdown.context.startsWith("- ` GRAPH [conflict] | Ann -[WORKS_AT]-> Globex `")).toBe(true);
+    const json = await graph.retrieve("where does Ann work", { context_format: "json" });
+    const records = JSON.parse(json.context) as { id: string; labels: string[] }[];
+    expect(records.slice(0, 2).map((r) => [r.id, r.labels])).toEqual([
+      [globex, ["conflict"]],
+      [acme, ["conflict"]],
+    ]);
+
+    const cut = await graph.retrieve(null, { entity_ids: ["company:acme"], depth: 1, budget_tokens: 60 });
+    expect(cut.subgraph.relations.map((r) => r.id)).toEqual([acme]);
+    expect(cut.context.split("\n")[0]).toBe("GRAPH [conflict] | Ann -[WORKS_AT]-> Acme");
+    expect(cut.conflicts).toEqual(expected);
+    const before = await graph.retrieve("where does Ann work", { as_of: "2021-01-01T00:00:00Z" });
+    expect([before.context.includes("[conflict]"), before.conflicts]).toEqual([false, []]);
+
+    await graph.relations.create("person:ann", "WORKS_AT", "company:initech", { contradiction: "supersede" });
+    const settled = await graph.retrieve("where does Ann work");
+    expect([settled.context.includes("[conflict]"), settled.conflicts]).toEqual([false, []]);
+  });
+
   it("renders entity aliases and properties within the budget", async () => {
     const graph = open();
     await graph.insert.facts({

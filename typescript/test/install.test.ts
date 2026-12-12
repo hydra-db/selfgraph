@@ -39,6 +39,16 @@ const skillFile = existsSync(skillPath) ? skillPath : fileURLToPath(new URL("../
 const SKILL = readFileSync(join(dirname(skillFile), "typescript/SKILL.md"), "utf8");
 const MEMORY = readFileSync(join(dirname(skillFile), "references/memory.md"), "utf8");
 const READ_ONLY_MEMORY = readFileSync(join(dirname(skillFile), "references/memory-read-only.md"), "utf8");
+const SKILL_FILES = ["SKILL.md", "references", "scripts"]
+  .flatMap((rel) =>
+    rel.endsWith(".md")
+      ? [rel]
+      : readdirSync(join(dirname(skillFile), rel))
+          .sort()
+          .filter((name) => !name.startsWith("memory-"))
+          .map((name) => `${rel}/${name}`),
+  )
+  .map((rel) => `.claude/skills/selfgraph/${rel}`);
 
 const NATIVE_READER = ["darwin", "win32"].includes(process.platform);
 const KUZU_ARGS = [...SERVER_ARGS.slice(0, -2), "-p", "kuzu", "selfgraph", "mcp"];
@@ -75,6 +85,65 @@ it("installs, repairs, and removes the skill directory", () => {
   expect(readFileSync(reference, "utf8")).toBe(text);
   expect(install(where, ["claude", "--remove"]).code).toBe(0);
   expect(existsSync(target)).toBe(false);
+});
+
+it("keeps skill files edited since install unless forced", () => {
+  const where = dirs();
+  const rel = ".claude/skills/selfgraph/references/memory.md";
+  const memory = join(where.project, rel);
+  expect(install(where, ["claude"]).code).toBe(0);
+  expect(install(where, ["claude", "--tools", "write"]).out[1]).toBe(`claude: wrote ${rel}`);
+  writeFileSync(memory, `${readFileSync(memory, "utf8")}my note\n`);
+  const kept = `${rel}, edited since install; pass --force to overwrite it`;
+  expect(install(where, ["claude", "--dry-run"]).out).toEqual([
+    "claude: unchanged .mcp.json",
+    `claude: would keep ${kept}`,
+    "Dry run: nothing was written.",
+  ]);
+  expect(install(where, ["claude", "--tools", "core"]).out.slice(1)).toEqual([
+    `claude: kept ${kept}`,
+    "Restart or reload the agent to pick up the change.",
+  ]);
+  expect(readFileSync(memory, "utf8").endsWith("my note\n")).toBe(true);
+  expect(install(where, ["claude", "--force", "--dry-run"]).out.slice(1, 4)).toEqual([
+    `claude: would write ${rel}`,
+    `--- a/${rel}`,
+    `+++ b/${rel}`,
+  ]);
+  expect(install(where, ["claude", "--force"]).code).toBe(0);
+  expect(readFileSync(memory, "utf8")).toBe(MEMORY);
+  expect(install(where, ["claude"]).out[1]).toBe("claude: unchanged .claude/skills/selfgraph/SKILL.md");
+});
+
+it("updates a skill installed without a record and writes the record", () => {
+  const where = dirs();
+  const folder = join(where.project, ".claude/skills/selfgraph");
+  const record = join(folder, ".selfgraph-install.json");
+  expect(install(where, ["claude"]).code).toBe(0);
+  unlinkSync(record);
+  writeFileSync(join(folder, "references/time.md"), "old release\n");
+  expect(install(where, ["claude"]).out.slice(1, 3)).toEqual([
+    "claude: wrote .claude/skills/selfgraph/references/time.md",
+    "Restart or reload the agent to pick up the change.",
+  ]);
+  expect(existsSync(record)).toBe(true);
+  unlinkSync(record);
+  expect(install(where, ["claude"]).out[1]).toBe("claude: unchanged .claude/skills/selfgraph/SKILL.md");
+  expect(existsSync(record)).toBe(true);
+});
+
+it("ignores CRLF line endings in skill files on a rerun", () => {
+  const where = dirs();
+  const folder = join(where.project, ".claude/skills/selfgraph");
+  expect(install(where, ["claude"]).code).toBe(0);
+  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || entry.name === ".selfgraph-install.json") continue;
+    const path = join(entry.parentPath, entry.name);
+    writeFileSync(path, readFileSync(path, "utf8").replaceAll("\n", "\r\n"));
+  }
+  const before = snapshot(folder);
+  expect(install(where, ["claude"]).out[1]).toBe("claude: unchanged .claude/skills/selfgraph/SKILL.md");
+  expect(snapshot(folder)).toEqual(before);
 });
 
 for (const [agent, rel] of [
@@ -702,7 +771,7 @@ describe("selfgraph install", () => {
     expect(res.code).toBe(0);
     expect(res.out).toEqual([
       "claude: wrote .mcp.json",
-      "claude: wrote .claude/skills/selfgraph/SKILL.md",
+      ...SKILL_FILES.map((f) => `claude: wrote ${f}`),
       "cursor: wrote .cursor/mcp.json",
       "cursor: wrote .cursor/rules/selfgraph.mdc",
       "vscode: wrote .vscode/mcp.json",
@@ -938,6 +1007,68 @@ describe("selfgraph install", () => {
     });
   }
 
+  const NOTES = ["<!-- >>> selfgraph memory >>> -->", "<!-- <<< selfgraph memory <<< -->"] as const;
+
+  for (const [text, line, start] of [
+    [`# mine\n${NOTES[0]}\nold\n## user after\nimportant\n`, 2, true],
+    [`# mine\n${NOTES[0]}\nold\n${NOTES[0]}\nnew\n${NOTES[1]}\nimportant\n`, 2, true],
+    [`# mine\r\n${NOTES[1]}\r\nimportant\r\n${NOTES[0]}\r\nold\r\n`, 2, false],
+  ] as const) {
+    it(`refuses unpaired memory markers and keeps the file: ${JSON.stringify(text)}`, () => {
+      const where = dirs();
+      const path = join(where.project, "GEMINI.md");
+      writeFileSync(path, text);
+      const [have, want] = start ? NOTES : [NOTES[1], NOTES[0]];
+      const message =
+        `error[invalid_argument]: cannot update 'GEMINI.md': line ${line} has '${have}' with no matching ` +
+        `'${want}'; add the missing marker or delete line ${line}, then run install again`;
+      for (const flags of [[], ["--remove"]]) {
+        const res = install(where, ["gemini", ...flags]);
+        expect([res.code, res.out, res.err[0]]).toEqual([2, [], message]);
+        expect(readFileSync(path, "utf8")).toBe(text);
+        expect(existsSync(join(where.project, ".gemini"))).toBe(false);
+      }
+    });
+  }
+
+  for (const quoted of [
+    `\`\`\`md\n${NOTES[0]}\nexample\n${NOTES[1]}\n\`\`\`\n`,
+    ` ~~~~\n${NOTES[0]}\n~~~\n${NOTES[1]}\n~~~~\n`,
+  ]) {
+    it(`leaves memory markers in a code fence alone: ${JSON.stringify(quoted)}`, () => {
+      const where = dirs();
+      const path = join(where.project, "GEMINI.md");
+      const text = `# mine\n${quoted}important\n`;
+      writeFileSync(path, text);
+      expect(install(where, ["gemini"]).code).toBe(0);
+      const added = readFileSync(path, "utf8");
+      expect(added.startsWith(text)).toBe(true);
+      expect(added.split(NOTES[0]).length).toBe(text.split(NOTES[0]).length + 1);
+      expect(install(where, ["gemini"]).out[1]).toBe("gemini: unchanged GEMINI.md");
+      expect(install(where, ["gemini", "--remove"]).code).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(text);
+    });
+  }
+
+  const EXAMPLE = `\`\`\`md\n${NOTES[0]}\nexample\n${NOTES[1]}\n\`\`\`\n`;
+
+  for (const text of [
+    `# Notes\n${EXAMPLE}Run \`\`\`npm test\`\`\` before pushing.\n\`\`\`npm test\`\`\`\n`,
+    `# Notes\n${EXAMPLE}\`\`\`sh\nnpm test\n${NOTES[0]}\nold\n${NOTES[1]}\n`,
+  ]) {
+    it(`finds the memory block behind an unclosed fence: ${JSON.stringify(text)}`, () => {
+      const where = dirs();
+      const path = join(where.project, "GEMINI.md");
+      writeFileSync(path, text);
+      const counts = [[], [], ["--remove"]].map((flags) => {
+        expect(install(where, ["gemini", ...flags]).code).toBe(0);
+        return readFileSync(path, "utf8").split(NOTES[0]).length - 1;
+      });
+      expect(counts).toEqual([2, 2, 1]);
+      expect(readFileSync(path, "utf8")).toContain(EXAMPLE);
+    });
+  }
+
   it("writes nothing on --dry-run", () => {
     const where = dirs();
     mkdirSync(join(where.project, ".gemini"));
@@ -945,7 +1076,7 @@ describe("selfgraph install", () => {
     expect(preview).toContain("+++ b/.mcp.json");
     expect(preview.filter((line) => line.includes(": would ") || line.startsWith("Dry run:"))).toEqual([
       "claude: would write .mcp.json",
-      "claude: would write .claude/skills/selfgraph/SKILL.md",
+      ...SKILL_FILES.map((f) => `claude: would write ${f}`),
       "gemini: would write .gemini/settings.json",
       "gemini: would write GEMINI.md",
       "Dry run: nothing was written.",
@@ -971,7 +1102,7 @@ describe("selfgraph install", () => {
     expect(preview).toContain("+++ b/.vscode/mcp.json");
     expect(preview.filter((line) => line.includes(": would ")).map((line) => line.split(":")[0])).toEqual([
       "claude",
-      "claude",
+      ...SKILL_FILES.map(() => "claude"),
       "vscode",
       "vscode",
     ]);
@@ -1266,4 +1397,41 @@ it.skipIf(!NATIVE_READER)("adds the native reader when updating an old agent ent
   expect(args).toContain("koffi");
   expect(args).toContain("ai");
   expect(args.slice(-2)).toEqual(["selfgraph", "mcp"]);
+});
+
+const DENIED = "permission denied; make it and its folder writable and try again";
+const POSIX = process.platform !== "win32" && process.getuid?.() !== 0;
+
+it.skipIf(!POSIX).each([[[]], [["--dry-run"]]])("writes nothing when a config file is read-only %#", (flags) => {
+  const where = dirs();
+  const config = join(where.project, ".vscode/mcp.json");
+  mkdirSync(dirname(config));
+  writeFileSync(config, "{}\n");
+  chmodSync(config, 0o444);
+  let res: ReturnType<typeof install>;
+  try {
+    res = install(where, ["claude", "vscode", "--namespace", "zz", ...flags]);
+  } finally {
+    chmodSync(config, 0o644);
+  }
+  expect([res.code, res.err[0]]).toEqual([2, `error[invalid_argument]: cannot write '.vscode/mcp.json': ${DENIED}`]);
+  expect(readdirSync(where.project)).toEqual([".vscode"]);
+});
+
+it.skipIf(!POSIX)("writes nothing when a skill folder without a record is read-only", () => {
+  const where = dirs();
+  const folder = join(where.project, ".claude/skills/selfgraph");
+  expect(install(where, ["claude"]).code).toBe(0);
+  unlinkSync(join(folder, ".selfgraph-install.json"));
+  const before = snapshot(where.project);
+  chmodSync(folder, 0o555);
+  let res: ReturnType<typeof install>;
+  try {
+    res = install(where, ["claude", "--namespace", "zz"]);
+  } finally {
+    chmodSync(folder, 0o755);
+  }
+  const record = ".claude/skills/selfgraph/.selfgraph-install.json";
+  expect([res.code, res.err[0]]).toEqual([2, `error[invalid_argument]: cannot write '${record}': ${DENIED}`]);
+  expect(snapshot(where.project)).toEqual(before);
 });

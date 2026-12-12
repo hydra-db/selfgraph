@@ -306,6 +306,7 @@ const callees = await graph.code.impact("function:src/app/main.py:main", { direc
 | `max_depth` | none | The most hops. Without it the walk goes on until nothing new is reached. |
 | `limit` | 500 | The most entities to return. `truncated` is true when more were reachable. |
 | `as_of`, `known_at` | now | Walk the relations valid then, or only what the graph held then, as `neighbors` does. |
+| `at_commit` | none | Walk the graph as indexed at a git commit; see [Reading at a commit](#reading-at-a-commit). |
 
 The result has `start`, `reached`, and `truncated`. Each entry in `reached` is
 `{entity, distance, via}`: `distance` counts hops from the start, and `via` is
@@ -317,6 +318,143 @@ skips deleted entities. A missing start raises `NotFoundError`.
 
 From the CLI, run `selfgraph code impact ID`, with `--out` for callees
 ([CLI](cli.md#code-impact)). The MCP tool is the read-only `code_impact`.
+
+### Impact of a change
+
+`graph.code.change_impact` (`changeImpact` in TypeScript) starts from a diff
+instead of an id. It takes unified diff text, such as `git diff` prints, or
+each path's changed `[start, end]` line ranges, and the same options as
+`impact`. Each changed range maps to the innermost declarations whose `line`
+to `end_line` it overlaps, or to the `File` when it falls in none. A hunk that
+only deletes lines maps to the declaration around the place it deleted from.
+The walk then starts from all of them at once.
+
+```python
+result = await graph.code.change_impact({"src/stats.py": [(2, 2)]})
+result = await graph.code.change_impact(diff_text, max_depth=2)
+```
+
+```ts
+const result = await graph.code.changeImpact({ "src/stats.py": [[2, 2]] });
+```
+
+The result has `changed` (the declarations and files the diff touches, by
+id), `reached` (as in `impact`, counting hops from the nearest changed entity),
+`deleted`, `notices`, and `truncated`. `deleted` lists the ids of the
+declarations the diff removed: retired declarations of the file whose last
+indexed lines overlap the removed lines. A path the graph has not indexed
+gives an `unknown_path` notice, and a range in no declaration a
+`no_declaration` notice, instead of failing the call. Index the new side
+first, with `code index` or the git hook; the diff itself is not indexed.
+
+From the CLI, `selfgraph code impact --diff main...HEAD` runs
+`git diff --unified=0` on the range, and `--since REF` is short for
+`--diff REF...HEAD`, so it compares committed changes only and leaves out
+uncommitted ones. Run it from the folder you indexed, so the diff's paths
+match the indexed ones. An index of several roots, such as
+`code index packages/api packages/web`, can't be matched from one folder.
+`code_impact` takes the diff or the ranges as `changes`.
+
+### Reading at a commit
+
+When a root is in a git work tree, each `code index` run records its `HEAD`
+commit once it has written and removed every file, as a new version of the
+source `git-commit:<sha>` with `{"commit": "<sha>"}` in its metadata. A run
+records the commit only when every file it indexed under that root matches it:
+an uncommitted change or an untracked file leaves the commit out. A remote root
+records the commit it fetched. A root outside git records nothing.
+
+`at_commit` on `code.impact`, `code.change_impact`, `neighbors`, and
+`retrieve` reads the graph as it stood at the end of the newest run that
+recorded that commit, so a revert, a file rewritten only because another file
+changed, and a deleted file all read as the commit has them. It sets
+`known_at` to that time, so `known_at` and `at_commit` cannot both be given,
+while `as_of` or a `valid_from` and `valid_to` range on `neighbors` and
+`retrieve` still applies. A
+short SHA works when it matches one recorded commit; when it matches several,
+the call raises `ValidationError` naming them.
+
+```python
+result = await graph.code.impact("function:stats.py:total", at_commit="abc1234")
+```
+
+```ts
+const result = await graph.code.impact("function:stats.py:total", { at_commit: "abc1234" });
+```
+
+A commit that was never indexed with a clean work tree has no record. Then
+`at_commit` runs `git rev-list` in the current folder and takes the nearest
+ancestor that has one; index on commit with `code hook install` to record each
+commit. With no recorded ancestor, or outside the repository, it raises
+`NotFoundError`. Commits that were never indexed are not back-filled.
+
+From the CLI, pass `--at-commit SHA` to `code impact`, `neighbors`, and
+`retrieve`; the MCP `code_impact`, `neighbors`, and `retrieve` tools take
+`at_commit`.
+
+## Commits
+
+`graph.code.commits` records the commit messages of local git folders as
+sources, linked to the code they change. It reads `git log` of `revisions`
+(default `HEAD`, or a range such as `main..HEAD`), at most `limit` commits per
+folder (default 100), and only the commits that touch the folder. It takes the
+same roots as `code index` and names paths the same way (prefixed with each
+root's folder name when there are several), so index the same roots first.
+
+```python
+result = await graph.code.commits("./myapp", revisions="main..HEAD")
+result = await graph.code.commits(
+    "./myapp",
+    revisions="main..feature",
+    pull_request={"number": 42, "title": "Guard avg", "body": "Avoids a division by zero."},
+)
+```
+
+```ts
+const result = await graph.code.commits("./myapp", { revisions: "main..HEAD" });
+```
+
+- Each commit is a source with id `commit:<sha>`, its message as text, its
+  commit time as event time, and its `author`, `parents`, and changed `files`
+  as metadata.
+  These sources are separate from the `git-commit:<sha>` markers
+  `code index` records for [`at_commit`](#reading-at-a-commit): `code commits`
+  never writes or retires a marker, and `at_commit` never reads a `commit:`
+  source.
+- Its `Commit` entity (`commit:<sha>`, named after the subject line with
+  control characters such as tabs turned into spaces, with `sha`, `author`,
+  `parents`, and `committed_at`) links with `CHANGES` to each indexed `File`
+  the commit touches. When the indexed file is the one the
+  commit left (the file on disk has the indexed text, and git would store it as
+  the commit's blob, after line ending conversion and filters), it also links
+  to the innermost declarations its added lines fall in, as `change_impact`
+  maps them. A merge commit counts its changes against its first parent.
+- A commit whose message and links are unchanged costs no write. Commits never
+  change, so a later run only adds links, for example once the files are
+  indexed, and retires none.
+- With an LLM configured, extraction also reads each message it writes, with
+  the graph's extraction settings. A commit whose message is unchanged costs
+  no call, even when its links change. Without one, only the deterministic
+  facts above are written.
+- With the graph's `redact` setting on (the default), messages and the pull
+  request title and body are masked before they are hashed, extracted, or
+  stored, as `insert.text` masks text, with the same `redacted` warning.
+- Roots are checked as `code index` checks them, and a root outside a git
+  working tree raises `ValidationError` "code root 'DIR' is not in a git working
+  tree". Git reads only `safe.directory`, `core.autocrlf`, and `core.eol` from
+  your system and global config, with global precedence, so a repository's own
+  setting wins. Diff drivers (`textconv`, external diffs) never run.
+- `pull_request` takes a pull request the caller read from its host: `number`,
+  `title`, and an optional `body`. It becomes the source `pullrequest:<number>`
+  with the title and body as text, and its `PullRequest` entity links with
+  `INCLUDES` to every commit the run read, so pass the pull request's range as
+  `revisions` and a `limit` that covers all its commits. Each run replaces that source, so a commit it no longer includes
+  is retired. SelfGraph never fetches from a pull request host.
+
+The result is a sync result: each source's status (`added`, `updated`, or
+`unchanged`) with its insert result, and the warnings. From the CLI, run
+`selfgraph code commits [DIR...]` ([CLI](cli.md#code-commits)), and
+`code hook install --commits` records the commits after each index.
 
 ## Endpoints
 
@@ -464,7 +602,10 @@ indexed with its `reason`:
 Run `graph.code.index` again after an edit and only what changed is written:
 
 - A file whose text and facts match its current source version is `unchanged`.
-  It costs no write and its `source_diff` is null.
+  It costs no write and its `source_diff` is null. Text is read as
+  [`insert.text`](inserting.md#replacing-a-source) reads it, with LF line
+  endings and no leading BOM, so a checkout that only changes line endings
+  leaves every file `unchanged`, and lines and offsets count into that text.
 - A changed file is `updated`: its source is replaced, so a declaration, import,
   or call it no longer holds is retired, and `source_diff` lists the relations
   added, kept, and retired.

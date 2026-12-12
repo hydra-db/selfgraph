@@ -34,7 +34,11 @@ trace.setGlobalTracerProvider(
 ```
 
 The CLI and the MCP server run the same code, so they emit the same spans once a
-provider is set, for example by `opentelemetry-instrument selfgraph mcp` in Python.
+provider is set, for example by `opentelemetry-instrument selfgraph mcp` in Python,
+or in Node by putting the setup above in `tracing.mjs` and running
+`NODE_OPTIONS=--import=./tracing.mjs selfgraph mcp`. Both flush the spans a batch
+processor still holds before they exit; the Node CLI waits at most two seconds for
+the exporter.
 
 ## Spans
 

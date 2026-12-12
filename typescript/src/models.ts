@@ -238,6 +238,7 @@ export interface MergeRewrite {
   existed: boolean;
   dropped: boolean;
   evidence: Evidence[];
+  evidence_via: string[][];
 }
 
 export interface MergeRecord {
@@ -291,6 +292,7 @@ export const TIMELINE_CHANGES = [
   "relation_uncertified",
   "preference_added",
   "preference_revised",
+  "preference_retired",
   "decision_created",
   "decision_updated",
   "entity_merged",
@@ -318,6 +320,7 @@ export interface GraphDiff {
   relations_uncertified: Relation[];
   preferences_added: Preference[];
   preferences_revised: Preference[];
+  preferences_retired: Preference[];
   decisions_created: DecisionTrace[];
   decisions_updated: DecisionTrace[];
   entities_merged: MergeRecord[];
@@ -837,7 +840,7 @@ export type CitationEvidence =
 
 type CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "kind" | "id">>;
 
-export type ContextLabel = "certified" | "via_hub" | "reversed";
+export type ContextLabel = "certified" | "conflict" | "via_hub" | "reversed";
 
 export interface ContextRecord {
   kind: ContextEvidence["kind"];
@@ -852,6 +855,13 @@ export interface ContextData {
   records: ContextRecord[];
 }
 
+export interface RelationConflict {
+  endpoint: string;
+  side: "from" | "to";
+  type: string;
+  relations: string[];
+}
+
 export interface RetrievalResult {
   reason: string | null;
   query: string;
@@ -863,6 +873,7 @@ export interface RetrievalResult {
   hubs: string[];
   evidence?: ContextEvidence[];
   context_records: ContextRecord[];
+  conflicts: RelationConflict[];
   truncated?: boolean;
 }
 
@@ -932,6 +943,14 @@ export interface ImpactResult {
   truncated: boolean;
 }
 
+export interface ChangeImpactResult {
+  changed: Entity[];
+  reached: ImpactedEntity[];
+  deleted: string[];
+  notices: CodeNotice[];
+  truncated: boolean;
+}
+
 export interface PathStep {
   relation: Relation;
   direction: "out" | "in";
@@ -948,7 +967,7 @@ export interface PathResult {
 
 export interface TermCoverage {
   term: string;
-  status: "entity" | "type" | "definition" | "relation" | "property" | "schema_only" | "missing";
+  status: "entity" | "type" | "definition" | "relation" | "property" | "passage" | "schema_only" | "missing";
   matches: string[];
   certified: boolean;
 }

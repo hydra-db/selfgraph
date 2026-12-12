@@ -13,6 +13,7 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { maskUri, ValidationError } from "../errors.js";
+import { normalizeSourceText } from "../ids.js";
 import { comparePy, isPlainObject, pyRepr } from "../internal/py.js";
 import { CODE_LIMITS, type CodeLimits, type CodeNotice, type CodeSkip } from "../models.js";
 import { checkOptions, requireInt, typeName } from "../validate.js";
@@ -404,7 +405,7 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
       }
       let text: string;
       try {
-        text = UTF8.decode(data);
+        text = normalizeSourceText(UTF8.decode(data));
       } catch {
         skip(sourceId, "not_utf8", "the file is not valid UTF-8 text");
         continue;

@@ -411,6 +411,15 @@ class DriverError(Exception):
         self.code = code
 
 
+def empty_reply(output: type) -> Any:
+    """Build an output model with every required list left empty, as an LLM that found nothing replies.
+
+    @param output (type): the pydantic output model.
+    @return (Any): the empty instance.
+    """
+    return output.model_validate({name: [] for name, field in output.model_fields.items() if field.is_required()})
+
+
 class FakeLLM:
     def __init__(self, responses: dict[str, Any] | None = None) -> None:
         """An LLM client that returns scripted structured output per schema type.
@@ -425,7 +434,7 @@ class FakeLLM:
         self.calls.append((name, system, user))
         spec = self.responses.get(name, self.responses.get(output.__name__))
         if spec is None:
-            return output()
+            return empty_reply(output)
         if isinstance(spec, BaseException):
             raise spec
         if isinstance(spec, Callable):

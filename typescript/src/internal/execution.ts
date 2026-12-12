@@ -7,6 +7,8 @@ export const activeWriteWarnings = new AsyncLocalStorage<InsertWarning[]>();
 
 export const activeStores = new AsyncLocalStorage<Map<object, { started: boolean }>>();
 
+export const activeWrites = new AsyncLocalStorage<ReadonlySet<object>>();
+
 /** Log and collect write warnings. @param warnings (readonly InsertWarning[]): warnings. @return (void): nothing. */
 export function warnSchema(warnings: readonly InsertWarning[]): void {
   activeWriteWarnings.getStore()?.push(...warnings);

@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from . import _ops
 from . import ids as _ids
 from ._maintenance import _move_evidence, scan_live_merges
+from ._marks import UPPERCASE_CLASS
 from ._payload import context_payload
 from ._serde import (
     L_ENTITY,
@@ -92,6 +93,7 @@ _ROMAN = LazyPattern("x{0,3}(?:ix|iv|v?i{0,3})")
 _DUPLICATE_REASONS = ("external_id", "alias", "similarity")
 _DIGITS = LazyPattern(f"[{DECIMAL_CLASS}]+")
 _NUMBERS = LazyPattern(f"[{DECIMAL_CLASS}]+[{LETTER_CLASS}]*")
+_TRAILING_CAPITAL = LazyPattern(f"(?<=[{LETTER_CLASS}])(?<![{UPPERCASE_CLASS}])[{UPPERCASE_CLASS}](?![{LETTER_CLASS}])")
 _SYMBOL_WORDS = frozenset({*(word.strip() for _, word in _ids._SYMBOL_WORDS), _ids._DOT_WORD.strip()})
 _SCAN_SLOTS = threading.BoundedSemaphore(2)
 _SCAN_POLL_S = 0.05
@@ -243,28 +245,31 @@ def _suffix(word: str) -> bool:
 
 
 @lru_cache(maxsize=1 << 16)
-def _distinguisher_tuple(words: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """Collect the distinguishing tokens of already split words, cached by the word tuple.
+def _distinguisher_tuple(name: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Collect the distinguishing tokens of a name, cached by the name.
 
-    @param words (tuple[str, ...]): the name's folded word tokens.
-    @return (tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]): the sorted digit runs, single-letter words,
-        and suffixes.
+    @param name (str): the entity name.
+    @return (tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]): the sorted digit runs, single letters, and
+        suffixes.
     """
+    words = _name_words(name)
     digits = tuple(sorted(d for w in words for d in _NUMBERS.findall(w)))
-    letters = tuple(sorted(t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)))
+    capitals = [_fold(c) for c in _TRAILING_CAPITAL.findall(name)]
+    letters = tuple(sorted([*(t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)), *capitals]))
     suffixes = tuple(sorted(t for t in words if _suffix(t)))
     return digits, letters, suffixes
 
 
-def _distinguishers(words: list[str]) -> tuple[list[str], list[str], list[str]]:
-    """Collect the tokens that tell apart otherwise similar names: numbers, single-letter words, and suffixes.
+def _distinguishers(name: str) -> tuple[list[str], list[str], list[str]]:
+    """Collect the tokens that tell apart otherwise similar names: numbers, single letters, and suffixes.
 
-    @param words (list[str]): the name's folded word tokens.
+    @param name (str): the entity name.
     @return (tuple[list[str], list[str], list[str]]): the sorted digit runs, each with the letters right after it
-        (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II to XXXIX)
-        and spelled-out symbols (plus for +, sharp for #, dot for a dot that starts a word).
+        (4o, 3rd), the sorted single letters (single-letter words and a lone capital ending a word after a letter that
+        is not a capital, as in CompanyA), and the sorted generational suffixes (Jr, Sr, II to XXXIX) and spelled-out
+        symbols (plus for +, sharp for #, dot for a dot that starts a word).
     """
-    digits, letters, suffixes = _distinguisher_tuple(tuple(words))
+    digits, letters, suffixes = _distinguisher_tuple(name)
     return list(digits), list(letters), list(suffixes)
 
 
@@ -300,11 +305,11 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD) -> boo
     Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and
     Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX)
     differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading
-    dots differ (C, C++, and C#; .NET and NET), when both have single-letter words and those differ (Model A and
-    Model B), or when both have several words and a word of the shorter name (of either, at equal length) has no
-    counterpart in the other: no word that starts with it or that it starts with, and none within the threshold by
-    Jaro-Winkler. So Katherine Zorkfuzzy and Katherine Zorkdefault differ, while Jon Smithers and Jonathan Smithers
-    do not.
+    dots differ (C, C++, and C#; .NET and NET), when both have single letters and those differ (Model A and
+    Model B, CompanyA and CompanyB), or when both have several words and a word of the shorter name (of either, at
+    equal length) has no counterpart in the other: no word that starts with it or that it starts with, and none within
+    the threshold by Jaro-Winkler. So Katherine Zorkfuzzy and Katherine Zorkdefault differ, while Jon Smithers and
+    Jonathan Smithers do not.
 
     @param a (str): the first name.
     @param b (str): the second name.
@@ -312,8 +317,8 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD) -> boo
     @return (bool): True when a similarity or LLM merge between the names is not allowed.
     """
     words_a, words_b = _words(a), _words(b)
-    digits_a, letters_a, suffixes_a = _distinguishers(words_a)
-    digits_b, letters_b, suffixes_b = _distinguishers(words_b)
+    digits_a, letters_a, suffixes_a = _distinguishers(a)
+    digits_b, letters_b, suffixes_b = _distinguishers(b)
     if digits_a != digits_b or suffixes_a != suffixes_b or (letters_a and letters_b and letters_a != letters_b):
         return True
     if len(words_a) < 2 or len(words_b) < 2:
@@ -708,7 +713,7 @@ def _similar_later(bucket: list[Entity], floor: float) -> Iterator[set[int]]:
     for ent in bucket:
         tagged = []
         for name in (ent.name, *ent.aliases):
-            digits, _, suffixes = _distinguishers(_words(name))
+            digits, _, suffixes = _distinguishers(name)
             tagged.append(((tuple(digits), tuple(suffixes)), _surface(name)))
         forms.append(tagged)
     lengths = {len(s[0]) for tagged in forms for _, s in tagged}
@@ -1212,7 +1217,7 @@ class _Offers:
             _, counts, _, words = _surface(surface)
             for word in words:
                 self._by_word.setdefault((tkey, word), set()).add(ent.id)
-            digits, letters, suffixes = _distinguisher_tuple(_name_words(surface))
+            digits, letters, suffixes = _distinguisher_tuple(surface)
             self._by_gate.setdefault((tkey, digits, suffixes), set()).add((ent.id, surface))
             self._gate_letters[(ent.id, surface)] = letters
             self._counts[(ent.id, surface)] = counts
@@ -1239,7 +1244,7 @@ class _Offers:
             return set()
         allowed: set[str] | None = None
         if gate:
-            digits, letters, suffixes = _distinguisher_tuple(_name_words(name))
+            digits, letters, suffixes = _distinguisher_tuple(name)
             allowed = {
                 eid
                 for eid, surface in self._by_gate.get((tkey, digits, suffixes), ())
@@ -1840,9 +1845,25 @@ def _fold_rewrites(prev: list[MergeRewrite], fresh: list[MergeRewrite]) -> list[
         if i is None:
             out.append(rw)
         elif rw.dropped:
-            kept = {_dumps(_dump(ev)): ev for ev in [*out[i].evidence, *rw.evidence]}
-            out[i] = out[i].model_copy(update={"evidence": list(kept.values())})
+            pairs = [*_evidence_with_via(out[i]), *_evidence_with_via(rw)]
+            kept = {_dumps(_dump(ev)): (ev, via) for ev, via in pairs}
+            vias = [via for _, via in kept.values()]
+            out[i] = out[i].model_copy(
+                update={
+                    "evidence": [ev for ev, _ in kept.values()],
+                    "evidence_via": vias if any(v != [_ops.DIRECT] for v in vias) else [],
+                }
+            )
     return out
+
+
+def _evidence_with_via(rw: MergeRewrite) -> list[tuple[Evidence, list[str]]]:
+    """Each evidence record of a dropped rewrite with the via entries it held, direct when none were recorded.
+
+    @param rw (MergeRewrite): the dropped rewrite.
+    @return (list[tuple[Evidence, list[str]]]): the records with their entries.
+    """
+    return list(zip(rw.evidence, rw.evidence_via or [[_ops.DIRECT]] * len(rw.evidence), strict=True))
 
 
 async def save_merges(
@@ -1981,7 +2002,8 @@ async def merge_entities(
         for e in await _ops._edges_into(runner, ns, L_ENTITY, L_ENTITY, side, [absorbed_id])
         if _ops._is_relation_type(e["type"])
     ]
-    current = sorted({r.id: r for r in map(_ops._relation_of, edges) if r.is_current}.values(), key=lambda r: r.id)
+    at = now()
+    current = sorted(_ops.live_versions(edges, _ops._relation_of, at), key=lambda r: r.id)
     for rel in current:
         if rel.certified_at is not None:
             raise ValidationError(
@@ -1990,11 +2012,12 @@ async def merge_entities(
             )
     profile = _ids.profile_id(absorbed_id)
     pref_edges = [
-        *await _ops._edges_into(runner, ns, L_PROFILE, None, "from_in", [profile], current_only=True),
-        *await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "to_in", [absorbed_id], current_only=True),
+        *await _ops._edges_into(runner, ns, L_PROFILE, None, "from_in", [profile]),
+        *await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "to_in", [absorbed_id]),
         *await _ops._preferences_about(runner, ns, {absorbed_id}),
     ]
-    prefs = {e["props"]["id"]: _ops._preference_of(e) for e in pref_edges if e["type"] in PREFERENCE_EDGE_TYPES}
+    stances = [e for e in pref_edges if e["type"] in PREFERENCE_EDGE_TYPES]
+    prefs = {p.id: p for p in _ops.live_versions(stances, _ops._preference_of, at)}
     touching = await _ops._traces_touching_entities(runner, ns, [absorbed_id])
     tids = set(touching)
     considered = await _ops._edges_into(runner, ns, L_TRACE, L_ENTITY, "to_in", [absorbed_id], type=R_CONSIDERED)
@@ -2029,11 +2052,11 @@ async def merge_entities(
             for d in traces
         ],
     )
-    evidence = {r.id: [decode_evidence(row) for row in await _evidence_rows(runner, ns, r.id)] for r in current}
-    own = [decode_evidence(row) for row in await _evidence_rows(runner, ns, absorbed_id)]
+    raw = {r.id: await _evidence_rows(runner, ns, r.id) for r in current}
+    evidence = {rid: [decode_evidence(row) for row in rows] for rid, rows in raw.items()}
+    own_rows = await _evidence_rows(runner, ns, absorbed_id)
     rids = _ops._dedup_list(e["props"]["id"] for e in edges)
 
-    at = now()
     candidate = EntityInput(**absorbed.model_dump(include={"type", "name", "aliases", "external_ids", "properties"}))
     merge = _Merge(
         absorbed_id,
@@ -2057,7 +2080,9 @@ async def merge_entities(
         {*rids, *prefs, *tids},
     )
     for rw, _ in held:
-        rw.evidence = evidence.pop(_rid_of(RelationInput.model_validate(rw.original)))
+        rid = _rid_of(RelationInput.model_validate(rw.original))
+        rw.evidence, vias = evidence.pop(rid), [_ops.evidence_via(row) for row in raw.pop(rid)]
+        rw.evidence_via = vias if any(v != [_ops.DIRECT] for v in vias) else []
     records = await save_merges(
         runner, ns, resolution, source_id=source_id, source_version=None, evidence=[], created_at=at
     )
@@ -2065,9 +2090,9 @@ async def merge_entities(
         runner,
         ns,
         [_redirect(candidate, survivor)],
-        evidence=own,
+        evidence=[decode_evidence(row) for row in own_rows],
         created_at=at,
-        via={survivor_id: [_ids.entity_merge_id(survivor_id, absorbed_id)]},
+        via={survivor_id: [_ops.moved_via(row, [records[0].id]) for row in own_rows]},
     )
     items = [(rel, evidence[rid]) for rid, rel in zip(evidence, rewritten.relations, strict=True)]
     pids = [
@@ -2086,11 +2111,17 @@ async def merge_entities(
         items,
         default_event_time=None,
         created_at=at,
-        via=[[resolution.statements(rel)] * len(ev) for rel, ev in items],
+        via=[
+            [_ops.moved_via(row, resolution.statements(rel)) for row in raw[rid]]
+            for rid, (rel, _) in zip(raw, items, strict=True)
+        ],
     )
     preferences = await _ops.upsert_preferences(
         runner, ns, list(rewritten.preferences), default_event_time=None, created_at=at, settle=False
     )
+    renamed = {**{rid: _rid_of(rel) for rid, (rel, _) in zip(evidence, items, strict=True)}, **moved}
+    ended = [*(r for r in current if not r.is_current), *(p for p in prefs.values() if not p.is_current)]
+    await _ops.retire_moved(runner, ns, ended, renamed, at)
     decisions = [
         await _ops.upsert_trace(
             runner,
@@ -2171,7 +2202,9 @@ async def _finish_moves(runner: Any, ns: str, survivor_id: str, absorbed: Entity
             continue
         kept.add(rw.id)
         rows = await _evidence_rows(runner, ns, rw.id)
-        if await _ops.relation_exists(runner, ns, rw.id) and all(via in _ops.evidence_via(r) for r in rows):
+        if await _ops.relation_exists(runner, ns, rw.id) and all(
+            mid in " ".join(_ops.evidence_via(r)).split() for r in rows
+        ):
             continue
         await runner.delete_edges(ns, rw.id)
         await _ops.upsert_relations(
@@ -2180,7 +2213,7 @@ async def _finish_moves(runner: Any, ns: str, survivor_id: str, absorbed: Entity
             [(RelationInput.model_validate(rw.rewritten), [decode_evidence(r) for r in rows])],
             default_event_time=None,
             created_at=now(),
-            via=[[[via]] * len(rows)],
+            via=[[_ops.moved_via(r, [via]) for r in rows]],
         )
     return kept
 
@@ -2318,26 +2351,41 @@ def _statement_of(rw: MergeRewrite, merge_id: str) -> str:
     return _ops.via_of([merge_id, *(_ids.entity_merge_id(new, old) for old, new in ends if old != new)])
 
 
-def _split_evidence(rows: list[dict[str, Any]], statement: str, merge_id: str) -> _Split:
+def _carries(entry: str, statement: str, earlier: Collection[str]) -> bool:
+    """Whether an evidence via entry is a rewrite's statement, or that statement moved on by earlier live merges.
+
+    @param entry (str): one via entry of an evidence row.
+    @param statement (str): the rewrite's statement, from _statement_of.
+    @param earlier (Collection[str]): the ids of the live merges made before the merge being reverted.
+    @return (bool): whether the entry moves with the rewrite.
+    """
+    have, want = set(entry.split()), set(statement.split())
+    return entry == statement or (want < have and have - want <= set(earlier))
+
+
+def _split_evidence(rows: list[dict[str, Any]], statement: str, merge_id: str, earlier: Collection[str] = ()) -> _Split:
     """Split a relation's evidence between the statement one rewrite carried onto it and the ones that stay.
 
     Each row lists the statements that wrote it (see _ops.evidence_via). The rewrite's statement moves with the
-    merge, minus that merge's id, so a row another merge also carried keeps that merge on its new relation. Every
-    other statement, stated directly, by another merge, or by another rewrite of this one, stays, so a row both kinds
-    wrote is on both relations.
+    merge, minus that merge's id, so a row another merge also carried keeps that merge on its new relation, and a row
+    an earlier merge moved before this one keeps that merge. Every other statement, stated directly, by another
+    merge, or by another rewrite of this one, stays, so a row both kinds wrote is on both relations.
 
     @param rows (list[dict[str, Any]]): the relation's stored evidence rows.
     @param statement (str): the rewrite's statement, from _statement_of.
     @param merge_id (str): the merge being reverted.
+    @param earlier (Collection[str]): the ids of the live merges made before it.
     @return (_Split): the evidence to carry, each with its statements there; each row that stays with fewer
         statements; the rows no statement backs any more; and the distinct sources of the rows that stay.
     """
     out = _Split()
     for row in rows:
         statements = _ops.evidence_via(row)
-        rest = [s for s in statements if s != statement]
-        if len(rest) < len(statements):
-            out.carried.append((decode_evidence(row), [_ops.via_of(m for m in statement.split() if m != merge_id)]))
+        hit = [s for s in statements if _carries(s, statement, earlier)]
+        rest = [s for s in statements if s not in hit]
+        if hit:
+            back = _ops._dedup_list(_ops.via_of(m for m in s.split() if m != merge_id) for s in hit)
+            out.carried.append((decode_evidence(row), back))
             if rest:
                 out.changed.append((row, rest))
             else:
@@ -2596,6 +2644,29 @@ async def _forward_siblings(
             await _write_merges(runner, ns, [updated], entries)
 
 
+def _later_merges(
+    rec: MergeRecord, live: list[dict[str, Any]], entries: dict[str, list[dict[str, Any]]]
+) -> list[MergeRecord]:
+    """The live merges made after one merge that absorbed its survivor or moved an object it rewrote, newest first.
+
+    @param rec (MergeRecord): the merge being reverted.
+    @param live (list[dict[str, Any]]): the other live merge records.
+    @param entries (dict[str, list[dict[str, Any]]]): their entry rows.
+    @return (list[MergeRecord]): the merges to unmerge before it.
+    """
+    wrote = {(rw.kind, rw.id) for rw in rec.rewrites if not rw.dropped}
+    out = []
+    for props in live:
+        later = _decode_merge(props, entries[props["id"]])
+        if later.created_at <= rec.created_at:
+            continue
+        if later.absorbed_id == rec.survivor_id or any(
+            (k[0], k[2]) in wrote for k in map(_rewrite_key, later.rewrites)
+        ):
+            out.append(later)
+    return sorted(out, key=lambda m: m.created_at, reverse=True)
+
+
 async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] | None = None) -> UnmergeResult:
     """Reverse one merge: recreate the absorbed entity, drop what it added to the survivor, and move references back.
 
@@ -2642,6 +2713,16 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         for rw in rec.rewrites
     ]
     rec = rec.model_copy(update={"rewrites": rewrites})
+    siblings, live_merges, live_entries = await _sibling_rewrites(runner, ns, rec.id)
+    later = _later_merges(rec, live_merges, live_entries)
+    if later:
+        raise ValidationError(
+            f"merge {merge_id!r} cannot be undone yet: the later merge {later[0].id!r} "
+            f"({later[0].absorbed_id} into {later[0].survivor_id}) moved what it wrote; unmerge {later[0].id!r} first",
+            code="merge_order",
+            field="merge_id",
+        )
+    earlier = {m["id"] for m in live_merges if _decode_merge(m).created_at < rec.created_at}
     history: dict[str, list[Relation]] = {}
     for rw in rec.rewrites:
         if rw.kind == "relation" and not rw.existed and not rw.dropped:
@@ -2653,7 +2734,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
                 )
     at = now()
     absorbed_id = rec.absorbed_id
-    owned = _split_evidence(await _evidence_rows(runner, ns, rec.survivor_id), rec.id, rec.id)
+    owned = _split_evidence(await _evidence_rows(runner, ns, rec.survivor_id), rec.id, rec.id, earlier)
     exists = partial(runner.node_exists, ns, L_ENTITY)
 
     absorbed = EntityInput.model_validate({**rec.absorbed, "id": absorbed_id})
@@ -2667,7 +2748,12 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         )
     made_at = at if held is not None else rec.created_at
     [entity] = await _ops.upsert_entities(
-        runner, ns, [absorbed], evidence=[ev for ev, _ in owned.carried], created_at=made_at
+        runner,
+        ns,
+        [absorbed],
+        evidence=[ev for ev, _ in owned.carried],
+        created_at=made_at,
+        via={absorbed_id: [statements for _, statements in owned.carried]},
     )
     await _leave_entity_evidence(runner, ns, rec.survivor_id, owned)
 
@@ -2689,7 +2775,6 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     orig_restored: dict[str, str] = {}
     moved: list[tuple[MergeRewrite, MergeRewrite]] = []
     handed: set[tuple[str, str]] = set()
-    siblings, live_merges, live_entries = await _sibling_rewrites(runner, ns, rec.id)
     gone: list[dict[str, Any]] = []
     superseded: list[tuple[Relation, Relation]] = []
     relations = []
@@ -2705,8 +2790,10 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
             properties, event_time = versions[0].properties, versions[0].event_time
         rows = await _evidence_rows(runner, ns, rw.id)
         statement = _statement_of(rw, rec.id)
-        split = _split_evidence(rows, statement, rec.id)
-        if rw.dropped:
+        split = _split_evidence(rows, statement, rec.id, earlier)
+        if rw.dropped and rw.evidence_via:
+            split.carried = _evidence_with_via(rw)
+        elif rw.dropped:
             split.carried = [(ev, [_ops.via_of(m for m in statement.split() if m != rec.id)]) for ev in rw.evidence]
         back = RelationInput(
             id=original.id,
@@ -2723,11 +2810,13 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         if kept and not rw.existed:
             handed.add((rw.kind, rw.id))
         if reused:
-            stripped = _ops.via_of(m for m in statement.split() if m != rec.id)
             split.carried = [
                 (
                     decode_evidence(r),
-                    list(dict.fromkeys(stripped if s == statement else s for s in _ops.evidence_via(r))),
+                    _ops._dedup_list(
+                        _ops.via_of(m for m in s.split() if m != rec.id) if _carries(s, statement, earlier) else s
+                        for s in _ops.evidence_via(r)
+                    ),
                 )
                 for r in rows
             ]

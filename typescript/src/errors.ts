@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { version } from "../package.json";
+import { moduleUrl } from "./internal/optional.js";
 import { pyRepr } from "./internal/py.js";
 
 export const HINTS = {
@@ -34,6 +35,8 @@ export const HINTS = {
   preference_invalidated:
     "The preference was superseded by its opposite stance. Act on the current preference. Create it again only when the facts say it holds again.",
   merge_reverted: "The merge was already reverted. There is nothing left to undo.",
+  merge_order:
+    "A later merge moved what this merge wrote. Unmerge the later merge named in the message first, then this one.",
   invalid_cursor:
     "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
   invalid_resolver_decision:
@@ -81,7 +84,9 @@ export const HINTS = {
   store_locked:
     "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
   store_migration_required:
-    "An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now SQLite. Run `selfgraph migrate` to copy the graph into SQLite with its history, or set the store to `kuzu` to keep using that file. Do not delete the Kuzu file.",
+    "An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now HydraDB. Run `selfgraph migrate` to copy the graph into HydraDB with its history, or set the store to `kuzu` to keep using that file. Do not delete the Kuzu file.",
+  store_not_started:
+    "No HydraDB node is running for this project, or another project's node holds its port. Stop the node the message names, if any, then run the start command in the message, or set `start_local` (`--start-local`, `SELFGRAPH_START_LOCAL=1`) so SelfGraph starts the node with HydraDB's `graph-node` or Docker from PATH, then reconnect. Do not switch the store to `sqlite` unless the user asks.",
   store_auth_failed:
     "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
   unsupported_store_version: "Upgrade HydraDB to at least the version named in the error, then reconnect.",
@@ -160,13 +165,19 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   caseless_script:
     "The built-in regex extractor finds names by their capital letters, so it skipped text in a script without them, such as Chinese, Japanese, Arabic, or Hindi. Configure an LLM to extract names from that text.",
   source_skipped:
-    "`sync` skipped a directory or file that cannot be read, or a file that is not valid UTF-8 or holds a NUL character, and left its sources as they are. Fix its permissions or save the file as UTF-8 text, or narrow `--glob` to leave a file out.",
+    "`sync` skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob` to leave a file out.",
   source_failed:
     "`insert.sync` could not sync a source, so it was left as it is and `remove_missing` retired nothing in that call. The message names the source and the failure. Sync again once the cause is fixed.",
+  folder_conflict:
+    "`remove_missing` retired nothing, because the folder's sources were synced from another directory with the same name that still exists, and two folders with the same name share their source ids. Sync one of them into its own namespace, or rename it. If you copied the folder rather than moved it, delete or rename the old copy first.",
+  extraction_settings_changed:
+    "`insert.sync` extracted sources whose text had not changed again, because they were last extracted with other extraction settings, and what the new extraction no longer yields was retired. Sync a graph with the same settings everywhere: pin `extraction` on every host, to `regex` when Python and TypeScript share it, since spaCy runs only in Python. After a change you made on purpose, this shows once.",
   grammar_missing:
     '`code.index` parsed no file, because no grammar is installed for the languages of the files it found. Install them with `pip install "selfgraph[code]"` in Python, or `web-tree-sitter` and the grammar packages of your languages in TypeScript.',
   credential_file_readable:
     "A user config file that holds a credential can be read by other users on this machine. Run `chmod 600` on the file the warning names.",
+  redacted:
+    "Text that looked like a secret, or a `<private>` block, was masked before it was stored or sent to the LLM. The message counts the masks; the values are not kept anywhere. If a masked span was not secret, ask the user whether to insert that text with `redact` off.",
 };
 /** Only a dev build is unreleased; a release candidate links to its own tag, as in Python. */
 const DOCS_REF = version.includes("-dev") ? "main" : `ts-v${version}`;
@@ -180,7 +191,7 @@ let agentGuide: string | undefined;
  */
 function agentGuideFile(): string {
   if (agentGuide === undefined) {
-    const root = dirname(dirname(fileURLToPath(import.meta.url)));
+    const root = dirname(dirname(fileURLToPath(moduleUrl(import.meta.url))));
     const paths = [join(root, "errors.md"), join(root, "..", "docs", "errors.md")];
     agentGuide = paths.find((path) => existsSync(path)) ?? paths[0]!;
   }
@@ -361,6 +372,7 @@ export const RERANK_EMBEDDER_HINT = "pass embedder= to SelfGraph to rerank by em
 export const STORE_CLOSED_MESSAGE = "this store is closed; create a new store for each SelfGraph";
 export const TOKEN_HINT = "pass auth: TOKEN in the HydraDBStore options (or set SELFGRAPH_AUTH)";
 export const STORE_KUZU_HINT = 'pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)';
+export const STORE_HYDRADB_HINT = 'pass store: "hydradb" (or SELFGRAPH_STORE=hydradb)';
 export const STORE_SQLITE_HINT = 'pass store: "sqlite" (or SELFGRAPH_STORE=sqlite)';
 export const OTHER_ENGINE_HINT = 'pass store: "neo4j" (or store: "memgraph")';
 export const DECAY_HINT = "run maintenance.decay({ dry_run: false }) first";
@@ -441,11 +453,12 @@ const SURFACE_HINTS: ReadonlyArray<readonly [string, string]> = [
   [EMBEDDER_HINT, "which only the SDK can take; use --seeds bm25 or synonyms here"],
   [TOKEN_HINT, "pass --auth TOKEN (or SELFGRAPH_AUTH)"],
   [STORE_KUZU_HINT, "pass --store kuzu (or SELFGRAPH_STORE=kuzu)"],
+  [STORE_HYDRADB_HINT, "pass --store hydradb (or SELFGRAPH_STORE=hydradb)"],
   [STORE_SQLITE_HINT, "pass --store sqlite (or SELFGRAPH_STORE=sqlite)"],
   [OTHER_ENGINE_HINT, "pass --store neo4j (or memgraph)"],
   [DECAY_HINT, "run maintenance decay --apply first"],
   [KEY_SOURCES, "--llm-api-key (or SELFGRAPH_LLM_API_KEY)"],
-  ...["uri", "llm_provider", "llm_model", "llm_api_key_env"].map(
+  ...["uri", "llm_provider", "llm_model", "llm_api_key_env", "start_local"].map(
     (key) => [settingHint(key), `--${key.replaceAll("_", "-")} (or SELFGRAPH_${key.toUpperCase()})`] as const,
   ),
 ];

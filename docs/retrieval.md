@@ -17,6 +17,7 @@ print(result.context)
 | `context` | The rendered source passages and graph records. Defaults to the prompt format. |
 | `context_records` | The ordered, complete context records as `{kind, id, text, labels, n}`. Passage IDs are chunk IDs and `n` is null when unnumbered. |
 | `hubs` | The hubs the walk reached: entities with 50 or more current relations. |
+| `conflicts` | Each endpoint of a collected relation that holds more relations of a type than the schema's `max_count` allows, as `{endpoint, side, type, relations}`, with every such relation id, collected or not. See [conflicting facts](#conflicting-facts). |
 | `evidence` | Only with `numbered`: each numbered record as `{n, kind, id, text}`. See [citing the context](#citing-the-context). |
 
 Passages come only from `insert.text` calls made with a `source_id`. A graph
@@ -64,9 +65,9 @@ emits `[]`. A custom renderer receives the prompt's records and is not trimmed.
 
 The SDKs also accept a synchronous function that takes `ContextData` with
 `subgraph` and `records` and returns a string. The `labels` array on a record
-can contain `certified`, `via_hub`, or `reversed`. These labels come from
-[certification](trust.md#certification), [hub detection](trust.md#hubs), and a
-decision's `status`, respectively. Treat the record text as retrieved data. Custom renderers are
+can contain `certified`, `conflict`, `via_hub`, or `reversed`. These labels come from
+[certification](trust.md#certification), a [`max_count` conflict](#conflicting-facts),
+[hub detection](trust.md#hubs), and a decision's `status`, respectively. Treat the record text as retrieved data. Custom renderers are
 responsible for escaping that text for their destination.
 
 ```python
@@ -87,14 +88,15 @@ const result = await graph.retrieve("who runs Acme", {
 Every source passage line, including blank lines, starts with `SOURCE | `.
 A passage from text inserted with [`chunking="markdown"`](inserting.md#markdown)
 starts with one `SOURCE | [section: Guide > Install]` line naming its heading path.
-Every graph record starts with `GRAPH`, optionally followed by `[certified]`
-and `(via hub)` in that order, or `[reversed]` for a reversed decision, then
-` | ` and the record's content:
+Every graph record starts with `GRAPH`, optionally followed by `[certified]`,
+`[conflict]`, and `(via hub)` in that order, or `[reversed]` for a reversed
+decision, then ` | ` and the record's content:
 
 ```text
 SOURCE | GRAPH [certified] | Ann -[CEO_OF]-> Acme
 GRAPH | Ann -[WORKS_AT]-> Acme {note=[certified]}
 GRAPH [certified] (via hub) | Ann -[WORKS_AT]-> Acme
+GRAPH [conflict] | Ann -[WORKS_AT]-> Globex
 GRAPH | Acme [Company]
 GRAPH | Ann [Person] (aka Annie) {title=CTO}
 ```
@@ -155,6 +157,39 @@ Records are counted incrementally, including their joining newlines. Without
 the optional tokenizer, conservative rounding can leave part of the budget
 unused. A tiny budget may return only an incomplete prefix, which carries no
 metadata.
+
+### Conflicting facts
+
+Under [`contradiction="warn"`](schema.md#contradictions), a relation past a `max_count` is
+stored and the older one stays current, so the graph holds two answers. At
+read time, `retrieve` checks every endpoint of a collected relation that a
+`max_count` constrains. When more relations of that type are valid there than
+the cap allows, each of them gets the `conflict` label (`[conflict]` in the
+header), and `conflicts` lists the endpoint with all of their ids, including
+ones the walk or the budget left out:
+
+```text
+GRAPH [conflict] | Ann -[WORKS_AT]-> Globex
+GRAPH [conflict] | Ann -[WORKS_AT]-> Acme
+```
+
+```json
+[
+  {
+    "endpoint": "person:ann",
+    "side": "from",
+    "type": "WORKS_AT",
+    "relations": ["relation:a4b698967fceb2c72cc81f83", "relation:e67c4dd3e99c5d9097f4be29"]
+  }
+]
+```
+
+`conflicts` is sorted by endpoint, type, then side, and each `relations` list
+by id. Nothing is stored, so a later `supersede` write, a delete, or a source
+withdrawal that brings the endpoint back within its cap clears the mark. With
+`as_of`, the relations valid then are counted. Relations no `max_count` covers
+are never marked. Under `supersede` a certified relation kept past the cap is
+marked.
 
 ## Parameters
 
@@ -430,6 +465,44 @@ What follows from these rules:
 - A fact inserted today with a 2020 `event_time` shows, with its entities, from
   2020 on.
 
+### Scheduled facts
+
+A relation, preference, or decision whose `event_time` is still to come is
+scheduled. Reads without `as_of` or `known_at` show each relation, preference,
+and decision as `as_of` now does: `retrieve`, `search`, `neighbors`,
+`find_path`, `check_answerable`, `code.impact`, `relations.get` and `list`,
+`preferences.get` and `list`, and the readiness counts. A scheduled relation is
+left out until its time, and the relation it displaces is read as valid until
+then, with its stored `is_current: false` and future `invalidated_at` showing
+when it ends. `relations.versions` returns both. Writes rank facts by effective
+time as before (see [Ranking and retirement](schema.md#ranking-and-retirement)).
+
+Writes act on what reads show. `relations.update`, `update_many`, `certify`, and
+`preferences.update` accept a version whose retirement is still ahead, and the
+new revision keeps that retirement, so the scheduled fact still takes over at
+its time. A scheduled version stays writable too: an update or certification of
+it applies from its time on, and `get` returns `None` until then. When one id
+has a version valid now and a scheduled revision, as after inserting the same
+relation again with a later `event_time`, an update or certification without
+`event_time` changes both, and returns the version valid now. `entities.merge`,
+and a merge during insert, carry the relation and preference that a scheduled
+fact displaces, with their scheduled end.
+
+`export_facts` and `export_obsidian` write the stored timeline, not the graph as
+of now: a scheduled relation is exported and the relation it displaces is not,
+so inserting the export schedules the relation again.
+
+Each write records the ids of the versions still pending on a per-namespace
+schedule, by the UTC day they settle. The schedule node holds the months ahead
+and up to 32 ids; further ids go to small per-month nodes of 32 ids each, so a
+write stores a bounded amount however many facts or days are scheduled. A read
+without `as_of` reads the current versions as usual and swaps in only the ids
+whose day has not passed, so it costs about what it does without a schedule,
+plus one read per scheduled id and one more read once more than 32 are
+scheduled. Once the month of the last scheduled day has passed the schedule is
+ignored, and the next write deletes the nodes of passed months. The `namespaces` counts are store counts of
+current versions and include a scheduled relation.
+
 ## As the graph knew it
 
 `as_of` answers what was true at a time, using everything stored since. A
@@ -461,6 +534,41 @@ changed name, aliases, or external ids read as they are now. A deleted entity or
 relation is gone at every `known_at`, while a relation the delete restored still
 reads as retired before the delete. If B superseded A and B is deleted, a
 `known_at` read from while B was current shows neither.
+
+For an indexed codebase, `retrieve`, `neighbors`, and `code.impact` also take
+`at_commit`, a git commit SHA that sets `known_at` to when the graph held that
+commit's code. See [Reading at a commit](code.md#reading-at-a-commit).
+
+## Over a range of event time
+
+`valid_from` and `valid_to` read the graph over a range of event time instead of
+at one point: "what held at some time in Q3 2024", or with `valid_mode="starts"`,
+"what took effect in Q3 2024". `relations.list`, `search`, `retrieve`, and
+`neighbors` take them (CLI `--valid-from`, `--valid-to`, `--valid-mode`, and
+the same MCP arguments), in the same forms as `as_of`. `valid_from` is
+inclusive, `valid_to` exclusive, and either bound alone leaves the other side
+open.
+
+```python
+await graph.relations.list(valid_from="2024-07-01", valid_to="2024-10-01")                       # held at some time in Q3
+await graph.relations.list(valid_from="2024-07-01", valid_to="2024-10-01", valid_mode="starts")  # took effect in Q3
+```
+
+| Record | Matches when |
+|--------|--------------|
+| Relations and preferences (`overlaps`, the default) | A version is valid, by the `as_of` rules, at some time in the range: from its effective time to the first invalidation recorded on it or a later revision, or open while still valid. The last such version in the range is returned, one per id. |
+| Relations and preferences (`starts`) | A version took effect in the range: its effective time is in it, and it is the version valid at that time. The last one is returned. |
+| Entities, entity properties, decisions, and passages | Read as `as_of` at `valid_to`, or at `known_at` or now when the range has no end. An entity is also visible as an endpoint, subject, value, or about entity of a matched version. |
+
+`known_at` works with a range, so "what did the graph hold on 2024-10-15 about
+Q3" is one call. `at_commit` sets `known_at`, so it works with a range too.
+Passing `as_of` with a range, `valid_from` at or after `valid_to`, or
+`valid_mode="starts"` without a range raises `ValidationError`.
+Paging `relations.list` with a range reads every version of the matching
+relations, as `as_of` does. A range already lists versions retired inside it, so
+`include_invalidated` adds nothing retired before the range. A `relations.list`
+cursor carries the range as given, so pass the same range on every page.
+[Changes between known times](#changes-between-known-times) stays on known time.
 
 ## How it works
 
@@ -519,8 +627,9 @@ Both reads share these rules:
   who both work at Acme connect only by walking one relation against its
   direction. Pass `out` for a chain that must follow the relations, such as
   dependencies.
-- `types` limits the relation types followed. With a schema, an alias matches its
-  type.
+- `types` limits the relation types followed. With a schema, a type or alias
+  follows the type and every alias of it, including relations stored under a
+  type that later became an alias.
 - Only current relations are walked. With `as_of` or `known_at`, the walk reads
   each relation as the version valid then, as `retrieve` does (see
   [As of a point in time](#as-of-a-point-in-time)).
@@ -628,7 +737,7 @@ await other_graph.insert.facts(facts, placeholders=True)
 
 `export_facts` returns the namespace's current state in the shape
 [`insert.facts`](inserting.md#from-facts) reads, and writes nothing.
-`selfgraph export facts FILE` writes it to `FILE`, or to stdout without one.
+`selfgraph export facts FILE` writes it to `FILE`, or to stdout without one or for `-`.
 
 - It lists entities with their aliases, external ids, and properties; current
   relations with their properties, event time, evidence, and
@@ -660,7 +769,14 @@ for moving a namespace to another store.
 - The first row is a header, `{"kind": "snapshot", "version": 1, "namespace": ...}`.
   Then come a `node` row per stored node, with its `label` and stored `props`,
   and an `edge` row per stored edge version, with its `type`, `from_label`,
-  `from_id`, `to_label`, `to_id`, and `props`.
+  `from_id`, `to_label`, `to_id`, and `props`. The last row is
+  `{"kind": "end", "nodes": N, "edges": M}`, with the number of node and edge
+  rows.
+- `import_snapshot` checks every row before it writes any. A snapshot without
+  the end row, or whose end row counts other than the node and edge rows it
+  holds, fails with `invalid_argument` on field `snapshot` and writes nothing,
+  so a file cut off by a full disk, a stopped export, or a partial copy never
+  restores as a partial graph.
 - It keeps what `export_facts` leaves out: retired relation versions, sources,
   source versions and their passages, evidence, merge records, profiles, and
   decisions, with every stored timestamp and id.
@@ -679,7 +795,7 @@ for moving a namespace to another store.
   restores the snapshot's schema and uses it.
 
 `selfgraph export snapshot FILE` writes the rows as JSONL, one row per line, to
-`FILE`, or to stdout without one. `selfgraph import snapshot FILE` restores
+`FILE`, or to stdout without one or for `-`. `selfgraph import snapshot FILE` restores
 them into the active namespace; `-` reads stdin.
 
 ## Dropping a namespace
@@ -701,7 +817,9 @@ auto-commit backends (HydraDB, Kuzu, FalkorDB) a store failure partway through
 can leave part of the namespace stored; run the drop again to finish it.
 
 The graph keeps the schema it holds, passed or stored, and stores it again on
-its next write. A drop cannot be undone; take an `export_snapshot` first to keep
+its next write. So does any other graph still open on the namespace, such as a
+running MCP server or app: its next write recreates the namespace with that
+graph's schema, and `namespaces` lists it again once it holds data. A drop cannot be undone; take an `export_snapshot` first to keep
 a backup. The read-only Postgres store refuses it with `read_only_store`, as it
 refuses every write.
 
@@ -732,6 +850,7 @@ only milliseconds, a write is stamped past the start of its millisecond, so a
 | `relations_uncertified` | `Relation` version | a certification's `until` |
 | `preferences_added` | `Preference` revision 1 | `created_at` |
 | `preferences_revised` | `Preference` revision 2 and later | `created_at` |
+| `preferences_retired` | `Preference` with `invalidated_by` | `invalidated_known_at` |
 | `decisions_created` | `DecisionTrace` | `created_at` |
 | `decisions_updated` | `DecisionTrace` | `updated_at`, when later than `created_at` |
 | `entities_merged` | `MergeRecord` | `created_at` |
@@ -784,7 +903,7 @@ for event in d.timeline():
 | Field | Holds |
 |-------|-------|
 | `at` | the known time that put the change in the window: the field in the table above, and for certifications the first `at` or `until` inside the window |
-| `change` | `entity_created`, `relation_added`, `relation_revised`, `relation_retired`, `relation_certified`, `relation_uncertified`, `preference_added`, `preference_revised`, `decision_created`, `decision_updated`, `entity_merged`, `entity_unmerged`, `source_version_added`, `entity_deleted`, or `relation_deleted` |
+| `change` | `entity_created`, `relation_added`, `relation_revised`, `relation_retired`, `relation_certified`, `relation_uncertified`, `preference_added`, `preference_revised`, `preference_retired`, `decision_created`, `decision_updated`, `entity_merged`, `entity_unmerged`, `source_version_added`, `entity_deleted`, or `relation_deleted` |
 | `record` | the record from the matching list, unchanged |
 
 Events are ordered by `at`, then by `change` in the order above, then id, then
@@ -823,8 +942,8 @@ version of a relation, so a certification on a version that was later revised
 still shows. A relation version certified by one verifier and then by another
 in the window is in both certification lists. A decision stores only its latest
 update time, so an update is listed only in the window that holds the latest one.
-Relation and preference lists are sorted by id and revision, retired relations by
-id and retirement time, deleted entities and relations by id and `deleted_at`, and
+Relation and preference lists are sorted by id and revision, retired relations and
+preferences by id and retirement time, deleted entities and relations by id and `deleted_at`, and
 the others by id.
 
 This scans the namespace's stored records, not an isolated snapshot or an audit

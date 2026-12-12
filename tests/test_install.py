@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = (ROOT / ("skill/SKILL.md" if (ROOT / "skill/SKILL.md").is_file() else "SKILL.md")).read_text(encoding="utf-8")
 MEMORY = (ROOT / ("skill/" if (ROOT / "skill").is_dir() else "") / "references/memory.md").read_text(encoding="utf-8")
 READ_ONLY_MEMORY = (ROOT / "skill/references/memory-read-only.md").read_text(encoding="utf-8")
+SKILL_FILES = [f".claude/skills/selfgraph/{rel}" for rel in _install._installed_skill()]
 CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n'
 
 
@@ -257,6 +258,59 @@ def test_skill_directory_is_installed_repaired_and_removed(capsys, dirs):
     assert not target.exists()
 
 
+def test_rerun_keeps_edited_skill_files_unless_forced(capsys, dirs):
+    project, _ = dirs
+    rel = ".claude/skills/selfgraph/references/memory.md"
+    memory = project / rel
+    assert install(capsys, "claude")[0] == 0
+    assert install(capsys, "claude", "--tools", "write")[1][1] == f"claude: wrote {rel}"
+    memory.write_text(memory.read_text() + "my note\n")
+    kept = f"{rel}, edited since install; pass --force to overwrite it"
+    code, out, _ = install(capsys, "claude", "--dry-run")
+    assert out == ["claude: unchanged .mcp.json", f"claude: would keep {kept}", "Dry run: nothing was written."]
+    assert install(capsys, "claude", "--tools", "core")[1][1:] == [
+        f"claude: kept {kept}",
+        "Restart or reload the agent to pick up the change.",
+    ]
+    assert memory.read_text().endswith("my note\n")
+    code, out, _ = install(capsys, "claude", "--force", "--dry-run")
+    assert out[1:4] == [f"claude: would write {rel}", f"--- a/{rel}", f"+++ b/{rel}"]
+    assert install(capsys, "claude", "--force")[0] == 0
+    assert memory.read_text() == MEMORY
+    assert install(capsys, "claude")[1][1] == "claude: unchanged .claude/skills/selfgraph/SKILL.md"
+
+
+def test_rerun_updates_a_skill_installed_without_a_record(capsys, dirs):
+    project, _ = dirs
+    folder = project / ".claude/skills/selfgraph"
+    assert install(capsys, "claude")[0] == 0
+    (folder / ".selfgraph-install.json").unlink()
+    (folder / "references/time.md").write_text("old release\n")
+    out = install(capsys, "claude")[1]
+    assert out[1:3] == [
+        "claude: wrote .claude/skills/selfgraph/references/time.md",
+        "Restart or reload the agent to pick up the change.",
+    ]
+    assert (folder / ".selfgraph-install.json").is_file()
+    (folder / ".selfgraph-install.json").unlink()
+    assert install(capsys, "claude")[1][1] == "claude: unchanged .claude/skills/selfgraph/SKILL.md"
+    assert (folder / ".selfgraph-install.json").is_file()
+    (folder / ".selfgraph-install.json").write_bytes(b"\xff\xfe")
+    assert install(capsys, "claude", "--dry-run")[0] == 0
+
+
+def test_rerun_ignores_crlf_line_endings_in_skill_files(capsys, dirs):
+    project, _ = dirs
+    folder = project / ".claude/skills/selfgraph"
+    assert install(capsys, "claude")[0] == 0
+    for path in folder.rglob("*"):
+        if path.is_file() and path.name != ".selfgraph-install.json":
+            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    before = snapshot(folder)
+    assert install(capsys, "claude")[1][1] == "claude: unchanged .claude/skills/selfgraph/SKILL.md"
+    assert snapshot(folder) == before
+
+
 @pytest.mark.parametrize("flags", [[], ["--read-only"], ["--tools", "write"], ["--tools", "all", "--read-only"]])
 def test_installed_instructions_name_only_the_tools_the_entry_serves(capsys, dirs, flags):
     from selfgraph.mcp.server import TOOLS, _served_tools
@@ -483,7 +537,8 @@ def test_install_writes_nothing_and_fails_when_the_server_cannot_open_its_store(
     code, out, err = install(capsys, "claude", *argv)
     assert (code, out) == (exit_code, [])
     assert err[0].startswith(
-        f"error[{code_name}]: nothing was installed: the MCP server cannot open its sqlite store: "
+        f"error[{code_name}]: nothing was installed: the MCP server cannot open its "
+        f"{'sqlite' if argv else 'kuzu'} store: "
     )
     assert snapshot(project, home) == before
     fix()
@@ -541,7 +596,7 @@ def test_install_keeps_the_code_of_an_error_the_store_raises_on_read(capsys, dir
 
     monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
     monkeypatch.setattr(SelfGraph, "namespaces", refused)
-    code, out, err = install(capsys, "claude")
+    code, out, err = install(capsys, "claude", "--store", "sqlite")
     assert (code, out) == (1, [])
     assert err[0] == (
         "error[invalid_stored_data]: nothing was installed: the MCP server cannot open its sqlite store: "
@@ -691,7 +746,7 @@ def test_entry_store_takes_flags_in_args_over_env():
         return json.dumps({"s": {"selfgraph": {"command": "selfgraph", "args": args, "env": env}}})
 
     falkor = {"SELFGRAPH_STORE": "falkordb", "SELFGRAPH_URI": "h:6379"}
-    assert _install._entry_store(entry(["mcp"], {}), "s") == "sqlite"
+    assert _install._entry_store(entry(["mcp"], {}), "s") == "hydradb"
     assert _install._entry_store(entry(["--store", "falkordb", "--uri", "h:6379", "mcp"], {}), "s") == "falkordb"
     assert _install._entry_store(entry(["--store=neo4j", "--uri=bolt://h", "mcp"], falkor), "s") == "neo4j"
     toml = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["--uri", "bolt://h", "mcp"]\n'
@@ -725,7 +780,7 @@ def test_writes_each_agents_file_shape(capsys, dirs):
     assert code == 0
     assert out == [
         "claude: wrote .mcp.json",
-        "claude: wrote .claude/skills/selfgraph/SKILL.md",
+        *[f"claude: wrote {f}" for f in SKILL_FILES],
         "cursor: wrote .cursor/mcp.json",
         "cursor: wrote .cursor/rules/selfgraph.mdc",
         "vscode: wrote .vscode/mcp.json",
@@ -921,6 +976,72 @@ def test_memory_block_with_crlf_line_endings_is_found(capsys, dirs, agent, rel, 
     assert (path.read_bytes() if path.exists() else None) == (b"# my notes\r\n" if head else None)
 
 
+NOTES = ("<!-- >>> selfgraph memory >>> -->", "<!-- <<< selfgraph memory <<< -->")
+
+
+@pytest.mark.parametrize(
+    "text,line,start",
+    [
+        (f"# mine\n{NOTES[0]}\nold\n## user after\nimportant\n", 2, True),
+        (f"# mine\n{NOTES[0]}\nold\n{NOTES[0]}\nnew\n{NOTES[1]}\nimportant\n", 2, True),
+        (f"# mine\r\n{NOTES[1]}\r\nimportant\r\n{NOTES[0]}\r\nold\r\n", 2, False),
+    ],
+)
+def test_unpaired_memory_markers_are_refused_and_the_file_kept(capsys, dirs, text, line, start):
+    project, _ = dirs
+    path = project / "GEMINI.md"
+    path.write_bytes(text.encode())
+    have, want = NOTES if start else NOTES[::-1]
+    message = (
+        f"error[invalid_argument]: cannot update 'GEMINI.md': line {line} has {have!r} with no matching {want!r}; "
+        f"add the missing marker or delete line {line}, then run install again"
+    )
+    for flags in ((), ("--remove",)):
+        code, out, err = install(capsys, "gemini", *flags)
+        assert (code, out, err[0]) == (2, [], message)
+        assert path.read_bytes() == text.encode() and not (project / ".gemini").exists()
+
+
+@pytest.mark.parametrize(
+    "quoted", [f"```md\n{NOTES[0]}\nexample\n{NOTES[1]}\n```\n", f" ~~~~\n{NOTES[0]}\n~~~\n{NOTES[1]}\n~~~~\n"]
+)
+def test_memory_markers_in_a_code_fence_are_left_alone(capsys, dirs, quoted):
+    project, _ = dirs
+    path = project / "GEMINI.md"
+    text = f"# mine\n{quoted}important\n"
+    path.write_text(text, encoding="utf-8")
+    assert install(capsys, "gemini")[0] == 0
+    new = path.read_text(encoding="utf-8")
+    assert new.startswith(text) and new.count(NOTES[0]) == text.count(NOTES[0]) + 1
+    assert install(capsys, "gemini")[1][1] == "gemini: unchanged GEMINI.md"
+    assert install(capsys, "gemini", "--remove")[0] == 0
+    assert path.read_text(encoding="utf-8") == text
+
+
+EXAMPLE = f"```md\n{NOTES[0]}\nexample\n{NOTES[1]}\n```\n"
+
+
+@pytest.mark.parametrize(
+    "text,kept",
+    [
+        (f"# Notes\n{EXAMPLE}Run ```npm test``` before pushing.\n```npm test```\n", 1),
+        (f"# Notes\n{EXAMPLE}```sh\nnpm test\n{NOTES[0]}\nold\n{NOTES[1]}\n", 1),
+        (f"\ufeff{NOTES[0]}\nold\n{NOTES[1]}\n# mine\n", 0),
+        (f"\ufeff{NOTES[0]}\nold\n{NOTES[1]}\n", 0),
+    ],
+)
+def test_memory_block_behind_an_unclosed_fence_or_a_bom_is_found(capsys, dirs, text, kept):
+    project, _ = dirs
+    path = project / "GEMINI.md"
+    path.write_text(text, encoding="utf-8")
+    counts = []
+    for flags in ((), (), ("--remove",)):
+        assert install(capsys, "gemini", *flags)[0] == 0
+        counts.append(path.read_text(encoding="utf-8").count(NOTES[0]) if path.exists() else 0)
+    assert counts == [kept + 1, kept + 1, kept]
+    assert (path.read_text(encoding="utf-8") if path.exists() else "").count(EXAMPLE) == text.count(EXAMPLE)
+
+
 @pytest.mark.parametrize(
     "agent,rel,head",
     [
@@ -957,7 +1078,7 @@ def test_dry_run_writes_nothing(capsys, dirs):
     assert "+++ b/.mcp.json" in out
     assert [line for line in out if ": would " in line or line.startswith("Dry run:")] == [
         "claude: would write .mcp.json",
-        "claude: would write .claude/skills/selfgraph/SKILL.md",
+        *[f"claude: would write {f}" for f in SKILL_FILES],
         "gemini: would write .gemini/settings.json",
         "gemini: would write GEMINI.md",
         "Dry run: nothing was written.",
@@ -977,7 +1098,12 @@ def test_detects_agents_by_config_folder(capsys, dirs):
         folder.mkdir(parents=True)
     out = install(capsys, "--dry-run")[1]
     assert "+++ b/.vscode/mcp.json" in out
-    assert [line.split(":")[0] for line in out if ": would " in line] == ["claude", "claude", "vscode", "vscode"]
+    assert [line.split(":")[0] for line in out if ": would " in line] == [
+        "claude",
+        *["claude"] * len(SKILL_FILES),
+        "vscode",
+        "vscode",
+    ]
     assert [line for line in install(capsys, "--dry-run", "--global")[1] if ": would " in line] == [
         "gemini: would write ~/.gemini/settings.json",
         "gemini: would write ~/.gemini/GEMINI.md",
@@ -1239,3 +1365,39 @@ def test_toml_merge_keeps_arrays_of_tables_after_the_selfgraph_table():
     assert _install._merge_toml(merged, None, "c.toml") == "\n" + arrays
     only = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\n\n[[skills.config]]\npath = "/a"\n'
     assert _install._merge_toml(only, None, "c.toml") == '\n[[skills.config]]\npath = "/a"\n'
+
+
+DENIED = "permission denied; make it and its folder writable and try again"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions")
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_install_writes_nothing_when_a_config_file_is_read_only(capsys, dirs, flags):
+    project, _ = dirs
+    config = project / ".vscode/mcp.json"
+    config.parent.mkdir()
+    config.write_text("{}\n")
+    config.chmod(0o444)
+    try:
+        code, _, err = install(capsys, "claude", "vscode", "--namespace", "zz", *flags)
+    finally:
+        config.chmod(0o644)
+    assert code == 2 and err[0] == f"error[invalid_argument]: cannot write '.vscode/mcp.json': {DENIED}"
+    assert [p.name for p in project.iterdir()] == [".vscode"]
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_install_writes_nothing_when_a_skill_folder_without_a_record_is_read_only(capsys, dirs):
+    project, _ = dirs
+    folder = project / ".claude/skills/selfgraph"
+    assert install(capsys, "claude")[0] == 0
+    (folder / ".selfgraph-install.json").unlink()
+    before = snapshot(project)
+    folder.chmod(0o555)
+    try:
+        code, _, err = install(capsys, "claude", "--namespace", "zz")
+    finally:
+        folder.chmod(0o755)
+    record = ".claude/skills/selfgraph/.selfgraph-install.json"
+    assert code == 2 and err[0] == f"error[invalid_argument]: cannot write '{record}': {DENIED}"
+    assert snapshot(project) == before

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 
 import { buildLlmClient, ExtractionError, LLMConfig, SelfGraph, SetupError, ValidationError } from "../src/index.js";
-import type { GraphStore } from "../src/protocols.js";
+import { stubStore } from "./helpers.js";
 
 const missing = vi.hoisted(() => ({ name: "ai" }));
 vi.mock("node:module", async (importOriginal) => {
@@ -41,7 +41,7 @@ it("rejects an unknown provider when the config is parsed", () => {
 it.each(["ai", "provider"])("reports missing %s as setup failure before the client or graph can run", (name) => {
   missing.name = name;
   const config = { provider: "custom", model: "m", base_url: "http://localhost:1" };
-  for (const construct of [() => buildLlmClient(config), () => new SelfGraph({} as GraphStore, { llm: config })]) {
+  for (const construct of [() => buildLlmClient(config), () => new SelfGraph(stubStore({}), { llm: config })]) {
     expect(construct).toThrow(SetupError);
     try {
       construct();

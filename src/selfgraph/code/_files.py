@@ -9,7 +9,7 @@ from typing import Any
 
 from .._ops import _require_int
 from ..errors import ValidationError, mask_uri
-from ..ids import type_name
+from ..ids import normalize_source_text, type_name
 from ..models import CodeLimits, CodeNotice, CodeSkip, check_options
 from ._ignore import Rule, ignored, parse_rules
 from ._languages import DATA, language_for
@@ -388,7 +388,7 @@ def walk(
                 _skip(out, source_id, "binary", "binary file")
                 continue
             try:
-                text = data.decode("utf-8")
+                text = normalize_source_text(data.decode("utf-8"))
             except UnicodeDecodeError:
                 _skip(out, source_id, "not_utf8", "the file is not valid UTF-8 text")
                 continue

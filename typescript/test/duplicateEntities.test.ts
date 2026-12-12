@@ -165,6 +165,32 @@ function suite(spec: StoreSpec) {
     expect(await groups(g, { threshold: 0.5, type: "project" })).toEqual([]);
   });
 
+  it("keeps names ending in different capitals apart", async () => {
+    const g = open({ resolver: "exact" });
+    const teams: EntityInput[] = [
+      ..."ABCDE".split("").map((c) => ({ type: "Team", name: `Team${c}` })),
+      { type: "Team", name: "Team B" },
+      { type: "Team", name: "Server 1" },
+      { type: "Team", name: "Server 2" },
+      { type: "Team", name: "Lovelace" },
+      { type: "Team", name: "Lovelase" },
+      { type: "Team", name: "Widget" },
+      { type: "Team", name: "Widgets" },
+      { id: "team:acme-dot", type: "Team", name: "Acme Corp." },
+      { type: "Team", name: "Acme Corp" },
+      { id: "team:initech-caps", type: "Team", name: "INITECH" },
+      { type: "Team", name: "Initech" },
+    ];
+    await g.insert.facts({ entities: teams });
+    expect(await groups(g)).toEqual([
+      [["team:acme-corp", "team:acme-dot"], "similarity", 1],
+      [["team:widget", "team:widgets"], "similarity", 0.9714],
+      [["team:team-b", "team:teamb"], "similarity", 0.9667],
+      [["team:initech", "team:initech-caps"], "alias", 0.95],
+      [["team:lovelace", "team:lovelase"], "similarity", 0.95],
+    ]);
+  });
+
   it("refuses a similarity pass over max_comparisons", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts(FACTS, { placeholders: true });

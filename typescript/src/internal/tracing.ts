@@ -9,7 +9,7 @@ import type {
   SearchResult,
   SyncResult,
 } from "../models.js";
-import { isMissing } from "./optional.js";
+import { isMissing, runtimeImport } from "./optional.js";
 
 type Api = typeof import("@opentelemetry/api");
 
@@ -23,7 +23,7 @@ let loading: Promise<Api | null> | null = null;
  * @return (Api | null): the @opentelemetry/api module, or null when the optional peer is absent.
  */
 function api(): Promise<Api | null> {
-  loading ??= import(/* webpackIgnore: true */ /* @vite-ignore */ "@opentelemetry/api").then(
+  loading ??= runtimeImport<Api>("@opentelemetry/api").then(
     (mod: Api) => mod,
     (exc: unknown) => {
       if (!isMissing(exc, "@opentelemetry/api")) {
@@ -67,6 +67,21 @@ export async function traced<T>(
       span.end();
     }
   });
+}
+
+/** Flush the spans a batching tracer provider still holds before the process exits, waiting at most two seconds. */
+export async function flushSpans(): Promise<void> {
+  const otel = await loading?.catch(() => null);
+  if (!otel) return;
+  const proxy = otel.trace.getTracerProvider() as { getDelegate?: () => unknown };
+  const provider = (proxy.getDelegate?.() ?? proxy) as { forceFlush?: () => Promise<void> };
+  if (typeof provider.forceFlush !== "function") return;
+  let timer: NodeJS.Timeout | undefined;
+  const capped = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, 2000);
+  });
+  await Promise.race([provider.forceFlush().catch(() => undefined), capped]);
+  clearTimeout(timer);
 }
 
 /**

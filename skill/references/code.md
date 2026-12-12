@@ -19,7 +19,14 @@ directory, including symlink and `.git` pointer escapes. SDK and CLI file URLs r
 roots never fetch; `--watch` requires local roots. Walk it with `neighbors` and `find_path`. For the impact of
 a change, `graph.code.impact(id)` follows `CALLS` and `CONSTRUCTS` inward to a fixpoint, past the 4 hop cap
 (`direction="out"` for callees, `types`, `max_depth`, `limit` 500, `as_of`, `known_at`); `reached` lists
-`{entity, distance, via}` nearest first, then by id. CLI `selfgraph code impact ID [--out] [--depth N]`. See `docs/code.md`.
+`{entity, distance, via}` nearest first, then by id. `graph.code.change_impact(diff_or_ranges)` starts from every
+declaration a unified diff or `{path: [[start, end]]}` touches and adds `changed`, `deleted`, and `notices`.
+CLI `selfgraph code impact ID [--out] [--depth N]`, or `--diff main...HEAD` / `--since REF`. An index run in a git
+work tree with no uncommitted changes records its HEAD commit as source `git-commit:<sha>`; `at_commit=SHA` on
+`code.impact`, `neighbors`, and `retrieve` (CLI `--at-commit`) reads the graph as indexed at that commit or its
+nearest indexed ancestor. See `docs/code.md`.
+`graph.code.commits(roots, revisions=, pull_request=)` records each commit as source `commit:<sha>` with `CHANGES` to
+the files and declarations it touched (CLI `selfgraph code commits [DIR...]`).
 
 Recognized literal model declarations also produce `Table` entities and `MAPS`, `READS`, `WRITES` relations.
 Table access uses exact convention names and resolved receivers; see `docs/code.md` for supported conventions.

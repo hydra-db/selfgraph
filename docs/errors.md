@@ -88,6 +88,8 @@ also raises `invalid_argument` with `field="roots"`, before any fetch.
 
 The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.
 
+Every public method of the graph and its resources that takes arguments raises it for an option it does not take, so a misspelled keyword argument in Python is this error rather than a bare `TypeError`. The message names the method as TypeScript does, such as `unknown option 'kind' for search` or `unknown option 'as_of' for entities.get`.
+
 #### `credential_in_project`
 
 Keep raw credentials out of project files. Reference the LLM key with --llm-api-key-env NAME, or use --global for a private user config.
@@ -269,6 +271,13 @@ preference. Create it again only when the facts say it holds again.
 
 The merge was already reverted. There is nothing left to undo.
 
+#### `merge_order`
+
+A later merge moved what this merge wrote. Unmerge the later merge named in the
+message first, then this one.
+
+See [merge records and unmerge](resolution.md#merge-records-and-unmerge).
+
 #### `invalid_cursor`
 
 The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.
@@ -386,9 +395,15 @@ Another process has the embedded database open. Stop the process holding that da
 
 #### `store_migration_required`
 
-An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now SQLite. Run `selfgraph migrate` to copy the graph into SQLite with its history, or set the store to `kuzu` to keep using that file. Do not delete the Kuzu file.
+An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now HydraDB. Run `selfgraph migrate` to copy the graph into HydraDB with its history, or set the store to `kuzu` to keep using that file. Do not delete the Kuzu file.
 
-No store is set, this project's default SQLite file does not exist, and its default Kuzu file does. SelfGraph refuses to start an empty SQLite graph beside it ([switching from Kuzu](backends.md#switching-from-kuzu)).
+No store is set, this project has no default SQLite file and has not been migrated, and its default Kuzu file exists, or with none `~/.selfgraph/default.kuzu` exists and the project has no local node folder yet. In the shared-file case the message also names `--store hydradb` to start this project empty. SelfGraph refuses to start an empty HydraDB graph beside it ([switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite)).
+
+#### `store_not_started`
+
+No HydraDB node is running for this project, or another project's node holds its port. Stop the node the message names, if any, then run the start command in the message, or set `start_local` (`--start-local`, `SELFGRAPH_START_LOCAL=1`) so SelfGraph starts the node with HydraDB's `graph-node` or Docker from PATH, then reconnect. Do not switch the store to `sqlite` unless the user asks.
+
+No store is set (or the store is `hydradb` with no URI) and nothing answers on this project's local node port. Without `start_local` SelfGraph only looks for the node; with it, SelfGraph found neither `graph-node` nor `docker` on PATH, `docker run` failed (the message holds Docker's error), or the node it started did not answer within 60 seconds. Two projects can map to the same port: when the node on the port rejects this project's token, the message says another node or Bolt service holds the port and names the container SelfGraph would have started there. The message holds the Docker command that starts the node with this project's data and token ([the local node](backends.md#the-local-hydradb-node)). `readiness` reports it as unreachable with this message.
 
 #### `store_auth_failed`
 
@@ -480,6 +495,7 @@ message names the variable its provider package reads, such as
 | Situation | Message |
 |-----------|---------|
 | Using a closed graph | `StoreError: this SelfGraph is closed; create a new SelfGraph to keep using the store` |
+| A write still running 30 seconds after `close()` started | `StoreError: this SelfGraph was closed while a write was running and the write did not finish; run it again on a new SelfGraph` |
 | Passing a closed store to a new graph (closing a graph closes its store) | `StoreError: this store is closed; create a new store for each SelfGraph` |
 
 ### Wording by surface
@@ -686,15 +702,21 @@ still extracted.
 
 #### `source_skipped`
 
-`sync` skipped a directory or file that cannot be read, or a file that is not
-valid UTF-8 or holds a NUL character, and left its sources as they are. Fix its
-permissions or save the file as UTF-8 text, or narrow `--glob` to leave a file
-out.
+`sync` skipped a directory or file that cannot be read, a file that is not
+valid UTF-8 or holds a NUL character, or a directory or file whose name is not
+valid UTF-8 or holds a control character, and left its sources as they are. Fix
+its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob`
+to leave a file out.
 
 A directory that cannot be read is skipped with every file under it, and
 `--remove-missing` retires nothing in that run. So is a synced folder that a
 git or `.selfgraphignore` rule above it ignores, or whose files those rules all
 exclude; stop ignoring it, or sync a folder git does not ignore.
+
+A name that is not valid UTF-8 or holds a control character, such as a line
+break, cannot be a source id. The warning shows it with each undecodable byte as
+U+FFFD and each control character escaped, as in `notes/new\nline.md`, and the
+rest of the folder still syncs.
 
 The MCP `sync_folder` tool also skips a linked file that leads outside the
 server's working directory.
@@ -706,6 +728,31 @@ server's working directory.
 the failure. Sync again once the cause is fixed.
 
 The source gets the status `failed`, and the sources after it still run.
+
+#### `folder_conflict`
+
+`remove_missing` retired nothing, because the folder's sources were synced from
+another directory with the same name that still exists, and two folders with the
+same name share their source ids. Sync one of them into its own namespace, or
+rename it. If you copied the folder rather than moved it, delete or rename the
+old copy first.
+
+The message names the folder, the directory its sources were synced from, and
+the directory this sync read. Only `insert.sync` calls that pass `path`, such as
+[`selfgraph sync`](cli.md#sync) and the MCP `sync_folder` tool, check this.
+
+#### `extraction_settings_changed`
+
+`insert.sync` extracted sources whose text had not changed again, because they
+were last extracted with other extraction settings, and what the new extraction
+no longer yields was retired. Sync a graph with the same settings everywhere:
+pin `extraction` on every host, to `regex` when Python and TypeScript share it,
+since spaCy runs only in Python. After a change you made on purpose, this shows
+once.
+
+One warning covers the whole sync. The message counts the sources and names the
+tier this sync runs, and the tier they were last extracted with when it was
+`regex`, `spacy`, or `custom` under the same chunking.
 
 #### `grammar_missing`
 
@@ -726,6 +773,17 @@ change the mode of a file that already exists. Install checks the selfgraph
 entry as it writes it, so a credential kept from an earlier install also gives
 the warning. On Windows, file modes do not apply and install gives no such
 warning.
+
+#### `redacted`
+
+Text that looked like a secret, or a `<private>` block, was masked before it
+was stored or sent to the LLM. The message counts the masks; the values are not
+kept anywhere. If a masked span was not secret, ask the user whether to insert
+that text with `redact` off.
+
+`insert.text`, `insert.sync`, and `insert.facts` give it once per insert, with
+the count of secrets and private blocks masked in the text and in relation
+evidence quotes. See [Redacting secrets](inserting.md#redacting-secrets).
 
 ## Warnings and logging
 

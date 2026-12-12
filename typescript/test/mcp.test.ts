@@ -1,14 +1,7 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { HINTS, WARNING_HINTS } from "../src/errors.js";
-import {
-  buildGraph,
-  DEFAULT_SETTINGS,
-  type GraphSettings,
-  type GraphStore,
-  SelfGraph,
-  toNeo4jOntology,
-} from "../src/index.js";
+import { buildGraph, DEFAULT_SETTINGS, type GraphSettings, SelfGraph, toNeo4jOntology } from "../src/index.js";
 import {
   boundedInsert,
   buildServer,
@@ -22,7 +15,7 @@ import {
 } from "../src/mcp.js";
 import { DEFAULT_PAGE_LIMIT } from "../src/resources/common.js";
 import { checkSettings } from "../src/runtime.js";
-import { A_KNOWS_B, ANN_AT_ACME, errorLinks, SINGLE_EMPLOYER, tempKuzu, uniqueNs } from "./helpers.js";
+import { A_KNOWS_B, ANN_AT_ACME, errorLinks, SINGLE_EMPLOYER, stubStore, tempKuzu, uniqueNs } from "./helpers.js";
 
 const BYPASSES = [
   "WITH 1 AS x insert (m:X) RETURN 1",
@@ -230,7 +223,7 @@ it("retrieve sends context and seed ids, and the subgraph only on request", asyn
     subgraph: { relations: { id: string }[] };
     context_records: unknown[];
   }>("retrieve", { ...args, include_subgraph: true });
-  expect(Object.keys(lean)).toEqual(["reason", "query", "strategy", "seeds", "context", "tiers", "hubs"]);
+  expect(Object.keys(lean)).toEqual(["reason", "query", "strategy", "seeds", "context", "tiers", "hubs", "conflicts"]);
   const { subgraph: _subgraph, context_records: _records, ...rest } = full;
   expect(lean).toEqual({ ...rest, seeds: full.seeds.map(({ id, score }) => ({ id, score })) });
   expect(full.subgraph.relations.map((r) => r.id)).toEqual(["relation:ab"]);
@@ -360,12 +353,12 @@ describe("MCP run_cypher guard", () => {
 
 it("enforces raw Cypher limits before store dispatch", async () => {
   const result = { columns: [], rows: [], counters: {}, warnings: [] };
-  const store = {
+  const store = stubStore({
     initialize: vi.fn().mockResolvedValue(undefined),
     getNode: vi.fn().mockResolvedValue(null),
     runCypher: vi.fn().mockResolvedValue(result),
-  };
-  const graph = new SelfGraph(store as unknown as GraphStore);
+  });
+  const graph = new SelfGraph(store);
   const prefix = "RETURN 1 // ";
   const exactBytes = prefix + "é".repeat((65_536 - prefix.length) / 2);
   for (const [query, limit] of [

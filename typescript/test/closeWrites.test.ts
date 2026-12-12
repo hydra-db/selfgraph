@@ -1,0 +1,158 @@
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { type GraphPrimitives, type LLMClient, SelfGraph, SQLiteStore } from "../src/index.js";
+import { tempDir } from "./helpers.js";
+
+const sqlite = process.getBuiltinModule?.("node:sqlite");
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/**
+ * Build a graph whose every write waits inside its open transaction until the returned gate opens.
+ *
+ * @return ({ g: SelfGraph; entered: Promise<void>; open: () => void }): the graph, a promise kept once a write is inside, and the gate.
+ */
+async function gated(): Promise<{ g: SelfGraph; entered: Promise<void>; open: () => void }> {
+  const store = new SQLiteStore(":memory:");
+  const g = new SelfGraph(store);
+  await g.initialize();
+  let inside!: () => void;
+  let open!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    inside = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const transaction = store.transaction.bind(store);
+  store.transaction = <T>(fn: (tx: GraphPrimitives) => Promise<T>) =>
+    transaction(async (tx) => {
+      inside();
+      await gate;
+      return fn(tx);
+    });
+  return { g, entered, open };
+}
+
+it.skipIf(sqlite === undefined)("close waits for a running write", async () => {
+  const { g, entered, open } = await gated();
+  const write = g.entities.create("Ann", "Person");
+  await entered;
+  let closed = false;
+  const closing = g.close().then(() => {
+    closed = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(closed).toBe(false);
+  open();
+  await closing;
+  expect((await write).name).toBe("Ann");
+});
+
+it.skipIf(sqlite === undefined)("close past the wait fails the write as graph_closed", async () => {
+  const { g, entered, open } = await gated();
+  const write = g.entities.create("Ann", "Person");
+  const outcome = write.catch((exc: unknown) => exc);
+  await entered;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const closing = g.close();
+  await vi.advanceTimersByTimeAsync(30_000);
+  await closing;
+  open();
+  expect(await outcome).toMatchObject({
+    code: "graph_closed",
+    message:
+      "this SelfGraph was closed while a write was running and the write did not finish; " +
+      "run it again on a new SelfGraph",
+  });
+});
+
+/**
+ * A gate that holds callers until it opens.
+ *
+ * @return ({ hold: () => Promise<void>; entered: Promise<void>; open: () => void }): waits at the gate, a promise kept once something waits, and the gate.
+ */
+function gate(): { hold: () => Promise<void>; entered: Promise<void>; open: () => void } {
+  let inside!: () => void;
+  let open!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    inside = resolve;
+  });
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return {
+    hold: () => {
+      inside();
+      return opened;
+    },
+    entered,
+    open,
+  };
+}
+
+/**
+ * Close g while write is held, check close waits, then open the gate.
+ *
+ * @param g (SelfGraph): the graph to close.
+ * @param write (Promise<T>): the running write.
+ * @param held (ReturnType<typeof gate>): the gate holding the write.
+ * @return (T): the write's result.
+ */
+async function closeWhileHeld<T>(g: SelfGraph, write: Promise<T>, held: ReturnType<typeof gate>): Promise<T> {
+  const outcome = write.catch((exc: unknown) => exc);
+  await held.entered;
+  let closed = false;
+  const closing = g.close().then(() => {
+    closed = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(closed).toBe(false);
+  held.open();
+  await closing;
+  return (await outcome) as T;
+}
+
+it.skipIf(sqlite === undefined)("close waits for first-use initialize", async () => {
+  const store = new SQLiteStore(":memory:");
+  const g = new SelfGraph(store);
+  const held = gate();
+  const initialize = store.initialize.bind(store);
+  store.initialize = async () => {
+    await held.hold();
+    await initialize();
+  };
+  expect(await closeWhileHeld(g, g.entities.create("Ann", "Person"), held)).toMatchObject({
+    code: "graph_closed",
+    message: "this SelfGraph is closed; create a new SelfGraph to keep using the store",
+  });
+});
+
+it.skipIf(sqlite === undefined)("close waits for a text insert still extracting", async () => {
+  const path = join(tempDir("close-extract-"), "g.sqlite");
+  const held = gate();
+  const llm: LLMClient = {
+    async generate({ output }) {
+      await held.hold();
+      const fields = (output as unknown as { shape: Record<string, unknown> }).shape;
+      const reply =
+        "entities" in fields
+          ? { entities: [{ type: "Person", name: "Ann", aliases: [] }] }
+          : "relations" in fields
+            ? { relations: [] }
+            : "preferences" in fields
+              ? { preferences: [] }
+              : { decisions: [] };
+      return reply as never;
+    },
+  };
+  const g = new SelfGraph(new SQLiteStore(path), { llm, extraction: "llm" });
+  await g.initialize();
+  const result = await closeWhileHeld(g, g.insert.text("Ann is here."), held);
+  expect(result.entities.map((e) => e.name)).toEqual(["Ann"]);
+  const again = new SelfGraph(new SQLiteStore(path));
+  expect((await again.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
+  await again.close();
+});

@@ -155,6 +155,61 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("covers terms held only in passage text", async () => {
+    const g = open();
+    const none = { entities: [], relations: [] };
+    await g.insert.text("Backups run nightly at 02:00 UTC.", { source_id: "ops", facts: none });
+    const report = await g.checkAnswerable("When do backups run?");
+    expect([report.verdict, report.missing]).toEqual(["answerable", []]);
+    expect(report.terms.map((t) => [t.term, t.status])).toEqual([
+      ["backups", "passage"],
+      ["run", "passage"],
+    ]);
+    expect(report.terms[0]!.matches).toEqual(report.terms[1]!.matches);
+    expect(report.terms[0]!.matches).not.toEqual([]);
+    expect((await g.retrieve("When do backups run?")).context).toContain("SOURCE | Backups run nightly");
+    const partial = await g.checkAnswerable("When do backups fail?");
+    expect([partial.verdict, partial.missing]).toEqual(["partial", ["fail"]]);
+    expect((await g.checkAnswerable("x", { terms: ["backup run"] })).verdict).toBe("answerable");
+    expect((await g.checkAnswerable("x", { terms: ["back"] })).missing).toEqual(["back"]);
+    await g.insert.text("The Zürich office signs reports.", { source_id: "hr", facts: none });
+    expect((await g.checkAnswerable("Where is the Zurich office?")).verdict).toBe("answerable");
+    const spread = await g.checkAnswerable("Who signs the backup reports?");
+    expect([spread.verdict, spread.connected, spread.missing]).toEqual(["uncertain", false, []]);
+    await g.insert.text("Restores are tested weekly.", { source_id: "ops", facts: none, replace_source: true });
+    expect((await g.checkAnswerable("When do backups run?")).verdict).toBe("not_answerable");
+    expect((await g.checkAnswerable("When are restores tested?")).verdict).toBe("answerable");
+  });
+
+  it("quotes a passage only when it names a matched entity", async () => {
+    const g = open();
+    for (const [text, a, type, b] of [
+      ["Tim lives in Paris.", "Tim", "LIVES_IN", "Paris"],
+      ["Smith works at Acme.", "Smith", "WORKS_AT", "Acme"],
+    ] as const) {
+      const entities = [
+        { type: "Person", name: a },
+        { type: "Place", name: b },
+      ];
+      const relation = { from_entity: `person:${a.toLowerCase()}`, type, to_entity: `place:${b.toLowerCase()}` };
+      await g.insert.text(text, { source_id: a, facts: { entities, relations: [relation] } });
+    }
+    const smith = await g.checkAnswerable("Where does Smith live?");
+    expect([smith.verdict, smith.missing]).toEqual(["partial", ["live"]]);
+    const tim = await g.checkAnswerable("Who does Tim work for?");
+    expect([tim.verdict, tim.missing]).toEqual(["partial", ["work"]]);
+    expect((await g.checkAnswerable("Where does Smith work?")).verdict).toBe("answerable");
+    await g.insert.text("Smith lives in Rome.", { source_id: "rome", facts: { entities: [], relations: [] } });
+    const rome = await g.checkAnswerable("Where does Smith live?");
+    expect([rome.verdict, rome.terms.map((t) => [t.term, t.status])]).toEqual([
+      "answerable",
+      [
+        ["smith", "entity"],
+        ["live", "passage"],
+      ],
+    ]);
+  });
+
   it("matches names on whole tokens and relation terms near the named entities", () => {
     const entities = [
       entity("person:joanne", "Joanne Smith", "Person"),
@@ -390,7 +445,9 @@ function suite(spec: StoreSpec): void {
       const result = await g.insert.facts({ relations: [worksAt("person:ann", "company:globex", 2025)] });
       expect(result.warnings.map((w) => w.code)).toEqual(["certified_kept"]);
       expect((await g.relations.get(old.id))!.is_current).toBe(true);
-      expect((await g.retrieve("Ann")).context).toContain("GRAPH [certified] | Ann -[WORKS_AT]-> Acme");
+      const context = (await g.retrieve("Ann")).context;
+      expect(context).toContain("GRAPH [certified] [conflict] | Ann -[WORKS_AT]-> Acme");
+      expect(context).toContain("GRAPH [conflict] | Ann -[WORKS_AT]-> Globex");
       const bumped =
         action === "uncertify"
           ? await g.relations.uncertify(old.id)
@@ -404,6 +461,7 @@ function suite(spec: StoreSpec): void {
         newer.event_time,
       ]);
       expect((await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.id)).toEqual([newer.id]);
+      expect((await g.retrieve("Ann")).context).not.toContain("[conflict]");
       await expect(g.relations.certify(old.id, { by: " " })).rejects.toThrow("certified_by must be a non-empty string");
       await expect(g.relations.certify("relation:missing", { by: "hr" })).rejects.toThrow("does not exist");
     }

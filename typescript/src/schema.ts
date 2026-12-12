@@ -444,6 +444,21 @@ export function canonicalRelationType(rtype: string, schema: ParsedSchema | null
 }
 
 /**
+ * The normalized stored relation types a type filter matches: its schema type and aliases, else itself.
+ *
+ * @param rtype (string): the relation type.
+ * @param schema (ParsedSchema | null): the active schema.
+ * @return (Set<string>): the normalized types.
+ */
+export function relationTypeForms(rtype: string, schema: ParsedSchema | null): Set<string> {
+  const given = normalizeRelType(rtype);
+  const index = schema === null ? new Map<string, ParsedRelationType>() : relationIndex(schema);
+  const matched = index.get(given);
+  if (matched === undefined) return new Set([given]);
+  return new Set([...index].filter(([, rel]) => rel === matched).map(([form]) => form));
+}
+
+/**
  * Rename entity and relation types written as schema aliases to the schema names and follow the moved ids.
  *
  * @param facts (ParsedExtraction): the facts.

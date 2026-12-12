@@ -1,6 +1,6 @@
 import { ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
-import { isMissing } from "./internal/optional.js";
+import { isMissing, runtimeImport } from "./internal/optional.js";
 import { cpLen, PY_WS_CLASS, pyRepr, pyStrip } from "./internal/py.js";
 import { requireInt } from "./validate.js";
 
@@ -47,7 +47,7 @@ export interface Tokenizer {
  */
 export async function loadTokenizer(): Promise<Tokenizer> {
   if (encoder === undefined) {
-    loading ??= import(/* webpackIgnore: true */ /* @vite-ignore */ "js-tiktoken").then(
+    loading ??= runtimeImport<{ getEncoding(name: string): Encoder }>("js-tiktoken").then(
       (mod: { getEncoding(name: string): Encoder }) => {
         encoder = mod.getEncoding("cl100k_base");
       },

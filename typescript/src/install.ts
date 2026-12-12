@@ -1,7 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   lstatSync,
@@ -21,7 +24,8 @@ import { fileURLToPath } from "node:url";
 import { peerDependencies } from "../package.json";
 import { maskUri, redactUris, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
-import { isPlainObject, pyRepr } from "./internal/py.js";
+import { moduleUrl } from "./internal/optional.js";
+import { isPlainObject, pyRepr, shellQuote } from "./internal/py.js";
 import { llmPackages } from "./llm/index.js";
 import {
   buildLlm,
@@ -39,6 +43,7 @@ const SKILL = ".claude/skills/selfgraph/SKILL.md";
 const MEMORY = "references/memory.md";
 const READ_ONLY_MEMORY = "references/memory-read-only.md";
 const WRITE_MEMORY = "references/memory-write.md";
+const RECORD = ".selfgraph-install.json";
 const PACKAGE = "@hydradb/selfgraph";
 const SECRETS = ["auth", "llm_api_key"];
 const CONNECTION_ENV = ["SELFGRAPH_URI", "SELFGRAPH_AUTH", "SELFGRAPH_DATABASE"];
@@ -47,12 +52,11 @@ const BARE_KEY = /[A-Za-z0-9_-]+/y;
 const HOOKS = ["post-commit", "post-merge", "post-checkout"];
 const HOOK_START = "# >>> selfgraph code hook >>>";
 const HOOK_END = "# <<< selfgraph code hook <<<";
-const HOOK_BLOCK = /^# >>> selfgraph code hook >>>\r?\n[\s\S]*?^# <<< selfgraph code hook <<<(?:\r?\n)?/m;
 const SH_SHELLS = new Set(["sh", "bash", "dash", "ash", "ksh", "zsh"]);
 const HOOK_EXEC = /^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S/m;
 const NOTES_START = "<!-- >>> selfgraph memory >>> -->";
 const NOTES_END = "<!-- <<< selfgraph memory <<< -->";
-const NOTES_BLOCK = /^<!-- >>> selfgraph memory >>> -->\r?\n[\s\S]*?^<!-- <<< selfgraph memory <<< -->(?:\r?\n)?/m;
+const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
 const MDC_HEAD = "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n";
 
 type Scope = "project" | "user";
@@ -144,6 +148,7 @@ export type Change = {
   files?: Record<string, string>;
   private?: boolean;
   secret?: boolean;
+  kept?: string[];
 };
 
 /**
@@ -228,7 +233,7 @@ function skillFiles(): Record<string, string> {
             : [[`${prefix}${entry.name}`, readFileSync(path, "utf8")]];
         }),
     );
-  const root = dirname(dirname(fileURLToPath(import.meta.url)));
+  const root = dirname(dirname(fileURLToPath(moduleUrl(import.meta.url))));
   for (const path of [join(root, "skill"), join(root, "..", "skill")]) {
     try {
       readFileSync(join(path, "SKILL.md"));
@@ -255,6 +260,48 @@ function installedSkill(memory: string = MEMORY): Record<string, string> {
     ),
   );
   return { ...files, "SKILL.md": all["typescript/SKILL.md"]!, [MEMORY]: all[memory]! };
+}
+
+/** Hash a file. @param path (string): the file. @return (string): the sha256 of its bytes, line endings as LF. */
+function digest(path: string): string {
+  return createHash("sha256").update(readFileSync(path, "utf8").replaceAll("\r\n", "\n")).digest("hex");
+}
+
+/**
+ * Tell whether a skill file on disk differs from the packaged text, ignoring CRLF line endings.
+ *
+ * @param path (string): the file.
+ * @param text (string): the packaged text.
+ * @param shown (string): the file as shown to the user.
+ * @return (boolean): true when the file is missing or its text differs.
+ */
+function differs(path: string, text: string, shown: string): boolean {
+  const old = read(path, shown);
+  return old === null || old.replaceAll("\r\n", "\n") !== text;
+}
+
+/**
+ * List the skill files changed since install last wrote them, which a rerun keeps unless forced.
+ *
+ * @param folder (string): the skill folder.
+ * @param shown (string): the skill as shown to the user.
+ * @param files (Record<string, string>): the skill files install would write.
+ * @param force (boolean): overwrite edited files.
+ * @return (string[]): the files to keep, relative to the folder.
+ */
+function editedSkill(folder: string, shown: string, files: Record<string, string>, force: boolean): string[] {
+  if (force || !existsSync(join(folder, RECORD))) return [];
+  let record: unknown = {};
+  try {
+    record = JSON.parse(read(join(folder, RECORD), shown) ?? "{}");
+  } catch {}
+  const recorded = isPlainObject(record) ? record : {};
+  return Object.entries(files)
+    .filter(([rel, text]) => {
+      const path = join(folder, rel);
+      return existsSync(path) && differs(path, text, shown) && recorded[rel] !== digest(path);
+    })
+    .map(([rel]) => rel);
 }
 
 /**
@@ -731,7 +778,7 @@ export function mergeToml(text: string | null, entry: ServerEntry | null, shown:
 }
 
 /**
- * Read a config file as it is on disk, newlines included.
+ * Read a config file as it is on disk, newlines included and a leading byte order mark dropped.
  *
  * @param path (string): the file.
  * @param shown (string): the file as shown to the user.
@@ -776,7 +823,7 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
  * Work out every file install would write or remove, reading them all before anything is written.
  *
  * @param names (string[]): the agents named on the command line; none means every detected one.
- * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), and the project and home folders.
+ * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string; force?: boolean }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), the project and home folders, and whether to overwrite skill files edited since install wrote them.
  * @return (Change[]): one change per file, in output order.
  */
 export function planInstall(
@@ -792,6 +839,7 @@ export function planInstall(
     existingOnly?: boolean;
     tools?: string | null;
     readOnly?: boolean;
+    force?: boolean;
   },
 ): Change[] {
   const settings = Object.entries(options.settings);
@@ -843,9 +891,11 @@ export function planInstall(
       const drop = !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink();
       let text: string | null;
       let files: Record<string, string> | undefined;
+      let kept: string[] = [];
       if (rel === notes) {
         const block = options.remove ? null : `${NOTES_START}\n${installedSkill(memory)[MEMORY]}${NOTES_END}\n`;
-        text = mergeBlock(old, block, NOTES_BLOCK, rel.endsWith(".mdc") ? MDC_HEAD : "", drop);
+        const head = rel.endsWith(".mdc") ? MDC_HEAD : "";
+        text = mergeBlock(old, block, [NOTES_START, NOTES_END], head, shown, drop, true);
       } else if (rel !== SKILL) {
         const write = (value: ServerEntry | null) =>
           agent.key === null ? mergeToml(old, value, shown, drop) : merge(old, agent.key!, value, shown, drop);
@@ -872,6 +922,7 @@ export function planInstall(
       } else {
         files = installedSkill(memory);
         text = files["SKILL.md"]!;
+        kept = editedSkill(dirname(path), shown, files, options.force === true);
       }
       const isPrivate = scope === "user" && rel === agent.files[scope];
       if (old !== null || text !== null)
@@ -883,9 +934,13 @@ export function planInstall(
           files,
           private: isPrivate,
           secret: isPrivate && !options.remove && text !== null && holdsSecret(text, agent.key),
+          kept,
           changed:
-            text !== old ||
-            Object.entries(files ?? {}).some(([rel, value]) => read(join(dirname(path), rel), shown) !== value),
+            files && Object.keys(files).length
+              ? Object.entries(files).some(
+                  ([rel, value]) => !kept.includes(rel) && differs(join(dirname(path), rel), value, shown),
+                )
+              : text !== old,
         });
     }
   }
@@ -989,6 +1044,121 @@ function leftEmpty(folder: string, gone: Set<string>): string[] {
 }
 
 /**
+ * The record of what install wrote, as it reads once the writes are done.
+ *
+ * @param folder (string): the skill folder.
+ * @param files (Record<string, string>): every skill file install writes.
+ * @param writes (Array<[string, string]>): the files to write now, with their text.
+ * @param kept (string[]): the edited files left as they are.
+ * @return (string): the record file's content.
+ */
+function skillRecord(
+  folder: string,
+  files: Record<string, string>,
+  writes: Array<[string, string]>,
+  kept: string[],
+): string {
+  const written = new Map(writes);
+  const record = Object.fromEntries(
+    Object.keys(files)
+      .filter((rel) => !kept.includes(rel))
+      .map((rel) => {
+        const text = written.get(rel);
+        if (text === undefined) return [rel, digest(join(folder, rel))];
+        return [rel, createHash("sha256").update(text.replaceAll("\r\n", "\n")).digest("hex")];
+      }),
+  );
+  return `${JSON.stringify(record, null, 2)}\n`;
+}
+
+/**
+ * The skill files a change writes now: those not kept that are missing or differ on disk.
+ *
+ * @param c (Change): the planned change.
+ * @return (Array<[string, string]>): the files relative to the skill folder, with their text.
+ */
+function skillWrites(c: Change): Array<[string, string]> {
+  const kept = c.kept ?? [];
+  return Object.entries(c.files ?? {}).filter(
+    ([rel, text]) => !kept.includes(rel) && differs(join(dirname(c.path), rel), text, c.shown),
+  );
+}
+
+/**
+ * Tell whether this process may write or remove a file, creating its missing folders.
+ *
+ * @param path (string): the file.
+ * @param remove (boolean): the file is removed rather than written.
+ * @return (boolean): true when the write or removal would be allowed.
+ */
+function writable(path: string, remove: boolean): boolean {
+  let target = path;
+  if (remove || !existsSync(path)) {
+    target = dirname(path);
+    while (!existsSync(target) && dirname(target) !== target) target = dirname(target);
+  }
+  try {
+    accessSync(target, target === path ? constants.W_OK : constants.W_OK | constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Refuse, before anything is written, when any file the changes write or remove is not writable.
+ *
+ * @param changes (Change[]): the planned changes.
+ * @return (void): nothing.
+ */
+function checkWritable(changes: Change[]): void {
+  for (const c of changes) {
+    const base = c.shown.slice(0, -"SKILL.md".length);
+    const folder = dirname(c.path);
+    let paths: Array<[string, string]>;
+    if (c.files === undefined) paths = c.changed ? [[c.path, c.shown]] : [];
+    else if (c.text === null) {
+      const gone = c.changed ? [...Object.keys(installedSkill()), RECORD] : [];
+      paths = gone.filter((rel) => existsSync(join(folder, rel))).map((rel) => [join(folder, rel), base + rel]);
+    } else if (!Object.keys(c.files).length) paths = [];
+    else {
+      const writes = skillWrites(c);
+      const record = skillRecord(folder, c.files, writes, c.kept ?? []);
+      const stale = !existsSync(join(folder, RECORD)) || readFileSync(join(folder, RECORD), "utf8") !== record;
+      paths = [...writes.map(([rel]) => rel), ...(stale ? [RECORD] : [])].map((rel) => [join(folder, rel), base + rel]);
+    }
+    for (const [path, shown] of paths) {
+      if (writable(path, c.text === null)) continue;
+      const verb = c.text === null ? "remove" : "write";
+      throw new ValidationError(
+        `cannot ${verb} ${pyRepr(shown)}: permission denied; make it and its folder writable and try again`,
+      );
+    }
+  }
+}
+
+/**
+ * Write the changed skill files, and the record of what install wrote when it is missing or stale.
+ *
+ * @param folder (string): the skill folder.
+ * @param files (Record<string, string>): every skill file install writes.
+ * @param writes (Array<[string, string]>): the files to write now, with their text.
+ * @param kept (string[]): the edited files left as they are.
+ * @return (void): nothing.
+ */
+function writeSkill(folder: string, files: Record<string, string>, writes: Array<[string, string]>, kept: string[]) {
+  const text = skillRecord(folder, files, writes, kept);
+  for (const [rel, body] of writes) {
+    const target = join(folder, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body, "utf8");
+    if (rel.startsWith("scripts/")) chmodSync(target, statSync(target).mode | 0o111);
+  }
+  if (!existsSync(join(folder, RECORD)) || readFileSync(join(folder, RECORD), "utf8") !== text)
+    writeFileSync(join(folder, RECORD), text, "utf8");
+}
+
+/**
  * Write changed files, or print redacted unified diffs for a dry run.
  *
  * @param changes (Change[]): the planned changes.
@@ -996,15 +1166,25 @@ function leftEmpty(folder: string, gone: Set<string>): string[] {
  * @return (string[]): the output lines.
  */
 export function applyChanges(changes: Change[], dryRun: boolean): string[] {
+  checkWritable(changes);
   const lines: string[] = [];
   for (const c of changes) {
     let verb = !c.changed ? "unchanged" : c.text === null ? "removed" : "wrote";
     if (dryRun && c.changed) verb = `would ${c.text === null ? "remove" : "write"}`;
-    lines.push(`${c.agent}: ${verb} ${c.shown}`);
-    if (dryRun && c.changed) lines.push(...diff(c));
+    const base = c.shown.slice(0, -"SKILL.md".length);
+    const kept = c.kept ?? [];
+    const writes = skillWrites(c);
+    const targets = writes.map(([rel, text]) => ({ ...c, path: join(dirname(c.path), rel), shown: base + rel, text }));
+    for (const t of targets.length || kept.length ? targets : [c]) {
+      lines.push(`${c.agent}: ${verb} ${t.shown}`);
+      if (dryRun && c.changed) lines.push(...diff(t));
+    }
+    const keep = dryRun ? "would keep" : "kept";
+    for (const rel of kept)
+      lines.push(`${c.agent}: ${keep} ${base}${rel}, edited since install; pass --force to overwrite it`);
     const skillGone = c.changed && c.files !== undefined && c.text === null;
     if (skillGone) {
-      const gone = new Set(Object.keys(installedSkill()).map((rel) => join(dirname(c.path), rel)));
+      const gone = new Set([...Object.keys(installedSkill()), RECORD].map((rel) => join(dirname(c.path), rel)));
       const folders = leftEmpty(dirname(c.path), gone);
       const skills = dirname(dirname(c.path));
       if (
@@ -1025,14 +1205,9 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
         lines.push(`${c.agent}: ${verb} ${name}/`);
       }
     }
-    if (dryRun || !c.changed || skillGone) continue;
-    if (c.files !== undefined)
-      for (const [rel, text] of Object.entries(c.files)) {
-        const target = join(dirname(c.path), rel);
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, text, "utf8");
-        if (rel.startsWith("scripts/")) chmodSync(target, statSync(target).mode | 0o111);
-      }
+    if (dryRun || (c.files !== undefined && c.text === null)) continue;
+    if (c.files !== undefined && Object.keys(c.files).length) writeSkill(dirname(c.path), c.files, writes, kept);
+    else if (!c.changed) continue;
     else if (c.text === null) unlinkSync(c.path);
     else {
       mkdirSync(dirname(c.path), { recursive: true });
@@ -1048,9 +1223,6 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
   return lines;
 }
 
-const shellQuote = (part: string): string =>
-  !part ? "''" : /[^\w@%+=:,./-]/.test(part) ? `'${part.replaceAll("'", `'"'"'`)}'` : part;
-
 /**
  * The marked lines a git hook runs to index the code again in the background, never failing the git command.
  *
@@ -1058,6 +1230,7 @@ const shellQuote = (part: string): string =>
  * @param settings (Record<string, string>): the settings given as flags, passed on as the same flags.
  * @param directories (string[]): the roots to index; none means the current folder.
  * @param prefix (string): the folder install ran in, relative to the working tree root, or empty for the root.
+ * @param commits (boolean): also record the roots' commits with code commits once the index is done.
  * @return (string): the block, from its start marker to its end marker and newline.
  */
 export function hookBlock(
@@ -1065,11 +1238,12 @@ export function hookBlock(
   settings: Record<string, string>,
   directories: string[],
   prefix: string,
+  commits = false,
 ): string {
   const flags = Object.entries(settings).flatMap(([key, value]) => [`--${key.replaceAll("_", "-")}`, value]);
-  let run = [...command, ...flags, "code", "index", ...(directories.length ? directories : ["."])]
-    .map(shellQuote)
-    .join(" ");
+  const roots = directories.length ? directories : ["."];
+  const steps = [["code", "index", ...roots], ...(commits ? [["code", "commits", ...roots]] : [])];
+  let run = steps.map((step) => [...command, ...flags, ...step].map(shellQuote).join(" ")).join(" && ");
   if (prefix) run = `cd ${shellQuote(prefix)} && ${run}`;
   return `${HOOK_START}\n(${run}) </dev/null >/dev/null 2>&1 &\n${HOOK_END}\n`;
 }
@@ -1079,10 +1253,75 @@ export function hookBlock(
  *
  * @param text (string | null): the hook's text, or null when it does not exist.
  * @param block (string | null): the block, or null to remove it.
+ * @param shown (string): the hook as shown to the user.
  * @return (string | null): the new text, or null when nothing but a shebang would be left.
  */
-export function mergeHook(text: string | null, block: string | null): string | null {
-  return mergeBlock(text, block, HOOK_BLOCK, "#!/bin/sh\n");
+export function mergeHook(text: string | null, block: string | null, shown: string): string | null {
+  return mergeBlock(text, block, [HOOK_START, HOOK_END], "#!/bin/sh\n", shown);
+}
+
+/**
+ * Find the first marked block, each marker on a line of its own, refusing markers that do not pair up.
+ *
+ * @param text (string): the file's text.
+ * @param markers ([string, string]): the start and end marker lines.
+ * @param shown (string): the file as shown to the user.
+ * @param fenced (boolean): skip markers inside markdown code fences.
+ * @param plain (ReadonlySet<number>): lines read as plain text rather than as fence openers.
+ * @return ([number, number] | null): the block's start and end offsets, end marker line included, or null.
+ */
+function findBlock(
+  text: string,
+  markers: [string, string],
+  shown: string,
+  fenced = false,
+  plain: ReadonlySet<number> = new Set(),
+): [number, number] | null {
+  let found: [number, number] | null = null;
+  let opened: [number, number] | null = null;
+  let fence = "";
+  let opener = 0;
+  let at = 0;
+  for (const [i, line] of text.split("\n").entries()) {
+    const n = i + 1;
+    const bare = line.endsWith("\r") ? line.slice(0, -1) : line;
+    const start = at;
+    at += line.length + 1;
+    const mark = fenced && !plain.has(n) ? FENCE.exec(bare)?.[1] : undefined;
+    if (mark && (!fence || (mark[0] === fence[0] && mark.length >= fence.length && bare.trim() === mark))) {
+      [fence, opener] = fence ? ["", 0] : [mark, n];
+      continue;
+    }
+    if (fence || !markers.includes(bare)) continue;
+    if (bare === markers[0] && opened === null) {
+      opened = [n, start];
+    } else if (bare === markers[1] && opened !== null) {
+      found ??= [opened[1], Math.min(at, text.length)];
+      opened = null;
+    } else {
+      throw unpaired(shown, markers, opened ? opened[0] : n, opened !== null);
+    }
+  }
+  if (fence) return findBlock(text, markers, shown, fenced, new Set([...plain, opener]));
+  if (opened !== null) throw unpaired(shown, markers, opened[0], true);
+  return found;
+}
+
+/**
+ * Build the error for a block marker with no partner.
+ *
+ * @param shown (string): the file as shown to the user.
+ * @param markers ([string, string]): the start and end marker lines.
+ * @param n (number): the line of the unpaired marker, counting from 1.
+ * @param start (boolean): the unpaired marker is the start marker.
+ * @return (ValidationError): the error.
+ */
+function unpaired(shown: string, markers: [string, string], n: number, start: boolean): ValidationError {
+  const [have, want] = start ? markers : [markers[1], markers[0]];
+  return new ValidationError(
+    `cannot update ${pyRepr(shown)}: line ${n} has ${pyRepr(have)} with no matching ${pyRepr(want)}; ` +
+      `add the missing marker or delete line ${n}, then run install again`,
+  );
 }
 
 /**
@@ -1090,28 +1329,32 @@ export function mergeHook(text: string | null, block: string | null): string | n
  *
  * @param text (string | null): the file's text, or null when it does not exist.
  * @param block (string | null): the block, or null to remove it.
- * @param pattern (RegExp): matches the block from its start marker to its end marker.
+ * @param markers ([string, string]): the start and end marker lines.
  * @param head (string): what a new file starts with before the block.
+ * @param shown (string): the file as shown to the user.
  * @param drop (boolean): return null instead of the emptied text when nothing else is left.
+ * @param fenced (boolean): skip markers inside markdown code fences.
  * @return (string | null): the new text, or null when nothing but the head or a shebang would be left.
  */
 function mergeBlock(
   text: string | null,
   block: string | null,
-  pattern: RegExp,
+  markers: [string, string],
   head: string,
+  shown: string,
   drop = true,
+  fenced = false,
 ): string | null {
-  const found = pattern.exec(text ?? "");
+  const found = findBlock(text ?? "", markers, shown, fenced);
   if (block === null) {
     if (found === null || text === null) return text;
-    const rest = text.slice(0, found.index) + text.slice(found.index + found[0].length);
+    const rest = text.slice(0, found[0]) + text.slice(found[1]);
     const left = rest.trim().replaceAll("\r\n", "\n");
     return drop && (!left || left === head.trim() || (left.startsWith("#!") && !left.includes("\n"))) ? null : rest;
   }
   if (found !== null && text !== null) {
-    if (found[0].includes("\r\n")) block = block.replace(/\r?\n/g, "\r\n");
-    return text.slice(0, found.index) + block + text.slice(found.index + found[0].length);
+    if (text.slice(found[0], found[1]).includes("\r\n")) block = block.replace(/\r?\n/g, "\r\n");
+    return text.slice(0, found[0]) + block + text.slice(found[1]);
   }
   if (text === null || !text.trim()) return head + block;
   return text + (text.endsWith("\n") ? "" : "\n") + block;
@@ -1162,7 +1405,7 @@ function checkHook(shown: string, text: string | null): void {
       `${shown} is a symlink and code hook install never writes through one; add the selfgraph ` +
         "lines to the script it points to by hand, or replace the link with a file",
     );
-  if (!text?.trim() || HOOK_BLOCK.test(text)) return;
+  if (!text?.trim() || findBlock(text, [HOOK_START, HOOK_END], shown)) return;
   const shell = hookShell(text);
   if (!SH_SHELLS.has(shell))
     throw new ValidationError(
@@ -1184,12 +1427,12 @@ function checkHook(shown: string, text: string | null): void {
  * Work out each git hook code hook install would write or remove, reading them all before anything is written.
  *
  * @param directories (string[]): the roots the hooks index; none means the current folder.
- * @param options ({ remove: boolean; command: string[]; settings: Record<string, string> }): whether to take the selfgraph block out, the command that runs the CLI, and the settings given as flags.
+ * @param options ({ remove: boolean; command: string[]; settings: Record<string, string>; commits?: boolean }): whether to take the selfgraph block out, the command that runs the CLI, the settings given as flags, and whether to also record the roots' commits after indexing them.
  * @return (Change[]): one change per hook that exists or will.
  */
 export function planHooks(
   directories: string[],
-  options: { remove: boolean; command: string[]; settings: Record<string, string> },
+  options: { remove: boolean; command: string[]; settings: Record<string, string>; commits?: boolean },
 ): Change[] {
   const secret = secretOf(options.settings);
   if (secret && !options.remove)
@@ -1205,12 +1448,14 @@ export function planHooks(
         throw new ValidationError(`${pyRepr(directory)} is not a directory`, { field: "directories" });
     }
   }
-  const block = options.remove ? null : hookBlock(options.command, options.settings, directories, prefix);
+  const block = options.remove
+    ? null
+    : hookBlock(options.command, options.settings, directories, prefix, options.commits === true);
   const changes: Change[] = [];
   for (const name of HOOKS) {
     const shown = `${hooks}/${name}`;
     const old = read(shown, shown);
-    const text = mergeHook(old, block);
+    const text = mergeHook(old, block, shown);
     if (text !== old) checkHook(shown, old);
     if (old !== null || text !== null) changes.push({ agent: name, path: shown, shown, text, changed: text !== old });
   }

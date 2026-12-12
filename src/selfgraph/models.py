@@ -76,6 +76,7 @@ __all__ = [
     "ContextEvidence",
     "ContextLabel",
     "ContextRecord",
+    "RelationConflict",
     "CitationReport",
     "UnsupportedSentence",
     "SearchPassage",
@@ -85,6 +86,7 @@ __all__ = [
     "NeighborsResult",
     "ImpactedEntity",
     "ImpactResult",
+    "ChangeImpactResult",
     "PathStep",
     "PathResult",
     "Stance",
@@ -560,6 +562,7 @@ class MergeRewrite(BaseModel):
     existed: bool = False
     dropped: bool = False
     evidence: list[Evidence] = Field(default_factory=list)
+    evidence_via: list[list[str]] = Field(default_factory=list)
 
 
 class MergeRecord(BaseModel):
@@ -613,6 +616,7 @@ TimelineChange = Literal[
     "relation_uncertified",
     "preference_added",
     "preference_revised",
+    "preference_retired",
     "decision_created",
     "decision_updated",
     "entity_merged",
@@ -641,6 +645,7 @@ class GraphDiff(BaseModel):
     relations_uncertified: list[Relation] = Field(default_factory=list)
     preferences_added: list[Preference] = Field(default_factory=list)
     preferences_revised: list[Preference] = Field(default_factory=list)
+    preferences_retired: list[Preference] = Field(default_factory=list)
     decisions_created: list[DecisionTrace] = Field(default_factory=list)
     decisions_updated: list[DecisionTrace] = Field(default_factory=list)
     entities_merged: list[MergeRecord] = Field(default_factory=list)
@@ -1215,7 +1220,7 @@ class Subgraph(BaseModel):
 
 
 ContextKind = Literal["passage", "relation", "preference", "decision", "entity"]
-ContextLabel = Literal["certified", "via_hub", "reversed"]
+ContextLabel = Literal["certified", "conflict", "via_hub", "reversed"]
 
 
 class ContextEvidence(BaseModel):
@@ -1238,6 +1243,13 @@ class ContextData(BaseModel):
     records: list[ContextRecord]
 
 
+class RelationConflict(BaseModel):
+    endpoint: str
+    side: Literal["from", "to"]
+    type: str
+    relations: list[str]
+
+
 class RetrievalResult(BaseModel):
     reason: str | None = None
     query: str
@@ -1249,6 +1261,7 @@ class RetrievalResult(BaseModel):
     hubs: list[str] = Field(default_factory=list)
     evidence: list[ContextEvidence] | None = None
     context_records: list[ContextRecord] = Field(default_factory=list)
+    conflicts: list[RelationConflict] = Field(default_factory=list)
     truncated: bool = False
 
     @model_serializer(mode="wrap")
@@ -1332,6 +1345,14 @@ class ImpactResult(BaseModel):
     truncated: bool = False
 
 
+class ChangeImpactResult(BaseModel):
+    changed: list[Entity] = Field(default_factory=list)
+    reached: list[ImpactedEntity] = Field(default_factory=list)
+    deleted: list[str] = Field(default_factory=list)
+    notices: list[CodeNotice] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class PathStep(BaseModel):
     relation: Relation
     direction: Literal["out", "in"]
@@ -1360,7 +1381,7 @@ class PathResult(BaseModel):
 
 class TermCoverage(BaseModel):
     term: str
-    status: Literal["entity", "type", "definition", "relation", "property", "schema_only", "missing"]
+    status: Literal["entity", "type", "definition", "relation", "property", "passage", "schema_only", "missing"]
     matches: list[str] = Field(default_factory=list)
     certified: bool = False
 

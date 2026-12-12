@@ -216,6 +216,20 @@ describe("built CLI", () => {
       false,
     ]);
   });
+
+  it("flushes the spans a batching provider holds before it exits", () => {
+    const dir = tempDir("sg-trace-");
+    const url = (name: string) => pathToFileURL(createRequire(import.meta.url).resolve(name)).href;
+    const provider = PROVIDER.replace("API", url("@opentelemetry/api")).replaceAll(
+      "SimpleSpanProcessor",
+      "BatchSpanProcessor",
+    );
+    writeFileSync(join(dir, "provider.mjs"), provider.replace("SDK", url("@opentelemetry/sdk-trace-base")));
+    const kuzu = ["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", "trace"];
+    const env = { NODE_OPTIONS: `--import=${pathToFileURL(join(dir, "provider.mjs"))}` };
+    const inserted = runCli([...kuzu, "insert", "facts", "-"], { input: JSON.stringify(FACTS), env });
+    expect([inserted.code, inserted.err.match(/^span .*$/gm)]).toEqual([0, ["span selfgraph.insert.facts"]]);
+  });
 });
 
 await forEachStore("tracing", suite);

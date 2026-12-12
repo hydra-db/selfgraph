@@ -1,0 +1,193 @@
+import json
+from pathlib import Path
+
+import pytest
+from helpers import FakeLLM, extracting_llm, fresh_graph, json_file, kuzu_main, mcp_session, run, store_settings
+
+from selfgraph import ValidationError
+from selfgraph._redact import PATTERNS, redactor
+from selfgraph.runtime import build_graph, check_settings
+
+SHARED = json.loads((Path(__file__).parent / "fixtures" / "redaction_cases.json").read_text(encoding="utf-8"))
+KEY = "sk-proj-FAKEfakeFAKEfake0000notreal"
+NOTE = f"Deploy notes.\nAnn set OPENAI_API_KEY={KEY} for the staging job.\n<private>Ann lives at 12 Elm Street.</private>\nAnn works at Acme."
+QUOTE = f"Ann uses token={KEY} at Acme"
+FACTS = {
+    "entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}],
+    "relations": [
+        {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme", "evidence": [{"quote": QUOTE}]}
+    ],
+}
+
+
+def leaks(value) -> bool:
+    text = json.dumps(value, default=str) if not isinstance(value, str) else value
+    return "FAKEfake" in text or "Elm Street" in text
+
+
+def stored(g) -> list:
+    return run(g.export_snapshot())[1:-1]
+
+
+def test_the_shared_patterns_and_cases_match_the_fixture_both_sdks_read():
+    assert [list(p) for p in PATTERNS] == SHARED["patterns"]
+    for case in SHARED["cases"]:
+        masked = redactor(case.get("extra", True)).mask(case["text"])
+        assert [case["name"], *masked] == [case["name"], case["redacted"], case["secrets"], case["private"]]
+        assert redactor(case.get("extra", True)).mask(case["redacted"]) == (case["redacted"], 0, 0)
+
+
+def test_sync_masks_secrets_before_the_llm_the_store_and_history_see_them():
+    llm = extracting_llm([("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")])
+    g = fresh_graph("redact-sync", llm=llm)
+    first = run(g.insert.sync({"deploy.md": NOTE}))
+    redacted = [(w.code, w.source_id, w.message) for w in first.warnings if w.code == "redacted"]
+    assert redacted == [
+        (
+            "redacted",
+            "deploy.md",
+            "masked 1 secret and 1 private block before the text was stored or sent to the LLM",
+        )
+    ]
+    assert llm.calls and not any(leaks(user) for _, _, user in llm.calls)
+    assert any("OPENAI_API_KEY=[redacted]" in user and "[private]" in user for _, _, user in llm.calls)
+    assert not leaks(stored(g))
+    again = run(g.insert.sync({"deploy.md": NOTE}))
+    assert [(s.status, s.source_version) for s in again.sources] == [("unchanged", first.sources[0].source_version)]
+    assert not leaks(run(g.retrieve("staging job OPENAI_API_KEY")).context)
+
+
+def test_insert_text_masks_the_text_and_the_quotes_of_given_facts():
+    g = fresh_graph("redact-text")
+    result = run(g.insert.text(NOTE, source_id="note", facts=FACTS))
+    assert [w.message for w in result.warnings if w.code == "redacted"] == [
+        "masked 2 secrets and 1 private block before the text was stored or sent to the LLM"
+    ]
+    assert not leaks(stored(g))
+    [ev] = run(g.relations.evidence(result.relations[0].id)).items
+    assert ev.quote == "Ann uses token=[redacted] at Acme"
+
+
+def test_insert_facts_masks_evidence_quotes():
+    g = fresh_graph("redact-facts")
+    result = run(g.insert.facts(FACTS, source_id="doc"))
+    assert [w.code for w in result.warnings] == ["redacted"]
+    assert not leaks(stored(g))
+
+
+def test_relation_create_and_update_mask_evidence_quotes_with_the_graph_setting():
+    g = fresh_graph("redact-relations")
+    run(g.insert.facts({"entities": FACTS["entities"]}))
+    rel = run(g.relations.create("person:ann", "KNOWS", "company:acme", evidence=[{"source_id": "s", "quote": QUOTE}]))
+    run(g.relations.update(rel.id, evidence=[{"source_id": "s", "quote": f"Bearer {KEY}"}]))
+    run(
+        g.relations.update_many(
+            [{"id": rel.id, "evidence": [{"source_id": "s", "quote": f"<private>{KEY}</private>"}]}]
+        )
+    )
+    quotes = sorted(ev.quote for ev in run(g.relations.evidence(rel.id)).items)
+    assert quotes == ["Ann uses token=[redacted] at Acme", "Bearer [redacted]", "[private]"]
+    assert not leaks(stored(g))
+    g = fresh_graph("redact-relations-off", redact=False)
+    run(g.insert.facts({"entities": FACTS["entities"]}))
+    run(g.relations.create("person:ann", "KNOWS", "company:acme", evidence=[{"source_id": "s", "quote": QUOTE}]))
+    assert leaks(stored(g))
+
+
+def test_redact_false_or_extra_patterns_per_call_and_on_the_graph():
+    g = fresh_graph("redact-off")
+    kept = run(g.insert.text(NOTE, source_id="raw", redact=False))
+    assert not [w for w in kept.warnings if w.code == "redacted"]
+    assert leaks(stored(g))
+    g = fresh_graph("redact-graph-off", redact=False)
+    run(g.insert.facts(FACTS, source_id="doc"))
+    assert leaks(stored(g))
+    masked = run(g.insert.text("Ticket ACME-123456 is open.", source_id="t", redact=[r"\bACME-[0-9]{6}\b"]))
+    assert [w.message for w in masked.warnings if w.code == "redacted"] == [
+        "masked 1 secret and 0 private blocks before the text was stored or sent to the LLM"
+    ]
+    assert "ACME-123456" not in json.dumps(stored(g), default=str)
+    g = fresh_graph("redact-graph-extra", redact=[r"\bACME-[0-9]{6}\b"])
+    run(g.insert.sync({"t.md": f"Ticket ACME-654321 and {KEY}."}))
+    assert "ACME-654321" not in json.dumps(stored(g), default=str) and not leaks(stored(g))
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("yes", "redact must be true, false, or a list of regular expressions, got string"),
+        ([1], "redact must be true, false, or a list of regular expressions, got array"),
+        (["("], "redact pattern '(' is not a valid regular expression"),
+    ],
+)
+def test_a_bad_redact_option_fails_before_any_write(value, message):
+    with pytest.raises(ValidationError) as caught:
+        fresh_graph("redact-bad", redact=value)
+    assert (str(caught.value), caught.value.field) == (message, "redact")
+    g = fresh_graph("redact-bad-call")
+    for call in (
+        lambda: g.insert.text(NOTE, source_id="n", redact=value),
+        lambda: g.insert.sync({"n": NOTE}, redact=value),
+        lambda: g.insert.facts(FACTS, redact=value),
+    ):
+        with pytest.raises(ValidationError, match="redact"):
+            run(call())
+    assert stored(g) == []
+
+
+def test_the_redact_setting_reads_words_and_json_lists():
+    assert check_settings(store_settings(redact=None)).redact is True
+    assert check_settings(store_settings(redact=" ")).redact is True
+    assert check_settings(store_settings(redact="off")).redact is False
+    assert check_settings(store_settings(redact='["x[0-9]+"]')).redact == ["x[0-9]+"]
+    assert build_graph(store_settings(redact="false"))._redact is None
+    for bad, message in (
+        ("maybe", "redact must be true, false, or a JSON list of regular expressions, got 'maybe'"),
+        ('["("]', "redact pattern '(' is not a valid regular expression"),
+    ):
+        with pytest.raises(ValidationError) as caught:
+            check_settings(store_settings(redact=bad))
+        assert (str(caught.value), caught.value.code, caught.value.field) == (message, "invalid_setting", "redact")
+
+
+def test_cli_sync_and_insert_mask_by_default_and_take_redact(tmp_path, capsys):
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    (folder / "deploy.md").write_text(NOTE, encoding="utf-8")
+    assert kuzu_main(tmp_path, "sync", str(folder)) == 0
+    out = capsys.readouterr().out
+    assert "redacted" in out and not leaks(out)
+    assert kuzu_main(tmp_path, "insert", "facts", json_file(tmp_path, "f.json", FACTS), "--source-id", "doc") == 0
+    assert kuzu_main(tmp_path, "export", "snapshot") == 0
+    assert not leaks(capsys.readouterr().out)
+    assert kuzu_main(tmp_path, "--redact", "false", "insert", "text", NOTE, "--source-id", "raw") == 0
+    capsys.readouterr()
+    assert kuzu_main(tmp_path, "export", "snapshot") == 0
+    assert leaks(capsys.readouterr().out)
+
+
+def test_mcp_tools_mask_with_the_server_setting(tmp_path, monkeypatch):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "deploy.md").write_text(NOTE, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    with mcp_session(prefix="mcp-redact") as server:
+        text = run(server.insert_text(NOTE, source_id="note", full_result=True))
+        facts = run(server.insert_facts(FACTS, source_id="doc", full_result=True))
+        synced = run(server.sync_folder("notes"))
+        for result in (text, facts, synced):
+            assert "redacted" in [w["code"] for w in result["warnings"]]
+        rel = run(
+            server.create_relation("person:ann", "KNOWS", "company:acme", evidence=[{"source_id": "s", "quote": QUOTE}])
+        )
+        run(server.update_relation(rel["id"], evidence=[{"source_id": "s", "quote": f"Bearer {KEY}"}]))
+        assert not leaks(stored(run(server._graph_handle())))
+    with mcp_session(prefix="mcp-redact-off", redact="false") as server:
+        run(server.insert_text(NOTE, source_id="note"))
+        assert leaks(stored(run(server._graph_handle())))
+
+
+def test_a_custom_llm_sees_masked_text_only():
+    llm = FakeLLM()
+    g = fresh_graph("redact-llm", llm=llm)
+    run(g.insert.text(NOTE, source_id="note"))
+    assert llm.calls and not any(leaks(system + user) for _, system, user in llm.calls)

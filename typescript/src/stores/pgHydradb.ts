@@ -37,6 +37,7 @@ import { draftTables, words } from "../tables.js";
 import { checkOptions, keysOf } from "../validate.js";
 
 const EPOCH = new Date(Date.UTC(1970, 0, 1));
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 const NAME_COLUMNS = ["name", "full_name", "display_name", "title", "label", "login", "username"];
 const CASTS: Record<string, string> = { smallint: "bigint", integer: "bigint", bigint: "bigint", uuid: "uuid" };
 const SEEDS_PER_WALK = 128;
@@ -328,7 +329,7 @@ export class PgHydraDBStore implements GraphStore {
   /**
    * A read-only store over tables a pg_hydradb graph registers: rows are entities, edge rows relations.
    * @param uri (string): the postgresql URI of a login with SELECT on the graph's tables.
-   * @param options (PgHydraDBStoreOptions): graph, the pg_hydradb graph name; names, the display-name column per vertex label (a label left out uses its first text column called name, full_name, display_name, title, label, login, or username, else its first text column); statementTimeout, seconds each statement may run (default 10); seedLimit, the most rows one name lookup returns per table and query word (default 200); poolSize, the most connections (default 4); namespace, the one namespace the rows are read under (default "default").
+   * @param options (PgHydraDBStoreOptions): graph, the pg_hydradb graph name; names, the display-name column per vertex label (a label left out uses its first text column called name, full_name, display_name, title, label, login, or username, else its first text column); statementTimeout, seconds each statement may run (default 10, at most Postgres's cap of 2**31 - 1 milliseconds); seedLimit, the most rows one name lookup returns per table and query word (default 200); poolSize, the most connections (default 4); namespace, the one namespace the rows are read under (default "default").
    */
   constructor(uri: string, options: PgHydraDBStoreOptions) {
     checkOptions("PgHydraDBStore", options, OPTION_KEYS);
@@ -336,14 +337,25 @@ export class PgHydraDBStore implements GraphStore {
     this.uri = new SecretStr(uri);
     this.graph = options.graph;
     this.names = { ...(options.names ?? {}) };
-    this.timeoutMs = Math.max(1, Math.trunc((options.statementTimeout ?? 10) * 1000));
     this.seedLimit = options.seedLimit ?? 200;
+    if (!Number.isInteger(this.seedLimit) || this.seedLimit < 1) {
+      throw new ValidationError(`seed_limit must be an integer >= 1, got ${pyRepr(this.seedLimit)}`, {
+        field: "seed_limit",
+      });
+    }
     this.poolSize = options.poolSize ?? 4;
     if (!Number.isInteger(this.poolSize) || this.poolSize < 1) {
       throw new ValidationError(`pool_size must be an integer >= 1, got ${pyRepr(this.poolSize)}`, {
         field: "pool_size",
       });
     }
+    const timeout = options.statementTimeout ?? 10;
+    if (typeof timeout !== "number" || !(timeout > 0) || !Number.isFinite(timeout)) {
+      throw new ValidationError(`statement_timeout must be a positive number of seconds, got ${pyRepr(timeout)}`, {
+        field: "statement_timeout",
+      });
+    }
+    this.timeoutMs = Math.max(1, Math.trunc(Math.min(timeout * 1000, MAX_TIMEOUT_MS)));
     this.namespace = options.namespace ?? "default";
   }
 

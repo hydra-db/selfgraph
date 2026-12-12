@@ -117,7 +117,7 @@ the same distinguishing tokens (`distinct_names`). Id derivation is unaffected.
 | Rule | Kept apart |
 |------|------------|
 | Digit runs of the case-folded names, each with the letters right after it, must be identical as multisets. | `Employee1` and `Employee2`, `Project 12` and `Project 13`, `Server00` and `Server0`, `GPT-4` and `GPT-4o`, `3rd Avenue` and `3 Avenue` |
-| When both names have single-letter words, those must match. | `Model A` and `Model B` (but `John F Kennedy` and `John Kennedy` can merge) |
+| When both names have single letters, those must match. A single letter is a one-letter word or a lone capital that ends a word after a letter that is not a capital. | `Model A` and `Model B`, `CompanyA` and `CompanyB` (but `John F Kennedy` and `John Kennedy`, or `CompanyA` and `Company A`, can merge) |
 | Generational and regnal suffixes `Jr`, `Sr`, and the Roman numerals `II` to `XXXIX` must match. | `Bobby Tables Jr` and `Bobby Tables`, `Henry Ford II` and `Henry Ford III`, `Henry VII` and `Henry VIII`, `Louis XV` and `Louis XVI` |
 | The `+` and `#` symbols, read as the words `plus` and `sharp`, must match. | `C`, `C++`, and `C#`, `A` and `A+` (but `C++` and `C plus plus` can merge) |
 | A dot that starts a word, read as the word `dot`, must match. | `.NET` and `NET` (but `.NET` and `Dot NET` can merge) |
@@ -272,6 +272,10 @@ absorbed id would fold them, so unmerging restores them too.
 - Refuses, with `ValidationError` and before writing anything, when a relation
   it would move is [certified](trust.md#certification). The mark verified the
   merged endpoints, so uncertify the relation first.
+- Refuses, with `ValidationError` code `merge_order` and before writing
+  anything, while a later live merge absorbed this merge's survivor or moved a
+  relation, preference, or decision this merge wrote. The message names the
+  newest such merge. Unmerge chained merges newest first.
 - Where another live merge rewrote the same object, updates that merge's record
   to undo from the new place. Unmerging every merge of an insert, in any order,
   leaves exactly what the insert would have written without them.
@@ -315,8 +319,10 @@ off, as `unmerge` writes them back.
 - A certified relation of the absorbed entity is refused, as `unmerge` refuses one.
 - Older relation and preference versions of the absorbed entity go with it, as
   on delete, so `unmerge` restores its current facts.
-- Merge records that rewrote onto the absorbed entity are not updated. Unmerge
-  them first if you may want to undo them later.
+- An earlier merge into the absorbed entity, or one that wrote a moved object,
+  keeps its record as it is. The moved evidence remembers that merge, so after
+  this merge is unmerged the earlier one undoes exactly. Until then `unmerge`
+  refuses the earlier one with `merge_order`.
 
 To find candidates, [`maintenance.duplicate_entities`](maintenance.md#duplicate_entities)
 lists stored entities the default resolver would merge, each group ready to pass

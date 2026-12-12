@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeAll, expect, it, vi } from "vitest";
@@ -138,6 +138,38 @@ it.skipIf(process.platform === "win32")("passes over an odd name it does not mat
   ]);
 });
 
+it.skipIf(process.platform !== "linux")("skips a file or folder whose name is not UTF-8 or holds a newline", () => {
+  const folder = join(dir, "misnamed-notes");
+  const raw = (name: number[]) => Buffer.concat([Buffer.from(`${folder}/`), Buffer.from(name)]);
+  mkdirSync(folder);
+  writeFileSync(join(folder, "a.md"), "Alice works at Acme.");
+  writeFileSync(join(folder, "b.md"), "Bob knows Carol.");
+  writeFileSync(join(folder, "new\nline.md"), "Dan met Erin.");
+  writeFileSync(raw([0xff, 0xfe, ...Buffer.from("bad.md")]), "Erin met Frank.");
+  mkdirSync(raw([0x64, 0xff, 0x69, 0x72]));
+  writeFileSync(raw([0x64, 0xff, 0x69, 0x72, ...Buffer.from("/c.md")]), "Gus met Hal.");
+  const scoped = ["--namespace", "cli_sync_misnamed"];
+  const first = cli([...scoped, "sync", folder]);
+  let out = first.out as SyncResult;
+  expect(out.sources.map((s) => [s.source_id, s.status])).toEqual([
+    ["misnamed-notes/a.md", "added"],
+    ["misnamed-notes/b.md", "added"],
+  ]);
+  const reason = "was skipped: its name is not valid UTF-8 or holds a control character";
+  expect(out.warnings.slice(0, 3).map((w) => [w.code, w.source_id, w.message])).toEqual([
+    ["source_skipped", null, `misnamed-notes/d\ufffdir/ ${reason}`],
+    ["source_skipped", null, `misnamed-notes/new\\nline.md ${reason}`],
+    ["source_skipped", null, `misnamed-notes/\ufffd\ufffdbad.md ${reason}`],
+  ]);
+  expect(first.err).toContain(`selfgraph: source_skipped: misnamed-notes/new\\nline.md ${reason}\n`);
+  rmSync(join(folder, "b.md"));
+  out = cli([...scoped, "sync", folder, "--remove-missing"]).out as SyncResult;
+  expect(out.sources.map((s) => [s.source_id, s.status])).toEqual([
+    ["misnamed-notes/a.md", "unchanged"],
+    ["misnamed-notes/b.md", "removed"],
+  ]);
+});
+
 it.skipIf(ROOT_OR_WINDOWS)("warns on a matched file it cannot stat and keeps it", () => {
   const folder = join(dir, "shut-notes");
   mkdirSync(join(folder, "shut"), { recursive: true });
@@ -190,11 +222,11 @@ it("exits 1 after printing when a source failed", async () => {
   const connect = SelfGraph.connect.bind(SelfGraph);
   const spy = vi.spyOn(SelfGraph, "connect").mockImplementation((settings) => {
     const g = connect(settings);
-    const insert = g.insert as unknown as { tracedText(body: string, options: object, restated: boolean): unknown };
+    const insert = g.insert as unknown as { tracedText(body: string, ...rest: unknown[]): unknown };
     const text = insert.tracedText.bind(insert);
-    insert.tracedText = async (body, options, restated) => {
+    insert.tracedText = async (body, ...rest) => {
       if (down || body.includes("BOOM")) throw new Error("provider 500");
-      return text(body, options, restated);
+      return text(body, ...rest);
     };
     return g;
   });
@@ -284,11 +316,11 @@ it("retires a file deleted while another failed", async () => {
   writeFileSync(join(folder, "a.md"), "Alice works at Acme.");
   writeFileSync(join(folder, "b.md"), "Bob knows Carol.");
   const g = open({ extraction: "regex" });
-  const insert = g.insert as unknown as { tracedText(body: string, options: object, restated: boolean): unknown };
+  const insert = g.insert as unknown as { tracedText(body: string, ...rest: unknown[]): unknown };
   const text = insert.tracedText.bind(insert);
-  insert.tracedText = async (body, options, restated) => {
+  insert.tracedText = async (body, ...rest) => {
     if (body.includes("BOOM")) throw new Error("provider 500");
-    return text(body, options, restated);
+    return text(body, ...rest);
   };
   const lines = watchFolder(g, folder, { glob: [], watch: 0.01, removeMissing: true });
   try {
@@ -389,4 +421,21 @@ it("retires a file deleted after its folder moved", () => {
   ]);
   const listed = cli([...ns, "relation", "list"]).out as { items: Array<{ from_entity: string }> };
   expect(listed.items.map((r) => r.from_entity)).toEqual(["thing:ann-lee"]);
+});
+
+it("keeps the notes of another folder with the same name when removing missing files", () => {
+  const ns = ["--namespace", "cli_sync_same_name"];
+  const [first, second] = [join(dir, "same", "notes"), join(dir, "same", "other", "notes")];
+  mkdirSync(first, { recursive: true });
+  mkdirSync(second, { recursive: true });
+  writeFileSync(join(first, "a.md"), "Ann Lee works at Acme Corp.");
+  writeFileSync(join(second, "z.md"), "Zed Ray works at Globex Inc.");
+  cli([...ns, "sync", first]);
+  const out = cli([...ns, "sync", second, "--remove-missing"]).out as SyncResult;
+  expect(out.sources.map((s) => [s.source_id, s.status])).toEqual([["notes/z.md", "added"]]);
+  expect(out.warnings.filter((w) => w.code === "folder_conflict").map((w) => w.message)).toEqual([
+    `remove_missing retired nothing: folder 'notes' was synced from ${realpathSync(first)}, which still exists, not from ${realpathSync(second)}`,
+  ]);
+  const listed = cli([...ns, "relation", "list"]).out as { items: Array<{ from_entity: string }> };
+  expect(listed.items.map((r) => r.from_entity).sort()).toEqual(["thing:ann-lee", "thing:zed-ray"]);
 });

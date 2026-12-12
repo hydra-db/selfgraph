@@ -31,7 +31,7 @@ uv tool install "selfgraph[mcp]"   # or: pipx install "selfgraph[mcp]"
 selfgraph install                  # or name agents: selfgraph install claude cursor codex
 ```
 
-The graph lives in one SQLite file per project, with no download and no other extra. `selfgraph install` opens that store before it writes anything. If the store does not open, it prints the error and the fix, exits non-zero, and writes nothing. Upgrading from a release that stored the graph in Kuzu? Install with `"selfgraph[mcp,kuzu]"` and run `selfgraph migrate` once ([switching from Kuzu](https://github.com/hydra-db/selfgraph/blob/main/docs/backends.md#switching-from-kuzu)).
+The graph lives in a local HydraDB node per project; set `SELFGRAPH_START_LOCAL=1` and SelfGraph starts it with HydraDB's `graph-node` or Docker. Upgrading from a release that stored it in SQLite or Kuzu? Run `selfgraph migrate` once ([switching from Kuzu or SQLite](https://github.com/hydra-db/selfgraph/blob/main/docs/backends.md#switching-from-kuzu-or-sqlite)).
 
 When it ends with `Restart or reload the agent to pick up the change.`, restart the agent. Install adds the MCP server and a short block that tells the agent when to recall and what to save. See [MCP quick setup](https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md#quick-setup).
 
@@ -53,7 +53,7 @@ Make a virtual environment first, then install the SDK into it:
 
 ```bash
 uv venv && . .venv/bin/activate    # on Windows: .venv\Scripts\activate
-uv pip install selfgraph           # embedded SQLite (the default), Neo4j, Memgraph, and HydraDB
+uv pip install selfgraph           # HydraDB (the default), embedded SQLite, Neo4j, and Memgraph
 uv pip install "selfgraph[llm]"    # plus LLM extraction
 ```
 
@@ -211,7 +211,7 @@ from selfgraph import CypherStore, FalkorDBStore, HydraDBStore, KuzuStore, Neo4j
 Neo4jStore("bolt://localhost:7687", auth=("neo4j", "password"))
 CypherStore("bolt://localhost:7687", auth=("user", "password"))  # Memgraph and other Bolt engines
 FalkorDBStore(host="localhost", port=6379)  # needs the falkordb extra
-SQLiteStore("graph.sqlite")  # embedded, the default, needs no extra
+SQLiteStore("graph.sqlite")  # embedded, needs no extra
 KuzuStore("graph.kuzu")  # embedded, needs the kuzu extra
 HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"))
 ```

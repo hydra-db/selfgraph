@@ -69,7 +69,7 @@ compacts history with `retired_before`. At least one of `min_relevance`,
 | `older_than` | Items whose latest timestamp is before this time. A relation, current or retired, whose latest timestamp is not before it keeps both its endpoints. A time more than one minute ahead raises `ValidationError`. |
 | `orphaned` | Entities that no current relation, current preference, decision, live merge record, or evidence record references. No relation matches. With `retired_before`, a relation version retired at or after that time keeps both its endpoints. |
 | `types` | Narrows the entities to these entity types, ignoring letter case; with a schema, an alias matches its type. Not a criterion on its own. |
-| `relation_types` | Narrows the relations to these relation types, normalized like any relation type. Not a criterion on its own. |
+| `relation_types` | Narrows the relations to these relation types, normalized like any relation type; with a schema, a type or alias matches the type and every alias of it. Not a criterion on its own. |
 
 Each narrowing filter applies only to its own kind:
 
@@ -93,16 +93,21 @@ since the scan keeps its endpoints too.
 
 This covers relations only. A preference or decision created after the cutoff
 does not keep its old subject, value, or actor entity, so it goes with that
-entity like any other cascade.
+entity like any other cascade. A
+[scheduled](retrieval.md#scheduled-facts) preference is the exception, as below.
 
 Removal goes through the normal deletes, so a pruned entity takes what
 [`entities.delete`](resources.md#updating-and-deleting) takes. A relation a
 [contradiction](schema.md#contradictions) retired is never matched or scored. It
-stays as history until an endpoint is pruned or `retired_before` passes it. Pruning a relation settles its
-`max_count` endpoints again as a delete does, and `deleted.restored_relations`
-counts the relations that came back. Each pruned entity and relation leaves a
-tombstone with cause `prune`, which [`diff`](retrieval.md#changes-between-known-times)
-lists.
+stays as history until an endpoint is pruned or `retired_before` passes it.
+Pruning a relation settles its `max_count` endpoints again as a delete does, and
+`deleted.restored_relations` counts the relations that came back. Each pruned
+entity and relation leaves a tombstone with cause `prune`, which
+[`diff`](retrieval.md#changes-between-known-times) lists. A relation version
+that takes effect, or is retired, later than now is never pruned and keeps both
+its endpoints, so a [scheduled](retrieval.md#scheduled-facts) relation and the
+one it displaces stay. A preference version that takes effect, or is retired,
+later than now keeps its subject, value, and `about_entity`.
 
 `retired_before` compacts relation history and needs no other criterion.
 `min_relevance`, `older_than`, and `orphaned` do not apply to it, and
@@ -111,11 +116,11 @@ one minute ahead raises `ValidationError`.
 
 - A relation whose newest version a contradiction retired before the time is
   deleted with every version, through the normal delete, and listed in
-  `relation_ids`. The time is `invalidated_known_at`, when the graph learned of
-  the retirement.
-- Every other relation loses each older version whose next version was written
-  before the time. Its newest version always stays, so a current relation keeps
-  its state, evidence, and certification. `retired_versions` maps each such
+  `relation_ids`. The time is the later of `invalidated_known_at`, when the graph
+  learned of the retirement, and `invalidated_at`, when it took effect.
+- Every other relation loses each older version whose next version was written,
+  and took effect, before the time. Its newest version always stays, so a
+  current relation keeps its state, evidence, and certification. `retired_versions` maps each such
   relation id to the number of versions it loses. Only the versions it loses are
   deleted, so a run cut off part way, on any store, never touches a version that
   stays, and running the same prune again removes the rest.
@@ -317,8 +322,8 @@ would merge one into the other.
 - Only entities whose types may merge pair: the same type ignoring case, or
   types related through the schema's `parent` or aliases, as in resolution.
 - `distinct_names` keeps names with different numbers, generational suffixes,
-  `+` or `#` symbols, or single letters apart, so `Project 12` and `Project 13` never pair at any
-  threshold.
+  `+` or `#` symbols, or single letters apart, so `Project 12` and `Project 13`,
+  or `CompanyA` and `CompanyB`, never pair at any threshold.
 - [Placeholders](inserting.md#references-to-entities-not-yet-inserted) are
   skipped, since the resolver never offers them.
 - `type` keeps entities of that type and of the types it may merge with,
@@ -340,13 +345,18 @@ Groups come highest confidence first, then by their first id.
 
 Nothing is merged. Review a group, then pass two of its ids to
 [`entities.merge`](resolution.md#merging-stored-entities-by-hand), once per
-entity to fold in:
+entity to fold in. Similarity is a guess from spelling alone, and a group is a
+connected set, so any group can hold a member joined only by spelling. This loop
+merges only pairs backed by a shared external id or name (`threshold=1.0`), then
+prints what is left for review:
 
 ```python
-for group in await graph.maintenance.duplicate_entities():
+for group in await graph.maintenance.duplicate_entities(threshold=1.0):
     survivor, *rest = group.entities
     for absorbed in rest:
         await graph.entities.merge(survivor, absorbed)
+for group in await graph.maintenance.duplicate_entities():
+    print("review:", group.entities, group.reason, group.confidence)
 ```
 
 The finder reads every entity in the namespace once, in id order, and keeps the

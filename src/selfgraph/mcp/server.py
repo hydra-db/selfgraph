@@ -439,14 +439,15 @@ async def check_answerable(
 ) -> dict[str, Any]:
     """Check whether the graph holds what a question asks about before retrieving or answering. terms are the
     key phrases of the question (names, types, attributes); pass them when you can, else they are read from the
-    question. Each term is matched to entities, types, definitions, relation types, or property keys; a schema term
-    with nothing stored for it is schema_only and counts as missing. verdict is answerable, partial (missing lists
-    what the graph lacks), uncertain (matched entities are not connected within depth hops, or only through a hub),
-    or not_answerable. A note means the check is lexical and embedding seeds may still find the missing terms, so
-    try retrieve before concluding. truncated true means the store judged only the rows the question names and those
-    within depth hops, so a missing term may still be stored. as_of (ISO 8601 or relative such as 7d) judges the graph
-    as it stood then; known_at judges only what the graph held at that time, leaving out facts and corrections written
-    later."""
+    question. Each term is matched to entities, types, definitions, relation types, property keys, or a quotable
+    source passage holding all its words; a schema term with nothing stored for it is schema_only and counts as
+    missing. verdict is answerable, partial (missing lists what the graph lacks), uncertain (matched entities are
+    not connected within depth hops, or only through a hub, or the terms passages cover share no passage), or
+    not_answerable. A note means the check is lexical and embedding seeds may still find the missing terms, so try
+    retrieve before concluding. truncated true means the store judged only the rows the question names and those
+    within depth hops, so a missing term may still be stored.
+    as_of (ISO 8601 or relative such as 7d) judges the graph as it stood then; known_at judges only what the graph
+    held at that time, leaving out facts and corrections written later."""
     g = await _graph_handle()
     return to_jsonable(
         await g.check_answerable(
@@ -784,13 +785,15 @@ async def sync_folder(
 
 
 async def code_impact(
-    entity_id: str,
+    entity_id: str | None = None,
     direction: Literal["in", "out"] = "in",
     types: list[str] | None = None,
     max_depth: PositiveInteger | None = None,
     limit: PositiveInteger = 500,
     as_of: str | None = None,
     known_at: str | None = None,
+    changes: str | dict[str, list[list[int]]] | None = None,
+    at_commit: str | None = None,
 ) -> dict[str, Any]:
     """Follow CALLS and CONSTRUCTS from a code entity, such as a function id from index_code, transitively and
     beyond the 4 hops of neighbors: direction in (default) lists what reaches it, for the impact of a change, and out
@@ -798,19 +801,25 @@ async def code_impact(
     types follows these relation types instead. max_depth bounds the hops (default: until nothing
     new is reached). reached lists {entity, distance, via}, nearest first, then by id, where via is the relation
     that first reached it; truncated is true when limit cut the list. as_of and known_at read the graph at a time,
-    as in retrieve."""
+    as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's
+    changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none
+    does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each
+    unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve."""
+    if (entity_id is None) == (changes is None):
+        raise ValidationError("code_impact takes entity_id or changes, exactly one of them", field="changes")
     g = await _graph_handle()
-    return to_jsonable(
-        await g.code.impact(
-            entity_id,
-            direction=direction,
-            types=types,
-            max_depth=max_depth,
-            limit=limit,
-            as_of=as_of,
-            known_at=known_at,
-        )
-    )
+    options: dict[str, Any] = {
+        "direction": direction,
+        "types": types,
+        "max_depth": max_depth,
+        "limit": limit,
+        "as_of": as_of,
+        "known_at": known_at,
+        "at_commit": at_commit,
+    }
+    if entity_id is not None:
+        return to_jsonable(await g.code.impact(entity_id, **options))
+    return to_jsonable(await g.code.change_impact(changes or {}, **options))
 
 
 async def create_entity(
@@ -981,9 +990,14 @@ async def list_relations(
     limit: PageLimit = DEFAULT_PAGE_LIMIT,
     cursor: str | None = None,
     include_invalidated: StrictBool = False,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    valid_mode: Literal["overlaps", "starts"] = "overlaps",
 ) -> dict[str, Any]:
     """List current relationships, optionally filtered by endpoints and/or type. include_invalidated also lists
-    relationships a contradiction retired, with invalidated_at and invalidated_by set."""
+    relationships a contradiction retired, with invalidated_at and invalidated_by set. valid_from (inclusive) and
+    valid_to (exclusive), ISO 8601 or relative such as 7d, list instead the versions valid at some time in that
+    event-time range; valid_mode starts keeps only those that took effect in it."""
     g = await _graph_handle()
     return to_jsonable(
         await g.relations.list(
@@ -993,6 +1007,9 @@ async def list_relations(
             limit=limit,
             cursor=cursor,
             include_invalidated=include_invalidated,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            valid_mode=valid_mode,
         )
     )
 
@@ -1261,26 +1278,34 @@ async def retrieve(
     budget_tokens: PositiveInteger = 3000,
     as_of: str | None = None,
     known_at: str | None = None,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    valid_mode: Literal["overlaps", "starts"] = "overlaps",
     seeds: SeedTier | None = None,
     skip_hubs: StrictBool = False,
     numbered: StrictBool = False,
     rerank: RerankTier | None = None,
     context_format: ContextFormat = "prompt",
     include_subgraph: StrictBool = False,
+    at_commit: str | None = None,
 ) -> dict[str, Any]:
     """Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking.
     as_of (ISO 8601, no offset means UTC, or relative such as 7d) reads the graph as it stood at that time. known_at
     reads only what the graph held at that time, leaving out facts and corrections written later; alone it also sets
-    as_of. strategy, seeds (bm25, synonyms, embeddings), and rerank (off, lexical, embeddings), which reorders passages
-    and graph records by relevance before the budget, default to the server's level. hubs lists entities with 50 or more
-    relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the walk
-    at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds.
+    as_of. valid_from (inclusive) and valid_to (exclusive) read instead the relations and preferences valid at some
+    time in that event-time range, with passages and decisions as as_of valid_to reads them; valid_mode starts keeps
+    only the versions that took effect in it. at_commit (a git commit SHA, or a unique prefix) reads the code graph as
+    indexed at that commit, or at its nearest indexed ancestor, by setting known_at. strategy, seeds (bm25, synonyms,
+    embeddings), and rerank (off, lexical, embeddings), which reorders passages and graph records by relevance before
+    the budget, default to the server's level. hubs lists entities with 50 or more relations the walk reached; context
+    lines through one are marked (via hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from
+    find_entities) instead of query to start from those entities as the seeds.
     context_format can be prompt (default), compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
     text}, continuing from the last number of this session, so cite records as [n] and check with check_citations.
-    The result holds context, seeds as {id, score}, hubs, tiers, and reason, so its size follows budget_tokens.
-    include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens),
-    each seed's entity, and context_records."""
+    The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows
+    budget_tokens. include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by
+    budget_tokens), each seed's entity, and context_records."""
     g = await _graph_handle()
     held = _session_evidence.get(_evidence)
     async with held.lock if numbered else contextlib.nullcontext():
@@ -1294,6 +1319,10 @@ async def retrieve(
             budget_tokens=budget_tokens,
             as_of=as_of,
             known_at=known_at,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            valid_mode=valid_mode,
+            at_commit=at_commit,
             seeds=seeds,
             skip_hubs=skip_hubs,
             numbered=len(held) + 1 if numbered else False,
@@ -1327,14 +1356,30 @@ async def search(
     rerank: RerankTier | None = None,
     as_of: str | None = None,
     known_at: str | None = None,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    valid_mode: Literal["overlaps", "starts"] = "overlaps",
 ) -> dict[str, Any]:
     """Rank the entities and source passages matching a query, best first, without walking the graph or building
     context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity or
     passage. kinds limits the hit kinds and types the entity types. seeds and rerank are tiers as in retrieve. Use it
-    to find ids for neighbors, find_path, or retrieve with entity_ids. as_of and known_at work as in retrieve."""
+    to find ids for neighbors, find_path, or retrieve with entity_ids. as_of, known_at, valid_from, valid_to, and
+    valid_mode work as in retrieve."""
     g = await _graph_handle()
     return to_jsonable(
-        await g.search(query, types=types, kinds=kinds, k=k, seeds=seeds, rerank=rerank, as_of=as_of, known_at=known_at)
+        await g.search(
+            query,
+            types=types,
+            kinds=kinds,
+            k=k,
+            seeds=seeds,
+            rerank=rerank,
+            as_of=as_of,
+            known_at=known_at,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            valid_mode=valid_mode,
+        )
     )
 
 
@@ -1346,11 +1391,15 @@ async def neighbors(
     limit: PositiveInteger = 100,
     as_of: str | None = None,
     known_at: str | None = None,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    valid_mode: Literal["overlaps", "starts"] = "overlaps",
+    at_commit: str | None = None,
 ) -> dict[str, Any]:
     """List the entities within depth hops (1 to 4) of an entity, nearest first, with their distance and the
     relations walked. direction is out (what it points at), in (what points at it, for impact), or both. types
-    limits the relation types followed. truncated is true when limit cut the list. as_of and known_at read the graph
-    at a time, as in retrieve."""
+    limits the relation types followed. truncated is true when limit cut the list. as_of, known_at, and at_commit read
+    the graph at a time, and valid_from, valid_to, and valid_mode over a range of event time, as in retrieve."""
     g = await _graph_handle()
     return to_jsonable(
         await g.neighbors(
@@ -1361,6 +1410,10 @@ async def neighbors(
             limit=limit,
             as_of=as_of,
             known_at=known_at,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            valid_mode=valid_mode,
+            at_commit=at_commit,
         )
     )
 
@@ -1420,9 +1473,10 @@ async def maintenance_prune(
     """Remove entities and relations below min_relevance (set by maintenance_decay) and/or last touched
     before older_than (ISO 8601 or relative such as 7d); types narrows entities and relation_types relations (given only
     one, the other kind is not matched). orphaned keeps only entities nothing references. retired_before also drops
-    relation versions retired before that time (retired_versions counts them per relation). A relation, current or
-    retired, last touched at or after older_than keeps both its endpoints; newer preferences and decisions still go
-    with their entities. Needs min_relevance,
+    relation versions retired, with the retirement in effect, before that time (retired_versions counts them per
+    relation). A relation, current or retired, last touched at or after older_than keeps both its endpoints; newer
+    preferences and decisions still go with their entities. A relation or preference version that takes effect or is
+    retired later than now is never removed and keeps its entities. Needs min_relevance,
     older_than, orphaned, or retired_before. Certified relations and the entities they
     connect are kept (listed in certified) unless include_certified is true; merge_ids lists merge records whose unmerge
     a removal would lose. Dry run by default: returns the plan; pass dry_run false to delete, which cascades like
@@ -1692,7 +1746,8 @@ _IDEMPOTENT = frozenset(
 INSTRUCTIONS = (
     "SelfGraph is a knowledge graph built from text. To answer from it: call check_readiness once to confirm the "
     "graph is reachable and holds data; call check_answerable with the question and its key terms; if the verdict "
-    "is not_answerable, say the graph does not hold the answer instead of guessing, and if it is partial, say "
+    "is not_answerable (no term is in its facts or source passages), say the graph does not hold the answer "
+    "instead of guessing, and if it is partial, say "
     "which terms are missing; then call retrieve and answer only from the facts and passages it returns. From a "
     "known entity id, neighbors lists what it links to or what points at it, and find_path shows how two connect; "
     "find_entities turns a name or alias into those ids, retrieve with entity_ids gives the context around them, "

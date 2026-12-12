@@ -114,7 +114,8 @@ def test_one_call_reads_since_and_until_against_one_now(monkeypatch):
     d = run(g.diff("1h"))
     assert (d.since, d.until) == (AT - timedelta(hours=1), AT)
     stepping_clock(monkeypatch)
-    assert parse_as_of("1d", "2d") == (AT - timedelta(days=1), AT - timedelta(days=2))
+    want = _ops.AsOf(AT - timedelta(days=1), AT - timedelta(days=2), scheduled=None)
+    assert parse_as_of("1d", "2d") == want
 
 
 def test_later_diff_pages_read_relative_bounds_from_the_cursor(monkeypatch):

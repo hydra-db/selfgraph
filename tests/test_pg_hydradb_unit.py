@@ -8,11 +8,43 @@ from selfgraph.stores.pg_hydradb import PgHydraDBStore, _id_key, _kind_type, _re
 URI = "postgresql://reader:secret@127.0.0.1:1/app"
 
 
+def test_a_seed_limit_below_one_is_refused_with_its_field():
+    for limit in (0, -1, 1.5, True, "5", None):
+        with pytest.raises(ValidationError, match="seed_limit must be an integer >= 1") as caught:
+            PgHydraDBStore(URI, graph="work", seed_limit=limit)
+        assert caught.value.field == "seed_limit"
+
+
 def test_a_pool_size_below_one_is_refused_with_its_field():
     for size in (0, -1, 1.5, True, "4"):
         with pytest.raises(ValidationError, match="pool_size must be an integer >= 1") as caught:
             PgHydraDBStore(URI, graph="work", pool_size=size)
         assert caught.value.field == "pool_size"
+
+
+def test_a_statement_timeout_that_is_not_a_positive_number_of_seconds_is_refused_with_its_field():
+    cases = (
+        (0, "0"),
+        (-5, "-5"),
+        (True, "True"),
+        ("10", "'10'"),
+        (float("inf"), "inf"),
+        (float("nan"), "nan"),
+        (None, "None"),
+    )
+    for timeout, shown in cases:
+        with pytest.raises(ValidationError) as caught:
+            PgHydraDBStore(URI, graph="work", statement_timeout=timeout)
+        assert (caught.value.field, str(caught.value)) == (
+            "statement_timeout",
+            f"statement_timeout must be a positive number of seconds, got {shown}",
+        )
+
+
+def test_a_statement_timeout_past_the_postgres_cap_is_clamped_to_it():
+    timeouts = (0.0001, 2.5, 3e6, 1e306)
+    stored = [PgHydraDBStore(URI, graph="work", statement_timeout=t)._timeout_ms for t in timeouts]
+    assert stored == ["1", "2500", "2147483647", "2147483647"]
 
 
 def test_a_text_key_the_sdk_would_change_is_escaped_in_its_id_and_read_back():

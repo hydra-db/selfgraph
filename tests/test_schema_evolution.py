@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 
 import pytest
 from helpers import fresh_graph, kuzu_main, make_store, new_graph, run, unique_ns
@@ -62,6 +63,28 @@ def test_migrate_attributes_matches_entities_stored_under_an_alias():
         run(g.maintenance.migrate_attributes("Person", "default", key="email", value="x", dry_run=False)).entities == 2
     )
     assert run(g.entities.get("person:ann")).properties == {"email": "x"}
+
+
+def test_relation_type_filters_match_relations_stored_under_an_alias():
+    store, ns = make_store(), unique_ns("relalias")
+    old = new_graph(store=store, namespace=ns, schema={"relations": [{"type": "EMPLOYED_BY"}]})
+    people = [{"name": n, "type": "Person"} for n in ("Ann", "Bob")]
+    run(old.insert.facts({"entities": [*people, {"name": "Acme", "type": "Company"}]}))
+    for who, rtype in (("ann", "EMPLOYED_BY"), ("bob", "WORKS_AT"), ("bob", "KNOWS")):
+        target = "company:acme" if rtype != "KNOWS" else "person:ann"
+        run(old.relations.create(f"person:{who}", rtype, target))
+    g = new_graph(store=store, namespace=ns, schema={"relations": [{"type": "WORKS_AT", "aliases": ["employed by"]}]})
+    employed = sorted(r.id for r in run(g.relations.list()).items if r.type != "KNOWS")
+    for rtype in ("EMPLOYED_BY", "WORKS_AT", "works at"):
+        for window in ({}, {"include_invalidated": True}, {"valid_from": "2000-01-01"}):
+            assert [r.id for r in run(g.relations.list(type=rtype, **window)).items] == employed
+        assert [r.id for r in run(g.relations.list(type=rtype, limit=1)).items] == employed[:1]
+        hop = run(g.neighbors("person:ann", types=[rtype]))
+        assert [n.entity.id for n in hop.neighbors] == ["company:acme"]
+        assert run(g.find_path("person:ann", "company:acme", types=[rtype])).found
+        pruned = run(g.maintenance.prune(older_than=datetime.now(timezone.utc), relation_types=[rtype]))
+        assert pruned.relation_ids == employed
+    assert [r.type for r in run(g.relations.list(type="KNOWS")).items] == ["KNOWS"]
 
 
 def test_strict_mode_uses_the_stored_schema(tmp_path, capsys):

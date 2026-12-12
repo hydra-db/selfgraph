@@ -1,7 +1,7 @@
 # Quickstart
 
 Build a graph, read an entity back, iterate a type, and retrieve context. This
-uses the default embedded SQLite store, so there is no server to start, no
+uses the embedded SQLite store, so there is no server to start, no
 extra to install, and no LLM to configure. Use Python 3.10 or newer, in a
 virtual environment ([install](install.md)).
 
@@ -70,6 +70,11 @@ To build the store and LLM config from settings or environment variables, use
 Continue with [time-aware reads, superseding facts, and entity resolution](tutorial/index.md).
 
 ## Run HydraDB locally
+
+With no store and no URI, SelfGraph already uses a local HydraDB node per
+project, and with `SELFGRAPH_START_LOCAL=1` starts it with `graph-node` from
+`PATH` or with Docker ([the local HydraDB node](backends.md#the-local-hydradb-node)). Run one yourself
+when you want a node shared by several projects or a build from source.
 
 Use HydraDB 0.5.0 or newer. The fastest way is the published Docker image: one
 `docker run` command, with no Rust toolchain. Follow

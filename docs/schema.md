@@ -109,6 +109,10 @@ is derived. This applies on insert and in `entities.create` and
   `person` becomes `Person`. Relation types match after UPPER_SNAKE
   normalization.
 - The extraction prompt lists type aliases for entity types.
+- A relation type filter (`relations.list`, `neighbors`, `find_path`, and
+  `relation_types` in `maintenance.prune`) given a type or an alias matches the
+  type and every alias of it. Relations stored under a type that a later schema
+  made an alias, such as `EMPLOYED_BY` before `WORKS_AT` listed it, still match.
 
 **Ontology synonyms.** Add `synonyms` to a schema type or definition to match
 question terms such as `employer` to `Company`. See [retrieval seeds](retrieval.md#seeding-tiers).
@@ -271,7 +275,7 @@ The `contradiction` option decides what happens:
 
 | Mode | Effect |
 |------|--------|
-| `warn` (default) | Both relations stay current. A `contradiction` warning names the conflicting ids. |
+| `warn` (default) | Both relations stay current. A `contradiction` warning names the conflicting ids, and `retrieve` marks both `[conflict]` (see [conflicting facts](retrieval.md#conflicting-facts)). |
 | `supersede` | The newer facts win. After the write, every current relation at that endpoint, including the ones just written, is ranked. All but the newest `max_count` are retired, each with one warning. |
 | `llm` | `supersede`, plus an LLM judges relations no `max_count` covers. Needs `llm=`. See [LLM-judged contradictions](#llm-judged-contradictions). |
 | `off` | No `max_count` check at all, within one insert or against the graph, and no warning. |
@@ -361,7 +365,10 @@ Facts are ranked by effective time (`event_time`, else when the version was
 written), and ties are broken by the relation's id, so the order is the same
 every time the same facts are reasserted. So a `create` without `event_time`
 takes effect now, and replaying the same facts keeps the same relation current
-instead of flipping it.
+instead of flipping it. A fact with a future `event_time` ranks by that time
+too: it retires the older relation from then on, and a fact written today after
+it lands before it as history. Reads without `as_of` show the relation valid now
+until the scheduled time (see [Scheduled facts](retrieval.md#scheduled-facts)).
 
 A retired relation keeps its revision and gains four fields:
 

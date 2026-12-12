@@ -6,7 +6,7 @@ import {
   TransientError,
   ValidationError,
 } from "./errors.js";
-import { activeStores, activeWriteWarnings, warnSchema } from "./internal/execution.js";
+import { activeStores, activeWrites, activeWriteWarnings, warnSchema } from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
 import { log } from "./internal/log.js";
 import { deepEqual, pyRepr } from "./internal/py.js";
@@ -56,6 +56,10 @@ function warnUnisolated(store: GraphStore): void {
 }
 
 const CLOSED_MESSAGE = "this SelfGraph is closed; create a new SelfGraph to keep using the store";
+const CLOSED_WRITE_MESSAGE =
+  "this SelfGraph was closed while a write was running and the write did not finish; " +
+  "run it again on a new SelfGraph";
+const CLOSE_WAIT_MS = 30_000;
 
 export interface TierSetup {
   llm: LLMClient | null;
@@ -128,6 +132,8 @@ export type GraphOp<T> = (store: GraphPrimitives, ns: string) => Promise<T>;
 export class GraphAccess {
   private readonly ready: Lazy<void>;
   private closed = false;
+  private readonly writes = new Set<Promise<unknown>>();
+  private abandoned = false;
   schemaUnsaved: boolean;
   readonly seedIndex = new Map<string, readonly [string | null, SeedDoc[] | null]>();
 
@@ -168,17 +174,39 @@ export class GraphAccess {
    * Create the store's id constraints and indexes now instead of on first use.
    */
   async initialize(): Promise<void> {
-    this.requireOpen();
-    await this.prepare();
-    this.ready.set(undefined);
+    await this.tracked(async () => {
+      await this.prepare();
+      this.ready.set(undefined);
+    });
   }
 
   /**
    * Initialize the store once on first use, so the stored schema is loaded before anything reads it.
    */
   async ensureReady(): Promise<void> {
-    this.requireOpen();
-    await this.ready.get();
+    await this.tracked(() => this.ready.get());
+  }
+
+  /**
+   * Run fn as a running write that close waits for; a write nested in another counts once.
+   *
+   * @param fn (() => Promise<T>): the write.
+   * @return (T): the write's result.
+   */
+  async tracked<T>(fn: () => Promise<T>): Promise<T> {
+    const outer = activeWrites.getStore();
+    if (outer?.has(this)) return fn();
+    if (this.closed) throw new StoreError(CLOSED_MESSAGE, { code: "graph_closed" });
+    const running = activeWrites.run(new Set(outer).add(this), fn);
+    this.writes.add(running);
+    try {
+      return await running;
+    } catch (exc) {
+      if (this.abandoned) throw new StoreError(CLOSED_WRITE_MESSAGE, { code: "graph_closed", cause: exc });
+      throw exc;
+    } finally {
+      this.writes.delete(running);
+    }
   }
 
   /**
@@ -207,11 +235,20 @@ export class GraphAccess {
   }
 
   /**
-   * Close the store once; every later call fails with StoreError instead of reopening a connection.
+   * Close the store once, after waiting up to 30 seconds for running writes; every later call fails with StoreError.
    */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (this.writes.size > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const waited = new Promise((resolve) => {
+        timer = setTimeout(resolve, CLOSE_WAIT_MS);
+      });
+      await Promise.race([Promise.allSettled([...this.writes]), waited]);
+      clearTimeout(timer);
+      this.abandoned = this.writes.size > 0;
+    }
     await this.store.close?.();
   }
 
@@ -251,10 +288,6 @@ export class GraphAccess {
     return contradictionCaps(this.schema);
   }
 
-  private requireOpen(): void {
-    if (this.closed) throw new StoreError(CLOSED_MESSAGE, { code: "graph_closed" });
-  }
-
   /**
    * Run a read against the initialized store, scoped to the namespace.
    *
@@ -286,14 +319,39 @@ export class GraphAccess {
   }
 
   /**
-   * Run a write in a transaction, retrying a TransientError with jittered exponential backoff.
+   * Store the graph's schema when it differs from the stored one or the namespace no longer stores one.
+   *
+   * @param tx (GraphPrimitives): the write's transaction.
+   */
+  private async saveSchema(tx: GraphPrimitives): Promise<void> {
+    if (this.schema === null) return;
+    if (this.schemaUnsaved || (await storedSchema(tx, this.namespace)) === null) {
+      await storeSchema(tx, this.namespace, this.schema);
+    }
+  }
+
+  /**
+   * Run a write as one of the graph's running writes, which close waits for.
    *
    * @param op (GraphOp<T>): the write, given the transaction and the namespace.
    * @param bump (boolean): store a new write token for the namespace, false for a write that deletes it.
    * @return (T): the write's result.
    */
   async write<T>(op: GraphOp<T>, bump = true): Promise<T> {
-    await this.ensureReady();
+    return this.tracked(async () => {
+      await this.ensureReady();
+      return this.runWrite(op, bump);
+    });
+  }
+
+  /**
+   * Run a write in a transaction, retrying a TransientError with jittered exponential backoff.
+   *
+   * @param op (GraphOp<T>): the write, given the transaction and the namespace.
+   * @param bump (boolean): store a new write token for the namespace, false for a write that deletes it.
+   * @return (T): the write's result.
+   */
+  private async runWrite<T>(op: GraphOp<T>, bump: boolean): Promise<T> {
     const bumps = bump && !this.store.seedCandidates;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -302,7 +360,7 @@ export class GraphAccess {
             const found: InsertWarning[] = [];
             return activeWriteWarnings.run(found, async () => {
               if (bumps && this.store.lockRefreshesReads === false) await bumpWriteGeneration(tx, this.namespace);
-              if (this.schemaUnsaved && this.schema !== null) await storeSchema(tx, this.namespace, this.schema);
+              await this.saveSchema(tx);
               const result = await op(tx, this.namespace);
               for (const record of Array.isArray(result) ? result : [result]) {
                 if (record && typeof record === "object" && "warnings" in record && Array.isArray(record.warnings)) {

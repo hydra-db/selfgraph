@@ -160,6 +160,16 @@ export function normalizeText(value: string): string {
 }
 
 /**
+ * Turn CRLF and lone CR into LF and drop one leading U+FEFF, so line endings and a BOM never make a new version.
+ *
+ * @param text (string): the source text.
+ * @return (string): the text as it is hashed and stored.
+ */
+export function normalizeSourceText(text: string): string {
+  return (text.startsWith("\uFEFF") ? text.slice(1) : text).replace(/\r\n?/g, "\n");
+}
+
+/**
  * NFKC-normalize and casefold text, folding the Turkic dotted capital I to i, so name variants share one form.
  *
  * @param value (string): the text to fold.

@@ -5,16 +5,21 @@ import os
 import stat
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import date
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
+from typing_extensions import Unpack
+
 from .. import _ops
+from .._redact import redacted_warning
 from .._serde import L_ENTITY, L_SOURCE_VERSION, decode_entity, now
 from .._tracing import code_index_attributes, traced_method
 from ..errors import ValidationError
 from ..ids import canonical_entity_id, content_hash, source_version_id, type_name
 from ..models import (
+    ChangeImpactResult,
     CodeFile,
     CodeIndexResult,
     CodeLimits,
@@ -24,13 +29,29 @@ from ..models import (
     ImpactResult,
     InsertWarning,
     SourceDiff,
+    SyncedSource,
+    SyncResult,
+    _NoOptions,
     as_input,
+    check_options,
     key_hint,
 )
 from ..retrieval import followed
 from ..retrieval import impact as _impact
+from ._changes import change_impact as _change_impact
+from ._changes import read_changes
+from ._commits import (
+    commit_facts,
+    commit_targets,
+    merge_commits,
+    pull_request_facts,
+    read_commits,
+    read_pull_request,
+)
 from ._facts import assign_ids, file_facts
 from ._files import check_limits, check_roots, walk
+from ._git import COMMIT_SOURCE, user_config, work_tree_commit
+from ._ignore import ignored, parse_rules
 from ._languages import LANGUAGES, constructs, language_for
 from ._model import FileModel, ProjectModel, ResolvedEdge, SourceFile
 from ._parse import available, parse_file
@@ -125,6 +146,16 @@ def _configs(roots: list[str]) -> list[dict[str, str]]:
     return out
 
 
+def _work_tree_commits(roots: list[str]) -> list[tuple[str, frozenset[str], frozenset[str]] | None]:
+    """Read each root's git work tree commit, with one git config file for the run.
+
+    @param roots (list[str]): the real root directories.
+    @return (list[tuple[str, frozenset[str], frozenset[str]] | None]): what work_tree_commit reads, per root.
+    """
+    with user_config() as config:
+        return [work_tree_commit(root, config) for root in roots]
+
+
 def _parse_all(files: list[SourceFile]) -> list[FileModel | None]:
     """Parse files in a bounded thread pool, keeping their order; a file the parser cannot read becomes None.
 
@@ -142,6 +173,22 @@ def _parse_all(files: list[SourceFile]) -> list[FileModel | None]:
         return list(pool.map(run, files))
 
 
+async def _current_versions(reader: Any, ns: str, source_ids: list[str]) -> dict[str, list[str]]:
+    """Read the versions no other version replaced of many sources at once, oldest first per source.
+
+    @param reader (Any): the graph reader.
+    @param ns (str): the namespace.
+    @param source_ids (list[str]): the source ids.
+    @return (dict[str, list[str]]): each source's current version ids, for the sources that have any.
+    """
+    versions: dict[str, list[str]] = {}
+    rows = await _ops._nodes_where(reader, ns, L_SOURCE_VERSION, "source_id", source_ids)
+    for row in sorted(rows, key=lambda row: (row["created_at"], row["id"])):
+        if row.get("replaced_by") is None:
+            versions.setdefault(row["source_id"], []).append(row["id"])
+    return versions
+
+
 class Code:
     def __init__(self, client: SelfGraph) -> None:
         self._c = client
@@ -156,6 +203,7 @@ class Code:
         limits: CodeLimits | Mapping[str, Any] | None = None,
         remove_missing: bool = True,
         ref: str | None = None,
+        **options: Unpack[_NoOptions],
     ) -> CodeIndexResult:
         """Index local directories or shallow remote repositories without executing them.
 
@@ -182,12 +230,13 @@ class Code:
         @param ref (str | None): the branch, tag or commit to fetch for remote roots.
         @return (CodeIndexResult): each file's status, the skipped files with reasons, the notices, and the warnings.
         """
+        check_options("code.index", options, ["ref", "languages", "ignore", "limits", "remove_missing"])
         if isinstance(roots, str | os.PathLike):
             roots = [roots]
         if not isinstance(roots, Sequence):
             raise ValidationError(f"roots must be a path or a list of paths, got {type_name(roots)}")
         paths = [os.fspath(r) if isinstance(r, os.PathLike) else r for r in roots]
-        async with prepared_roots(paths, ref) as (paths, remote):
+        async with self._c._writing(), prepared_roots(paths, ref) as (paths, remote):
             return await self._index(
                 paths, languages=languages, ignore=ignore, limits=limits, remove_missing=remove_missing, remote=remote
             )
@@ -252,12 +301,14 @@ class Code:
                 raise ValidationError(
                     f"code index exceeds {bound} {kind}; index a narrower folder or raise the {kind} limit"
                 )
+        commits = await asyncio.to_thread(_work_tree_commits, real)
         files, warnings = await self._write(facts)
         if remove_missing:
             kept = {model.source.source_id for model in models} | {s.path for s in skipped if s.reason in _KEPT_SKIPS}
             removed, notes = await self._remove(kept)
             files.extend(removed)
             warnings.extend(notes)
+        await self._mark(models, commits, patterns)
         missing = sorted(
             {language_for(s.path.rpartition("/")[2])["name"] for s in skipped if s.reason == "grammar_missing"}
         )
@@ -280,6 +331,155 @@ class Code:
             totals=_totals(files, skipped),
         )
 
+    async def commits(
+        self,
+        roots: str | os.PathLike[str] | Sequence[str | os.PathLike[str]] = ".",
+        *,
+        revisions: str = "HEAD",
+        limit: int = 100,
+        pull_request: Mapping[str, Any] | None = None,
+        **options: Unpack[_NoOptions],
+    ) -> SyncResult:
+        """Record the commits of local git folders as sources, linked to the indexed code they change.
+
+        Each commit that touches a folder is a source with id "commit:<sha>", its message as text, its commit time as
+        event time, and its author, parents, and changed files as metadata. Its Commit entity links with CHANGES to each
+        indexed file it touches and, when the indexed file is the one the commit left, to the declarations its added
+        lines fall in. The graph's LLM extracts the message too, only when one is configured. A commit whose message
+        and links are unchanged costs no write; a new link is added and none is retired, as commits never change.
+        Messages and the pull request text are masked first when the graph redacts.
+
+        @param roots (str | os.PathLike[str] | Sequence[str | os.PathLike[str]]): one folder in a git working tree, or
+            up to eight; paths are named as code.index with the same roots names them.
+        @param revisions (str): the revision or range git log takes, such as HEAD or main..HEAD.
+        @param limit (int): the most commits to read per folder, newest first.
+        @param pull_request (Mapping[str, Any] | None): a pull request the caller read, with number, title, and body;
+            it becomes the source "pullrequest:<number>", replaced on each run, whose PullRequest entity links with
+            INCLUDES to every commit read.
+        @return (SyncResult): each source's status with its insert result, and every warning.
+        """
+        check_options("code.commits", options, ["revisions", "limit", "pull_request"])
+        if isinstance(roots, str | os.PathLike):
+            roots = [roots]
+        if not isinstance(roots, Sequence):
+            raise ValidationError(f"roots must be a path or a list of paths, got {type_name(roots)}")
+        names = [os.fspath(r) if isinstance(r, os.PathLike) else r for r in roots]
+        real, prefixes = check_roots(names)
+        if not isinstance(revisions, str):
+            raise ValidationError(f"revisions must be text, got {type_name(revisions)}", field="revisions")
+        _ops._require_int("limit", limit)
+        if limit < 1:
+            raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
+        pull = read_pull_request(pull_request)
+        async with self._c._writing():
+            await self._c._ensure_ready()
+            folders = list(zip(real, prefixes, strict=True))
+            with ExitStack() as stack:
+                config = await asyncio.to_thread(stack.enter_context, user_config())
+                read = partial(read_commits, revisions=revisions, limit=limit, config=config)
+                commits = merge_commits(
+                    [await asyncio.to_thread(read, *f) for f in zip(real, names, prefixes, strict=True)]
+                )
+                targets = await commit_targets(self._c, folders, commits, config)
+            texts = {f"commit:{c.sha}": self._masked(c.text) for c in commits}
+            if pull is not None:
+                text = pull["title"] + (f"\n\n{pull['body']}" if pull["body"] else "")
+                texts[f"pullrequest:{pull['number']}"] = self._masked(text)
+            reader = await self._c._reader()
+            stored = await _ops._nodes_by_id(
+                reader, self._c.namespace, L_ENTITY, [canonical_entity_id(s) for s in texts]
+            )
+            state = stored, await _current_versions(reader, self._c.namespace, list(texts))
+            synced: list[SyncedSource] = []
+            warnings: list[InsertWarning] = []
+            for commit in reversed(commits):
+                sid = f"commit:{commit.sha}"
+                facts = commit_facts(commit, texts[sid][0], targets[commit.sha])
+                meta: dict[str, Any] = {
+                    "author": commit.author,
+                    "parents": commit.parents,
+                    "files": sorted(commit.blobs),
+                }
+                synced.append(await self._source(sid, texts[sid], facts, meta, commit.time, state, warnings))
+            if pull is not None:
+                sid = f"pullrequest:{pull['number']}"
+                facts = pull_request_facts(pull, texts[sid][0], commits)
+                synced.append(
+                    await self._source(sid, texts[sid], facts, {"number": pull["number"]}, None, state, warnings)
+                )
+            return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
+
+    def _masked(self, text: str) -> tuple[str, int, int]:
+        """Mask a commit or pull request text with the graph's redactor, as insert.text does.
+
+        @param text (str): the text.
+        @return (tuple[str, int, int]): the masked text, the secrets masked, and the private blocks masked.
+        """
+        return (text, 0, 0) if self._c._redact is None else self._c._redact.mask(text)
+
+    async def _source(
+        self,
+        source_id: str,
+        masked: tuple[str, int, int],
+        facts: dict[str, Any],
+        metadata: dict[str, Any],
+        event_time: str | None,
+        state: tuple[dict[str, dict], dict[str, list[str]]],
+        warnings: list[InsertWarning],
+    ) -> SyncedSource:
+        """Write a commit or pull request source unless its text and digested facts are unchanged.
+
+        @param source_id (str): the source id; a pull request replaces its source, a commit only adds to it.
+        @param masked (tuple[str, int, int]): the source text, masked when the graph redacts, with the secrets and
+            private blocks masked.
+        @param facts (dict[str, Any]): the facts, whose first entity carries their digest.
+        @param metadata (dict[str, Any]): the source metadata.
+        @param event_time (str | None): the ISO 8601 event time, or None.
+        @param state (tuple[dict[str, dict], dict[str, list[str]]]): the stored entities by id and the current version
+            ids by source, read once per run.
+        @param warnings (list[InsertWarning]): the run's warnings, appended to.
+        @return (SyncedSource): the source's status, with its insert result when written.
+        """
+        text, secrets, private = masked
+        current = state[1].get(source_id, [])
+        stored = state[0].get(canonical_entity_id(source_id))
+        version = source_version_id(source_id, content_hash(text.encode("utf-8")))
+        digest = facts["entities"][0]["properties"]["digest"]
+        same = current == [version]
+        if same and stored is not None and decode_entity(stored).properties.get("digest") == digest:
+            return SyncedSource(source_id=source_id, status="unchanged", source_version=version)
+        replace = source_id.startswith("pullrequest:")
+        extraction = Extraction.model_validate(facts)
+        extracted = None if same and not replace else await self._c.insert._llm_facts(text, source_id)
+        notes: list[InsertWarning] = []
+        if extracted is not None:
+            more, notes = extracted
+            if self._c._redact is not None:
+                more, found, hidden = self._c._redact.mask_quotes(more)
+                secrets, private = secrets + found, private + hidden
+            keys = ("entities", "relations", "preferences", "decisions")
+            extraction = extraction.model_copy(update={k: [*getattr(extraction, k), *getattr(more, k)] for k in keys})
+        result = await self._c._apply_facts(
+            extraction,
+            source_id=source_id,
+            parsed_text=text,
+            media_type="text/plain",
+            metadata=metadata,
+            default_event_time=_ops.parse_time(event_time, "event_time"),
+            warnings=[*notes, *redacted_warning(secrets, private)],
+            extraction=None if extracted is None else "llm",
+            replace_source=replace,
+            restated=replace,
+        )
+        warnings.extend(result.warnings)
+        return SyncedSource(
+            source_id=source_id,
+            status="updated" if current else "added",
+            source_version=result.source_version,
+            source_diff=result.source_diff,
+            result=result,
+        )
+
     async def impact(
         self,
         entity_id: str,
@@ -290,6 +490,8 @@ class Code:
         limit: int = 500,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
+        at_commit: str | None = None,
+        **options: Unpack[_NoOptions],
     ) -> ImpactResult:
         """Follow calls from a code entity transitively: what reaches it, or what it reaches, nearest first.
 
@@ -300,23 +502,17 @@ class Code:
         @param limit (int): the most entities to return, nearest first, then by id.
         @param as_of (date | str | None): walk the relations valid at this time, or None for the current ones.
         @param known_at (date | str | None): walk only what the graph held at this time; alone, it also sets as_of.
+        @param at_commit (str | None): walk the graph as of this git commit: known_at becomes the end of the last index
+            run with a clean work tree at it, or at its nearest indexed ancestor.
         @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached
             it, and whether limit cut the list; raises NotFoundError when the entity does not exist.
         """
+        check_options(
+            "code.impact", options, ["direction", "types", "max_depth", "limit", "as_of", "known_at", "at_commit"]
+        )
         entity_id = canonical_entity_id(entity_id)
-        if direction not in ("in", "out"):
-            raise ValidationError(f"direction must be one of in, out, got {direction!r}", field="direction")
-        await self._c._ensure_ready()
-        follow = followed(direction, list(IMPACT_TYPES) if types is None else types, self._c.schema)
-        if max_depth is not None:
-            _ops._require_int("max_depth", max_depth)
-            if max_depth < 1:
-                raise ValidationError(f"max_depth must be >= 1, got {max_depth}", field="max_depth")
-        _ops._require_int("limit", limit)
-        if limit < 1:
-            raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
-        at = _ops.parse_as_of(as_of, known_at)
-        await self._c._ensure_ready()
+        follow = await self._follow(direction, types, max_depth, limit)
+        at = await self._c._read_at(as_of, known_at, at_commit=at_commit)
         return await _impact(
             self._c,
             entity_id,
@@ -328,6 +524,77 @@ class Code:
             bridge=("CONTAINS", constructs) if "CONSTRUCTS" in follow else None,
         )
 
+    async def change_impact(
+        self,
+        changes: str | Mapping[str, Sequence[Sequence[int]]],
+        *,
+        direction: Literal["in", "out"] = "in",
+        types: list[str] | None = None,
+        max_depth: int | None = None,
+        limit: int = 500,
+        as_of: date | str | None = None,
+        known_at: date | str | None = None,
+        at_commit: str | None = None,
+        **options: Unpack[_NoOptions],
+    ) -> ChangeImpactResult:
+        """Find the declarations some changed lines fall in, and follow calls from all of them as impact does.
+
+        @param changes (str | Mapping[str, Sequence[Sequence[int]]]): unified diff text, such as git diff prints, or
+            each path's changed [start, end] line ranges.
+        @param direction (str): "in" for the callers that reach them, "out" for what they reach.
+        @param types (list[str] | None): the relation types to follow; None follows CALLS and CONSTRUCTS.
+        @param max_depth (int | None): the most hops, or None to follow until nothing new is reached.
+        @param limit (int): the most entities to return, nearest first, then by id.
+        @param as_of (date | str | None): read the graph at this time, or None for now.
+        @param known_at (date | str | None): read only what the graph held at this time; alone, it also sets as_of.
+        @param at_commit (str | None): read the graph as of this git commit, as impact does.
+        @return (ChangeImpactResult): the innermost declarations each range overlaps, or the file when none does,
+            each entity reached from them, the ids of the declarations the diff deleted, a notice per unknown path or
+            range in no declaration, and whether limit cut the list.
+        """
+        check_options(
+            "code.change_impact",
+            options,
+            ["direction", "types", "max_depth", "limit", "as_of", "known_at", "at_commit"],
+        )
+        parsed = read_changes(changes)
+        follow = await self._follow(direction, types, max_depth, limit)
+        at = await self._c._read_at(as_of, known_at, at_commit=at_commit)
+        return await _change_impact(
+            self._c,
+            parsed,
+            direction=direction,
+            types=follow,
+            max_depth=max_depth,
+            limit=limit,
+            as_of=at,
+            bridge=("CONTAINS", constructs) if "CONSTRUCTS" in follow else None,
+        )
+
+    async def _follow(
+        self, direction: str, types: list[str] | None, max_depth: int | None, limit: int
+    ) -> frozenset[str]:
+        """Check the options of an impact walk and resolve the relation types it follows.
+
+        @param direction (str): "in" or "out".
+        @param types (list[str] | None): the relation types to follow, or None for CALLS and CONSTRUCTS.
+        @param max_depth (int | None): the most hops, or None.
+        @param limit (int): the most entities to return.
+        @return (frozenset[str]): the relation types to follow; raises ValidationError for a bad option.
+        """
+        if direction not in ("in", "out"):
+            raise ValidationError(f"direction must be one of in, out, got {direction!r}", field="direction")
+        await self._c._ensure_ready()
+        follow = followed(direction, list(IMPACT_TYPES) if types is None else types, self._c.schema)
+        if max_depth is not None:
+            _ops._require_int("max_depth", max_depth)
+            if max_depth < 1:
+                raise ValidationError(f"max_depth must be >= 1, got {max_depth}", field="max_depth")
+        _ops._require_int("limit", limit)
+        if limit < 1:
+            raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
+        return frozenset(follow or ())
+
     async def _write(self, facts: list[tuple[FileModel, dict[str, Any]]]) -> tuple[list[CodeFile], list[InsertWarning]]:
         """Write each file whose facts or text changed, as a replacement of its source, and skip the rest.
 
@@ -337,13 +604,7 @@ class Code:
         reader = await self._c._reader()
         ns = self._c.namespace
         stored = await _ops._nodes_by_id(reader, ns, L_ENTITY, [model.id for model, _ in facts])
-        versions: dict[str, list[str]] = {}
-        rows = await _ops._nodes_where(
-            reader, ns, L_SOURCE_VERSION, "source_id", [model.source.source_id for model, _ in facts]
-        )
-        for row in sorted(rows, key=lambda row: (row["created_at"], row["id"])):
-            if row.get("replaced_by") is None:
-                versions.setdefault(row["source_id"], []).append(row["id"])
+        versions = await _current_versions(reader, ns, [model.source.source_id for model, _ in facts])
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
         for model, fact in facts:
@@ -384,6 +645,41 @@ class Code:
             retired = len(result.source_diff.retired) if result.source_diff is not None else 0
             warnings.extend(_retired(path, notes, retired, "no longer states them"))
         return files, warnings
+
+    async def _mark(
+        self,
+        models: list[FileModel],
+        commits: list[tuple[str, frozenset[str], frozenset[str]] | None],
+        patterns: list[str],
+    ) -> None:
+        """Record each HEAD commit of the roots, unless a file indexed or indexable under it differs, as a new version.
+
+        @param models (list[FileModel]): the files this run indexed.
+        @param commits (list[tuple[str, frozenset[str], frozenset[str]] | None]): per root, its HEAD commit, the paths
+            that match it, and the paths deleted from it, or None outside git.
+        @param patterns (list[str]): the run's extra ignore patterns.
+        @return (None): nothing; at_commit reads the newest version of a commit's source as the commit's known_at.
+        """
+        dirty = {
+            stamp[0] for m in models if (stamp := commits[m.source.root]) is not None and m.source.path not in stamp[1]
+        }
+        rules = parse_rules("\n".join(patterns), "")
+        for stamp in filter(None, commits):
+            for path in stamp[2]:
+                parts = path.split("/")
+                kept = not any(ignored(rules, "/".join(parts[:i]), i < len(parts)) for i in range(1, len(parts) + 1))
+                if kept and language_for(parts[-1]) is not None:
+                    dirty.add(stamp[0])
+        for sha in sorted({stamp[0] for stamp in commits if stamp is not None} - dirty):
+            await self._c._apply_facts(
+                Extraction(),
+                source_id=COMMIT_SOURCE + sha,
+                parsed_text=now().isoformat(),
+                media_type="text/plain",
+                metadata={"commit": sha},
+                default_event_time=None,
+                replace_source=True,
+            )
 
     async def _remove(self, kept: set[str]) -> tuple[list[CodeFile], list[InsertWarning]]:
         """Retire the sources of indexed files that this run did not index or keep.

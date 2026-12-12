@@ -89,6 +89,54 @@ await forEachStore("insert.text with facts", (spec) => {
     expect(second.relations.map((relation) => relation.type)).toEqual(["JOINED"]);
   });
 
+  it("retires what the facts no longer state on replace_source with the same text", async () => {
+    const g = open();
+    const joined = { from_entity: "person:bob-diaz", type: "JOINED", to_entity: "team:payments" };
+    const both = {
+      entities: [...FACTS.entities!, { type: "Person", name: "Bob Diaz" }],
+      relations: [...FACTS.relations!, joined],
+    } as FactsInput;
+    const first = await g.insert.text(TEXT, { source_id: "doc1", facts: both });
+    const [leads, bob] = ["LEADS", "JOINED"].map((kind) => first.relations.find((r) => r.type === kind)!.id);
+    const second = await g.insert.text(TEXT, { source_id: "doc1", replace_source: true, facts: FACTS });
+    expect(second.source_version).toBe(first.source_version);
+    expect(second.source_diff).toEqual({ kept: [leads], added: [], retired: [bob] });
+    expect(second.warnings.map((w) => [w.code, w.message])).toEqual([
+      ["fact_retired_by_source", `relation ${bob} was retired: source doc1 no longer states it`],
+    ]);
+    const versions = await g.relations.versions(bob!);
+    expect(versions.map((v) => [v.is_current, v.invalidated_by])).toEqual([[false, second.source_version]]);
+  });
+
+  it("retires what the facts no longer state on replace_source back to an older text", async () => {
+    const g = open();
+    const uses = (...tools: string[]): FactsInput => ({
+      entities: [{ type: "Person", name: "Ann Lee" }, ...tools.map((t) => ({ type: "Tool", name: t }))],
+      relations: tools.map((t) => ({ from_entity: "person:ann-lee", type: "USES", to_entity: `tool:${t}` })),
+    });
+    const first = await g.insert.text("Ann uses x, y and z.", { source_id: "a", facts: uses("x", "y", "z") });
+    const [x, y] = ["x", "y"].map((t) => first.relations.find((r) => r.to_entity === `tool:${t}`)!.id);
+    const second = await g.insert.text("Ann uses x, y and w.", {
+      source_id: "a",
+      replace_source: true,
+      facts: uses("x", "y", "w"),
+    });
+    const w = second.relations.find((r) => r.to_entity === "tool:w")!.id;
+    await g.insert.text("Ann uses w.", { source_id: "b", facts: uses("w") });
+    const third = await g.insert.text("Ann uses x, y and z.", {
+      source_id: "a",
+      replace_source: true,
+      facts: uses("x"),
+    });
+    expect(third.source_version).toBe(first.source_version);
+    expect(third.source_diff!.retired).toEqual([y]);
+    expect(third.warnings.map((wr) => [wr.code, wr.message])).toEqual([
+      ["fact_retired_by_source", `relation ${y} was retired: source a no longer states it`],
+    ]);
+    expect(await g.relations.get(y!)).toBeNull();
+    expect([(await g.relations.get(x!))!.source_count, (await g.relations.get(w))!.source_count]).toEqual([1, 1]);
+  });
+
   it("retires preferences and reverses decisions only older versions stated on replace_source", async () => {
     const g = open();
     const first = await g.insert.text("Ann avoids mocks. Use Stripe.", { source_id: "note", facts: MEMORY });
@@ -149,7 +197,7 @@ await forEachStore("insert.text with facts", (spec) => {
       if (byHand) await g.preferences.create("person:ann-lee", "practice", "practice:mocks", { stance: "disinterest" });
       await g.insert.text("Ann avoids mocks.", { source_id: "note", replace_source: true, facts: stated });
       const last = await g.insert.text("Use Adyen.", drop);
-      const retired = `preference ${pref!.id} was retired: only older versions of source note stated it`;
+      const retired = `preference ${pref!.id} was retired: source note no longer states it`;
       expect(last.warnings.map((w) => w.message).includes(retired)).toBe(!byHand);
       expect((await g.preferences.get(pref!.id)) !== null).toBe(byHand);
     }

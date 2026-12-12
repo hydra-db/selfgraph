@@ -101,10 +101,29 @@ describe("code hook install", () => {
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8").split("\n")[2]).toBe(
       `${run} </dev/null >/dev/null 2>&1 &`,
     );
-    hook(app, ["--namespace", "other", "--auth", "ignored"]);
+    const refused = hook(app, ["--namespace", "other", "--auth", "u:p"]);
+    expect([refused.code, refused.err.includes("--auth holds a credential")]).toEqual([2, true]);
+    hook(app, ["--store", "sqlite", "--namespace", "other", "--auth", "ignored"]);
     const text = readFileSync(join(root, ".git/hooks/post-merge"), "utf8");
     expect(text.split("selfgraph code hook >>>")).toHaveLength(2);
-    expect(text).toContain(`(cd app && ${RUN} --namespace other code index .)`);
+    expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other code index .)`);
+  });
+
+  it("refuses a hook whose block lost its end marker and leaves every hook alone", () => {
+    const root = repo();
+    const hooks = join(root, ".git/hooks");
+    const text = "#!/bin/sh\n# >>> selfgraph code hook >>>\nold\necho mine\n";
+    writeFileSync(join(hooks, "post-merge"), text);
+    const message =
+      "error[invalid_argument]: cannot update '.git/hooks/post-merge': line 2 has '# >>> selfgraph code hook >>>' " +
+      "with no matching '# <<< selfgraph code hook <<<'; add the missing marker or delete line 2, " +
+      "then run install again";
+    for (const flags of [[], ["--remove"]]) {
+      const res = hook(root, flags);
+      expect([res.code, res.out, res.err.split("\n")[0]]).toEqual([2, [], message]);
+      expect(readFileSync(join(hooks, "post-merge"), "utf8")).toBe(text);
+      expect(existsSync(join(hooks, "post-commit"))).toBe(false);
+    }
   });
 
   it("keeps other hook lines, removes only its own, and honours core.hooksPath", () => {

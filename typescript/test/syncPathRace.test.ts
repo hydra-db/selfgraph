@@ -49,6 +49,7 @@ const scanOf = (paths: string[]): FolderScan => ({
   kept: new Set(),
   failed: [],
   unreadable: [],
+  named: [],
 });
 afterEach(() => {
   hooks.afterResolve = () => {};
@@ -96,7 +97,7 @@ it.each(["file", "parent", "opened-parent", "verified-parent"])(
     expect(initial.warnings.filter((w) => w.source_id === "project/link.md")).toEqual([]);
     expect(sync).toHaveBeenLastCalledWith(
       { "project/link.md": text, "project/outside.md": null },
-      { folder: "project" },
+      { folder: "project", path: root },
     );
     let swapped = false;
     const descriptors: number[] = [];
@@ -134,7 +135,7 @@ it.each(["file", "parent", "opened-parent", "verified-parent"])(
     expect(swapped).toBe(true);
     expect(sync).toHaveBeenLastCalledWith(
       { [`project/${path}`]: ["opened-parent", "verified-parent"].includes(phase) ? text : null },
-      { folder: "project" },
+      { folder: "project", path: root },
     );
     for (const fd of descriptors) expect(() => fs.fstatSync(fd)).toThrow();
   },
@@ -151,5 +152,5 @@ it.skipIf(!WINDOWS)("keeps distinct Unicode directories outside the allowed root
   const sync = vi.fn(async () => ({ warnings: [] }));
   const graph = { insert: { sync } } as unknown as SelfGraph;
   await syncFiles(graph, root, scanOf(["link.md"]), new Set(["link.md"]), {}, realPath(root));
-  expect(sync).toHaveBeenCalledWith({ "İ/link.md": null }, { folder: "İ" });
+  expect(sync).toHaveBeenCalledWith({ "İ/link.md": null }, { folder: "İ", path: realPath(root) });
 });

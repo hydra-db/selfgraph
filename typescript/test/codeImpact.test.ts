@@ -27,7 +27,7 @@ const FACTS = {
     from_entity: `function:${a}`,
     type,
     to_entity: `function:${b}`,
-    event_time: a === "a" && b === "c" ? "2031-01-01" : "2020-01-01",
+    event_time: a === "a" && b === "c" ? "2026-01-01" : "2020-01-01",
   })),
 };
 

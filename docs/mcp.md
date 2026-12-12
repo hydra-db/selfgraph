@@ -6,8 +6,15 @@ library.
 
 | SDK | Needs |
 |-----|-------|
-| Python | `pip install "selfgraph[mcp]"`; the default embedded SQLite store needs nothing more |
-| TypeScript | the `@modelcontextprotocol/sdk` peer package, on Node 22.13 or later for the default embedded SQLite store |
+| Python | `pip install "selfgraph[mcp]"` |
+| TypeScript | the `@modelcontextprotocol/sdk` peer package |
+
+The default store is a [local HydraDB node per project](backends.md#the-local-hydradb-node), and the first
+tool call fails with [`store_not_started`](errors.md#store_not_started) until it runs. Set
+`SELFGRAPH_START_LOCAL=1` in the entry's `env` (or pass `--start-local` before `mcp`) and the server starts it
+with HydraDB's `graph-node` or Docker from `PATH`, or start it yourself with the command `check_readiness`
+reports. For a store that needs nothing running, use embedded SQLite with `selfgraph --store sqlite install`
+(on Node 22.13 or later for TypeScript).
 
 ## Quick setup
 
@@ -35,6 +42,16 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
 - For `claude`, it also copies the SelfGraph skill to
   the `.claude/skills/selfgraph/` directory, or under `~/.claude/` with `--global`.
   The TypeScript command writes the TypeScript version of the skill.
+  It prints a line for each skill file it writes, and `--dry-run` shows each
+  one's diff. It records the hash of each file it wrote in
+  `.selfgraph-install.json` in the skill folder. On a rerun, a file whose
+  content no longer matches that record, or that the record does not list, is
+  kept and named in a line such as
+  `claude: kept .claude/skills/selfgraph/references/memory.md, edited since install; pass --force to overwrite it`.
+  Pass `--force` to overwrite it with the packaged copy. A skill folder with no
+  record, such as one from an older release, is overwritten like a fresh
+  install. Every run that is not a dry run writes the record when it is missing
+  or out of date. CRLF line endings do not count as an edit.
 - For the other agents, it adds a memory block to the agent's instructions file:
   when to call `retrieve`, what to save with `insert_text`, and how to keep one
   namespace per project. The skill's `references/memory.md` and the memory block
@@ -47,6 +64,11 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
   `<!-- >>> selfgraph memory >>> -->` markers; the rest of the file is kept as is.
   The block is found whether its lines end in LF or CRLF, and a CRLF block is
   rewritten with CRLF, so a checkout with git `autocrlf` gets no second block.
+  Each marker must sit on a line of its own, and markers inside a closed markdown
+  code fence are left alone. A fence that is never closed does not count. When a
+  start marker has no end marker before the next start marker, or an end marker
+  has no start marker, install and `--remove` stop with `invalid_argument`
+  naming the file and line, and change nothing.
 
   | Agent | Project file | User file (`--global`) |
   |-------|--------------|------------------------|
@@ -149,8 +171,8 @@ launches it from its config:
 
 For TypeScript, use `"command": "npx"` with
 `"args": ["--prefix", "/", "-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk@1", "selfgraph", "mcp"]`.
-Neo4j, Memgraph, HydraDB, and SQLite, the default store on Node 22.13 or later,
-need no extra package. For embedded Kuzu add `-p kuzu`, for FalkorDB
+Neo4j, Memgraph, HydraDB (the default store), and SQLite (on Node 22.13 or
+later) need no extra package. For embedded Kuzu add `-p kuzu`, for FalkorDB
 `-p falkordb`, and for Postgres `-p pg`. The first start with `kuzu` downloads
 about 185 MB. If the client stops the server before the download completes,
 start the server again.
@@ -162,16 +184,20 @@ The `env` block also keeps secrets out of `args`.
 **Flags work too.** The [CLI connection flags](cli.md#connection-flags) work in
 `args` before `mcp`, as in `["--store", "kuzu", "--uri", "graph.kuzu", "mcp"]`.
 
-**Default store.** With no store and no URI from either, the server uses embedded
-SQLite, not the backend your shell points at. Each project gets its own file, named
-from the server's working directory as [Backends](backends.md#from-settings)
-describes, so agents in separate projects never share a graph. SQLite lets the
-CLI and other servers read the file while one writes; an old default Kuzu graph
-needs [switching](backends.md#switching-from-kuzu).
+**Default store.** With no store and no URI from either, the server uses a
+[local HydraDB node](backends.md#the-local-hydradb-node), not the backend your
+shell points at. Each project gets its own node, folder, and token, named from
+the server's working directory as [Backends](backends.md#from-settings)
+describes, so agents in separate projects never share a graph.
+`check_readiness` reports a missing node with the command that starts it; with
+`"SELFGRAPH_START_LOCAL": "1"` in `env` (or `--start-local`) the first tool call
+starts it with `graph-node` or Docker. An old default SQLite graph keeps opening, and an old Kuzu one needs
+[switching](backends.md#switching-from-kuzu-or-sqlite).
 
 **Startup.** The server [validates every setting](cli.md#validation) before it
 serves, as the CLI does. The backend need not be reachable until the first tool
-runs. A SQLite or Kuzu file needs nothing running.
+runs. A SQLite or Kuzu file needs nothing running, and with `start_local` the local
+HydraDB node starts on the first tool call.
 
 The server reports the installed SelfGraph version in its server info. The Python
 server logs only warnings and errors from the MCP SDK on stderr.
@@ -314,6 +340,18 @@ definitions it needs. Each profile adds to the one before it.
 - When embedding, set `tools` in the settings passed to `configure()` before
   `build_server()` (`buildServer()`), which reads it once.
 
+## Redacting secrets
+
+The server masks secrets and `<private>` blocks in the text that
+`insert_text` and `sync_folder` write, and in the evidence quotes of
+`insert_facts`, `create_relation`, and `update_relation`, before
+it is stored or sent to the LLM ([redacting secrets](inserting.md#redacting-secrets)).
+It is on by default. `selfgraph mcp --redact false`, or `SELFGRAPH_REDACT=false`
+in the entry's `env`, turns it off, and a JSON list such as
+`["\\bACME-[0-9]{6}\\b"]` adds patterns. The tools take no `redact` argument, so an
+agent cannot turn it off. An insert or sync result that masked something carries
+the `redacted` warning.
+
 ## Read-only mode
 
 `selfgraph mcp --read-only`, or `SELFGRAPH_READ_ONLY=1` in the entry's `env`,
@@ -361,7 +399,7 @@ default 50) and `[cursor]`.
 | `upsert_facts`, `insert_facts` | `facts` (an object with `entities`, `relations`, `preferences`, `decisions`), `[source_id]`, `[event_time]`, `[resolver]`, `[contradiction]`, `[schema]`, `[schema_mode]`, `[placeholders]` ([placeholders](inserting.md#references-to-entities-not-yet-inserted)), `[full_result]` (default false; [result size](#result-size)) |
 | `index_code` | `[paths]` (local directories inside the working directory or, with `--allow-remote-code`, remote git URLs, default the directory itself), `[ref]` (remote branch, tag or commit), `[languages]`, `[remove_missing]` (default true) ([indexing code](#indexing-code)) |
 | `sync_folder` | `directory` (inside the working directory), `[globs]` (default `**/*.md` and `**/*.txt`), `[remove_missing]` (default false), `[resolver]`, `[contradiction]`, `[chunking]` (`tokens` or `markdown`), `[force]` (default false), `[full_result]` (default false; [result size](#result-size)) ([syncing a folder](#syncing-a-folder)) |
-| `code_impact` | `entity_id`, `[direction]` (`in`, the default, or `out`), `[types]` (default `CALLS` and `CONSTRUCTS`), `[max_depth]` (default none), `[limit]` (default 500), `[as_of]`, `[known_at]` ([impact](code.md#impact)) |
+| `code_impact` | `entity_id` or `changes` (unified diff text, or each path's `[start, end]` line ranges, [impact of a change](code.md#impact-of-a-change)), `[direction]` (`in`, the default, or `out`), `[types]` (default `CALLS` and `CONSTRUCTS`), `[max_depth]` (default none), `[limit]` (default 500), `[as_of]`, `[known_at]`, `[at_commit]` ([reading at a commit](code.md#reading-at-a-commit)) ([impact](code.md#impact)) |
 | `create_entity` | `name`, `type`, `[id]`, `[aliases]`, `[external_ids]`, `[properties]` |
 | `update_entity` | `id`, `[name]`, `[type]`, `[aliases]`, `[external_ids]`, `[properties]`, `[remove_aliases]`, `[remove_properties]` |
 | `list_entities` | `[type]`, `[name]`, `[placeholder]` (true for placeholders only, false for the rest) |
@@ -372,7 +410,7 @@ default 50) and `[cursor]`.
 | `retype_entity` | `id`, `type` ([changing one entity's type](resources.md#changing-an-entitys-type)) |
 | `create_relation` | `from_entity`, `type`, `to_entity`, `[id]`, `[properties]`, `[event_time]`, `[contradiction]`, `[evidence]` |
 | `update_relation` | `id`, `[set_properties]`, `[remove_properties]`, `[event_time]`, `[evidence]` |
-| `list_relations` | `[from_entity]`, `[type]`, `[to_entity]`, `[include_invalidated]` |
+| `list_relations` | `[from_entity]`, `[type]`, `[to_entity]`, `[include_invalidated]`, `[valid_from]`, `[valid_to]`, `[valid_mode]` ([event-time range](retrieval.md#over-a-range-of-event-time)) |
 | `get_relation`, `delete_relation`, `relation_evidence`, `uncertify_relation` | `id` |
 | `certify_relation` | `id`, `by` |
 | `relation_versions`, `preference_versions` | `id`, `[newest_first]` (default true) |
@@ -384,10 +422,10 @@ default 50) and `[cursor]`.
 | `update_decision` | `id`, `[title]`, `[steps]`, `[actor_entity]`, `[summary]`, `[rationale]`, `[outcome_entity]`, `[alternative_entities]`, `[status]`, `[event_time]`, `[clear]` |
 | `list_decisions` | `[actor_entity]`, `[status]` |
 | `get_decision`, `delete_decision` | `id` |
-| `retrieve` | `[query]` or `[entity_ids]` (one of them; see [from entity ids](retrieval.md#from-entity-ids)), `[strategy]` (`bfs`, `dfs`, or `ppr`), `[depth]`, `[k]`, `[max_nodes]`, `[budget_tokens]`, `[as_of]`, `[known_at]`, `[seeds]`, `[skip_hubs]`, `[numbered]` ([citations](#citations)), `[rerank]`, `[include_subgraph]` (default false; [result size](#result-size)) |
+| `retrieve` | `[query]` or `[entity_ids]` (one of them; see [from entity ids](retrieval.md#from-entity-ids)), `[strategy]` (`bfs`, `dfs`, or `ppr`), `[depth]`, `[k]`, `[max_nodes]`, `[budget_tokens]`, `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]`, `[at_commit]` (a git commit, [reading at a commit](code.md#reading-at-a-commit)), `[seeds]`, `[skip_hubs]`, `[numbered]` ([citations](#citations)), `[rerank]`, `[include_subgraph]` (default false; [result size](#result-size)) |
 | `check_citations` | `answer` ([citations](#citations)) |
-| `search` | `query`, `[types]`, `[kinds]` (`entity`, `passage`), `[k]` (default 20), `[seeds]`, `[rerank]`, `[as_of]`, `[known_at]` ([search](retrieval.md#search)) |
-| `neighbors` | `entity_id`, `[depth]` (1 to 4, default 1), `[direction]` (`out`, `in`, or `both`), `[types]`, `[limit]` (default 100), `[as_of]`, `[known_at]` ([navigating](retrieval.md#navigating-the-graph)) |
+| `search` | `query`, `[types]`, `[kinds]` (`entity`, `passage`), `[k]` (default 20), `[seeds]`, `[rerank]`, `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]` ([search](retrieval.md#search)) |
+| `neighbors` | `entity_id`, `[depth]` (1 to 4, default 1), `[direction]` (`out`, `in`, or `both`), `[types]`, `[limit]` (default 100), `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]`, `[at_commit]` ([navigating](retrieval.md#navigating-the-graph)) |
 | `find_path` | `from_id`, `to_id`, `[max_depth]` (1 to 4, default 4), `[direction]` (default `both`), `[types]`, `[as_of]`, `[known_at]` |
 | `graph_diff` | `since`, `[until]`, `[entity]`, `[timeline]`, `[limit]` (1 to 1000, default 50), `[cursor]` ([changes between known times](#changes-between-known-times)) |
 | `run_cypher` | `query`, `[params]` |
@@ -412,7 +450,9 @@ the most data return a bounded result by default.
   are, so `RETURN null AS x` still gives `{"x": null}`.
 
 - `retrieve` returns `reason`, `query`, `strategy`, `seeds` as `{id, score}`,
-  `context`, `tiers`, `hubs`, and `evidence` when `numbered` is true. Its size
+  `context`, `tiers`, `hubs`, `conflicts` (see
+  [conflicting facts](retrieval.md#conflicting-facts)), and `evidence` when
+  `numbered` is true. Its size
   follows `budget_tokens`, plus about 25 tokens for each seed (set by `k`).
   `include_subgraph: true` returns the full SDK result: `subgraph` (every
   collected record), each seed's `entity`, and `context_records`. That result
@@ -466,7 +506,7 @@ With no numbered evidence in the session, `check_citations` fails with
 
 **Types.**
 
-- Time arguments (`event_time`, `as_of`, `known_at`, `since`, `until`, `now`, `older_than`) are ISO 8601
+- Time arguments (`event_time`, `as_of`, `known_at`, `valid_from`, `valid_to`, `since`, `until`, `now`, `older_than`) are ISO 8601
   text or a [relative time](inserting.md#relative-times) such as `7d`, read as the
   [CLI time flags](cli.md#arguments) are.
 - Boolean arguments (`dry_run`, `include_invalidated`, `newest_first`) accept only
@@ -631,7 +671,9 @@ model access edges use the same [code conventions](code.md#table-mappings).
 
 `code_impact` then takes an id from the indexed graph, such as
 `function:src/db.py:connect`, and lists every caller that reaches it, or with
-`direction` `out` everything it calls ([impact](code.md#impact)).
+`direction` `out` everything it calls ([impact](code.md#impact)). With
+`changes`, a diff or line ranges, instead of `entity_id`, it starts from every
+declaration the change touches.
 
 ## Syncing a folder
 
@@ -674,7 +716,9 @@ command's flags except `--watch`: `globs` for `--glob`, and `remove_missing`,
   as `notes/a.md`, as with the CLI.
 - `remove_missing` retires only the sources an earlier sync of a directory with
   the same name wrote for files no longer on disk, whatever `globs` matches, and
-  nothing when a subdirectory could not be read, so the tool is marked idempotent and not destructive, like
+  nothing when a subdirectory could not be read or when that name was last
+  synced from another directory that still exists (a `folder_conflict` warning),
+  so the tool is marked idempotent and not destructive, like
   `index_code`: nothing is deleted and syncing a file again adds it back.
 
 ## Embedding

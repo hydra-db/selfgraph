@@ -34,6 +34,7 @@ from ._install import (
     server_command,
 )
 from .citations import check_citations
+from .code._changes import git_diff
 from .code._files import SKIPPED_RULES, ignore_rules
 from .code._ignore import ignored, parse_rules
 from .code._remote import _inside, remote_name
@@ -63,6 +64,7 @@ from .runtime import (
     FolderScan,
     GraphSettings,
     _default_store_path,
+    _legacy_file,
     bind_params,
     build_graph,
     check_settings,
@@ -71,7 +73,7 @@ from .runtime import (
     dumps,
     ignored_settings,
     maintain,
-    migrate_kuzu,
+    migrate_graph,
     misspelt_env,
     misspelt_env_text,
     namespace_listing,
@@ -81,6 +83,7 @@ from .runtime import (
     read_json,
     read_text,
     require_changes,
+    resolved_kind,
     scan_folder,
     scheduled_prune,
     settings_from_env,
@@ -99,6 +102,7 @@ __all__ = ["main", "build_parser"]
 
 _JSON_VALUE = "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number), else kept as text"
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
+_AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
 _QUERY_EXAMPLES = """examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
     selfgraph query 'MATCH (n:Entity {ns: $ns}) RETURN n.id, n.name LIMIT 5' --param ns=default
@@ -160,6 +164,7 @@ _USAGE_CODES = frozenset(
         "relation_invalidated",
         "preference_invalidated",
         "merge_reverted",
+        "merge_order",
         "invalid_cursor",
         "invalid_resolver_decision",
         "read_only_query",
@@ -189,12 +194,12 @@ class _Parser(argparse.ArgumentParser):
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Make the parser read a flag-like value the same way on every Python version and in the TypeScript CLI.
+        """Make the parser read flags and flag-like values the same way on every Python version and in TypeScript.
 
         @param args (Any): the ArgumentParser arguments.
         @param kwargs (Any): the ArgumentParser keyword arguments.
         """
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs, allow_abbrev=False)
         self._negative_number_matcher = _NEGATIVE_NUMBER
 
     def error(self, message: str) -> NoReturn:
@@ -364,6 +369,8 @@ async def _retrieve(graph, args):
         budget_tokens=args.budget_tokens,
         as_of=args.as_of,
         known_at=args.known_at,
+        **_window(args),
+        at_commit=args.at_commit,
         seeds=args.seeds,
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
@@ -427,6 +434,10 @@ async def _diff(graph, args):
             f"{mark} preference {p.id} revision {p.revision}: {p.subject_entity} {p.key} -> {p.value_entity}"
             for p in preferences
         ]
+    lines += [
+        f"- preference {p.id}: {p.subject_entity} {p.key} -> {p.value_entity} invalidated_by={p.invalidated_by}"
+        for p in result.preferences_retired
+    ]
     for mark, decisions in (("+", result.decisions_created), ("~", result.decisions_updated)):
         lines += [f"{mark} decision {d.id}: {d.title}" for d in decisions]
     lines += [f"+ merge {m.id}: {m.absorbed_id} into {m.survivor_id}" for m in result.entities_merged]
@@ -441,6 +452,7 @@ async def _diff(graph, args):
         f"{len(result.relations_revised)} revised, {len(result.relations_retired)} retired, "
         f"{len(result.relations_certified)} certified, {len(result.relations_uncertified)} uncertified, "
         f"{len(result.preferences_added)} preferences added, {len(result.preferences_revised)} revised, "
+        f"{len(result.preferences_retired)} retired, "
         f"{len(result.decisions_created)} decisions created, {len(result.decisions_updated)} updated, "
         f"{len(result.entities_merged)} merges, {len(result.entities_unmerged)} unmerges, "
         f"{len(result.source_versions_added)} source versions added, "
@@ -636,14 +648,14 @@ _WRITE_ERRORS = {
 
 
 async def _export_facts(graph, args):
-    """Export the namespace as insert facts JSON, printed or written to the file argument.
+    """Export the namespace as insert facts JSON, printed for no file or '-', else written to the file.
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed command, with file or None.
     @return (Any): the facts without a file, else the file and the count of each list.
     """
     facts = await graph.export_facts()
-    if args.file is None:
+    if args.file in (None, "-"):
         return facts
     try:
         Path(args.file).write_text(f"{dumps(facts)}\n", encoding="utf-8")
@@ -654,7 +666,7 @@ async def _export_facts(graph, args):
 
 
 async def _export_snapshot(graph, args):
-    """Export every stored row of the namespace as snapshot JSONL, printed or written to the file argument.
+    """Export every stored row of the namespace as snapshot JSONL, printed for no file or '-', else written to the file.
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed command, with file or None.
@@ -662,7 +674,7 @@ async def _export_snapshot(graph, args):
     """
     rows = await graph.export_snapshot()
     text = "\n".join(json.dumps(row, sort_keys=True, ensure_ascii=False) for row in rows)
-    if args.file is None:
+    if args.file in (None, "-"):
         return _Text(text)
     try:
         Path(args.file).write_text(f"{text}\n", encoding="utf-8")
@@ -950,6 +962,45 @@ async def _code_watch(graph, args) -> AsyncIterator[str]:
         await asyncio.sleep(args.watch)
 
 
+def _code_impact(graph, args):
+    """Follow calls from one code entity, or from the declarations a git range changes.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the code impact arguments.
+    @return (Awaitable): the impact, or the change impact for --diff and --since.
+    """
+    if [args.id, args.diff, args.since].count(None) != 2:
+        raise ValidationError("code impact takes an id, --diff, or --since, exactly one of them", field="id")
+    options = {
+        "direction": "out" if args.out else "in",
+        "types": args.type,
+        "max_depth": args.depth,
+        "limit": args.limit,
+        "as_of": args.as_of,
+        "known_at": args.known_at,
+        "at_commit": args.at_commit,
+    }
+    if args.id is not None:
+        return graph.code.impact(args.id, **options)
+    revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
+    return graph.code.change_impact(git_diff(revisions, field), **options)
+
+
+async def _code_commits(graph, args):
+    """Record the roots' commits, and the pull request given by flags, and return the bounded result.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed code commits command.
+    @return (dict[str, Any]): the sync result with each insert result cut as sync cuts it.
+    """
+    pull = None
+    if args.pr_number is not None or args.pr_title is not None or args.pr_body:
+        pull = {"number": args.pr_number, "title": args.pr_title, "body": args.pr_body}
+    roots = args.directories or ["."]
+    result = await graph.code.commits(roots, revisions=args.revisions, limit=args.limit, pull_request=pull)
+    return bounded_sync(to_jsonable(_inserted(result)), False)
+
+
 async def _code_index(graph, args):
     """Index code once and return the result, or with --watch print a line per change until interrupted.
 
@@ -1002,6 +1053,31 @@ def _id_command(sub: Any, resource: str, action: str, *, paged: bool = False, **
         return result
 
     p.set_defaults(func=run)
+
+
+def _add_window(p: argparse.ArgumentParser) -> None:
+    """Add the event-time range flags of a read: --valid-from, --valid-to, and --valid-mode.
+
+    @param p (argparse.ArgumentParser): the parser to add them to.
+    @return (None): nothing.
+    """
+    p.add_argument("--valid-from", type=_time("valid_from"), help=f"inclusive start of an event-time range ({_ISO})")
+    p.add_argument("--valid-to", type=_time("valid_to"), help=f"exclusive end of the event-time range ({_ISO})")
+    p.add_argument(
+        "--valid-mode",
+        choices=_ops.VALID_MODES,
+        default="overlaps",
+        help="overlaps matches versions valid at some time in the range, starts those that took effect in it",
+    )
+
+
+def _window(a: argparse.Namespace) -> dict[str, Any]:
+    """The event-time range keyword arguments of a read, from the flags _add_window added.
+
+    @param a (argparse.Namespace): the parsed flags.
+    @return (dict[str, Any]): valid_from, valid_to, and valid_mode.
+    """
+    return {"valid_from": a.valid_from, "valid_to": a.valid_to, "valid_mode": a.valid_mode}
 
 
 def _add_walk(p: argparse.ArgumentParser) -> None:
@@ -1075,7 +1151,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             {
                 "choices": STORES,
                 "help": "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, or sqlite "
-                "(default $SELFGRAPH_STORE, else embedded sqlite, or hydradb with --uri)",
+                "(default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
             },
         ),
         (
@@ -1128,13 +1204,28 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--contradiction", {"choices": get_args(ContradictionMode), "help": _CONTRADICTION_HELP}),
         ("--level", {"choices": LEVELS, "help": "sets every capability's default tier (default balanced)"}),
         ("--max-tier", {"choices": LEVELS, "help": "cost cap no capability climbs past (default max)"}),
+        (
+            "--redact",
+            {
+                "help": "mask private blocks and secrets in inserted text before it is stored or sent to the LLM: "
+                "true (default), false, or a JSON list of extra regular expressions"
+            },
+        ),
+        (
+            "--start-local",
+            {
+                "action": "store_true",
+                "help": "start this project's local HydraDB node when none runs (default $SELFGRAPH_START_LOCAL)",
+            },
+        ),
     ]
     for flag, options in flags:
         if not nested:
             p.add_argument(flag, default=None, **options)
         elif flag not in p._option_string_actions:
             shown = options.get("help") if listed else argparse.SUPPRESS
-            p.add_argument(flag, default=argparse.SUPPRESS, choices=options.get("choices"), help=shown)
+            kinds = {key: options[key] for key in ("choices", "action") if key in options}
+            p.add_argument(flag, default=argparse.SUPPRESS, help=shown, **kinds)
 
 
 def _finish(p: argparse.ArgumentParser) -> None:
@@ -1197,6 +1288,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="remove the selfgraph server, the Claude Code skill, and the memory instructions, "
         "and each file and skill folder left empty",
     )
+    ins.add_argument("--force", action="store_true", help="overwrite skill files edited since install wrote them")
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
     _add_globals(ins, nested=True, listed=True)
@@ -1251,12 +1343,21 @@ def build_parser() -> argparse.ArgumentParser:
     dn.set_defaults(func=lambda g, a: _drop_namespace(g))
     mg = sub.add_parser(
         "migrate",
-        help="copy every namespace of a Kuzu graph file, history included, into a new SQLite file; "
-        "ignores the store settings",
+        help="copy every namespace of a Kuzu or SQLite graph file, history included, into this project's HydraDB "
+        "node; ignores the store settings",
     )
-    mg.add_argument("--from", dest="source", help="the Kuzu file (default: this project's)")
-    mg.add_argument("--to", dest="target", help="the SQLite file, new or empty (default: this project's)")
-    mg.set_defaults(func=lambda g, a: migrate_kuzu(a.source, a.target))
+    mg.add_argument(
+        "--from",
+        dest="source",
+        help=(
+            "the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file, else "
+            "~/.selfgraph/default.kuzu)"
+        ),
+    )
+    mg.add_argument("--to", dest="target", help="a new or empty SQLite file to copy into instead of HydraDB")
+    mg.set_defaults(
+        func=lambda g, a: migrate_graph(a.source, a.target, settings_from_env(start_local=a.start_local).start_local)
+    )
     ca = sub.add_parser(
         "check-answerable", help="judge whether the graph holds what a question asks about; words join into one"
     )
@@ -1282,11 +1383,14 @@ def build_parser() -> argparse.ArgumentParser:
         "an earlier export wrote that this one does not",
     )
     eo.set_defaults(func=_export_obsidian)
-    ef = ex.add_parser("facts", help="write the namespace's current state as insert facts JSON to FILE, or stdout")
+    ef = ex.add_parser(
+        "facts", help="write the namespace's current state as insert facts JSON to FILE, or '-' or none for stdout"
+    )
     ef.add_argument("file", nargs="?")
     ef.set_defaults(func=_export_facts)
     es = ex.add_parser(
-        "snapshot", help="write every stored row of the namespace, history included, as JSONL to FILE, or stdout"
+        "snapshot",
+        help="write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
     )
     es.add_argument("file", nargs="?")
     es.set_defaults(func=_export_snapshot)
@@ -1329,6 +1433,8 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--budget-tokens", type=int, default=3000, help="context budget (default 3000)")
     rt.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     rt.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
+    _add_window(rt)
+    rt.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
     rt.add_argument("--skip-hubs", action="store_true", help="do not walk through entities with 50 or more relations")
     rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
@@ -1351,6 +1457,7 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
     se.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     se.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
+    _add_window(se)
     se.set_defaults(
         func=lambda g, a: g.search(
             " ".join(a.query),
@@ -1361,6 +1468,7 @@ def build_parser() -> argparse.ArgumentParser:
             rerank=a.rerank,
             as_of=a.as_of,
             known_at=a.known_at,
+            **_window(a),
         )
     )
 
@@ -1368,6 +1476,8 @@ def build_parser() -> argparse.ArgumentParser:
     nb.add_argument("id")
     nb.add_argument("--depth", type=int, default=1, help=f"hops to walk, 1 to {MAX_DEPTH} (default 1)")
     _add_walk(nb)
+    _add_window(nb)
+    nb.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
     nb.add_argument("--limit", type=int, default=100, help="most entities to return (default 100)")
     nb.set_defaults(
         func=lambda g, a: _drawn(
@@ -1379,6 +1489,8 @@ def build_parser() -> argparse.ArgumentParser:
                 limit=a.limit,
                 as_of=a.as_of,
                 known_at=a.known_at,
+                **_window(a),
+                at_commit=a.at_commit,
             ),
             a.format,
         )
@@ -1629,24 +1741,27 @@ def build_parser() -> argparse.ArgumentParser:
     cm = code.add_parser(
         "impact", help="follow CALLS and CONSTRUCTS, into constructors, from a code entity transitively, nearest first"
     )
-    cm.add_argument("id")
+    cm.add_argument("id", nargs="?")
+    cm.add_argument(
+        "--diff", metavar="RANGE", help="start from the declarations git diff RANGE changes, such as main...HEAD"
+    )
+    cm.add_argument("--since", metavar="REF", help="start from the declarations changed since REF: --diff REF...HEAD")
     cm.add_argument("--out", action="store_true", help="follow what it reaches instead of what reaches it")
     cm.add_argument("--depth", type=int, help="most hops (default: until nothing new is reached)")
     cm.add_argument("--type", action="append", help="follow this relation type instead (repeatable)")
     cm.add_argument("--limit", type=int, default=500, help="most entities to return (default 500)")
     cm.add_argument("--as-of", type=_time("as_of"), help=f"walk the graph as of this time ({_ISO})")
     cm.add_argument("--known-at", type=_time("known_at"), help=f"walk only what the graph held at this time ({_ISO})")
-    cm.set_defaults(
-        func=lambda g, a: g.code.impact(
-            a.id,
-            direction="out" if a.out else "in",
-            types=a.type,
-            max_depth=a.depth,
-            limit=a.limit,
-            as_of=a.as_of,
-            known_at=a.known_at,
-        )
-    )
+    cm.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
+    cm.set_defaults(func=_code_impact)
+    co = code.add_parser("commits", help="record the commits of a git folder as sources linked to the code they change")
+    co.add_argument("directories", nargs="*", metavar="DIRECTORY", help="roots in a git working tree (default: .)")
+    co.add_argument("--revisions", default="HEAD", help="revision or range git log takes (default HEAD)")
+    co.add_argument("--limit", type=int, default=100, help="most commits to read per root, newest first (default 100)")
+    co.add_argument("--pr-number", type=int, help="number of a pull request that includes the commits read")
+    co.add_argument("--pr-title", help="title of that pull request")
+    co.add_argument("--pr-body", default="", help="description of that pull request")
+    co.set_defaults(func=_code_commits, passed=_synced)
     hook_help = (
         "write post-commit, post-merge, and post-checkout hooks in this git repository that run code index in the "
         "background with the global options given here"
@@ -1657,6 +1772,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     hi.add_argument("directories", nargs="*", metavar="DIRECTORY", help="roots to index (default: this folder)")
     hi.add_argument("--remove", action="store_true", help="remove the selfgraph lines, and each hook left empty")
+    hi.add_argument("--commits", action="store_true", help="also record the roots' commits with code commits")
     _add_globals(hi, nested=True, listed=True)
     hi.set_defaults(func=None)
 
@@ -1774,6 +1890,7 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--type")
     rl.add_argument("--to", dest="to_entity")
     rl.add_argument("--include-invalidated", action="store_true", help="also list relations a contradiction retired")
+    _add_window(rl)
     _add_list_paging(rl)
     rl.set_defaults(
         func=lambda g, a: g.relations.list(
@@ -1783,6 +1900,7 @@ def build_parser() -> argparse.ArgumentParser:
             cursor=a.cursor,
             limit=a.limit,
             include_invalidated=a.include_invalidated,
+            **_window(a),
         )
     )
     _add_versions(rel, "relations", "relation")
@@ -2074,6 +2192,7 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         home=Path.home(),
         tools=settings.tools if args.tools is not None else None,
         read_only=args.read_only is True,
+        force=args.force,
     )
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
@@ -2085,7 +2204,7 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         ):
             check_server_store(server_settings({**inherited, **dict(server)}), cwd)
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
-    if changes and not args.remove and store_kind(settings) == "hydradb":
+    if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
@@ -2120,7 +2239,9 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
     Only SQLite and Kuzu files are opened: they need no credential, and a server store may start later, so a server
     store's settings are only validated. An existing file opens read-only, so the check never changes it; a missing one
     is created, as the server would. A setting with a ${VAR} reference, which the agent expands at launch, a URI with
-    no store named, or a server URI or database the entry leaves to the agent's environment, skips the check.
+    no store named, or a server URI or database the entry leaves to the agent's environment, skips the check. With no
+    store and no URI the server opens this project's local HydraDB node, which is not opened here either, unless an
+    older SQLite or Kuzu file not yet migrated holds the graph: that file is checked as the server opens or refuses it.
 
     @param settings (GraphSettings): the store settings the server entry resolves to.
     @param cwd (Any): the working folder the entry sets, against which the server resolves its store.
@@ -2130,8 +2251,9 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
     kind = store_kind(settings)
     values = (settings.store, settings.uri, settings.database, settings.namespace, settings.read_only)
     server = kind in STORES and kind not in _CHECKED_STORES
+    default = settings.store is None and settings.uri is None
     omitted = (settings.store is None and settings.uri is not None) or (
-        server and (settings.uri is None or (kind == "postgres" and settings.database is None))
+        server and not default and (settings.uri is None or (kind == "postgres" and settings.database is None))
     )
     if omitted or any("${" in str(v) for v in values if v is not None):
         return
@@ -2140,7 +2262,7 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
         settings = check_settings(settings)
     except SelfGraphError as exc:
         raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
-    if server:
+    if server and not default:
         return
     here = os.getcwd()
     if cwd is not None:
@@ -2149,6 +2271,12 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
         except OSError as exc:
             raise StoreError(f"{head}: its cwd {cwd!r} is not a folder", code="store_unreachable", field="cwd") from exc
     try:
+        if default:
+            legacy = _legacy_file(settings)
+            if legacy is None:
+                return
+            kind = legacy
+            head = f"nothing was installed: the MCP server cannot open its {kind} store"
         path = os.path.expanduser(settings.uri or _default_store_path(kind))
         if path != ":memory:" and os.path.exists(path) and (os.path.isdir(path) or os.path.getsize(path) > 0):
             settings = dataclasses.replace(settings, read_only=True)
@@ -2224,7 +2352,13 @@ def _code_hook(args: argparse.Namespace, settings: dict[str, str]) -> int:
     @return (int): the process exit code.
     """
     command, server_args = server_command()
-    changes = plan_hooks(args.directories, remove=args.remove, command=[command, *server_args[:-1]], settings=settings)
+    changes = plan_hooks(
+        args.directories,
+        remove=args.remove,
+        command=[command, *server_args[:-1]],
+        settings=settings,
+        commits=args.commits,
+    )
     lines = apply_hooks(changes)
     if lines:
         print("\n".join(lines), flush=True)
@@ -2291,7 +2425,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     flags = {key: getattr(args, key, None) for key in SETTING_KEYS}
     settings = settings_from_env(**flags)
-    args.store, args.namespace = store_kind(settings), settings.namespace
+    args.store, args.namespace = resolved_kind(settings), settings.namespace
     ignored = ignored_settings(settings) if args.command not in ("version", "migrate") else []
     for key in ignored:
         if getattr(args, key, None) is not None:

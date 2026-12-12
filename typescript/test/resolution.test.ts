@@ -22,7 +22,15 @@ import { pySplitLines } from "../src/internal/py.js";
 import { distinctNames, nameSimilarity } from "../src/resolution.js";
 import { CypherPrimitives } from "../src/stores/cypherPrimitives.js";
 import { surrogateKey } from "../src/stores/hydradb.js";
-import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, storedEntity, worksAt } from "./helpers.js";
+import {
+  forEachStore,
+  freshGraphs,
+  SINGLE_EMPLOYER,
+  type StoreSpec,
+  storedEntity,
+  stubStore,
+  worksAt,
+} from "./helpers.js";
 
 const IBM = entityId("Company", "International Business Machines");
 const BIG_BLUE = entityId("Company", "Big Blue");
@@ -221,7 +229,7 @@ describe("DefaultResolver", () => {
     expect(() => new DefaultResolver({ threshold: 0 })).toThrow(ValidationError);
     expect(() => new DefaultResolver({ threshold: 1.5 })).toThrow(ValidationError);
     expect(() => new LLMResolver(new FakeLLM(true), { band: [0.9, 0.8] })).toThrow(ValidationError);
-    const store = {} as never;
+    const store = stubStore({});
     expect(() => new SelfGraph(store, { resolver: "fuzzier" as never })).toThrow(/one of exact, default, fuzzy, llm/);
     expect(() => new SelfGraph(store, { resolver: {} as never })).toThrow(ValidationError);
     expect(() => new SelfGraph(store, { resolver: "llm" })).toThrow(/needs an LLM/);
@@ -349,7 +357,16 @@ function suite(spec: StoreSpec) {
     });
     const [record] = (await g.entities.merges("person:ann-lee")).items;
     const [rewrite] = record!.rewrites;
-    expect(Object.keys(rewrite!)).toEqual(["kind", "id", "original", "rewritten", "existed", "dropped", "evidence"]);
+    expect(Object.keys(rewrite!)).toEqual([
+      "kind",
+      "id",
+      "original",
+      "rewritten",
+      "existed",
+      "dropped",
+      "evidence",
+      "evidence_via",
+    ]);
     expect(rewrite!.evidence.map((ev) => Object.keys(ev))).toEqual([
       ["source_id", "source_version", "chunk_id", "quote", "start_offset", "end_offset", "confidence"],
     ]);
@@ -587,6 +604,22 @@ function suite(spec: StoreSpec) {
     const res = await g.insert.facts({ entities: names.map((name) => ({ type: "Person", name })) });
     expect(res.merges).toEqual([]);
     expect(await ids(g)).toHaveLength(names.length);
+  });
+
+  it("keeps names ending in different capitals apart", () => {
+    for (const [a, b] of [
+      ["CompanyA", "CompanyB"],
+      ["CompanyA", "Company B"],
+      ["\u00c9quipe\u0394", "\u00c9quipe\u03a3"],
+    ])
+      expect(distinctNames(a!, b!), `${a} ${b}`).toBe(true);
+    for (const [a, b] of [
+      ["CompanyA", "Company A"],
+      ["CompanyA", "Companya"],
+      ["SpaceX", "SpaceX Corp"],
+      ["OpenAI", "OpenAl"],
+    ])
+      expect(distinctNames(a!, b!), `${a} ${b}`).toBe(false);
   });
 
   it("keeps .NET and NET apart when fuzzy", async () => {

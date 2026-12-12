@@ -70,10 +70,12 @@ def test_passes_flags_roots_and_folder_and_replaces_on_reinstall(capsys, repo):
     assert out[0] == "post-commit: wrote ../.git/hooks/post-commit"
     run = "(cd app && selfgraph --store kuzu --uri 'code db.kuzu' --namespace 'it'\"'\"'s' code index src .)"
     assert (repo / ".git/hooks/post-merge").read_text().splitlines()[2] == f"{run} </dev/null >/dev/null 2>&1 &"
-    hook(capsys, "--namespace", "other", "--auth", "ignored")
+    code, _, err = hook(capsys, "--namespace", "other", "--auth", "u:p")
+    assert (code, "--auth holds a credential" in err) == (2, True)
+    hook(capsys, "--store", "sqlite", "--namespace", "other", "--auth", "ignored")
     text = (repo / ".git/hooks/post-merge").read_text()
     assert text.count("selfgraph code hook >>>") == 1
-    assert "(cd app && selfgraph --namespace other code index .)" in text
+    assert "(cd app && selfgraph --store sqlite --namespace other code index .)" in text
 
 
 def test_keeps_other_hook_lines_and_removes_only_its_own(capsys, repo):
@@ -91,6 +93,21 @@ def test_keeps_other_hook_lines_and_removes_only_its_own(capsys, repo):
     assert (hooks / "post-commit").read_text() == "#!/bin/sh\necho mine\n"
     assert not (hooks / "post-merge").exists()
     assert hook(capsys, "--remove")[1] == ["post-commit: unchanged .git/hooks/post-commit"]
+
+
+def test_refuses_a_hook_whose_block_lost_its_end_marker(capsys, repo):
+    hooks = repo / ".git/hooks"
+    text = "#!/bin/sh\n# >>> selfgraph code hook >>>\nold\necho mine\n"
+    (hooks / "post-merge").write_text(text)
+    message = (
+        "error[invalid_argument]: cannot update '.git/hooks/post-merge': line 2 has '# >>> selfgraph code hook >>>' "
+        "with no matching '# <<< selfgraph code hook <<<'; add the missing marker or delete line 2, "
+        "then run install again"
+    )
+    for flags in ((), ("--remove",)):
+        code, out, err = hook(capsys, *flags)
+        assert (code, out, err.splitlines()[0]) == (2, [], message)
+        assert (hooks / "post-merge").read_text() == text and not (hooks / "post-commit").exists()
 
 
 def test_honours_core_hooks_path(capsys, repo):

@@ -8,6 +8,7 @@ export type ContextRenderer = (data: ContextData) => string;
 
 const MARKERS: Record<ContextLabel, string> = {
   certified: " [certified]",
+  conflict: " [conflict]",
   via_hub: " (via hub)",
   reversed: " [reversed]",
 };

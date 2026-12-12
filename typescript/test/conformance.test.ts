@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ids, KuzuStore, type Readiness, SelfGraph } from "../src/index.js";
 import { KUZU, live, mask, PY, py, specs, ts } from "./conformance/helpers.js";
 import {
+  answerablePassages,
   cliUsageErrors,
   codeFacts,
   codeHooks,
@@ -315,6 +316,19 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       expect(result).toEqual(py("term_folding", "-", "-"));
     },
   );
+
+  it.skipIf(!live.get("kuzu"))("covers terms from passage text the same way in both languages", async () => {
+    const result = (await answerablePassages()) as Array<{ verdict: string; missing: string[] }>;
+    expect(result.map((r) => [r.verdict, r.missing])).toEqual([
+      ["answerable", []],
+      ["partial", ["fail"]],
+      ["answerable", []],
+      ["uncertain", []],
+      ["partial", ["back"]],
+      ["not_answerable", ["backups", "run"]],
+    ]);
+    expect(result).toEqual(py("answerable_passages", "-", "-"));
+  });
 
   it("gives every error code the same CLI exit code in both languages", () => {
     expect(exitCodes()).toEqual(py("exit_codes", "-", "-"));

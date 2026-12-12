@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 from helpers import WORKS_AT_SPEC, cli, fresh_graph, instant, run, utc, works_at
@@ -15,12 +16,13 @@ from selfgraph._serde import (
     L_TOMBSTONE,
     LABELS,
 )
-from selfgraph.cli import main
+from selfgraph.cli import build_parser, dispatch, main
 from selfgraph.runtime import to_jsonable
 
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
 ANN_GLOBEX = relation_id("person:ann", "WORKS_AT", "company:globex")
 ENTITIES = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
+END = {"kind": "end", "nodes": 0, "edges": 0}
 
 
 def _graph():
@@ -54,7 +56,7 @@ def test_snapshot_restores_sources_passages_versions_merges_and_timestamps():
     g, held = _filled()
     rows = run(g.export_snapshot())
     back = _graph()
-    assert run(back.import_snapshot(rows)) == {"nodes": len(rows) - 1 - 4 - 1, "edges": 4}
+    assert run(back.import_snapshot(rows)) == {"nodes": len(rows) - 1 - 4 - 1 - 1, "edges": 4}
     again = run(back.export_snapshot())
     assert again[0] == {"kind": "snapshot", "version": 1, "namespace": back.namespace}
     assert again[1:] == rows[1:]
@@ -77,8 +79,15 @@ def test_import_snapshot_needs_an_empty_namespace_and_valid_rows():
         ({"rows": rows}, "snapshot must be a list of rows, got object"),
         ([], "snapshot row 0 must be a header with kind 'snapshot' and version 1"),
         ([{**rows[0], "version": 2}], "snapshot row 0 must be a header"),
-        ([rows[0], {**rows[1], "label": "Nope"}], "snapshot row 1 is not a valid node or edge row"),
-        ([rows[0], {**rows[-1], "from_id": None}], "snapshot row 1 is not a valid node or edge row"),
+        (
+            [rows[0], {**rows[1], "label": "Nope"}, {**END, "nodes": 1}],
+            "snapshot row 1 is not a valid node or edge row",
+        ),
+        (
+            [rows[0], {**rows[-2], "from_id": None}, {**END, "edges": 1}],
+            "snapshot row 1 is not a valid node or edge row",
+        ),
+        ([rows[0], {**END, "nodes": True}], "snapshot has no end row with kind 'end'"),
     ]
     for given, message in bad:
         with pytest.raises(ValidationError, match=message) as err:
@@ -90,7 +99,8 @@ def test_import_snapshot_rejects_an_edge_whose_endpoint_is_not_a_node_row():
     g = _graph()
     run(g.insert.facts({"entities": ENTITIES, "relations": [works_at("acme", 2020)]}))
     rows = run(g.export_snapshot())
-    kept = [r for r in rows if not (r["kind"] == "node" and r["props"]["id"] == "company:acme")]
+    kept = [r for r in rows[:-1] if not (r["kind"] == "node" and r["props"]["id"] == "company:acme")]
+    kept.append({**rows[-1], "nodes": rows[-1]["nodes"] - 1})
     edge = next(i for i, r in enumerate(kept) if r["kind"] == "edge" and r["to_id"] == "company:acme")
     with pytest.raises(ValidationError) as err:
         run(_graph().import_snapshot(kept))
@@ -109,11 +119,56 @@ def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_pa
     run(dispatch(g, build_parser().parse_args(["export", "snapshot"])))
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows
     path = str(tmp_path / "graph.jsonl")
-    counts = {"nodes": len(rows) - 5, "edges": 4}
+    counts = {"nodes": len(rows) - 6, "edges": 4}
     assert cli(g, ["export", "snapshot", path], capsys) == {"file": path, **counts}
     back = _graph()
-    assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 6}
+    assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 7}
     assert run(back.export_snapshot())[1:] == rows[1:]
+
+
+def test_cli_exports_snapshot_and_facts_to_stdout_for_a_dash(capsys, monkeypatch, tmp_path):
+    g, _ = _filled()
+    monkeypatch.chdir(tmp_path)
+    run(dispatch(g, build_parser().parse_args(["export", "snapshot", "-"])))
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == run(g.export_snapshot())
+    assert cli(g, ["export", "facts", "-"], capsys) == to_jsonable(run(g.export_facts()))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_import_snapshot_refuses_a_cut_off_snapshot_before_writing():
+    g, _ = _filled()
+    rows = run(g.export_snapshot())
+    back = _graph()
+    held = rows[-1]["nodes"], rows[-1]["edges"]
+    cut = [
+        (rows[:-1], "snapshot has no end row with kind 'end' and its node and edge counts, so it may be cut off"),
+        (rows[:5], "snapshot has no end row with kind 'end'"),
+        (
+            [*rows[:-3], rows[-1]],
+            f"snapshot end row counts {held[0]} nodes and {held[1]} edges, but the snapshot holds "
+            f"{held[0]} nodes and {held[1] - 2} edges, so it may be cut off; nothing was written",
+        ),
+    ]
+    for given, message in cut:
+        with pytest.raises(ValidationError, match=message) as err:
+            run(back.import_snapshot(given))
+        assert (err.value.code, err.value.field) == ("invalid_argument", "snapshot")
+    assert run(back.export_snapshot())[1:] == [END]
+    assert run(back.import_snapshot(rows)) == {"nodes": held[0] - 1, "edges": held[1]}
+
+
+def test_cli_import_snapshot_fails_on_a_file_cut_at_a_line(capsys, tmp_path):
+    g, _ = _filled()
+    path = tmp_path / "graph.jsonl"
+    cli(g, ["export", "snapshot", str(path)], capsys)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[-1]) == run(g.export_snapshot())[-1]
+    cut = tmp_path / "cut.jsonl"
+    cut.write_text("\n".join(lines[:5]) + "\n", encoding="utf-8")
+    back = _graph()
+    with pytest.raises(ValidationError, match="it may be cut off; nothing was written"):
+        cli(back, ["import", "snapshot", str(cut)], capsys)
+    assert run(back.export_snapshot())[1:] == [END]
 
 
 async def _stored(store, ns):
@@ -143,7 +198,7 @@ def test_drop_namespace_deletes_a_populated_graph_and_leaves_other_namespaces(ca
     nodes = sum(row["kind"] == "node" for row in rows)
     assert run(g.drop_namespace()) == {"nodes": nodes}
     assert run(_stored(g.store, g.namespace)) == {}
-    assert run(g.export_snapshot())[1:] == []
+    assert run(g.export_snapshot())[1:] == [END]
     assert run(g.diff(since)).entities_deleted == []
     assert (run(kept.export_snapshot()), run(_stored(kept.store, kept.namespace))) == other
     assert [n.namespace for n in run(g.namespaces()) if n.namespace in (g.namespace, kept.namespace)] == [
@@ -161,6 +216,105 @@ def test_drop_namespace_deletes_a_populated_graph_and_leaves_other_namespaces(ca
 
     with pytest.raises(ValidationError, match="^the following arguments are required: --yes$"):
         build_parser().parse_args(["drop-namespace"])
+
+
+def test_a_graph_stores_its_schema_again_after_another_graph_drops_the_namespace():
+    g = _graph()
+    run(g.insert.facts({"entities": ENTITIES}))
+    run(SelfGraph(store=g.store, namespace=g.namespace).drop_namespace())
+    run(g.insert.facts({"entities": ENTITIES}))
+    later = SelfGraph(store=g.store, namespace=g.namespace)
+    run(later.initialize())
+    assert later.schema == g.schema
+
+
+def test_migrate_sends_a_sqlite_source_to_the_local_hydradb_node(capsys, monkeypatch, tmp_path):
+    from selfgraph import runtime
+
+    (tmp_path / "app" / ".git").mkdir(parents=True)
+    for key in ("HOME", "USERPROFILE", "PATH"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.chdir(tmp_path / "app")
+    sqlite = runtime._default_store_path("sqlite")
+    assert main(["--store", "sqlite", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    capsys.readouterr()
+    assert main(["migrate"]) == 1
+    assert capsys.readouterr().err.startswith(
+        "error[store_not_started]: no HydraDB node is running for this project at bolt://127.0.0.1:"
+    )
+    folder = runtime._default_store_path("hydradb")
+    assert os.path.exists(sqlite) and not os.path.exists(os.path.join(folder, "migrated"))
+
+
+def _sqlite_node(monkeypatch, tmp_path):
+    from selfgraph import runtime
+    from selfgraph.stores import _local
+
+    class Node(SQLiteStore):
+        def __init__(self, folder, start=False):
+            os.makedirs(folder, exist_ok=True)
+            super().__init__(os.path.join(folder, "node.sqlite"))
+            self.folder, self.port = folder, 7687
+
+    (tmp_path / "app" / ".git").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path / "app")
+    monkeypatch.setattr(_local, "LocalHydraDBStore", Node)
+    folder = runtime._default_store_path("hydradb")
+    return runtime._default_store_path("sqlite"), os.path.join(folder, "node.sqlite"), os.path.join(folder, "migrated")
+
+
+def _fill(path, ns, *, delete=False):
+    g = SelfGraph(store=SQLiteStore(path), namespace=ns)
+    entity = run(g.entities.create("Ann", "Person"))
+    if delete:
+        run(g.entities.delete(entity.id))
+    run(g.close())
+
+
+def _held(path, namespaces):
+    g = SelfGraph(store=SQLiteStore(path))
+    try:
+        return [ns for ns in namespaces if len(run(SelfGraph(store=g.store, namespace=ns).export_snapshot())) > 2]
+    finally:
+        run(g.close())
+
+
+def test_migrate_drops_what_an_interrupted_copy_wrote_into_the_node(capsys, monkeypatch, tmp_path):
+    source, node, marker = _sqlite_node(monkeypatch, tmp_path)
+    for ns in ("a", "b", "c"):
+        _fill(source, ns)
+    _fill(source, "gone", delete=True)
+    real = SelfGraph.import_snapshot
+
+    async def interrupted(self, rows):
+        written = await real(self, rows)
+        if self.namespace == "b":
+            raise KeyboardInterrupt
+        return written
+
+    monkeypatch.setattr(SelfGraph, "import_snapshot", interrupted)
+    assert main(["migrate"]) == 130
+    assert _held(node, ["a", "b", "c"]) == [] and not os.path.exists(marker)
+    monkeypatch.setattr(SelfGraph, "import_snapshot", real)
+    capsys.readouterr()
+    assert main(["migrate"]) == 0
+    out, err = capsys.readouterr()
+    assert [n["namespace"] for n in json.loads(out)["namespaces"]] == ["a", "b", "c"]
+    assert err == "note: namespace 'gone' holds only deletion records, so migrate skips it\n"
+    assert _held(node, ["a", "b", "c"]) == ["a", "b", "c"] and os.path.exists(marker)
+
+
+def test_migrate_refuses_a_node_namespace_holding_only_deletion_records(capsys, monkeypatch, tmp_path):
+    source, node, marker = _sqlite_node(monkeypatch, tmp_path)
+    _fill(source, "a")
+    _fill(node, "a", delete=True)
+    assert main(["migrate"]) == 2
+    assert capsys.readouterr().err.startswith(
+        "error[invalid_argument]: cannot migrate into 'bolt://127.0.0.1:7687': it already holds data in 'a'; drop "
+        "each with selfgraph --store hydradb --namespace NAME drop-namespace --yes, or pass --to with a new SQLite file"
+    )
+    assert _held(node, ["a"]) == ["a"] and not os.path.exists(marker)
 
 
 def test_migrate_copies_a_kuzu_graph_with_its_history_into_a_new_sqlite_file(capsys, monkeypatch, tmp_path):
@@ -188,10 +342,16 @@ def test_migrate_copies_a_kuzu_graph_with_its_history_into_a_new_sqlite_file(cap
     monkeypatch.setenv("SELFGRAPH_URI", kuzu)
     assert main(["--uri", kuzu, "migrate", "--from", kuzu, "--to", str(tmp_path / "again.sqlite")]) == 0
     assert json.loads(capsys.readouterr().out)["to"] == str(tmp_path / "again.sqlite")
+    copy = str(tmp_path / "copy.sqlite")
+    assert main(["migrate", "--from", target, "--to", copy]) == 0
+    assert [(n["namespace"], n["edges"]) for n in json.loads(capsys.readouterr().out)["namespaces"]] == [
+        ("other", 0),
+        ("team", 4),
+    ]
     missing = str(tmp_path / "none.kuzu")
     fresh = str(tmp_path / "fresh.sqlite")
     assert main(["migrate", "--from", missing, "--to", fresh]) == 2
-    assert f"there is no Kuzu graph at {missing!r}" in capsys.readouterr().err
+    assert f"there is no Kuzu or SQLite graph at {missing!r}" in capsys.readouterr().err
     assert not (tmp_path / "fresh.sqlite").exists()
 
 

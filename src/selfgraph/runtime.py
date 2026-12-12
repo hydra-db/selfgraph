@@ -10,7 +10,7 @@ import re
 import stat
 import sys
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
@@ -30,9 +30,12 @@ from ._ops import (
     _whole_floats_as_ints,
     invalidated_note,
     parse_time,
+    read_at,
     require_changes,
 )
-from ._serde import EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES, json_iso
+from ._redact import redactor
+from ._serde import EDGE_TYPES, L_TOMBSTONE, LABELS, PREFERENCE_EDGE_TYPES, json_iso
+from ._snapshot import holds_rows
 from ._unicode import casefold
 from .client import SelfGraph
 from .code._files import ignore_rules, outer_rules
@@ -40,12 +43,14 @@ from .code._ignore import Rule, ignored
 from .code._remote import checked_source, remote_name
 from .errors import (
     MALFORMED_USERINFO_ESCAPE,
+    STORE_HYDRADB_HINT,
     STORE_KUZU_HINT,
     STORE_SQLITE_HINT,
     ExtractionError,
     NotFoundError,
     StoreError,
     ValidationError,
+    escape_controls,
     mask_uri,
     missing_store,
     needs_llm,
@@ -103,6 +108,7 @@ __all__ = [
     "read_json",
     "read_text",
     "store_kind",
+    "resolved_kind",
     "parse_time",
     "require_changes",
     "current_relation",
@@ -117,7 +123,7 @@ __all__ = [
     "cypher_names",
     "checked_cypher",
     "namespace_listing",
-    "migrate_kuzu",
+    "migrate_graph",
 ]
 
 _log = logging.getLogger("selfgraph")
@@ -166,6 +172,8 @@ class GraphSettings:
     pin_namespace: bool | str | None = None
     allow_remote_code: bool | str | None = None
     tools: str | None = None
+    start_local: bool | str | None = None
+    redact: bool | str | Sequence[str] | None = None
 
     def __repr__(self) -> str:
         """Show the settings with the API key, the auth password, and URI credentials masked.
@@ -187,19 +195,23 @@ class GraphSettings:
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
 _ENV_KEYS = (*SETTING_KEYS, "mcp_token", "maintenance_every", "maintenance_prune")
+_KEY_SETTINGS = ("llm_api_key", "llm_api_key_env")
 
 
 def settings_from_env(**overrides: Any) -> GraphSettings:
-    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set.
+    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, and a given LLM key skips both key vars.
 
     @param overrides (Any): field values that take precedence over the environment.
     @return (GraphSettings): the resolved settings.
     """
     check_options("settings_from_env", overrides, SETTING_KEYS)
+    keyed = any(overrides.get(key) is not None for key in _KEY_SETTINGS)
     values: dict[str, Any] = {}
     for key in SETTING_KEYS:
         value = overrides.get(key)
-        values[key] = value if value is not None else os.environ.get(f"SELFGRAPH_{key.upper()}")
+        if value is None and not (keyed and key in _KEY_SETTINGS):
+            value = os.environ.get(f"SELFGRAPH_{key.upper()}")
+        values[key] = value
     if values["namespace"] is None:
         values["namespace"] = "default"
     return GraphSettings(**values)
@@ -373,7 +385,7 @@ async def _cypher_notes(graph: SelfGraph, query: str) -> list[str]:
         return []
     ns = graph.namespace
     entities = await scan_entities(graph.store, ns)
-    relations = await scan_relations(graph.store, ns)
+    relations = await scan_relations(graph.store, ns, await read_at(graph.store, ns))
     edge = getattr(graph.store, "relation_edge", None)
     advice = f"match [r:{edge}] and filter on r.etype"
     physical = {*LABELS, *EDGE_TYPES, *PREFERENCE_EDGE_TYPES, *getattr(graph.store, "query_labels", ())}
@@ -503,12 +515,37 @@ def present(**fields: Any) -> dict[str, Any]:
 
 
 def store_kind(settings: GraphSettings) -> str:
-    """The store name the settings resolve to: the named store, else hydradb with a URI, else sqlite.
+    """The store name the settings resolve to: the named store, else hydradb.
 
     @param settings (GraphSettings): the resolved store configuration.
     @return (str): the lowercase store name.
     """
-    return (settings.store or ("hydradb" if settings.uri else "sqlite")).lower()
+    return (settings.store or "hydradb").lower()
+
+
+def _legacy_file(settings: GraphSettings) -> str | None:
+    """The older embedded store the default opens or refuses instead of this project's node, when not yet migrated.
+
+    @param settings (GraphSettings): the resolved store configuration.
+    @return (str | None): "sqlite" or "kuzu" for the project's older file, or None when the settings open the node.
+    """
+    if settings.store or settings.uri or os.path.exists(os.path.join(_default_store_path("hydradb"), "migrated")):
+        return None
+    if os.path.exists(_default_store_path("sqlite")):
+        return "sqlite"
+    kuzu = _kuzu_file()
+    if kuzu != _default_store_path() and os.path.isdir(_default_store_path("hydradb")):
+        return None
+    return "kuzu" if os.path.exists(kuzu) else None
+
+
+def resolved_kind(settings: GraphSettings) -> str:
+    """The store name the settings open here: sqlite for an older SQLite file not yet migrated, else store_kind.
+
+    @param settings (GraphSettings): the resolved store configuration.
+    @return (str): the lowercase store name.
+    """
+    return "sqlite" if _legacy_file(settings) == "sqlite" else store_kind(settings)
 
 
 def ignored_settings(settings: GraphSettings) -> list[str]:
@@ -517,7 +554,7 @@ def ignored_settings(settings: GraphSettings) -> list[str]:
     @param settings (GraphSettings): the resolved store configuration.
     @return (list[str]): the ignored setting names, such as "database" for kuzu.
     """
-    return [key for key in _IGNORED_BY_STORE.get(store_kind(settings), ()) if getattr(settings, key)]
+    return [key for key in _IGNORED_BY_STORE.get(resolved_kind(settings), ()) if getattr(settings, key)]
 
 
 def _require_server_uri(kind: str, uri: str) -> None:
@@ -652,9 +689,9 @@ def _falkor_store(uri: str, settings: GraphSettings) -> GraphStore:
 
 
 def _default_store_path(kind: str = "kuzu") -> str:
-    """The default embedded store file: one per project, the nearest folder up to home holding .git, else this folder.
+    """The default store path: one per project, the nearest folder below home holding .git, else this folder.
 
-    @param kind (str): the embedded store, kuzu or sqlite, which names the file extension.
+    @param kind (str): kuzu or sqlite, which names the file extension, or hydradb for the local node's folder.
     @return (str): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when
         the project is the home folder or the filesystem root.
     """
@@ -663,12 +700,22 @@ def _default_store_path(kind: str = "kuzu") -> str:
     root = here = os.path.realpath(os.getcwd())
     while not os.path.exists(os.path.join(root, ".git")) and root != top and os.path.dirname(root) != root:
         root = os.path.dirname(root)
-    if not os.path.exists(os.path.join(root, ".git")):
+    if root == top or not os.path.exists(os.path.join(root, ".git")):
         root = here
     if root == top or os.path.dirname(root) == root:
         return os.path.join(home, ".selfgraph", f"default.{kind}")
     digest = hashlib.sha256(root.encode("utf-8", "surrogateescape")).hexdigest()[:12]
     return os.path.join(home, ".selfgraph", "projects", f"{os.path.basename(root)}-{digest}.{kind}")
+
+
+def _kuzu_file() -> str:
+    """This project's Kuzu file, else ~/.selfgraph/default.kuzu, which every project shared in earlier releases.
+
+    @return (str): the project's Kuzu file, or the shared one when only that exists.
+    """
+    path = _default_store_path()
+    shared = os.path.join(os.path.expanduser("~"), ".selfgraph", "default.kuzu")
+    return shared if not os.path.exists(path) and os.path.exists(shared) else path
 
 
 def _require_store_file(path: str, read_only: bool) -> None:
@@ -685,12 +732,18 @@ def _require_store_file(path: str, read_only: bool) -> None:
 def _build_store(settings: GraphSettings) -> GraphStore:
     kind = store_kind(settings)
     for key in ignored_settings(settings):
-        _log.warning("%s is ignored by store %s", key, kind)
+        _log.warning("%s is ignored by store %s", key, resolved_kind(settings))
     read_only = _switch(settings.read_only)
     if kind == "kuzu":
         from .stores.kuzu import KuzuStore, _open_here
 
-        path = os.path.expanduser(settings.uri or _default_store_path())
+        path = os.path.expanduser(settings.uri or _kuzu_file())
+        if not settings.uri and path != _default_store_path():
+            _log.warning(
+                "this project has no Kuzu file, so SelfGraph opens %r, the Kuzu file every project shared in earlier "
+                "releases; set the uri to a new file to keep this project separate",
+                path,
+            )
         _require_store_file(path, read_only)
         if read_only and path != ":memory:" and not _open_here(path):
             return KuzuStore(path, read_only=True)
@@ -698,16 +751,11 @@ def _build_store(settings: GraphSettings) -> GraphStore:
     if kind == "sqlite":
         from .stores.sqlite import SQLiteStore
 
-        path, kuzu = settings.uri or _default_store_path(kind), _default_store_path()
+        path = settings.uri or _default_store_path(kind)
         _require_store_file(os.path.expanduser(path), read_only)
-        if not settings.store and not os.path.exists(path) and os.path.exists(kuzu):
-            raise StoreError(
-                f"no store is set, so SelfGraph now uses SQLite at {path!r}, but this project's graph is in the Kuzu "
-                f"file {kuzu!r}; run selfgraph migrate to copy it into SQLite, or {STORE_KUZU_HINT}",
-                code="store_migration_required",
-                field="store",
-            )
         return SQLiteStore(path, read_only=read_only)
+    if kind == "hydradb" and not settings.uri:
+        return _local_store(settings, read_only)
     if kind in ("neo4j", "cypher", "memgraph"):
         from .stores.cypher import CypherStore, Neo4jStore
 
@@ -724,6 +772,48 @@ def _build_store(settings: GraphSettings) -> GraphStore:
     return HydraDBStore(settings.uri, auth=settings.auth, database=settings.database)
 
 
+def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
+    """Open this project's local HydraDB node, or with no store set an older SQLite file not yet migrated into it.
+
+    @param settings (GraphSettings): the resolved store configuration.
+    @param read_only (bool): whether the store opens read-only.
+    @return (GraphStore): the store; raises StoreError when only an older Kuzu file holds the project's graph.
+    """
+    from .stores._local import LocalHydraDBStore
+
+    legacy = _legacy_file(settings)
+    if legacy == "sqlite":
+        from .stores.sqlite import SQLiteStore
+
+        sqlite = _default_store_path("sqlite")
+        _log.warning(
+            "this project's graph is in the SQLite file %r, so SelfGraph keeps using it; run selfgraph migrate "
+            "to copy it into HydraDB, the default store",
+            sqlite,
+        )
+        return SQLiteStore(sqlite, read_only=read_only)
+    if legacy == "kuzu":
+        kuzu = _kuzu_file()
+        shared = (
+            f"; it is the file every project shared in earlier releases, so {STORE_HYDRADB_HINT} to start this "
+            "project empty"
+            if kuzu != _default_store_path()
+            else ""
+        )
+        raise StoreError(
+            f"no store is set, so SelfGraph now uses HydraDB, but this project's graph is in the Kuzu file "
+            f"{kuzu!r}; run selfgraph migrate to copy it into HydraDB, or {STORE_KUZU_HINT}{shared}",
+            code="store_migration_required",
+            field="store",
+        )
+    folder = _default_store_path("hydradb")
+    _require_store_file(folder, read_only)
+    local = LocalHydraDBStore(folder, database=settings.database, start=_switch(settings.start_local, "start_local"))
+    if not settings.store and not read_only:
+        Path(folder, "migrated").touch()
+    return local
+
+
 def _remove_sqlite(path: str, suffixes: tuple[str, ...] = ("", "-wal", "-shm")) -> None:
     """Delete a SQLite file and its WAL sidecars, skipping any that are missing.
 
@@ -736,20 +826,94 @@ def _remove_sqlite(path: str, suffixes: tuple[str, ...] = ("", "-wal", "-shm")) 
             os.remove(path + suffix)
 
 
-async def migrate_kuzu(source: str | None = None, target: str | None = None) -> dict[str, Any]:
-    """Copy every namespace of a Kuzu file, history included, into an empty SQLite file through snapshots.
+def _is_sqlite(path: str) -> bool:
+    """Whether a path is a SQLite database file, by its header.
 
-    @param source (str | None): the Kuzu file, default this project's.
-    @param target (str | None): the SQLite file, default this project's.
-    @return (dict[str, Any]): the two paths and the nodes and edges written per namespace.
+    @param path (str): the file or folder.
+    @return (bool): True for a SQLite file.
     """
+    try:
+        with open(path, "rb") as head:
+            return head.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        if os.path.isdir(path):
+            return False
+        raise
+
+
+async def _copy_graph(source: GraphStore, target: GraphStore, to: str, hint: str) -> list[dict[str, Any]]:
+    """Copy every namespace of one store, history included, into another that holds none, through snapshots.
+
+    @param source (GraphStore): the store to read.
+    @param target (GraphStore): the store to write; the namespaces this call wrote are dropped when it fails.
+    @param to (str): the target's path or URI, for the error when it already holds data.
+    @param hint (str): how to proceed when the target already holds data.
+    @return (list[dict[str, Any]]): the nodes and edges written per namespace.
+    """
+    async with SelfGraph(store=source) as reader, SelfGraph(store=target) as writer:
+        names = [info.namespace for info in await reader.namespaces()]
+        runner: Any = source
+        for ns in sorted(set(await runner.count_nodes_by_ns(L_TOMBSTONE)) - set(names)):
+            print(f"note: namespace {ns!r} holds only deletion records, so migrate skips it", file=sys.stderr)
+        held = {info.namespace for info in await writer.namespaces()}
+        held.update([ns for ns in names if await holds_rows(target, ns)])
+        if held:
+            raise ValidationError(
+                f"cannot migrate into {to!r}: it already holds data in {', '.join(map(repr, sorted(held)))}; {hint}",
+                field="to",
+            )
+        copied, written = [], []
+        try:
+            for ns in names:
+                rows = await SelfGraph(store=source, namespace=ns).export_snapshot()
+                written.append(ns)
+                copied.append({"namespace": ns, **await SelfGraph(store=target, namespace=ns).import_snapshot(rows)})
+        except BaseException:
+            for ns in written:
+                with suppress(Exception):
+                    await SelfGraph(store=target, namespace=ns).drop_namespace()
+            raise
+    return copied
+
+
+async def migrate_graph(
+    source: str | None = None, target: str | None = None, start: bool | str | None = None
+) -> dict[str, Any]:
+    """Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or SQLite.
+
+    @param source (str | None): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file, else
+        ~/.selfgraph/default.kuzu.
+    @param target (str | None): a new or empty SQLite file to copy into instead of this project's HydraDB node.
+    @param start (bool | str | None): the start_local setting: start the project's node when none runs.
+    @return (dict[str, Any]): the source path, the target path or URI, and the nodes and edges written per namespace.
+    """
+    from .stores._local import LocalHydraDBStore
     from .stores.kuzu import KuzuStore
     from .stores.sqlite import SQLiteStore
 
-    source = os.path.abspath(os.path.expanduser(source or _default_store_path()))
-    target = os.path.abspath(os.path.expanduser(target or _default_store_path("sqlite")))
+    if source is None:
+        source = _default_store_path("sqlite")
+        source = source if os.path.exists(source) else _kuzu_file()
+    source = os.path.abspath(os.path.expanduser(source))
     if not os.path.exists(source):
-        raise ValidationError(f"there is no Kuzu graph at {source!r}; pass --from with its path", field="from")
+        raise ValidationError(
+            f"there is no Kuzu or SQLite graph at {source!r}; pass --from with its path", field="from"
+        )
+    reader = SQLiteStore(source) if _is_sqlite(source) else KuzuStore(source)
+    if target is None:
+        local = LocalHydraDBStore(_default_store_path("hydradb"), start=_switch(start, "start_local"))
+        to = f"bolt://127.0.0.1:{local.port}"
+        copied = await _copy_graph(
+            reader,
+            local,
+            to,
+            "drop each with selfgraph --store hydradb --namespace NAME drop-namespace --yes, "
+            "or pass --to with a new SQLite file",
+        )
+        with open(os.path.join(local.folder, "migrated"), "w", encoding="utf-8") as marker:
+            marker.write(source + "\n")
+        return {"from": source, "to": to, "namespaces": copied}
+    target = os.path.abspath(os.path.expanduser(target))
     if os.path.exists(target):
         async with SelfGraph(store=SQLiteStore(target)) as existing:
             if await existing.namespaces():
@@ -758,19 +922,11 @@ async def migrate_kuzu(source: str | None = None, target: str | None = None) -> 
                 )
     work = target + ".migrating"
     _remove_sqlite(work)
-    sqlite = SelfGraph(store=SQLiteStore(work))
     try:
-        async with SelfGraph(store=KuzuStore(source)) as kuzu:
-            copied = []
-            for info in await kuzu.namespaces():
-                rows = await SelfGraph(store=kuzu.store, namespace=info.namespace).export_snapshot()
-                into = SelfGraph(store=sqlite.store, namespace=info.namespace)
-                copied.append({"namespace": info.namespace, **await into.import_snapshot(rows)})
+        copied = await _copy_graph(reader, SQLiteStore(work), work, "pass --to with a new file")
     except BaseException:
-        await sqlite.close()
         _remove_sqlite(work)
         raise
-    await sqlite.close()
     _remove_sqlite(target, ("-wal", "-shm"))
     os.replace(work, target)
     return {"from": source, "to": target, "namespaces": copied}
@@ -824,6 +980,30 @@ def _llm_concurrency(value: int | str | None) -> int:
             field="llm_concurrency",
         )
     return text
+
+
+def _redact_setting(value: bool | str | Sequence[str] | None) -> bool | list[str]:
+    """Parse the redact setting: on when unset or empty, a switch word, or a JSON list of extra regular expressions.
+
+    @param value (bool | str | Sequence[str] | None): the setting.
+    @return (bool | list[str]): True, False, or the extra patterns, checked.
+    """
+    if value is None or isinstance(value, bool):
+        return value is not False
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("["):
+            value = parse_json(text, " in the inline redact", "redact")
+        elif text.lower() in _READ_ONLY_WORDS:
+            return not text or _READ_ONLY_WORDS[text.lower()]
+        else:
+            raise ValidationError(
+                f"redact must be true, false, or a JSON list of regular expressions, got {value!r}",
+                code="invalid_setting",
+                field="redact",
+            )
+    redactor(value, code="invalid_setting")
+    return list(value)  # type: ignore[arg-type]
 
 
 def _switch(value: bool | str | None, field: str = "read_only") -> bool:
@@ -959,7 +1139,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
             code="invalid_setting",
             field="store",
         )
-    if kind not in _FILE_STORES:
+    if kind not in _FILE_STORES and (settings.uri or kind != "hydradb"):
         if not settings.uri:
             address = {"falkordb": _FALKOR_ADDRESS, "postgres": "a postgresql:// URI"}.get(kind, "a Bolt URI")
             raise ValidationError(
@@ -982,7 +1162,9 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     read_only = _switch(settings.read_only)
     pin_namespace = _pinned_namespace(settings)
     allow_remote_code = _switch(settings.allow_remote_code, "allow_remote_code")
+    start_local = _switch(settings.start_local, "start_local")
     tools = _tool_profile(settings.tools)
+    redact = _redact_setting(settings.redact)
     tasks = check_llm_tasks(_json_setting(settings.llm_tasks, "llm_tasks"))
     llm = _build_llm(settings)
     if llm is None and not tasks:
@@ -1009,8 +1191,10 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
         read_only=read_only,
         pin_namespace=pin_namespace,
         allow_remote_code=allow_remote_code,
+        start_local=start_local,
         tools=tools,
         llm_tasks=tasks,
+        redact=redact,
     )
 
 
@@ -1039,6 +1223,7 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
             contradiction=settings.contradiction,
             level=settings.level or "balanced",
             max_tier=settings.max_tier or "max",
+            redact=_redact_setting(settings.redact),
         )
     except BaseException:
         if owned:
@@ -1184,6 +1369,7 @@ class FolderScan:
     kept: set[str] = field(default_factory=set)
     failed: list[str] = field(default_factory=list)
     unreadable: list[tuple[str, str]] = field(default_factory=list)
+    named: list[str] = field(default_factory=list)
 
 
 def _could_sync(name: str, path: str, is_dir: bool, globs: list[Glob]) -> bool:
@@ -1206,7 +1392,8 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other
         entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each
         directory skipped because it is ignored from above, ignore rules exclude every file it would sync, or it or an
-        ignore file that applies to it could not be read, with the reason.
+        ignore file that applies to it could not be read, with the reason; and each matched file or directory whose
+        name is not valid UTF-8 or holds a control character.
     """
     scan = FolderScan()
     lead, outer, excluded, unread = outer_rules(str(folder))
@@ -1238,11 +1425,18 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
                 masked = masked or _could_sync(entry.name, path, is_dir, globs)
                 continue
             if is_dir:
-                if not entry.name.startswith("."):
+                if entry.name.startswith("."):
+                    continue
+                if _has_control(entry.name):
+                    scan.named.append(f"{path}/")
+                else:
                     pending.append((Path(entry.path), f"{path}/", rules))
                 continue
             info = None
             if any(glob.fullmatch(path) for glob in globs):
+                if _has_control(entry.name):
+                    scan.named.append(path)
+                    continue
                 try:
                     info = entry.stat()
                 except OSError:
@@ -1251,9 +1445,22 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
                 scan.found[path] = (info.st_mtime_ns, info.st_size)
             else:
                 scan.kept.add(path)
-    if masked and not scan.found and not scan.failed and not scan.unreadable:
+    if masked and not scan.found and not scan.failed and not scan.unreadable and not scan.named:
         scan.unreadable.append(("", "an ignore rule excludes every file it would sync"))
     return scan
+
+
+def _shown_name(path: str) -> str:
+    """Render a path whose name is not valid UTF-8 or holds a control character as the TypeScript SDK reads it.
+
+    @param path (str): the relative path, with undecodable bytes as lone surrogates.
+    @return (str): the path with undecodable bytes as U+FFFD and control characters escaped.
+    """
+    try:
+        path = path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        pass
+    return escape_controls(path)
 
 
 def _opened_path(fd: int) -> str:
@@ -1360,13 +1567,20 @@ async def sync_files(
         )
         for path in sorted(scan.failed)
     ]
+    skipped += [
+        InsertWarning(
+            code="source_skipped",
+            message=f"{prefix}{shown} was skipped: its name is not valid UTF-8 or holds a control character",
+        )
+        for shown in sorted(_shown_name(path) for path in scan.named)
+    ]
     for path in sorted(scan.found):
         text, reason = _source_text(folder, path, inside) if path in changed else (None, None)
         sources[prefix + path] = text
         if reason is not None:
             message = f"{prefix}{path} was skipped: {reason}"
             skipped.append(InsertWarning(code="source_skipped", message=message, source_id=prefix + path))
-    result = await graph.insert.sync(sources, folder=name or real, **options)
+    result = await graph.insert.sync(sources, folder=name or real, path=real, **options)
     result.warnings[:0] = skipped
     return result
 

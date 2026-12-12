@@ -16,7 +16,7 @@ To use the MCP server as your memory (when to recall, what to save), read `refer
 
 ## Setup
 
-The default store is embedded SQLite, with no extra package (TypeScript needs Node 22.13 or later).
+The default store is a local HydraDB node per project; `--start-local` starts it with `graph-node` or Docker, and `--store sqlite` picks embedded SQLite.
 Install `selfgraph[kuzu]` and pass `--store kuzu` for embedded Kuzu, and `selfgraph[llm]` for extraction.
 Configure the store and namespace before writing. `selfgraph init` checks the connection.
 `selfgraph install` adds the MCP server and this directory to a supported agent config.

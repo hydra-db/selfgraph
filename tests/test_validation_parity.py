@@ -1,3 +1,5 @@
+import inspect
+
 import pytest
 from helpers import KUZU, make_store, run, skip_without_cypher
 
@@ -90,7 +92,7 @@ def test_376_evidence_rejects_coerced_offsets(offset, value):
         (
             lambda g: g.insert.facts({}, sourse_id="s"),
             "sourse_id",
-            "unknown option 'sourse_id' for insert.facts; did you mean 'source_id'? (valid options: source_id, event_time, schema, schema_mode, resolver, contradiction, placeholders)",
+            "unknown option 'sourse_id' for insert.facts; did you mean 'source_id'? (valid options: source_id, event_time, schema, schema_mode, resolver, contradiction, placeholders, redact)",
         ),
         (
             lambda g: g.entities.create("A", "T", evidence=[]),
@@ -140,6 +142,92 @@ def test_398_unknown_bolt_store_option_is_coded(store_cls):
     assert str(exc.value) == (
         f"unknown option 'max_connection_pool_sze' for {store_cls.__name__}; did you mean 'max_connection_pool_size'?"
     )
+
+
+_ARGS = {"id": "decision:x", "by": "x"}
+
+
+def _public_calls():
+    """List every public method of the client and its resources that takes an argument, with its required arguments.
+
+    @return (list): (resource or None, method name, positional args, keyword args) per method.
+    """
+    from selfgraph.code._index import Code
+    from selfgraph.insert import Insert
+    from selfgraph.resources import Decisions, Entities, Maintenance, Preferences, Relations
+
+    owners = [
+        (None, SelfGraph),
+        ("entities", Entities),
+        ("relations", Relations),
+        ("preferences", Preferences),
+        ("decisions", Decisions),
+        ("maintenance", Maintenance),
+        ("insert", Insert),
+        ("code", Code),
+    ]
+    calls = []
+    for owner, cls in owners:
+        for name, fn in sorted(vars(cls).items()):
+            if name.startswith("_") or not inspect.isfunction(fn):
+                continue
+            params = list(inspect.signature(fn).parameters.values())[1:]
+            if not params:
+                continue
+            required = [p for p in params if p.default is p.empty and p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)]
+            args = [_ARGS.get(p.name, "x") for p in required if p.kind is not p.KEYWORD_ONLY]
+            kwargs = {p.name: _ARGS.get(p.name, "x") for p in required if p.kind is p.KEYWORD_ONLY}
+            calls.append((owner, name, args, kwargs))
+    return calls
+
+
+def test_unknown_option_is_coded_on_every_public_method():
+    wrong = {}
+    with SyncSelfGraph(make_store()) as graph:
+        for owner, name, args, kwargs in _public_calls():
+            method = getattr(graph if owner is None else getattr(graph, owner), name)
+            try:
+                result = method(*args, **kwargs, bogus_option=1)
+                if inspect.isgenerator(result):
+                    next(result)
+            except (ValidationError, TypeError) as exc:
+                got = (getattr(exc, "code", None) or str(exc), getattr(exc, "field", None), getattr(exc, "hint", None))
+            else:
+                got = ("no error", None, None)
+            if got != ("unknown_key", "bogus_option", HINTS["unknown_key"]):
+                wrong[f"{owner or 'graph'}.{name}"] = got
+    assert wrong == {}
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (
+            lambda g: g.search("x", kind=["entity"]),
+            "unknown option 'kind' for search; did you mean 'kinds'?",
+        ),
+        (
+            lambda g: g.run_cypher("RETURN 1", timeot=1),
+            "unknown option 'timeot' for run_cypher; did you mean 'timeout'? (valid options: timeout, max_rows)",
+        ),
+        (
+            lambda g: g.diff("2020-01-01", entty="a:b"),
+            "unknown option 'entty' for diff; did you mean 'entity'? (valid options: entity, cursor, limit)",
+        ),
+        (lambda g: g.entities.get("a:b", as_of="2020-01-01"), "unknown option 'as_of' for entities.get"),
+        (lambda g: g.relations.delete_many([], dry_run=True), "unknown option 'dry_run' for relations.deleteMany"),
+        (
+            lambda g: g.import_snapshot([], replace=True),
+            "unknown option 'replace' for import_snapshot",
+        ),
+    ],
+    ids=["search", "run_cypher", "diff", "entities.get", "relations.deleteMany", "import_snapshot"],
+)
+def test_unknown_option_names_the_method_like_typescript(call, message):
+    with SyncSelfGraph(make_store()) as graph:
+        with pytest.raises(ValidationError) as exc:
+            call(graph)
+        assert str(exc.value) == message
 
 
 @pytest.mark.parametrize(("value", "rendered"), [(10**400, "inf"), (-(10**400), "-inf"), (2.0, "2")])

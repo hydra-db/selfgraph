@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import logging
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import sysconfig
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ _SKILL = ".claude/skills/selfgraph/SKILL.md"
 _MEMORY = "references/memory.md"
 _READ_ONLY_MEMORY = "references/memory-read-only.md"
 _WRITE_MEMORY = "references/memory-write.md"
+_RECORD = ".selfgraph-install.json"
 _SECRETS = ("auth", "llm_api_key")
 _CONNECTION_ENV = ("SELFGRAPH_URI", "SELFGRAPH_AUTH", "SELFGRAPH_DATABASE")
 _TOML_TABLE = ("mcp_servers", _SERVER)
@@ -46,12 +48,11 @@ _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _HOOKS = ("post-commit", "post-merge", "post-checkout")
 _HOOK_START = "# >>> selfgraph code hook >>>"
 _HOOK_END = "# <<< selfgraph code hook <<<"
-_HOOK_BLOCK = re.compile(rf"^{re.escape(_HOOK_START)}\r?\n.*?^{re.escape(_HOOK_END)}(?:\r?\n)?", re.M | re.S)
 _SH_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
 _HOOK_EXEC = re.compile(r"^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S", re.M)
 _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
 _NOTES_END = "<!-- <<< selfgraph memory <<< -->"
-_NOTES_BLOCK = re.compile(rf"^{re.escape(_NOTES_START)}\r?\n.*?^{re.escape(_NOTES_END)}(?:\r?\n)?", re.M | re.S)
+_FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _MDC_HEAD = "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n"
 _log = logging.getLogger(__name__)
 
@@ -116,6 +117,7 @@ class Change:
     secret: bool = False
     settings: Mapping[str, str] | None = None
     cwd: str | None = None
+    kept: tuple[str, ...] = ()
 
 
 HYDRADB_INSTALL_WARNING = "HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server."
@@ -548,6 +550,46 @@ def _installed_skill(memory: str = _MEMORY) -> dict[str, str]:
     return {**files, _MEMORY: chosen}
 
 
+def _digest(path: Path) -> str:
+    """Hash a file. @param path (Path): the file. @return (str): the sha256 of its bytes, line endings as LF."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _differs(path: Path, text: str, shown: str) -> bool:
+    """Tell whether a skill file on disk differs from the packaged text, ignoring CRLF line endings.
+
+    @param path (Path): the file.
+    @param text (str): the packaged text.
+    @param shown (str): the file as shown to the user.
+    @return (bool): True when the file is missing or its text differs.
+    """
+    old = _read(path, shown)
+    return old is None or old.replace("\r\n", "\n") != text
+
+
+def _edited_skill(folder: Path, shown: str, files: Mapping[str, str], force: bool) -> tuple[str, ...]:
+    """List the skill files changed since install last wrote them, which a rerun keeps unless forced.
+
+    @param folder (Path): the skill folder.
+    @param shown (str): the skill as shown to the user.
+    @param files (Mapping[str, str]): the skill files install would write.
+    @param force (bool): overwrite edited files.
+    @return (tuple[str, ...]): the files to keep, relative to the folder.
+    """
+    if force or not (folder / _RECORD).exists():
+        return ()
+    try:
+        record = json.loads(_read(folder / _RECORD, shown) or "{}")
+    except (ValueError, ValidationError):
+        record = {}
+    record = record if isinstance(record, dict) else {}
+    return tuple(
+        rel
+        for rel, text in files.items()
+        if (folder / rel).exists() and _differs(folder / rel, text, shown) and record.get(rel) != _digest(folder / rel)
+    )
+
+
 def _merge(text: str | None, key: str, entry: Mapping[str, Any] | None, shown: str, drop: bool = True) -> str | None:
     """Merge or remove the selfgraph server in a JSON config, preserving its existing environment.
 
@@ -925,14 +967,14 @@ def _merge_entry(
 
 
 def _read(path: Path, shown: str) -> str | None:
-    """Read a config file as it is on disk, newlines included.
+    """Read a config file as it is on disk, newlines included and a leading byte order mark dropped.
 
     @param path (Path): the file.
     @param shown (str): the file as shown to the user.
     @return (str | None): the text, or None when the file does not exist.
     """
     try:
-        return path.read_bytes().decode("utf-8")
+        return path.read_bytes().decode("utf-8-sig")
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError):
@@ -973,6 +1015,7 @@ def plan_install(
     existing_only: bool = False,
     tools: str | None = None,
     read_only: bool = False,
+    force: bool = False,
 ) -> list[Change]:
     """Work out every file install would write or remove, reading them all before anything is written.
 
@@ -987,6 +1030,7 @@ def plan_install(
     @param existing_only (bool): update only entries that already hold this server.
     @param tools (str | None): the tool profile to serve, or None to keep the entry's.
     @param read_only (bool): serve read-only; an entry that already is stays read-only.
+    @param force (bool): overwrite skill files edited since install wrote them.
     @return (list[Change]): one change per file, in output order.
     """
     secret = _secret(settings)
@@ -1033,9 +1077,11 @@ def plan_install(
             store = None
             server: dict[str, str] | None = None
             where = None
+            kept: tuple[str, ...] = ()
             if rel == notes:
                 block = None if remove else f"{_NOTES_START}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
-                new = _merge_block(old, block, _NOTES_BLOCK, _MDC_HEAD if rel.endswith(".mdc") else "", drop)
+                head = _MDC_HEAD if rel.endswith(".mdc") else ""
+                new = _merge_block(old, block, (_NOTES_START, _NOTES_END), head, shown, drop, fenced=True)
             elif rel != _SKILL:
                 if entry is not None:
                     entry["args"] = [*args, *_profile_flags(_previous_args(old, agent.key, shown), tools, read_only)]
@@ -1062,14 +1108,17 @@ def plan_install(
             else:
                 files = _installed_skill(memory)
                 new = files["SKILL.md"]
+                kept = _edited_skill(path.parent, shown, files, force)
             if old is not None or new is not None:
-                changed = new != old or any(
-                    _read(path.parent / key, shown) != value for key, value in (files or {}).items()
+                changed = (
+                    any(_differs(path.parent / k, v, shown) for k, v in files.items() if k not in kept)
+                    if files
+                    else new != old
                 )
                 private = scope == "user" and rel == agent.files[scope]
                 holds_secret = private and not remove and new is not None and _holds_secret(new, agent.key)
                 changes.append(
-                    Change(name, path, shown, new, changed, files, store, private, holds_secret, server, where)
+                    Change(name, path, shown, new, changed, files, store, private, holds_secret, server, where, kept)
                 )
     return changes
 
@@ -1159,6 +1208,101 @@ def _left_empty(folder: Path, gone: set[Path]) -> list[Path]:
     return [*found, folder] if empty else found
 
 
+def _skill_record(folder: Path, files: Mapping[str, str], writes: Mapping[str, str], kept: Sequence[str]) -> bytes:
+    """The record of what install wrote, as it reads once the writes are done.
+
+    @param folder (Path): the skill folder.
+    @param files (Mapping[str, str]): every skill file install writes.
+    @param writes (Mapping[str, str]): the files to write now, with their text.
+    @param kept (Sequence[str]): the edited files left as they are.
+    @return (bytes): the record file's content.
+    """
+    digests = {
+        rel: hashlib.sha256(writes[rel].encode().replace(b"\r\n", b"\n")).hexdigest()
+        if rel in writes
+        else _digest(folder / rel)
+        for rel in files
+        if rel not in kept
+    }
+    return (json.dumps(digests, indent=2) + "\n").encode()
+
+
+def _skill_writes(c: Change) -> dict[str, str]:
+    """The skill files a change writes now: those not kept that are missing or differ on disk.
+
+    @param c (Change): the planned change.
+    @return (dict[str, str]): the files relative to the skill folder, with their text.
+    """
+    return {
+        rel: text
+        for rel, text in (c.files or {}).items()
+        if rel not in c.kept and _differs(c.path.parent / rel, text, c.shown)
+    }
+
+
+def _writable(path: Path, remove: bool) -> bool:
+    """Tell whether this process may write or remove a file, creating its missing folders.
+
+    @param path (Path): the file.
+    @param remove (bool): the file is removed rather than written.
+    @return (bool): True when the write or removal would be allowed.
+    """
+    if not remove and path.exists():
+        return os.access(path, os.W_OK)
+    folder = path.parent
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return os.access(folder, os.W_OK | os.X_OK)
+
+
+def _check_writable(changes: Sequence[Change]) -> None:
+    """Refuse, before anything is written, when any file the changes write or remove is not writable.
+
+    @param changes (Sequence[Change]): the planned changes.
+    @return (None): nothing.
+    """
+    for c in changes:
+        base = c.shown.removesuffix("SKILL.md")
+        if c.files is None:
+            paths = [(c.path, c.shown)] if c.changed else []
+        elif c.text is None:
+            gone = [*_installed_skill(), _RECORD] if c.changed else []
+            paths = [(c.path.parent / rel, base + rel) for rel in gone if (c.path.parent / rel).exists()]
+        elif not c.files:
+            paths = []
+        else:
+            writes = _skill_writes(c)
+            record = _skill_record(c.path.parent, c.files, writes, c.kept)
+            stale = not (c.path.parent / _RECORD).is_file() or (c.path.parent / _RECORD).read_bytes() != record
+            paths = [(c.path.parent / rel, base + rel) for rel in [*writes, *([_RECORD] if stale else [])]]
+        for path, shown in paths:
+            if not _writable(path, c.text is None):
+                verb = "remove" if c.text is None else "write"
+                raise ValidationError(
+                    f"cannot {verb} {shown!r}: permission denied; make it and its folder writable and try again"
+                )
+
+
+def _write_skill(folder: Path, files: Mapping[str, str], writes: Mapping[str, str], kept: Sequence[str]) -> None:
+    """Write the changed skill files, and the record of what install wrote when it is missing or stale.
+
+    @param folder (Path): the skill folder.
+    @param files (Mapping[str, str]): every skill file install writes.
+    @param writes (Mapping[str, str]): the files to write now, with their text.
+    @param kept (Sequence[str]): the edited files left as they are.
+    @return (None): nothing.
+    """
+    record = _skill_record(folder, files, writes, kept)
+    for rel, text in writes.items():
+        target = folder / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        if rel.startswith("scripts/"):
+            target.chmod(target.stat().st_mode | 0o111)
+    if not (folder / _RECORD).is_file() or (folder / _RECORD).read_bytes() != record:
+        (folder / _RECORD).write_bytes(record)
+
+
 def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
     """Write changed files, or print redacted unified diffs for a dry run.
 
@@ -1166,16 +1310,24 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
     @param dry_run (bool): describe the changes without writing anything.
     @return (list[str]): the output lines.
     """
+    _check_writable(changes)
     lines = []
     for c in changes:
         verb = "unchanged" if not c.changed else "removed" if c.text is None else "wrote"
         if dry_run and c.changed:
             verb = f"would {'remove' if c.text is None else 'write'}"
-        lines.append(f"{c.agent}: {verb} {c.shown}")
-        if dry_run and c.changed:
-            lines.extend(_diff(c))
+        base = c.shown.removesuffix("SKILL.md")
+        writes = _skill_writes(c)
+        targets = [replace(c, path=c.path.parent / rel, shown=base + rel, text=text) for rel, text in writes.items()]
+        for t in targets or ([] if c.kept else [c]):
+            lines.append(f"{c.agent}: {verb} {t.shown}")
+            if dry_run and c.changed:
+                lines.extend(_diff(t))
+        keep = "would keep" if dry_run else "kept"
+        hint = "edited since install; pass --force to overwrite it"
+        lines.extend(f"{c.agent}: {keep} {base}{rel}, {hint}" for rel in c.kept)
         if c.changed and c.files is not None and c.text is None:
-            gone = {c.path.parent / rel for rel in _installed_skill()}
+            gone = {c.path.parent / rel for rel in [*_installed_skill(), _RECORD]}
             folders = _left_empty(c.path.parent, gone)
             skills = c.path.parent.parent
             if c.path.parent in folders and not skills.is_symlink() and [*skills.iterdir()] == [c.path.parent]:
@@ -1191,15 +1343,12 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
                 head = "~/" if c.shown.startswith("~/") else ""
                 name = head + folder.as_posix()[len(c.path.as_posix()) - len(c.shown) + len(head) :]
                 lines.append(f"{c.agent}: {verb} {name}/")
-        if dry_run or not c.changed or (c.files is not None and c.text is None):
+        if dry_run or (c.files is not None and c.text is None):
             continue
-        if c.files is not None:
-            for rel, text in c.files.items():
-                target = c.path.parent / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(text, encoding="utf-8")
-                if rel.startswith("scripts/"):
-                    target.chmod(target.stat().st_mode | 0o111)
+        if c.files:
+            _write_skill(c.path.parent, c.files, writes, c.kept)
+        elif not c.changed:
+            continue
         elif c.text is None:
             c.path.unlink()
         else:
@@ -1219,55 +1368,125 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
     return lines
 
 
-def hook_block(command: Sequence[str], settings: Mapping[str, str], directories: Sequence[str], prefix: str) -> str:
+def hook_block(
+    command: Sequence[str], settings: Mapping[str, str], directories: Sequence[str], prefix: str, commits: bool = False
+) -> str:
     """The marked lines a git hook runs to index the code again in the background, never failing the git command.
 
     @param command (Sequence[str]): the command that runs the CLI.
     @param settings (Mapping[str, str]): the settings given as flags, passed on as the same flags.
     @param directories (Sequence[str]): the roots to index; none means the current folder.
     @param prefix (str): the folder install ran in, relative to the working tree root, or empty for the root.
+    @param commits (bool): also record the roots' commits with code commits once the index is done.
     @return (str): the block, from its start marker to its end marker and newline.
     """
     flags = [part for key, value in settings.items() for part in (f"--{key.replace('_', '-')}", value)]
-    run = " ".join(shlex.quote(part) for part in [*command, *flags, "code", "index", *(directories or ["."])])
+    roots = list(directories or ["."])
+    steps = [["code", "index", *roots], *([["code", "commits", *roots]] if commits else [])]
+    run = " && ".join(" ".join(shlex.quote(part) for part in [*command, *flags, *step]) for step in steps)
     if prefix:
         run = f"cd {shlex.quote(prefix)} && {run}"
     return f"{_HOOK_START}\n({run}) </dev/null >/dev/null 2>&1 &\n{_HOOK_END}\n"
 
 
-def merge_hook(text: str | None, block: str | None) -> str | None:
+def merge_hook(text: str | None, block: str | None, shown: str) -> str | None:
     """Put the selfgraph block into a hook script, replacing an earlier one, or take it out.
 
     @param text (str | None): the hook's text, or None when it does not exist.
     @param block (str | None): the block, or None to remove it.
+    @param shown (str): the hook as shown to the user.
     @return (str | None): the new text, or None when nothing but a shebang would be left.
     """
-    return _merge_block(text, block, _HOOK_BLOCK, "#!/bin/sh\n")
+    return _merge_block(text, block, (_HOOK_START, _HOOK_END), "#!/bin/sh\n", shown)
+
+
+def _find_block(
+    text: str, markers: tuple[str, str], shown: str, fenced: bool = False, plain: frozenset[int] = frozenset()
+) -> tuple[int, int] | None:
+    """Find the first marked block, each marker on a line of its own, refusing markers that do not pair up.
+
+    @param text (str): the file's text.
+    @param markers (tuple[str, str]): the start and end marker lines.
+    @param shown (str): the file as shown to the user.
+    @param fenced (bool): skip markers inside markdown code fences.
+    @param plain (frozenset[int]): lines read as plain text rather than as fence openers.
+    @return (tuple[int, int] | None): the block's start and end offsets, end marker line included, or None.
+    """
+    found = None
+    opened: tuple[int, int] | None = None
+    fence = ""
+    opener = 0
+    at = 0
+    for n, line in enumerate(text.split("\n"), 1):
+        bare = line.removesuffix("\r")
+        start, at = at, at + len(line) + 1
+        mark = _FENCE.match(bare) if fenced and n not in plain else None
+        if mark and (not fence or (mark[1][0] == fence[0] and len(mark[1]) >= len(fence) and bare.strip() == mark[1])):
+            fence, opener = ("", 0) if fence else (mark[1], n)
+            continue
+        if fence or bare not in markers:
+            continue
+        if bare == markers[0] and opened is None:
+            opened = (n, start)
+        elif bare == markers[1] and opened is not None:
+            found = found or (opened[1], min(at, len(text)))
+            opened = None
+        else:
+            raise _unpaired(shown, markers, opened[0] if opened else n, opened is not None)
+    if fence:
+        return _find_block(text, markers, shown, fenced, plain | {opener})
+    if opened is not None:
+        raise _unpaired(shown, markers, opened[0], True)
+    return found
+
+
+def _unpaired(shown: str, markers: tuple[str, str], n: int, start: bool) -> ValidationError:
+    """Build the error for a block marker with no partner.
+
+    @param shown (str): the file as shown to the user.
+    @param markers (tuple[str, str]): the start and end marker lines.
+    @param n (int): the line of the unpaired marker, counting from 1.
+    @param start (bool): the unpaired marker is the start marker.
+    @return (ValidationError): the error.
+    """
+    have, want = markers if start else markers[::-1]
+    return ValidationError(
+        f"cannot update {shown!r}: line {n} has {have!r} with no matching {want!r}; "
+        f"add the missing marker or delete line {n}, then run install again"
+    )
 
 
 def _merge_block(
-    text: str | None, block: str | None, pattern: re.Pattern[str], head: str, drop: bool = True
+    text: str | None,
+    block: str | None,
+    markers: tuple[str, str],
+    head: str,
+    shown: str,
+    drop: bool = True,
+    fenced: bool = False,
 ) -> str | None:
     """Put a marked block into a file, replacing an earlier one, or take it out.
 
     @param text (str | None): the file's text, or None when it does not exist.
     @param block (str | None): the block, or None to remove it.
-    @param pattern (re.Pattern[str]): matches the block from its start marker to its end marker.
+    @param markers (tuple[str, str]): the start and end marker lines.
     @param head (str): what a new file starts with before the block.
+    @param shown (str): the file as shown to the user.
     @param drop (bool): return None instead of the emptied text when nothing else is left.
+    @param fenced (bool): skip markers inside markdown code fences.
     @return (str | None): the new text, or None when nothing but the head or a shebang would be left.
     """
-    found = pattern.search(text or "")
+    found = _find_block(text or "", markers, shown, fenced)
     if block is None:
         if found is None or text is None:
             return text
-        rest = text[: found.start()] + text[found.end() :]
+        rest = text[: found[0]] + text[found[1] :]
         left = rest.strip().replace("\r\n", "\n")
         return None if drop and (left in ("", head.strip()) or (left.startswith("#!") and "\n" not in left)) else rest
     if found is not None and text is not None:
-        if "\r\n" in found.group():
+        if "\r\n" in text[found[0] : found[1]]:
             block = re.sub(r"\r?\n", "\r\n", block)
-        return text[: found.start()] + block + text[found.end() :]
+        return text[: found[0]] + block + text[found[1] :]
     if text is None or not text.strip():
         return head + block
     return text + ("" if text.endswith("\n") else "\n") + block
@@ -1319,7 +1538,7 @@ def _check_hook(path: Path, shown: str, text: str | None) -> None:
             f"{shown} is a symlink and code hook install never writes through one; add the selfgraph "
             "lines to the script it points to by hand, or replace the link with a file"
         )
-    if not text or not text.strip() or _HOOK_BLOCK.search(text):
+    if not text or not text.strip() or _find_block(text, (_HOOK_START, _HOOK_END), shown):
         return
     shell = _hook_shell(text)
     if shell not in _SH_SHELLS:
@@ -1336,7 +1555,12 @@ def _check_hook(path: Path, shown: str, text: str | None) -> None:
 
 
 def plan_hooks(
-    directories: Sequence[str], *, remove: bool, command: Sequence[str], settings: Mapping[str, str]
+    directories: Sequence[str],
+    *,
+    remove: bool,
+    command: Sequence[str],
+    settings: Mapping[str, str],
+    commits: bool = False,
 ) -> list[Change]:
     """Work out each git hook code hook install would write or remove, reading them all before anything is written.
 
@@ -1344,6 +1568,7 @@ def plan_hooks(
     @param remove (bool): take the selfgraph block out instead of adding it.
     @param command (Sequence[str]): the command that runs the CLI.
     @param settings (Mapping[str, str]): the settings given as flags, passed on as the same flags.
+    @param commits (bool): also record the roots' commits after indexing them.
     @return (list[Change]): one change per hook that exists or will.
     """
     secret = _secret(settings)
@@ -1358,12 +1583,12 @@ def plan_hooks(
         for directory in directories:
             if not Path(directory).is_dir():
                 raise ValidationError(f"{directory!r} is not a directory", field="directories")
-    block = None if remove else hook_block(command, settings, directories, prefix)
+    block = None if remove else hook_block(command, settings, directories, prefix, commits)
     changes = []
     for name in _HOOKS:
         shown = f"{hooks}/{name}"
         old = _read(Path(shown), shown)
-        new = merge_hook(old, block)
+        new = merge_hook(old, block, shown)
         if new != old:
             _check_hook(Path(shown), shown, old)
         if old is not None or new is not None:
