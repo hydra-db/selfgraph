@@ -151,6 +151,7 @@ const PASSAGE_CACHE = 20_000;
 type CountedDoc = [length: number, counts: Map<string, number>];
 export type SeedDoc = [entity: Entity, folded: string, length: number, counts: Map<string, number>, name: string];
 export const passageDocs = new Map<string, CountedDoc>();
+const passageStems = new Map<string, Set<string>>();
 const RRF_K = 60;
 const CASE_BREAK = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[a-z])/g;
 export const KINDS = ["entity", "passage"] as const;
@@ -1553,6 +1554,22 @@ async function collectPassages(
     if (best.size > MAX_PASSAGES) best = new Map([...best].sort(byRank).slice(0, MAX_PASSAGES));
   }
   return new Map([...best].sort(byRank).map(([text, rank]) => [text, rank[2]]));
+}
+
+/**
+ * Stem the content runs of a quoted passage once per process, kept by its text, so a later check reuses them.
+ *
+ * @param passage (string): the passage as quoted renders it.
+ * @return (Set<string>): the stems of its accent-free content runs.
+ */
+function quotedStems(passage: string): Set<string> {
+  let stems = passageStems.get(passage);
+  if (stems === undefined) {
+    stems = stemSet(plainRuns(fold(passage)));
+    if (passageStems.size >= PASSAGE_CACHE) passageStems.clear();
+    passageStems.set(passage, stems);
+  }
+  return stems;
 }
 
 /**
@@ -3098,6 +3115,7 @@ function reaches(
  * @param keys (Iterable<string>): the property and preference keys to match.
  * @param schema (ParsedSchema | null): its entity types, definitions, and relation types match too.
  * @param depth (number): the most hops between matched entities.
+ * @param passages (Map<string, string>): quotable passage texts and their chunk ids; a term no graph record covers is covered when one passage holds all its words, and the terms so covered connect when one passage covers them all.
  * @return (AnswerabilityReport): the coverage of each term, the connectivity, and the verdict.
  */
 export function answerability(
@@ -3108,6 +3126,7 @@ export function answerability(
   keys: Iterable<string>,
   schema: ParsedSchema | null,
   depth: number,
+  passages: Map<string, string> = new Map(),
 ): AnswerabilityReport {
   const entities = given.filter((e) => !e.placeholder);
   const definitions = definitionIndex(schema);
@@ -3156,6 +3175,13 @@ export function answerability(
     matches.set(term, [words, exact, matched]);
     if (matched.length) linked.set(term, new Set(matched));
   }
+  const anchors = [...linked.keys()].map((t) => stemSet(matches.get(t)![0]));
+  const said = new Map(
+    [...passages.keys()]
+      .map((text) => [text, quotedStems(text)] as const)
+      .filter(([, stems]) => !anchors.length || anchors.some((a) => [...a].every((s) => stems.has(s)))),
+  );
+  kinds.push(["passage", new Map([...said.keys()].map((text) => [text, [[passages.get(text)!, false] as const]]))]);
   const adjacency = new Map<string, Set<string>>();
   const degree = new Map<string, number>();
   const link = (a: string, b: string) => adjacency.set(a, (adjacency.get(a) ?? new Set<string>()).add(b));
@@ -3172,6 +3198,7 @@ export function answerability(
     held.relation = groundedTerms(schema, [], close).relation;
   }
   const coverage: TermCoverage[] = [];
+  const quoted: Array<Set<string>> = [];
   for (const term of asked) {
     const [words, exact, entityIds] = matches.get(term)!;
     let matched = entityIds;
@@ -3180,10 +3207,13 @@ export function answerability(
     if (!matched.length && !exact) {
       let declared: Array<readonly [string, boolean]> = [];
       const stems = stemSet([...tokens(question), ...tokens(term)]);
+      const need = stemSet(words);
       const names = (kind: TermCoverage["status"], form: string): boolean =>
-        kind !== "type" || typeNames.has(form)
-          ? covers(words, form)
-          : covers(words, form, false) && spells(form, stems, tokens);
+        kind === "passage"
+          ? [...need].every((s) => said.get(form)!.has(s))
+          : kind !== "type" || typeNames.has(form)
+            ? covers(words, form)
+            : covers(words, form, false) && spells(form, stems, tokens);
       for (const [kind, named] of kinds) {
         const covered = words.length ? [...named.keys()].filter((form) => names(kind, form)) : [];
         const hits = covered.flatMap((form) => named.get(form)!);
@@ -3212,6 +3242,7 @@ export function answerability(
       }
     }
     if (status === "missing" && dates.has(term)) continue;
+    if (status === "passage") quoted.push(new Set(matched));
     coverage.push({ term, status, matches: [...new Set(matched)].sort(comparePy).slice(0, MAX_MATCHES), certified });
   }
   const named = [...linked.keys()];
@@ -3222,7 +3253,8 @@ export function answerability(
     .filter(([a, b]) => !reaches(linked.get(a)!, linked.get(b)!, adjacency, depth, hubs))
     .map(([a, b]) => [a, b]);
   const missing = coverage.filter((c) => c.status === "schema_only" || c.status === "missing").map((c) => c.term);
-  const connected = joined.length === pairs.length;
+  const shared = !quoted.length || [...quoted[0]!].some((cid) => quoted.every((cids) => cids.has(cid)));
+  const connected = joined.length === pairs.length && shared;
   let verdict: AnswerabilityReport["verdict"] = "answerable";
   if (missing.length === coverage.length) verdict = "not_answerable";
   else if (missing.length) verdict = "partial";
@@ -3231,7 +3263,7 @@ export function answerability(
 }
 
 /**
- * Read the namespace and judge whether it holds what a question asks about; see answerability. A store with a seedCandidates read is judged, when asOf is null, over the entities the question names and those within depth hops of them, and the report has truncated set to true.
+ * Read the namespace and judge whether it holds what a question asks about; see answerability. A store with a seedCandidates read is judged, when asOf is null, over the entities the question names and those within depth hops of them, and the report has truncated set to true. A term no graph record covers is then looked for in the quotable source passages, as retrieve quotes them.
  *
  * @param graph (GraphAccess): the graph, for its schema.
  * @param store (GraphPrimitives): the graph reader.
@@ -3276,7 +3308,12 @@ export async function checkAnswerable(
   }
   const keys = [...entities, ...relations].flatMap((item) => Object.keys(item.properties));
   keys.push(...preferences.map((p) => p.key));
-  const report = answerability(question, terms, entities, relations, keys, graph.schema, depth);
+  let report = answerability(question, terms, entities, relations, keys, graph.schema, depth);
+  if (report.missing.length) {
+    const hits = await passageHits(store, ns, tokens(report.missing.join(" ")), Number.MAX_SAFE_INTEGER, asOf);
+    const passages = new Map(hits.map((h) => [quoted(h.passage!.section, h.passage!.text), h.id]));
+    report = answerability(question, terms, entities, relations, keys, graph.schema, depth, passages);
+  }
   if (seeded) report.truncated = true;
   return report;
 }

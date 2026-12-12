@@ -948,11 +948,13 @@ class SelfGraph:
          See also search for ranked relevance; this checks term coverage and connectivity rather than ranking hits.
 
          Each term of the question (or each given term) is matched against entity names and aliases, then entity
-         types, definitions, relation types, and property and preference keys; a schema term covers a word only when
-        the graph holds something of it. Entities matched by different terms must connect within depth hops, and not
-         only through a hub. The verdict is answerable, partial (some terms missing), uncertain (all covered but not
-         connected, or only through a hub), or not_answerable (nothing covered). With embedding seeds, a report with
-         missing terms carries a note that the check is lexical.
+         types, definitions, relation types, and property and preference keys, then the quotable source passages; a
+        schema term covers a word only when the graph holds something of it, and once a term matches an entity only a
+         passage that names a matched entity covers a term. Entities matched by different terms must connect within
+         depth hops, and not only through a hub, and the terms passages cover must share one passage. The verdict is
+         answerable, partial (some terms missing), uncertain (all covered but not connected, only through a hub, or
+         over passages that share none), or not_answerable (no term covered by the graph or a passage). With
+         embedding seeds, a report with missing terms carries a note that the check is lexical.
 
          Args:
              question: the question.

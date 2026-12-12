@@ -95,6 +95,18 @@ so the synonym `heart attack` covers "heart attacks" but not "heart" or "atta",
 as [synonym seeding](retrieval.md#seeding-tiers) does. When some term matches an entity, a relation type covers a term only
 when a walk of at most `depth` hops from a matched entity crosses a relation of
 that type, so "Where does Smith live?" stays `partial` when only Tim has a `LIVES_IN`.
+A term that no entity, type, definition, relation type, or key covers is then
+looked for in the source passages `retrieve` can quote (the current version of
+each source, or the one in effect at `as_of`). A passage covers the term when it
+holds every word of it as a whole word, ignoring a plain plural ending, so after
+inserting "Backups run nightly at 02:00 UTC." the question "When do backups
+run?" is `answerable` with both terms covered by that passage. When some term
+matches an entity, only a passage that names a matched entity in the words of
+that term covers a term, so "Tim lives in Paris." leaves "Where does Smith
+live?" `partial`. The terms that
+passages cover connect only when one passage covers them all; when they are
+spread over passages that share none, `connected` is false and the verdict is
+`uncertain`, as for matched entities that do not connect.
 A [placeholder](inserting.md#references-to-entities-not-yet-inserted)
 never covers a term, since its name and type are read from its id, not given by a
 source. A path through one still connects the entities it links.
@@ -103,12 +115,12 @@ source. A path through one still connects the entities it links.
 |---------|------|
 | `answerable` | Every term is covered, and the entities matched by different terms connect within `depth` hops. |
 | `partial` | Some terms are covered and some are not; `missing` lists them. |
-| `uncertain` | Every term is covered, but matched entities do not connect, or connect only through a hub (`hub_only`). |
-| `not_answerable` | No term is covered. |
+| `uncertain` | Every term is covered, but matched entities do not connect, or connect only through a hub (`hub_only`), or no one passage covers every term that passages cover. |
+| `not_answerable` | No term is covered, by the graph or by any stored passage. |
 
 Each entry of `terms` is `{term, status, matches, certified}`, where `status` is
-`entity`, `type`, `definition`, `relation`, `property`, `schema_only`, or
-`missing`, `matches` lists up to ten matched ids or term names, and `certified`
+`entity`, `type`, `definition`, `relation`, `property`, `passage`, `schema_only`, or
+`missing`, `matches` lists up to ten matched ids, term names, or chunk ids, and `certified`
 is true when a certified schema term matched: the schema term was reviewed,
 which says nothing about the stored facts (see [Certification](#certification)
 for facts). A definition name that several entity types declare is certified
@@ -118,7 +130,7 @@ still find them by meaning. `as_of` judges the graph as it stood then, with the
 [as_of rules](retrieval.md#as-of-a-point-in-time), and `known_at` judges only what
 it held at that time ([As the graph knew it](retrieval.md#as-the-graph-knew-it)).
 The check reads every entity
-and relation in the namespace. A store that cannot list every row, such as the
+and relation in the namespace, and every quotable passage when a term is still missing. A store that cannot list every row, such as the
 [Postgres store](backends.md#postgres-tables-read-only), is judged over the
 entities whose names hold a word of the question or of `terms`, found as
 `retrieve` seeds, and the entities within `depth` hops of them. That report has

@@ -967,7 +967,7 @@ export interface PathResult {
 
 export interface TermCoverage {
   term: string;
-  status: "entity" | "type" | "definition" | "relation" | "property" | "schema_only" | "missing";
+  status: "entity" | "type" | "definition" | "relation" | "property" | "passage" | "schema_only" | "missing";
   matches: string[];
   certified: boolean;
 }

@@ -369,7 +369,8 @@ const READ_ONLY_MESSAGE =
 export const INSTRUCTIONS =
   "SelfGraph is a knowledge graph built from text. To answer from it: call check_readiness once to confirm the " +
   "graph is reachable and holds data; call check_answerable with the question and its key terms; if the verdict " +
-  "is not_answerable, say the graph does not hold the answer instead of guessing, and if it is partial, say " +
+  "is not_answerable (no term is in its facts or source passages), say the graph does not hold the answer " +
+  "instead of guessing, and if it is partial, say " +
   "which terms are missing; then call retrieve and answer only from the facts and passages it returns. From a " +
   "known entity id, neighbors lists what it links to or what points at it, and find_path shows how two connect; " +
   "find_entities turns a name or alias into those ids, retrieve with entity_ids gives the context around them, " +
@@ -398,10 +399,11 @@ export const TOOLS: Tool[] = [
     description:
       "Check whether the graph holds what a question asks about before retrieving or answering. terms are the key " +
       "phrases of the question (names, types, attributes); pass them when you can, else they are read from the " +
-      "question. Each term is matched to entities, types, definitions, relation types, or property keys; a schema term " +
-      "with nothing stored for it is schema_only and counts as missing. verdict is answerable, partial (missing lists " +
-      "what the graph lacks), uncertain (matched entities are not connected within depth hops, or only through a hub), " +
-      "or not_answerable. A note means the check is lexical and embedding seeds may still find the missing terms, so " +
+      "question. Each term is matched to entities, types, definitions, relation types, property keys, or a quotable " +
+      "source passage holding all its words; a schema term with nothing stored for it is schema_only and counts as " +
+      "missing. verdict is answerable, partial (missing lists " +
+      "what the graph lacks), uncertain (matched entities are not connected within depth hops, or only through a hub, " +
+      "or the terms passages cover share no passage), or not_answerable. A note means the check is lexical and embedding seeds may still find the missing terms, so " +
       "try retrieve before concluding. truncated true means the store judged only the rows the question names and " +
       "those within depth hops, so a missing term may still be stored. as_of (ISO 8601 or relative such as 7d) judges the graph as it stood then; known_at judges only what " +
       "the graph held at that time, leaving out facts and corrections written later.",

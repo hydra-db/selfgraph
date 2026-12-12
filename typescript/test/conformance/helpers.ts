@@ -46,6 +46,7 @@ export function py(
     | "code_scala_csharp"
     | "pinned_unicode"
     | "term_folding"
+    | "answerable_passages"
     | "kuzu_statements"
     | "kuzu_cut_update"
     | "kuzu_cut_delete"
