@@ -138,6 +138,38 @@ it.skipIf(process.platform === "win32")("passes over an odd name it does not mat
   ]);
 });
 
+it.skipIf(process.platform !== "linux")("skips a file or folder whose name is not UTF-8 or holds a newline", () => {
+  const folder = join(dir, "misnamed-notes");
+  const raw = (name: number[]) => Buffer.concat([Buffer.from(`${folder}/`), Buffer.from(name)]);
+  mkdirSync(folder);
+  writeFileSync(join(folder, "a.md"), "Alice works at Acme.");
+  writeFileSync(join(folder, "b.md"), "Bob knows Carol.");
+  writeFileSync(join(folder, "new\nline.md"), "Dan met Erin.");
+  writeFileSync(raw([0xff, 0xfe, ...Buffer.from("bad.md")]), "Erin met Frank.");
+  mkdirSync(raw([0x64, 0xff, 0x69, 0x72]));
+  writeFileSync(raw([0x64, 0xff, 0x69, 0x72, ...Buffer.from("/c.md")]), "Gus met Hal.");
+  const scoped = ["--namespace", "cli_sync_misnamed"];
+  const first = cli([...scoped, "sync", folder]);
+  let out = first.out as SyncResult;
+  expect(out.sources.map((s) => [s.source_id, s.status])).toEqual([
+    ["misnamed-notes/a.md", "added"],
+    ["misnamed-notes/b.md", "added"],
+  ]);
+  const reason = "was skipped: its name is not valid UTF-8 or holds a control character";
+  expect(out.warnings.slice(0, 3).map((w) => [w.code, w.source_id, w.message])).toEqual([
+    ["source_skipped", null, `misnamed-notes/d\ufffdir/ ${reason}`],
+    ["source_skipped", null, `misnamed-notes/new\\nline.md ${reason}`],
+    ["source_skipped", null, `misnamed-notes/\ufffd\ufffdbad.md ${reason}`],
+  ]);
+  expect(first.err).toContain(`selfgraph: source_skipped: misnamed-notes/new\\nline.md ${reason}\n`);
+  rmSync(join(folder, "b.md"));
+  out = cli([...scoped, "sync", folder, "--remove-missing"]).out as SyncResult;
+  expect(out.sources.map((s) => [s.source_id, s.status])).toEqual([
+    ["misnamed-notes/a.md", "unchanged"],
+    ["misnamed-notes/b.md", "removed"],
+  ]);
+});
+
 it.skipIf(ROOT_OR_WINDOWS)("warns on a matched file it cannot stat and keeps it", () => {
   const folder = join(dir, "shut-notes");
   mkdirSync(join(folder, "shut"), { recursive: true });

@@ -50,6 +50,7 @@ from .errors import (
     NotFoundError,
     StoreError,
     ValidationError,
+    escape_controls,
     mask_uri,
     missing_store,
     needs_llm,
@@ -1364,6 +1365,7 @@ class FolderScan:
     kept: set[str] = field(default_factory=set)
     failed: list[str] = field(default_factory=list)
     unreadable: list[tuple[str, str]] = field(default_factory=list)
+    named: list[str] = field(default_factory=list)
 
 
 def _could_sync(name: str, path: str, is_dir: bool, globs: list[Glob]) -> bool:
@@ -1386,7 +1388,8 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     @return (FolderScan): each matched file's relative path, with forward slashes, and its mtime and size; every other
         entry still on disk outside the ignore rules git applies; each matched entry that could not be read; and each
         directory skipped because it is ignored from above, ignore rules exclude every file it would sync, or it or an
-        ignore file that applies to it could not be read, with the reason.
+        ignore file that applies to it could not be read, with the reason; and each matched file or directory whose
+        name is not valid UTF-8 or holds a control character.
     """
     scan = FolderScan()
     lead, outer, excluded, unread = outer_rules(str(folder))
@@ -1418,11 +1421,18 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
                 masked = masked or _could_sync(entry.name, path, is_dir, globs)
                 continue
             if is_dir:
-                if not entry.name.startswith("."):
+                if entry.name.startswith("."):
+                    continue
+                if _has_control(entry.name):
+                    scan.named.append(f"{path}/")
+                else:
                     pending.append((Path(entry.path), f"{path}/", rules))
                 continue
             info = None
             if any(glob.fullmatch(path) for glob in globs):
+                if _has_control(entry.name):
+                    scan.named.append(path)
+                    continue
                 try:
                     info = entry.stat()
                 except OSError:
@@ -1431,9 +1441,22 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
                 scan.found[path] = (info.st_mtime_ns, info.st_size)
             else:
                 scan.kept.add(path)
-    if masked and not scan.found and not scan.failed and not scan.unreadable:
+    if masked and not scan.found and not scan.failed and not scan.unreadable and not scan.named:
         scan.unreadable.append(("", "an ignore rule excludes every file it would sync"))
     return scan
+
+
+def _shown_name(path: str) -> str:
+    """Render a path whose name is not valid UTF-8 or holds a control character as the TypeScript SDK reads it.
+
+    @param path (str): the relative path, with undecodable bytes as lone surrogates.
+    @return (str): the path with undecodable bytes as U+FFFD and control characters escaped.
+    """
+    try:
+        path = path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        pass
+    return escape_controls(path)
 
 
 def _opened_path(fd: int) -> str:
@@ -1539,6 +1562,13 @@ async def sync_files(
             code="source_skipped", message=f"{prefix}{path} was skipped: it cannot be read", source_id=prefix + path
         )
         for path in sorted(scan.failed)
+    ]
+    skipped += [
+        InsertWarning(
+            code="source_skipped",
+            message=f"{prefix}{shown} was skipped: its name is not valid UTF-8 or holds a control character",
+        )
+        for shown in sorted(_shown_name(path) for path in scan.named)
     ]
     for path in sorted(scan.found):
         text, reason = _source_text(folder, path, inside) if path in changed else (None, None)

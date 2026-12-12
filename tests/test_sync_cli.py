@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 
 import pytest
 from helpers import cli, fresh_graph, run
@@ -123,6 +124,35 @@ def test_cli_sync_remove_missing_passes_over_an_odd_name_it_does_not_match(capsy
     cli(g, ["sync", str(tmp_path)], capsys)
     (tmp_path / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path), "--glob", "*.md", "--remove-missing"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
+        ("vault/a.md", "unchanged"),
+        ("vault/b.md", "removed"),
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs file names that are not valid UTF-8")
+def test_cli_sync_skips_a_file_or_folder_whose_name_is_not_utf8_or_holds_a_newline(capsys, caplog, tmp_path):
+    raw = os.fsencode(tmp_path)
+    (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    (tmp_path / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
+    (tmp_path / "new\nline.md").write_text("Dan met Erin.", encoding="utf-8")
+    with open(raw + b"/\xff\xfebad.md", "wb") as bad:
+        bad.write(b"Erin met Frank.")
+    os.mkdir(raw + b"/d\xffir")
+    with open(raw + b"/d\xffir/c.md", "wb") as inner:
+        inner.write(b"Gus met Hal.")
+    g = fresh_graph("sync-cli-misnamed", extraction="regex")
+    out = cli(g, ["sync", str(tmp_path)], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/a.md", "added"), ("vault/b.md", "added")]
+    reason = "was skipped: its name is not valid UTF-8 or holds a control character"
+    assert [(w["code"], w["source_id"], w["message"]) for w in out["warnings"][:3]] == [
+        ("source_skipped", None, f"vault/d\ufffdir/ {reason}"),
+        ("source_skipped", None, f"vault/new\\nline.md {reason}"),
+        ("source_skipped", None, f"vault/\ufffd\ufffdbad.md {reason}"),
+    ]
+    assert f"source_skipped: vault/new\\nline.md {reason}" in caplog.messages
+    (tmp_path / "b.md").unlink()
+    out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
         ("vault/a.md", "unchanged"),
         ("vault/b.md", "removed"),

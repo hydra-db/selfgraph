@@ -701,15 +701,21 @@ still extracted.
 
 #### `source_skipped`
 
-`sync` skipped a directory or file that cannot be read, or a file that is not
-valid UTF-8 or holds a NUL character, and left its sources as they are. Fix its
-permissions or save the file as UTF-8 text, or narrow `--glob` to leave a file
-out.
+`sync` skipped a directory or file that cannot be read, a file that is not
+valid UTF-8 or holds a NUL character, or a directory or file whose name is not
+valid UTF-8 or holds a control character, and left its sources as they are. Fix
+its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob`
+to leave a file out.
 
 A directory that cannot be read is skipped with every file under it, and
 `--remove-missing` retires nothing in that run. So is a synced folder that a
 git or `.selfgraphignore` rule above it ignores, or whose files those rules all
 exclude; stop ignoring it, or sync a folder git does not ignore.
+
+A name that is not valid UTF-8 or holds a control character, such as a line
+break, cannot be a source id. The warning shows it with each undecodable byte as
+U+FFFD and each control character escaped, as in `notes/new\nline.md`, and the
+rest of the folder still syncs.
 
 The MCP `sync_folder` tool also skips a linked file that leads outside the
 server's working directory.
