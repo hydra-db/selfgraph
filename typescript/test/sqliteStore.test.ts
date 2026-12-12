@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, TransientError } from "../src/index.js";
@@ -27,6 +27,30 @@ it("raises missing_package on a Node older than 22.13", () => {
         'or pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)',
     }),
   );
+});
+
+it("does not make a home folder that is a git repo every folder's project", () => {
+  const home = join(dir, "dotfiles");
+  mkdirSync(join(home, ".git"), { recursive: true });
+  mkdirSync(join(home, "notes", "a"), { recursive: true });
+  mkdirSync(join(home, "client"));
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  const cwd = vi.spyOn(process, "cwd");
+  const defaultIn = (folder: string) => {
+    cwd.mockReturnValue(folder);
+    return defaultStorePath("sqlite");
+  };
+  try {
+    const projects = join(home, ".selfgraph", "projects");
+    const [notes, client] = [defaultIn(join(home, "notes", "a")), defaultIn(join(home, "client"))];
+    expect([dirname(notes), dirname(client)]).toEqual([projects, projects]);
+    expect([basename(notes).startsWith("a-"), basename(client).startsWith("client-")]).toEqual([true, true]);
+    expect(defaultIn(home)).toBe(join(home, ".selfgraph", "default.sqlite"));
+  } finally {
+    cwd.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
 describe.skipIf(sqlite === undefined)("SQLiteStore", () => {

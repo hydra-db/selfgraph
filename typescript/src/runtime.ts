@@ -1004,7 +1004,7 @@ function requireStoreUri(kind: string, uri: string | null): void {
 }
 
 /**
- * The default store path: one per project, the nearest folder up to home holding .git, else this folder.
+ * The default store path: one per project, the nearest folder below home holding .git, else this folder.
  *
  * @param kind (string): kuzu or sqlite, which names the file extension, or hydradb for the local node's folder.
  * @return (string): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when the project is the home folder or the filesystem root.
@@ -1014,7 +1014,7 @@ export function defaultStorePath(kind = "kuzu"): string {
   const here = realPath(process.cwd());
   let root = here;
   while (!existsSync(join(root, ".git")) && root !== top && dirname(root) !== root) root = dirname(root);
-  if (!existsSync(join(root, ".git"))) root = here;
+  if (root === top || !existsSync(join(root, ".git"))) root = here;
   if (root === top || dirname(root) === root) return join(homedir(), ".selfgraph", `default.${kind}`);
   const digest = createHash("sha256").update(root).digest("hex").slice(0, 12);
   return join(homedir(), ".selfgraph", "projects", `${basename(root)}-${digest}.${kind}`);
