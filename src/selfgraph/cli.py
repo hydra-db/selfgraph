@@ -1285,6 +1285,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="remove the selfgraph server, the Claude Code skill, and the memory instructions, "
         "and each file and skill folder left empty",
     )
+    ins.add_argument("--force", action="store_true", help="overwrite skill files edited since install wrote them")
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
     _add_globals(ins, nested=True, listed=True)
@@ -2185,6 +2186,7 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         home=Path.home(),
         tools=settings.tools if args.tools is not None else None,
         read_only=args.read_only is True,
+        force=args.force,
     )
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:

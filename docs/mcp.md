@@ -42,6 +42,16 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
 - For `claude`, it also copies the SelfGraph skill to
   the `.claude/skills/selfgraph/` directory, or under `~/.claude/` with `--global`.
   The TypeScript command writes the TypeScript version of the skill.
+  It prints a line for each skill file it writes, and `--dry-run` shows each
+  one's diff. It records the hash of each file it wrote in
+  `.selfgraph-install.json` in the skill folder. On a rerun, a file whose
+  content no longer matches that record, or that the record does not list, is
+  kept and named in a line such as
+  `claude: kept .claude/skills/selfgraph/references/memory.md, edited since install; pass --force to overwrite it`.
+  Pass `--force` to overwrite it with the packaged copy. A skill folder with no
+  record, such as one from an older release, is overwritten like a fresh
+  install. Every run that is not a dry run writes the record when it is missing
+  or out of date. CRLF line endings do not count as an edit.
 - For the other agents, it adds a memory block to the agent's instructions file:
   when to call `retrieve`, what to save with `insert_text`, and how to keep one
   namespace per project. The skill's `references/memory.md` and the memory block

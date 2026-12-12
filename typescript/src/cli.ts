@@ -1788,6 +1788,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       "tool profile the server serves: core, write, admin, or all (default: the entry's, else core)",
     )
     .option("--read-only", "serve only the read tools; an entry that already is stays read-only")
+    .option("--force", "overwrite skill files edited since install wrote them")
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
       const settings = connectSettings(cmd);
@@ -1802,6 +1803,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         home: homedir(),
         tools: o.tools === undefined ? null : settings.tools,
         readOnly: o.readOnly === true,
+        force: o.force === true,
       });
       await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
       const remote = settings.uri && storeKind(settings) === "hydradb";
