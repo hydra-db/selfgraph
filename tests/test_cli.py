@@ -951,6 +951,13 @@ ENTITY_ACTIONS = "create, delete, evidence, find, get, list, merge, merges, rety
         ),
         (["entity", "list", "--limt", "5"], "unknown option '--limt'; did you mean '--limit'?", "entity list", "limt"),
         (["--bogus=1", "entity", "list"], "unknown option '--bogus'", "entity list", "bogus"),
+        (["entity", "find", "Ada", "--nam", "other"], "unknown option '--nam'", "entity find", "nam"),
+        (
+            ["entity", "find", "Ada", "--lim", "1"],
+            "unknown option '--lim'; did you mean '--limit'?",
+            "entity find",
+            "lim",
+        ),
         (["relation", "list", "extra"], "unexpected argument 'extra'", "relation list", None),
         (["relation", "list", "--", "extra"], "unexpected argument 'extra'", "relation list", None),
         (
