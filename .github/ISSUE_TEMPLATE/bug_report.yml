@@ -21,8 +21,8 @@ body:
     attributes:
       label: How to reproduce
       description: >
-        The smallest code or commands that show it. The default test backend is
-        embedded Kuzu with no network; say so if you used another backend.
+        The smallest code or commands that show it, and the store you used. With
+        no store set, SelfGraph uses this project's local HydraDB node.
       render: shell
     validations:
       required: true

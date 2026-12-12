@@ -1000,7 +1000,7 @@ function requireStoreUri(kind: string, uri: string | null): void {
 }
 
 /**
- * The default embedded store file: one per project, the nearest folder up to home holding .git, else this folder.
+ * The default store path: one per project, the nearest folder up to home holding .git, else this folder.
  *
  * @param kind (string): kuzu or sqlite, which names the file extension, or hydradb for the local node's folder.
  * @return (string): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when the project is the home folder or the filesystem root.
