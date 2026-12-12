@@ -182,6 +182,16 @@ function suite(spec: StoreSpec) {
     expect(after).toEqual({ [L_ENTITY]: 2, [L_SCHEMA]: 1 });
   });
 
+  it("stores its schema again after another graph drops the namespace", async () => {
+    const g = employer();
+    await g.insert.facts({ entities: [ANN, ACME] });
+    await new SelfGraph(g.store, { namespace: g.namespace }).dropNamespace();
+    await g.insert.facts({ entities: [ANN, ACME] });
+    const later = new SelfGraph(g.store, { namespace: g.namespace });
+    await later.initialize();
+    expect(later.schema).toEqual(g.schema);
+  });
+
   it("rejects an edge whose endpoint is not a node row", async () => {
     const g = employer();
     await g.insert.facts({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme", 2020)] });
