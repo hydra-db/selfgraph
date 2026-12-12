@@ -737,7 +737,7 @@ await other_graph.insert.facts(facts, placeholders=True)
 
 `export_facts` returns the namespace's current state in the shape
 [`insert.facts`](inserting.md#from-facts) reads, and writes nothing.
-`selfgraph export facts FILE` writes it to `FILE`, or to stdout without one.
+`selfgraph export facts FILE` writes it to `FILE`, or to stdout without one or for `-`.
 
 - It lists entities with their aliases, external ids, and properties; current
   relations with their properties, event time, evidence, and
@@ -795,7 +795,7 @@ for moving a namespace to another store.
   restores the snapshot's schema and uses it.
 
 `selfgraph export snapshot FILE` writes the rows as JSONL, one row per line, to
-`FILE`, or to stdout without one. `selfgraph import snapshot FILE` restores
+`FILE`, or to stdout without one or for `-`. `selfgraph import snapshot FILE` restores
 them into the active namespace; `-` reads stdin.
 
 ## Dropping a namespace

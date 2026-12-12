@@ -288,6 +288,21 @@ it("exports snapshot JSONL that import snapshot restores", () => {
   expect((cli("cut", ["export", "snapshot"]).out as string).trim().split("\n").length).toBe(2);
 });
 
+it("exports snapshot and facts to stdout for a dash", () => {
+  const input = join(dir, "dash.json");
+  writeFileSync(input, JSON.stringify({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme")] }));
+  expect(cli("dash", ["insert", "facts", input]).code).toBe(0);
+  const cwd = mkdtempSync(join(dir, "cwd-"));
+  const dash = (args: string[]) =>
+    runCli(["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", "dash", "export", ...args], {
+      env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
+      cwd,
+    }).out;
+  expect(dash(["snapshot", "-"])).toEqual(cli("dash", ["export", "snapshot"]).out);
+  expect(dash(["facts", "-"])).toEqual(cli("dash", ["export", "facts"]).out);
+  expect(readdirSync(cwd)).toEqual([]);
+});
+
 it.skipIf(sqlite === undefined)("migrates a SQLite source into the project's local HydraDB node", () => {
   const home = join(dir, "node-home");
   mkdirSync(join(home, "app", ".git"), { recursive: true });
