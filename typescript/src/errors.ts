@@ -169,6 +169,8 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
     '`code.index` parsed no file, because no grammar is installed for the languages of the files it found. Install them with `pip install "selfgraph[code]"` in Python, or `web-tree-sitter` and the grammar packages of your languages in TypeScript.',
   credential_file_readable:
     "A user config file that holds a credential can be read by other users on this machine. Run `chmod 600` on the file the warning names.",
+  redacted:
+    "Text that looked like a secret, or a `<private>` block, was masked before it was stored or sent to the LLM. The message counts the masks; the values are not kept anywhere. If a masked span was not secret, ask the user whether to insert that text with `redact` off.",
 };
 /** Only a dev build is unreleased; a release candidate links to its own tag, as in Python. */
 const DOCS_REF = version.includes("-dev") ? "main" : `ts-v${version}`;

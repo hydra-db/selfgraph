@@ -38,6 +38,7 @@ import {
 import * as ops from "./ops.js";
 import type { Extractor, LLMClient } from "./protocols.js";
 import { linkVersion, recordSource } from "./provenance.js";
+import { type Redact, type Redactor, redactedWarning, redactor } from "./redact.js";
 import {
   type EntityResolver,
   foldBridges,
@@ -99,6 +100,8 @@ export interface InsertTextOptions {
   chunking?: Chunking;
   /** Entities, relations, preferences, and decisions to store with the text instead of extracting them; evidence without a source_id cites source_id. */
   facts?: FactsInput | null;
+  /** Mask private blocks and secrets in the text and evidence quotes: true for the shared patterns, false for none, or extra regular expressions. Defaults to the graph's setting. */
+  redact?: Redact | null;
 }
 
 export interface InsertFactsOptions {
@@ -109,6 +112,8 @@ export interface InsertFactsOptions {
   resolver?: EntityResolver | ResolverMode | null;
   contradiction?: ContradictionMode | null;
   placeholders?: boolean;
+  /** How relation evidence quotes are masked before they are stored, as insert.text takes it. */
+  redact?: Redact | null;
 }
 
 const FACTS_KEYS = keysOf<InsertFactsOptions>({
@@ -119,6 +124,7 @@ const FACTS_KEYS = keysOf<InsertFactsOptions>({
   resolver: true,
   contradiction: true,
   placeholders: true,
+  redact: true,
 });
 const TEXT_KEYS = keysOf<InsertTextOptions>({
   source_id: true,
@@ -133,6 +139,7 @@ const TEXT_KEYS = keysOf<InsertTextOptions>({
   replace_source: true,
   chunking: true,
   facts: true,
+  redact: true,
 });
 
 export interface SyncOptions {
@@ -147,6 +154,8 @@ export interface SyncOptions {
   chunking?: Chunking;
   /** Extract every given source again, even when its text and extraction settings are unchanged. */
   force?: boolean;
+  /** How each text is masked before it is hashed, stored, or sent to the LLM, as insert.text takes it. */
+  redact?: Redact | null;
 }
 
 const SYNC_KEYS = keysOf<SyncOptions>({
@@ -160,6 +169,7 @@ const SYNC_KEYS = keysOf<SyncOptions>({
   contradiction: true,
   chunking: true,
   force: true,
+  redact: true,
 });
 
 /**
@@ -220,6 +230,7 @@ export interface ExtractionSetup {
   resolver: EntityResolver | null;
   resolver_tier: string;
   extraction: string | null;
+  redact: Redactor | null;
 }
 
 export interface Provenance {
@@ -243,6 +254,16 @@ export class Insert {
     private readonly graph: GraphAccess,
     private readonly setup: ExtractionSetup,
   ) {}
+
+  /**
+   * Resolve a call's redact option against the graph's.
+   *
+   * @param redact (Redact | null | undefined): the call's option, or null for the graph's.
+   * @return (Redactor | null): the redactor, or null when redaction is off.
+   */
+  private rules(redact: Redact | null | undefined): Redactor | null {
+    return redact == null ? this.setup.redact : redactor(redact);
+  }
 
   private resolverFor(resolver: EntityResolver | ResolverMode): [string, EntityResolver | null] {
     const { llm_tasks, max_tier } = this.graph.tiers;
@@ -538,7 +559,7 @@ export class Insert {
    * @returns The inserted facts and, for replacements, a source diff.
    */
   async text(text: string, options: InsertTextOptions = {}): Promise<InsertResult> {
-    return this.tracedText(text, options, false);
+    return this.tracedText(text, options, false, this.rules(options?.redact));
   }
 
   /**
@@ -547,13 +568,19 @@ export class Insert {
    * @param text (string): the text to extract from.
    * @param options (InsertTextOptions): the insert.text options.
    * @param restated (boolean): the text restates its whole source, so replace_source retires what it no longer yields even when the text is unchanged.
+   * @param rules (Redactor | null): masks the text and evidence quotes before anything else reads them.
    * @return (InsertResult): what was inserted.
    */
-  private tracedText(text: string, options: InsertTextOptions, restated: boolean): Promise<InsertResult> {
+  private tracedText(
+    text: string,
+    options: InsertTextOptions,
+    restated: boolean,
+    rules: Redactor | null,
+  ): Promise<InsertResult> {
     return traced(
       "selfgraph.insert.text",
       { "selfgraph.namespace": this.graph.namespace },
-      () => this.extractText(text, options, restated),
+      () => this.extractText(text, options, restated, rules),
       insertAttributes,
     );
   }
@@ -575,9 +602,16 @@ export class Insert {
    * @param text (string): the text to extract from.
    * @param options (InsertTextOptions): the insert.text options.
    * @param restated (boolean): the text restates its whole source, as tracedText takes it.
+   * @param rules (Redactor | null): masks the text and evidence quotes, as tracedText takes it.
    * @return (InsertResult): what was inserted.
    */
-  private async extractText(text: string, options: InsertTextOptions, restated: boolean): Promise<InsertResult> {
+  private async extractText(
+    given: string,
+    options: InsertTextOptions,
+    restated: boolean,
+    rules: Redactor | null,
+  ): Promise<InsertResult> {
+    let text = given;
     if (typeof text !== "string") throw new ValidationError(`text must be a string, got ${typeName(text)}`);
     checkOptions("insert.text", options, TEXT_KEYS);
     if (isUnstorable(text)) {
@@ -595,6 +629,9 @@ export class Insert {
     if (options.resolver != null) this.resolverFor(options.resolver);
     const eventTime = parseTime(options.event_time, "event_time");
     if (!pyStrip(text)) throw new ValidationError("text cannot be empty or whitespace");
+    let secrets = 0;
+    let hidden = 0;
+    if (rules !== null) [text, secrets, hidden] = rules.mask(text);
     await this.graph.ensureReady();
     const activeSchema = asSchema(options.schema);
     requireSchemaForMode(options.schema_mode ?? this.graph.schemaMode, activeSchema ?? this.graph.schema);
@@ -609,15 +646,19 @@ export class Insert {
           },
         );
       }
-      return this.apply(
+      const [facts, found, held] = masked(
         parseOrThrow(Extraction, inheritSource(options.facts, options.source_id ?? null), "facts"),
+        rules,
+      );
+      return this.apply(
+        facts,
         {
           source_id: options.source_id ?? null,
           parsed_text: text,
           media_type: "text/plain",
           metadata: options.metadata ?? null,
           default_event_time: eventTime,
-          warnings: [],
+          warnings: redactedWarning(secrets + found, hidden + held),
           replace_source: replaceSource,
           chunking,
         },
@@ -637,8 +678,11 @@ export class Insert {
       chunking,
     );
     const document: ParsedDocument = { text, media_type: "text/plain", metadata: { ...(options.metadata ?? {}) } };
-    const facts = await this.extract(extractor, document);
-    const warnings: InsertWarning[] = extractor.popWarnings?.() ?? [];
+    const [facts, found, held] = masked(await this.extract(extractor, document), rules);
+    const warnings: InsertWarning[] = [
+      ...(extractor.popWarnings?.() ?? []),
+      ...redactedWarning(secrets + found, hidden + held),
+    ];
     const { instructions, prompts } = this.setup;
     const customized = callInstructions || callPrompts || instructions || prompts;
     if (customized && !(extractor instanceof LLMExtractor)) {
@@ -717,6 +761,7 @@ export class Insert {
     requireBool("force", force);
     const chunking = textOptions.chunking ?? "tokens";
     requireChunking(chunking);
+    const rules = this.rules(textOptions.redact);
     for (const [sourceId, text] of Object.entries(sources)) {
       requireStr("source_id", sourceId);
       if (text != null && (typeof text !== "string" || isUnstorable(text))) {
@@ -743,7 +788,7 @@ export class Insert {
         await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction);
         continue;
       }
-      const version = ids.sourceVersionId(sourceId, ids.contentHash(utf8(text)));
+      const version = ids.sourceVersionId(sourceId, ids.contentHash(utf8(rules === null ? text : rules.mask(text)[0])));
       const [current, stored] = await this.graph.read(async (store, ns) => [
         await ops.currentVersions(store, ns, sourceId),
         await store.getNode(ns, L_SOURCE_VERSION, version),
@@ -762,7 +807,12 @@ export class Insert {
       log(`syncing ${sourceId} (${index + 1}/${given.length})`, "info");
       let result: InsertResult;
       try {
-        result = await this.tracedText(text, { ...textOptions, source_id: sourceId, replace_source: true }, same);
+        result = await this.tracedText(
+          text,
+          { ...textOptions, source_id: sourceId, replace_source: true },
+          same,
+          rules,
+        );
       } catch (exc) {
         synced.push({ source_id: sourceId, status: "failed", source_version: null, source_diff: null, result: null });
         const message = `${sourceId} failed: ${summarizeError(exc)}`;
@@ -857,8 +907,12 @@ export class Insert {
     requireOptionalText("source_id", options.source_id);
     const placeholders = options.placeholders ?? false;
     requireBool("placeholders", placeholders);
+    const rules = this.rules(options.redact);
     const eventTime = parseTime(options.event_time, "event_time");
-    const parsed = parseOrThrow(Extraction, inheritSource(facts, options.source_id ?? null), "facts");
+    const [parsed, secrets, hidden] = masked(
+      parseOrThrow(Extraction, inheritSource(facts, options.source_id ?? null), "facts"),
+      rules,
+    );
     return this.apply(
       parsed,
       {
@@ -867,7 +921,7 @@ export class Insert {
         media_type: "application/octet-stream",
         metadata: null,
         default_event_time: eventTime,
-        warnings: [],
+        warnings: redactedWarning(secrets, hidden),
         replace_source: false,
       },
       asSchema(options.schema),
@@ -879,6 +933,17 @@ export class Insert {
       placeholders,
     );
   }
+}
+
+/**
+ * Mask the evidence quotes of a set of facts when redaction is on.
+ *
+ * @param facts (ParsedExtraction): the facts.
+ * @param rules (Redactor | null): the redactor, or null when redaction is off.
+ * @return ([ParsedExtraction, number, number]): the facts, the secrets masked, and the private blocks masked.
+ */
+function masked(facts: ParsedExtraction, rules: Redactor | null): [ParsedExtraction, number, number] {
+  return rules === null ? [facts, 0, 0] : rules.maskQuotes(facts);
 }
 
 /**

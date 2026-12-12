@@ -11,6 +11,7 @@ from typing_extensions import Unpack
 
 from . import _ops
 from ._ops import _require_bool, _require_json_mapping, _require_optional_text, parse_time
+from ._redact import Redact, Redactor, redacted_warning, redactor
 from ._serde import L_SOURCE_VERSION, now
 from ._tracing import insert_attributes, sync_attributes, traced_method
 from .errors import ExtractionError, SelfGraphError, ValidationError
@@ -72,6 +73,7 @@ class Insert:
         replace_source: bool = False,
         chunking: Chunking = "tokens",
         facts: Extraction | Mapping[str, Any] | None = None,
+        redact: Redact | None = None,
         **options: Unpack[_NoOptions],
     ) -> InsertResult:
         """Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
@@ -95,6 +97,8 @@ class Insert:
             chunking: "tokens", or "markdown" to split on headings and keep each chunk's section.
             facts: entities, relations, preferences, and decisions to store with the text instead of extracting
                 them; the text is still recorded as the source, and evidence without a source_id cites it.
+            redact: True to mask private blocks and secrets in the text and evidence quotes with the shared patterns,
+                False for none, or extra regular expressions; None uses the graph's setting.
 
         Returns:
             what was inserted, with source_diff when replace_source is set.
@@ -115,8 +119,10 @@ class Insert:
                 "replace_source",
                 "chunking",
                 "facts",
+                "redact",
             ],
         )
+        rules = self._rules(redact)
         return await self._text(
             text,
             source_id=source_id,
@@ -131,7 +137,16 @@ class Insert:
             replace_source=replace_source,
             chunking=chunking,
             facts=facts,
+            rules=rules,
         )
+
+    def _rules(self, redact: Redact | None) -> Redactor | None:
+        """Resolve a call's redact option against the graph's.
+
+        @param redact (Redact | None): the call's option, or None for the graph's.
+        @return (Redactor | None): the redactor, or None when redaction is off.
+        """
+        return self._c._redact if redact is None else redactor(redact)
 
     @traced_method("selfgraph.insert.text", insert_attributes)
     async def _text(
@@ -151,12 +166,14 @@ class Insert:
         chunking: Chunking = "tokens",
         facts: Extraction | Mapping[str, Any] | None = None,
         restated: bool = False,
+        rules: Redactor | None,
     ) -> InsertResult:
         """Validate, extract, and write one text, as insert.text does inside its span.
 
         @param text (str): the text.
         @param restated (bool): the text restates its whole source, so replace_source retires what it no longer
             yields even when the text is unchanged; every other parameter is insert.text's.
+        @param rules (Redactor | None): masks the text and evidence quotes before anything else reads them.
         @return (InsertResult): what was inserted.
         """
         if resolver is not None:
@@ -174,6 +191,9 @@ class Insert:
         event_time = parse_time(event_time, "event_time")
         if not text.strip():
             raise ValidationError("text cannot be empty or whitespace")
+        secrets = private = 0
+        if rules is not None:
+            text, secrets, private = rules.mask(text)
         await self._c._ensure_ready()
         active_schema = as_schema(schema)
         require_schema_for_mode(
@@ -188,13 +208,15 @@ class Insert:
                     "instructions and prompts guide extraction, which facts skip; pass one or the other",
                     field="facts",
                 )
+            given, found, hidden = _masked(as_input(Extraction, _inherit_source(facts, source_id), "facts"), rules)
             return await self._c._apply_facts(
-                as_input(Extraction, _inherit_source(facts, source_id), "facts"),
+                given,
                 source_id=source_id,
                 parsed_text=text,
                 media_type="text/plain",
                 metadata=metadata,
                 default_event_time=event_time,
+                warnings=redacted_warning(secrets + found, private + hidden),
                 schema=active_schema,
                 schema_mode=schema_mode,
                 resolver=resolver,
@@ -206,9 +228,9 @@ class Insert:
             instructions, prompts, schema=active_schema, source_id=source_id, chunking=chunking
         )
         document = ParsedDocument(text=text, media_type="text/plain", metadata=dict(metadata or {}))
-        facts = await self._extract(extractor, document)
+        facts, found, hidden = _masked(await self._extract(extractor, document), rules)
         drain = getattr(extractor, "pop_warnings", None)
-        warnings = drain() if callable(drain) else []
+        warnings = [*(drain() if callable(drain) else []), *redacted_warning(secrets + found, private + hidden)]
         customized = instructions or prompts or self._c._instructions or self._c._prompts
         if customized and not isinstance(extractor, LLMExtractor):
             warnings.append(
@@ -264,6 +286,7 @@ class Insert:
         contradiction: ContradictionMode | None = None,
         chunking: Chunking = "tokens",
         force: bool = False,
+        redact: Redact | None = None,
         **options: Unpack[_NoOptions],
     ) -> SyncResult:
         """Sync a set of text sources into the graph, extracting only the sources whose text or extraction changed.
@@ -289,6 +312,7 @@ class Insert:
             contradiction: Conflict handling policy, defaulting to the graph's policy.
             chunking: how a changed source is chunked, as insert.text takes it.
             force: extract every given source again, even when its text and extraction settings are unchanged.
+            redact: how each text is masked before it is hashed, stored, or sent to the LLM, as insert.text takes it.
 
         Returns:
             each source's status with its insert result or source diff, and every warning.
@@ -307,6 +331,7 @@ class Insert:
                 "contradiction",
                 "chunking",
                 "force",
+                "redact",
             ],
         )
         if not isinstance(sources, Mapping):
@@ -316,6 +341,7 @@ class Insert:
             _require_str("folder", folder)
         _require_bool("force", force)
         require_chunking(chunking)
+        rules = self._rules(redact)
         for source_id, text in sources.items():
             _require_str("source_id", source_id)
             if text is not None and (not isinstance(text, str) or _unstorable(text)):
@@ -333,7 +359,8 @@ class Insert:
             if not text.strip():
                 await self._remove(source_id, synced, warnings, active, contradiction)
                 continue
-            version = source_version_id(source_id, content_hash(text.encode("utf-8")))
+            masked = text if rules is None else rules.mask(text)[0]
+            version = source_version_id(source_id, content_hash(masked.encode("utf-8")))
             reader = await self._c._reader()
             current = await _ops.current_versions(reader, ns, source_id)
             stored = await reader.get_node(ns, L_SOURCE_VERSION, version) or {}
@@ -356,6 +383,7 @@ class Insert:
                     replace_source=True,
                     chunking=chunking,
                     restated=same,
+                    rules=rules,
                 )
             except Exception as exc:  # noqa: BLE001
                 synced.append(SyncedSource(source_id=source_id, status="failed"))
@@ -424,6 +452,7 @@ class Insert:
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
         placeholders: bool = False,
+        redact: Redact | None = None,
         **options: Unpack[_NoOptions],
     ) -> InsertResult:
         """Merge ready facts into the graph as idempotent upserts.
@@ -448,6 +477,7 @@ class Insert:
             contradiction: how to handle a relation that breaks a schema max_count,
                 or None for the graph's mode.
             placeholders: store a placeholder for each entity reference the graph does not hold yet.
+            redact: how relation evidence quotes are masked before they are stored, as insert.text takes it.
 
         Returns:
             the inserted entities, relations, preferences, decisions, and merges.
@@ -455,19 +485,22 @@ class Insert:
         check_options(
             "insert.facts",
             options,
-            ["source_id", "event_time", "schema", "schema_mode", "resolver", "contradiction", "placeholders"],
+            ["source_id", "event_time", "schema", "schema_mode", "resolver", "contradiction", "placeholders", "redact"],
         )
         _require_optional_text("source_id", source_id)
         _require_bool("placeholders", placeholders)
+        rules = self._rules(redact)
         if facts is None:
             raise ValidationError("invalid facts: expected object")
+        given, secrets, private = _masked(as_input(Extraction, _inherit_source(facts, source_id), "facts"), rules)
         return await self._c._apply_facts(
-            as_input(Extraction, _inherit_source(facts, source_id), "facts"),
+            given,
             source_id=source_id,
             parsed_text=None,
             media_type=None,
             metadata=None,
             default_event_time=parse_time(event_time, "event_time"),
+            warnings=redacted_warning(secrets, private),
             schema=as_schema(schema),
             schema_mode=schema_mode,
             resolver=resolver,
@@ -491,6 +524,16 @@ def _fingerprint(extractor: Any, tier: str, chunking: Chunking) -> str:
     if isinstance(extractor, LLMExtractor):
         settings["passes"] = extractor.settings()
     return content_hash(json.dumps(settings, sort_keys=True).encode("utf-8"))
+
+
+def _masked(facts: Extraction, rules: Redactor | None) -> tuple[Extraction, int, int]:
+    """Mask the evidence quotes of a set of facts when redaction is on.
+
+    @param facts (Extraction): the facts.
+    @param rules (Redactor | None): the redactor, or None when redaction is off.
+    @return (tuple[Extraction, int, int]): the facts, the secrets masked, and the private blocks masked.
+    """
+    return (facts, 0, 0) if rules is None else rules.mask_quotes(facts)
 
 
 def _inherit_source(facts: Any, source_id: str | None) -> Any:

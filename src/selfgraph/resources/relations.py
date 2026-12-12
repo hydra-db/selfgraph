@@ -18,6 +18,15 @@ __all__ = ["Relations"]
 
 
 class Relations(Resource):
+    def _evidence(self, inputs: Any) -> list[Evidence]:
+        """Convert caller evidence to stored evidence, masking its quotes when the graph redacts.
+
+        @param inputs (Any): the caller's evidence records.
+        @return (list[Evidence]): the stored evidence.
+        """
+        evidence = _ops.evidence_from_inputs(inputs)
+        return evidence if self._c._redact is None else self._c._redact.mask_evidence(evidence)[0]
+
     async def create(
         self,
         from_entity: str,
@@ -63,7 +72,7 @@ class Relations(Resource):
             id=id,
             properties=properties,
             event_time=event_time,
-            evidence=_ops.evidence_from_inputs(evidence),
+            evidence=self._evidence(evidence),
             placeholders=placeholders,
         )
 
@@ -204,7 +213,7 @@ class Relations(Resource):
             set_properties=set_properties,
             remove_properties=[*remove_properties, *clear],
             event_time=event_time,
-            evidence=None if evidence is None else _ops.evidence_from_inputs(evidence),
+            evidence=None if evidence is None else self._evidence(evidence),
             schema_check=self._c._schema_check,
             contradiction="supersede" if self._c._contradiction in ("supersede", "llm") else "off",
             caps=self._c._caps(),
@@ -226,7 +235,7 @@ class Relations(Resource):
             check_options("relations.updateMany", change, _ops._RELATION_UPDATE_FIELDS)
             _ops._validate_own_id("relation", rid)
             if change.get("evidence") is not None:
-                change["evidence"] = _ops.evidence_from_inputs(change["evidence"])
+                change["evidence"] = self._evidence(change["evidence"])
         if not pairs:
             return []
         await self._c._ensure_ready()

@@ -4,7 +4,7 @@ import asyncio
 import logging
 import random
 import weakref
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, datetime
 from functools import partial
 from typing import Any, Literal, TypedDict, overload
@@ -24,6 +24,7 @@ from ._diff import about_entity, decode_diff_cursor, graph_diff, page
 from ._execution import _WRITE_WARNINGS, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, scan_entities, scan_relations
+from ._redact import Redact, redactor
 from ._serde import L_EVIDENCE, L_TRACE, aware, decode_evidence, now
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
@@ -191,6 +192,7 @@ class _ConnectionOptions(TypedDict, total=False):
     allow_remote_code: bool | str | None
     tools: str | None
     start_local: bool | str | None
+    redact: bool | str | Sequence[str] | None
 
 
 class _GraphOptions(TypedDict, total=False):
@@ -214,6 +216,7 @@ class _GraphOptions(TypedDict, total=False):
     provider: Provider | None
     cypher_timeout: float
     cypher_max_rows: int
+    redact: Redact
 
 
 class _RetrieveOptions(TypedDict, total=False):
@@ -267,6 +270,7 @@ class SelfGraph:
         provider: Provider | None = None,
         cypher_timeout: float = CYPHER_TIMEOUT,
         cypher_max_rows: int = CYPHER_MAX_ROWS,
+        redact: Redact = True,
         **options: Unpack[_NoOptions],
     ) -> None:
         """Configure the graph and its defaults for inserts and queries.
@@ -295,6 +299,8 @@ class SelfGraph:
                 when those are not given.
             cypher_timeout: Default seconds a run_cypher query may run, 30 unless set.
             cypher_max_rows: Default most rows a run_cypher query may return, 10000 unless set.
+            redact: Mask private blocks and secrets in inserted text and evidence quotes before they are stored or
+                sent to the LLM: True for the shared patterns, False for none, or extra regular expressions.
         """
         check_options(
             "SelfGraph",
@@ -320,6 +326,7 @@ class SelfGraph:
                 "provider",
                 "cypher_timeout",
                 "cypher_max_rows",
+                "redact",
             ],
         )
         _require_namespace(namespace)
@@ -331,6 +338,7 @@ class SelfGraph:
         missing = next((name for name in STORE_METHODS if not callable(getattr(store, name, None))), None)
         if missing is not None:
             raise ValidationError(f"store must have a {missing} method, got {type_name(store)}", field="store")
+        self._redact = redactor(redact)
         self.store = store
         self.namespace = namespace
         if provider is not None:

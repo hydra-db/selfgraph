@@ -190,11 +190,11 @@ it("exits 1 after printing when a source failed", async () => {
   const connect = SelfGraph.connect.bind(SelfGraph);
   const spy = vi.spyOn(SelfGraph, "connect").mockImplementation((settings) => {
     const g = connect(settings);
-    const insert = g.insert as unknown as { tracedText(body: string, options: object, restated: boolean): unknown };
+    const insert = g.insert as unknown as { tracedText(body: string, ...rest: unknown[]): unknown };
     const text = insert.tracedText.bind(insert);
-    insert.tracedText = async (body, options, restated) => {
+    insert.tracedText = async (body, ...rest) => {
       if (down || body.includes("BOOM")) throw new Error("provider 500");
-      return text(body, options, restated);
+      return text(body, ...rest);
     };
     return g;
   });
@@ -284,11 +284,11 @@ it("retires a file deleted while another failed", async () => {
   writeFileSync(join(folder, "a.md"), "Alice works at Acme.");
   writeFileSync(join(folder, "b.md"), "Bob knows Carol.");
   const g = open({ extraction: "regex" });
-  const insert = g.insert as unknown as { tracedText(body: string, options: object, restated: boolean): unknown };
+  const insert = g.insert as unknown as { tracedText(body: string, ...rest: unknown[]): unknown };
   const text = insert.tracedText.bind(insert);
-  insert.tracedText = async (body, options, restated) => {
+  insert.tracedText = async (body, ...rest) => {
     if (body.includes("BOOM")) throw new Error("provider 500");
-    return text(body, options, restated);
+    return text(body, ...rest);
   };
   const lines = watchFolder(g, folder, { glob: [], watch: 0.01, removeMissing: true });
   try {

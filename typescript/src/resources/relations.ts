@@ -1,3 +1,4 @@
+import type { GraphAccess } from "../access.js";
 import { judgeContradictions } from "../contradiction.js";
 import { NotFoundError } from "../errors.js";
 import { canonicalId, normalizeRelType } from "../ids.js";
@@ -15,6 +16,7 @@ import type {
   Relation,
 } from "../models.js";
 import * as ops from "../ops.js";
+import type { Redactor } from "../redact.js";
 import { type ContradictionMode, canonicalRelationType } from "../schema.js";
 import { checkOptions, keysOf, parseTime, requireBool, requireList } from "../validate.js";
 import { PAGE_KEYS, type PageOptions, paginate, parseEvidence, Resource, VERSIONS_KEYS } from "./common.js";
@@ -78,6 +80,19 @@ const CERTIFY_KEYS = keysOf<{ by: string }>({ by: true });
 
 export class Relations extends Resource {
   /**
+   * Bind the relation resource to a graph and the redactor its evidence quotes go through.
+   *
+   * @param graph (GraphAccess): the graph.
+   * @param redact (Redactor | null): masks evidence quotes, or null when redaction is off.
+   */
+  constructor(
+    graph: GraphAccess,
+    private readonly redact: Redactor | null = null,
+  ) {
+    super(graph);
+  }
+
+  /**
    * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use content.upsert_facts for idempotent upserts.
    *
    * A reassertion carries exactly the given properties and emits a "relation_reasserted" warning naming the retired revision. With placeholders, an endpoint the graph does not hold is stored as a placeholder entity and reported as a "placeholder_created" warning, instead of failing.
@@ -100,7 +115,7 @@ export class Relations extends Resource {
   ): Promise<Relation> {
     checkOptions("relations.create", options, CREATE_KEYS);
     const eventTime = parseTime(options.event_time, "event_time");
-    const evidence = parseEvidence(options.evidence ?? []);
+    const evidence = maskedEvidence(parseEvidence(options.evidence ?? []), this.redact);
     await this.graph.ensureReady();
     const { judged, ...conflicts } = this.graph.contradictionFor(options.contradiction, this.graph.schema);
     const strict = this.graph.schemaMode === "strict" && conflicts.contradiction === "warn";
@@ -207,7 +222,7 @@ export class Relations extends Resource {
   async update(id: string, options: RelationUpdateOptions = {}): Promise<Relation> {
     checkOptions("relations.update", options, UPDATE_KEYS);
     ops.validateOwnId("relation", id);
-    const args = updateArgs(options);
+    const args = updateArgs(options, this.redact);
     await this.graph.ensureReady();
     const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
     return this.graph.write((tx, ns) =>
@@ -229,7 +244,7 @@ export class Relations extends Resource {
     const pairs = ops.splitUpdates(updates).map(([id, options]) => {
       checkOptions("relations.updateMany", options, UPDATE_KEYS);
       ops.validateOwnId("relation", id);
-      return [id as string, updateArgs(options as RelationUpdateOptions)] as const;
+      return [id as string, updateArgs(options as RelationUpdateOptions, this.redact)] as const;
     });
     if (!pairs.length) return [];
     await this.graph.ensureReady();
@@ -332,15 +347,27 @@ export class Relations extends Resource {
  * Convert relation update options to the change updateRelations writes.
  *
  * @param options (RelationUpdateOptions): properties to set and remove, a new valid time, and evidence records to add.
+ * @param redact (Redactor | null): masks the evidence quotes, or null when redaction is off.
  * @return (ops.UpdateRelationArgs): the parsed change.
  */
-function updateArgs(options: RelationUpdateOptions): ops.UpdateRelationArgs {
+function updateArgs(options: RelationUpdateOptions, redact: Redactor | null): ops.UpdateRelationArgs {
   requireList("clear", options.clear === undefined ? [] : options.clear);
   requireList("remove_properties", options.remove_properties === undefined ? [] : options.remove_properties);
   return {
     set_properties: options.set_properties ?? null,
     remove_properties: [...(options.remove_properties ?? []), ...(options.clear ?? [])],
     event_time: options.event_time ?? null,
-    evidence: options.evidence == null ? null : parseEvidence(options.evidence),
+    evidence: options.evidence == null ? null : maskedEvidence(parseEvidence(options.evidence), redact),
   };
+}
+
+/**
+ * Mask the quotes of parsed evidence when the graph redacts.
+ *
+ * @param evidence (Evidence[]): the parsed evidence.
+ * @param redact (Redactor | null): the redactor, or null when redaction is off.
+ * @return (Evidence[]): the evidence to store.
+ */
+function maskedEvidence(evidence: Evidence[], redact: Redactor | null): Evidence[] {
+  return redact === null ? evidence : redact.maskEvidence(evidence)[0];
 }

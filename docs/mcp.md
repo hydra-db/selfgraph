@@ -298,6 +298,18 @@ definitions it needs. Each profile adds to the one before it.
 - When embedding, set `tools` in the settings passed to `configure()` before
   `build_server()` (`buildServer()`), which reads it once.
 
+## Redacting secrets
+
+The server masks secrets and `<private>` blocks in the text that
+`insert_text` and `sync_folder` write, and in the evidence quotes of
+`insert_facts`, `create_relation`, and `update_relation`, before
+it is stored or sent to the LLM ([redacting secrets](inserting.md#redacting-secrets)).
+It is on by default. `selfgraph mcp --redact false`, or `SELFGRAPH_REDACT=false`
+in the entry's `env`, turns it off, and a JSON list such as
+`["\\bACME-[0-9]{6}\\b"]` adds patterns. The tools take no `redact` argument, so an
+agent cannot turn it off. An insert or sync result that masked something carries
+the `redacted` warning.
+
 ## Read-only mode
 
 `selfgraph mcp --read-only`, or `SELFGRAPH_READ_ONLY=1` in the entry's `env`,

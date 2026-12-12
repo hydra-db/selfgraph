@@ -418,6 +418,11 @@ WARNING_HINTS: dict[str, str] = {
         "A user config file that holds a credential can be read by other users on this machine. Run `chmod 600` on "
         "the file the warning names."
     ),
+    "redacted": (
+        "Text that looked like a secret, or a `<private>` block, was masked before it was stored or sent to the LLM. "
+        "The message counts the masks; the values are not kept anywhere. If a masked span was not secret, ask the "
+        "user whether to insert that text with `redact` off."
+    ),
 }
 DOCS_URL = "https://github.com/hydra-db/selfgraph/blob/{ref}/docs/errors.md"
 
