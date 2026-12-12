@@ -1,4 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { NotFoundError, ValidationError } from "../errors.js";
 import { comparePy, pyRepr } from "../internal/py.js";
 import { epochMicros } from "../internal/time.js";
@@ -10,46 +13,81 @@ import { GIT_TIMEOUT, gitEnv } from "./remote.js";
 
 export const COMMIT_SOURCE = "git-commit:";
 const SHA = /^[0-9a-f]{4,64}$/;
+const PASSED = "^(safe\\.directory|core\\.autocrlf|core\\.eol)$";
 
 /**
- * Read the safe.directory entries of the user's system and global git config, which the hardened env hides.
+ * Quote a value for a git config file.
  *
- * @return (string[]): one "-c", "safe.directory=..." pair per entry.
+ * @param value (string): the value.
+ * @return (string): the value in double quotes, with backslashes, quotes, and control characters escaped.
  */
-function safeDirectories(): string[] {
-  const out: string[] = [];
+function quoted(value: string): string {
+  return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n").replaceAll("\t", "\\t")}"`;
+}
+
+/**
+ * Copy the user's system and global safe.directory and line ending entries into a private global config file.
+ *
+ * @param run ((config: string) => T): gets the file's path, for GIT_CONFIG_GLOBAL, so repository config still wins.
+ * @return (T): what run returns; the file is removed once run returns, or once the promise it returns settles.
+ */
+export function withUserConfig<T>(run: (config: string) => T): T {
+  const lines: string[] = [];
   for (const scope of ["--system", "--global"]) {
     let printed = "";
     try {
-      printed = execFileSync("git", ["config", scope, "--get-all", "safe.directory"], {
+      printed = execFileSync("git", ["config", scope, "--get-regexp", PASSED], {
         stdio: ["ignore", "pipe", "ignore"],
         timeout: GIT_TIMEOUT * 1000,
         windowsHide: true,
       }).toString("utf8");
     } catch {}
-    for (const value of printed.split(/\r?\n/).filter(Boolean)) out.push("-c", `safe.directory=${value}`);
+    for (const line of printed.split(/\r?\n/).filter(Boolean)) {
+      const space = line.indexOf(" ");
+      const key = space < 0 ? line : line.slice(0, space);
+      const dot = key.indexOf(".");
+      const entry = space < 0 ? "" : ` = ${quoted(line.slice(space + 1))}`;
+      lines.push(`[${key.slice(0, dot)}]\n\t${key.slice(dot + 1)}${entry}\n`);
+    }
   }
-  return out;
+  const folder = mkdtempSync(join(tmpdir(), "selfgraph-git-"));
+  const clean = () => rmSync(folder, { recursive: true, force: true });
+  let result: T;
+  try {
+    const path = join(folder, "config");
+    writeFileSync(path, lines.join(""), { mode: 0o600, flag: "wx" });
+    result = run(path);
+  } catch (exc) {
+    clean();
+    throw exc;
+  }
+  if (result instanceof Promise) return result.finally(clean) as T;
+  clean();
+  return result;
 }
 
 /**
- * Run one read-only git command in a working tree and return what it prints.
+ * Run one read-only git command in a working tree and return the bytes it prints.
  *
  * @param args (string[]): the git arguments.
  * @param field (string): the argument or flag at fault when git fails.
  * @param cwd (string | undefined): the working directory, or undefined for the current one.
- * @return (string): git's standard output; throws ValidationError naming git's own message when git fails.
+ * @param input (Uint8Array | undefined): what git reads on standard input, or undefined for nothing.
+ * @param config (string | undefined): the file withUserConfig wrote, or undefined to write one now.
+ * @return (Buffer): git's standard output; throws ValidationError naming git's own message when git fails.
  */
-export function gitOutput(args: string[], field: string, cwd?: string): string {
+export function gitBytes(args: string[], field: string, cwd?: string, input?: Uint8Array, config?: string): Buffer {
+  if (config === undefined) return withUserConfig((path) => gitBytes(args, field, cwd, input, path));
   try {
-    return execFileSync("git", [...safeDirectories(), "-c", "core.quotePath=false", ...args], {
+    return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
       cwd,
-      env: gitEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...gitEnv(), GIT_CONFIG_GLOBAL: config },
+      input: input ?? new Uint8Array(),
+      stdio: ["pipe", "pipe", "pipe"],
       timeout: GIT_TIMEOUT * 1000,
       maxBuffer: Number.POSITIVE_INFINITY,
       windowsHide: true,
-    }).toString("utf8");
+    });
   } catch (exc) {
     const error = exc as NodeJS.ErrnoException & { stderr?: Buffer };
     if (error.code === "ENOENT") throw new ValidationError("git is not installed or not on PATH", { field });
@@ -63,19 +101,32 @@ export function gitOutput(args: string[], field: string, cwd?: string): string {
 }
 
 /**
+ * Run one read-only git command in a working tree and return what it prints.
+ *
+ * @param args (string[]): the git arguments.
+ * @param field (string): the argument or flag at fault when git fails.
+ * @param cwd (string | undefined): the working directory, or undefined for the current one.
+ * @param config (string | undefined): the file withUserConfig wrote, or undefined to write one now.
+ * @return (string): git's standard output; throws ValidationError naming git's own message when git fails.
+ */
+export function gitOutput(args: string[], field: string, cwd?: string, config?: string): string {
+  return gitBytes(args, field, cwd, undefined, config).toString("utf8");
+}
+
+/**
  * Read the HEAD commit of the git work tree a root sits in, the files under it that match it, and those deleted.
  *
  * @param root (string): the real root directory.
+ * @param config (string): the file withUserConfig wrote once per run.
  * @return ([string, Set<string>, string[]] | null): the commit SHA, the root-relative paths whose content is the commit's, and the root-relative paths of the commit missing from the work tree, or null when the root is in no git work tree with a commit.
  */
-export function workTreeCommit(root: string): [string, Set<string>, string[]] | null {
+export function workTreeCommit(root: string, config: string): [string, Set<string>, string[]] | null {
+  const git = (args: string[]) => gitOutput(args, "roots", root, config);
   try {
-    const commit = gitOutput(["rev-parse", "--verify", "HEAD^{commit}"], "roots", root).trim();
-    const tracked = new Set(gitOutput(["ls-tree", "-r", "-z", "--name-only", "HEAD"], "roots", root).split("\0"));
-    for (const path of gitOutput(["diff", "--name-only", "-z", "--relative", "HEAD"], "roots", root).split("\0")) {
-      tracked.delete(path);
-    }
-    const deleted = gitOutput(["diff", "--name-only", "-z", "--relative", "--diff-filter=D", "HEAD"], "roots", root);
+    const commit = git(["rev-parse", "--verify", "HEAD^{commit}"]).trim();
+    const tracked = new Set(git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0"));
+    for (const path of git(["diff", "--name-only", "-z", "--relative", "HEAD"]).split("\0")) tracked.delete(path);
+    const deleted = git(["diff", "--name-only", "-z", "--relative", "--diff-filter=D", "HEAD"]);
     return [commit, tracked, deleted.split("\0").filter(Boolean)];
   } catch (exc) {
     if (exc instanceof ValidationError) return null;

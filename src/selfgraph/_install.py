@@ -1156,17 +1156,22 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
     return lines
 
 
-def hook_block(command: Sequence[str], settings: Mapping[str, str], directories: Sequence[str], prefix: str) -> str:
+def hook_block(
+    command: Sequence[str], settings: Mapping[str, str], directories: Sequence[str], prefix: str, commits: bool = False
+) -> str:
     """The marked lines a git hook runs to index the code again in the background, never failing the git command.
 
     @param command (Sequence[str]): the command that runs the CLI.
     @param settings (Mapping[str, str]): the settings given as flags, passed on as the same flags.
     @param directories (Sequence[str]): the roots to index; none means the current folder.
     @param prefix (str): the folder install ran in, relative to the working tree root, or empty for the root.
+    @param commits (bool): also record the roots' commits with code commits once the index is done.
     @return (str): the block, from its start marker to its end marker and newline.
     """
     flags = [part for key, value in settings.items() for part in (f"--{key.replace('_', '-')}", value)]
-    run = " ".join(shlex.quote(part) for part in [*command, *flags, "code", "index", *(directories or ["."])])
+    roots = list(directories or ["."])
+    steps = [["code", "index", *roots], *([["code", "commits", *roots]] if commits else [])]
+    run = " && ".join(" ".join(shlex.quote(part) for part in [*command, *flags, *step]) for step in steps)
     if prefix:
         run = f"cd {shlex.quote(prefix)} && {run}"
     return f"{_HOOK_START}\n({run}) </dev/null >/dev/null 2>&1 &\n{_HOOK_END}\n"
@@ -1273,7 +1278,12 @@ def _check_hook(path: Path, shown: str, text: str | None) -> None:
 
 
 def plan_hooks(
-    directories: Sequence[str], *, remove: bool, command: Sequence[str], settings: Mapping[str, str]
+    directories: Sequence[str],
+    *,
+    remove: bool,
+    command: Sequence[str],
+    settings: Mapping[str, str],
+    commits: bool = False,
 ) -> list[Change]:
     """Work out each git hook code hook install would write or remove, reading them all before anything is written.
 
@@ -1281,6 +1291,7 @@ def plan_hooks(
     @param remove (bool): take the selfgraph block out instead of adding it.
     @param command (Sequence[str]): the command that runs the CLI.
     @param settings (Mapping[str, str]): the settings given as flags, passed on as the same flags.
+    @param commits (bool): also record the roots' commits after indexing them.
     @return (list[Change]): one change per hook that exists or will.
     """
     secret = _secret(settings)
@@ -1295,7 +1306,7 @@ def plan_hooks(
         for directory in directories:
             if not Path(directory).is_dir():
                 raise ValidationError(f"{directory!r} is not a directory", field="directories")
-    block = None if remove else hook_block(command, settings, directories, prefix)
+    block = None if remove else hook_block(command, settings, directories, prefix, commits)
     changes = []
     for name in _HOOKS:
         shown = f"{hooks}/{name}"

@@ -982,6 +982,21 @@ def _code_impact(graph, args):
     return graph.code.change_impact(git_diff(revisions, field), **options)
 
 
+async def _code_commits(graph, args):
+    """Record the roots' commits, and the pull request given by flags, and return the bounded result.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed code commits command.
+    @return (dict[str, Any]): the sync result with each insert result cut as sync cuts it.
+    """
+    pull = None
+    if args.pr_number is not None or args.pr_title is not None or args.pr_body:
+        pull = {"number": args.pr_number, "title": args.pr_title, "body": args.pr_body}
+    roots = args.directories or ["."]
+    result = await graph.code.commits(roots, revisions=args.revisions, limit=args.limit, pull_request=pull)
+    return bounded_sync(to_jsonable(_inserted(result)), False)
+
+
 async def _code_index(graph, args):
     """Index code once and return the result, or with --watch print a line per change until interrupted.
 
@@ -1728,6 +1743,14 @@ def build_parser() -> argparse.ArgumentParser:
     cm.add_argument("--known-at", type=_time("known_at"), help=f"walk only what the graph held at this time ({_ISO})")
     cm.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
     cm.set_defaults(func=_code_impact)
+    co = code.add_parser("commits", help="record the commits of a git folder as sources linked to the code they change")
+    co.add_argument("directories", nargs="*", metavar="DIRECTORY", help="roots in a git working tree (default: .)")
+    co.add_argument("--revisions", default="HEAD", help="revision or range git log takes (default HEAD)")
+    co.add_argument("--limit", type=int, default=100, help="most commits to read per root, newest first (default 100)")
+    co.add_argument("--pr-number", type=int, help="number of a pull request that includes the commits read")
+    co.add_argument("--pr-title", help="title of that pull request")
+    co.add_argument("--pr-body", default="", help="description of that pull request")
+    co.set_defaults(func=_code_commits, passed=_synced)
     hook_help = (
         "write post-commit, post-merge, and post-checkout hooks in this git repository that run code index in the "
         "background with the global options given here"
@@ -1738,6 +1761,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     hi.add_argument("directories", nargs="*", metavar="DIRECTORY", help="roots to index (default: this folder)")
     hi.add_argument("--remove", action="store_true", help="remove the selfgraph lines, and each hook left empty")
+    hi.add_argument("--commits", action="store_true", help="also record the roots' commits with code commits")
     _add_globals(hi, nested=True, listed=True)
     hi.set_defaults(func=None)
 
@@ -2219,7 +2243,13 @@ def _code_hook(args: argparse.Namespace, settings: dict[str, str]) -> int:
     @return (int): the process exit code.
     """
     command, server_args = server_command()
-    changes = plan_hooks(args.directories, remove=args.remove, command=[command, *server_args[:-1]], settings=settings)
+    changes = plan_hooks(
+        args.directories,
+        remove=args.remove,
+        command=[command, *server_args[:-1]],
+        settings=settings,
+        commits=args.commits,
+    )
     lines = apply_hooks(changes)
     if lines:
         print("\n".join(lines), flush=True)

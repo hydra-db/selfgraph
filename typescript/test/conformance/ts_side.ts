@@ -13,7 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -1561,6 +1561,7 @@ export function codeHooks(): {
     hookBlock(["selfgraph"], {}, [], ""),
     hookBlock(["npx", "--no", "@hydradb/selfgraph"], HOOK_SETTINGS, ["src", "a b", "-x", "caf\u00e9"], "app/sub"),
     hookBlock(["/opt/my python/bin/python", "-m", "selfgraph"], { namespace: "x" }, ["."], "it's"),
+    hookBlock(["selfgraph"], {}, ["src", "a b"], "app", true),
   ];
   const merged = HOOK_TEXTS.map((text) => {
     const first = mergeHook(text, blocks[0]!);
@@ -4634,6 +4635,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.code_impact = await codeImpact(graph);
   out.code_change_impact = await codeChangeImpact(graph);
   out.code_at_commit = await codeAtCommit(graph);
+  out.code_commits = await codeCommits(graph);
   out.diagrams = await diagrams(graph);
   out.retrieval_entity_ids = await retrievalEntityIds(graph);
   out.citations = await citations(graph);
@@ -5572,6 +5574,82 @@ async function codeChangeImpact(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.code.changeImpact(CHANGE_DIFF, { limit: 0 })),
     ],
   });
+}
+
+const COMMIT_V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n";
+const COMMIT_V2 = COMMIT_V1.replace("/ len(xs)", "/ max(len(xs), 1)");
+const COMMIT_LOG: Array<[string, string, string]> = [
+  [COMMIT_V1, "Add stats\n\nTotals and averages.", "2026-01-02T03:04:05+00:00"],
+  [COMMIT_V2, "Guard\tavg sk-proj-FAKEfakeFAKEfake0000notreal", "2026-02-03T04:05:06+00:00"],
+];
+
+/**
+ * Record a repository's commits linked to the indexed code, with a pull request, twice, and fail bad input.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<unknown>): each run's statuses, the Commit and PullRequest entities, their relations, and the errors.
+ */
+async function codeCommits(graph: SelfGraph): Promise<unknown> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_commits` });
+  const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
+    { id: "file:s.py", type: "File", name: "s.py", properties: { path: "s.py", digest: "d" } },
+  ];
+  for (const [name, line, end] of [
+    ["total", 1, 2],
+    ["avg", 5, 6],
+  ] as const) {
+    entities.push({
+      id: `function:s.py:${name}`,
+      type: "Function",
+      name,
+      properties: { path: "s.py", line, end_line: end },
+    });
+  }
+  const contains = entities.slice(1).map((e) => ({ from_entity: "file:s.py", type: "CONTAINS", to_entity: e.id }));
+  await g.insert.text(COMMIT_V2, { source_id: "s.py", facts: { entities, relations: contains } });
+  const pull = { number: 7, title: "Stats", body: "Adds stats." };
+  const root = mkdtempSync(join(tmpdir(), "sg-conf-commits-"));
+  try {
+    for (const [text, message, date] of COMMIT_LOG) {
+      writeFileSync(join(root, "s.py"), text);
+      const env = { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date, GIT_CONFIG_GLOBAL: devNull };
+      for (const args of [
+        ["init", "-q"],
+        ["add", "."],
+        ["commit", "-qm", message],
+      ]) {
+        const git = ["-c", "user.name=Ann", "-c", "user.email=ann@example.com", ...args];
+        execFileSync("git", git, { cwd: root, env, stdio: "ignore" });
+      }
+    }
+    const runs = [
+      await g.code.commits(root, { pull_request: pull }),
+      await g.code.commits(root, { pull_request: pull }),
+    ];
+    const errors = [
+      await errorOf(() => g.code.commits(root, { revisions: "--all" })),
+      await errorOf(() => g.code.commits(root, { limit: 0 })),
+      await errorOf(() => g.code.commits(root, { pull_request: { number: 0, title: "x" } })),
+      await errorOf(() => g.code.commits(root, { pull_request: { number: 1, title: " " } })),
+      await errorOf(() => g.code.commits(root, { pull_request: { number: 1, title: "x", url: "u" } })),
+      await errorOf(() => g.code.commits(root, { revisions: "nope" })),
+    ];
+    const found = await Promise.all(runs[0]!.sources.map((s) => g.entities.get(s.source_id)));
+    const links = [
+      ...(await g.relations.list({ type: "CHANGES" })).items,
+      ...(await g.relations.list({ type: "INCLUDES" })).items,
+    ];
+    return toJsonable({
+      runs: runs.map((r) => r.sources.map((s) => [s.source_id, s.status])),
+      entities: found.map((e) => [e!.id, e!.type, e!.name, e!.properties]),
+      relations: links
+        .map((r) => [r.from_entity, r.type, r.to_entity, r.event_time])
+        .sort((a, b) => comparePy(a.join("|"), b.join("|"))),
+      errors,
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 /**

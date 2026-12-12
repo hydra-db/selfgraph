@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from .. import _ops
@@ -10,46 +15,71 @@ from .._serde import L_SOURCE_VERSION, decode_source_version
 from ..errors import NotFoundError, ValidationError
 from ._remote import GIT_TIMEOUT, _git_env
 
-__all__ = ["COMMIT_SOURCE", "commit_known_at", "git_output", "work_tree_commit"]
+__all__ = ["COMMIT_SOURCE", "commit_known_at", "git_bytes", "git_output", "user_config", "work_tree_commit"]
 
 COMMIT_SOURCE = "git-commit:"
 _SHA = re.compile(r"[0-9a-f]{4,64}")
+_PASSED = r"^(safe\.directory|core\.autocrlf|core\.eol)$"
 
 
-def _safe_directories() -> list[str]:
-    """Read the safe.directory entries of the user's system and global git config, which the hardened env hides.
+def _quoted(value: str) -> str:
+    """Quote a value for a git config file.
 
-    @return (list[str]): one "-c", "safe.directory=..." pair per entry.
+    @param value (str): the value.
+    @return (str): the value in double quotes, with backslashes, quotes, and control characters escaped.
     """
-    out: list[str] = []
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    return f'"{escaped}"'
+
+
+@contextmanager
+def user_config() -> Iterator[str]:
+    """Copy the user's system and global safe.directory and line ending entries into a private global config file.
+
+    @return (Iterator[str]): the file's path, for GIT_CONFIG_GLOBAL, so repository config still wins; removed on exit.
+    """
+    lines: list[str] = []
     for scope in ("--system", "--global"):
         done = subprocess.run(
-            ["git", "config", scope, "--get-all", "safe.directory"],
+            ["git", "config", scope, "--get-regexp", _PASSED],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=GIT_TIMEOUT,
             check=False,
         )
-        for value in done.stdout.decode("utf-8", "replace").splitlines():
-            out += ["-c", f"safe.directory={value}"]
-    return out
+        for line in done.stdout.decode("utf-8", "replace").splitlines():
+            key, space, value = line.partition(" ")
+            section, _, name = key.partition(".")
+            lines.append(f"[{section}]\n\t{name}" + (f" = {_quoted(value)}\n" if space else "\n"))
+    with tempfile.TemporaryDirectory(prefix="selfgraph-git-") as folder:
+        path = os.path.join(folder, "config")
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
+            handle.write("".join(lines))
+        yield path
 
 
-def git_output(args: list[str], field: str, cwd: str | None = None) -> str:
-    """Run one read-only git command in a working tree and return what it prints.
+def git_bytes(
+    args: list[str], field: str, cwd: str | None = None, data: bytes | None = None, config: str | None = None
+) -> bytes:
+    """Run one read-only git command in a working tree and return the bytes it prints.
 
     @param args (list[str]): the git arguments.
     @param field (str): the argument or flag at fault when git fails.
     @param cwd (str | None): the working directory, or None for the current one.
-    @return (str): git's standard output; raises ValidationError naming git's own message when git fails.
+    @param data (bytes | None): what git reads on standard input, or None for nothing.
+    @param config (str | None): the file user_config wrote, or None to write one now.
+    @return (bytes): git's standard output; raises ValidationError naming git's own message when git fails.
     """
+    if config is None:
+        with user_config() as path:
+            return git_bytes(args, field, cwd, data, path)
     try:
         done = subprocess.run(
-            ["git", *_safe_directories(), "-c", "core.quotePath=false", *args],
+            ["git", "-c", "core.quotePath=false", *args],
             cwd=cwd,
-            stdin=subprocess.DEVNULL,
+            input=data or b"",
             capture_output=True,
-            env=_git_env(),
+            env={**_git_env(), "GIT_CONFIG_GLOBAL": config},
             timeout=GIT_TIMEOUT,
             check=False,
         )
@@ -62,22 +92,36 @@ def git_output(args: list[str], field: str, cwd: str | None = None) -> str:
         reason = done.stderr.decode("utf-8", "replace").strip().splitlines()
         detail = f": {reason[0]}" if reason else ""
         raise ValidationError(f"git {' '.join(args)} failed{detail}", field=field)
-    return done.stdout.decode("utf-8", "replace")
+    return done.stdout
 
 
-def work_tree_commit(root: str) -> tuple[str, frozenset[str], frozenset[str]] | None:
+def git_output(args: list[str], field: str, cwd: str | None = None, config: str | None = None) -> str:
+    """Run one read-only git command in a working tree and return what it prints.
+
+    @param args (list[str]): the git arguments.
+    @param field (str): the argument or flag at fault when git fails.
+    @param cwd (str | None): the working directory, or None for the current one.
+    @param config (str | None): the file user_config wrote, or None to write one now.
+    @return (str): git's standard output; raises ValidationError naming git's own message when git fails.
+    """
+    return git_bytes(args, field, cwd, None, config).decode("utf-8", "replace")
+
+
+def work_tree_commit(root: str, config: str) -> tuple[str, frozenset[str], frozenset[str]] | None:
     """Read the HEAD commit of the git work tree a root sits in, the files under it that match it, and those deleted.
 
     @param root (str): the real root directory.
+    @param config (str): the file user_config wrote once per run.
     @return (tuple[str, frozenset[str], frozenset[str]] | None): the commit SHA, the root-relative paths whose content
         is the commit's, and the root-relative paths of the commit missing from the work tree, or None when the root is
         in no git work tree with a commit.
     """
+    git = partial(git_output, field="roots", cwd=root, config=config)
     try:
-        commit = git_output(["rev-parse", "--verify", "HEAD^{commit}"], "roots", root).strip()
-        tracked = git_output(["ls-tree", "-r", "-z", "--name-only", "HEAD"], "roots", root).split("\0")
-        changed = git_output(["diff", "--name-only", "-z", "--relative", "HEAD"], "roots", root).split("\0")
-        deleted = git_output(["diff", "--name-only", "-z", "--relative", "--diff-filter=D", "HEAD"], "roots", root)
+        commit = git(["rev-parse", "--verify", "HEAD^{commit}"]).strip()
+        tracked = git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0")
+        changed = git(["diff", "--name-only", "-z", "--relative", "HEAD"]).split("\0")
+        deleted = git(["diff", "--name-only", "-z", "--relative", "--diff-filter=D", "HEAD"])
     except ValidationError:
         return None
     return commit, frozenset(tracked) - frozenset(changed), frozenset(deleted.split("\0")) - {""}

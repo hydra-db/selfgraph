@@ -350,3 +350,52 @@ def test_code_index_then_impact_at_an_earlier_commit(tmp_path, monkeypatch):
     monkeypatch.chdir(repo)
     assert callers(run(g.code.impact(TOTAL))) == []
     assert callers(run(g.code.impact(TOTAL, at_commit=first[:8]))) == ["function:stats.py:avg"]
+
+
+def test_code_commits_and_at_commit_leave_each_other_alone(tmp_path, monkeypatch, parsed):
+    repo = repository(tmp_path)
+    g = fresh_graph("at-commit-commits")
+    first = commit(repo, {"m.py": "def total\ndef avg total\n"}, "first")
+    run(g.code.index(str(repo)))
+    second = commit(repo, {"m.py": "def total\ndef avg\n"}, "inline total")
+    run(g.code.index(str(repo)))
+    monkeypatch.chdir(repo)
+
+    def read():
+        near = run(g.neighbors("file:m.py", at_commit=first)).neighbors
+        return callers(run(g.code.impact("function:m.py:total", at_commit=first))), [n.entity.id for n in near]
+
+    before = read()
+    assert before == (["function:m.py:avg"], ["function:m.py:avg", "function:m.py:total"])
+    added = run(g.code.commits(str(repo)))
+    assert [(s.source_id, s.status) for s in added.sources] == sorted(
+        [(f"commit:{first}", "added"), (f"commit:{second}", "added")]
+    )
+    assert read() == before
+    run(g.code.index(str(repo)))
+    again = run(g.code.commits(str(repo)))
+    assert [s.status for s in again.sources] == ["unchanged", "unchanged"]
+    assert read() == before
+    stored = versions(g)
+    assert stored[f"git-commit:{first}"] == [{"commit": first}]
+    assert stored[f"git-commit:{second}"] == [{"commit": second}] * 2
+    assert all("commit" not in meta for sha in (first, second) for meta in stored[f"commit:{sha}"])
+
+
+@pytest.mark.parametrize(("local", "user"), [("true", "false"), ("false", "true")])
+def test_a_repositorys_own_autocrlf_wins_over_the_users_global_one(tmp_path, monkeypatch, parsed, local, user):
+    (tmp_path / "gitconfig").write_text(f"[core]\n\tautocrlf = {user}\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    repo = repository(tmp_path)
+    git(repo, "config", "core.autocrlf", local)
+    (repo / "a.py").write_bytes(b"def f\r\ndef g f\r\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "first")
+    sha = git(repo, "rev-parse", "HEAD")
+    assert git(repo, "status", "--porcelain") == ""
+    g = fresh_graph("at-commit-crlf")
+    run(g.code.index(str(repo)))
+    assert versions(g)[f"git-commit:{sha}"] == [{"commit": sha}]
+    run(g.code.commits(str(repo)))
+    changed = sorted(r.to_entity for r in run(g.relations.list(type="CHANGES")).items)
+    assert changed == ["file:a.py", "function:a.py:f", "function:a.py:g"]

@@ -25,6 +25,8 @@ CLI `selfgraph code impact ID [--out] [--depth N]`, or `--diff main...HEAD` / `-
 work tree with no uncommitted changes records its HEAD commit as source `git-commit:<sha>`; `at_commit=SHA` on
 `code.impact`, `neighbors`, and `retrieve` (CLI `--at-commit`) reads the graph as indexed at that commit or its
 nearest indexed ancestor. See `docs/code.md`.
+`graph.code.commits(roots, revisions=, pull_request=)` records each commit as source `commit:<sha>` with `CHANGES` to
+the files and declarations it touched (CLI `selfgraph code commits [DIR...]`).
 
 Recognized literal model declarations also produce `Table` entities and `MAPS`, `READS`, `WRITES` relations.
 Table access uses exact convention names and resolved receivers; see `docs/code.md` for supported conventions.

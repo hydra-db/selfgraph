@@ -2,7 +2,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GraphAccess } from "../access.js";
 import { ValidationError } from "../errors.js";
-import { contentHash, sourceVersionId } from "../ids.js";
+import { canonicalEntityId, contentHash, sourceVersionId } from "../ids.js";
 import type { Insert } from "../insert.js";
 import { comparePy, pyRepr, utf8 } from "../internal/py.js";
 import { now } from "../internal/time.js";
@@ -19,15 +19,29 @@ import {
   Extraction,
   type ImpactResult,
   type InsertWarning,
+  type JsonObject,
   parseOrThrow,
+  type SyncedSource,
+  type SyncResult,
 } from "../models.js";
 import * as ops from "../ops.js";
-import { type CodeImpactOptions, codeChangeImpact, codeImpact } from "../retrieval.js";
+import type { GraphPrimitives } from "../protocols.js";
+import { type Redactor, redactedWarning } from "../redact.js";
+import { type CodeImpactOptions, codeChangeImpact, codeImpact, neighbors } from "../retrieval.js";
 import { decodeEntity } from "../serde.js";
-import { checkOptions, keyHint, keysOf, requireBool, typeName } from "../validate.js";
+import { checkOptions, keyHint, keysOf, parseTime, requireBool, requireInt, typeName } from "../validate.js";
+import {
+  type CommitFacts,
+  commitFacts,
+  commitTargets,
+  mergeCommits,
+  pullRequestFacts,
+  readCommits,
+  readPullRequest,
+} from "./commits.js";
 import { assignIds, type FileFacts, fileFacts } from "./facts.js";
 import { checkRoots, limitsOf, walk } from "./files.js";
-import { COMMIT_SOURCE, workTreeCommit } from "./git.js";
+import { COMMIT_SOURCE, withUserConfig, workTreeCommit } from "./git.js";
 import { ignored, parseRules } from "./ignore.js";
 import { LANGUAGES, languageFor } from "./languages.js";
 import type { FileModel, ResolvedEdge } from "./model.js";
@@ -86,6 +100,13 @@ export interface CodeIndexOptions {
   remove_missing?: boolean;
 }
 
+export interface CodeCommitsOptions {
+  revisions?: string;
+  limit?: number;
+  pull_request?: Readonly<Record<string, unknown>> | null;
+}
+
+const COMMITS_KEYS = keysOf<CodeCommitsOptions>({ revisions: true, limit: true, pull_request: true });
 const CONFIG_BYTES = 262_144;
 const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing"]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
@@ -138,10 +159,37 @@ async function configsOf(roots: string[]): Promise<Record<string, string>[]> {
   return out;
 }
 
+type SourceState = [Map<string, Record<string, unknown>>, Map<string, string[]>];
+
+/**
+ * Read the versions no other version replaced of many sources at once, oldest first per source.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param sourceIds (string[]): the source ids.
+ * @return (Map<string, string[]>): each source's current version ids, for the sources that have any.
+ */
+async function currentVersions(
+  store: GraphPrimitives,
+  ns: string,
+  sourceIds: string[],
+): Promise<Map<string, string[]>> {
+  const rows = await ops.nodesWhere(store, ns, L_SOURCE_VERSION, "source_id", sourceIds);
+  const versions = new Map<string, string[]>();
+  rows.sort((a, b) => comparePy(String(a.created_at), String(b.created_at)) || comparePy(String(a.id), String(b.id)));
+  for (const row of rows) {
+    if (row.replaced_by != null) continue;
+    const id = String(row.source_id);
+    versions.set(id, [...(versions.get(id) ?? []), String(row.id)]);
+  }
+  return versions;
+}
+
 export class Code {
   constructor(
     private readonly graph: GraphAccess,
     private readonly insert: Insert,
+    private readonly redact: Redactor | null = null,
   ) {}
 
   /**
@@ -167,6 +215,157 @@ export class Code {
     options: CodeImpactOptions = {},
   ): Promise<ChangeImpactResult> {
     return codeChangeImpact(this.graph, changes, options);
+  }
+
+  /**
+   * Record the commits of local git folders as sources, linked to the indexed code they change.
+   *
+   * Each commit that touches a folder is a source with id "commit:<sha>", its message as text, its commit time as event time, and its author, parents, and changed files as metadata. Its Commit entity links with CHANGES to each indexed file it touches and, when the indexed file is the one the commit left, to the declarations its added lines fall in. The graph's LLM extracts the message too, only when one is configured. A commit whose message and links are unchanged costs no write; a new link is added and none is retired, as commits never change. Messages and the pull request text are masked first when the graph redacts.
+   *
+   * @param roots (string | readonly string[]): one folder in a git working tree, or up to eight; paths are named as code.index with the same roots names them.
+   * @param options (CodeCommitsOptions): revisions, the revision or range git log takes (default HEAD); limit, the most commits to read per folder, newest first (default 100); and pull_request, a pull request the caller read, with number, title, and body, which becomes the source "pullrequest:<number>", replaced on each run, whose PullRequest entity links with INCLUDES to every commit read.
+   * @return (SyncResult): each source's status with its insert result, and every warning.
+   */
+  async commits(roots: string | readonly string[] = ".", options: CodeCommitsOptions = {}): Promise<SyncResult> {
+    checkOptions("code.commits", options, COMMITS_KEYS);
+    const paths = typeof roots === "string" ? [roots] : roots;
+    if (!Array.isArray(paths)) {
+      throw new ValidationError(`roots must be a path or a list of paths, got ${typeName(roots)}`);
+    }
+    const [real, prefixes] = await checkRoots([...paths]);
+    const revisions = options.revisions ?? "HEAD";
+    if (typeof revisions !== "string") {
+      throw new ValidationError(`revisions must be text, got ${typeName(revisions)}`, { field: "revisions" });
+    }
+    const limit = options.limit ?? 100;
+    requireInt("limit", limit);
+    if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
+    const pull = readPullRequest(options.pull_request);
+    await this.graph.ensureReady();
+    const folders = real.map((root, i): [string, string] => [root, prefixes[i]!]);
+    const [commits, targets] = await withUserConfig(async (config) => {
+      const read = folders.map(([root, prefix], i) => readCommits(root, paths[i]!, prefix, revisions, limit, config));
+      const commits = mergeCommits(read);
+      const found = await this.graph.read((store, ns) =>
+        commitTargets(store, ns, folders, commits, config, (nodes) => neighbors(store, ns, nodes)),
+      );
+      return [commits, found] as const;
+    });
+    const texts = new Map(commits.map((c) => [`commit:${c.sha}`, this.masked(c.text)]));
+    if (pull !== null) {
+      texts.set(`pullrequest:${pull.number}`, this.masked(pull.title + (pull.body ? `\n\n${pull.body}` : "")));
+    }
+    const sourceIds = [...texts.keys()];
+    const state = await this.graph.read(
+      async (store, ns): Promise<SourceState> => [
+        await ops.nodesById(
+          store,
+          ns,
+          L_ENTITY,
+          sourceIds.map((id) => canonicalEntityId(id)),
+        ),
+        await currentVersions(store, ns, sourceIds),
+      ],
+    );
+    const synced: SyncedSource[] = [];
+    const warnings: InsertWarning[] = [];
+    for (const commit of [...commits].reverse()) {
+      const sid = `commit:${commit.sha}`;
+      const facts = commitFacts(commit, texts.get(sid)![0], targets.get(commit.sha)!);
+      const meta = { author: commit.author, parents: commit.parents, files: [...commit.blobs.keys()].sort(comparePy) };
+      synced.push(await this.source(sid, texts.get(sid)!, facts, meta, commit.time, state, warnings));
+    }
+    if (pull !== null) {
+      const sid = `pullrequest:${pull.number}`;
+      const facts = pullRequestFacts(pull, texts.get(sid)![0], commits);
+      synced.push(await this.source(sid, texts.get(sid)!, facts, { number: pull.number }, null, state, warnings));
+    }
+    return { sources: synced.sort((a, b) => comparePy(a.source_id, b.source_id)), warnings };
+  }
+
+  /**
+   * Mask a commit or pull request text with the graph's redactor, as insert.text does.
+   *
+   * @param text (string): the text.
+   * @return ([string, number, number]): the masked text, the secrets masked, and the private blocks masked.
+   */
+  private masked(text: string): [string, number, number] {
+    return this.redact === null ? [text, 0, 0] : this.redact.mask(text);
+  }
+
+  /**
+   * Write a commit or pull request source unless its text and digested facts are unchanged.
+   *
+   * @param sourceId (string): the source id; a pull request replaces its source, a commit only adds to it.
+   * @param masked ([string, number, number]): the source text, masked when the graph redacts, with the secrets and private blocks masked.
+   * @param facts (CommitFacts): the facts, whose first entity carries their digest.
+   * @param metadata (JsonObject): the source metadata.
+   * @param eventTime (string | null): the ISO 8601 event time, or null.
+   * @param state (SourceState): the stored entities by id and the current version ids by source, read once per run.
+   * @param warnings (InsertWarning[]): the run's warnings, appended to.
+   * @return (SyncedSource): the source's status, with its insert result when written.
+   */
+  private async source(
+    sourceId: string,
+    masked: [string, number, number],
+    facts: CommitFacts,
+    metadata: JsonObject,
+    eventTime: string | null,
+    state: SourceState,
+    warnings: InsertWarning[],
+  ): Promise<SyncedSource> {
+    let [text, secrets, hidden] = masked;
+    const current = state[1].get(sourceId) ?? [];
+    const stored = state[0].get(canonicalEntityId(sourceId));
+    const version = sourceVersionId(sourceId, contentHash(utf8(text)));
+    const entity = facts.entities[0]!;
+    const same = current.length === 1 && current[0] === version;
+    if (same && stored != null && decodeEntity(stored).properties.digest === entity.properties.digest) {
+      return { source_id: sourceId, status: "unchanged", source_version: version, source_diff: null, result: null };
+    }
+    const replace = sourceId.startsWith("pullrequest:");
+    let extraction = parseOrThrow(Extraction, facts, "facts");
+    const extracted = same && !replace ? null : await this.insert.llmFacts(text, sourceId);
+    if (extracted !== null) {
+      let [more] = extracted;
+      if (this.redact !== null) {
+        const quoted = this.redact.maskQuotes(more);
+        [more, secrets, hidden] = [quoted[0], secrets + quoted[1], hidden + quoted[2]];
+      }
+      extraction = {
+        entities: [...extraction.entities, ...more.entities],
+        relations: [...extraction.relations, ...more.relations],
+        preferences: [...extraction.preferences, ...more.preferences],
+        decisions: [...extraction.decisions, ...more.decisions],
+      };
+    }
+    const result = await this.insert.apply(
+      extraction,
+      {
+        source_id: sourceId,
+        parsed_text: text,
+        media_type: "text/plain",
+        metadata,
+        default_event_time: parseTime(eventTime, "event_time"),
+        warnings: [...(extracted?.[1] ?? []), ...redactedWarning(secrets, hidden)],
+        replace_source: replace,
+        restated: replace,
+      },
+      null,
+      null,
+      null,
+      null,
+      false,
+      extracted === null ? null : "llm",
+    );
+    warnings.push(...result.warnings);
+    return {
+      source_id: sourceId,
+      status: current.length ? "updated" : "added",
+      source_version: result.source_version,
+      source_diff: result.source_diff,
+      result,
+    };
   }
 
   /**
@@ -253,7 +452,7 @@ export class Code {
         );
       }
     }
-    const commits = real.map((root) => workTreeCommit(root));
+    const commits = withUserConfig((config) => real.map((root) => workTreeCommit(root, config)));
     const [files, warnings] = await this.write(facts);
     if (removeMissing) {
       const kept = new Set([
@@ -302,22 +501,13 @@ export class Code {
   private async write(facts: readonly (readonly [FileModel, FileFacts])[]): Promise<[CodeFile[], InsertWarning[]]> {
     const ids = facts.map(([model]) => model.id);
     const stored = await this.graph.read((store, ns) => ops.nodesById(store, ns, L_ENTITY, ids));
-    const rows = await this.graph.read((store, ns) =>
-      ops.nodesWhere(
+    const versions = await this.graph.read((store, ns) =>
+      currentVersions(
         store,
         ns,
-        L_SOURCE_VERSION,
-        "source_id",
         facts.map(([model]) => model.source.source_id),
       ),
     );
-    const versions = new Map<string, string[]>();
-    rows.sort((a, b) => comparePy(String(a.created_at), String(b.created_at)) || comparePy(String(a.id), String(b.id)));
-    for (const row of rows) {
-      if (row.replaced_by != null) continue;
-      const path = String(row.source_id);
-      versions.set(path, [...(versions.get(path) ?? []), String(row.id)]);
-    }
     const files: CodeFile[] = [];
     const warnings: InsertWarning[] = [];
     for (const [model, fact] of facts) {

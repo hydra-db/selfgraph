@@ -1359,6 +1359,7 @@ def code_hooks():
         hook_block(["selfgraph"], {}, [], ""),
         hook_block(["npx", "--no", "@hydradb/selfgraph"], HOOK_SETTINGS, ["src", "a b", "-x", "caf\u00e9"], "app/sub"),
         hook_block(["/opt/my python/bin/python", "-m", "selfgraph"], {"namespace": "x"}, ["."], "it's"),
+        hook_block(["selfgraph"], {}, ["src", "a b"], "app", True),
     ]
     merged = []
     for text in HOOK_TEXTS:
@@ -3942,6 +3943,7 @@ async def write(graph):
     out["code_impact"] = await code_impact(graph)
     out["code_change_impact"] = await code_change_impact(graph)
     out["code_at_commit"] = await code_at_commit(graph)
+    out["code_commits"] = await code_commits(graph)
     out["diagrams"] = await diagrams(graph)
     out["retrieval_entity_ids"] = await retrieval_entity_ids(graph)
     out["citations"] = await citations(graph)
@@ -5326,6 +5328,59 @@ async def code_at_commit(graph):
             await error_of(g.neighbors("function:s.py:total", as_of="bogus", at_commit="deadbeef")),
         ],
     }
+
+
+COMMIT_V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n"
+COMMIT_V2 = COMMIT_V1.replace("/ len(xs)", "/ max(len(xs), 1)")
+COMMIT_LOG = (
+    (COMMIT_V1, "Add stats\n\nTotals and averages.", "2026-01-02T03:04:05+00:00"),
+    (COMMIT_V2, "Guard\tavg sk-proj-FAKEfakeFAKEfake0000notreal", "2026-02-03T04:05:06+00:00"),
+)
+
+
+async def code_commits(graph):
+    """Record a repository's commits linked to the indexed code, with a pull request, twice, and fail bad input.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each run's statuses, the Commit and PullRequest entities, their relations, and the errors.
+    """
+    import subprocess
+    import tempfile
+
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_commits")
+    entities = [{"id": "file:s.py", "type": "File", "name": "s.py", "properties": {"path": "s.py", "digest": "d"}}]
+    for name, line, end in (("total", 1, 2), ("avg", 5, 6)):
+        props = {"path": "s.py", "line": line, "end_line": end}
+        entities.append({"id": f"function:s.py:{name}", "type": "Function", "name": name, "properties": props})
+    contains = [{"from_entity": "file:s.py", "type": "CONTAINS", "to_entity": e["id"]} for e in entities[1:]]
+    await g.insert.text(COMMIT_V2, source_id="s.py", facts={"entities": entities, "relations": contains})
+    pull = {"number": 7, "title": "Stats", "body": "Adds stats."}
+    with tempfile.TemporaryDirectory() as root:
+        for text, message, date in COMMIT_LOG:
+            Path(root, "s.py").write_bytes(text.encode("utf-8"))
+            env = {**os.environ, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date, "GIT_CONFIG_GLOBAL": os.devnull}
+            for args in (["init", "-q"], ["add", "."], ["commit", "-qm", message]):
+                git = ["git", "-c", "user.name=Ann", "-c", "user.email=ann@example.com", *args]
+                subprocess.run(git, cwd=root, env=env, check=True, capture_output=True)
+        runs = [await g.code.commits(root, pull_request=pull) for _ in range(2)]
+        errors = [
+            await error_of(g.code.commits(root, revisions="--all")),
+            await error_of(g.code.commits(root, limit=0)),
+            await error_of(g.code.commits(root, pull_request={"number": 0, "title": "x"})),
+            await error_of(g.code.commits(root, pull_request={"number": 1, "title": " "})),
+            await error_of(g.code.commits(root, pull_request={"number": 1, "title": "x", "url": "u"})),
+            await error_of(g.code.commits(root, revisions="nope")),
+        ]
+    found = [await g.entities.get(s.source_id) for s in runs[0].sources]
+    links = [r for t in ("CHANGES", "INCLUDES") for r in (await g.relations.list(type=t)).items]
+    return to_jsonable(
+        {
+            "runs": [[(s.source_id, s.status) for s in r.sources] for r in runs],
+            "entities": [(e.id, e.type, e.name, e.properties) for e in found],
+            "relations": sorted((r.from_entity, r.type, r.to_entity, r.event_time) for r in links),
+            "errors": errors,
+        }
+    )
 
 
 async def code_impact(graph):
