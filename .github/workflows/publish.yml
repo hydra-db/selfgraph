@@ -43,3 +43,107 @@ jobs:
       - run: npm publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # Lists the release in the official MCP Registry
+  # (https://registry.modelcontextprotocol.io) once PyPI has it. The registry
+  # accepts the listing only when the PyPI README holds the line
+  # `mcp-name: <server.json name>`. Auth is GitHub OIDC: the token proves the
+  # run belongs to the hydra-db organization, which owns the io.github.hydra-db/*
+  # namespace, so no secret is needed. It runs only for a Python release, after
+  # the pypi job succeeds.
+  mcp-registry:
+    needs: pypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.26
+      REGISTRY_URL: https://registry.modelcontextprotocol.io
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Wait for PyPI and check the listing is new
+        id: plan
+        run: |
+          set -euo pipefail
+          name=$(jq -r .name server.json)
+          version="${TAG#v}"
+          grep -q "mcp-name: ${name}" README.md || {
+            echo "::error::README.md must hold 'mcp-name: ${name}' for the registry to accept the PyPI package."
+            exit 1
+          }
+
+          # PyPI can take a short time to serve a release it just accepted.
+          found=""
+          for _ in $(seq 1 20); do
+            if curl --fail --silent "https://pypi.org/pypi/selfgraph/${version}/json" \
+              | jq -e --arg m "mcp-name: ${name}" '.info.description | contains($m)' >/dev/null; then
+              found=1
+              break
+            fi
+            sleep 15
+          done
+          if [ -z "${found}" ]; then
+            echo "::error::PyPI does not serve selfgraph ${version} with 'mcp-name: ${name}' in its description."
+            exit 1
+          fi
+
+          encoded=$(jq -rn --arg n "${name}" '$n|@uri')
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            "${REGISTRY_URL}/v0/servers/${encoded}/versions/${version}")
+          case "${status}" in
+            200)
+              echo "::notice::${name} ${version} is already in the MCP Registry; nothing to publish."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              echo "version=${version}" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::The MCP Registry answered ${status} for ${name} ${version}."
+              exit 1
+              ;;
+          esac
+      # server.json keeps the version of the last listed release. The listing
+      # must name the version this release shipped.
+      - name: Set the version in server.json
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          jq --arg v "${VERSION}" '.version = $v | .packages |= map(.version = $v)' \
+            server.json > server.json.tmp
+          mv server.json.tmp server.json
+          cat server.json
+      - if: steps.plan.outputs.publish == 'true'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download and verify mcp-publisher
+        if: steps.plan.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "${archive}" "${base_url}/${archive}"
+          curl --fail --location --silent --show-error --output "${archive}.sigstore.json" "${base_url}/${archive}.sigstore.json"
+          cosign verify-blob \
+            --bundle "${archive}.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${archive}"
+          tar xzf "${archive}" mcp-publisher
+          rm -f "${archive}" "${archive}.sigstore.json"
+      - name: Validate server.json
+        if: steps.plan.outputs.publish == 'true'
+        run: ./mcp-publisher validate server.json
+      - name: Authenticate to the MCP Registry
+        if: steps.plan.outputs.publish == 'true'
+        run: ./mcp-publisher login github-oidc
+      - name: Publish to the MCP Registry
+        if: steps.plan.outputs.publish == 'true'
+        run: ./mcp-publisher publish server.json

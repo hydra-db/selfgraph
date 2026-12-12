@@ -1,0 +1,46 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.hydra-db/selfgraph-memory",
+  "title": "SelfGraph",
+  "description": "Open-source knowledge-graph memory for coding agents. Local graph per project, any graph database.",
+  "websiteUrl": "https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md",
+  "repository": {
+    "url": "https://github.com/hydra-db/selfgraph",
+    "source": "github",
+    "id": "1445185933"
+  },
+  "version": "0.3.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "selfgraph",
+      "version": "0.3.0",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--with",
+          "value": "mcp>=2.2",
+          "description": "The MCP SDK, which the selfgraph[mcp] extra adds."
+        }
+      ],
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Start the MCP server over stdio."
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SELFGRAPH_START_LOCAL",
+          "description": "1 starts this project's local HydraDB graph node with graph-node or Docker on the first tool call. For Neo4j, Memgraph, FalkorDB, Postgres or Kuzu, see docs/mcp.md.",
+          "default": "1"
+        }
+      ]
+    }
+  ]
+}
