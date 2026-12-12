@@ -259,6 +259,12 @@
     "koffi": "3.4.1"
   },
   "overrides": {
-    "tree-sitter": "npm:web-tree-sitter@0.25.10"
+    "tree-sitter": "npm:web-tree-sitter@0.25.10",
+    "kuzu": {
+      "cmake-js": {
+        ".": "^8.0.1",
+        "tar": "^8.1.3"
+      }
+    }
   }
 }
