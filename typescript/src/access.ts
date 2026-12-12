@@ -286,6 +286,18 @@ export class GraphAccess {
   }
 
   /**
+   * Store the graph's schema when it differs from the stored one or the namespace no longer stores one.
+   *
+   * @param tx (GraphPrimitives): the write's transaction.
+   */
+  private async saveSchema(tx: GraphPrimitives): Promise<void> {
+    if (this.schema === null) return;
+    if (this.schemaUnsaved || (await storedSchema(tx, this.namespace)) === null) {
+      await storeSchema(tx, this.namespace, this.schema);
+    }
+  }
+
+  /**
    * Run a write in a transaction, retrying a TransientError with jittered exponential backoff.
    *
    * @param op (GraphOp<T>): the write, given the transaction and the namespace.
@@ -302,7 +314,7 @@ export class GraphAccess {
             const found: InsertWarning[] = [];
             return activeWriteWarnings.run(found, async () => {
               if (bumps && this.store.lockRefreshesReads === false) await bumpWriteGeneration(tx, this.namespace);
-              if (this.schemaUnsaved && this.schema !== null) await storeSchema(tx, this.namespace, this.schema);
+              await this.saveSchema(tx);
               const result = await op(tx, this.namespace);
               for (const record of Array.isArray(result) ? result : [result]) {
                 if (record && typeof record === "object" && "warnings" in record && Array.isArray(record.warnings)) {

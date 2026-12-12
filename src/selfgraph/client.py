@@ -1278,9 +1278,18 @@ class SelfGraph:
 
         @return (dict[str, int]): the nodes deleted.
         """
-        dropped = await self._in_tx(lambda tx: drop_rows(tx, self.namespace), bump=False)
-        self._schema_unsaved = self._schema is not None
-        return dropped
+        return await self._in_tx(lambda tx: drop_rows(tx, self.namespace), bump=False)
+
+    async def _save_schema(self, tx: Any) -> None:
+        """Store the graph's schema when it differs from the stored one or the namespace no longer stores one.
+
+        @param tx (Any): the write's transaction.
+        @return (None): nothing.
+        """
+        if self._schema is None:
+            return
+        if self._schema_unsaved or await _ops.stored_schema(tx, self.namespace) is None:
+            await _ops.store_schema(tx, self.namespace, self._schema)
 
     async def _in_tx(self, fn: Callable[[Any], Awaitable[Any]], *, bump: bool = True) -> Any:
         """Run a write in a transaction, retrying a TransientError with jittered exponential backoff.
@@ -1296,8 +1305,7 @@ class SelfGraph:
                 async with self.store.transaction() as tx, _ops.claim_scope():
                     if bump and getattr(self.store, "lock_refreshes_reads", True) is False:
                         await _ops.bump_write_generation(tx, self.namespace)
-                    if self._schema_unsaved and self._schema is not None:
-                        await _ops.store_schema(tx, self.namespace, self._schema)
+                    await self._save_schema(tx)
                     result = await fn(tx)
                     if bump:
                         await _ops.bump_write_generation(tx, self.namespace)

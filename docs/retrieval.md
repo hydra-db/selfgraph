@@ -817,7 +817,9 @@ auto-commit backends (HydraDB, Kuzu, FalkorDB) a store failure partway through
 can leave part of the namespace stored; run the drop again to finish it.
 
 The graph keeps the schema it holds, passed or stored, and stores it again on
-its next write. A drop cannot be undone; take an `export_snapshot` first to keep
+its next write. So does any other graph still open on the namespace, such as a
+running MCP server or app: its next write recreates the namespace with that
+graph's schema, and `namespaces` lists it again once it holds data. A drop cannot be undone; take an `export_snapshot` first to keep
 a backup. The read-only Postgres store refuses it with `read_only_store`, as it
 refuses every write.
 

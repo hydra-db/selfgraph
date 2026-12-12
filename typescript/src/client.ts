@@ -730,9 +730,7 @@ export class SelfGraph {
    * @return ({ nodes: number }): the nodes deleted.
    */
   async dropNamespace(): Promise<{ nodes: number }> {
-    const dropped = await this.graph.write((tx, ns) => dropRows(tx, ns), false);
-    this.graph.schemaUnsaved = this.schema !== null;
-    return dropped;
+    return await this.graph.write((tx, ns) => dropRows(tx, ns), false);
   }
 
   /**

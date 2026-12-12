@@ -209,6 +209,16 @@ def test_drop_namespace_deletes_a_populated_graph_and_leaves_other_namespaces(ca
         build_parser().parse_args(["drop-namespace"])
 
 
+def test_a_graph_stores_its_schema_again_after_another_graph_drops_the_namespace():
+    g = _graph()
+    run(g.insert.facts({"entities": ENTITIES}))
+    run(SelfGraph(store=g.store, namespace=g.namespace).drop_namespace())
+    run(g.insert.facts({"entities": ENTITIES}))
+    later = SelfGraph(store=g.store, namespace=g.namespace)
+    run(later.initialize())
+    assert later.schema == g.schema
+
+
 def test_migrate_sends_a_sqlite_source_to_the_local_hydradb_node(capsys, monkeypatch, tmp_path):
     from selfgraph import runtime
 
