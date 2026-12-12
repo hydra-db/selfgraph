@@ -126,7 +126,7 @@ Other `SELFGRAPH_*` names, and the key variable named by
 | `sync DIR` | Syncs the text files under `DIR`, extracting only those that changed, once or with `--watch` until interrupted. Without `--watch`, exits 1 when a source failed. See [`sync`](#sync). |
 | `code index DIR...` | Indexes source code into the graph, writing only the files that changed, once or with `--watch` until interrupted. See [`code index`](#code-index). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
-| `code impact ID` | Follows calls from a code entity transitively. See [`code impact`](#code-impact). |
+| `code impact ID` | Follows calls from a code entity, or with `--diff RANGE` from what a git range changes, transitively. See [`code impact`](#code-impact). |
 | `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `delete`. `list --placeholder` lists only placeholders. |
 | `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `certify ID --by NAME`, `uncertify`, `delete`. |
 | `preference` | `create`, `get`, `list`, `versions`, `update`, `delete`. |
@@ -385,8 +385,20 @@ Runs [`graph.code.impact`](code.md#impact) and prints the result as JSON: the
 start, each entity reached with its `distance` and the `via` relation that
 first reached it, and `truncated`.
 
+```bash
+selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact --diff main...HEAD
+selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact --since origin/main
+```
+
+With `--diff RANGE` or `--since REF` instead of an id, it runs
+`git diff --unified=0` in the current folder and prints
+[`graph.code.change_impact`](code.md#impact-of-a-change) for the
+declarations the range changes. Give one of an id, `--diff`, or `--since`.
+
 | Flag | Default | Meaning |
 |------|---------|---------|
+| `--diff RANGE` | | Start from the declarations `git diff RANGE` changes, such as `main...HEAD`. |
+| `--since REF` | | Short for `--diff REF...HEAD`. |
 | `--out` | | Follow what the entity reaches instead of what reaches it. |
 | `--depth N` | none | Most hops. Without it the walk goes on until nothing new is reached. |
 | `--type TYPE` | `CALLS`, `CONSTRUCTS` | Follow this relation type instead, repeatable. |

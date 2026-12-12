@@ -62,6 +62,7 @@ export {
   type AnswerabilityReport,
   type Certification,
   CertificationInput,
+  type ChangeImpactResult,
   type CitationEvidence,
   type CitationReport,
   CODE_LIMITS,

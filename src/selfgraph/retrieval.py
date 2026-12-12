@@ -2096,7 +2096,7 @@ async def _first_stored(graph: SelfGraph, ns: str, known: dict[str, Entity], ids
 
 async def _walk(
     graph: SelfGraph,
-    start: Entity,
+    starts: list[Entity],
     depth: int | None,
     direction: str,
     types: frozenset[str] | None,
@@ -2104,27 +2104,27 @@ async def _walk(
     as_of: AsOf | None,
     bridge: tuple[str, Callable[[Entity, Entity], bool]] | None = None,
 ) -> tuple[list[Entity], dict[str, int], dict[str, Relation], dict[str, Relation], bool]:
-    """Walk breadth first from one entity with one batched adjacency read per hop, keeping the nearest, then by id.
+    """Walk breadth first from some entities with one batched adjacency read per hop, keeping the nearest, then by id.
 
     @param graph (SelfGraph): the open graph.
-    @param start (Entity): the entity to start from.
+    @param starts (list[Entity]): the distinct entities to start from.
     @param depth (int | None): the most hops, or None to walk until nothing new is reached.
     @param direction (str): "out", "in", or "both".
     @param types (frozenset[str] | None): the relation types to follow, or None for every type.
-    @param limit (int): the most entities to reach, not counting the start.
+    @param limit (int): the most entities to reach, not counting the starts.
     @param as_of (AsOf | None): the valid time to read the graph at, and the time it knew it by, or None for now.
     @param bridge (tuple[str, Callable[[Entity, Entity], bool]] | None): a relation type also followed between an
         owner and a member when the check on (owner, member) holds, or None for none.
-    @return (tuple[list[Entity], dict[str, int], dict[str, Relation], dict[str, Relation], bool]): the start and the
+    @return (tuple[list[Entity], dict[str, int], dict[str, Relation], dict[str, Relation], bool]): the starts and the
         entities reached in order, each one's distance, every relation walked by id, the lowest id relation that
         first reached each entity, and whether limit cut the walk.
     """
     ns = graph.namespace
-    known = {start.id: start}
-    dist = {start.id: 0}
+    known = {start.id: start for start in starts}
+    dist = dict.fromkeys(known, 0)
     walked: dict[str, Relation] = {}
     via: dict[str, Relation] = {}
-    level = [start.id]
+    level = list(known)
     truncated = False
     hop = 0
     while level and hop != depth:
@@ -2152,7 +2152,7 @@ async def _walk(
                 walked[rel.id] = rel
                 if other not in first or rel.id < first[other].id:
                     first[other] = rel
-        room = limit - len(dist) + 1
+        room = limit - len(dist) + len(starts)
         kept = await _first_stored(graph, ns, known, sorted(first), room + 1)
         truncated = len(kept) > room
         level = kept[:room]
@@ -2194,7 +2194,7 @@ async def neighbors(
         and whether limit cut the list; raises NotFoundError when the start does not exist.
     """
     start = await _endpoint(graph, graph.namespace, entity_id)
-    entities, dist, walked, _, truncated = await _walk(graph, start, depth, direction, types, limit, as_of)
+    entities, dist, walked, _, truncated = await _walk(graph, [start], depth, direction, types, limit, as_of)
     return NeighborsResult(
         start=entities[0],
         neighbors=[Neighbor(entity=e, distance=dist[e.id]) for e in entities[1:]],
@@ -2230,7 +2230,7 @@ async def impact(
         and whether limit cut the list; raises NotFoundError when the start does not exist.
     """
     start = await _endpoint(graph, graph.namespace, entity_id)
-    entities, dist, _, via, truncated = await _walk(graph, start, max_depth, direction, types, limit, as_of, bridge)
+    entities, dist, _, via, truncated = await _walk(graph, [start], max_depth, direction, types, limit, as_of, bridge)
     return ImpactResult(
         start=entities[0],
         reached=[ImpactedEntity(entity=e, distance=dist[e.id], via=via[e.id]) for e in entities[1:]],

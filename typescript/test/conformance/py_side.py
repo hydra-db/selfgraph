@@ -3940,6 +3940,7 @@ async def write(graph):
     out["retrieval_seed_rank"] = await seed_rank(graph)
     out["navigation"] = await navigation(graph)
     out["code_impact"] = await code_impact(graph)
+    out["code_change_impact"] = await code_change_impact(graph)
     out["diagrams"] = await diagrams(graph)
     out["retrieval_entity_ids"] = await retrieval_entity_ids(graph)
     out["citations"] = await citations(graph)
@@ -5234,6 +5235,59 @@ async def renamed_types(graph):
                 await error_of(g.maintenance.rename_type("Person", "Relation")),
                 await error_of(g.maintenance.rename_type("Person", " ")),
                 await error_of(g.maintenance.rename_type("LIKES", "X", kind="edge")),
+            ],
+        }
+    )
+
+
+CHANGE_DECLS = [
+    ("s.py", "total", 1, 2, []),
+    ("s.py", "avg", 5, 6, ["total"]),
+    ("s.py", "helper", 8, 12, []),
+    ("s.py", "helper.inner", 9, 10, ["total"]),
+    ("s.py", "gone", 14, 16, []),
+    ("a.py", "report", 4, 5, ["avg"]),
+]
+CHANGE_DIFF = (
+    "diff --git a/s.py b/s.py\n--- a/s.py\n+++ b/s.py\n@@ -1,3 +1,3 @@\n def total(xs):\n-    return sum(xs)\n"
+    "+    return sum(x for x in xs if x)\n \n@@ -10 +9,0 @@\n-        x = 1\n@@ -14,3 +13,0 @@\n-def gone():\n-    a\n"
+    "-    b\n--- /dev/null\n+++ b/n.py\n@@ -0,0 +1 @@\n+z\n"
+)
+
+
+async def code_change_impact(graph):
+    """Map a unified diff and line ranges to the declarations they touch, follow their callers, and fail bad changes.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): the diff's and the ranges' results, and the errors.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_change")
+    for path in ("s.py", "a.py"):
+        entities = [{"id": f"file:{path}", "type": "File", "name": path, "properties": {"path": path}}]
+        relations = []
+        for where, name, line, end, callees in CHANGE_DECLS:
+            if where != path:
+                continue
+            eid = f"function:{path}:{name}"
+            props = {"path": path, "line": line, "end_line": end}
+            entities.append({"id": eid, "type": "Function", "name": name, "properties": props})
+            owner = f"function:{path}:{name.rsplit('.', 1)[0]}" if "." in name else f"file:{path}"
+            relations.append({"id": f"relation:{name}", "from_entity": owner, "type": "CONTAINS", "to_entity": eid})
+            relations += [
+                {"from_entity": eid, "type": "CALLS", "to_entity": f"function:s.py:{callee}"} for callee in callees
+            ]
+        await g.insert.facts({"entities": entities, "relations": relations}, source_id=path)
+    await g.relations.delete("relation:gone")
+    ranges = {"s.py": [[3, 4], [9, 9], [11, 11]], "a.py": [[4, 5]]}
+    return to_jsonable(
+        {
+            "diff": await g.code.change_impact(CHANGE_DIFF),
+            "ranges": await g.code.change_impact(ranges, direction="out", max_depth=1, limit=1),
+            "errors": [
+                await error_of(g.code.change_impact(3)),
+                await error_of(g.code.change_impact({"a.py": "1-2"})),
+                await error_of(g.code.change_impact({"a.py": [[2, 1]]})),
+                await error_of(g.code.change_impact(CHANGE_DIFF, limit=0)),
             ],
         }
     )

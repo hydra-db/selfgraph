@@ -23,6 +23,7 @@ import { Command as CommanderCommand, CommanderError, Option as CommanderOption 
 import { CHUNKINGS, type Chunking } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { SelfGraph } from "./client.js";
+import { gitDiff } from "./code/changes.js";
 import { ignoreRules, SKIPPED_RULES } from "./code/files.js";
 import { ignored, parseRules, type Rule } from "./code/ignore.js";
 import { inside, remoteName } from "./code/remote.js";
@@ -75,6 +76,7 @@ import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT } from "./resources/common.js";
 import type { PruneOptions } from "./resources/maintenance.js";
 import {
+  type CodeImpactOptions,
   DIRECTIONS,
   IMPACT_DEFAULTS,
   KINDS,
@@ -2407,25 +2409,35 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .action((directories: string[], o: CodeFlags, cmd) => codeCommand(cmd, directories, o));
   codeGroup
-    .command("impact <id>")
+    .command("impact [id]")
     .description("follow CALLS and CONSTRUCTS, into constructors, from a code entity transitively, nearest first")
+    .option("--diff <RANGE>", "start from the declarations that git diff RANGE changes")
+    .option("--since <REF>", "start from the declarations changed since REF: --diff REF...HEAD")
     .option("--out", "follow what it reaches instead of what reaches it")
     .option("--depth <n>", "most hops (default: until nothing new is reached)", intArg("--depth"))
     .option("--type <type>", "follow this relation type instead (repeatable)", collect, [])
     .option("--limit <n>", "most entities to return", intArg("--limit"), IMPACT_DEFAULTS.limit)
     .option("--as-of <iso>", `walk the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
-    .action((id, o, cmd) =>
-      emit(cmd, (g) =>
-        g.code.impact(id, {
+    .action((id: string | undefined, o, cmd) =>
+      emit(cmd, (g) => {
+        if ([id, o.diff, o.since].filter((v) => v === undefined).length !== 2) {
+          throw new ValidationError("code impact takes an id, --diff, or --since, exactly one of them", {
+            field: "id",
+          });
+        }
+        const options: CodeImpactOptions = {
           direction: o.out === true ? "out" : "in",
           types: listOrNull(o.type),
           max_depth: o.depth ?? null,
           limit: o.limit,
           as_of: o.asOf,
           known_at: o.knownAt,
-        }),
-      ),
+        };
+        if (id !== undefined) return g.code.impact(id, options);
+        const [revisions, field] = o.since === undefined ? [o.diff!, "diff"] : [`${o.since}...HEAD`, "since"];
+        return g.code.changeImpact(gitDiff(revisions, field), options);
+      }),
     );
 
   codeGroup

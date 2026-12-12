@@ -17,6 +17,7 @@ from .._tracing import code_index_attributes, traced_method
 from ..errors import ValidationError
 from ..ids import canonical_entity_id, content_hash, source_version_id, type_name
 from ..models import (
+    ChangeImpactResult,
     CodeFile,
     CodeIndexResult,
     CodeLimits,
@@ -33,6 +34,8 @@ from ..models import (
 )
 from ..retrieval import followed
 from ..retrieval import impact as _impact
+from ._changes import change_impact as _change_impact
+from ._changes import read_changes
 from ._facts import assign_ids, file_facts
 from ._files import check_limits, check_roots, walk
 from ._languages import LANGUAGES, constructs, language_for
@@ -312,17 +315,7 @@ class Code:
         """
         check_options("code.impact", options, ["direction", "types", "max_depth", "limit", "as_of", "known_at"])
         entity_id = canonical_entity_id(entity_id)
-        if direction not in ("in", "out"):
-            raise ValidationError(f"direction must be one of in, out, got {direction!r}", field="direction")
-        await self._c._ensure_ready()
-        follow = followed(direction, list(IMPACT_TYPES) if types is None else types, self._c.schema)
-        if max_depth is not None:
-            _ops._require_int("max_depth", max_depth)
-            if max_depth < 1:
-                raise ValidationError(f"max_depth must be >= 1, got {max_depth}", field="max_depth")
-        _ops._require_int("limit", limit)
-        if limit < 1:
-            raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
+        follow = await self._follow(direction, types, max_depth, limit)
         at = await self._c._read_at(as_of, known_at)
         return await _impact(
             self._c,
@@ -334,6 +327,69 @@ class Code:
             as_of=at,
             bridge=("CONTAINS", constructs) if "CONSTRUCTS" in follow else None,
         )
+
+    async def change_impact(
+        self,
+        changes: str | Mapping[str, Sequence[Sequence[int]]],
+        *,
+        direction: Literal["in", "out"] = "in",
+        types: list[str] | None = None,
+        max_depth: int | None = None,
+        limit: int = 500,
+        as_of: date | str | None = None,
+        known_at: date | str | None = None,
+    ) -> ChangeImpactResult:
+        """Find the declarations some changed lines fall in, and follow calls from all of them as impact does.
+
+        @param changes (str | Mapping[str, Sequence[Sequence[int]]]): unified diff text, such as git diff prints, or
+            each path's changed [start, end] line ranges.
+        @param direction (str): "in" for the callers that reach them, "out" for what they reach.
+        @param types (list[str] | None): the relation types to follow; None follows CALLS and CONSTRUCTS.
+        @param max_depth (int | None): the most hops, or None to follow until nothing new is reached.
+        @param limit (int): the most entities to return, nearest first, then by id.
+        @param as_of (date | str | None): read the graph at this time, or None for now.
+        @param known_at (date | str | None): read only what the graph held at this time; alone, it also sets as_of.
+        @return (ChangeImpactResult): the innermost declarations each range overlaps, or the file when none does,
+            each entity reached from them, the ids of the declarations the diff deleted, a notice per unknown path or
+            range in no declaration, and whether limit cut the list.
+        """
+        parsed = read_changes(changes)
+        follow = await self._follow(direction, types, max_depth, limit)
+        at = await self._c._read_at(as_of, known_at)
+        return await _change_impact(
+            self._c,
+            parsed,
+            direction=direction,
+            types=follow,
+            max_depth=max_depth,
+            limit=limit,
+            as_of=at,
+            bridge=("CONTAINS", constructs) if "CONSTRUCTS" in follow else None,
+        )
+
+    async def _follow(
+        self, direction: str, types: list[str] | None, max_depth: int | None, limit: int
+    ) -> frozenset[str]:
+        """Check the options of an impact walk and resolve the relation types it follows.
+
+        @param direction (str): "in" or "out".
+        @param types (list[str] | None): the relation types to follow, or None for CALLS and CONSTRUCTS.
+        @param max_depth (int | None): the most hops, or None.
+        @param limit (int): the most entities to return.
+        @return (frozenset[str]): the relation types to follow; raises ValidationError for a bad option.
+        """
+        if direction not in ("in", "out"):
+            raise ValidationError(f"direction must be one of in, out, got {direction!r}", field="direction")
+        await self._c._ensure_ready()
+        follow = followed(direction, list(IMPACT_TYPES) if types is None else types, self._c.schema)
+        if max_depth is not None:
+            _ops._require_int("max_depth", max_depth)
+            if max_depth < 1:
+                raise ValidationError(f"max_depth must be >= 1, got {max_depth}", field="max_depth")
+        _ops._require_int("limit", limit)
+        if limit < 1:
+            raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
+        return frozenset(follow or ())
 
     async def _write(self, facts: list[tuple[FileModel, dict[str, Any]]]) -> tuple[list[CodeFile], list[InsertWarning]]:
         """Write each file whose facts or text changed, as a replacement of its source, and skip the rest.
