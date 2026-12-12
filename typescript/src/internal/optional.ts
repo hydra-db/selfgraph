@@ -1,11 +1,49 @@
+import * as nodeModule from "node:module";
+import { pathToFileURL } from "node:url";
 import type { SelfGraphError } from "../errors.js";
 import { Lazy } from "./lazy.js";
 
+const createRequire = nodeModule.createRequire;
 const modules = new Map<string, Lazy<unknown>>();
 
 function packageRoot(specifier: string): string {
   const parts = specifier.split("/");
   return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+}
+
+/**
+ * A module's import.meta.url, or the CommonJS filename's URL when a bundler leaves import.meta empty.
+ *
+ * @param url (string | undefined): the calling module's import.meta.url.
+ * @return (string): a file URL.
+ */
+export function moduleUrl(url: string | undefined): string {
+  return url ?? pathToFileURL(module.filename).href;
+}
+
+/**
+ * A require bound to the running selfgraph module, built on each call from the module namespace so bundlers leave it alone.
+ *
+ * @return (NodeJS.Require): the require function.
+ */
+export function packageRequire(): NodeJS.Require {
+  return createRequire(moduleUrl(import.meta.url));
+}
+
+/**
+ * Import a package at run time from a name bundlers cannot follow, falling back to packageRequire when a bundler's stub raised MODULE_NOT_FOUND.
+ *
+ * @param name (string): the package specifier.
+ * @return (Promise<T>): the module namespace.
+ */
+export async function runtimeImport<T = unknown>(name: string): Promise<T> {
+  try {
+    return await import(/* webpackIgnore: true */ /* @vite-ignore */ name);
+  } catch (exc) {
+    if ((exc as { code?: string })?.code !== "MODULE_NOT_FOUND" || !isMissing(exc, name)) throw exc;
+    const mod = packageRequire()(name);
+    return (mod?.__esModule ? mod : { ...mod, default: mod }) as T;
+  }
 }
 
 export function isMissing(exc: unknown, name: string): boolean {
@@ -32,7 +70,7 @@ export async function loadOptional<T = unknown>(
 ): Promise<T> {
   let module = modules.get(name);
   if (module === undefined) {
-    module = new Lazy(() => import(/* webpackIgnore: true */ /* @vite-ignore */ name));
+    module = new Lazy(() => runtimeImport(name));
     modules.set(name, module);
   }
   try {

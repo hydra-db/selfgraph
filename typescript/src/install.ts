@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { peerDependencies } from "../package.json";
 import { maskUri, redactUris, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
+import { moduleUrl } from "./internal/optional.js";
 import { isPlainObject, pyRepr, shellQuote } from "./internal/py.js";
 import { llmPackages } from "./llm/index.js";
 import {
@@ -227,7 +228,7 @@ function skillFiles(): Record<string, string> {
             : [[`${prefix}${entry.name}`, readFileSync(path, "utf8")]];
         }),
     );
-  const root = dirname(dirname(fileURLToPath(import.meta.url)));
+  const root = dirname(dirname(fileURLToPath(moduleUrl(import.meta.url))));
   for (const path of [join(root, "skill"), join(root, "..", "skill")]) {
     try {
       readFileSync(join(path, "SKILL.md"));

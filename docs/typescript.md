@@ -31,6 +31,12 @@ optional feature is a peer package:
 | `@opentelemetry/api` | OpenTelemetry spans ([Tracing](tracing.md)). |
 | `web-tree-sitter` plus the grammar packages of your languages | [Code](code.md#typescript-install) indexing, at the versions in `package.json`. |
 
+An app that imports the SDK bundles with webpack or esbuild, as ESM or CommonJS.
+The bundle loads these peers from `node_modules` at run time rather than
+including them, so install the ones you use where the bundle runs. An esbuild ESM
+bundle also needs a `require` for the `neo4j-driver` dependency, for example
+`--banner:js="import { createRequire as topLevelCreateRequire } from 'node:module'; const require = topLevelCreateRequire(import.meta.url);"`.
+
 LLM extraction needs `ai` plus the package for your `provider`:
 
 | `provider` | Package |
