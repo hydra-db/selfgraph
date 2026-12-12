@@ -88,6 +88,8 @@ also raises `invalid_argument` with `field="roots"`, before any fetch.
 
 The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.
 
+Every public method of the graph and its resources that takes arguments raises it for an option it does not take, so a misspelled keyword argument in Python is this error rather than a bare `TypeError`. The message names the method as TypeScript does, such as `unknown option 'kind' for search` or `unknown option 'as_of' for entities.get`.
+
 #### `credential_in_project`
 
 Keep raw credentials out of project files. Reference the LLM key with --llm-api-key-env NAME, or use --global for a private user config.

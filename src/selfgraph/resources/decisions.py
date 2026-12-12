@@ -86,7 +86,13 @@ class Decisions(Resource):
             event_time=event_time,
         )
 
-    async def get(self, id: str) -> DecisionTrace | None:
+    async def get(self, id: str, **options: Unpack[_NoOptions]) -> DecisionTrace | None:
+        """Look up a decision trace by its id.
+
+        @param id (str): the decision id.
+        @return (DecisionTrace | None): the trace, or None when the id is unknown.
+        """
+        check_options("decisions.get", options, [])
         _ops._validate_own_id("decision", id)
         return await _ops.get_trace(await self._c._reader(), self._c.namespace, id)
 
@@ -157,6 +163,12 @@ class Decisions(Resource):
         _ops._validate_own_id("decision", id)
         return await self._c._write(_ops.update_trace, id, clear=clear, **fields)
 
-    async def delete(self, id: str) -> DeleteResult:
+    async def delete(self, id: str, **options: Unpack[_NoOptions]) -> DeleteResult:
+        """Delete a decision trace and its steps.
+
+        @param id (str): the decision id.
+        @return (DeleteResult): the count of decisions removed; raises NotFoundError when the id is unknown.
+        """
+        check_options("decisions.delete", options, [])
         _ops._validate_own_id("decision", id)
         return DeleteResult(**await self._c._write(_ops.delete_trace, id))

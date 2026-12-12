@@ -11,7 +11,7 @@ from typing_extensions import Unpack
 
 from .client import SelfGraph, _ConnectionOptions, _GraphOptions, _RetrieveOptions
 from .errors import CLOSED_MESSAGE, StoreError
-from .models import CypherResult, Entity, EvidenceInput, JsonValue, Relation, RetrievalResult
+from .models import CypherResult, Entity, EvidenceInput, JsonValue, Relation, RetrievalResult, _NoOptions
 from .protocols import GraphStore
 from .resources._common import DEFAULT_PAGE_LIMIT
 from .schema import ContradictionMode, Schema
@@ -219,9 +219,10 @@ class SyncSelfGraph:
         *,
         timeout: float | None = None,
         max_rows: int | None = None,
+        **options: Unpack[_NoOptions],
     ) -> CypherResult:
         """Run one raw Cypher statement directly against the store, within its timeout and row cap."""
-        return self._run(self._async.run_cypher(query, params, timeout=timeout, max_rows=max_rows))
+        return self._run(self._async.run_cypher(query, params, timeout=timeout, max_rows=max_rows, **options))
 
     @overload
     def retrieve(
@@ -281,8 +282,8 @@ class SyncSelfGraph:
     def export_snapshot(self):
         return self._run(self._async.export_snapshot())
 
-    def import_snapshot(self, rows: list[dict[str, Any]]):
-        return self._run(self._async.import_snapshot(rows))
+    def import_snapshot(self, rows: list[dict[str, Any]], **options: Unpack[_NoOptions]):
+        return self._run(self._async.import_snapshot(rows, **options))
 
     def drop_namespace(self):
         return self._run(self._async.drop_namespace())

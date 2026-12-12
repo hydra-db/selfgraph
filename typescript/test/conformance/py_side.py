@@ -3122,6 +3122,15 @@ async def choice_errors(graph):
         "range_starts_alone": await error_of(graph.relations.list(valid_mode="starts")),
         "range_bad_mode": await error_of(graph.retrieve("x", valid_from="2024-07-01", valid_mode="during")),
         "entity_missing_near": await error_of(graph.entities.delete("person:jane-do")),
+        "unknown_options": [
+            await error_of(graph.search("x", kind=["entity"])),
+            await error_of(graph.neighbors("person:jane-doe", dept=2)),
+            await error_of(graph.find_path("person:jane-doe", "company:acme", depth=2)),
+            await error_of(graph.diff("2020-01-01", entty="person:jane-doe")),
+            await error_of(graph.run_cypher("RETURN 1", timeot=1)),
+            await error_of(graph.suggest_schema(min=2)),
+            await error_of(graph.code.impact("person:jane-doe", dept=2)),
+        ],
         "kuzu_error_escapes": await error_of(
             _raise_later(_kuzu_error(RuntimeError("a\tb  c\x85d\u202ee"), "Kuzu query failed"))
         ),
