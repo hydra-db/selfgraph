@@ -21,7 +21,7 @@ from .._ops import (
 from .._serde import EDGE_TYPES, preference_stance_of
 from .._tracing import traced
 from .._unicode import LETTER_CLASS, LazyPattern, lower
-from ..errors import ExtractionError, ValidationError
+from ..errors import ExtractionError, SetupError, ValidationError
 from ..llm.base import resolve_llm, summarize_error
 from ..llm.tasks import LLMTasks, check_llm_tasks, extraction_models
 from ..models import (
@@ -423,7 +423,7 @@ class LLMExtractor(_WarningSink):
                         model.generate(system=system, user=user, output=schema),
                     )
                     return getattr(_checked_output(result, schema, kind), kind)
-                except ExtractionError:
+                except (ExtractionError, SetupError):
                     raise
                 except Exception as exc:  # noqa: BLE001
                     return InsertWarning(
