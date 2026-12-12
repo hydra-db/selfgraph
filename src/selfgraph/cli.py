@@ -2212,15 +2212,14 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
 
 
 _CHECKED_STORES = ("sqlite", "kuzu")
-# The store settings an MCP server also takes from the environment the agent starts it with, which is the shell's when
-# the agent inherits it, so they fill what an entry leaves unset. SELFGRAPH_AUTH is never read: no credential is sent.
 _INHERITED_KEYS = ("store", "uri", "database", "read_only")
 
 
 def server_settings(entry: Mapping[str, str]) -> GraphSettings:
     """The store settings an installed server starts with: no credential and no LLM.
 
-    @param entry (Mapping[str, str]): the entry's settings, from its env and args, over the inherited store settings.
+    @param entry (Mapping[str, str]): the entry's settings, from its env and args, over the store settings the server
+        inherits from the shell through the agent. SELFGRAPH_AUTH is never inherited here, so no credential is sent.
     @return (GraphSettings): the store, uri, database, namespace, and read_only settings, with every other one unset.
     """
     namespace = entry.get("namespace")
