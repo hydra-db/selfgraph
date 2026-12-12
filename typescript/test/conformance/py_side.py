@@ -1213,6 +1213,7 @@ def schema_warnings():
         "refused_connection_reasons": refused_connection_reasons(),
         "install_url_credentials": install_url_credentials(),
         "install_codex_env": install_codex_env(),
+        "install_edited_skill": install_edited_skill(),
     }
 
 
@@ -1281,6 +1282,24 @@ def install_url_credentials():
             changes = plan_install(["cursor"], **plan, user=True, settings=settings)
             out.append({"refused": refused, "preview": apply_changes(changes, dry_run=True)})
     return out
+
+
+def install_edited_skill():
+    """Install the Claude Code skill, edit its memory reference, then run install again and preview it with force.
+
+    @return (list[list[str]]): the rerun's output and the forced dry run's output.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temp:
+        plan = {"user": False, "remove": False, "command": "selfgraph", "args": ["mcp"], "settings": {}}
+        plan.update(cwd=Path(temp), home=Path(temp))
+        apply_changes(plan_install(["claude"], **plan), dry_run=False)
+        memory = Path(temp, ".claude/skills/selfgraph/references/memory.md")
+        memory.write_text(memory.read_text(encoding="utf-8") + "my note\n", encoding="utf-8")
+        rerun = apply_changes(plan_install(["claude"], **plan), dry_run=False)
+        forced = apply_changes(plan_install(["claude"], **plan, force=True), dry_run=True)
+        return [[line for line in out if "/selfgraph/examples/" not in line] for out in (rerun, forced)]
 
 
 CODEX_ENV_TABLES = [
@@ -1492,7 +1511,8 @@ def code_hooks():
             cwd=Path(temp),
             home=home,
         )
-        install["private_lines"], install["private_logs"] = captured_logs(lambda: apply_changes(changes, dry_run=False))
+        lines, install["private_logs"] = captured_logs(lambda: apply_changes(changes, dry_run=False))
+        install["private_lines"] = [line for line in lines if "/selfgraph/examples/" not in line]
         (home / ".codex/config.toml").chmod(0o644)
         changes = plan_install(
             ["claude", "codex"],

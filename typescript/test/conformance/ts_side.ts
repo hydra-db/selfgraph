@@ -1103,6 +1103,7 @@ export function schemaWarnings(): {
   refused_connection_reasons: string[];
   install_url_credentials: Array<{ refused: Array<string | null> | null; preview: string[] }>;
   install_codex_env: Array<string | null | Array<string | null>>;
+  install_edited_skill: string[][];
 } {
   const consistencyErrors: Array<{ code: string; field: string | null; message: string }> = [];
   const neo4jDescriptionErrors: Array<{ code: string; field: string | null; message: string }> = [];
@@ -1403,6 +1404,7 @@ export function schemaWarnings(): {
     refused_connection_reasons: refusedConnectionReasons(),
     install_url_credentials: installUrlCredentials(),
     install_codex_env: installCodexEnv(),
+    install_edited_skill: installEditedSkill(),
   };
 }
 
@@ -1441,6 +1443,33 @@ function installUrlCredentials(): Array<{ refused: Array<string | null> | null; 
       rmSync(temp, { recursive: true });
     }
   });
+}
+
+/**
+ * Install the Claude Code skill, edit its memory reference, then run install again and preview it with force.
+ *
+ * @return (string[][]): the rerun's output and the forced dry run's output.
+ */
+function installEditedSkill(): string[][] {
+  const temp = mkdtempSync(join(tmpdir(), "sg-conf-skill-"));
+  try {
+    const plan = {
+      user: false,
+      remove: false,
+      command: "selfgraph",
+      args: ["mcp"],
+      settings: {},
+      cwd: temp,
+      home: temp,
+    };
+    applyChanges(planInstall(["claude"], plan), false);
+    const memory = join(temp, ".claude/skills/selfgraph/references/memory.md");
+    writeFileSync(memory, `${readFileSync(memory, "utf8")}my note\n`);
+    const rerun = applyChanges(planInstall(["claude"], plan), false);
+    return [rerun, applyChanges(planInstall(["claude"], { ...plan, force: true }), true)];
+  } finally {
+    rmSync(temp, { recursive: true });
+  }
 }
 
 const CODEX_ENV_TABLES = [

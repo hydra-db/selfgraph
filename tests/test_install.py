@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = (ROOT / ("skill/SKILL.md" if (ROOT / "skill/SKILL.md").is_file() else "SKILL.md")).read_text(encoding="utf-8")
 MEMORY = (ROOT / ("skill/" if (ROOT / "skill").is_dir() else "") / "references/memory.md").read_text(encoding="utf-8")
 READ_ONLY_MEMORY = (ROOT / "skill/references/memory-read-only.md").read_text(encoding="utf-8")
+SKILL_FILES = [f".claude/skills/selfgraph/{rel}" for rel in _install._installed_skill()]
 CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n'
 
 
@@ -253,6 +254,59 @@ def test_skill_directory_is_installed_repaired_and_removed(capsys, dirs):
     assert reference.read_text() == text
     assert install(capsys, "claude", "--remove")[0] == 0
     assert not target.exists()
+
+
+def test_rerun_keeps_edited_skill_files_unless_forced(capsys, dirs):
+    project, _ = dirs
+    rel = ".claude/skills/selfgraph/references/memory.md"
+    memory = project / rel
+    assert install(capsys, "claude")[0] == 0
+    assert install(capsys, "claude", "--tools", "write")[1][1] == f"claude: wrote {rel}"
+    memory.write_text(memory.read_text() + "my note\n")
+    kept = f"{rel}, edited since install; pass --force to overwrite it"
+    code, out, _ = install(capsys, "claude", "--dry-run")
+    assert out == ["claude: unchanged .mcp.json", f"claude: would keep {kept}", "Dry run: nothing was written."]
+    assert install(capsys, "claude", "--tools", "core")[1][1:] == [
+        f"claude: kept {kept}",
+        "Restart or reload the agent to pick up the change.",
+    ]
+    assert memory.read_text().endswith("my note\n")
+    code, out, _ = install(capsys, "claude", "--force", "--dry-run")
+    assert out[1:4] == [f"claude: would write {rel}", f"--- a/{rel}", f"+++ b/{rel}"]
+    assert install(capsys, "claude", "--force")[0] == 0
+    assert memory.read_text() == MEMORY
+    assert install(capsys, "claude")[1][1] == "claude: unchanged .claude/skills/selfgraph/SKILL.md"
+
+
+def test_rerun_updates_a_skill_installed_without_a_record(capsys, dirs):
+    project, _ = dirs
+    folder = project / ".claude/skills/selfgraph"
+    assert install(capsys, "claude")[0] == 0
+    (folder / ".selfgraph-install.json").unlink()
+    (folder / "references/time.md").write_text("old release\n")
+    out = install(capsys, "claude")[1]
+    assert out[1:3] == [
+        "claude: wrote .claude/skills/selfgraph/references/time.md",
+        "Restart or reload the agent to pick up the change.",
+    ]
+    assert (folder / ".selfgraph-install.json").is_file()
+    (folder / ".selfgraph-install.json").unlink()
+    assert install(capsys, "claude")[1][1] == "claude: unchanged .claude/skills/selfgraph/SKILL.md"
+    assert (folder / ".selfgraph-install.json").is_file()
+    (folder / ".selfgraph-install.json").write_bytes(b"\xff\xfe")
+    assert install(capsys, "claude", "--dry-run")[0] == 0
+
+
+def test_rerun_ignores_crlf_line_endings_in_skill_files(capsys, dirs):
+    project, _ = dirs
+    folder = project / ".claude/skills/selfgraph"
+    assert install(capsys, "claude")[0] == 0
+    for path in folder.rglob("*"):
+        if path.is_file() and path.name != ".selfgraph-install.json":
+            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    before = snapshot(folder)
+    assert install(capsys, "claude")[1][1] == "claude: unchanged .claude/skills/selfgraph/SKILL.md"
+    assert snapshot(folder) == before
 
 
 @pytest.mark.parametrize("flags", [[], ["--read-only"], ["--tools", "write"], ["--tools", "all", "--read-only"]])
@@ -532,7 +586,7 @@ def test_writes_each_agents_file_shape(capsys, dirs):
     assert code == 0
     assert out == [
         "claude: wrote .mcp.json",
-        "claude: wrote .claude/skills/selfgraph/SKILL.md",
+        *[f"claude: wrote {f}" for f in SKILL_FILES],
         "cursor: wrote .cursor/mcp.json",
         "cursor: wrote .cursor/rules/selfgraph.mdc",
         "vscode: wrote .vscode/mcp.json",
@@ -830,7 +884,7 @@ def test_dry_run_writes_nothing(capsys, dirs):
     assert "+++ b/.mcp.json" in out
     assert [line for line in out if ": would " in line or line.startswith("Dry run:")] == [
         "claude: would write .mcp.json",
-        "claude: would write .claude/skills/selfgraph/SKILL.md",
+        *[f"claude: would write {f}" for f in SKILL_FILES],
         "gemini: would write .gemini/settings.json",
         "gemini: would write GEMINI.md",
         "Dry run: nothing was written.",
@@ -850,7 +904,12 @@ def test_detects_agents_by_config_folder(capsys, dirs):
         folder.mkdir(parents=True)
     out = install(capsys, "--dry-run")[1]
     assert "+++ b/.vscode/mcp.json" in out
-    assert [line.split(":")[0] for line in out if ": would " in line] == ["claude", "claude", "vscode", "vscode"]
+    assert [line.split(":")[0] for line in out if ": would " in line] == [
+        "claude",
+        *["claude"] * len(SKILL_FILES),
+        "vscode",
+        "vscode",
+    ]
     assert [line for line in install(capsys, "--dry-run", "--global")[1] if ": would " in line] == [
         "gemini: would write ~/.gemini/settings.json",
         "gemini: would write ~/.gemini/GEMINI.md",

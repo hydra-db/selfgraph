@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import logging
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import sysconfig
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ _SKILL = ".claude/skills/selfgraph/SKILL.md"
 _MEMORY = "references/memory.md"
 _READ_ONLY_MEMORY = "references/memory-read-only.md"
 _WRITE_MEMORY = "references/memory-write.md"
+_RECORD = ".selfgraph-install.json"
 _SECRETS = ("auth", "llm_api_key")
 _CONNECTION_ENV = ("SELFGRAPH_URI", "SELFGRAPH_AUTH", "SELFGRAPH_DATABASE")
 _TOML_TABLE = ("mcp_servers", _SERVER)
@@ -113,6 +115,7 @@ class Change:
     store: str | None = None
     private: bool = False
     secret: bool = False
+    kept: tuple[str, ...] = ()
 
 
 HYDRADB_INSTALL_WARNING = "HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server."
@@ -490,6 +493,46 @@ def _installed_skill(memory: str = _MEMORY) -> dict[str, str]:
     for rel in (_READ_ONLY_MEMORY, _WRITE_MEMORY):
         del files[rel]
     return {**files, _MEMORY: chosen}
+
+
+def _digest(path: Path) -> str:
+    """Hash a file. @param path (Path): the file. @return (str): the sha256 of its bytes, line endings as LF."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _differs(path: Path, text: str, shown: str) -> bool:
+    """Tell whether a skill file on disk differs from the packaged text, ignoring CRLF line endings.
+
+    @param path (Path): the file.
+    @param text (str): the packaged text.
+    @param shown (str): the file as shown to the user.
+    @return (bool): True when the file is missing or its text differs.
+    """
+    old = _read(path, shown)
+    return old is None or old.replace("\r\n", "\n") != text
+
+
+def _edited_skill(folder: Path, shown: str, files: Mapping[str, str], force: bool) -> tuple[str, ...]:
+    """List the skill files changed since install last wrote them, which a rerun keeps unless forced.
+
+    @param folder (Path): the skill folder.
+    @param shown (str): the skill as shown to the user.
+    @param files (Mapping[str, str]): the skill files install would write.
+    @param force (bool): overwrite edited files.
+    @return (tuple[str, ...]): the files to keep, relative to the folder.
+    """
+    if force or not (folder / _RECORD).exists():
+        return ()
+    try:
+        record = json.loads(_read(folder / _RECORD, shown) or "{}")
+    except (ValueError, ValidationError):
+        record = {}
+    record = record if isinstance(record, dict) else {}
+    return tuple(
+        rel
+        for rel, text in files.items()
+        if (folder / rel).exists() and _differs(folder / rel, text, shown) and record.get(rel) != _digest(folder / rel)
+    )
 
 
 def _merge(text: str | None, key: str, entry: Mapping[str, Any] | None, shown: str, drop: bool = True) -> str | None:
@@ -917,6 +960,7 @@ def plan_install(
     existing_only: bool = False,
     tools: str | None = None,
     read_only: bool = False,
+    force: bool = False,
 ) -> list[Change]:
     """Work out every file install would write or remove, reading them all before anything is written.
 
@@ -931,6 +975,7 @@ def plan_install(
     @param existing_only (bool): update only entries that already hold this server.
     @param tools (str | None): the tool profile to serve, or None to keep the entry's.
     @param read_only (bool): serve read-only; an entry that already is stays read-only.
+    @param force (bool): overwrite skill files edited since install wrote them.
     @return (list[Change]): one change per file, in output order.
     """
     secret = _secret(settings)
@@ -975,6 +1020,7 @@ def plan_install(
             drop = not path.is_symlink()
             files = None
             store = None
+            kept: tuple[str, ...] = ()
             if rel == notes:
                 block = None if remove else f"{_NOTES_START}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
                 head = _MDC_HEAD if rel.endswith(".mdc") else ""
@@ -1001,13 +1047,16 @@ def plan_install(
             else:
                 files = _installed_skill(memory)
                 new = files["SKILL.md"]
+                kept = _edited_skill(path.parent, shown, files, force)
             if old is not None or new is not None:
-                changed = new != old or any(
-                    _read(path.parent / key, shown) != value for key, value in (files or {}).items()
+                changed = (
+                    any(_differs(path.parent / k, v, shown) for k, v in files.items() if k not in kept)
+                    if files
+                    else new != old
                 )
                 private = scope == "user" and rel == agent.files[scope]
                 holds_secret = private and not remove and new is not None and _holds_secret(new, agent.key)
-                changes.append(Change(name, path, shown, new, changed, files, store, private, holds_secret))
+                changes.append(Change(name, path, shown, new, changed, files, store, private, holds_secret, kept))
     return changes
 
 
@@ -1096,6 +1145,26 @@ def _left_empty(folder: Path, gone: set[Path]) -> list[Path]:
     return [*found, folder] if empty else found
 
 
+def _write_skill(folder: Path, files: Mapping[str, str], writes: Mapping[str, str], kept: Sequence[str]) -> None:
+    """Write the changed skill files, and the record of what install wrote when it is missing or stale.
+
+    @param folder (Path): the skill folder.
+    @param files (Mapping[str, str]): every skill file install writes.
+    @param writes (Mapping[str, str]): the files to write now, with their text.
+    @param kept (Sequence[str]): the edited files left as they are.
+    @return (None): nothing.
+    """
+    for rel, text in writes.items():
+        target = folder / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        if rel.startswith("scripts/"):
+            target.chmod(target.stat().st_mode | 0o111)
+    record = (json.dumps({rel: _digest(folder / rel) for rel in files if rel not in kept}, indent=2) + "\n").encode()
+    if not (folder / _RECORD).is_file() or (folder / _RECORD).read_bytes() != record:
+        (folder / _RECORD).write_bytes(record)
+
+
 def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
     """Write changed files, or print redacted unified diffs for a dry run.
 
@@ -1108,11 +1177,22 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
         verb = "unchanged" if not c.changed else "removed" if c.text is None else "wrote"
         if dry_run and c.changed:
             verb = f"would {'remove' if c.text is None else 'write'}"
-        lines.append(f"{c.agent}: {verb} {c.shown}")
-        if dry_run and c.changed:
-            lines.extend(_diff(c))
+        base = c.shown.removesuffix("SKILL.md")
+        writes = {
+            rel: text
+            for rel, text in (c.files or {}).items()
+            if rel not in c.kept and _differs(c.path.parent / rel, text, c.shown)
+        }
+        targets = [replace(c, path=c.path.parent / rel, shown=base + rel, text=text) for rel, text in writes.items()]
+        for t in targets or ([] if c.kept else [c]):
+            lines.append(f"{c.agent}: {verb} {t.shown}")
+            if dry_run and c.changed:
+                lines.extend(_diff(t))
+        keep = "would keep" if dry_run else "kept"
+        hint = "edited since install; pass --force to overwrite it"
+        lines.extend(f"{c.agent}: {keep} {base}{rel}, {hint}" for rel in c.kept)
         if c.changed and c.files is not None and c.text is None:
-            gone = {c.path.parent / rel for rel in _installed_skill()}
+            gone = {c.path.parent / rel for rel in [*_installed_skill(), _RECORD]}
             folders = _left_empty(c.path.parent, gone)
             skills = c.path.parent.parent
             if c.path.parent in folders and not skills.is_symlink() and [*skills.iterdir()] == [c.path.parent]:
@@ -1128,15 +1208,12 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
                 head = "~/" if c.shown.startswith("~/") else ""
                 name = head + folder.as_posix()[len(c.path.as_posix()) - len(c.shown) + len(head) :]
                 lines.append(f"{c.agent}: {verb} {name}/")
-        if dry_run or not c.changed or (c.files is not None and c.text is None):
+        if dry_run or (c.files is not None and c.text is None):
             continue
         if c.files is not None:
-            for rel, text in c.files.items():
-                target = c.path.parent / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(text, encoding="utf-8")
-                if rel.startswith("scripts/"):
-                    target.chmod(target.stat().st_mode | 0o111)
+            _write_skill(c.path.parent, c.files, writes, c.kept)
+        elif not c.changed:
+            continue
         elif c.text is None:
             c.path.unlink()
         else:

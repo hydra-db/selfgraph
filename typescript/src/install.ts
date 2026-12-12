@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -40,6 +41,7 @@ const SKILL = ".claude/skills/selfgraph/SKILL.md";
 const MEMORY = "references/memory.md";
 const READ_ONLY_MEMORY = "references/memory-read-only.md";
 const WRITE_MEMORY = "references/memory-write.md";
+const RECORD = ".selfgraph-install.json";
 const PACKAGE = "@hydradb/selfgraph";
 const SECRETS = ["auth", "llm_api_key"];
 const CONNECTION_ENV = ["SELFGRAPH_URI", "SELFGRAPH_AUTH", "SELFGRAPH_DATABASE"];
@@ -144,6 +146,7 @@ export type Change = {
   files?: Record<string, string>;
   private?: boolean;
   secret?: boolean;
+  kept?: string[];
 };
 
 /**
@@ -255,6 +258,48 @@ function installedSkill(memory: string = MEMORY): Record<string, string> {
     ),
   );
   return { ...files, "SKILL.md": all["typescript/SKILL.md"]!, [MEMORY]: all[memory]! };
+}
+
+/** Hash a file. @param path (string): the file. @return (string): the sha256 of its bytes, line endings as LF. */
+function digest(path: string): string {
+  return createHash("sha256").update(readFileSync(path, "utf8").replaceAll("\r\n", "\n")).digest("hex");
+}
+
+/**
+ * Tell whether a skill file on disk differs from the packaged text, ignoring CRLF line endings.
+ *
+ * @param path (string): the file.
+ * @param text (string): the packaged text.
+ * @param shown (string): the file as shown to the user.
+ * @return (boolean): true when the file is missing or its text differs.
+ */
+function differs(path: string, text: string, shown: string): boolean {
+  const old = read(path, shown);
+  return old === null || old.replaceAll("\r\n", "\n") !== text;
+}
+
+/**
+ * List the skill files changed since install last wrote them, which a rerun keeps unless forced.
+ *
+ * @param folder (string): the skill folder.
+ * @param shown (string): the skill as shown to the user.
+ * @param files (Record<string, string>): the skill files install would write.
+ * @param force (boolean): overwrite edited files.
+ * @return (string[]): the files to keep, relative to the folder.
+ */
+function editedSkill(folder: string, shown: string, files: Record<string, string>, force: boolean): string[] {
+  if (force || !existsSync(join(folder, RECORD))) return [];
+  let record: unknown = {};
+  try {
+    record = JSON.parse(read(join(folder, RECORD), shown) ?? "{}");
+  } catch {}
+  const recorded = isPlainObject(record) ? record : {};
+  return Object.entries(files)
+    .filter(([rel, text]) => {
+      const path = join(folder, rel);
+      return existsSync(path) && differs(path, text, shown) && recorded[rel] !== digest(path);
+    })
+    .map(([rel]) => rel);
 }
 
 /**
@@ -776,7 +821,7 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
  * Work out every file install would write or remove, reading them all before anything is written.
  *
  * @param names (string[]): the agents named on the command line; none means every detected one.
- * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), and the project and home folders.
+ * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string; force?: boolean }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), the project and home folders, and whether to overwrite skill files edited since install wrote them.
  * @return (Change[]): one change per file, in output order.
  */
 export function planInstall(
@@ -792,6 +837,7 @@ export function planInstall(
     existingOnly?: boolean;
     tools?: string | null;
     readOnly?: boolean;
+    force?: boolean;
   },
 ): Change[] {
   const settings = Object.entries(options.settings);
@@ -843,6 +889,7 @@ export function planInstall(
       const drop = !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink();
       let text: string | null;
       let files: Record<string, string> | undefined;
+      let kept: string[] = [];
       if (rel === notes) {
         const block = options.remove ? null : `${NOTES_START}\n${installedSkill(memory)[MEMORY]}${NOTES_END}\n`;
         const head = rel.endsWith(".mdc") ? MDC_HEAD : "";
@@ -873,6 +920,7 @@ export function planInstall(
       } else {
         files = installedSkill(memory);
         text = files["SKILL.md"]!;
+        kept = editedSkill(dirname(path), shown, files, options.force === true);
       }
       const isPrivate = scope === "user" && rel === agent.files[scope];
       if (old !== null || text !== null)
@@ -884,9 +932,13 @@ export function planInstall(
           files,
           private: isPrivate,
           secret: isPrivate && !options.remove && text !== null && holdsSecret(text, agent.key),
+          kept,
           changed:
-            text !== old ||
-            Object.entries(files ?? {}).some(([rel, value]) => read(join(dirname(path), rel), shown) !== value),
+            files && Object.keys(files).length
+              ? Object.entries(files).some(
+                  ([rel, value]) => !kept.includes(rel) && differs(join(dirname(path), rel), value, shown),
+                )
+              : text !== old,
         });
     }
   }
@@ -990,6 +1042,32 @@ function leftEmpty(folder: string, gone: Set<string>): string[] {
 }
 
 /**
+ * Write the changed skill files, and the record of what install wrote when it is missing or stale.
+ *
+ * @param folder (string): the skill folder.
+ * @param files (Record<string, string>): every skill file install writes.
+ * @param writes (Array<[string, string]>): the files to write now, with their text.
+ * @param kept (string[]): the edited files left as they are.
+ * @return (void): nothing.
+ */
+function writeSkill(folder: string, files: Record<string, string>, writes: Array<[string, string]>, kept: string[]) {
+  for (const [rel, text] of writes) {
+    const target = join(folder, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, text, "utf8");
+    if (rel.startsWith("scripts/")) chmodSync(target, statSync(target).mode | 0o111);
+  }
+  const record = Object.fromEntries(
+    Object.keys(files)
+      .filter((rel) => !kept.includes(rel))
+      .map((rel) => [rel, digest(join(folder, rel))]),
+  );
+  const text = `${JSON.stringify(record, null, 2)}\n`;
+  if (!existsSync(join(folder, RECORD)) || readFileSync(join(folder, RECORD), "utf8") !== text)
+    writeFileSync(join(folder, RECORD), text, "utf8");
+}
+
+/**
  * Write changed files, or print redacted unified diffs for a dry run.
  *
  * @param changes (Change[]): the planned changes.
@@ -1001,11 +1079,22 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
   for (const c of changes) {
     let verb = !c.changed ? "unchanged" : c.text === null ? "removed" : "wrote";
     if (dryRun && c.changed) verb = `would ${c.text === null ? "remove" : "write"}`;
-    lines.push(`${c.agent}: ${verb} ${c.shown}`);
-    if (dryRun && c.changed) lines.push(...diff(c));
+    const base = c.shown.slice(0, -"SKILL.md".length);
+    const kept = c.kept ?? [];
+    const writes = Object.entries(c.files ?? {}).filter(
+      ([rel, text]) => !kept.includes(rel) && differs(join(dirname(c.path), rel), text, c.shown),
+    );
+    const targets = writes.map(([rel, text]) => ({ ...c, path: join(dirname(c.path), rel), shown: base + rel, text }));
+    for (const t of targets.length || kept.length ? targets : [c]) {
+      lines.push(`${c.agent}: ${verb} ${t.shown}`);
+      if (dryRun && c.changed) lines.push(...diff(t));
+    }
+    const keep = dryRun ? "would keep" : "kept";
+    for (const rel of kept)
+      lines.push(`${c.agent}: ${keep} ${base}${rel}, edited since install; pass --force to overwrite it`);
     const skillGone = c.changed && c.files !== undefined && c.text === null;
     if (skillGone) {
-      const gone = new Set(Object.keys(installedSkill()).map((rel) => join(dirname(c.path), rel)));
+      const gone = new Set([...Object.keys(installedSkill()), RECORD].map((rel) => join(dirname(c.path), rel)));
       const folders = leftEmpty(dirname(c.path), gone);
       const skills = dirname(dirname(c.path));
       if (
@@ -1026,14 +1115,9 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
         lines.push(`${c.agent}: ${verb} ${name}/`);
       }
     }
-    if (dryRun || !c.changed || skillGone) continue;
-    if (c.files !== undefined)
-      for (const [rel, text] of Object.entries(c.files)) {
-        const target = join(dirname(c.path), rel);
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, text, "utf8");
-        if (rel.startsWith("scripts/")) chmodSync(target, statSync(target).mode | 0o111);
-      }
+    if (dryRun || (c.files !== undefined && c.text === null)) continue;
+    if (c.files !== undefined) writeSkill(dirname(c.path), c.files, writes, kept);
+    else if (!c.changed) continue;
     else if (c.text === null) unlinkSync(c.path);
     else {
       mkdirSync(dirname(c.path), { recursive: true });
