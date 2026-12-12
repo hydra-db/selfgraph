@@ -49,6 +49,32 @@ def test_settings_from_env_and_overrides(monkeypatch):
     assert settings_from_env(store="hydradb").store == "hydradb"
 
 
+def test_a_given_llm_key_ignores_both_key_variables(monkeypatch):
+    monkeypatch.setenv("SELFGRAPH_LLM_API_KEY", "sk-fake-env")
+    monkeypatch.setenv("SELFGRAPH_LLM_API_KEY_ENV", "NOPE_UNSET")
+    monkeypatch.delenv("NOPE_UNSET", raising=False)
+    monkeypatch.setenv("MY_KEY", "sk-fake-named")
+    pick = lambda s: (s.llm_api_key, s.llm_api_key_env)  # noqa: E731
+    assert pick(settings_from_env()) == ("sk-fake-env", "NOPE_UNSET")
+    assert pick(settings_from_env(llm_api_key="sk-fake-flag")) == ("sk-fake-flag", None)
+    assert pick(settings_from_env(llm_api_key_env="MY_KEY")) == (None, "MY_KEY")
+    assert pick(settings_from_env(llm_api_key="sk-fake-flag", llm_api_key_env="MY_KEY")) == ("sk-fake-flag", "MY_KEY")
+
+
+def test_a_given_llm_key_ignores_the_key_variable_in_from_env_and_the_cli(monkeypatch, capsys, tmp_path):
+    from selfgraph.cli import main
+
+    pytest.importorskip("instructor")
+    monkeypatch.setenv("SELFGRAPH_LLM_API_KEY_ENV", "NOPE_UNSET")
+    monkeypatch.delenv("NOPE_UNSET", raising=False)
+    llm = {"store": "sqlite", "uri": str(tmp_path / "g.db"), "llm_provider": "openai", "llm_model": "gpt-4o-mini"}
+    run(SelfGraph.from_env(**llm, llm_api_key="sk-fake-flag").close())
+    flags = ["--store", "sqlite", "--uri", llm["uri"], "--llm-provider", "openai", "--llm-model", "gpt-4o-mini"]
+    assert main([*flags, "--llm-api-key", "sk-fake-flag", "entity", "list"]) == 0
+    assert main([*flags, "entity", "list"]) == 1
+    assert "NOPE_UNSET, named by --llm-api-key-env (or SELFGRAPH_LLM_API_KEY_ENV)" in capsys.readouterr().err
+
+
 def test_settings_repr_masks_secrets(monkeypatch):
     monkeypatch.setenv("SELFGRAPH_LLM_API_KEY", "sk-fake-key-0000")
     s = settings_from_env(store="neo4j", uri="bolt://neo4j:fake-pass-1@localhost:7687", auth=("neo4j", "fake-pass-2"))
