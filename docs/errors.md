@@ -722,6 +722,18 @@ the failure. Sync again once the cause is fixed.
 
 The source gets the status `failed`, and the sources after it still run.
 
+#### `folder_conflict`
+
+`remove_missing` retired nothing, because the folder's sources were synced from
+another directory with the same name that still exists, and two folders with the
+same name share their source ids. Sync one of them into its own namespace, or
+rename it. If you copied the folder rather than moved it, delete or rename the
+old copy first.
+
+The message names the folder, the directory its sources were synced from, and
+the directory this sync read. Only `insert.sync` calls that pass `path`, such as
+[`selfgraph sync`](cli.md#sync) and the MCP `sync_folder` tool, check this.
+
 #### `grammar_missing`
 
 `code.index` parsed no file, because no grammar is installed for the languages of

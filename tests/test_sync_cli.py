@@ -317,3 +317,22 @@ def test_cli_sync_retires_a_file_deleted_after_its_folder_moved(capsys, tmp_path
         ("notes/b.md", "removed"),
     ]
     assert {r.from_entity for r in run(g.relations.list()).items if r.is_current} == {"thing:ann-lee"}
+
+
+def test_cli_sync_remove_missing_keeps_the_notes_of_another_folder_with_the_same_name(capsys, tmp_path):
+    for folder, name in ((tmp_path / "notes", "a.md"), (tmp_path / "other" / "notes", "z.md")):
+        folder.mkdir(parents=True)
+        (folder / name).write_text("Ann Lee works at Acme Corp." if name == "a.md" else "Zed Ray works at Globex Inc.")
+    g = fresh_graph("sync-cli-same-name", extraction="regex")
+    cli(g, ["sync", str(tmp_path / "notes")], capsys)
+    out = cli(g, ["sync", str(tmp_path / "other" / "notes"), "--remove-missing"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("notes/z.md", "added")]
+    first, second = os.path.realpath(tmp_path / "notes"), os.path.realpath(tmp_path / "other" / "notes")
+    assert [(w["code"], w["message"]) for w in out["warnings"] if w["code"] == "folder_conflict"] == [
+        (
+            "folder_conflict",
+            f"remove_missing retired nothing: folder 'notes' was synced from {first}, which still exists, "
+            f"not from {second}",
+        )
+    ]
+    assert {r.from_entity for r in run(g.relations.list()).items if r.is_current} == {"thing:ann-lee", "thing:zed-ray"}

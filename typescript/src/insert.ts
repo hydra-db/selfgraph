@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+
 import type { GraphAccess } from "./access.js";
 import { type Chunking, requireChunking } from "./chunking.js";
 import { judgeContradictions } from "./contradiction.js";
@@ -145,6 +147,8 @@ const TEXT_KEYS = keysOf<InsertTextOptions>({
 export interface SyncOptions {
   remove_missing?: boolean;
   folder?: string | null;
+  /** The directory the sources were read from, stored on each source to tell two folders apart. */
+  path?: string | null;
   instructions?: ExtractionInstructions | null;
   prompts?: ExtractionPrompts | null;
   schema?: Schema | ParsedSchema | null;
@@ -161,6 +165,7 @@ export interface SyncOptions {
 const SYNC_KEYS = keysOf<SyncOptions>({
   remove_missing: true,
   folder: true,
+  path: true,
   instructions: true,
   prompts: true,
   schema: true,
@@ -171,6 +176,33 @@ const SYNC_KEYS = keysOf<SyncOptions>({
   force: true,
   redact: true,
 });
+
+/**
+ * Find another directory, still on disk, that an earlier sync of the folder read a source from.
+ *
+ * @param path (string | null): the directory this sync reads, or null to look for none.
+ * @param stored ((string | null)[]): the directories stored on the sources remove_missing would retire.
+ * @return (string | null): the first such directory in sorted order, or null.
+ */
+function elsewhere(path: string | null, stored: (string | null)[]): string | null {
+  if (path === null) return null;
+  const others = [...new Set(stored)].filter((p): p is string => p !== null && p !== path).sort(comparePy);
+  return others.find(isDirectory) ?? null;
+}
+
+/**
+ * Tell whether a path leads to a directory, as Python's os.path.isdir does.
+ *
+ * @param path (string): the path.
+ * @return (boolean): true when it is a directory, false when it is not or cannot be read.
+ */
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Digest the extraction settings that decide what a source yields, so a change to them reads as a change.
@@ -754,10 +786,12 @@ export class Insert {
    * longer yields is retired. An empty text, or one of only whitespace, retires its source as replace_source would
    * retire it (invalidated_at set, nothing deleted). With remove_missing, every other source an earlier sync with the
    * same folder wrote is retired the same way. A source that throws is reported as failed with a source_failed
-   * warning, the rest still run, and remove_missing then retires nothing.
+   * warning, the rest still run, and remove_missing then retires nothing. With a path, remove_missing also retires
+   * nothing, with a folder_conflict warning, while a source it would retire was synced from another directory that
+   * still exists.
    *
    * @param sources (Record<string, string | null>): each source id with its full text, empty to retire it; null leaves that source as it is.
-   * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), force to extract every given source again, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
+   * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), the path of the directory the sources were read from, force to extract every given source again, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
    * @return (SyncResult): each source's status with its insert result or source diff, and every warning.
    */
   async sync(sources: Record<string, string | null>, options: SyncOptions = {}): Promise<SyncResult> {
@@ -781,9 +815,16 @@ export class Insert {
     if (!isPlainObject(sources)) {
       throw new ValidationError(`sources must be a mapping of source id to text, got ${typeName(sources)}`);
     }
-    const { remove_missing: removeMissing = false, folder = null, force = false, ...textOptions } = options;
+    const {
+      remove_missing: removeMissing = false,
+      folder = null,
+      path = null,
+      force = false,
+      ...textOptions
+    } = options;
     requireBool("remove_missing", removeMissing);
     if (folder !== null) requireStr("folder", folder);
+    if (path !== null) requireStr("path", path);
     requireBool("force", force);
     const chunking = textOptions.chunking ?? "tokens";
     requireChunking(chunking);
@@ -856,13 +897,21 @@ export class Insert {
     }
     const key = folder ?? "";
     for (const source of synced.filter((s) => s.status !== "removed")) {
-      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, source.source_id, key));
+      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, source.source_id, key, path));
     }
     if (removeMissing && !synced.some((s) => s.status === "failed")) {
-      for (const sourceId of await this.graph.read((store, ns) => ops.sourceIds(store, ns, key))) {
-        if (!Object.hasOwn(sources, sourceId)) {
-          await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction);
-        }
+      const stored = await this.graph.read((store, ns) => ops.syncedSources(store, ns, key));
+      const missing = [...stored.keys()].filter((sourceId) => !Object.hasOwn(sources, sourceId));
+      const other = elsewhere(
+        path,
+        missing.map((sourceId) => stored.get(sourceId) ?? null),
+      );
+      if (other !== null) {
+        const message = `remove_missing retired nothing: folder ${pyRepr(key)} was synced from ${other}, which still exists, not from ${path}`;
+        warnings.push(insertWarning("folder_conflict", message));
+      }
+      for (const sourceId of other === null ? missing : []) {
+        await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction);
       }
     }
     return { sources: synced.sort((a, b) => comparePy(a.source_id, b.source_id)), warnings };

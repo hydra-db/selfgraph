@@ -178,6 +178,13 @@ Each source gets one status:
   another folder, stay as they are. Leaving `folder` out is a folder of its own.
   [`selfgraph sync`](cli.md#sync) passes the folder's name, which also starts
   each source id.
+- `path` names the directory the sources were read from, and each sync stores
+  it on the sources it names. With `remove_missing`, a sync that passes `path`
+  retires nothing while a source it would retire was synced from another
+  directory that still exists, and adds a
+  [`folder_conflict`](errors.md#folder_conflict) warning. A directory that is
+  gone counts as moved, so its sources are retired as usual.
+  [`selfgraph sync`](cli.md#sync) passes the folder's real path.
 - A `None` (`null` in TypeScript) text leaves its source as it is: it is not
   extracted, and `remove_missing` does not retire it.
 - A version is incomplete when a chunk's extraction call failed or an item

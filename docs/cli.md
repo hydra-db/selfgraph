@@ -333,8 +333,12 @@ same name wrote, so it still retires a note deleted after `DIR` was moved.
 Sources written by `insert text`, `insert facts`, `code index`, or a sync of a
 folder with another name stay as they are. Two folders with the same name are one
 folder to the graph, as with [`code index`](code.md) roots: rename one or sync it
-into its own namespace. Renaming `DIR` gives its files new source ids; sync an
-empty folder with the old name with `--remove-missing` to retire the old ones.
+into its own namespace. While the folder a source was last synced from still
+exists, `--remove-missing` from another folder with the same name retires
+nothing and warns [`folder_conflict`](errors.md#folder_conflict), so syncing
+`other/notes` never retires the notes of `notes`. Renaming `DIR` gives its files
+new source ids; sync an empty folder with the old name with `--remove-missing` to
+retire the old ones.
 
 The MCP [`sync_folder`](mcp.md#syncing-a-folder) tool runs the same sync without
 `--watch`, on a directory inside the server's working directory.
@@ -617,7 +621,7 @@ methods (`runCypher`) and options in a trailing object
 | `retrieve(..., numbered=True)`, `check_citations(answer, result)` | `retrieve --numbered`, `check-citations ANSWER_FILE --evidence FILE` | `retrieve` `numbered`, `check_citations` `answer` |
 | `namespaces()`, `SelfGraph(namespace=)` | `namespaces`, `--namespace` | `list_namespaces`, `use_namespace` |
 | `insert.text(..., schema=, schema_mode=, instructions=, prompts=)` | global `--schema`, `--schema-mode`, `--instructions`, `--prompts` | `insert_text` same names, per call |
-| `insert.sync(sources, remove_missing=, folder=, chunking=, force=)` | `sync DIR --remove-missing --chunking --force --full-result` (reads the files, `DIR` is the folder) | `sync_folder` `directory`, `[remove_missing]`, `[chunking]`, `[force]`, `[full_result]` (reads the files, `directory` is the folder) |
+| `insert.sync(sources, remove_missing=, folder=, path=, chunking=, force=)` | `sync DIR --remove-missing --chunking --force --full-result` (reads the files, `DIR` is the folder) | `sync_folder` `directory`, `[remove_missing]`, `[chunking]`, `[force]`, `[full_result]` (reads the files, `directory` is the folder) |
 | `insert.text(..., chunking=)` | `insert text --chunking` | `insert_text` `chunking` |
 | `preferences.create(subject_entity, key, value_entity)` | `preference create SUBJECT KEY VALUE` | `create_preference` `subject_entity`, `key`, `value_entity` |
 | `about_entity=` | `preference create --about` | `about_entity` |

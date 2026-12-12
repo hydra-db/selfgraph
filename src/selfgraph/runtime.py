@@ -1546,7 +1546,7 @@ async def sync_files(
         if reason is not None:
             message = f"{prefix}{path} was skipped: {reason}"
             skipped.append(InsertWarning(code="source_skipped", message=message, source_id=prefix + path))
-    result = await graph.insert.sync(sources, folder=name or real, **options)
+    result = await graph.insert.sync(sources, folder=name or real, path=real, **options)
     result.warnings[:0] = skipped
     return result
 
