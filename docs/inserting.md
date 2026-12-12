@@ -217,6 +217,11 @@ Each source gets one status:
   instructions and schema catalog filled in. Changing any of them, such as
   moving from `regex` to an LLM, makes the next sync extract an unchanged text
   again as `updated`, and what the new extraction no longer yields is retired.
+  The sync then adds one
+  [`extraction_settings_changed`](errors.md#extraction_settings_changed)
+  warning. Hosts that sync one graph with different settings, such as Python
+  with a spaCy model and TypeScript, undo each other on every sync, so pin
+  `extraction` on each.
   A version written by `insert.facts`, or by `insert.text` with `facts`, has no
   fingerprint, so the next sync extracts it.
 - A client of your own has no model id, and a custom `extractor` counts as

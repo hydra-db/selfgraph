@@ -313,6 +313,48 @@ def test_a_changed_extraction_extracts_an_unchanged_text_again():
     assert statuses(guided) == {"a.md": "updated"} and len(llm.calls) == 2 * calls
 
 
+class DownExtractor:
+    async def extract(self, document):
+        """Fail like a provider that is down.
+
+        @param document (ParsedDocument): the text.
+        @return (Extraction): never returns.
+        """
+        raise RuntimeError("provider down")
+
+
+def test_hosts_with_different_extraction_settings_warn_once_per_sync():
+    g = fresh_graph("sync-settings-changed", extraction="regex")
+    sources = {"a.md": "ann KNOWS bob", "b.md": "cid LIKES tea"}
+    run(g.insert.sync(sources))
+    down = new_graph(store=g.store, namespace=g.namespace, extractor=DownExtractor())
+    failed = run(down.insert.sync(sources))
+    assert statuses(failed) == {"a.md": "failed", "b.md": "failed"}
+    assert not [w for w in failed.warnings if w.code == "extraction_settings_changed"]
+    custom = new_graph(store=g.store, namespace=g.namespace, extractor=CountingExtractor())
+    first = run(custom.insert.sync({**sources, "c.md": "dan KNOWS eve"}))
+    assert statuses(first) == {"a.md": "updated", "b.md": "updated", "c.md": "added"}
+    assert [(w.code, w.source_id, w.message) for w in first.warnings if w.code == "extraction_settings_changed"] == [
+        (
+            "extraction_settings_changed",
+            None,
+            "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' "
+            "and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract "
+            "it all again on every sync",
+        )
+    ]
+    assert not [w for w in run(custom.insert.sync(sources)).warnings if w.code == "extraction_settings_changed"]
+    assert not [w for w in run(g.insert.sync(sources, force=True)).warnings if w.code == "extraction_settings_changed"]
+    upgraded = new_graph(store=g.store, namespace=g.namespace, llm=extracting_llm([("Person", "Ann")], []))
+    run(upgraded.insert.sync({"a.md": "ann KNOWS bob"}))
+    back = run(custom.insert.sync(sources))
+    assert [w.message for w in back.warnings if w.code == "extraction_settings_changed"] == [
+        "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other "
+        "chunking or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different "
+        "extraction settings extract it all again on every sync"
+    ]
+
+
 def test_force_extracts_again_and_retires_what_the_text_no_longer_yields():
     counter = CountingExtractor()
     g = fresh_graph("sync-force", extractor=counter)

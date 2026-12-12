@@ -384,6 +384,43 @@ function suite(spec: StoreSpec): void {
     expect(llm.calls).toBe(2 * calls);
   });
 
+  it("warns once per sync when hosts sync with different extraction settings", async () => {
+    const g = open({ extraction: "regex" });
+    const sources = { "a.md": "ann KNOWS bob", "b.md": "cid LIKES tea" };
+    await g.insert.sync(sources);
+    const custom = new SelfGraph(g.store, { namespace: g.namespace, extractor: countingExtractor() });
+    const settingsChanged = (result: SyncResult) =>
+      result.warnings.filter((w) => w.code === "extraction_settings_changed");
+    const down = new SelfGraph(g.store, {
+      namespace: g.namespace,
+      extractor: {
+        extract: async () => {
+          throw new Error("provider down");
+        },
+      },
+    });
+    const failed = await down.insert.sync(sources);
+    expect(statuses(failed)).toEqual({ "a.md": "failed", "b.md": "failed" });
+    expect(settingsChanged(failed)).toEqual([]);
+    const first = await custom.insert.sync({ ...sources, "c.md": "dan KNOWS eve" });
+    expect(statuses(first)).toEqual({ "a.md": "updated", "b.md": "updated", "c.md": "added" });
+    expect(settingsChanged(first).map((w) => [w.code, w.source_id ?? null, w.message])).toEqual([
+      [
+        "extraction_settings_changed",
+        null,
+        "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract it all again on every sync",
+      ],
+    ]);
+    expect(settingsChanged(await custom.insert.sync(sources))).toEqual([]);
+    expect(settingsChanged(await g.insert.sync(sources, { force: true }))).toEqual([]);
+    const upgraded = new SelfGraph(g.store, { namespace: g.namespace, llm: extractingLlm() });
+    await upgraded.insert.sync({ "a.md": "ann KNOWS bob" });
+    const back = await custom.insert.sync(sources);
+    expect(settingsChanged(back).map((w) => w.message)).toEqual([
+      "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other chunking or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract it all again on every sync",
+    ]);
+  });
+
   it("extracts again with force and retires what the text no longer yields", async () => {
     const counter = countingExtractor();
     const g = open({ extractor: counter });
