@@ -645,14 +645,14 @@ _WRITE_ERRORS = {
 
 
 async def _export_facts(graph, args):
-    """Export the namespace as insert facts JSON, printed or written to the file argument.
+    """Export the namespace as insert facts JSON, printed for no file or '-', else written to the file.
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed command, with file or None.
     @return (Any): the facts without a file, else the file and the count of each list.
     """
     facts = await graph.export_facts()
-    if args.file is None:
+    if args.file in (None, "-"):
         return facts
     try:
         Path(args.file).write_text(f"{dumps(facts)}\n", encoding="utf-8")
@@ -663,7 +663,7 @@ async def _export_facts(graph, args):
 
 
 async def _export_snapshot(graph, args):
-    """Export every stored row of the namespace as snapshot JSONL, printed or written to the file argument.
+    """Export every stored row of the namespace as snapshot JSONL, printed for no file or '-', else written to the file.
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed command, with file or None.
@@ -671,7 +671,7 @@ async def _export_snapshot(graph, args):
     """
     rows = await graph.export_snapshot()
     text = "\n".join(json.dumps(row, sort_keys=True, ensure_ascii=False) for row in rows)
-    if args.file is None:
+    if args.file in (None, "-"):
         return _Text(text)
     try:
         Path(args.file).write_text(f"{text}\n", encoding="utf-8")
@@ -1380,11 +1380,14 @@ def build_parser() -> argparse.ArgumentParser:
         "an earlier export wrote that this one does not",
     )
     eo.set_defaults(func=_export_obsidian)
-    ef = ex.add_parser("facts", help="write the namespace's current state as insert facts JSON to FILE, or stdout")
+    ef = ex.add_parser(
+        "facts", help="write the namespace's current state as insert facts JSON to FILE, or '-' or none for stdout"
+    )
     ef.add_argument("file", nargs="?")
     ef.set_defaults(func=_export_facts)
     es = ex.add_parser(
-        "snapshot", help="write every stored row of the namespace, history included, as JSONL to FILE, or stdout"
+        "snapshot",
+        help="write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
     )
     es.add_argument("file", nargs="?")
     es.set_defaults(func=_export_snapshot)

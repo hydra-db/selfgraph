@@ -16,7 +16,7 @@ from selfgraph._serde import (
     L_TOMBSTONE,
     LABELS,
 )
-from selfgraph.cli import main
+from selfgraph.cli import build_parser, dispatch, main
 from selfgraph.runtime import to_jsonable
 
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
@@ -124,6 +124,15 @@ def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_pa
     back = _graph()
     assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 7}
     assert run(back.export_snapshot())[1:] == rows[1:]
+
+
+def test_cli_exports_snapshot_and_facts_to_stdout_for_a_dash(capsys, monkeypatch, tmp_path):
+    g, _ = _filled()
+    monkeypatch.chdir(tmp_path)
+    run(dispatch(g, build_parser().parse_args(["export", "snapshot", "-"])))
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == run(g.export_snapshot())
+    assert cli(g, ["export", "facts", "-"], capsys) == to_jsonable(run(g.export_facts()))
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_import_snapshot_refuses_a_cut_off_snapshot_before_writing():

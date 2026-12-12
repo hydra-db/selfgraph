@@ -2004,11 +2004,11 @@ export function buildParser(): Command<[], GlobalOptions> {
     .action((directory: string, o, cmd) => emit(cmd, (g) => exportObsidian(g, directory, o.force === true)));
   exporter
     .command("facts [file]")
-    .description("write the namespace's current state as insert facts JSON to FILE, or stdout")
+    .description("write the namespace's current state as insert facts JSON to FILE, or '-' or none for stdout")
     .action((file: string | undefined, _o, cmd) =>
       emit(cmd, async (g) => {
         const facts = await g.exportFacts();
-        if (file === undefined) return facts;
+        if (file === undefined || file === "-") return facts;
         try {
           writeFileSync(file, `${dumps(facts)}\n`, "utf8");
         } catch (exc) {
@@ -2019,12 +2019,14 @@ export function buildParser(): Command<[], GlobalOptions> {
     );
   exporter
     .command("snapshot [file]")
-    .description("write every stored row of the namespace, history included, as JSONL to FILE, or stdout")
+    .description(
+      "write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
+    )
     .action((file: string | undefined, _o, cmd) =>
       emit(cmd, async (g) => {
         const rows = await g.exportSnapshot();
         const text = rows.map((row) => pyJsonDumps(row, { sortKeys: true, ensureAscii: false })).join("\n");
-        if (file === undefined) return new Text(text);
+        if (file === undefined || file === "-") return new Text(text);
         try {
           writeFileSync(file, `${text}\n`, "utf8");
         } catch (exc) {
