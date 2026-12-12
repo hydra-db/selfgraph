@@ -92,6 +92,20 @@ export function roundFloats(value: unknown): unknown {
   return value;
 }
 
+const MASKED: Record<string, string> = {
+  created_at: "<ts>",
+  updated_at: "<ts>",
+  invalidated_known_at: "<ts>",
+  reverted_at: "<ts>",
+  deleted_at: "<ts>",
+  since: "<ts>",
+  until: "<ts>",
+  ns: "<ns>",
+  sync_folder: "<folder>",
+  sync_path: "<path>",
+  message: "<message>",
+};
+
 /** Mask what legitimately differs between two runs: wall-clock timestamps, the namespace, and timestamp-hashed source version ids. */
 export function mask(value: unknown): unknown {
   if (typeof value === "string") return value.replace(/sv:[0-9a-f]{24}/g, "sv:<sv>");
@@ -101,15 +115,7 @@ export function mask(value: unknown): unknown {
       Object.entries(value).map(([k, v]) => {
         if (k === "invalidated_at" && String((value as Record<string, unknown>).invalidated_by).startsWith("sv:"))
           return [k, "<ts>"];
-        if (
-          ["created_at", "updated_at", "invalidated_known_at", "reverted_at", "deleted_at", "since", "until"].includes(
-            k,
-          )
-        )
-          return [k, "<ts>"];
-        if (k === "ns") return [k, "<ns>"];
-        if (k === "sync_folder") return [k, "<folder>"];
-        if (k === "message") return [k, "<message>"];
+        if (Object.hasOwn(MASKED, k)) return [k, MASKED[k]];
         if (k === "evidence_json" && typeof v === "string") return [k, mask(v)];
         if (k === "history_json" && typeof v === "string") return [k, mask(JSON.parse(v))];
         return [mask(k) as string, mask(v)];

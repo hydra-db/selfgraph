@@ -686,7 +686,9 @@ command's flags except `--watch`: `globs` for `--glob`, and `remove_missing`,
   as `notes/a.md`, as with the CLI.
 - `remove_missing` retires only the sources an earlier sync of a directory with
   the same name wrote for files no longer on disk, whatever `globs` matches, and
-  nothing when a subdirectory could not be read, so the tool is marked idempotent and not destructive, like
+  nothing when a subdirectory could not be read or when that name was last
+  synced from another directory that still exists (a `folder_conflict` warning),
+  so the tool is marked idempotent and not destructive, like
   `index_code`: nothing is deleted and syncing a file again adds it back.
 
 ## Embedding

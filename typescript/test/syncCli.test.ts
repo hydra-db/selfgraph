@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeAll, expect, it, vi } from "vitest";
@@ -389,4 +389,21 @@ it("retires a file deleted after its folder moved", () => {
   ]);
   const listed = cli([...ns, "relation", "list"]).out as { items: Array<{ from_entity: string }> };
   expect(listed.items.map((r) => r.from_entity)).toEqual(["thing:ann-lee"]);
+});
+
+it("keeps the notes of another folder with the same name when removing missing files", () => {
+  const ns = ["--namespace", "cli_sync_same_name"];
+  const [first, second] = [join(dir, "same", "notes"), join(dir, "same", "other", "notes")];
+  mkdirSync(first, { recursive: true });
+  mkdirSync(second, { recursive: true });
+  writeFileSync(join(first, "a.md"), "Ann Lee works at Acme Corp.");
+  writeFileSync(join(second, "z.md"), "Zed Ray works at Globex Inc.");
+  cli([...ns, "sync", first]);
+  const out = cli([...ns, "sync", second, "--remove-missing"]).out as SyncResult;
+  expect(out.sources.map((s) => [s.source_id, s.status])).toEqual([["notes/z.md", "added"]]);
+  expect(out.warnings.filter((w) => w.code === "folder_conflict").map((w) => w.message)).toEqual([
+    `remove_missing retired nothing: folder 'notes' was synced from ${realpathSync(first)}, which still exists, not from ${realpathSync(second)}`,
+  ]);
+  const listed = cli([...ns, "relation", "list"]).out as { items: Array<{ from_entity: string }> };
+  expect(listed.items.map((r) => r.from_entity).sort()).toEqual(["thing:ann-lee", "thing:zed-ray"]);
 });

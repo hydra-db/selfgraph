@@ -477,7 +477,7 @@ export async function syncFiles(
       });
     }
   }
-  const result = await graph.insert.sync(sources, { ...options, ...removeMissing, folder: name || real });
+  const result = await graph.insert.sync(sources, { ...options, ...removeMissing, folder: name || real, path: real });
   result.warnings.unshift(...skipped);
   return result;
 }

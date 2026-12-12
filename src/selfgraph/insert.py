@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+import os
+from collections.abc import Iterable, Mapping
 from datetime import date
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -294,6 +295,7 @@ class Insert:
         *,
         remove_missing: bool = False,
         folder: str | None = None,
+        path: str | None = None,
         instructions: ExtractionInstructions | Mapping[str, Any] | None = None,
         prompts: ExtractionPrompts | Mapping[str, Any] | None = None,
         schema: Schema | Mapping[str, Any] | None = None,
@@ -314,12 +316,15 @@ class Insert:
         longer yields is retired. An empty text, or one of only whitespace, retires its source as replace_source would
         retire it (invalidated_at set, nothing deleted). With remove_missing, every other source an earlier sync with
         the same folder wrote is retired the same way. A source that raises is reported as failed with a
-        source_failed warning, the rest still run, and remove_missing then retires nothing.
+        source_failed warning, the rest still run, and remove_missing then retires nothing. With a path, remove_missing
+        also retires nothing, with a folder_conflict warning, while a source it would retire was synced from another
+        directory that still exists.
 
         Args:
             sources: each source id with its full text, empty to retire it; None leaves that source as it is.
             remove_missing: retire the sources an earlier sync with the same folder wrote that sources does not name.
             folder: the folder the sources come from, which scopes remove_missing; None is a folder of its own.
+            path: the directory the sources were read from, stored on each source to tell two folders apart.
             instructions: Domain guidance for extraction, defaulting to the graph's guidance.
             prompts: Extraction template overrides, defaulting to the graph's templates.
             schema: The schema for this call, defaulting to the graph's schema.
@@ -339,6 +344,7 @@ class Insert:
             [
                 "remove_missing",
                 "folder",
+                "path",
                 "instructions",
                 "prompts",
                 "schema",
@@ -355,6 +361,8 @@ class Insert:
         _require_bool("remove_missing", remove_missing)
         if folder is not None:
             _require_str("folder", folder)
+        if path is not None:
+            _require_str("path", path)
         _require_bool("force", force)
         require_chunking(chunking)
         rules = self._rules(redact)
@@ -419,11 +427,19 @@ class Insert:
             warnings.extend(result.warnings)
         key = folder or ""
         for source in [s for s in synced if s.status != "removed"]:
-            await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_id=source.source_id, folder=key))
+            await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_id=source.source_id, folder=key, path=path))
         if remove_missing and not any(s.status == "failed" for s in synced):
-            for source_id in await _ops.source_ids(await self._c._reader(), ns, key):
-                if source_id not in sources:
-                    await self._remove(source_id, synced, warnings, active, contradiction)
+            stored = await _ops.synced_sources(await self._c._reader(), ns, key)
+            missing = [source_id for source_id in stored if source_id not in sources]
+            other = _elsewhere(path, (stored[source_id] for source_id in missing))
+            if other is not None:
+                message = (
+                    f"remove_missing retired nothing: folder {key!r} was synced from {other}, which still exists, "
+                    f"not from {path}"
+                )
+                warnings.append(InsertWarning(code="folder_conflict", message=message))
+            for source_id in missing if other is None else ():
+                await self._remove(source_id, synced, warnings, active, contradiction)
         return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
 
     async def _remove(
@@ -540,6 +556,18 @@ def _fingerprint(extractor: Any, tier: str, chunking: Chunking) -> str:
     if isinstance(extractor, LLMExtractor):
         settings["passes"] = extractor.settings()
     return content_hash(json.dumps(settings, sort_keys=True).encode("utf-8"))
+
+
+def _elsewhere(path: str | None, stored: Iterable[str | None]) -> str | None:
+    """Find another directory, still on disk, that an earlier sync of the folder read a source from.
+
+    @param path (str | None): the directory this sync reads, or None to look for none.
+    @param stored (Iterable[str | None]): the directories stored on the sources remove_missing would retire.
+    @return (str | None): the first such directory in sorted order, or None.
+    """
+    if path is None:
+        return None
+    return next((p for p in sorted({p for p in stored if p is not None and p != path}) if os.path.isdir(p)), None)
 
 
 def _masked(facts: Extraction, rules: Redactor | None) -> tuple[Extraction, int, int]:
