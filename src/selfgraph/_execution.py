@@ -12,6 +12,8 @@ _WRITE_WARNINGS: ContextVar[list[InsertWarning] | None] = ContextVar("selfgraph_
 
 _ACTIVE: ContextVar[dict[int, list[bool]] | None] = ContextVar("selfgraph_execution", default=None)
 
+_WRITING: ContextVar[frozenset[int]] = ContextVar("selfgraph_writing", default=frozenset())
+
 
 _Method = TypeVar("_Method", bound=Callable[..., Awaitable[Any]])
 

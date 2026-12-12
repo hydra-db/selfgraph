@@ -236,7 +236,7 @@ class Code:
         if not isinstance(roots, Sequence):
             raise ValidationError(f"roots must be a path or a list of paths, got {type_name(roots)}")
         paths = [os.fspath(r) if isinstance(r, os.PathLike) else r for r in roots]
-        async with prepared_roots(paths, ref) as (paths, remote):
+        async with self._c._writing(), prepared_roots(paths, ref) as (paths, remote):
             return await self._index(
                 paths, languages=languages, ignore=ignore, limits=limits, remove_missing=remove_missing, remote=remote
             )
@@ -371,34 +371,43 @@ class Code:
         if limit < 1:
             raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
         pull = read_pull_request(pull_request)
-        await self._c._ensure_ready()
-        folders = list(zip(real, prefixes, strict=True))
-        with ExitStack() as stack:
-            config = await asyncio.to_thread(stack.enter_context, user_config())
-            read = partial(read_commits, revisions=revisions, limit=limit, config=config)
-            commits = merge_commits(
-                [await asyncio.to_thread(read, *f) for f in zip(real, names, prefixes, strict=True)]
+        async with self._c._writing():
+            await self._c._ensure_ready()
+            folders = list(zip(real, prefixes, strict=True))
+            with ExitStack() as stack:
+                config = await asyncio.to_thread(stack.enter_context, user_config())
+                read = partial(read_commits, revisions=revisions, limit=limit, config=config)
+                commits = merge_commits(
+                    [await asyncio.to_thread(read, *f) for f in zip(real, names, prefixes, strict=True)]
+                )
+                targets = await commit_targets(self._c, folders, commits, config)
+            texts = {f"commit:{c.sha}": self._masked(c.text) for c in commits}
+            if pull is not None:
+                text = pull["title"] + (f"\n\n{pull['body']}" if pull["body"] else "")
+                texts[f"pullrequest:{pull['number']}"] = self._masked(text)
+            reader = await self._c._reader()
+            stored = await _ops._nodes_by_id(
+                reader, self._c.namespace, L_ENTITY, [canonical_entity_id(s) for s in texts]
             )
-            targets = await commit_targets(self._c, folders, commits, config)
-        texts = {f"commit:{c.sha}": self._masked(c.text) for c in commits}
-        if pull is not None:
-            text = pull["title"] + (f"\n\n{pull['body']}" if pull["body"] else "")
-            texts[f"pullrequest:{pull['number']}"] = self._masked(text)
-        reader = await self._c._reader()
-        stored = await _ops._nodes_by_id(reader, self._c.namespace, L_ENTITY, [canonical_entity_id(s) for s in texts])
-        state = stored, await _current_versions(reader, self._c.namespace, list(texts))
-        synced: list[SyncedSource] = []
-        warnings: list[InsertWarning] = []
-        for commit in reversed(commits):
-            sid = f"commit:{commit.sha}"
-            facts = commit_facts(commit, texts[sid][0], targets[commit.sha])
-            meta: dict[str, Any] = {"author": commit.author, "parents": commit.parents, "files": sorted(commit.blobs)}
-            synced.append(await self._source(sid, texts[sid], facts, meta, commit.time, state, warnings))
-        if pull is not None:
-            sid = f"pullrequest:{pull['number']}"
-            facts = pull_request_facts(pull, texts[sid][0], commits)
-            synced.append(await self._source(sid, texts[sid], facts, {"number": pull["number"]}, None, state, warnings))
-        return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
+            state = stored, await _current_versions(reader, self._c.namespace, list(texts))
+            synced: list[SyncedSource] = []
+            warnings: list[InsertWarning] = []
+            for commit in reversed(commits):
+                sid = f"commit:{commit.sha}"
+                facts = commit_facts(commit, texts[sid][0], targets[commit.sha])
+                meta: dict[str, Any] = {
+                    "author": commit.author,
+                    "parents": commit.parents,
+                    "files": sorted(commit.blobs),
+                }
+                synced.append(await self._source(sid, texts[sid], facts, meta, commit.time, state, warnings))
+            if pull is not None:
+                sid = f"pullrequest:{pull['number']}"
+                facts = pull_request_facts(pull, texts[sid][0], commits)
+                synced.append(
+                    await self._source(sid, texts[sid], facts, {"number": pull["number"]}, None, state, warnings)
+                )
+            return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
 
     def _masked(self, text: str) -> tuple[str, int, int]:
         """Mask a commit or pull request text with the graph's redactor, as insert.text does.

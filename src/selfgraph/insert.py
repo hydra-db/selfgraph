@@ -125,22 +125,23 @@ class Insert:
             ],
         )
         rules = self._rules(redact)
-        return await self._text(
-            text,
-            source_id=source_id,
-            event_time=event_time,
-            metadata=metadata,
-            instructions=instructions,
-            prompts=prompts,
-            schema=schema,
-            schema_mode=schema_mode,
-            resolver=resolver,
-            contradiction=contradiction,
-            replace_source=replace_source,
-            chunking=chunking,
-            facts=facts,
-            rules=rules,
-        )
+        async with self._c._writing():
+            return await self._text(
+                text,
+                source_id=source_id,
+                event_time=event_time,
+                metadata=metadata,
+                instructions=instructions,
+                prompts=prompts,
+                schema=schema,
+                schema_mode=schema_mode,
+                resolver=resolver,
+                contradiction=contradiction,
+                replace_source=replace_source,
+                chunking=chunking,
+                facts=facts,
+                rules=rules,
+            )
 
     def _rules(self, redact: Redact | None) -> Redactor | None:
         """Resolve a call's redact option against the graph's.
@@ -378,79 +379,82 @@ class Insert:
         extractor = self._c._build_extractor(instructions, prompts, schema=active, chunking=chunking)
         tier = self._tier(extractor)
         fingerprint = _fingerprint(extractor, tier, chunking)
-        ns = self._c.namespace
-        synced: list[SyncedSource] = []
-        warnings: list[InsertWarning] = []
-        changed: list[str] = []
-        given = sorted(
-            (source_id, normalize_source_text(text)) for source_id, text in sources.items() if text is not None
-        )
-        for position, (source_id, text) in enumerate(given, 1):
-            if not text.strip():
-                await self._remove(source_id, synced, warnings, active, contradiction)
-                continue
-            masked = text if rules is None else rules.mask(text)[0]
-            version = source_version_id(source_id, content_hash(masked.encode("utf-8")))
-            reader = await self._c._reader()
-            current = await _ops.current_versions(reader, ns, source_id)
-            stored = await reader.get_node(ns, L_SOURCE_VERSION, version) or {}
-            same = current == [version]
-            fresh = not stored.get("incomplete") and stored.get("extraction_fingerprint") == fingerprint
-            if same and fresh and not force:
-                synced.append(SyncedSource(source_id=source_id, status="unchanged", source_version=version))
-                continue
-            _log.info("syncing %s (%d/%d)", source_id, position, len(given))
-            try:
-                result = await self._text(
-                    text,
-                    source_id=source_id,
-                    instructions=instructions,
-                    prompts=prompts,
-                    schema=schema,
-                    schema_mode=schema_mode,
-                    resolver=resolver,
-                    contradiction=contradiction,
-                    replace_source=True,
-                    chunking=chunking,
-                    restated=same,
-                    rules=rules,
-                )
-            except Exception as exc:  # noqa: BLE001
-                synced.append(SyncedSource(source_id=source_id, status="failed"))
-                message = f"{source_id} failed: {summarize_error(exc)}"
-                warnings.append(InsertWarning(code="source_failed", message=message, source_id=source_id))
-                continue
-            status = "updated" if current else "added"
-            synced.append(
-                SyncedSource(
-                    source_id=source_id,
-                    status=status,
-                    source_version=result.source_version,
-                    source_diff=result.source_diff,
-                    result=result,
-                )
+        async with self._c._writing():
+            ns = self._c.namespace
+            synced: list[SyncedSource] = []
+            warnings: list[InsertWarning] = []
+            changed: list[str] = []
+            given = sorted(
+                (source_id, normalize_source_text(text)) for source_id, text in sources.items() if text is not None
             )
-            warnings.extend(result.warnings)
-            if same and not force and not stored.get("incomplete") and stored.get("extraction_fingerprint"):
-                changed.append(stored["extraction_fingerprint"])
-        if changed:
-            warnings.append(_settings_changed(changed, tier, chunking))
-        key = folder or ""
-        for source in [s for s in synced if s.status != "removed"]:
-            await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_id=source.source_id, folder=key, path=path))
-        if remove_missing and not any(s.status == "failed" for s in synced):
-            stored = await _ops.synced_sources(await self._c._reader(), ns, key)
-            missing = [source_id for source_id in stored if source_id not in sources]
-            other = _elsewhere(path, (stored[source_id] for source_id in missing))
-            if other is not None:
-                message = (
-                    f"remove_missing retired nothing: folder {key!r} was synced from {other}, which still exists, "
-                    f"not from {path}"
+            for position, (source_id, text) in enumerate(given, 1):
+                if not text.strip():
+                    await self._remove(source_id, synced, warnings, active, contradiction)
+                    continue
+                masked = text if rules is None else rules.mask(text)[0]
+                version = source_version_id(source_id, content_hash(masked.encode("utf-8")))
+                reader = await self._c._reader()
+                current = await _ops.current_versions(reader, ns, source_id)
+                stored = await reader.get_node(ns, L_SOURCE_VERSION, version) or {}
+                same = current == [version]
+                fresh = not stored.get("incomplete") and stored.get("extraction_fingerprint") == fingerprint
+                if same and fresh and not force:
+                    synced.append(SyncedSource(source_id=source_id, status="unchanged", source_version=version))
+                    continue
+                _log.info("syncing %s (%d/%d)", source_id, position, len(given))
+                try:
+                    result = await self._text(
+                        text,
+                        source_id=source_id,
+                        instructions=instructions,
+                        prompts=prompts,
+                        schema=schema,
+                        schema_mode=schema_mode,
+                        resolver=resolver,
+                        contradiction=contradiction,
+                        replace_source=True,
+                        chunking=chunking,
+                        restated=same,
+                        rules=rules,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    synced.append(SyncedSource(source_id=source_id, status="failed"))
+                    message = f"{source_id} failed: {summarize_error(exc)}"
+                    warnings.append(InsertWarning(code="source_failed", message=message, source_id=source_id))
+                    continue
+                status = "updated" if current else "added"
+                synced.append(
+                    SyncedSource(
+                        source_id=source_id,
+                        status=status,
+                        source_version=result.source_version,
+                        source_diff=result.source_diff,
+                        result=result,
+                    )
                 )
-                warnings.append(InsertWarning(code="folder_conflict", message=message))
-            for source_id in missing if other is None else ():
-                await self._remove(source_id, synced, warnings, active, contradiction)
-        return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
+                warnings.extend(result.warnings)
+                if same and not force and not stored.get("incomplete") and stored.get("extraction_fingerprint"):
+                    changed.append(stored["extraction_fingerprint"])
+            if changed:
+                warnings.append(_settings_changed(changed, tier, chunking))
+            key = folder or ""
+            for source in [s for s in synced if s.status != "removed"]:
+                await self._c._in_tx(
+                    partial(_ops.mark_synced, ns=ns, source_id=source.source_id, folder=key, path=path)
+                )
+            if remove_missing and not any(s.status == "failed" for s in synced):
+                stored = await _ops.synced_sources(await self._c._reader(), ns, key)
+                missing = [source_id for source_id in stored if source_id not in sources]
+                other = _elsewhere(path, (stored[source_id] for source_id in missing))
+                if other is not None:
+                    message = (
+                        f"remove_missing retired nothing: folder {key!r} was synced from {other}, which still exists, "
+                        f"not from {path}"
+                    )
+                    warnings.append(InsertWarning(code="folder_conflict", message=message))
+                for source_id in missing if other is None else ():
+                    await self._remove(source_id, synced, warnings, active, contradiction)
+            return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
 
     async def _remove(
         self,
@@ -535,20 +539,21 @@ class Insert:
         if facts is None:
             raise ValidationError("invalid facts: expected object")
         given, secrets, private = _masked(as_input(Extraction, _inherit_source(facts, source_id), "facts"), rules)
-        return await self._c._apply_facts(
-            given,
-            source_id=source_id,
-            parsed_text=None,
-            media_type=None,
-            metadata=None,
-            default_event_time=parse_time(event_time, "event_time"),
-            warnings=redacted_warning(secrets, private),
-            schema=as_schema(schema),
-            schema_mode=schema_mode,
-            resolver=resolver,
-            contradiction=contradiction,
-            placeholders=placeholders,
-        )
+        async with self._c._writing():
+            return await self._c._apply_facts(
+                given,
+                source_id=source_id,
+                parsed_text=None,
+                media_type=None,
+                metadata=None,
+                default_event_time=parse_time(event_time, "event_time"),
+                warnings=redacted_warning(secrets, private),
+                schema=as_schema(schema),
+                schema_mode=schema_mode,
+                resolver=resolver,
+                contradiction=contradiction,
+                placeholders=placeholders,
+            )
 
     upsert_text = text
     upsert_facts = facts

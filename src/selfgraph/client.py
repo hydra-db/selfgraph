@@ -4,7 +4,8 @@ import asyncio
 import logging
 import random
 import weakref
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from functools import partial
 from typing import Any, Literal, TypedDict, overload
@@ -21,7 +22,7 @@ from ._cypher_guard import (
     cypher_rows_error,
 )
 from ._diff import about_entity, decode_diff_cursor, graph_diff, page
-from ._execution import _WRITE_WARNINGS, _store_call
+from ._execution import _WRITE_WARNINGS, _WRITING, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, scan_entities, scan_relations
 from ._redact import Redact, redactor
@@ -34,6 +35,7 @@ from .code._git import commit_known_at
 from .contradiction import judge_contradictions
 from .errors import (
     CLOSED_MESSAGE,
+    CLOSED_WRITE_MESSAGE,
     EMBEDDER_HINT,
     RERANK_EMBEDDER_HINT,
     StoreError,
@@ -125,6 +127,7 @@ __all__ = ["SelfGraph"]
 _MAX_TX_RETRIES = 12
 _TX_RETRY_BASE_DELAY = 0.02
 _TX_RETRY_MAX_DELAY = 1.0
+_CLOSE_WAIT = 30.0
 _LEXICAL_NOTE = "the check is lexical; embedding seeds may still find what the missing terms ask about"
 
 _log = logging.getLogger("selfgraph")
@@ -427,6 +430,8 @@ class SelfGraph:
         self._schema_mode: SchemaMode = schema_mode
         self._ready = False
         self._closed = False
+        self._writes: set[asyncio.Future[None]] = set()
+        self._abandoned = False
 
         self.entities = Entities(self)
         self.relations = Relations(self)
@@ -568,13 +573,35 @@ class SelfGraph:
 
     async def initialize(self) -> None:
         """Create the store's ID constraints and indexes."""
+        async with self._writing():
+            await self.store.initialize()
+            _warn_unisolated(self.store)
+            await self._load_schema()
+            require_schema_for_mode(self._schema_mode, self._schema)
+            self._ready = True
+
+    @asynccontextmanager
+    async def _writing(self) -> AsyncIterator[None]:
+        """Count the body as a running write that close waits for; a write nested in another counts once."""
+        outer = _WRITING.get()
+        if id(self) in outer:
+            yield
+            return
         if self._closed:
             raise StoreError(CLOSED_MESSAGE, code="graph_closed")
-        await self.store.initialize()
-        _warn_unisolated(self.store)
-        await self._load_schema()
-        require_schema_for_mode(self._schema_mode, self._schema)
-        self._ready = True
+        done = asyncio.get_running_loop().create_future()
+        self._writes.add(done)
+        token = _WRITING.set(outer | {id(self)})
+        try:
+            yield
+        except Exception as exc:
+            if self._abandoned:
+                raise StoreError(CLOSED_WRITE_MESSAGE, code="graph_closed") from exc
+            raise
+        finally:
+            _WRITING.reset(token)
+            self._writes.discard(done)
+            done.set_result(None)
 
     async def _load_schema(self) -> None:
         """Adopt the namespace's stored schema when none was passed, warning when the passed one differs.
@@ -597,10 +624,9 @@ class SelfGraph:
 
         @return (None): nothing.
         """
-        if self._closed:
-            raise StoreError(CLOSED_MESSAGE, code="graph_closed")
-        if not self._ready:
-            await self.initialize()
+        async with self._writing():
+            if not self._ready:
+                await self.initialize()
 
     async def _reader(self) -> GraphStore:
         """Return the store after ensuring it is initialized, for read operations.
@@ -637,13 +663,18 @@ class SelfGraph:
         return await _ops.read_at(reader, self.namespace, at)
 
     async def close(self) -> None:
-        """Close the underlying store connection if it has one; later calls raise StoreError."""
+        """Wait up to 30 seconds for running writes, then close the underlying store; later calls raise StoreError."""
         if self._closed:
             return
         self._closed = True
-        close = getattr(self.store, "close", None)
-        if close is not None:
-            await close()
+        try:
+            if self._writes:
+                await asyncio.wait(set(self._writes), timeout=_CLOSE_WAIT)
+        finally:
+            self._abandoned = bool(self._writes)
+            close = getattr(self.store, "close", None)
+            if close is not None:
+                await close()
 
     async def __aenter__(self) -> SelfGraph:
         """Initialize the store and return the graph for use in an async with block, closing it when that fails."""
@@ -1294,13 +1325,23 @@ class SelfGraph:
             await _ops.store_schema(tx, self.namespace, self._schema)
 
     async def _in_tx(self, fn: Callable[[Any], Awaitable[Any]], *, bump: bool = True) -> Any:
+        """Run a write as one of the graph's running writes, which close waits for.
+
+        @param fn (Callable[[Any], Awaitable[Any]]): the write, given the transaction.
+        @param bump (bool): store a new write token for the namespace, False for a write that deletes it.
+        @return (Any): the write's result.
+        """
+        async with self._writing():
+            await self._ensure_ready()
+            return await self._run_tx(fn, bump)
+
+    async def _run_tx(self, fn: Callable[[Any], Awaitable[Any]], bump: bool) -> Any:
         """Run a write in a transaction, retrying a TransientError with jittered exponential backoff.
 
         @param fn (Callable[[Any], Awaitable[Any]]): the write, given the transaction.
         @param bump (bool): store a new write token for the namespace, False for a write that deletes it.
         @return (Any): the write's result.
         """
-        await self._ensure_ready()
         bump = bump and getattr(self.store, "seed_candidates", None) is None
         for attempt in range(_MAX_TX_RETRIES):
             try:
