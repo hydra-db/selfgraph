@@ -839,7 +839,7 @@ export type CitationEvidence =
 
 type CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "kind" | "id">>;
 
-export type ContextLabel = "certified" | "via_hub" | "reversed";
+export type ContextLabel = "certified" | "conflict" | "via_hub" | "reversed";
 
 export interface ContextRecord {
   kind: ContextEvidence["kind"];
@@ -854,6 +854,13 @@ export interface ContextData {
   records: ContextRecord[];
 }
 
+export interface RelationConflict {
+  endpoint: string;
+  side: "from" | "to";
+  type: string;
+  relations: string[];
+}
+
 export interface RetrievalResult {
   reason: string | null;
   query: string;
@@ -865,6 +872,7 @@ export interface RetrievalResult {
   hubs: string[];
   evidence?: ContextEvidence[];
   context_records: ContextRecord[];
+  conflicts: RelationConflict[];
   truncated?: boolean;
 }
 

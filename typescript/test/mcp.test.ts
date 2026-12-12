@@ -223,7 +223,7 @@ it("retrieve sends context and seed ids, and the subgraph only on request", asyn
     subgraph: { relations: { id: string }[] };
     context_records: unknown[];
   }>("retrieve", { ...args, include_subgraph: true });
-  expect(Object.keys(lean)).toEqual(["reason", "query", "strategy", "seeds", "context", "tiers", "hubs"]);
+  expect(Object.keys(lean)).toEqual(["reason", "query", "strategy", "seeds", "context", "tiers", "hubs", "conflicts"]);
   const { subgraph: _subgraph, context_records: _records, ...rest } = full;
   expect(lean).toEqual({ ...rest, seeds: full.seeds.map(({ id, score }) => ({ id, score })) });
   expect(full.subgraph.relations.map((r) => r.id)).toEqual(["relation:ab"]);

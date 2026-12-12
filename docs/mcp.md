@@ -396,7 +396,9 @@ the most data return a bounded result by default.
   are, so `RETURN null AS x` still gives `{"x": null}`.
 
 - `retrieve` returns `reason`, `query`, `strategy`, `seeds` as `{id, score}`,
-  `context`, `tiers`, `hubs`, and `evidence` when `numbered` is true. Its size
+  `context`, `tiers`, `hubs`, `conflicts` (see
+  [conflicting facts](retrieval.md#conflicting-facts)), and `evidence` when
+  `numbered` is true. Its size
   follows `budget_tokens`, plus about 25 tokens for each seed (set by `k`).
   `include_subgraph: true` returns the full SDK result: `subgraph` (every
   collected record), each seed's `entity`, and `context_records`. That result

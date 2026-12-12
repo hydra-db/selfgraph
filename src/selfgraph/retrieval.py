@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from contextvars import ContextVar
 from functools import partial, wraps
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, cast
 
 from . import _ops
 from ._context import ContextFormat, ContextRenderer, fit_context, prompt_line
@@ -50,6 +50,7 @@ from .models import (
     PathStep,
     Preference,
     Relation,
+    RelationConflict,
     RetrievalResult,
     RetrievalSeed,
     SearchHit,
@@ -58,7 +59,7 @@ from .models import (
     Subgraph,
     TermCoverage,
 )
-from .schema import canonical_entity_type, canonical_relation_type
+from .schema import canonical_entity_type, canonical_relation_type, contradiction_caps
 from .terms import definition_index, expand_tokens, grounded_terms, schema_forms, spells, stem
 
 _log = logging.getLogger("selfgraph")
@@ -1158,6 +1159,40 @@ async def _neighbors(
     return {n: outgoing[n] + incoming[n] for n in nodes}
 
 
+async def _conflicts(
+    graph: SelfGraph, ns: str, relations: Iterable[Relation], as_of: AsOf | None
+) -> list[RelationConflict]:
+    """Find the endpoints of some relations that hold more relations of a type than the schema's max_count allows.
+
+    @param graph (SelfGraph): the open graph.
+    @param ns (str): the namespace to read.
+    @param relations (Iterable[Relation]): the relations whose constrained endpoints are checked.
+    @param as_of (AsOf | None): count the relations valid at this time instead of the current ones.
+    @return (list[RelationConflict]): each over-cap endpoint with its relation ids, by endpoint, type, then side.
+    """
+    caps = contradiction_caps(graph.schema)
+    slots = {key: limit for r in relations for key, limit in _ops._cap_slots(caps, r.type, r.from_entity, r.to_entity)}
+    if not slots:
+        return []
+    adjacency = await _neighbors(graph, ns, sorted({endpoint for _, _, endpoint in slots}), as_of)
+    found = []
+    for (canonical, side, endpoint), limit in slots.items():
+        held = sorted(
+            r.id
+            for r in adjacency[endpoint]
+            if (cap := caps.get(r.type)) is not None
+            and cap.canonical == canonical
+            and (r.from_entity if side == "from" else r.to_entity) == endpoint
+        )
+        if len(held) > limit:
+            found.append(
+                RelationConflict(
+                    endpoint=endpoint, side=cast(Literal["from", "to"], side), type=canonical, relations=held
+                )
+            )
+    return sorted(found, key=lambda c: (c.endpoint, c.type, c.side))
+
+
 async def _load(graph: SelfGraph, ns: str, known: dict[str, Entity], ids: Iterable[str]) -> None:
     """Read the entities not loaded yet into known, a batch of ids per query; a deleted one stays absent.
 
@@ -1518,6 +1553,7 @@ async def _assemble(
     start: int = 0,
     rerank: Callable[[list[ContextRecord]], Awaitable[list[ContextRecord]]] | None = None,
     seed_ids: Sequence[str] = (),
+    conflicted: Collection[str] = (),
 ) -> tuple[str, list[ContextRecord]]:
     """Select ordered context records under the prompt token budget.
 
@@ -1534,6 +1570,7 @@ async def _assemble(
     @param start (int): the first citation number, or 0 to leave the records unnumbered.
     @param rerank (Callable | None): reorders the records before the budget and numbering.
     @param seed_ids (Sequence[str]): the seed entity ids, best first; they break ties between equally close relations.
+    @param conflicted (Collection[str]): the relation ids at an endpoint over a schema max_count, to mark.
     @return (tuple[str, list[ContextRecord]]): the budgeted prompt and its complete records.
     """
     lines: list[str] = []
@@ -1587,6 +1624,8 @@ async def _assemble(
         labels: list[ContextLabel] = []
         if r.certified_at is not None:
             labels.append("certified")
+        if r.id in conflicted:
+            labels.append("conflict")
         if r.from_entity in hubs or r.to_entity in hubs:
             labels.append("via_hub")
         records.append(ContextRecord(kind="relation", id=r.id, text=line, labels=labels))
@@ -1809,6 +1848,7 @@ async def retrieve(
     hubs = {h for h in hubs if h in dist}
     marked = hubs - set(seed_ids)
     order = None if rerank == "off" else partial(_rerank, graph, rerank, topic)
+    conflicts = await _conflicts(graph, ns, relations, as_of)
     prompt, records = await _assemble(
         passages,
         entities,
@@ -1822,6 +1862,7 @@ async def retrieve(
         numbered,
         order,
         seed_ids,
+        {rid for c in conflicts for rid in c.relations},
     )
     subgraph = Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions)
     context, records = fit_context(
@@ -1858,6 +1899,7 @@ async def retrieve(
         hubs=sorted(hubs),
         evidence=evidence,
         context_records=records,
+        conflicts=conflicts,
     )
 
 

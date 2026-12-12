@@ -44,6 +44,7 @@ import type {
   PathResult,
   Preference,
   Relation,
+  RelationConflict,
   RetrievalResult,
   SearchHit,
   SearchPassage,
@@ -1134,6 +1135,48 @@ async function neighbors(
 }
 
 /**
+ * Find the endpoints of some relations that hold more relations of a type than the schema's max_count allows.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace to read.
+ * @param caps (ReadonlyMap<string, ops.RelationCap>): the schema's max_count limits by relation type.
+ * @param relations (readonly Relation[]): the relations whose constrained endpoints are checked.
+ * @param asOf (AsOf | null): count the relations valid at this time instead of the current ones.
+ * @return (RelationConflict[]): each over-cap endpoint with its relation ids, by endpoint, type, then side.
+ */
+async function conflictsAt(
+  store: GraphPrimitives,
+  ns: string,
+  caps: ReadonlyMap<string, ops.RelationCap>,
+  relations: readonly Relation[],
+  asOf: ops.AsOf | null,
+): Promise<RelationConflict[]> {
+  const slots = new Map<string, [string, "from" | "to", string, number]>();
+  for (const r of relations) {
+    for (const [[canonical, side, endpoint], limit] of ops.capSlots(caps, r.type, r.from_entity, r.to_entity)) {
+      slots.set(JSON.stringify([canonical, side, endpoint]), [canonical, side as "from" | "to", endpoint, limit]);
+    }
+  }
+  if (!slots.size) return [];
+  const endpoints = [...new Set([...slots.values()].map(([, , endpoint]) => endpoint))].sort(comparePy);
+  const adjacency = await neighbors(store, ns, endpoints, asOf);
+  const found: RelationConflict[] = [];
+  for (const [canonical, side, endpoint, limit] of slots.values()) {
+    const held = (adjacency.get(endpoint) ?? [])
+      .filter(
+        (r) =>
+          caps.get(r.type)?.canonical === canonical && (side === "from" ? r.from_entity : r.to_entity) === endpoint,
+      )
+      .map((r) => r.id)
+      .sort(comparePy);
+    if (held.length > limit) found.push({ endpoint, side, type: canonical, relations: held });
+  }
+  return found.sort(
+    (a, b) => comparePy(a.endpoint, b.endpoint) || comparePy(a.type, b.type) || comparePy(a.side, b.side),
+  );
+}
+
+/**
  * Load the adjacency of entities within depth - 1 hops of the seeds, one batched query per hop, leaving anything past the limit to lazy traversal.
  *
  * @param store (GraphPrimitives): the graph reader.
@@ -1660,6 +1703,7 @@ async function rerankRecords(
  * @param start (number): the first citation number, or 0 to leave the records unnumbered.
  * @param rerank (((records: ContextRecord[]) => Promise<ContextRecord[]>) | null): reorders the records before the budget and numbering.
  * @param seedIds (readonly string[]): the seed entity ids, best first; they break ties between equally close relations.
+ * @param conflicted (ReadonlySet<string>): the relation ids at an endpoint over a schema max_count, to mark.
  * @return ([string, ContextRecord[]]): the budgeted prompt and its complete records.
  */
 async function assemble(
@@ -1673,6 +1717,7 @@ async function assemble(
   start: number,
   rerank: ((records: ContextRecord[]) => Promise<ContextRecord[]>) | null,
   seedIds: readonly string[],
+  conflicted: ReadonlySet<string>,
 ): Promise<[string, ContextRecord[]]> {
   const { entities, relations, preferences, decisions } = subgraph;
   const nameOf = (id: string): string => names.get(id) ?? id;
@@ -1735,6 +1780,7 @@ async function assemble(
     if (props) line += ` ${props}`;
     const labels: ContextLabel[] = [];
     if (r.certified_at !== null) labels.push("certified");
+    if (conflicted.has(r.id)) labels.push("conflict");
     if (hubs.has(r.from_entity) || hubs.has(r.to_entity)) labels.push("via_hub");
     records.push(record("relation", r.id, line, labels));
   }
@@ -2061,6 +2107,7 @@ async function run(
   const seedSet = new Set(seedIds);
   const marked = new Set([...hubs].filter((h) => !seedSet.has(h)));
   const order = rerank === "off" ? null : (records: ContextRecord[]) => rerankRecords(graph, rerank, topic, records);
+  const conflicts = await conflictsAt(store, ns, graph.caps(), relations, asOf);
   const [prompt, admitted] = await assemble(
     passages,
     subgraph,
@@ -2072,6 +2119,7 @@ async function run(
     numbered,
     order,
     seedIds,
+    new Set(conflicts.flatMap((c) => c.relations)),
   );
   const [context, records] = fitContext(format, { subgraph, records: admitted }, prompt, budgetTokens, countTokens);
   const evidence = records.flatMap(({ n, kind, id, text }) => (n === null ? [] : [{ n, kind, id, text }]));
@@ -2091,6 +2139,7 @@ async function run(
     tiers: { seeds: seeded, traversal: strategy, rerank },
     hubs: [...hubs].sort(comparePy),
     context_records: records,
+    conflicts,
     ...(numbered ? { evidence } : {}),
   };
 }

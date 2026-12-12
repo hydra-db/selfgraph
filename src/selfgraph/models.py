@@ -76,6 +76,7 @@ __all__ = [
     "ContextEvidence",
     "ContextLabel",
     "ContextRecord",
+    "RelationConflict",
     "CitationReport",
     "UnsupportedSentence",
     "SearchPassage",
@@ -1217,7 +1218,7 @@ class Subgraph(BaseModel):
 
 
 ContextKind = Literal["passage", "relation", "preference", "decision", "entity"]
-ContextLabel = Literal["certified", "via_hub", "reversed"]
+ContextLabel = Literal["certified", "conflict", "via_hub", "reversed"]
 
 
 class ContextEvidence(BaseModel):
@@ -1240,6 +1241,13 @@ class ContextData(BaseModel):
     records: list[ContextRecord]
 
 
+class RelationConflict(BaseModel):
+    endpoint: str
+    side: Literal["from", "to"]
+    type: str
+    relations: list[str]
+
+
 class RetrievalResult(BaseModel):
     reason: str | None = None
     query: str
@@ -1251,6 +1259,7 @@ class RetrievalResult(BaseModel):
     hubs: list[str] = Field(default_factory=list)
     evidence: list[ContextEvidence] | None = None
     context_records: list[ContextRecord] = Field(default_factory=list)
+    conflicts: list[RelationConflict] = Field(default_factory=list)
     truncated: bool = False
 
     @model_serializer(mode="wrap")

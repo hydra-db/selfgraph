@@ -271,7 +271,7 @@ The `contradiction` option decides what happens:
 
 | Mode | Effect |
 |------|--------|
-| `warn` (default) | Both relations stay current. A `contradiction` warning names the conflicting ids. |
+| `warn` (default) | Both relations stay current. A `contradiction` warning names the conflicting ids, and `retrieve` marks both `[conflict]` (see [conflicting facts](retrieval.md#conflicting-facts)). |
 | `supersede` | The newer facts win. After the write, every current relation at that endpoint, including the ones just written, is ranked. All but the newest `max_count` are retired, each with one warning. |
 | `llm` | `supersede`, plus an LLM judges relations no `max_count` covers. Needs `llm=`. See [LLM-judged contradictions](#llm-judged-contradictions). |
 | `off` | No `max_count` check at all, within one insert or against the graph, and no warning. |
