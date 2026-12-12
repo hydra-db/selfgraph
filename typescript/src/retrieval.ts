@@ -1859,6 +1859,12 @@ export interface RetrieveOptions {
   as_of?: DateTimeInput | null;
   /** Write-time cutoff. Changes recorded after this time are excluded. */
   known_at?: DateTimeInput | null;
+  /** Inclusive start of an event-time range to read instead of as_of. */
+  valid_from?: DateTimeInput | null;
+  /** Exclusive end of the event-time range. */
+  valid_to?: DateTimeInput | null;
+  /** "overlaps" matches a version valid at some time in the range, "starts" one that took effect in it. */
+  valid_mode?: ops.ValidMode;
   /** Seeding tier. Defaults to the graph's tier. */
   seeds?: SeedTier | null;
   /** Stop traversal at entities with at least 50 relations, except seeds. */
@@ -1879,6 +1885,9 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
   budget_tokens: true,
   as_of: true,
   known_at: true,
+  valid_from: true,
+  valid_to: true,
+  valid_mode: true,
   seeds: true,
   skip_hubs: true,
   numbered: true,
@@ -1893,7 +1902,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
  * @param query (string | null): the natural-language query to seed from, or null to seed from options.entity_ids.
  * Entities with at least HUB_DEGREE relations reached by the walk are listed in hubs, and a context line through one that is not a seed is marked "(via hub)": a link through a hub is weak evidence of a real connection.
  *
- * @param options (RetrieveOptions): entity_ids, the entities to start from in place of a query (canonicalized as neighbors does; a missing one throws NotFoundError), the strategy and seeding tier (the graph's defaults when null), hop depth, seed count, entity cap, token budget, and as_of, the point in time to read the graph at (no offset means UTC; null for now), known_at, to read only what the graph held at that time (alone, it also sets as_of), skip_hubs, to not walk through hubs other than the seeds, and rerank, the tier that reorders the context records before the budget (the graph's when null).
+ * @param options (RetrieveOptions): entity_ids, the entities to start from in place of a query (canonicalized as neighbors does; a missing one throws NotFoundError), the strategy and seeding tier (the graph's defaults when null), hop depth, seed count, entity cap, token budget, and as_of, the point in time to read the graph at (no offset means UTC; null for now), known_at, to read only what the graph held at that time (alone, it also sets as_of), valid_from (inclusive) and valid_to (exclusive), to read instead the relation and preference versions valid at some time in that event-time range with passages and decisions as as_of valid_to reads them, valid_mode, "overlaps" or "starts" to keep only the versions that took effect in the range, skip_hubs, to not walk through hubs other than the seeds, and rerank, the tier that reorders the context records before the budget (the graph's when null).
  * @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
  */
 export async function retrieve(
@@ -1934,7 +1943,7 @@ export async function retrieve(
   const skipHubs = options.skip_hubs ?? false;
   requireBool("skip_hubs", skipHubs);
   const numbered = firstNumber(options.numbered ?? false);
-  const asOf = ops.parseAsOf(options.as_of, options.known_at);
+  const asOf = ops.parseAsOf(options.as_of, options.known_at, options.valid_from, options.valid_to, options.valid_mode);
   const {
     depth = RETRIEVE_DEFAULTS.depth,
     k = RETRIEVE_DEFAULTS.k,
@@ -2154,6 +2163,9 @@ export interface SearchOptions {
   rerank?: RerankTier | null;
   as_of?: DateTimeInput | null;
   known_at?: DateTimeInput | null;
+  valid_from?: DateTimeInput | null;
+  valid_to?: DateTimeInput | null;
+  valid_mode?: ops.ValidMode;
 }
 
 const SEARCH_KEYS = keysOf<SearchOptions>({
@@ -2164,6 +2176,9 @@ const SEARCH_KEYS = keysOf<SearchOptions>({
   rerank: true,
   as_of: true,
   known_at: true,
+  valid_from: true,
+  valid_to: true,
+  valid_mode: true,
 });
 
 /**
@@ -2233,7 +2248,7 @@ async function passageHits(
  *
  * @param graph (GraphAccess): the graph to read.
  * @param query (string): the query.
- * @param options (SearchOptions): types (keep only these entity types; a schema alias matches its type), kinds ("entity", "passage", or both by default), k (the most hits, 20 by default), seeds and rerank (the graph's tiers when null), and as_of and known_at, read as retrieve reads them.
+ * @param options (SearchOptions): types (keep only these entity types; a schema alias matches its type), kinds ("entity", "passage", or both by default), k (the most hits, 20 by default), seeds and rerank (the graph's tiers when null), and as_of, known_at, valid_from, valid_to, and valid_mode, read as retrieve reads them.
  * @return (SearchResult): the hits as {kind, id, score, matched, entity, passage}, best first, ties by id, and the tiers that ran.
  */
 export async function search(graph: GraphAccess, query: string, options: SearchOptions = {}): Promise<SearchResult> {
@@ -2266,7 +2281,13 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
     options.rerank == null
       ? graph.tiers.rerank
       : rerankTier(options.rerank, rerank_embedder, taskCap(llm_tasks.rerank, maxTier));
-  const given = ops.parseAsOf(options.as_of, options.known_at);
+  const given = ops.parseAsOf(
+    options.as_of,
+    options.known_at,
+    options.valid_from,
+    options.valid_to,
+    options.valid_mode,
+  );
   const wanted = kinds ?? KINDS;
   return graph.read(async (store, ns) => {
     const asOf = await ops.readAt(store, ns, given);
@@ -2319,6 +2340,9 @@ export interface NeighborsOptions {
   limit?: number;
   as_of?: DateTimeInput | null;
   known_at?: DateTimeInput | null;
+  valid_from?: DateTimeInput | null;
+  valid_to?: DateTimeInput | null;
+  valid_mode?: ops.ValidMode;
 }
 
 const NEIGHBORS_KEYS = keysOf<NeighborsOptions>({
@@ -2328,6 +2352,9 @@ const NEIGHBORS_KEYS = keysOf<NeighborsOptions>({
   limit: true,
   as_of: true,
   known_at: true,
+  valid_from: true,
+  valid_to: true,
+  valid_mode: true,
 });
 
 export interface FindPathOptions {
@@ -2542,7 +2569,7 @@ async function walk(
  *
  * @param graph (GraphAccess): the graph to read.
  * @param entityId (string): the entity to start from.
- * @param options (NeighborsOptions): depth (1 to 4, default 1), direction ("out", "in", or "both", the default), types (the relation types to follow; with a schema, an alias matches its type), limit (default 100), as_of, and known_at.
+ * @param options (NeighborsOptions): depth (1 to 4, default 1), direction ("out", "in", or "both", the default), types (the relation types to follow; with a schema, an alias matches its type), limit (default 100), as_of, known_at, valid_from, valid_to, and valid_mode.
  * @return (NeighborsResult): the start, each entity reached with its distance, the relations walked among them, and whether limit cut the list; throws NotFoundError when the start does not exist.
  */
 export async function listNeighbors(
@@ -2560,7 +2587,13 @@ export async function listNeighbors(
   const limit = options.limit ?? NEIGHBORS_DEFAULTS.limit;
   requireInt("limit", limit);
   if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
-  const given = ops.parseAsOf(options.as_of, options.known_at);
+  const given = ops.parseAsOf(
+    options.as_of,
+    options.known_at,
+    options.valid_from,
+    options.valid_to,
+    options.valid_mode,
+  );
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
       const asOf = await ops.readAt(store, ns, given);

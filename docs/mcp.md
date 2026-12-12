@@ -356,7 +356,7 @@ default 50) and `[cursor]`.
 | `retype_entity` | `id`, `type` ([changing one entity's type](resources.md#changing-an-entitys-type)) |
 | `create_relation` | `from_entity`, `type`, `to_entity`, `[id]`, `[properties]`, `[event_time]`, `[contradiction]`, `[evidence]` |
 | `update_relation` | `id`, `[set_properties]`, `[remove_properties]`, `[event_time]`, `[evidence]` |
-| `list_relations` | `[from_entity]`, `[type]`, `[to_entity]`, `[include_invalidated]` |
+| `list_relations` | `[from_entity]`, `[type]`, `[to_entity]`, `[include_invalidated]`, `[valid_from]`, `[valid_to]`, `[valid_mode]` ([event-time range](retrieval.md#over-a-range-of-event-time)) |
 | `get_relation`, `delete_relation`, `relation_evidence`, `uncertify_relation` | `id` |
 | `certify_relation` | `id`, `by` |
 | `relation_versions`, `preference_versions` | `id`, `[newest_first]` (default true) |
@@ -368,10 +368,10 @@ default 50) and `[cursor]`.
 | `update_decision` | `id`, `[title]`, `[steps]`, `[actor_entity]`, `[summary]`, `[rationale]`, `[outcome_entity]`, `[alternative_entities]`, `[status]`, `[event_time]`, `[clear]` |
 | `list_decisions` | `[actor_entity]`, `[status]` |
 | `get_decision`, `delete_decision` | `id` |
-| `retrieve` | `[query]` or `[entity_ids]` (one of them; see [from entity ids](retrieval.md#from-entity-ids)), `[strategy]` (`bfs`, `dfs`, or `ppr`), `[depth]`, `[k]`, `[max_nodes]`, `[budget_tokens]`, `[as_of]`, `[known_at]`, `[seeds]`, `[skip_hubs]`, `[numbered]` ([citations](#citations)), `[rerank]`, `[include_subgraph]` (default false; [result size](#result-size)) |
+| `retrieve` | `[query]` or `[entity_ids]` (one of them; see [from entity ids](retrieval.md#from-entity-ids)), `[strategy]` (`bfs`, `dfs`, or `ppr`), `[depth]`, `[k]`, `[max_nodes]`, `[budget_tokens]`, `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]`, `[seeds]`, `[skip_hubs]`, `[numbered]` ([citations](#citations)), `[rerank]`, `[include_subgraph]` (default false; [result size](#result-size)) |
 | `check_citations` | `answer` ([citations](#citations)) |
-| `search` | `query`, `[types]`, `[kinds]` (`entity`, `passage`), `[k]` (default 20), `[seeds]`, `[rerank]`, `[as_of]`, `[known_at]` ([search](retrieval.md#search)) |
-| `neighbors` | `entity_id`, `[depth]` (1 to 4, default 1), `[direction]` (`out`, `in`, or `both`), `[types]`, `[limit]` (default 100), `[as_of]`, `[known_at]` ([navigating](retrieval.md#navigating-the-graph)) |
+| `search` | `query`, `[types]`, `[kinds]` (`entity`, `passage`), `[k]` (default 20), `[seeds]`, `[rerank]`, `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]` ([search](retrieval.md#search)) |
+| `neighbors` | `entity_id`, `[depth]` (1 to 4, default 1), `[direction]` (`out`, `in`, or `both`), `[types]`, `[limit]` (default 100), `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]` ([navigating](retrieval.md#navigating-the-graph)) |
 | `find_path` | `from_id`, `to_id`, `[max_depth]` (1 to 4, default 4), `[direction]` (default `both`), `[types]`, `[as_of]`, `[known_at]` |
 | `graph_diff` | `since`, `[until]`, `[entity]`, `[timeline]`, `[limit]` (1 to 1000, default 50), `[cursor]` ([changes between known times](#changes-between-known-times)) |
 | `run_cypher` | `query`, `[params]` |
@@ -452,7 +452,7 @@ With no numbered evidence in the session, `check_citations` fails with
 
 **Types.**
 
-- Time arguments (`event_time`, `as_of`, `known_at`, `since`, `until`, `now`, `older_than`) are ISO 8601
+- Time arguments (`event_time`, `as_of`, `known_at`, `valid_from`, `valid_to`, `since`, `until`, `now`, `older_than`) are ISO 8601
   text or a [relative time](inserting.md#relative-times) such as `7d`, read as the
   [CLI time flags](cli.md#arguments) are.
 - Boolean arguments (`dry_run`, `include_invalidated`, `newest_first`) accept only

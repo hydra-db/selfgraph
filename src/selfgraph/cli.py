@@ -363,6 +363,7 @@ async def _retrieve(graph, args):
         budget_tokens=args.budget_tokens,
         as_of=args.as_of,
         known_at=args.known_at,
+        **_window(args),
         seeds=args.seeds,
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
@@ -1008,6 +1009,31 @@ def _id_command(sub: Any, resource: str, action: str, *, paged: bool = False, **
     p.set_defaults(func=run)
 
 
+def _add_window(p: argparse.ArgumentParser) -> None:
+    """Add the event-time range flags of a read: --valid-from, --valid-to, and --valid-mode.
+
+    @param p (argparse.ArgumentParser): the parser to add them to.
+    @return (None): nothing.
+    """
+    p.add_argument("--valid-from", type=_time("valid_from"), help=f"inclusive start of an event-time range ({_ISO})")
+    p.add_argument("--valid-to", type=_time("valid_to"), help=f"exclusive end of the event-time range ({_ISO})")
+    p.add_argument(
+        "--valid-mode",
+        choices=_ops.VALID_MODES,
+        default="overlaps",
+        help="overlaps matches versions valid at some time in the range, starts those that took effect in it",
+    )
+
+
+def _window(a: argparse.Namespace) -> dict[str, Any]:
+    """The event-time range keyword arguments of a read, from the flags _add_window added.
+
+    @param a (argparse.Namespace): the parsed flags.
+    @return (dict[str, Any]): valid_from, valid_to, and valid_mode.
+    """
+    return {"valid_from": a.valid_from, "valid_to": a.valid_to, "valid_mode": a.valid_mode}
+
+
 def _add_walk(p: argparse.ArgumentParser) -> None:
     """Add the flags a graph walk takes: --direction, --type, --as-of, --known-at, and --format.
 
@@ -1347,6 +1373,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--budget-tokens", type=int, default=3000, help="context budget (default 3000)")
     rt.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     rt.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
+    _add_window(rt)
     rt.add_argument("--skip-hubs", action="store_true", help="do not walk through entities with 50 or more relations")
     rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
@@ -1369,6 +1396,7 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
     se.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     se.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
+    _add_window(se)
     se.set_defaults(
         func=lambda g, a: g.search(
             " ".join(a.query),
@@ -1379,6 +1407,7 @@ def build_parser() -> argparse.ArgumentParser:
             rerank=a.rerank,
             as_of=a.as_of,
             known_at=a.known_at,
+            **_window(a),
         )
     )
 
@@ -1386,6 +1415,7 @@ def build_parser() -> argparse.ArgumentParser:
     nb.add_argument("id")
     nb.add_argument("--depth", type=int, default=1, help=f"hops to walk, 1 to {MAX_DEPTH} (default 1)")
     _add_walk(nb)
+    _add_window(nb)
     nb.add_argument("--limit", type=int, default=100, help="most entities to return (default 100)")
     nb.set_defaults(
         func=lambda g, a: _drawn(
@@ -1397,6 +1427,7 @@ def build_parser() -> argparse.ArgumentParser:
                 limit=a.limit,
                 as_of=a.as_of,
                 known_at=a.known_at,
+                **_window(a),
             ),
             a.format,
         )
@@ -1792,6 +1823,7 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--type")
     rl.add_argument("--to", dest="to_entity")
     rl.add_argument("--include-invalidated", action="store_true", help="also list relations a contradiction retired")
+    _add_window(rl)
     _add_list_paging(rl)
     rl.set_defaults(
         func=lambda g, a: g.relations.list(
@@ -1801,6 +1833,7 @@ def build_parser() -> argparse.ArgumentParser:
             cursor=a.cursor,
             limit=a.limit,
             include_invalidated=a.include_invalidated,
+            **_window(a),
         )
     )
     _add_versions(rel, "relations", "relation")

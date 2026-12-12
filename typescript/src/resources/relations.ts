@@ -3,7 +3,7 @@ import { NotFoundError } from "../errors.js";
 import { canonicalId, normalizeRelType } from "../ids.js";
 import { warnSchema } from "../internal/execution.js";
 import { pyStrip } from "../internal/py.js";
-import { now } from "../internal/time.js";
+import { now, toIso } from "../internal/time.js";
 import type {
   DateTimeInput,
   DeleteResult,
@@ -35,6 +35,9 @@ export interface RelationListOptions {
   cursor?: string | null;
   limit?: number;
   include_invalidated?: boolean;
+  valid_from?: DateTimeInput | null;
+  valid_to?: DateTimeInput | null;
+  valid_mode?: ops.ValidMode;
 }
 
 export interface RelationUpdateOptions {
@@ -60,6 +63,9 @@ const LIST_KEYS = keysOf<RelationListOptions>({
   cursor: true,
   limit: true,
   include_invalidated: true,
+  valid_from: true,
+  valid_to: true,
+  valid_mode: true,
 });
 const UPDATE_KEYS = keysOf<RelationUpdateOptions>({
   set_properties: true,
@@ -142,12 +148,13 @@ export class Relations extends Resource {
   /**
    * List current relations, optionally filtered by endpoints and type.
    *
-   * @param options (RelationListOptions): from_entity, type, to_entity, cursor, limit, and include_invalidated; with a schema, an alias matches its type.
+   * @param options (RelationListOptions): from_entity, type, to_entity, cursor, limit, and include_invalidated; with a schema, an alias matches its type. valid_from (inclusive) and valid_to (exclusive) list instead the versions valid at some time in that event-time range, either bound alone open on the other side; valid_mode "starts" keeps only those that took effect in it.
    * @return (Page<Relation>): relations ordered by id.
    */
   async list(options: RelationListOptions = {}): Promise<Page<Relation>> {
     checkOptions("relations.list", options, LIST_KEYS);
     requireBool("include_invalidated", options.include_invalidated ?? false);
+    const given = ops.parseAsOf(null, null, options.valid_from, options.valid_to, options.valid_mode);
     await this.graph.ensureReady();
     const rtype =
       typeof options.type === "string" && pyStrip(options.type)
@@ -158,6 +165,8 @@ export class Relations extends Resource {
       rtype ?? null,
       canonicalId(options.to_entity ?? null),
       options.include_invalidated ?? false,
+      ...[options.valid_from, options.valid_to].map((v) => (typeof v === "string" ? v : toIso(v))),
+      options.valid_mode ?? "overlaps",
     ];
     return this.pageById("relation", options, scope, async (store, ns, window) =>
       ops.listRelations(store, ns, {
@@ -165,7 +174,7 @@ export class Relations extends Resource {
         type: rtype,
         to_entity: options.to_entity,
         include_invalidated: options.include_invalidated,
-        at: await ops.readAt(store, ns),
+        at: await ops.readAt(store, ns, given),
         ...window,
       }),
     );
@@ -177,11 +186,13 @@ export class Relations extends Resource {
    * @param options (object): the list filters, and limit: the page size per fetch, not a cap; iteration yields every match; with a schema, an alias matches its type.
    * @return (AsyncGenerator<Relation>): every matching relation.
    */
-  iterate(options: Omit<RelationListOptions, "cursor"> = {}): AsyncGenerator<Relation> {
+  iterate(
+    options: Omit<RelationListOptions, "cursor" | "valid_from" | "valid_to" | "valid_mode"> = {},
+  ): AsyncGenerator<Relation> {
     checkOptions(
       "relations.iterate",
       options,
-      LIST_KEYS.filter((k) => k !== "cursor"),
+      LIST_KEYS.filter((k) => k !== "cursor" && !k.startsWith("valid_")),
     );
     return paginate((cursor) => this.list({ ...options, cursor }));
   }

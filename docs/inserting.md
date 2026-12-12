@@ -603,8 +603,8 @@ line of its own, and `check_answerable` does not match question terms against it
 
 ### Relative times
 
-Every time argument (`event_time`, `as_of`, `known_at`, `since`, `until`, `now`,
-`older_than`) also takes a relative time: a positive whole number followed by
+Every time argument (`event_time`, `as_of`, `known_at`, `valid_from`, `valid_to`,
+`since`, `until`, `now`, `older_than`) also takes a relative time: a positive whole number followed by
 `m` (minutes), `h` (hours), `d` (days), or `w` (weeks), read as that long before
 now in UTC. `7d` is seven days ago and `90m` is ninety minutes ago.
 

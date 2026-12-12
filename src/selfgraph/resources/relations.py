@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from typing_extensions import Unpack
 
 from .. import _ops
-from .._serde import now
+from .._serde import now, to_iso
 from ..errors import NotFoundError
 from ..ids import _canonical_id, normalize_rel_type
 from ..models import DeleteResult, Evidence, EvidenceInput, JsonValue, Page, Relation, _NoOptions, check_options
@@ -88,6 +88,9 @@ class Relations(Resource):
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
         include_invalidated: bool = False,
+        valid_from: date | str | None = None,
+        valid_to: date | str | None = None,
+        valid_mode: Literal["overlaps", "starts"] = "overlaps",
         **options: Unpack[_NoOptions],
     ) -> Page[Relation]:
         """List current relations, optionally filtered by endpoints and type.
@@ -98,13 +101,30 @@ class Relations(Resource):
         @param cursor (str | None): the cursor from a previous page, or None to start.
         @param limit (int): page size.
         @param include_invalidated (bool): also list relations a contradiction invalidated.
+        @param valid_from (date | str | None): list instead the versions valid at some time from here, inclusive, to
+            valid_to, exclusive; either bound alone is open on the other side.
+        @param valid_to (date | str | None): the exclusive end of that range.
+        @param valid_mode (str): "overlaps" matches a version valid at some time in the range, "starts" one that
+            took effect in it.
         @return (Page[Relation]): relations ordered by id.
         """
         check_options(
-            "relations.list", options, ["from_entity", "type", "to_entity", "cursor", "limit", "include_invalidated"]
+            "relations.list",
+            options,
+            [
+                "from_entity",
+                "type",
+                "to_entity",
+                "cursor",
+                "limit",
+                "include_invalidated",
+                "valid_from",
+                "valid_to",
+                "valid_mode",
+            ],
         )
         _ops._require_bool("include_invalidated", include_invalidated)
-        await self._c._ensure_ready()
+        at = await self._c._read_at(None, None, valid_from, valid_to, valid_mode)
         rtype = (
             normalize_rel_type(canonical_relation_type(type, self._c.schema))
             if isinstance(type, str) and type.strip()
@@ -118,9 +138,16 @@ class Relations(Resource):
             cursor=cursor,
             limit=limit,
             by_id="relation",
-            scope=[_canonical_id(from_entity), rtype, _canonical_id(to_entity), include_invalidated],
+            scope=[
+                _canonical_id(from_entity),
+                rtype,
+                _canonical_id(to_entity),
+                include_invalidated,
+                *(v if isinstance(v, str) else to_iso(_ops.parse_time(v, "")) for v in (valid_from, valid_to)),
+                valid_mode or "overlaps",
+            ],
             include_invalidated=include_invalidated,
-            at=await self._c._read_at(),
+            at=at,
         )
 
     def iterate(
