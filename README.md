@@ -19,6 +19,8 @@
 
 ## Use as memory for your coding agent
 
+<!-- mcp-name: io.github.hydra-db/selfgraph-memory -->
+
 ```bash
 pip install "selfgraph[mcp]"
 selfgraph install            # or name agents: selfgraph install claude cursor codex

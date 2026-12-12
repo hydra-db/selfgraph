@@ -1,0 +1,63 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.hydra-db/selfgraph-memory",
+  "title": "SelfGraph",
+  "description": "Open-source knowledge-graph memory for coding agents. Local graph per project, any graph database.",
+  "websiteUrl": "https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md",
+  "repository": {
+    "url": "https://github.com/hydra-db/selfgraph",
+    "source": "github",
+    "id": "1445185933"
+  },
+  "version": "0.3.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "selfgraph",
+      "version": "0.3.0",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--with",
+          "value": "mcp>=2.2",
+          "description": "The MCP SDK, which the selfgraph[mcp] extra adds."
+        }
+      ],
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Start the MCP server over stdio."
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SELFGRAPH_START_LOCAL",
+          "description": "Set to 1 to start this project's local HydraDB graph node with graph-node or Docker on the first tool call."
+        },
+        {
+          "name": "SELFGRAPH_STORE",
+          "description": "Graph backend, for example neo4j, memgraph, falkordb, postgres or kuzu. Unset means the local HydraDB node."
+        },
+        {
+          "name": "SELFGRAPH_URI",
+          "description": "Bolt URI, host:port, or file path of the store."
+        },
+        {
+          "name": "SELFGRAPH_AUTH",
+          "description": "Store credentials as user:password.",
+          "isSecret": true
+        },
+        {
+          "name": "SELFGRAPH_NAMESPACE",
+          "description": "Graph namespace. Use one per project."
+        }
+      ]
+    }
+  ]
+}
