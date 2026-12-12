@@ -306,7 +306,7 @@ export class Insert {
    * Validate and write facts, with optional source provenance, in one store transaction.
    *
    * @param facts (ParsedExtraction): the parsed facts.
-   * @param source (Provenance): the source and provenance fields, the warnings to report, restated, set by an internal writer that restates the whole source so replace_source retires what it no longer yields, and held, the lowercased names an item dropped from extraction named, whose facts an incomplete version keeps (null keeps every fact of an incomplete version).
+   * @param source (Provenance): the source and provenance fields, the warnings to report, restated, set by a writer that restates the whole source so when the text's version is already stored replace_source retires what it no longer yields, and held, the lowercased names an item dropped from extraction named, whose facts an incomplete version keeps (null keeps every fact of an incomplete version).
    * @param schema (ParsedSchema | null): the per-call schema, or null for the graph's.
    * @param schemaMode (SchemaMode | null): the per-call schema mode, or null for the graph's.
    * @param resolver (EntityResolver | ResolverMode | null): the per-call entity resolver, or null for the graph's.
@@ -394,6 +394,14 @@ export class Insert {
           ? await ops.sourceTargets(tx, ns, source.source_id)
           : new Set<string>();
 
+      const restates =
+        source.restated === true &&
+        source.source_id !== null &&
+        (await tx.getNode(
+          ns,
+          L_SOURCE_VERSION,
+          ids.sourceVersionId(source.source_id, ids.contentHash(utf8(source.parsed_text))),
+        )) !== null;
       const incomplete = source.warnings.some((w) => w.code === "extraction_partial_failure" && w.chunk_id !== null);
       if (source.source_id !== null) {
         [sourceVersion, baseEvidence] = await recordSource(tx, ns, {
@@ -499,7 +507,7 @@ export class Insert {
                 stale.filter((id) => !kept.has(id)),
                 at,
                 createdAt,
-                source.restated,
+                restates,
               );
         found.push(...notes);
         if (conflicts === "supersede" && caps.size)
@@ -566,7 +574,8 @@ export class Insert {
    *
    * With replace_source, the text is the new content of source_id: every current relation that only older versions of
    * the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing deleted, still
-   * visible to as_of), and the result's source_diff lists what was kept, added, and retired.
+   * visible to as_of), and the result's source_diff lists what was kept, added, and retired. Facts given with a
+   * text the source held before restate it, so what they no longer state is retired the same way.
    *
    * @param text - Text to extract facts from.
    * @param options - Source metadata, extraction and schema overrides, and replacement behavior.
@@ -674,6 +683,7 @@ export class Insert {
           default_event_time: eventTime,
           warnings: redactedWarning(secrets + found, hidden + held),
           replace_source: replaceSource,
+          restated: replaceSource,
           chunking,
         },
         activeSchema,

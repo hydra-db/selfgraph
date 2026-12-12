@@ -3970,6 +3970,7 @@ async def write(graph):
     out["rename_type"] = await renamed_types(graph)
     out["duplicate_entities"] = await duplicate_groups(graph)
     out["restated_source"] = await restated_source(graph)
+    out["restated_facts"] = await restated_facts(graph)
     out["retrieval_passage_ranking"] = await passage_ranking(graph)
     out["retrieval_rerank"] = await rerank_tiers(graph)
     out["retrieval_plural_seeds"] = await plural_seeds(graph)
@@ -5756,6 +5757,32 @@ async def restated_source(graph):
             "current": [(await g.relations.get(rid)).is_current for rid in (bob, cy, dan, eve)],
             "now": (await g.retrieve("ann fay")).context,
             "as_of": (await g.retrieve("ann fay", as_of="2024-06-01T00:00:00Z")).context,
+        }
+    )
+
+
+async def restated_facts(graph):
+    """Replace a source with its own text and facts that drop a relation, then with the same facts again.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each write's version, diff, and warnings, and whether the dropped relation is current.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_restated_facts")
+
+    def facts(names):
+        return {
+            "entities": [{"type": "Thing", "name": name} for name in ["ann", *names]],
+            "relations": [{"from_entity": "thing:ann", "type": "CALLS", "to_entity": f"thing:{n}"} for n in names],
+        }
+
+    first = await g.insert.text("ann's file", source_id="file", facts=facts(["bob", "cy"]))
+    steps = [
+        await g.insert.text("ann's file", source_id="file", replace_source=True, facts=facts(["bob"])) for _ in "ab"
+    ]
+    return to_jsonable(
+        {
+            "steps": [[s.source_version, s.source_diff, [[w.code, w.message] for w in s.warnings]] for s in steps],
+            "current": [await g.relations.get(r.id) is not None for r in first.relations],
         }
     )
 

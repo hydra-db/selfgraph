@@ -82,7 +82,10 @@ print(result.source_diff)  # kept, added, and retired relation ids
 - Every entity and relation the older versions supported is recounted, so a
   source whose new text no longer states a fact stops counting in its
   `source_count`. Its evidence records stay. Text extracted again unchanged
-  (`force`, or other extraction settings) keeps the counts it had.
+  (`force`, or other extraction settings) keeps the counts it had. So does a
+  fact another source still states when [facts](#facts-with-their-text) given
+  with a text the source held before drop it: the stored version's evidence
+  for it still counts.
 - Each retired relation adds a `fact_retired_by_source` warning. Entities are
   never deleted; one left with no facts shows up in
   [readiness](trust.md#readiness) as `orphan_entity`. When all its evidence is
@@ -590,7 +593,10 @@ result = await graph.insert.text(text, source_id="note", facts=facts)
 
 Nothing is extracted, so `result.tiers` has no `extraction` entry. The text is
 stored as the source, so [retrieval](retrieval.md) returns its passages with
-citations, and `replace_source` retires what only older versions stated. The facts are checked as `insert.facts` checks them: in `strict`
+citations, and `replace_source` retires what only older versions stated. With
+a text the source held before, current or replaced, `replace_source` takes the
+facts as the source's whole content: what they no longer state is retired, with
+a `fact_retired_by_source` warning, though the version is the stored one. The facts are checked as `insert.facts` checks them: in `strict`
 schema mode a fact outside the schema is rejected rather than dropped.
 `instructions` and `prompts` guide extraction, so passing them with `facts`
 raises `invalid_argument` on the `facts` field. The CLI takes `insert text TEXT
