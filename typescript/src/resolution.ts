@@ -8,7 +8,7 @@ import { contextPayload } from "./internal/payload.js";
 import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso, jsonIso, now, sleep, toIso } from "./internal/time.js";
 import { traced } from "./internal/tracing.js";
-import { DECIMAL_CLASS, LETTER_CLASS } from "./internal/unicode.js";
+import { DECIMAL_CLASS, LETTER_CLASS, UPPERCASE_CLASS } from "./internal/unicode.js";
 import {
   L_ENTITY,
   L_EVIDENCE,
@@ -224,6 +224,10 @@ function scored(a: Surface, b: Surface, floor: number): number {
 
 const NUMBERS = new RegExp(`[${DECIMAL_CLASS}]+[${LETTER_CLASS}]*`, "gu");
 const DECIMAL_CHAR = new RegExp(`^[${DECIMAL_CLASS}]$`, "u");
+const TRAILING_CAPITAL = new RegExp(
+  `(?<=[${LETTER_CLASS}])(?<![${UPPERCASE_CLASS}])[${UPPERCASE_CLASS}](?![${LETTER_CLASS}])`,
+  "gu",
+);
 
 /**
  * Report whether a folded word is a generational or regnal suffix (Jr, Sr, II to XXXIX) or a spelled symbol.
@@ -236,14 +240,16 @@ function isSuffix(word: string): boolean {
 }
 
 /**
- * Collect the tokens that tell apart otherwise similar names: numbers, single-letter words, and suffixes.
+ * Collect the tokens that tell apart otherwise similar names: numbers, single letters, and suffixes.
  *
- * @param tokens (string[]): the name's folded word tokens.
- * @return ([string[], string[], string[]]): the sorted digit runs, each with the letters right after it (4o, 3rd), the sorted single-letter word tokens, and the sorted generational suffixes (Jr, Sr, II to XXXIX) and spelled-out symbols (plus for +, sharp for #, dot for a dot that starts a word).
+ * @param name (string): the entity name.
+ * @return ([string[], string[], string[]]): the sorted digit runs, each with the letters right after it (4o, 3rd), the sorted single letters (single-letter words and a lone capital ending a word after a letter that is not a capital, as in CompanyA), and the sorted generational suffixes (Jr, Sr, II to XXXIX) and spelled-out symbols (plus for +, sharp for #, dot for a dot that starts a word).
  */
-function distinguishers(tokens: string[]): [string[], string[], string[]] {
+function distinguishers(name: string): [string[], string[], string[]] {
+  const tokens = words(name);
   const digits = tokens.flatMap((t) => [...t.matchAll(NUMBERS)].map((m) => m[0])).sort(comparePy);
-  const letters = tokens.filter((t) => cpLen(t) === 1 && !DECIMAL_CHAR.test(t)).sort(comparePy);
+  const capitals = [...name.matchAll(TRAILING_CAPITAL)].map((m) => fold(m[0]));
+  const letters = [...tokens.filter((t) => cpLen(t) === 1 && !DECIMAL_CHAR.test(t)), ...capitals].sort(comparePy);
   const suffixes = tokens.filter(isSuffix).sort(comparePy);
   return [digits, letters, suffixes];
 }
@@ -269,7 +275,7 @@ const gateCache = new Map<string, [string[], string[], string[]]>();
 function gateOf(name: string): [string[], string[], string[]] {
   let hit = gateCache.get(name);
   if (hit === undefined) {
-    hit = distinguishers(words(name));
+    hit = distinguishers(name);
     if (gateCache.size >= FORMS_CACHE_LIMIT) gateCache.clear();
     gateCache.set(name, hit);
   }
@@ -289,7 +295,7 @@ function covered(mine: string[], others: string[], threshold: number): boolean {
 }
 
 /**
- * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX) differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single-letter words and those differ (Model A and Model B), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not.
+ * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX) differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single letters and those differ (Model A and Model B, CompanyA and CompanyB), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not.
  *
  * @param a (string): the first name.
  * @param b (string): the second name.
@@ -299,8 +305,8 @@ function covered(mine: string[], others: string[], threshold: number): boolean {
 export function distinctNames(a: string, b: string, threshold: number = DEFAULT_THRESHOLD): boolean {
   const wordsA = words(a);
   const wordsB = words(b);
-  const [digitsA, lettersA, suffixesA] = distinguishers(wordsA);
-  const [digitsB, lettersB, suffixesB] = distinguishers(wordsB);
+  const [digitsA, lettersA, suffixesA] = distinguishers(a);
+  const [digitsB, lettersB, suffixesB] = distinguishers(b);
   const same = (x: string[], y: string[]): boolean => x.length === y.length && x.every((t, i) => t === y[i]);
   if (!same(digitsA, digitsB) || !same(suffixesA, suffixesB)) return true;
   if (lettersA.length > 0 && lettersB.length > 0 && !same(lettersA, lettersB)) return true;
@@ -640,7 +646,7 @@ function root(parent: Map<string, string>, eid: string): string {
 function* similarLater(bucket: Entity[], floor: number): Generator<Set<number>> {
   const forms = bucket.map((ent) =>
     [ent.name, ...ent.aliases].map((name) => {
-      const [digits, , suffixes] = distinguishers(words(name));
+      const [digits, , suffixes] = distinguishers(name);
       return [JSON.stringify([digits, suffixes]), surfaceOf(name)] as const;
     }),
   );

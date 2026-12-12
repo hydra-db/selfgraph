@@ -606,6 +606,22 @@ function suite(spec: StoreSpec) {
     expect(await ids(g)).toHaveLength(names.length);
   });
 
+  it("keeps names ending in different capitals apart", () => {
+    for (const [a, b] of [
+      ["CompanyA", "CompanyB"],
+      ["CompanyA", "Company B"],
+      ["\u00c9quipe\u0394", "\u00c9quipe\u03a3"],
+    ])
+      expect(distinctNames(a!, b!), `${a} ${b}`).toBe(true);
+    for (const [a, b] of [
+      ["CompanyA", "Company A"],
+      ["CompanyA", "Companya"],
+      ["SpaceX", "SpaceX Corp"],
+      ["OpenAI", "OpenAl"],
+    ])
+      expect(distinctNames(a!, b!), `${a} ${b}`).toBe(false);
+  });
+
   it("keeps .NET and NET apart when fuzzy", async () => {
     expect(nameSimilarity(".NET", "NET")).toBeLessThan(0.92);
     expect(distinctNames(".NET", "NET")).toBe(true);

@@ -322,8 +322,8 @@ would merge one into the other.
 - Only entities whose types may merge pair: the same type ignoring case, or
   types related through the schema's `parent` or aliases, as in resolution.
 - `distinct_names` keeps names with different numbers, generational suffixes,
-  `+` or `#` symbols, or single letters apart, so `Project 12` and `Project 13` never pair at any
-  threshold.
+  `+` or `#` symbols, or single letters apart, so `Project 12` and `Project 13`,
+  or `CompanyA` and `CompanyB`, never pair at any threshold.
 - [Placeholders](inserting.md#references-to-entities-not-yet-inserted) are
   skipped, since the resolver never offers them.
 - `type` keeps entities of that type and of the types it may merge with,
@@ -345,13 +345,18 @@ Groups come highest confidence first, then by their first id.
 
 Nothing is merged. Review a group, then pass two of its ids to
 [`entities.merge`](resolution.md#merging-stored-entities-by-hand), once per
-entity to fold in:
+entity to fold in. Similarity is a guess from spelling alone, and a group is a
+connected set, so any group can hold a member joined only by spelling. This loop
+merges only pairs backed by a shared external id or name (`threshold=1.0`), then
+prints what is left for review:
 
 ```python
-for group in await graph.maintenance.duplicate_entities():
+for group in await graph.maintenance.duplicate_entities(threshold=1.0):
     survivor, *rest = group.entities
     for absorbed in rest:
         await graph.entities.merge(survivor, absorbed)
+for group in await graph.maintenance.duplicate_entities():
+    print("review:", group.entities, group.reason, group.confidence)
 ```
 
 The finder reads every entity in the namespace once, in id order, and keeps the
