@@ -392,6 +392,66 @@ function suite(spec: StoreSpec): void {
     await g.code.index(repo, { ignore: ["b.py"] });
     expect(callers(await g.code.impact("function:a.py:f", { at_commit: first }))).toEqual([]);
   });
+
+  it("keeps code commits and at_commit from changing each other", async () => {
+    const repo = repository();
+    const g = open();
+    const first = commit(repo, { "m.py": "def total\ndef avg total\n" }, "first");
+    await g.code.index(repo);
+    const second = commit(repo, { "m.py": "def total\ndef avg\n" }, "inline total");
+    await g.code.index(repo);
+    process.chdir(repo);
+    const read = async () => [
+      callers(await g.code.impact("function:m.py:total", { at_commit: first })),
+      (await g.neighbors("file:m.py", { at_commit: first })).neighbors.map((n) => n.entity.id),
+    ];
+    const before = await read();
+    expect(before).toEqual([["function:m.py:avg"], ["function:m.py:avg", "function:m.py:total"]]);
+    const added = await g.code.commits(repo);
+    const expected = [first, second].sort().map((sha) => [`commit:${sha}`, "added"]);
+    expect(added.sources.map((s) => [s.source_id, s.status])).toEqual(expected);
+    expect(await read()).toEqual(before);
+    await g.code.index(repo);
+    const again = await g.code.commits(repo);
+    expect(again.sources.map((s) => s.status)).toEqual(["unchanged", "unchanged"]);
+    expect(await read()).toEqual(before);
+    const stored = await versions(g);
+    expect(stored[`git-commit:${first}`]).toEqual([{ commit: first }]);
+    expect(stored[`git-commit:${second}`]).toEqual([{ commit: second }, { commit: second }]);
+    for (const sha of [first, second]) {
+      for (const meta of stored[`commit:${sha}`] ?? []) expect(meta).not.toHaveProperty("commit");
+    }
+  });
+
+  for (const [local, user] of [
+    ["true", "false"],
+    ["false", "true"],
+  ]) {
+    it(`lets a repository's own autocrlf=${local} win over the user's global autocrlf=${user}`, async () => {
+      const dir = tempDir("sg-at-commit-crlf-");
+      writeFileSync(join(dir, "gitconfig"), `[core]\n\tautocrlf = ${user}\n`);
+      const saved = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = join(dir, "gitconfig");
+      try {
+        const repo = repository();
+        git(repo, "config", "core.autocrlf", local!);
+        writeFileSync(join(repo, "a.py"), "def f\r\ndef g f\r\n");
+        git(repo, "add", ".");
+        git(repo, "commit", "-qm", "first");
+        const sha = git(repo, "rev-parse", "HEAD");
+        expect(git(repo, "status", "--porcelain")).toBe("");
+        const g = open();
+        await g.code.index(repo);
+        expect((await versions(g))[`git-commit:${sha}`]).toEqual([{ commit: sha }]);
+        await g.code.commits(repo);
+        const changed = (await g.relations.list({ type: "CHANGES" })).items.map((r) => r.to_entity).sort();
+        expect(changed).toEqual(["file:a.py", "function:a.py:f", "function:a.py:g"]);
+      } finally {
+        if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = saved;
+      }
+    });
+  }
 }
 
 describe("at_commit from the CLI and MCP", () => {

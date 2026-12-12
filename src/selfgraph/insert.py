@@ -261,6 +261,20 @@ class Insert:
             held=extractor.held if isinstance(extractor, LLMExtractor) else None,
         )
 
+    async def _llm_facts(self, text: str, source_id: str) -> tuple[Extraction, list[InsertWarning]] | None:
+        """Extract the facts of a text with the graph's LLM, when the graph extracts with one.
+
+        @param text (str): the text.
+        @param source_id (str): the source the text is recorded under.
+        @return (tuple[Extraction, list[InsertWarning]] | None): the facts and the extraction warnings, or None when
+            the graph has no LLM extraction.
+        """
+        extractor = self._c._build_extractor(None, None, source_id=source_id)
+        if not isinstance(extractor, LLMExtractor):
+            return None
+        facts = await self._extract(extractor, ParsedDocument(text=text, media_type="text/plain", metadata={}))
+        return facts, extractor.pop_warnings()
+
     def _tier(self, extractor: Any) -> str:
         """Name the extraction tier an extractor runs: custom for a caller's own, llm, or the NER engine.
 

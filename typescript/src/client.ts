@@ -355,7 +355,7 @@ export class SelfGraph {
       redact,
     });
     this.content = this.insert;
-    this.code = new Code(this.graph, this.insert);
+    this.code = new Code(this.graph, this.insert, redact);
   }
 
   /**

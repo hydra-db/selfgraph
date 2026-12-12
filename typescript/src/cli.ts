@@ -2448,6 +2448,27 @@ export function buildParser(): Command<[], GlobalOptions> {
     );
 
   codeGroup
+    .command("commits [DIRECTORY...]")
+    .description("record the commits of a git folder as sources linked to the code they change")
+    .option("--revisions <RANGE>", "revision or range git log takes (default HEAD)", "HEAD")
+    .option("--limit <n>", "most commits to read per root, newest first (default 100)", intArg("--limit"), 100)
+    .option("--pr-number <n>", "number of a pull request that includes the commits read", intArg("--pr-number"))
+    .option("--pr-title <TITLE>", "title of that pull request")
+    .option("--pr-body <TEXT>", "description of that pull request", "")
+    .action((directories: string[], o, cmd) =>
+      emit(cmd, async (g) => {
+        const pull =
+          o.prNumber === undefined && o.prTitle === undefined && !o.prBody
+            ? null
+            : { number: o.prNumber ?? null, title: o.prTitle ?? null, body: o.prBody };
+        const options = { revisions: o.revisions, limit: o.limit, pull_request: pull };
+        const result = inserted(await g.code.commits(directories.length ? directories : ["."], options));
+        const passed = result.sources.every((source) => source.status !== "failed");
+        return boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, false);
+      }),
+    );
+
+  codeGroup
     .command("hook")
     .description("keep the code graph fresh on commit, merge, and checkout")
     .command("install")
@@ -2458,10 +2479,12 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .argument("[DIRECTORY...]", "roots to index (default: this folder)")
     .option("--remove", "remove the selfgraph lines, and each hook left empty")
+    .option("--commits", "also record the roots' commits with code commits")
     .configureHelp({ showGlobalOptions: true })
     .action(async (directories: string[], o, cmd) => {
       const changes = planHooks(directories, {
         remove: o.remove === true,
+        commits: o.commits === true,
         command: hookCommand(process.argv[1] ?? ""),
         settings: givenSettings(cmd),
       });

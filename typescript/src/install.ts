@@ -1055,6 +1055,7 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
  * @param settings (Record<string, string>): the settings given as flags, passed on as the same flags.
  * @param directories (string[]): the roots to index; none means the current folder.
  * @param prefix (string): the folder install ran in, relative to the working tree root, or empty for the root.
+ * @param commits (boolean): also record the roots' commits with code commits once the index is done.
  * @return (string): the block, from its start marker to its end marker and newline.
  */
 export function hookBlock(
@@ -1062,11 +1063,12 @@ export function hookBlock(
   settings: Record<string, string>,
   directories: string[],
   prefix: string,
+  commits = false,
 ): string {
   const flags = Object.entries(settings).flatMap(([key, value]) => [`--${key.replaceAll("_", "-")}`, value]);
-  let run = [...command, ...flags, "code", "index", ...(directories.length ? directories : ["."])]
-    .map(shellQuote)
-    .join(" ");
+  const roots = directories.length ? directories : ["."];
+  const steps = [["code", "index", ...roots], ...(commits ? [["code", "commits", ...roots]] : [])];
+  let run = steps.map((step) => [...command, ...flags, ...step].map(shellQuote).join(" ")).join(" && ");
   if (prefix) run = `cd ${shellQuote(prefix)} && ${run}`;
   return `${HOOK_START}\n(${run}) </dev/null >/dev/null 2>&1 &\n${HOOK_END}\n`;
 }
@@ -1181,12 +1183,12 @@ function checkHook(shown: string, text: string | null): void {
  * Work out each git hook code hook install would write or remove, reading them all before anything is written.
  *
  * @param directories (string[]): the roots the hooks index; none means the current folder.
- * @param options ({ remove: boolean; command: string[]; settings: Record<string, string> }): whether to take the selfgraph block out, the command that runs the CLI, and the settings given as flags.
+ * @param options ({ remove: boolean; command: string[]; settings: Record<string, string>; commits?: boolean }): whether to take the selfgraph block out, the command that runs the CLI, the settings given as flags, and whether to also record the roots' commits after indexing them.
  * @return (Change[]): one change per hook that exists or will.
  */
 export function planHooks(
   directories: string[],
-  options: { remove: boolean; command: string[]; settings: Record<string, string> },
+  options: { remove: boolean; command: string[]; settings: Record<string, string>; commits?: boolean },
 ): Change[] {
   const secret = secretOf(options.settings);
   if (secret && !options.remove)
@@ -1202,7 +1204,9 @@ export function planHooks(
         throw new ValidationError(`${pyRepr(directory)} is not a directory`, { field: "directories" });
     }
   }
-  const block = options.remove ? null : hookBlock(options.command, options.settings, directories, prefix);
+  const block = options.remove
+    ? null
+    : hookBlock(options.command, options.settings, directories, prefix, options.commits === true);
   const changes: Change[] = [];
   for (const name of HOOKS) {
     const shown = `${hooks}/${name}`;

@@ -392,6 +392,70 @@ From the CLI, pass `--at-commit SHA` to `code impact`, `neighbors`, and
 `retrieve`; the MCP `code_impact`, `neighbors`, and `retrieve` tools take
 `at_commit`.
 
+## Commits
+
+`graph.code.commits` records the commit messages of local git folders as
+sources, linked to the code they change. It reads `git log` of `revisions`
+(default `HEAD`, or a range such as `main..HEAD`), at most `limit` commits per
+folder (default 100), and only the commits that touch the folder. It takes the
+same roots as `code index` and names paths the same way (prefixed with each
+root's folder name when there are several), so index the same roots first.
+
+```python
+result = await graph.code.commits("./myapp", revisions="main..HEAD")
+result = await graph.code.commits(
+    "./myapp",
+    revisions="main..feature",
+    pull_request={"number": 42, "title": "Guard avg", "body": "Avoids a division by zero."},
+)
+```
+
+```ts
+const result = await graph.code.commits("./myapp", { revisions: "main..HEAD" });
+```
+
+- Each commit is a source with id `commit:<sha>`, its message as text, its
+  commit time as event time, and its `author`, `parents`, and changed `files`
+  as metadata.
+  These sources are separate from the `git-commit:<sha>` markers
+  `code index` records for [`at_commit`](#reading-at-a-commit): `code commits`
+  never writes or retires a marker, and `at_commit` never reads a `commit:`
+  source.
+- Its `Commit` entity (`commit:<sha>`, named after the subject line with
+  control characters such as tabs turned into spaces, with `sha`, `author`,
+  `parents`, and `committed_at`) links with `CHANGES` to each indexed `File`
+  the commit touches. When the indexed file is the one the
+  commit left (the file on disk has the indexed text, and git would store it as
+  the commit's blob, after line ending conversion and filters), it also links
+  to the innermost declarations its added lines fall in, as `change_impact`
+  maps them. A merge commit counts its changes against its first parent.
+- A commit whose message and links are unchanged costs no write. Commits never
+  change, so a later run only adds links, for example once the files are
+  indexed, and retires none.
+- With an LLM configured, extraction also reads each message it writes, with
+  the graph's extraction settings. A commit whose message is unchanged costs
+  no call, even when its links change. Without one, only the deterministic
+  facts above are written.
+- With the graph's `redact` setting on (the default), messages and the pull
+  request title and body are masked before they are hashed, extracted, or
+  stored, as `insert.text` masks text, with the same `redacted` warning.
+- Roots are checked as `code index` checks them, and a root outside a git
+  working tree raises `ValidationError` "code root 'DIR' is not in a git working
+  tree". Git reads only `safe.directory`, `core.autocrlf`, and `core.eol` from
+  your system and global config, with global precedence, so a repository's own
+  setting wins. Diff drivers (`textconv`, external diffs) never run.
+- `pull_request` takes a pull request the caller read from its host: `number`,
+  `title`, and an optional `body`. It becomes the source `pullrequest:<number>`
+  with the title and body as text, and its `PullRequest` entity links with
+  `INCLUDES` to every commit the run read, so pass the pull request's range as
+  `revisions` and a `limit` that covers all its commits. Each run replaces that source, so a commit it no longer includes
+  is retired. SelfGraph never fetches from a pull request host.
+
+The result is a sync result: each source's status (`added`, `updated`, or
+`unchanged`) with its insert result, and the warnings. From the CLI, run
+`selfgraph code commits [DIR...]` ([CLI](cli.md#code-commits)), and
+`code hook install --commits` records the commits after each index.
+
 ## Endpoints
 
 A route registered with a literal path gives an `Endpoint` and an `EXPOSES`

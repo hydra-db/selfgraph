@@ -1114,7 +1114,7 @@ async function adjacent(
  * @param asOf (AsOf | null): read the relations valid at this time instead of the current ones.
  * @return (Map<string, Relation[]>): each entity's adjacent relations.
  */
-async function neighbors(
+export async function neighbors(
   store: GraphPrimitives,
   ns: string,
   nodes: string[],

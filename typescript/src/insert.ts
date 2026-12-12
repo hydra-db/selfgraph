@@ -536,6 +536,20 @@ export class Insert {
     });
   }
 
+  /**
+   * Extract the facts of a text with the graph's LLM, when the graph extracts with one.
+   *
+   * @param text (string): the text.
+   * @param sourceId (string): the source the text is recorded under.
+   * @return ([ParsedExtraction, InsertWarning[]] | null): the facts and the extraction warnings, or null when the graph has no LLM extraction.
+   */
+  async llmFacts(text: string, sourceId: string): Promise<[ParsedExtraction, InsertWarning[]] | null> {
+    const extractor = this.extractorFor(null, null, null, sourceId, "tokens");
+    if (!(extractor instanceof LLMExtractor)) return null;
+    const facts = await this.extract(extractor, { text, media_type: "text/plain", metadata: {} });
+    return [facts, extractor.popWarnings()];
+  }
+
   private async extract(extractor: Extractor, document: ParsedDocument): Promise<ParsedExtraction> {
     let raw: Extraction;
     try {

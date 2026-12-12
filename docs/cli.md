@@ -125,6 +125,7 @@ Other `SELFGRAPH_*` names, and the key variable named by
 | `upsert facts` | Inserts facts from a JSON file, or `-` for stdin. `--placeholders` stores a [placeholder](inserting.md#references-to-entities-not-yet-inserted) for an entity reference not yet in the graph instead of failing. `insert text` and `insert facts` still work as compatibility aliases. |
 | `sync DIR` | Syncs the text files under `DIR`, extracting only those that changed, once or with `--watch` until interrupted. Without `--watch`, exits 1 when a source failed. See [`sync`](#sync). |
 | `code index DIR...` | Indexes source code into the graph, writing only the files that changed, once or with `--watch` until interrupted. See [`code index`](#code-index). |
+| `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
 | `code impact ID` | Follows calls from a code entity, or with `--diff RANGE` from what a git range changes, transitively. See [`code impact`](#code-impact). |
 | `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `delete`. `list --placeholder` lists only placeholders. |
@@ -408,6 +409,27 @@ declarations the range changes. Give one of an id, `--diff`, or `--since`.
 | `--as-of`, `--known-at` | now | Walk the graph as of a time, or only what it held then. |
 | `--at-commit SHA` | | Walk the graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |
 
+### `code commits`
+
+```bash
+selfgraph --store kuzu --uri code.kuzu --namespace myapp code commits
+selfgraph --store kuzu --uri code.kuzu --namespace myapp code commits src --revisions main..HEAD
+selfgraph code commits --revisions main..feature --pr-number 42 --pr-title "Guard avg" --pr-body "Avoids a zero."
+```
+
+Runs [`graph.code.commits`](code.md#commits) on the `DIR`s, the current folder
+by default, and prints the sync result. Give it the roots you gave `code index`,
+so the commit paths match the indexed ones. A `DIR` outside a git working tree
+fails with exit code 2.
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--revisions RANGE` | `HEAD` | The revision or range `git log` reads, such as `main..HEAD`. |
+| `--limit N` | 100 | Most commits to read per root, newest first. |
+| `--pr-number N` | | Number of a pull request that includes the commits read. `--pr-title` or `--pr-body` without it is an error. |
+| `--pr-title TITLE` | | Its title. |
+| `--pr-body TEXT` | empty | Its description. |
+
 ### `code hook install`
 
 ```bash
@@ -437,6 +459,7 @@ It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`
   script by hand, or replace the link with a file.
 - Installing again replaces the block, so the latest flags and roots win, and
   prints `unchanged` when nothing differs.
+- `--commits` also runs `code commits` on the same roots once `code index` is done.
 - `--remove` takes the block out, and deletes a hook only when nothing but a
   shebang is left.
 - Outside a git working tree, with a `DIR` that is not a directory, or with a
