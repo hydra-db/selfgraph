@@ -127,6 +127,56 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     }
   });
 
+  it("finds the shared Kuzu file of earlier releases from any project", async () => {
+    const home = join(dir, "shared");
+    const app = join(home, "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("SELFGRAPH_STORE", undefined);
+    vi.stubEnv("SELFGRAPH_URI", undefined);
+    const shared = join(home, ".selfgraph", "default.kuzu");
+    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
+    const capture =
+      (key: "out" | "err") =>
+      (chunk: unknown, ...rest: unknown[]) => {
+        chunks[key].push(String(chunk));
+        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
+        return true;
+      };
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
+    const reset = () => {
+      chunks.out.length = 0;
+      chunks.err.length = 0;
+    };
+    try {
+      const create = ["--store", "kuzu", "--uri", shared, "entity", "create", "--name", "Ann", "--type", "Person"];
+      expect(await main(create)).toBe(0);
+      reset();
+      expect(await main(["entity", "get", "person:ann"])).toBe(2);
+      expect(chunks.err.join("")).toContain(
+        "error[store_migration_required]: no store is set, so SelfGraph now uses HydraDB, but this project's graph " +
+          `is in the Kuzu file '${shared}'; run selfgraph migrate`,
+      );
+      expect(existsSync(defaultStorePath("hydradb"))).toBe(false);
+      reset();
+      expect(await main(["--store", "kuzu", "entity", "get", "person:ann"])).toBe(0);
+      expect(JSON.parse(chunks.out.join("")).id).toBe("person:ann");
+      expect(chunks.err.join("")).toContain(`this project has no Kuzu file, so SelfGraph opens '${shared}'`);
+      expect(existsSync(defaultStorePath())).toBe(false);
+      reset();
+      expect(await main(["migrate", "--to", join(home, "out.sqlite")])).toBe(0);
+      expect(JSON.parse(chunks.out.join("")).from).toBe(shared);
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+      cwd.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps a project that started on its node there when its SQLite file appears", async () => {
     const home = join(dir, "node");
     const app = join(home, "app");
@@ -170,6 +220,69 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
         "person:ann",
         false,
       ]);
+    } finally {
+      vi.doUnmock("../src/stores/localHydradb.js");
+      vi.resetModules();
+      out.mockRestore();
+      err.mockRestore();
+      cwd.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("opens the node of a project started with --store hydradb beside the shared Kuzu file", async () => {
+    const home = join(dir, "beside");
+    const shared = join(home, ".selfgraph", "default.kuzu");
+    for (const name of ["app", "new"]) mkdirSync(join(home, name, ".git"), { recursive: true });
+    mkdirSync(join(home, ".selfgraph"));
+    writeFileSync(shared, "");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("SELFGRAPH_STORE", undefined);
+    vi.stubEnv("SELFGRAPH_URI", undefined);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(join(home, "app"));
+    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
+    const capture =
+      (key: "out" | "err") =>
+      (chunk: unknown, ...rest: unknown[]) => {
+        chunks[key].push(String(chunk));
+        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
+        return true;
+      };
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+    const reset = () => {
+      chunks.out.length = 0;
+      chunks.err.length = 0;
+    };
+    vi.resetModules();
+    vi.doMock("../src/stores/localHydradb.js", async () => {
+      const { SQLiteStore: FileStore } = await import("../src/stores/sqlite.js");
+      return {
+        LocalHydraDBStore: class extends FileStore {
+          constructor(folder: string) {
+            super(join(folder, "node.sqlite"));
+          }
+        },
+      };
+    });
+    try {
+      const fresh = await import("../src/cli.js");
+      expect(await fresh.main(["entity", "get", "person:ann"])).toBe(2);
+      expect(chunks.err.join("")).toContain(
+        "error[store_migration_required]: no store is set, so SelfGraph now uses HydraDB, but this project's graph " +
+          `is in the Kuzu file '${shared}'; run selfgraph migrate to copy it into HydraDB, or pass --store kuzu ` +
+          "(or SELFGRAPH_STORE=kuzu); it is the file every project shared in earlier releases, so pass --store hydradb " +
+          "(or SELFGRAPH_STORE=hydradb) to start this project empty\n",
+      );
+      expect(await fresh.main(["--store", "hydradb", "entity", "create", "--name", "Ann", "--type", "Person"])).toBe(0);
+      reset();
+      expect(await fresh.main(["entity", "get", "person:ann"])).toBe(0);
+      expect(JSON.parse(chunks.out.join("")).id).toBe("person:ann");
+      cwd.mockReturnValue(join(home, "new"));
+      reset();
+      expect(await fresh.main(["entity", "get", "person:ann"])).toBe(2);
+      expect(chunks.err.join("")).toContain("error[store_migration_required]");
     } finally {
       vi.doUnmock("../src/stores/localHydradb.js");
       vi.resetModules();

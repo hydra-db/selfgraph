@@ -1344,7 +1344,10 @@ def build_parser() -> argparse.ArgumentParser:
     mg.add_argument(
         "--from",
         dest="source",
-        help="the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file)",
+        help=(
+            "the Kuzu or SQLite file (default: this project's SQLite file, else its Kuzu file, else "
+            "~/.selfgraph/default.kuzu)"
+        ),
     )
     mg.add_argument("--to", dest="target", help="a new or empty SQLite file to copy into instead of HydraDB")
     mg.set_defaults(

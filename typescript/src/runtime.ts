@@ -24,6 +24,7 @@ import {
   NotFoundError,
   needsLlm,
   requireEncodedUserinfo,
+  STORE_HYDRADB_HINT,
   STORE_KUZU_HINT,
   STORE_SQLITE_HINT,
   StoreError,
@@ -932,7 +933,10 @@ export function storeKind(settings: GraphSettings): string {
  */
 function legacyFile(settings: GraphSettings): string | null {
   if (settings.store || settings.uri || existsSync(join(defaultStorePath("hydradb"), "migrated"))) return null;
-  return ["sqlite", "kuzu"].find((kind) => existsSync(defaultStorePath(kind))) ?? null;
+  if (existsSync(defaultStorePath("sqlite"))) return "sqlite";
+  const kuzu = kuzuFile();
+  if (kuzu !== defaultStorePath() && existsSync(defaultStorePath("hydradb"))) return null;
+  return existsSync(kuzu) ? "kuzu" : null;
 }
 
 /**
@@ -1017,6 +1021,17 @@ export function defaultStorePath(kind = "kuzu"): string {
 }
 
 /**
+ * This project's Kuzu file, else ~/.selfgraph/default.kuzu, which every project shared in earlier releases.
+ *
+ * @return (string): the project's Kuzu file, or the shared one when only that exists.
+ */
+export function kuzuFile(): string {
+  const path = defaultStorePath();
+  const shared = join(homedir(), ".selfgraph", "default.kuzu");
+  return !existsSync(path) && existsSync(shared) ? shared : path;
+}
+
+/**
  * Refuse a read-only open of an embedded store file that does not exist, since opening it would create it.
  *
  * @param path (string): the store file as configured.
@@ -1039,7 +1054,13 @@ export function buildStore(settings: GraphSettings): GraphStore {
   for (const key of ignoredSettings(settings)) log(`${key} is ignored by store ${resolvedKind(settings)}`);
   const readOnly = switchSetting(settings.read_only);
   if (kind === "kuzu") {
-    const path = settings.uri || defaultStorePath();
+    const path = settings.uri || kuzuFile();
+    if (!settings.uri && path !== defaultStorePath()) {
+      log(
+        `this project has no Kuzu file, so SelfGraph opens ${pyRepr(path)}, the Kuzu file every project shared in ` +
+          "earlier releases; set the uri to a new file to keep this project separate",
+      );
+    }
     requireStoreFile(path, readOnly);
     return readOnly && path !== ":memory:" && !openHere(path)
       ? new KuzuStore(path, { read_only: true })
@@ -1076,9 +1097,14 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
     return new SQLiteStore(sqlite, { read_only: readOnly });
   }
   if (legacy === "kuzu") {
+    const kuzu = kuzuFile();
+    const shared =
+      kuzu === defaultStorePath()
+        ? ""
+        : `; it is the file every project shared in earlier releases, so ${STORE_HYDRADB_HINT} to start this project empty`;
     throw new StoreError(
       `no store is set, so SelfGraph now uses HydraDB, but this project's graph is in the Kuzu file ` +
-        `${pyRepr(defaultStorePath("kuzu"))}; run selfgraph migrate to copy it into HydraDB, or ${STORE_KUZU_HINT}`,
+        `${pyRepr(kuzu)}; run selfgraph migrate to copy it into HydraDB, or ${STORE_KUZU_HINT}${shared}`,
       { code: "store_migration_required", field: "store" },
     );
   }

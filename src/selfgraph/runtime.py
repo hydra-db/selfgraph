@@ -43,6 +43,7 @@ from .code._ignore import Rule, ignored
 from .code._remote import checked_source, remote_name
 from .errors import (
     MALFORMED_USERINFO_ESCAPE,
+    STORE_HYDRADB_HINT,
     STORE_KUZU_HINT,
     STORE_SQLITE_HINT,
     ExtractionError,
@@ -525,7 +526,12 @@ def _legacy_file(settings: GraphSettings) -> str | None:
     """
     if settings.store or settings.uri or os.path.exists(os.path.join(_default_store_path("hydradb"), "migrated")):
         return None
-    return next((kind for kind in ("sqlite", "kuzu") if os.path.exists(_default_store_path(kind))), None)
+    if os.path.exists(_default_store_path("sqlite")):
+        return "sqlite"
+    kuzu = _kuzu_file()
+    if kuzu != _default_store_path() and os.path.isdir(_default_store_path("hydradb")):
+        return None
+    return "kuzu" if os.path.exists(kuzu) else None
 
 
 def resolved_kind(settings: GraphSettings) -> str:
@@ -697,6 +703,16 @@ def _default_store_path(kind: str = "kuzu") -> str:
     return os.path.join(home, ".selfgraph", "projects", f"{os.path.basename(root)}-{digest}.{kind}")
 
 
+def _kuzu_file() -> str:
+    """This project's Kuzu file, else ~/.selfgraph/default.kuzu, which every project shared in earlier releases.
+
+    @return (str): the project's Kuzu file, or the shared one when only that exists.
+    """
+    path = _default_store_path()
+    shared = os.path.join(os.path.expanduser("~"), ".selfgraph", "default.kuzu")
+    return shared if not os.path.exists(path) and os.path.exists(shared) else path
+
+
 def _require_store_file(path: str, read_only: bool) -> None:
     """Refuse a read-only open of an embedded store file that does not exist, since opening it would create it.
 
@@ -716,7 +732,13 @@ def _build_store(settings: GraphSettings) -> GraphStore:
     if kind == "kuzu":
         from .stores.kuzu import KuzuStore, _open_here
 
-        path = os.path.expanduser(settings.uri or _default_store_path())
+        path = os.path.expanduser(settings.uri or _kuzu_file())
+        if not settings.uri and path != _default_store_path():
+            _log.warning(
+                "this project has no Kuzu file, so SelfGraph opens %r, the Kuzu file every project shared in earlier "
+                "releases; set the uri to a new file to keep this project separate",
+                path,
+            )
         _require_store_file(path, read_only)
         if read_only and path != ":memory:" and not _open_here(path):
             return KuzuStore(path, read_only=True)
@@ -766,9 +788,16 @@ def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
         )
         return SQLiteStore(sqlite, read_only=read_only)
     if legacy == "kuzu":
+        kuzu = _kuzu_file()
+        shared = (
+            f"; it is the file every project shared in earlier releases, so {STORE_HYDRADB_HINT} to start this "
+            "project empty"
+            if kuzu != _default_store_path()
+            else ""
+        )
         raise StoreError(
             f"no store is set, so SelfGraph now uses HydraDB, but this project's graph is in the Kuzu file "
-            f"{_default_store_path('kuzu')!r}; run selfgraph migrate to copy it into HydraDB, or {STORE_KUZU_HINT}",
+            f"{kuzu!r}; run selfgraph migrate to copy it into HydraDB, or {STORE_KUZU_HINT}{shared}",
             code="store_migration_required",
             field="store",
         )
@@ -847,7 +876,8 @@ async def migrate_graph(
 ) -> dict[str, Any]:
     """Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or SQLite.
 
-    @param source (str | None): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file.
+    @param source (str | None): the Kuzu or SQLite file, default this project's SQLite file, else its Kuzu file, else
+        ~/.selfgraph/default.kuzu.
     @param target (str | None): a new or empty SQLite file to copy into instead of this project's HydraDB node.
     @param start (bool | str | None): the start_local setting: start the project's node when none runs.
     @return (dict[str, Any]): the source path, the target path or URI, and the nodes and edges written per namespace.
@@ -858,7 +888,7 @@ async def migrate_graph(
 
     if source is None:
         source = _default_store_path("sqlite")
-        source = source if os.path.exists(source) else _default_store_path()
+        source = source if os.path.exists(source) else _kuzu_file()
     source = os.path.abspath(os.path.expanduser(source))
     if not os.path.exists(source):
         raise ValidationError(

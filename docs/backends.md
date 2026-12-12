@@ -137,17 +137,23 @@ To use your own HydraDB server, pass its URI and token as below.
 
 ## Switching from Kuzu or SQLite
 
-Earlier releases defaulted to embedded SQLite at the project's `.sqlite` file,
-and before that to Kuzu at its `.kuzu` file. When no store is set and the
+Release 0.3.0 and earlier kept one Kuzu graph for every project, at
+`~/.selfgraph/default.kuzu`. Later builds before HydraDB kept one file per
+project, a `.kuzu` file and then a `.sqlite` one. When no store is set and the
 project has not been migrated:
 
 - an existing project `.sqlite` file keeps opening as SQLite, with a warning that
   names it and points to `selfgraph migrate`;
-- else an existing project `.kuzu` file makes SelfGraph refuse to open with
+- else an existing project `.kuzu` file, or with none `~/.selfgraph/default.kuzu`,
+  makes SelfGraph refuse to open with
   [`store_migration_required`](errors.md#store_migration_required) rather than
-  start an empty HydraDB graph beside your data.
+  start an empty HydraDB graph beside your data. Every project that has not been
+  migrated refuses while that shared file exists, since each one used it; pass
+  `--store hydradb` to start a project empty instead. Once a project has its own
+  node folder, from one `--store hydradb` run, the shared file no longer counts
+  for it and the default opens its node.
 
-With neither file, the default opens the node and, unless it opens read-only,
+With none of these files, the default opens the node and, unless it opens read-only,
 writes `migrated` in the node's folder, so a project that starts on HydraDB
 stays there even if a project `.sqlite` file appears later, for example from a
 one-off `--store sqlite` run. While a project still opens its `.sqlite` file,
@@ -155,7 +161,8 @@ one-off `--store sqlite` run. While a project still opens its `.sqlite` file,
 Both SDKs do the same. Then either:
 
 - run `selfgraph migrate` once in the project. It copies every namespace of the
-  project's SQLite file, else its Kuzu file, into the project's HydraDB node
+  project's SQLite file, else its Kuzu file, else `~/.selfgraph/default.kuzu`,
+  into the project's HydraDB node
   through [snapshots](retrieval.md#snapshot-backup-and-restore), history and
   timestamps included, so `as_of` and `known_at` reads answer as before. It
   refuses a node that holds data, and once every namespace copied it writes
@@ -166,6 +173,8 @@ Both SDKs do the same. Then either:
   you to delete;
 - or keep the old store with `--store sqlite` or `--store kuzu`
   (`SELFGRAPH_STORE`, or `"SELFGRAPH_STORE": "sqlite"` in an MCP entry's `env`).
+  With no URI and no project `.kuzu` file, `--store kuzu` opens
+  `~/.selfgraph/default.kuzu` when it exists, with a warning that names it.
 
 ## Store options
 
@@ -270,7 +279,10 @@ nearest folder above it up to the home folder, that holds `.git`, else the
 working directory. It is
 `~/.selfgraph/projects/<folder name>-<first 12 hex digits of the SHA-256 of its
 real path>.sqlite` for SQLite, the same in both SDKs, so the CLI and an MCP
-server started in one project share a graph and separate projects never do. In
+server started in one project share a graph and separate projects never do,
+except that `store="kuzu"` with no project `.kuzu` file opens the shared
+`~/.selfgraph/default.kuzu` of earlier releases when it exists
+([switching from Kuzu or SQLite](#switching-from-kuzu-or-sqlite)). In
 the home folder or the filesystem root it is `~/.selfgraph/default.sqlite`. With
 `store="kuzu"` the file has a `.kuzu` extension, and the local HydraDB node's
 folder a `.hydradb` one. With `read_only` set (the
