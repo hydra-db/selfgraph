@@ -581,6 +581,32 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await g.close();
   });
 
+  it("pages snapshot nodes by keyset, not offset", async () => {
+    const path = join(dir, `snap-paging-${process.pid}-${Math.random()}.sqlite`);
+    const skips: string[] = [];
+    const original = SQLiteStore.prototype.matchNodes;
+    const spy = vi.spyOn(SQLiteStore.prototype, "matchNodes").mockImplementation(async function (
+      this: SQLiteStore,
+      ns: string,
+      label: string,
+      options: Parameters<typeof original>[2] = {},
+    ) {
+      if (options?.skip) skips.push(label);
+      return original.call(this, ns, label, options);
+    });
+    const store = new SQLiteStore(path);
+    const g = new SelfGraph(store, { namespace: "sq" });
+    await g.insert.facts({
+      entities: Array.from({ length: 600 }, (_, i) => ({ type: "Person", name: `P${i}` })),
+    });
+    skips.length = 0;
+    const rows = await g.exportSnapshot();
+    spy.mockRestore();
+    expect(skips).toEqual([]);
+    expect(rows[rows.length - 1]).toMatchObject({ kind: "end" });
+    await g.close();
+  });
+
   it("leaves an empty target file empty when a migrate copy fails", async () => {
     const [kuzu, target] = [join(dir, "partial.kuzu"), join(dir, "partial.sqlite")];
     for (const namespace of ["one", "two"]) {

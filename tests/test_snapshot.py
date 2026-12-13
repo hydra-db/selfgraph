@@ -490,3 +490,21 @@ def test_migrate_into_an_empty_sqlite_file_leaves_it_empty_when_the_copy_fails(c
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("graph.sqlite")) == ["graph.sqlite"]
     assert main(["migrate", "--from", kuzu, "--to", target]) == 0
     assert [n["namespace"] for n in json.loads(capsys.readouterr().out)["namespaces"]] == ["one", "two"]
+
+
+def test_export_snapshot_pages_nodes_by_keyset_not_offset(monkeypatch):
+    g = fresh_graph("snapshotpaging")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": f"P{i}"} for i in range(600)]}))
+    skips = []
+    real = g.store.match_nodes
+
+    async def counting(ns, label, **kwargs):
+        if kwargs.get("skip"):
+            skips.append(label)
+        return await real(ns, label, **kwargs)
+
+    monkeypatch.setattr(g.store, "match_nodes", counting)
+    rows = run(g.export_snapshot())
+    assert skips == []
+    assert rows[-1]["kind"] == "end" and rows[-1]["nodes"] >= 600
+    run(g.close())

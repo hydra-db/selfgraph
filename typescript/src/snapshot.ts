@@ -54,15 +54,25 @@ function local(props: Props): Props {
 export async function snapshotRows(reader: GraphPrimitives, ns: string): Promise<SnapshotRow[]> {
   const rows: SnapshotRow[] = [{ kind: "snapshot", version: SNAPSHOT_VERSION, namespace: ns }];
   const held: string[] = [];
+  const labelOf = new Map<string, string>();
   for (const label of SNAPSHOT_LABELS) {
-    const nodes = await ops.scan(ops.nodeListing(reader, ns, label, {}));
+    const nodes: Props[] = [];
+    for await (const page of ops.scanNodes(reader, ns, label)) nodes.push(...page);
     if (nodes.length) held.push(label);
-    for (const props of nodes) rows.push({ kind: "node", label, props: local(props) });
+    for (const props of nodes) {
+      labelOf.set(props.id as string, label);
+      rows.push({ kind: "node", label, props: local(props) });
+    }
   }
   for (const from_label of held) {
+    const edges = await ops.scan((skip, limit) => reader.matchEdges(ns, { from_label, skip, limit }));
+    const byTo = new Map<string, typeof edges>();
+    for (const edge of edges) {
+      const toLabel = labelOf.get(edge.to_id);
+      if (toLabel !== undefined) byTo.set(toLabel, [...(byTo.get(toLabel) ?? []), edge]);
+    }
     for (const to_label of held) {
-      const edges = await ops.scan((skip, limit) => reader.matchEdges(ns, { from_label, to_label, skip, limit }));
-      for (const edge of edges) {
+      for (const edge of byTo.get(to_label) ?? []) {
         const { type, from_id, to_id } = edge;
         rows.push({ kind: "edge", type, from_label, from_id, to_label, to_id, props: local(edge.props) });
       }
