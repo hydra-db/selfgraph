@@ -115,14 +115,14 @@ npx @hydradb/selfgraph --store neo4j --uri bolt://localhost:7687 insert text "Ja
 npx @hydradb/selfgraph --store neo4j --uri bolt://localhost:7687 mcp
 ```
 
-The CLI and MCP server match the Python ones. Stdio MCP clients do not pass your shell environment, so set the connection in `env`. This entry uses Neo4j. For the default store, a local HydraDB node per project, leave out `SELFGRAPH_STORE` and `SELFGRAPH_URI` and add `"SELFGRAPH_START_LOCAL": "1"` so the first tool call starts the node with `graph-node` or Docker; for embedded SQLite, which needs nothing running, set `SELFGRAPH_STORE` to `sqlite`; for embedded Kuzu, set `SELFGRAPH_STORE` to `kuzu` and add `"-p", "kuzu"` before `"selfgraph"` (or run `selfgraph install`, which does it):
+The CLI and MCP server match the Python ones. Stdio MCP clients do not pass your shell environment, so set the connection in `env`. This entry uses Neo4j. For the default store, a local HydraDB node per project, leave out `SELFGRAPH_STORE` and `SELFGRAPH_URI` and add `"SELFGRAPH_START_LOCAL": "1"` so the first tool call starts the node with `graph-node` or Docker; for embedded SQLite, which needs nothing running, set `SELFGRAPH_STORE` to `sqlite`; for embedded Kuzu, set `SELFGRAPH_STORE` to `kuzu` and add `kuzu` to the `npm install` line below (or run `selfgraph install`, which does both steps). Install the server into a folder of its own with `npm install --prefix ~/.selfgraph/mcp @hydradb/selfgraph @modelcontextprotocol/sdk@1` and start it by absolute path, never through `npx`, which runs a `node` or `sh` found in the `node_modules/.bin` of the folder the agent opens. On Windows use the absolute path of `node.exe` as the command and the folder's `node_modules\@hydradb\selfgraph\dist\cli.js` as the first argument:
 
 ```json
 {
   "mcpServers": {
     "selfgraph": {
-      "command": "npx",
-      "args": ["--prefix", "/", "-y", "-p", "@hydradb/selfgraph", "-p", "@modelcontextprotocol/sdk@1", "selfgraph", "mcp"],
+      "command": "/home/you/.selfgraph/mcp/node_modules/.bin/selfgraph",
+      "args": ["mcp"],
       "env": {
         "SELFGRAPH_STORE": "neo4j",
         "SELFGRAPH_URI": "bolt://localhost:7687",

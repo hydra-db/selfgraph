@@ -15,7 +15,7 @@ const LADYBUG_PACKAGE: EnginePackage = {
   module: "@ladybugdb/core",
   minimum: [0, 23, 1],
   missing:
-    "the '@ladybugdb/core' package is required for LadybugStore; npm install @ladybugdb/core, or add -p @ladybugdb/core to the npx arguments",
+    "the '@ladybugdb/core' package is required for LadybugStore; npm install @ladybugdb/core, or run selfgraph install again for an MCP entry",
   upgrade: "npm install @ladybugdb/core@^0.23.1",
 };
 const NO_JSON =

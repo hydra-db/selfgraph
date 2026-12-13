@@ -691,6 +691,7 @@ See [diff semantics and limits](retrieval.md#changes-between-known-times).
 
 
 `selfgraph llm enable provider/model [AGENT...] --api-key-env MY_KEY` installs the
-extraction extra and merges LLM settings into existing server entries. Add `--dry-run`
+extraction extra and merges LLM settings into existing server entries. The TypeScript command installs the LLM
+packages into [the server folder](mcp.md#quick-setup), `~/.selfgraph/mcp`. Add `--dry-run`
 to print the diff without installing or writing, or `--global` for user entries.
 `selfgraph install --llm-api-key-env MY_KEY` also accepts a named key reference.

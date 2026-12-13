@@ -19,7 +19,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { peerDependencies } from "../package.json";
 import { maskUri, redactUris, ValidationError } from "./errors.js";
@@ -32,6 +32,7 @@ import {
   DEFAULT_SETTINGS,
   type GraphSettings,
   parseJson,
+  settingsFromEnv,
   storeKind,
   switchSetting,
   toolsSetting,
@@ -107,23 +108,40 @@ const AGENT_SPECS: Record<string, Agent> = {
 export const AGENTS = Object.keys(AGENT_SPECS);
 export const HYDRADB_INSTALL_WARNING =
   "HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server.";
-export const SERVER_COMMAND = "npx";
-const PACKAGE_SPEC = `${PACKAGE}@${version}`;
+const NPX = "npx";
 const MCP_PACKAGE = "@modelcontextprotocol/sdk";
-const MCP_SPEC = `${MCP_PACKAGE}@${peerDependencies[MCP_PACKAGE].match(/\d+/)![0]}`;
 const PLATFORM_PACKAGES = ["darwin", "win32"].includes(process.platform) ? ["koffi"] : [];
-const PREFIX = ["--prefix", "/"];
-export const SERVER_ARGS = [
-  ...PREFIX,
-  "-y",
-  "-p",
-  PACKAGE_SPEC,
-  "-p",
-  MCP_SPEC,
-  ...PLATFORM_PACKAGES.flatMap((name) => ["-p", name]),
-  "selfgraph",
-  "mcp",
+export const SERVER_PACKAGES = [
+  `${PACKAGE}@${version}`,
+  `${MCP_PACKAGE}@${peerDependencies[MCP_PACKAGE].match(/\d+/)![0]}`,
+  ...PLATFORM_PACKAGES,
 ];
+
+/**
+ * The folder that holds the MCP server's own packages, outside every project.
+ *
+ * @param home (string): the user's home folder.
+ * @return (string): ~/.selfgraph/mcp.
+ */
+export function serverFolder(home: string): string {
+  return join(home, ".selfgraph", "mcp");
+}
+
+/**
+ * The command an agent runs to start the MCP server: the copy in the server folder, by absolute path, so no package
+ * runner builds a PATH from the folder the agent starts it in.
+ *
+ * @param home (string): the user's home folder.
+ * @param platform (string): the platform to write for; default this one.
+ * @return ({ command: string; args: string[] }): the selfgraph bin on Linux and macOS, where its `env node` line reads
+ *   the agent's own PATH; this Node and the CLI script on Windows, where a bare name is searched in the working folder first.
+ */
+export function serverCommand(home: string, platform: string = process.platform): { command: string; args: string[] } {
+  const modules = join(serverFolder(home), "node_modules");
+  return platform === "win32"
+    ? { command: process.execPath, args: [join(modules, PACKAGE, "dist", "cli.js"), "mcp"] }
+    : { command: join(modules, ".bin", SERVER), args: ["mcp"] };
+}
 
 /**
  * The command a git hook runs: this Node and the real path of the running CLI, so nothing in the repository resolves it.
@@ -141,7 +159,6 @@ const STORE_PACKAGES: Record<string, string> = {
   falkordb: "falkordb",
   postgres: "pg",
 };
-const STORE_PACKAGE_NAMES = Object.values(STORE_PACKAGES);
 
 type ServerEntry = { command: string; args: string[]; env?: Record<string, string | null> };
 export type Change = {
@@ -154,6 +171,7 @@ export type Change = {
   private?: boolean;
   secret?: boolean;
   kept?: string[];
+  packages?: string[];
 };
 
 /**
@@ -312,13 +330,13 @@ function editedSkill(folder: string, shown: string, files: Record<string, string
 /**
  * The --tools and --read-only flags an entry keeps: those given, else those its args already had.
  *
- * @param previous (string[]): the existing entry's args.
+ * @param previous (string[]): the existing entry's selfgraph arguments.
  * @param tools (string | null): the tool profile given, or null to keep the existing one.
  * @param readOnly (boolean): whether --read-only was given; an existing one is kept either way.
  * @return (string[]): the flags to append to the server args.
  */
 function profileFlags(previous: string[], tools: string | null, readOnly: boolean): string[] {
-  const after = previous.slice(commandAt(previous) + 1);
+  const after = previous;
   const given = tools;
   for (const [i, arg] of after.entries()) {
     const [name, value] = arg.includes("=") ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg];
@@ -330,15 +348,14 @@ function profileFlags(previous: string[], tools: string | null, readOnly: boolea
 }
 
 /**
- * Drop the --tools and --read-only flags after the selfgraph command.
+ * Drop the --tools and --read-only flags from selfgraph arguments.
  *
  * @param args (string[]): the arguments.
  * @return (string[]): the arguments without them.
  */
 function withoutProfile(args: string[]): string[] {
-  const at = commandAt(args);
-  const out = args.slice(0, at + 1);
-  for (let i = at + 1; i < args.length; i++) {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
     if (args[i] === "--tools") i++;
     else if (args[i] !== "--read-only" && !args[i]!.startsWith("--tools=")) out.push(args[i]!);
   }
@@ -346,16 +363,16 @@ function withoutProfile(args: string[]): string[] {
 }
 
 /**
- * Read the existing entry's args, leaving a config that does not parse for the merge to report.
+ * Read the existing entry's selfgraph arguments, leaving a config that does not parse for the merge to report.
  *
  * @param text (string | null): the config text, or null when the file does not exist.
  * @param key (string | null): the object that holds the servers, or null for a TOML file.
  * @param shown (string): the file as shown to the user.
- * @return (string[]): the args, or none.
+ * @return (string[]): the arguments, or none.
  */
 function previousArgs(text: string | null, key: string | null, shown: string): string[] {
   try {
-    return entryArgs(text ?? "", key, shown);
+    return entryCli(text ?? "", key, shown);
   } catch (exc) {
     if (exc instanceof ValidationError && exc.field !== "args") return [];
     throw exc;
@@ -447,13 +464,7 @@ function merge(
         ...(entry.env as Record<string, unknown> | undefined),
       }).filter(([, value]) => value !== null),
     );
-    if (previous.command === SERVER_COMMAND && entry.command === SERVER_COMMAND) {
-      const next = entry.args as string[];
-      entry = {
-        ...entry,
-        args: [...withoutProfile(keepArgs(previous.args, next)), ...profileFlags(next, null, false)],
-      };
-    }
+    entry = { ...entry, args: keepArgs(previous.command, previous.args, entry as ServerEntry) };
     data[key] = { ...servers, [SERVER]: { ...previous, ...entry, env: Object.keys(env).length ? env : undefined } };
   }
   return `${JSON.stringify(data, null, 2)}\n`;
@@ -726,19 +737,8 @@ function keptLines(
 export function mergeToml(text: string | null, entry: ServerEntry | null, shown: string, drop = true): string | null {
   const lines = (text ?? "").match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const [headers, quiet] = tomlLayout(lines, shown);
-  if (entry?.command === SERVER_COMMAND) {
-    for (const [index, [first, parts]] of headers.entries()) {
-      if (parts.join(".") !== TOML_TABLE) continue;
-      const table = lines.slice(first + 1, headers[index + 1]?.[0] ?? lines.length).join("");
-      const prior = entryArgs(text ?? "", null, shown);
-      if (!/^command\s*=\s*("npx"|'npx')\s*$/m.test(table) || !prior.length) continue;
-      const next: string[] = entry.args;
-      entry = {
-        ...entry,
-        args: [...withoutProfile(keepArgs(prior, next)), ...profileFlags(next, null, false)],
-      };
-    }
-  }
+  if (entry !== null && headers.some(([, parts]) => parts.join(".") === TOML_TABLE))
+    entry = { ...entry, args: keepArgs(entryCommand(text ?? "", null), entryArgs(text ?? "", null, shown), entry) };
   const blocks: Array<[number, number]> = [];
   for (const [index, [first, parts]] of headers.entries()) {
     if (!isServerTable(parts)) continue;
@@ -897,6 +897,7 @@ export function planInstall(
       let text: string | null;
       let files: Record<string, string> | undefined;
       let kept: string[] = [];
+      let packages: string[] | undefined;
       if (rel === notes) {
         const block = options.remove ? null : `${NOTES_START}\n${installedSkill(memory)[MEMORY]}${NOTES_END}\n`;
         const head = rel.endsWith(".mdc") ? MDC_HEAD : "";
@@ -910,17 +911,15 @@ export function planInstall(
             ...profileFlags(previousArgs(old, agent.key, shown), options.tools ?? null, options.readOnly === true),
           ];
         text = write(entry);
-        const store = (config: string) => entryStore(entryEnv(config, agent.key), entryArgs(config, agent.key));
+        const store = (config: string) => entryStore(entryEnv(config, agent.key), entryCli(config, agent.key));
         if (entry && text !== null && old?.trim() && store(text) !== store(old)) {
           entry.env = { ...Object.fromEntries(CONNECTION_ENV.map((name) => [name, null])), ...entry.env };
           text = write(entry);
         }
-        const pkg =
-          entry?.command === SERVER_COMMAND && text !== null
-            ? storePackage(entryEnv(text, agent.key), entryArgs(text, agent.key))
-            : null;
-        if (entry && pkg) text = write({ ...entry, args: withPackages(entry.args, [pkg]) });
-        if (entry && text !== null) memory = entryMemory(text, agent.key);
+        if (entry && text !== null) {
+          packages = entryPackages(entryEnv(text, agent.key), entryCli(text, agent.key));
+          memory = entryMemory(text, agent.key);
+        }
       } else if (options.remove) {
         text = lstatSync(dirname(path), { throwIfNoEntry: false })?.isSymbolicLink() ? old : null;
         files = {};
@@ -937,6 +936,7 @@ export function planInstall(
           shown,
           text,
           files,
+          packages,
           private: isPrivate,
           secret: isPrivate && !options.remove && text !== null && holdsSecret(text, agent.key),
           kept,
@@ -1489,15 +1489,15 @@ export function applyHooks(changes: Change[]): string[] {
   return lines;
 }
 
-/** Build the capability server arguments. @param settings (GraphSettings): config. @return (string[]): arguments. */
-export function llmServerArgs(settings: GraphSettings): string[] {
+/** List the packages an LLM needs. @param settings (GraphSettings): config. @return (string[]): package names. */
+export function llmServerPackages(settings: GraphSettings): string[] {
   const config = buildLlm(settings);
   if (config === null) throw new ValidationError("an LLM needs a provider and model", { code: "invalid_setting" });
-  return withPackages(SERVER_ARGS, llmPackages(config));
+  return llmPackages(config);
 }
 
 /**
- * Name the package in an npx package spec, without its version.
+ * Name the package in a package spec, without its version.
  *
  * @param spec (string): the spec, such as kuzu@0.11.3 or @ai-sdk/openai.
  * @return (string): the package name.
@@ -1515,89 +1515,36 @@ function commandAt(args: string[]): number {
 }
 
 /**
- * List the packages that npx arguments install with -p or --package before the selfgraph command.
+ * Pick selfgraph's own arguments out of an entry's args.
  *
- * @param args (string[]): the arguments.
- * @return (string[]): the package specs.
+ * @param command (unknown): the entry's command.
+ * @param args (string[]): the entry's args.
+ * @return (string[]): the arguments after the selfgraph command of an npx entry, else every argument.
  */
-function packagesOf(args: string[]): string[] {
-  const options = args.slice(0, Math.max(commandAt(args), 0));
-  return options.flatMap((arg, i) => {
-    if ((arg === "-p" || arg === "--package") && i + 1 < options.length) return [options[i + 1]!];
-    return arg.startsWith("--package=") ? [arg.slice("--package=".length)] : [];
-  });
+function cliArgs(command: unknown, args: string[]): string[] {
+  return command === NPX ? args.slice(commandAt(args) + 1) : args;
 }
 
 /**
- * Edit the packages of npx arguments that run selfgraph: drop some, then add others, keeping every other argument.
+ * Choose the args for an entry that replaces an existing one, keeping the selfgraph arguments the existing one had.
  *
- * @param args (string[]): the arguments.
- * @param packages (string[]): the package specs to add with -p, skipping each one already there in any version.
- * @param keep ((spec: string) => boolean): whether an existing package stays; default every one.
- * @return (string[]): the new arguments, or the same ones when their command is not selfgraph.
+ * @param command (unknown): the existing entry's command.
+ * @param args (unknown): the existing entry's args.
+ * @param entry (ServerEntry): the new entry; its args end with the tool profile flags to write.
+ * @return (string[]): the new args when the existing entry is neither an npx entry that runs selfgraph nor one with the
+ *   new command, else what leads the new args up to mcp, the existing selfgraph arguments, and the new profile flags.
+ *   Packages and npx options in an existing npx entry are dropped: the server folder holds the packages.
  */
-function withPackages(args: string[], packages: string[], keep: (spec: string) => boolean = () => true): string[] {
-  const at = commandAt(args);
-  if (at < 0) return args;
-  const options: string[] = [];
-  for (let i = 0; i < at; i++) {
-    const arg = args[i]!;
-    const pair = (arg === "-p" || arg === "--package") && i + 1 < at;
-    const spec = pair ? args[i + 1]! : arg.startsWith("--package=") ? arg.slice("--package=".length) : null;
-    if (spec === null || keep(spec)) options.push(...(pair ? [arg, args[i + 1]!] : [arg]));
-    if (pair) i++;
-  }
-  const have = new Set(packagesOf([...options, ...args.slice(at)]).map(packageName));
-  const added: string[] = [];
-  for (const pkg of packages) {
-    if (have.has(packageName(pkg))) continue;
-    have.add(packageName(pkg));
-    added.push("-p", pkg);
-  }
-  const end = options.at(-1) === "--" ? options.length - 1 : options.length;
-  return [...options.slice(0, end), ...added, ...options.slice(end), ...args.slice(at)];
-}
-
-/**
- * Whether a package spec names a package that a store loads.
- *
- * @param spec (string): the spec, such as kuzu@0.11.3.
- * @return (boolean): true for kuzu, @ladybugdb/core, falkordb, or pg.
- */
-const isStorePackage = (spec: string): boolean => STORE_PACKAGE_NAMES.includes(packageName(spec));
-
-/**
- * Choose the npx arguments for an existing selfgraph entry, keeping the packages llm enable added.
- *
- * @param previous (unknown): the existing entry's arguments.
- * @param next (string[]): the new arguments, with the package of the entry's store when it needs one. The default
- *   ones keep the existing arguments and add any default package they lack, and others replace them. Either way, only the store package in next stays, and
- *   an existing spec of it, such as a pinned version, wins, while an unversioned @hydradb/selfgraph takes this package's version.
- * @return (string[]): the arguments to write.
- */
-function keepArgs(previous: unknown, next: string[]): string[] {
-  if (!Array.isArray(previous) || !previous.every((value) => typeof value === "string")) return next;
-  const wanted = packagesOf(next).filter(isStorePackage);
-  const names = wanted.map(packageName);
-  const store = (spec: string) =>
-    (!isStorePackage(spec) || names.includes(packageName(spec))) && spec !== PACKAGE && spec !== MCP_PACKAGE;
-  const defaults = packagesOf(SERVER_ARGS);
-  if (packagesOf(next).every((pkg) => defaults.includes(pkg) || isStorePackage(pkg)))
-    return withPrefix(withPackages(previous, [...defaults, ...wanted], store));
-  const pinned = packagesOf(previous).filter((pkg) => isStorePackage(pkg) && store(pkg));
-  return withPackages(next, [...pinned, ...wanted], (spec) => !isStorePackage(spec));
-}
-
-/**
- * Put --prefix / first in npx arguments that run selfgraph and set no prefix, so npx never takes it from the project.
- *
- * @param args (string[]): the arguments.
- * @return (string[]): the arguments, with the prefix when they lacked one.
- */
-function withPrefix(args: string[]): string[] {
-  const options = args.slice(0, Math.max(commandAt(args), 0));
-  if (commandAt(args) < 0 || options.some((arg) => arg === "--prefix" || arg.startsWith("--prefix="))) return args;
-  return [...PREFIX, ...args];
+function keepArgs(command: unknown, args: unknown, entry: ServerEntry): string[] {
+  const next = entry.args;
+  const at = next.indexOf("mcp");
+  if (at < 0 || !Array.isArray(args) || !args.every((value) => typeof value === "string")) return next;
+  const lead = next.slice(0, at);
+  let kept: string[];
+  if (command === NPX && commandAt(args) >= 0) kept = cliArgs(command, args);
+  else if (command === entry.command && lead.every((value, i) => args[i] === value)) kept = args.slice(at);
+  else return next;
+  return [...lead, ...withoutProfile(kept), ...profileFlags(next.slice(at), null, false)];
 }
 
 const TOML_ITEM = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'[^'\n]*'/y;
@@ -1737,20 +1684,62 @@ function entryArgs(text: string, key: string | null, shown = ""): string[] {
 }
 
 /**
+ * Read the selfgraph entry's command from a config file's text.
+ *
+ * @param text (string): the config text.
+ * @param key (string | null): the object that holds the servers, or null for a TOML file.
+ * @return (string | null): the command, or null when the entry has none or it is not a string.
+ */
+function entryCommand(text: string, key: string | null): string | null {
+  if (key !== null) {
+    const data = parseJson(text, "") as Record<string, unknown>;
+    const servers = isPlainObject(data) ? data[key] : null;
+    const entry = isPlainObject(servers) ? servers[SERVER] : null;
+    return isPlainObject(entry) && typeof entry.command === "string" ? entry.command : null;
+  }
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const [headers] = tomlLayout(lines, "");
+  let command: string | null = null;
+  for (const [index, [first, parts]] of headers.entries()) {
+    if (parts.join(".") !== TOML_TABLE) continue;
+    const table = lines.slice(first + 1, headers[index + 1]?.[0] ?? lines.length).join("");
+    for (let at = 0; at < table.length; at = table.indexOf("\n", at) + 1 || table.length) {
+      const name = tomlKey(table, at);
+      if (name?.[0].length !== 1 || name[0][0] !== "command") continue;
+      const value = TOML_STRING.exec(table.slice(name[1]));
+      command = value ? tomlText(value[1]!) : null;
+    }
+  }
+  return command;
+}
+
+/**
+ * Read selfgraph's own arguments from the selfgraph entry in a config file's text.
+ *
+ * @param text (string): the config text.
+ * @param key (string | null): the object that holds the servers, or null for a TOML file.
+ * @param shown (string): the file as shown to the user.
+ * @return (string[]): the arguments after the selfgraph command of an npx entry, else every argument.
+ */
+function entryCli(text: string, key: string | null, shown = ""): string[] {
+  return cliArgs(entryCommand(text, key), entryArgs(text, key, shown));
+}
+
+/**
  * Name the store an entry resolves to, from its env and the flags in its args.
  *
  * @param env (Record<string, string>): the entry's env.
- * @param args (string[]): the entry's args; --store and --uri after the selfgraph command override the env.
+ * @param args (string[]): selfgraph's own arguments in the entry; --store and --uri override the env.
  * @return (string): the lowercase store name.
  */
 function entryStore(env: Record<string, string>, args: string[] = []): string {
   const flags: Record<string, string> = {};
-  for (const [i, arg] of args.slice(commandAt(args) + 1).entries()) {
+  for (const [i, arg] of args.entries()) {
     const [name, value] = arg.includes("=")
       ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]
       : [arg, null];
     if (name === "--store" || name === "--uri")
-      flags[`SELFGRAPH_${name.slice(2).toUpperCase()}`] = value ?? args.slice(commandAt(args) + 1)[i + 1] ?? "";
+      flags[`SELFGRAPH_${name.slice(2).toUpperCase()}`] = value ?? args[i + 1] ?? "";
   }
   const merged = { ...env, ...flags };
   const settings = { ...DEFAULT_SETTINGS, store: merged.SELFGRAPH_STORE || null, uri: merged.SELFGRAPH_URI || null };
@@ -1758,10 +1747,10 @@ function entryStore(env: Record<string, string>, args: string[] = []): string {
 }
 
 /**
- * Name the package that npx must add for the store an entry resolves to, from its env and the flags in its args.
+ * Name the package the server needs for the store an entry resolves to, from its env and the flags in its args.
  *
  * @param env (Record<string, string>): the entry's env.
- * @param args (string[]): the entry's args; --store and --uri after the selfgraph command override the env.
+ * @param args (string[]): selfgraph's own arguments in the entry; --store and --uri override the env.
  * @return (string | null): the package, such as kuzu, or null when the store needs none.
  */
 export function storePackage(env: Record<string, string>, args: string[] = []): string | null {
@@ -1769,18 +1758,113 @@ export function storePackage(env: Record<string, string>, args: string[] = []): 
   return Object.hasOwn(STORE_PACKAGES, kind) ? STORE_PACKAGES[kind]! : null;
 }
 
-/** Install the LLM extra. @param settings (GraphSettings): config. @param run (Function): installer. @return (void): nothing. */
-export function installLlm(
-  settings: GraphSettings,
-  run: (command: string, args: string[]) => unknown = (command, args) =>
-    execFileSync(command, args, { stdio: "inherit" }),
-): void {
-  const args = llmServerArgs(settings);
+/**
+ * List the optional packages an entry's server loads: its store's, and its LLM's when its env configures one.
+ *
+ * @param env (Record<string, string>): the entry's env.
+ * @param args (string[]): selfgraph's own arguments in the entry.
+ * @return (string[]): the package names, all from SelfGraph's own tables, none read from the entry.
+ */
+function entryPackages(env: Record<string, string>, args: string[]): string[] {
+  const store = storePackage(env, args);
+  let llm: string[] = [];
   try {
-    run(SERVER_COMMAND, [...args.slice(0, -2), "node", "-e", ""]);
+    const config = buildLlm(settingsFromEnv({}, env));
+    if (config !== null) llm = llmPackages(config);
+  } catch (exc) {
+    if (!(exc instanceof ValidationError)) throw exc;
+  }
+  return [...(store ? [store] : []), ...llm];
+}
+
+/**
+ * Report whether the server folder holds a package at a version the spec accepts.
+ *
+ * @param folder (string): the server folder.
+ * @param spec (string): a package name, or name@version where version is exact or a leading part such as 1.
+ * @return (boolean): true when it is installed and its version matches.
+ */
+function hasPackage(folder: string, spec: string): boolean {
+  const name = packageName(spec);
+  const wanted = spec.slice(name.length + 1);
+  let found: unknown;
+  try {
+    found = parseJson(readFileSync(join(folder, "node_modules", name, "package.json"), "utf8"), "");
   } catch {
-    throw new ValidationError("could not install the LLM extra; check the package installer and retry", {
-      code: "missing_package",
-    });
+    return false;
+  }
+  const have = isPlainObject(found) && typeof found.version === "string" ? found.version : null;
+  return have !== null && (!wanted || have === wanted || have.startsWith(`${wanted}.`));
+}
+
+/**
+ * Find the npm that ships with the running Node, so no PATH lookup picks one.
+ *
+ * @return (string | null): the path of npm-cli.js, or null when it is in none of the usual places.
+ */
+function npmCli(): string | null {
+  const bin = dirname(process.execPath);
+  const beside = process.env.npm_execpath ? join(dirname(process.env.npm_execpath), "npm-cli.js") : null;
+  const places = [
+    beside,
+    join(bin, "node_modules", "npm", "bin", "npm-cli.js"),
+    join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+  ];
+  return places.find((place) => place !== null && isAbsolute(place) && existsSync(place)) ?? null;
+}
+
+/**
+ * Run npm in the server folder, with a PATH that holds the running Node first and no node_modules/.bin or relative folder.
+ *
+ * @param folder (string): the server folder, which is also the working folder.
+ * @param args (string[]): the npm arguments.
+ * @return (void): nothing; npm's output goes to stderr.
+ */
+function runNpm(folder: string, args: string[]): void {
+  const key = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  const kept = (process.env[key] ?? "")
+    .split(delimiter)
+    .filter((part) => isAbsolute(part) && !/[\\/]node_modules[\\/]\.bin[\\/]?$/.test(part));
+  const env = { ...process.env, [key]: [dirname(process.execPath), ...kept].join(delimiter) };
+  const options = { cwd: folder, env, stdio: ["ignore", 2, 2] as ["ignore", number, number] };
+  const cli = npmCli();
+  if (cli !== null) execFileSync(process.execPath, [cli, ...args], options);
+  else if (process.platform === "win32")
+    execFileSync(
+      "npm",
+      args.map((arg) => `"${arg}"`),
+      { ...options, shell: true },
+    );
+  else execFileSync("npm", args, options);
+}
+
+/**
+ * Put the packages the MCP server runs from in the server folder, installing only those it lacks.
+ *
+ * @param home (string): the user's home folder.
+ * @param packages (string[]): the optional packages the entries need, such as kuzu.
+ * @param run ((folder: string, args: string[]) => unknown): runs npm in the server folder; default the npm beside this Node.
+ * @return (void): nothing.
+ */
+export function installServer(
+  home: string,
+  packages: string[],
+  run: (folder: string, args: string[]) => unknown = runNpm,
+): void {
+  const folder = serverFolder(home);
+  const missing = [...new Set([...SERVER_PACKAGES, ...packages])].filter((spec) => !hasPackage(folder, spec));
+  if (!missing.length) return;
+  const args = ["install", "--prefix", folder, "--no-audit", "--no-fund", ...missing];
+  try {
+    mkdirSync(folder, { recursive: true });
+    const manifest = join(folder, "package.json");
+    if (!existsSync(manifest)) writeFileSync(manifest, '{\n  "name": "selfgraph-mcp",\n  "private": true\n}\n');
+    run(folder, args);
+  } catch {
+    throw new ValidationError(
+      `could not install the MCP server packages into ${pyRepr(folder)}; run ` +
+        `npm ${args.map((arg) => (arg.includes(" ") ? `"${arg}"` : arg)).join(" ")}, then run install again`,
+      { code: "missing_package" },
+    );
   }
 }

@@ -151,7 +151,7 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
   private readonly connection = new Lazy<FalkorConnection>(async () => {
     const mod = await loadOptional<{ FalkorDB?: typeof FalkorDB; default?: { FalkorDB?: typeof FalkorDB } }>(
       "falkordb",
-      "the 'falkordb' package is required for FalkorDBStore; npm install falkordb, or add -p falkordb to the npx arguments",
+      "the 'falkordb' package is required for FalkorDBStore; npm install falkordb, or run selfgraph install again for an MCP entry",
       StoreError,
     );
     const Client = (mod.FalkorDB ?? mod.default?.FalkorDB ?? mod.default) as typeof FalkorDB;
