@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="480" viewBox="0 0 920 480" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="80" y="34" font-size="21" font-weight="600" fill="#111827">SQLite statements to insert 4,000 relations (issue #1392)</text>
+<text x="80" y="54" font-size="12.5" fill="#6b7280">Python trace-callback count, endpoints present. Wall time: 1.32s before, 0.96s after.</text>
+<line x1="80" y1="400.0" x2="880" y2="400.0" stroke="#e5e7eb"/>
+<text x="72" y="404.0" font-size="11" fill="#6b7280" text-anchor="end">0</text>
+<line x1="80" y1="330.9" x2="880" y2="330.9" stroke="#e5e7eb"/>
+<text x="72" y="334.9" font-size="11" fill="#6b7280" text-anchor="end">5,000</text>
+<line x1="80" y1="261.8" x2="880" y2="261.8" stroke="#e5e7eb"/>
+<text x="72" y="265.8" font-size="11" fill="#6b7280" text-anchor="end">10,000</text>
+<line x1="80" y1="192.7" x2="880" y2="192.7" stroke="#e5e7eb"/>
+<text x="72" y="196.7" font-size="11" fill="#6b7280" text-anchor="end">15,000</text>
+<line x1="80" y1="123.6" x2="880" y2="123.6" stroke="#e5e7eb"/>
+<text x="72" y="127.6" font-size="11" fill="#6b7280" text-anchor="end">20,000</text>
+<line x1="80" y1="400" x2="880" y2="400" stroke="#9ca3af"/>
+<rect x="240" y="288.9" width="150" height="111.1" fill="#dc2626"/>
+<text x="315" y="348.5" font-size="12" font-weight="600" fill="#ffffff" text-anchor="middle">8,038</text>
+<rect x="240" y="178.4" width="150" height="110.6" fill="#f59e0b"/>
+<text x="315" y="237.6" font-size="12" font-weight="600" fill="#ffffff" text-anchor="middle">8,002</text>
+<rect x="240" y="122.6" width="150" height="55.8" fill="#6b7280"/>
+<text x="315" y="154.5" font-size="12" font-weight="600" fill="#ffffff" text-anchor="middle">4,038</text>
+<text x="315" y="112.6" font-size="15" font-weight="600" fill="#111827" text-anchor="middle">20,078 statements</text>
+<text x="315" y="424" font-size="13" fill="#111827" text-anchor="middle">Before</text>
+<rect x="560" y="399.3" width="150" height="0.7" fill="#059669"/>
+<rect x="560" y="344.0" width="150" height="55.3" fill="#10b981"/>
+<text x="635" y="375.6" font-size="12" font-weight="600" fill="#ffffff" text-anchor="middle">4,001</text>
+<rect x="560" y="288.0" width="150" height="55.9" fill="#6b7280"/>
+<text x="635" y="320.0" font-size="12" font-weight="600" fill="#ffffff" text-anchor="middle">4,047</text>
+<text x="635" y="278.0" font-size="15" font-weight="600" fill="#111827" text-anchor="middle">8,102 statements</text>
+<text x="635" y="424" font-size="13" fill="#111827" text-anchor="middle">After</text>
+<rect x="640" y="120" width="12" height="12" fill="#dc2626"/>
+<text x="658" y="131" font-size="12.5" fill="#111827">node probes (2 per edge)</text>
+<rect x="640" y="142" width="12" height="12" fill="#f59e0b"/>
+<text x="658" y="153" font-size="12.5" fill="#111827">edge UPDATE+INSERT attempts</text>
+<rect x="640" y="164" width="12" height="12" fill="#6b7280"/>
+<text x="658" y="175" font-size="12.5" fill="#111827">other statements</text>
+<rect x="640" y="186" width="12" height="12" fill="#059669"/>
+<text x="658" y="197" font-size="12.5" fill="#111827">batched node probes</text>
+<rect x="640" y="208" width="12" height="12" fill="#10b981"/>
+<text x="658" y="219" font-size="12.5" fill="#111827">edge inserts (executemany)</text>
+</svg>
