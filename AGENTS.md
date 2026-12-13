@@ -110,6 +110,15 @@ registry from the tag. A `vX.Y.Z` tag publishes the Python package to PyPI; bump
 `typescript/package-lock.json` first. Both jobs fail when the tag and the version
 differ. Never publish by hand.
 
+PyPI uploads use trusted publishing with attestations, so no PyPI token is stored.
+The `pypi` job runs in the `pypi` environment and gets a short-lived token from
+GitHub OIDC. One-time setup for a maintainer: on PyPI, open the `selfgraph`
+project, go to Settings, then Publishing, and add a GitHub trusted publisher with
+owner `hydra-db`, repository `selfgraph`, workflow `publish.yml` and environment
+`pypi`. In this repository's Settings, under Environments, create `pypi` (limit it
+to release tags or add required reviewers if you want a gate). npm publishes with
+provenance through `publishConfig.provenance` in `typescript/package.json`.
+
 ## Do not
 
 - Do not add a runtime dependency to the core beyond `pydantic` and the `neo4j` driver. The precheck fails a new core dependency in either SDK unless a maintainer adds the `deps-ok` label.
