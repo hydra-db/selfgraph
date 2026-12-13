@@ -87,6 +87,7 @@ from .models import (
     Status,
     as_input,
     check_options,
+    located_entity_error,
     suggest_key,
 )
 
@@ -190,6 +191,24 @@ def _validate_entity_identity(eid: str, type: str, name: str) -> None:
     if lower(prefix_part) in _ids.RESERVED_ID_PREFIXES:
         raise ValidationError(f"entity id prefix {prefix_part!r} is reserved for internal use")
     _require_id_size("entity", eid)
+
+
+def _checked_entity_ids(entities: Sequence[Any], check: Callable[[str, Any], None]) -> list[str]:
+    """Resolve each entity's id and run a check on it, naming the entity that fails.
+
+    @param entities (Sequence[Any]): the facts' entities.
+    @param check (Callable[[str, Any], None]): called with each resolved id and its entity; raises ValidationError.
+    @return (list[str]): the resolved ids, in order; a failure is re-raised with field and message naming entities[i].
+    """
+    resolved = []
+    for at, ent in enumerate(entities):
+        try:
+            eid = ent.id or _ids.entity_id(ent.type, ent.name)
+            check(eid, ent)
+        except ValidationError as err:
+            raise located_entity_error(err, at, ent.type, ent.name) from err
+        resolved.append(eid)
+    return resolved
 
 
 def _reject_reserved_rel_type(rtype: str, given: str) -> None:
@@ -1342,14 +1361,10 @@ async def validate_facts(
         if not isinstance(collection, list | tuple):
             raise ValidationError(f"facts {name} must be a list, got {type_name(collection)}")
     facts = _canonical_refs(facts)
-    entity_ids = [ent.id or _ids.entity_id(ent.type, ent.name) for ent in facts.entities]
-    for eid, ent in zip(entity_ids, facts.entities, strict=True):
-        _validate_entity_identity(eid, ent.type, ent.name)
+    _checked_entity_ids(facts.entities, lambda eid, ent: _validate_entity_identity(eid, ent.type, ent.name))
     if rewrite is not None:
         facts = await rewrite(facts)
-        entity_ids = [ent.id or _ids.entity_id(ent.type, ent.name) for ent in facts.entities]
-    for eid, ent in zip(entity_ids, facts.entities, strict=True):
-        _require_id_matches_type(eid, ent.type)
+    entity_ids = _checked_entity_ids(facts.entities, lambda eid, ent: _require_id_matches_type(eid, ent.type))
     entities = set(entity_ids)
     relations = {rel.id or _ids.relation_id(rel.from_entity, rel.type, rel.to_entity) for rel in facts.relations}
 

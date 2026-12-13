@@ -204,6 +204,54 @@ def test_relation_endpoints_are_immutable():
         )
 
 
+@pytest.mark.parametrize(
+    "bad, message",
+    [
+        ({"type": "Person", "name": "Bad\x07Name"}, "entity name cannot contain control or surrogate characters"),
+        ({"type": "Per\x07son", "name": "Ann"}, "entity type cannot contain control or surrogate characters"),
+        ({"type": "Source", "name": "Ann"}, "entity type 'Source' is reserved for internal use"),
+        ({"type": "Per`son", "name": "Ann"}, "entity type cannot contain a backtick"),
+        ({"id": "company:ann", "type": "Person", "name": "Ann"}, "id 'company:ann' does not match type 'Person'"),
+        ({"type": " ", "name": ""}, "entity type and name cannot be empty"),
+        ({"type": "Person", "name": ""}, "entity type and name cannot be empty"),
+        ({"type": "Person", "name": "Ann", "aliases": ["A\x07"]}, "entity alias cannot contain control or surrogate"),
+        (
+            {"type": "Person", "name": "Ann", "external_ids": {"k\x07": "v"}},
+            "entity property and external id keys cannot contain control or surrogate characters",
+        ),
+    ],
+)
+def test_entity_content_errors_name_the_entity(bad, message):
+    g = fresh_graph("loc")
+    entities = [{"type": "Person", "name": f"P{i}"} for i in range(5)]
+    entities[3] = bad
+    with pytest.raises(ValidationError) as exc:
+        run(g.insert.facts({"entities": entities}))
+    assert exc.value.field == "entities[3]"
+    assert exc.value.code == "invalid_argument"
+    assert str(exc.value).startswith(message)
+    assert str(exc.value).endswith(f"(entities[3], type={bad['type']!r}, name={bad['name']!r})")
+
+
+def test_entity_content_error_shortens_a_long_name():
+    g = fresh_graph("loc3")
+    entities = [{"type": "Person", "name": "Ann"}, {"type": "Person", "name": "x" * 5000}]
+    with pytest.raises(ValidationError) as exc:
+        run(g.insert.facts({"entities": entities}))
+    assert exc.value.field == "entities[1]"
+    assert len(str(exc.value)) < 400
+    assert "name='" + "x" * 60 + "...'" in str(exc.value)
+
+
+def test_entity_content_error_in_insert_text_facts_names_the_entity():
+    g = fresh_graph("loc2")
+    facts = {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Person", "name": "B\x07d"}]}
+    with pytest.raises(ValidationError) as exc:
+        run(g.insert.text("Ann met Bd.", source_id="s", facts=facts))
+    assert exc.value.field == "entities[1]"
+    assert "name='B\\x07d'" in str(exc.value)
+
+
 def test_missing_relation_endpoints_are_named():
     g = fresh_graph("q4")
     run(g.insert.facts({"entities": [{"type": "T", "name": "A"}]}))

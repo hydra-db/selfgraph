@@ -3363,6 +3363,33 @@ async def choice_errors(graph):
         "external_id_control_key": await error_of(
             graph.insert.facts({"entities": [{"type": "Person", "name": "Proto", "external_ids": {"\x01": 1}}]})
         ),
+        "facts_entity_control_name": await error_of(
+            graph.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Person", "name": "B\x07d"}]})
+        ),
+        "facts_entity_reserved_type": await error_of(
+            graph.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Source", "name": "Bob"}]})
+        ),
+        "facts_entity_id_mismatch": await error_of(
+            graph.insert.facts({"entities": [{"id": "company:ann", "type": "Person", "name": "Ann"}]})
+        ),
+        "facts_entity_empty_name": await error_of(
+            graph.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Person", "name": ""}]})
+        ),
+        "facts_entity_alias_control": await error_of(
+            graph.insert.facts(
+                {
+                    "entities": [
+                        {"type": "Person", "name": "Ann"},
+                        {"type": "Person", "name": "Bob", "aliases": ["B\x07"]},
+                    ]
+                }
+            )
+        ),
+        "facts_entity_long_name": await error_of(
+            graph.insert.facts(
+                {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Person", "name": "x" * 5000}]}
+            )
+        ),
         "proto_entity": await error_of(
             graph.entities.create("Proto", "Person", properties={"nested": [{"__proto__": "x"}]})
         ),

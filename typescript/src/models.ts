@@ -1332,9 +1332,75 @@ function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path
 export function parseOrThrow<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
   const unknown = unknownKey(schema, value, what);
   if (unknown !== null) throw unknown;
-  const result = schema.safeParse(value);
+  let result: z.ZodSafeParseResult<T>;
+  try {
+    result = schema.safeParse(value);
+  } catch (err) {
+    if (err instanceof ValidationError && err.field === undefined && schema === (Extraction as z.ZodType)) {
+      throw locateEntityError(value, err) ?? err;
+    }
+    throw err;
+  }
   if (result.success) return result.data;
   throw validationError(`invalid ${what}`, result.error, value);
+}
+
+const SHOWN_CHARS = 60;
+
+/**
+ * Quote text for an error message, cut to a short length so a long value does not flood it.
+ *
+ * @param text (unknown): the value.
+ * @return (string): its repr, with "..." inside the quotes after the first characters when it is long; "?" for a non-string.
+ */
+function shown(text: unknown): string {
+  if (typeof text !== "string") return "?";
+  const chars = Array.from(text);
+  return pyRepr(chars.length <= SHOWN_CHARS ? text : `${chars.slice(0, SHOWN_CHARS).join("")}...`);
+}
+
+/**
+ * Name the entity at a batch index in an error about it, keeping the code and the original text first.
+ *
+ * @param err (ValidationError): the error about one entity.
+ * @param at (number): the entity's index in the batch.
+ * @param type (unknown): the entity's type as given.
+ * @param name (unknown): the entity's name as given.
+ * @return (ValidationError): the same code, with field "entities[at]" and "(entities[at], type=..., name=...)" added.
+ */
+export function locatedEntityError(err: ValidationError, at: number, type: unknown, name: unknown): ValidationError {
+  const where = `entities[${at}]`;
+  return new ValidationError(`${err.message} (${where}, type=${shown(type)}, name=${shown(name)})`, {
+    code: err.code,
+    field: where,
+    cause: err,
+  });
+}
+
+/**
+ * Find which entity of a raw facts object raised a content error that carries no location.
+ *
+ * Zod transforms raise these (empty name or type, a control character in an alias or an external id key) with no
+ * path, so each entity is parsed alone and the first that raises the same error is named.
+ *
+ * @param value (unknown): the facts the caller gave.
+ * @param err (ValidationError): the error with no field.
+ * @return (ValidationError | null): the located error, or null when no single entity reproduces it.
+ */
+function locateEntityError(value: unknown, err: ValidationError): ValidationError | null {
+  const entities = isPlainObject(value) ? value.entities : undefined;
+  if (!Array.isArray(entities)) return null;
+  for (const [at, raw] of entities.entries()) {
+    if (!isPlainObject(raw)) continue;
+    try {
+      EntityInput.safeParse(raw);
+    } catch (one) {
+      if (one instanceof ValidationError && one.message === err.message) {
+        return locatedEntityError(err, at, raw.type, raw.name);
+      }
+    }
+  }
+  return null;
 }
 
 const JSON_TYPES: Record<string, string> = { int: "integer", record: "object", map: "object", tuple: "array" };

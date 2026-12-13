@@ -53,6 +53,7 @@ import {
   type InsertWarning,
   insertWarning,
   type JsonObject,
+  locatedEntityError,
   type NamespaceInfo,
   type Outcome,
   type ParsedEntityInput,
@@ -1205,6 +1206,29 @@ export async function missingEntity(runner: Runner, ns: string, eid: string): Pr
 }
 
 /**
+ * Resolve each entity's id and run a check on it, naming the entity that fails.
+ *
+ * @param entities (ParsedExtraction["entities"]): the facts' entities.
+ * @param check ((eid: string, ent: ParsedExtraction["entities"][number]) => void): called with each resolved id and its entity; throws ValidationError.
+ * @return (string[]): the resolved ids, in order; a failure is rethrown with field and message naming entities[i].
+ */
+function checkedEntityIds(
+  entities: ParsedExtraction["entities"],
+  check: (eid: string, ent: ParsedExtraction["entities"][number]) => void,
+): string[] {
+  return entities.map((ent, at) => {
+    try {
+      const eid = ent.id || ids.entityId(ent.type, ent.name);
+      check(eid, ent);
+      return eid;
+    } catch (err) {
+      if (!(err instanceof ValidationError)) throw err;
+      throw locatedEntityError(err, at, ent.type, ent.name);
+    }
+  });
+}
+
+/**
  * Check every reference and value in facts before any write, so a bad one fails atomically.
  *
  * Explicit entity ids and entity references are canonicalized first (see canonicalEntityId), and entity identities checked, before the rewrite.
@@ -1224,14 +1248,9 @@ export async function validateFacts(
   placeholders?: string[],
 ): Promise<ParsedExtraction> {
   let facts = canonicalRefs(given);
-  const idsOf = (o: ParsedExtraction) => o.entities.map((e) => e.id || ids.entityId(e.type, e.name));
-  let entityIds = idsOf(facts);
-  for (const [i, ent] of facts.entities.entries()) validateEntityIdentity(entityIds[i], ent.type, ent.name);
-  if (rewrite) {
-    facts = await rewrite(facts);
-    entityIds = idsOf(facts);
-  }
-  for (const [i, ent] of facts.entities.entries()) requireIdMatchesType(entityIds[i]!, ent.type);
+  checkedEntityIds(facts.entities, (eid, ent) => validateEntityIdentity(eid, ent.type, ent.name));
+  if (rewrite) facts = await rewrite(facts);
+  const entityIds = checkedEntityIds(facts.entities, (eid, ent) => requireIdMatchesType(eid, ent.type));
   const entities = new Set(entityIds);
   const relations = new Set(facts.relations.map((r) => r.id || ids.relationId(r.from_entity, r.type, r.to_entity)));
 

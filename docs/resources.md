@@ -196,7 +196,7 @@ So `Person:Jane Doe` names `person:jane-doe` and `Person:Straße` names
 | Explicit id | Result |
 |-------------|--------|
 | No colon or an empty part (`jane`, `person:`) | `ValidationError` (`entity id must be 'type:name'`) |
-| Prefix does not match the type (`{"id": "company:x", "type": "Person"}`) | `ValidationError` (`id 'company:x' does not match type 'Person' (expected prefix 'person:')`) |
+| Prefix does not match the type (`{"id": "company:x", "type": "Person"}`) | `ValidationError` (`id 'company:x' does not match type 'Person' (expected prefix 'person:')`; in a facts batch the message ends with `(entities[i], type=..., name=...)`) |
 | With a [schema](schema.md), prefix is another name or alias of the entity's type (`{"id": "org:acme", "type": "org"}`, `org` an alias of `Company`) | Stored as `company:acme`. References to `org:acme` in the same insert follow it. |
 
 An explicit id is never re-derived from the name. `person:jane` named `Jane Doe`
