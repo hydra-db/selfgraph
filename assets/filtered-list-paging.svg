@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="460" viewBox="0 0 920 460" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="80" y="34" font-size="21" font-weight="600" fill="#111827">entities.list(type="Rare") over 20,000 Persons (issue #1417)</text>
+<text x="80" y="54" font-size="12.5" fill="#6b7280">Seconds for the first page (5 matches), SQLite, Python 3.13, Windows.</text>
+<line x1="80" y1="380.0" x2="880" y2="380.0" stroke="#e5e7eb"/>
+<text x="72" y="384.0" font-size="11" fill="#6b7280" text-anchor="end">0.00s</text>
+<line x1="80" y1="280.0" x2="880" y2="280.0" stroke="#e5e7eb"/>
+<text x="72" y="284.0" font-size="11" fill="#6b7280" text-anchor="end">0.25s</text>
+<line x1="80" y1="180.0" x2="880" y2="180.0" stroke="#e5e7eb"/>
+<text x="72" y="184.0" font-size="11" fill="#6b7280" text-anchor="end">0.50s</text>
+<line x1="80" y1="80.0" x2="880" y2="80.0" stroke="#e5e7eb"/>
+<text x="72" y="84.0" font-size="11" fill="#6b7280" text-anchor="end">0.75s</text>
+<line x1="80" y1="380" x2="880" y2="380" stroke="#9ca3af"/>
+<rect x="250" y="115.6" width="170" height="264.4" fill="#dc2626" rx="3"/>
+<text x="335" y="107.6" font-size="14" font-weight="600" fill="#dc2626" text-anchor="middle">0.661s</text>
+<text x="335" y="404" font-size="13" fill="#111827" text-anchor="middle">Before</text>
+<rect x="570" y="316.0" width="170" height="64.0" fill="#059669" rx="3"/>
+<text x="655" y="308.0" font-size="14" font-weight="600" fill="#059669" text-anchor="middle">0.160s</text>
+<text x="655" y="404" font-size="13" fill="#111827" text-anchor="middle">After</text>
+<text x="580" y="438" font-size="13" font-weight="600" fill="#059669" text-anchor="middle">4.1x faster</text>
+</svg>
