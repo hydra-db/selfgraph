@@ -177,33 +177,66 @@ def _free_port(folder: str, port: int) -> int | None:
     return None
 
 
-def _claim(path: str) -> bool:
-    """Create a lock file holding this process's pid and the time, unless another process holds it.
+def _read_lock(path: str) -> str | None:
+    """The text a start lock holds, or None when it cannot be read.
 
     @param path (str): the lock file.
-    @return (bool): False when the file already exists.
+    @return (str | None): the text, or None when the file is missing or unreadable.
     """
+    with contextlib.suppress(OSError), open(path, encoding="utf-8") as held:
+        return held.read()
+    return None
+
+
+def _claim(path: str) -> str | None:
+    """Take the lock by linking a fully written file into place, unless another process holds it.
+
+    The text goes to a draft file first, so no process ever reads a lock that is still being written.
+
+    @param path (str): the lock file.
+    @return (str | None): the text this process wrote, or None when the lock is already held.
+    """
+    mine = json.dumps({"pid": os.getpid(), "at": int(time.time())}, separators=(",", ":"))
+    draft = f"{path}.{secrets.token_hex(8)}"
+    with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as lock:
+        lock.write(mine)
     try:
-        opened = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.link(draft, path)
     except FileExistsError:
-        return False
-    with os.fdopen(opened, "w", encoding="utf-8") as lock:
-        lock.write(json.dumps({"pid": os.getpid(), "at": int(time.time())}, separators=(",", ":")))
-    return True
+        return None
+    finally:
+        os.remove(draft)
+    return mine
+
+
+def _aged(path: str) -> bool:
+    """Whether a lock file's mtime is past the lock age limit.
+
+    @param path (str): the lock file.
+    @return (bool): True when the file is older than the limit.
+    """
+    with contextlib.suppress(OSError):
+        return time.time() - os.stat(path).st_mtime > _LOCK_SECONDS
+    return False
 
 
 def _stale_lock(path: str) -> bool:
     """Whether the holder of a start lock is gone: the lock is past its age limit, or on POSIX its pid is dead.
 
+    A lock that cannot be read or parsed is stale only once it is past the age limit, so a lock another
+    process has yet to finish writing is never taken over.
+
     @param path (str): the lock file.
     @return (bool): True when the lock may be taken over.
     """
+    text = _read_lock(path)
+    if text is None:
+        return False
     try:
-        with open(path, encoding="utf-8") as held:
-            lock = json.load(held)
+        lock = json.loads(text)
         at, pid = int(lock["at"]), int(lock["pid"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return True
+    except (ValueError, KeyError, TypeError):
+        return _aged(path)
     if time.time() - at > _LOCK_SECONDS:
         return True
     if os.name != "posix":
@@ -217,20 +250,50 @@ def _stale_lock(path: str) -> bool:
     return False
 
 
-def _take_lock(folder: str) -> bool:
+def _take_lock(folder: str) -> str | None:
     """Take the project's start lock, taking over a lock whose holder is gone.
 
+    A takeover moves the lock it judged stale aside, checks that the moved file is still the one it
+    judged, and claims only then; a lock another process replaced in between goes back and stays held.
+
     @param folder (str): the project's HydraDB folder.
-    @return (bool): True when this process holds the lock.
+    @return (str | None): the text this process holds, else None while another process holds the lock.
     """
     path = os.path.join(folder, "node.lock")
-    if _claim(path):
-        return True
-    if not _stale_lock(path):
-        return False
+    mine = _claim(path)
+    if mine is not None:
+        return mine
+    judged = _read_lock(path)
+    if judged is None or not _stale_lock(path):
+        return None
+    tomb = f"{path}.{secrets.token_hex(8)}.stale"
+    try:
+        os.rename(path, tomb)
+    except OSError:
+        return None
+    try:
+        if _read_lock(tomb) != judged:
+            with contextlib.suppress(OSError):
+                os.link(tomb, path)
+            return None
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tomb)
+    return _claim(path)
+
+
+def _release_lock(folder: str, mine: str) -> None:
+    """Remove the project's start lock while it still holds this process's own text, never raising.
+
+    @param folder (str): the project's HydraDB folder.
+    @param mine (str): the text this process wrote when it took the lock.
+    @return (None): nothing.
+    """
+    path = os.path.join(folder, "node.lock")
+    if _read_lock(path) != mine:
+        return
     with contextlib.suppress(OSError):
         os.remove(path)
-    return _claim(path)
 
 
 def _launch(folder: str, port: int, log: str) -> bool:
@@ -302,10 +365,10 @@ def ensure_node(folder: str, port: int, start: bool = False) -> None:
         )
     deadline = time.monotonic() + _START_SECONDS
     held = _take_lock(folder)
-    while not held and not _listening(port) and time.monotonic() < deadline:
+    while held is None and not _listening(port) and time.monotonic() < deadline:
         time.sleep(0.25)
         held = _take_lock(folder)
-    if held:
+    if held is not None:
         try:
             if _listening(port):
                 return
@@ -321,7 +384,7 @@ def ensure_node(folder: str, port: int, start: bool = False) -> None:
                     return
                 time.sleep(0.25)
         finally:
-            os.remove(os.path.join(folder, "node.lock"))
+            _release_lock(folder, held)
     if _listening(port):
         return
     raise StoreError(
