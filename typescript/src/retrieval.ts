@@ -1535,9 +1535,12 @@ async function collectPassages(
 
   let stats: CorpusStats | null = null;
   const seenTexts = new Set<string>();
+  const retained: Array<Map<string, Array<[string, string, string]>>> = [];
   for (const batch of ops.batches([...svDist.keys()])) {
+    const textsByVersion = await chunkTexts(store, ns, batch);
+    retained.push(textsByVersion);
     const docs: CountedDoc[] = [];
-    for (const texts of (await chunkTexts(store, ns, batch)).values()) {
+    for (const texts of textsByVersion.values()) {
       for (const [section, text] of texts) {
         const passage = quoted(section, text);
         const digest = contentHash(new TextEncoder().encode(passage));
@@ -1555,8 +1558,8 @@ async function collectPassages(
   const byRank = (a: Ranked, b: Ranked): number =>
     a[1][0] - b[1][0] || a[1][1] - b[1][1] || comparePy(a[1][2], b[1][2]);
   let best = new Map<string, [number, number, string]>();
-  for (const batch of ops.batches([...svDist.keys()])) {
-    for (const [sv, texts] of await chunkTexts(store, ns, batch)) {
+  for (const textsByVersion of retained) {
+    for (const [sv, texts] of textsByVersion) {
       for (const [section, text, cid] of texts) {
         const score = bm25Counts(terms, idf, passageDoc(section, text), avgdl);
         const passage = quoted(section, text);

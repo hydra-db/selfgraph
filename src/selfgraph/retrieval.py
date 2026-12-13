@@ -1430,9 +1430,12 @@ async def _collect_passages(
 
     stats = None
     seen_texts: set[str] = set()
+    retained: list[dict[str, list[tuple[str, str, str]]]] = []
     for batch in _ops._batches(list(sv_dist)):
+        texts_by_version = await _chunk_texts(graph, ns, batch)
+        retained.append(texts_by_version)
         docs = []
-        for texts in (await _chunk_texts(graph, ns, batch)).values():
+        for texts in texts_by_version.values():
             for section, text, _ in texts:
                 passage = _quoted(section, text)
                 digest = content_hash(passage.encode())
@@ -1443,8 +1446,8 @@ async def _collect_passages(
     idf, avgdl = _weights(stats or (0, 0, {}))
     seen_texts.clear()
     best: dict[str, tuple[float, int, str]] = {}
-    for batch in _ops._batches(list(sv_dist)):
-        for sv, texts in (await _chunk_texts(graph, ns, batch)).items():
+    for texts_by_version in retained:
+        for sv, texts in texts_by_version.items():
             for section, text, cid in texts:
                 score = _bm25_counts(terms, idf, _passage_doc(section, text), avgdl)
                 passage = _quoted(section, text)

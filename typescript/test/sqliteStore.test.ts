@@ -581,6 +581,35 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await g.close();
   });
 
+  it("reads each version's chunks once in collectPassages per retrieve", async () => {
+    const path = join(dir, "collect-once.sqlite");
+    const store = new SQLiteStore(path);
+    const chunkReads: string[] = [];
+    const original = SQLiteStore.prototype.matchNodes;
+    const spy = vi.spyOn(SQLiteStore.prototype, "matchNodes").mockImplementation(async function (
+      this: SQLiteStore,
+      ns: string,
+      label: string,
+      options: Parameters<typeof original>[2] = {},
+    ) {
+      if (label === "Chunk") chunkReads.push(label);
+      return original.call(this, ns, label, options);
+    });
+    const g = new SelfGraph(store, { namespace: "sq" });
+    const text = Array.from(
+      { length: 400 },
+      (_, i) =>
+        `Paragraph ${i} discusses Person${i} and their work at Company${i} in detail with several words about Topic${i}.`,
+    ).join("\n\n");
+    await g.insert.text(text, { source_id: "doc" });
+    chunkReads.length = 0;
+    const found = await g.retrieve("Person150 Company150 Topic150", { max_nodes: 50 });
+    spy.mockRestore();
+    expect(chunkReads).toEqual(["Chunk", "Chunk"]);
+    expect(found.context.length).toBeGreaterThan(0);
+    await g.close();
+  });
+
   it("leaves an empty target file empty when a migrate copy fails", async () => {
     const [kuzu, target] = [join(dir, "partial.kuzu"), join(dir, "partial.sqlite")];
     for (const namespace of ["one", "two"]) {

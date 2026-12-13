@@ -839,3 +839,27 @@ def test_retrieve_marks_a_reversed_decision_in_every_context_format():
         if fmt != "json":
             assert f"GRAPH [reversed] | {reversed_line}" in res.context
             assert f"GRAPH | {live_line}" in res.context and f"GRAPH | {forged_line}" in res.context
+
+
+def test_collect_passages_reads_each_version_batch_once(monkeypatch):
+    from selfgraph import retrieval
+
+    g = fresh_graph("collectpassages")
+    text = "\n\n".join(
+        f"Paragraph {i} discusses Person{i} and their work at Company{i} in detail with several words about Topic{i}."
+        for i in range(400)
+    )
+    run(g.insert.text(text, source_id="doc"))
+    entity = run(g.entities.list(name="Person150")).items[0]
+    calls = []
+    real = retrieval._chunk_texts
+
+    async def counting(graph, ns, versions):
+        calls.append(len(versions))
+        return await real(graph, ns, versions)
+
+    monkeypatch.setattr(retrieval, "_chunk_texts", counting)
+    passages = run(retrieval._collect_passages(g, g.namespace, [entity], {entity.id: 0}, {"person150"}))
+    assert calls == [1]
+    assert passages
+    run(g.close())
