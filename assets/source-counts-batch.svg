@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="480" viewBox="0 0 920 480" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="80" y="34" font-size="21" font-weight="600" fill="#111827">Store upsert calls to rewrite changed source counts (issue #1395)</text>
+<text x="80" y="54" font-size="12.5" fill="#6b7280">Replacing one 1,000-entity / 1,000-relation SQLite source, Python 3.13, Windows.</text>
+<line x1="90" y1="400.0" x2="880" y2="400.0" stroke="#e5e7eb"/>
+<text x="82" y="404.0" font-size="11" fill="#6b7280" text-anchor="end">0</text>
+<line x1="90" y1="327.3" x2="880" y2="327.3" stroke="#e5e7eb"/>
+<text x="82" y="331.3" font-size="11" fill="#6b7280" text-anchor="end">250</text>
+<line x1="90" y1="254.5" x2="880" y2="254.5" stroke="#e5e7eb"/>
+<text x="82" y="258.5" font-size="11" fill="#6b7280" text-anchor="end">500</text>
+<line x1="90" y1="181.8" x2="880" y2="181.8" stroke="#e5e7eb"/>
+<text x="82" y="185.8" font-size="11" fill="#6b7280" text-anchor="end">750</text>
+<line x1="90" y1="109.1" x2="880" y2="109.1" stroke="#e5e7eb"/>
+<text x="82" y="113.1" font-size="11" fill="#6b7280" text-anchor="end">1,000</text>
+<line x1="90" y1="400" x2="880" y2="400" stroke="#9ca3af"/>
+<rect x="250" y="106.8" width="170" height="293.2" fill="#dc2626" rx="3"/>
+<text x="335" y="98.8" font-size="14" font-weight="600" fill="#dc2626" text-anchor="middle">1,008</text>
+<text x="335" y="424" font-size="13" fill="#111827" text-anchor="middle">Before</text>
+<rect x="570" y="397.1" width="170" height="2.9" fill="#059669" rx="3"/>
+<text x="655" y="389.1" font-size="14" font-weight="600" fill="#059669" text-anchor="middle">10</text>
+<text x="655" y="424" font-size="13" fill="#111827" text-anchor="middle">After</text>
+<text x="580" y="458" font-size="13" font-weight="600" fill="#059669" text-anchor="middle">100x fewer upsert calls (one batch per entity type)</text>
+</svg>

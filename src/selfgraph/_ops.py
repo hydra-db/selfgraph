@@ -814,15 +814,34 @@ async def _write_source_counts(runner: Any, ns: str, counts: Mapping[str, int]) 
     @return (None): nothing.
     """
     entities = await _nodes_by_id(runner, ns, L_ENTITY, list(counts))
+    by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, props in entities.items():
         if props.get("source_count") != counts[eid]:
-            await runner.upsert_nodes(
-                ns, L_ENTITY, [(eid, {**props, "source_count": counts[eid]})], extra_label=props["type"]
-            )
-    for rid in counts.keys() - entities.keys():
-        edge = await runner.get_current_edge(ns, rid)
-        if edge is not None and _is_relation_type(edge["type"]) and edge["props"].get("source_count") != counts[rid]:
-            await runner.update_current_edge(ns, rid, {"source_count": counts[rid]})
+            by_type.setdefault(props["type"], []).append((eid, {**props, "source_count": counts[eid]}))
+    for etype, rows in by_type.items():
+        await runner.upsert_nodes(ns, L_ENTITY, rows, extra_label=etype)
+    rids = [rid for rid in counts if rid not in entities]
+    by_id = getattr(runner, "edge_versions", None)
+    current: dict[str, dict] = {}
+    for batch in _batches(rids, _RELATION_ID_BATCH):
+        rows = None if by_id is None else await by_id(ns, L_ENTITY, L_ENTITY, batch)
+        if rows is None:
+            for rid in batch:
+                edge = await runner.get_current_edge(ns, rid)
+                if edge is not None:
+                    current[rid] = edge
+            continue
+        for edge in rows:
+            if edge["props"].get("is_current") and _is_relation_type(edge["type"]):
+                current.setdefault(edge["props"]["id"], edge)
+    changed = [
+        (edge["type"], edge["from_id"], edge["to_id"], {**edge["props"], "source_count": counts[rid]})
+        for rid, edge in current.items()
+        if _is_relation_type(edge["type"]) and edge["props"].get("source_count") != counts[rid]
+    ]
+    if changed:
+        await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, changed)
+        await runner.create_edges(ns, L_ENTITY, L_ENTITY, changed)
 
 
 DIRECT = ""

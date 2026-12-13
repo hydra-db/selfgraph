@@ -78,3 +78,36 @@ def test_a_restated_source_keeps_what_other_support_keeps_current():
     assert sorted(w.code for w in result.warnings) == ["certified_kept", "fact_retired_by_source"]
     assert [run(g.relations.get(rid)).is_current for rid in (cy, dan, eve)] == [True, True, True]
     assert run(g.relations.versions(fay))[0].invalidated_by == result.source_version
+
+
+def test_replacing_a_source_rewrites_changed_source_counts_in_batches(monkeypatch):
+    g = fresh_graph("restatedbatch")
+    n = 200
+    facts = {
+        "entities": (
+            [{"type": "Person", "name": f"Person {i}"} for i in range(n)]
+            + [{"type": "Company", "name": f"Company {i}"} for i in range(n)]
+        ),
+        "relations": [
+            {"from_entity": f"person:person-{i}", "type": "WORKS_AT", "to_entity": f"company:company-{i}"}
+            for i in range(n)
+        ],
+    }
+    run(g.insert.text("seed", source_id="doc", facts=facts))
+    calls = []
+    real = g.store.upsert_nodes
+
+    async def counting(*args, **kwargs):
+        calls.append(1)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(g.store, "upsert_nodes", counting)
+    half = n // 2
+    facts_v2 = {
+        "entities": facts["entities"][:half] + facts["entities"][n : n + half],
+        "relations": facts["relations"][:half],
+    }
+    run(g.insert.text("seed v2", source_id="doc", facts=facts_v2, replace_source=True))
+    assert len(calls) <= 25
+    assert run(g.entities.get("person:person-150")).source_count == 0
+    assert run(g.entities.get("person:person-50")).source_count == 1

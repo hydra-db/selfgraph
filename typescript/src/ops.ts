@@ -701,18 +701,36 @@ async function liveSources(runner: Runner, ns: string, rows: readonly Props[]): 
  */
 async function writeSourceCounts(runner: Runner, ns: string, counts: ReadonlyMap<string, number>): Promise<void> {
   const entities = await nodesById(runner, ns, L_ENTITY, [...counts.keys()]);
+  const byType = new Map<string, NodeRow[]>();
   for (const [eid, props] of entities) {
     if (props.source_count === counts.get(eid)) continue;
-    await runner.upsertNodes(ns, L_ENTITY, [[eid, { ...props, source_count: counts.get(eid)! }]], {
-      extra_label: props.type as string,
-    });
+    const etype = props.type as string;
+    byType.set(etype, [...(byType.get(etype) ?? []), [eid, { ...props, source_count: counts.get(eid)! }]]);
   }
-  for (const [rid, count] of counts) {
-    if (entities.has(rid)) continue;
-    const edge = await runner.getCurrentEdge(ns, rid);
-    if (edge !== null && isRelationType(edge.type) && edge.props.source_count !== count) {
-      await runner.updateCurrentEdge(ns, rid, { source_count: count });
+  for (const [etype, rows] of byType) await runner.upsertNodes(ns, L_ENTITY, rows, { extra_label: etype });
+  const rids = [...counts.keys()].filter((rid) => !entities.has(rid));
+  const current = new Map<string, EdgeRow>();
+  for (const batch of batches(rids, RELATION_ID_BATCH)) {
+    let rows = runner.edgeVersions ? await runner.edgeVersions(ns, L_ENTITY, L_ENTITY, batch) : null;
+    if (rows === null) {
+      for (const rid of batch) {
+        const edge = await runner.getCurrentEdge(ns, rid);
+        if (edge !== null) current.set(rid, edge);
+      }
+      continue;
     }
+    for (const edge of rows) {
+      if (!(edge.props.is_current as boolean) || !isRelationType(edge.type)) continue;
+      const rid = idOf(edge.props);
+      if (!current.has(rid)) current.set(rid, edge);
+    }
+  }
+  const changed: EdgeWrite[] = [...current.entries()]
+    .filter(([, edge]) => isRelationType(edge.type) && edge.props.source_count !== counts.get(idOf(edge.props)))
+    .map(([rid, edge]) => [edge.type, edge.from_id, edge.to_id, { ...edge.props, source_count: counts.get(rid)! }]);
+  if (changed.length) {
+    await precheckEdges(runner, ns, L_ENTITY, L_ENTITY, changed);
+    await runner.createEdges(ns, L_ENTITY, L_ENTITY, changed);
   }
 }
 
