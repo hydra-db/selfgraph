@@ -581,6 +581,37 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await g.close();
   });
 
+  it("reads scheduled preferences in batches, not one query each", async () => {
+    const path = join(dir, `sched-batch-${process.pid}-${Math.random()}.sqlite`);
+    const calls: string[] = [];
+    const original = SQLiteStore.prototype.listEdgeVersions;
+    const spy = vi.spyOn(SQLiteStore.prototype, "listEdgeVersions").mockImplementation(async function (
+      this: SQLiteStore,
+      ns: string,
+      eid: string,
+    ) {
+      calls.push(eid);
+      return original.call(this, ns, eid);
+    });
+    const store = new SQLiteStore(path);
+    const g = new SelfGraph(store, { namespace: "sq" });
+    const ahead = new Date(Date.now() + 30 * 86_400_000);
+    await g.entities.create("Ann", "Person");
+    for (let i = 0; i < 20; i++) {
+      await g.entities.create(`Drink${i}`, "Drink");
+      await g.preferences.create("person:ann", `drink${i}`, `drink:drink${i}`, {
+        stance: "disinterest",
+        event_time: ahead,
+      });
+    }
+    calls.length = 0;
+    const got = await g.preferences.list("person:ann");
+    spy.mockRestore();
+    expect(got.items).toEqual([]);
+    expect(calls).toEqual([]);
+    await g.close();
+  });
+
   it("leaves an empty target file empty when a migrate copy fails", async () => {
     const [kuzu, target] = [join(dir, "partial.kuzu"), join(dir, "partial.sqlite")];
     for (const namespace of ["one", "two"]) {

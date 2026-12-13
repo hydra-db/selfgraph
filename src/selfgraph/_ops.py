@@ -4807,9 +4807,14 @@ async def scheduled_versions(runner: Any, ns: str, at: datetime) -> dict[str, li
     found: dict[str, list[Any]] = {
         rid: [_relation_of(e) for e in edges] for rid, edges in (await _relation_versions(runner, ns, ids)).items()
     }
-    for pid in ids:
-        if pid not in found and (edges := await _typed_edge_versions(runner, ns, pid, _is_preference_type)):
-            found[pid] = [_preference_of(e) for e in edges]
+    by_id = getattr(runner, "edge_versions", None)
+    for batch in _batches([pid for pid in ids if pid not in found], _RELATION_ID_BATCH):
+        rows = None if by_id is None else await by_id(ns, L_PROFILE, L_ENTITY, batch)
+        if rows is None:
+            rows = [edge for pid in batch for edge in await runner.list_edge_versions(ns, pid)]
+        for edge in rows:
+            if _is_preference_type(edge["type"]):
+                found.setdefault(edge["props"]["id"], []).append(_preference_of(edge))
     return found
 
 

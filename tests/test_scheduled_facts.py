@@ -193,3 +193,30 @@ def test_facts_scheduled_on_many_days_take_effect_on_their_day_and_passed_months
     monkeypatch.setattr(_ops, "now", lambda: later)
     run(g.relations.create("thing:t100", "DUE", "thing:t101", event_time=later + timedelta(days=1)))
     assert [n["id"] for n in run(g.store.match_nodes(g.namespace, "GraphSchedule", limit=500))] == ["GraphSchedule"]
+
+
+def test_scheduled_preferences_are_read_in_batches_not_one_query_each(monkeypatch):
+    g = fresh_graph("schedfact")
+    run(g.entities.create("Ann", "Person"))
+    for i in range(20):
+        run(g.entities.create(f"Drink{i}", "Drink"))
+        run(
+            g.preferences.create(
+                subject_entity="person:ann",
+                key=f"drink{i}",
+                value_entity=f"drink:drink{i}",
+                stance="disinterest",
+                event_time=AHEAD,
+            )
+        )
+    calls = []
+    real = g.store.list_edge_versions
+
+    async def counting(ns, eid):
+        calls.append(eid)
+        return await real(ns, eid)
+
+    monkeypatch.setattr(g.store, "list_edge_versions", counting)
+    assert run(g.preferences.list("person:ann")).items == []
+    assert calls == []
+    run(g.close())

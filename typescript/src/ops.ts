@@ -5225,10 +5225,20 @@ export async function scheduledVersions(
   const ids = [...held].sort(comparePy);
   const found = new Map<string, (Relation | Preference)[]>();
   for (const [rid, edges] of await relationVersions(runner, ns, ids)) found.set(rid, edges.map(relationOf));
-  for (const pid of ids) {
-    if (found.has(pid)) continue;
-    const edges = await typedEdgeVersions(runner, ns, pid, isPreferenceType);
-    if (edges.length) found.set(pid, edges.map(preferenceOf));
+  for (const batch of batches(
+    ids.filter((pid) => !found.has(pid)),
+    RELATION_ID_BATCH,
+  )) {
+    let rows = runner.edgeVersions ? await runner.edgeVersions(ns, L_PROFILE, L_ENTITY, batch) : null;
+    if (rows === null) {
+      rows = [];
+      for (const pid of batch) rows.push(...(await runner.listEdgeVersions(ns, pid)));
+    }
+    for (const edge of rows) {
+      if (!isPreferenceType(edge.type)) continue;
+      const pid = idOf(edge.props);
+      found.set(pid, [...(found.get(pid) ?? []), preferenceOf(edge)]);
+    }
   }
   return found;
 }
