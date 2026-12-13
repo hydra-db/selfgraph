@@ -1847,10 +1847,11 @@ export async function listEntities(
     (wanted === null || key(row.type as string) === wanted) &&
     (placeholder === null || Boolean(row.placeholder) === placeholder);
   const found: Props[] = [];
-  let read = 0;
+  let cursor: string | null | undefined = args.after;
   while (found.length < args.skip + args.limit) {
-    const rows = await runner.matchNodes(ns, L_ENTITY, { equals, skip: read, limit: BATCH, id_gt: args.after });
-    read += rows.length;
+    const rows = await runner.matchNodes(ns, L_ENTITY, { equals, skip: 0, limit: BATCH, id_gt: cursor });
+    if (!rows.length) break;
+    cursor = rows[rows.length - 1]!.id as string;
     found.push(...rows.filter(keep));
     if (rows.length < BATCH) break;
   }

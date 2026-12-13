@@ -2005,10 +2005,12 @@ async def list_entities(
         return placeholder is None or bool(row.get("placeholder")) == placeholder
 
     found: list[dict] = []
-    read = 0
+    cursor = after
     while len(found) < skip + limit:
-        rows = await fetch(skip=read, limit=_BATCH)
-        read += len(rows)
+        rows = await runner.match_nodes(ns, L_ENTITY, equals=equals, order_by="id", id_gt=cursor, skip=0, limit=_BATCH)
+        if not rows:
+            break
+        cursor = rows[-1]["id"]
         found.extend(filter(keep, rows))
         if len(rows) < _BATCH:
             break

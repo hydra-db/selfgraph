@@ -581,6 +581,35 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await g.close();
   });
 
+  it("pages a filtered entity list by keyset, not offset", async () => {
+    const path = join(dir, `list-paging-${process.pid}-${Math.random()}.sqlite`);
+    const skips: string[] = [];
+    const original = SQLiteStore.prototype.matchNodes;
+    const spy = vi.spyOn(SQLiteStore.prototype, "matchNodes").mockImplementation(async function (
+      this: SQLiteStore,
+      ns: string,
+      label: string,
+      options: Parameters<typeof original>[2] = {},
+    ) {
+      if (options?.skip) skips.push(label);
+      return original.call(this, ns, label, options);
+    });
+    const store = new SQLiteStore(path);
+    const g = new SelfGraph(store, { namespace: "sq" });
+    await g.insert.facts({
+      entities: [
+        ...Array.from({ length: 1200 }, (_, i) => ({ type: "Person", name: `Person ${i}` })),
+        ...Array.from({ length: 3 }, (_, i) => ({ type: "Rare", name: `Rare ${i}` })),
+      ],
+    });
+    skips.length = 0;
+    const found = await g.entities.list({ type: "Rare" });
+    spy.mockRestore();
+    expect(found.items.map((e) => e.id)).toEqual(["rare:rare-0", "rare:rare-1", "rare:rare-2"]);
+    expect(skips).toEqual([]);
+    await g.close();
+  });
+
   it("leaves an empty target file empty when a migrate copy fails", async () => {
     const [kuzu, target] = [join(dir, "partial.kuzu"), join(dir, "partial.sqlite")];
     for (const namespace of ["one", "two"]) {

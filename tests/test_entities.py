@@ -255,6 +255,31 @@ def test_the_type_filter_ignores_case_and_follows_schema_aliases():
         assert [e.id for e in run(s.entities.list(type=given)).items] == expected
 
 
+def test_a_filtered_list_pages_by_keyset_not_offset(monkeypatch):
+    g = fresh_graph("entpaging")
+    run(
+        g.insert.facts(
+            {
+                "entities": (
+                    [{"type": "Person", "name": f"Person {i}"} for i in range(1200)]
+                    + [{"type": "Rare", "name": f"Rare {i}"} for i in range(3)]
+                )
+            }
+        )
+    )
+    skips = []
+    real = g.store.match_nodes
+
+    async def counting(ns, label, **kwargs):
+        if kwargs.get("skip"):
+            skips.append(label)
+        return await real(ns, label, **kwargs)
+
+    monkeypatch.setattr(g.store, "match_nodes", counting)
+    assert [e.id for e in run(g.entities.list(type="Rare")).items] == ["rare:rare-0", "rare:rare-1", "rare:rare-2"]
+    assert skips == []
+
+
 def test_an_explicit_id_must_carry_the_entity_type():
     g = fresh_graph("ent")
     message = "id 'company:x' does not match type 'Person' (expected prefix 'person:')"
