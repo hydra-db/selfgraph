@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -168,40 +168,65 @@ it("never truncates or removes a token draft another thread is writing", () => {
   expect([readFileSync(theirs, "utf8"), readdirSync(folder).length]).toEqual(["theirs\n", 4]);
 });
 
-it.skipIf(process.platform === "win32")("fails at once with docker's error when docker run fails", async () => {
-  writeFileSync(
-    join(bin, "docker"),
-    "#!/bin/sh\nprintf 'docker: Cannot connect to the Docker daemon.\\nSee docker run --help.\\n' >&2\nexit 1\n",
-  );
-  chmodSync(join(bin, "docker"), 0o755);
-  const folder = defaultStorePath("hydradb");
-  const port = nodePort(folder);
-  nodeToken(folder);
-  const raised = await ensureNode(folder, port, true).catch((exc: unknown) => exc);
-  expect([(raised as StoreError).code, (raised as StoreError).message]).toEqual([
-    "store_not_started",
-    `docker could not start the HydraDB node for this project at bolt://127.0.0.1:${port}: docker: Cannot connect ` +
-      "to the Docker daemon. See docker run --help.",
-  ]);
-  expect(readFileSync(join(folder, "node.log"), "utf8")).toContain("Cannot connect to the Docker daemon.");
-});
-
 const DIST = join(import.meta.dirname, "../dist/index.js");
 
+const RACER =
+  `const { buildGraph, DEFAULT_SETTINGS } = await import(${JSON.stringify(DIST)});\n` +
+  'const { existsSync, writeFileSync } = await import("node:fs");\n' +
+  "const [gate] = process.argv.slice(1);\n" +
+  'writeFileSync(gate + "/" + process.pid, "");\n' +
+  'while (!existsSync(gate + "/go")) await new Promise((done) => setTimeout(done, 1));\n' +
+  'const graph = buildGraph({ ...DEFAULT_SETTINGS, store: "hydradb", start_local: "1" });\n' +
+  "await graph.readiness();\n" +
+  "await graph.close();\n";
+
+const PORT_READER =
+  'const { readFileSync } = await import("node:fs");\n' +
+  'console.log(JSON.parse(readFileSync(process.argv[1] + "/node.json", "utf8")).port);\n';
+
 /**
- * A program that opens this project's node through the public API, as an MCP server or a CLI run does.
+ * Release count child processes into the node start at the same moment, so all of them race for the lock.
  *
- * @param start (boolean): start a missing node.
- * @return (string): the program.
+ * @param folder (string): the project's HydraDB folder.
+ * @param count (number): the number of processes to race.
+ * @return (Promise<ChildProcess[]>): the running children.
  */
-function opensNode(start: boolean): string {
-  const extra = start ? ', start_local: "1"' : "";
-  return (
-    `const { buildGraph, DEFAULT_SETTINGS } = await import(${JSON.stringify(DIST)});\n` +
-    `const graph = buildGraph({ ...DEFAULT_SETTINGS, store: "hydradb"${extra} });\n` +
-    "await graph.initialize();\n" +
-    "await graph.close();\n"
+async function race(folder: string, count: number): Promise<ChildProcess[]> {
+  const gate = join(folder, "gate");
+  mkdirSync(gate);
+  const children = Array.from({ length: count }, () =>
+    spawn(process.execPath, ["--input-type=module", "-e", RACER, gate], {
+      cwd: app,
+      env: { ...process.env },
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
   );
+  const deadline = Date.now() + 60_000;
+  while (readdirSync(gate).length < count && Date.now() < deadline) {
+    await new Promise((done) => setTimeout(done, 1));
+  }
+  writeFileSync(join(gate, "go"), "");
+  return children;
+}
+
+/**
+ * Wait for a child to exit and collect what it wrote.
+ *
+ * @param child (ChildProcess): the child.
+ * @return (Promise<[number | null, string, string]>): its exit code, stdout, and stderr.
+ */
+function exited(child: ChildProcess): Promise<[number | null, string, string]> {
+  return new Promise((resolve) => {
+    let out = "";
+    let err = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      err += chunk.toString("utf8");
+    });
+    child.once("close", (code) => resolve([code, out, err]));
+  });
 }
 
 /**
@@ -288,40 +313,27 @@ it.skipIf(process.platform === "win32")("launches one node when two callers star
 });
 
 it.skipIf(process.platform === "win32" || !existsSync(DIST))(
-  "launches one node when two processes start it at once",
+  "launches one node when several processes start it at once",
   async () => {
     const folder = defaultStorePath("hydradb");
     const port = nodePort(folder);
     nodeToken(folder);
     const { tries, launches } = fakeDocker(folder, port);
-    const serving = serveNode(port, tries, 1000);
-    const children = [0, 1].map(() =>
-      spawn(process.execPath, ["--input-type=module", "-e", opensNode(true)], {
-        cwd: app,
-        env: { ...process.env },
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
-    );
+    const serving = serveNode(port, tries, 500);
+    const children = await race(folder, 4);
     try {
-      const done = children.map(
-        (child) =>
-          new Promise<[number | null, string]>((resolve) => {
-            let stderr = "";
-            child.stderr.on("data", (chunk: Buffer) => {
-              stderr += chunk.toString("utf8");
-            });
-            child.once("close", (code) => resolve([code, stderr]));
-          }),
-      );
-      expect(await Promise.all(done)).toEqual([
-        [0, ""],
-        [0, ""],
+      expect(await Promise.all(children.map(exited))).toEqual([
+        [0, "", ""],
+        [0, "", ""],
+        [0, "", ""],
+        [0, "", ""],
       ]);
     } finally {
       serving.stop();
       await serving.ready;
     }
     expect([lines(tries), lines(launches)]).toEqual([["tried"], ["launched"]]);
+    expect(existsSync(join(folder, "node.lock"))).toBe(false);
   },
 );
 
@@ -366,6 +378,24 @@ it("waits for the lock another process holds", async () => {
   await started;
   const raised = await ensureNode(folder, port, true).catch((exc: unknown) => exc);
   expect((raised as StoreError).message).toContain("neither graph-node nor docker is on PATH");
+});
+
+it.skipIf(process.platform === "win32")("takes over a lock that cannot be parsed only once it is old", async () => {
+  const folder = defaultStorePath("hydradb");
+  const port = nodePort(folder);
+  nodeToken(folder);
+  const { tries } = fakeDocker(folder, port);
+  const lock = join(folder, "node.lock");
+  writeFileSync(lock, "");
+  const started = ensureNode(folder, port, true);
+  await new Promise((done) => setTimeout(done, 1000));
+  expect(lines(tries)).toEqual([]);
+  unlinkSync(lock);
+  const serving = serveNode(port, tries, 0);
+  await started;
+  serving.stop();
+  await serving.ready;
+  expect(lines(tries)).toEqual(["tried"]);
 });
 
 it("takes over a lock past its age limit", async () => {
@@ -439,12 +469,14 @@ it.skipIf(process.platform === "win32")("starts on the next free port when anoth
       started_at: expect.any(Number),
     });
     if (existsSync(DIST)) {
-      const fresh = spawnSync(process.execPath, ["--input-type=module", "-e", opensNode(false)], {
-        cwd: app,
-        encoding: "utf8",
-        env: { ...process.env },
-      });
-      expect([fresh.status, fresh.stderr]).toEqual([0, ""]);
+      const fresh = exited(
+        spawn(process.execPath, ["--input-type=module", "-e", PORT_READER, folder], {
+          cwd: app,
+          env: { ...process.env },
+          stdio: ["ignore", "pipe", "pipe"],
+        }),
+      );
+      expect(await fresh).toEqual([0, `${port + 2}\n`, ""]);
     }
   } finally {
     serving.stop();

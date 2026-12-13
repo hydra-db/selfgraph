@@ -262,6 +262,43 @@ def _fake_docker(project, monkeypatch, folder, port):
     return tries, launches
 
 
+RACER = (
+    "import os, sys, time\n"
+    "from selfgraph.stores._local import ensure_node\n"
+    "gate, folder, port = sys.argv[1], sys.argv[2], int(sys.argv[3])\n"
+    "open(os.path.join(gate, str(os.getpid())), 'w').close()\n"
+    "while not os.path.exists(os.path.join(gate, 'go')):\n"
+    "    time.sleep(0.001)\n"
+    "ensure_node(folder, port, start=True)\n"
+)
+
+
+def _race(folder, port, count):
+    """Release count processes into ensure_node at the same moment, so all of them race for the lock.
+
+    @param folder (str): the project's HydraDB folder.
+    @param port (int): the node's Bolt port.
+    @param count (int): the number of processes to race.
+    @return (list[subprocess.Popen]): the running children.
+    """
+    gate = os.path.join(folder, "gate")
+    os.makedirs(gate)
+    children = [
+        subprocess.Popen(
+            [sys.executable, "-c", RACER, gate, folder, str(port)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(count)
+    ]
+    deadline = time.monotonic() + 60
+    while len(os.listdir(gate)) < count and time.monotonic() < deadline:
+        time.sleep(0.001)
+    open(os.path.join(gate, "go"), "w").close()
+    return children
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake docker is a shebang script")
 def test_two_threads_starting_one_projects_node_launch_it_once(project, monkeypatch):
     folder = runtime._default_store_path("hydradb")
@@ -284,34 +321,26 @@ def test_two_threads_starting_one_projects_node_launch_it_once(project, monkeypa
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake docker is a shebang script")
-def test_two_processes_starting_one_projects_node_launch_it_once(project, monkeypatch):
-    folder = runtime._default_store_path("hydradb")
-    port = node_port(folder)
-    node_token(folder)
-    tries, launches = _fake_docker(project, monkeypatch, folder, port)
-    stop = threading.Event()
-    serving = threading.Thread(target=_serve, args=(port, tries, stop), daemon=True)
-    serving.start()
-    script = (
-        "import sys\n"
-        "from selfgraph.stores._local import ensure_node\n"
-        "ensure_node(sys.argv[1], int(sys.argv[2]), start=True)\n"
-    )
-    children = [
-        subprocess.Popen(
-            [sys.executable, "-c", script, folder, str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        )
-        for _ in range(2)
-    ]
-    for child in children:
-        assert child.communicate(timeout=90) == ("", "")
-        assert child.returncode == 0
-    stop.set()
-    serving.join(timeout=5)
-    with open(tries) as out:
-        assert out.read().split() == ["tried"]
-    with open(launches) as out:
-        assert out.read().split() == ["launched"]
+def test_racing_processes_start_one_projects_node_once(project, monkeypatch, tmp_path):
+    for round_no in range(4):
+        folder = str(tmp_path / f"round{round_no}.hydradb")
+        port = node_port(folder)
+        node_token(folder)
+        tries, launches = _fake_docker(project, monkeypatch, folder, port)
+        stop = threading.Event()
+        serving = threading.Thread(target=_serve, args=(port, tries, stop, 0.5), daemon=True)
+        serving.start()
+        children = _race(folder, port, 8)
+        for child in children:
+            assert child.communicate(timeout=90) == ("", "")
+            assert child.returncode == 0
+        stop.set()
+        serving.join(timeout=5)
+        with open(tries) as out:
+            assert out.read().split() == ["tried"]
+        with open(launches) as out:
+            assert out.read().split() == ["launched"]
+        assert not os.path.exists(os.path.join(folder, "node.lock"))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake docker is a shebang script")
@@ -354,6 +383,21 @@ def test_a_start_waits_for_the_lock_another_process_holds(project, monkeypatch):
     with pytest.raises(StoreError) as raised:
         ensure_node(folder, port, start=True)
     assert "neither graph-node nor docker is on PATH" in str(raised.value)
+
+
+def test_a_lock_that_cannot_be_parsed_is_taken_over_only_once_it_is_old(project, monkeypatch):
+    folder = runtime._default_store_path("hydradb")
+    port = node_port(folder)
+    node_token(folder)
+    monkeypatch.setattr(_local, "_START_SECONDS", 1)
+    lock = os.path.join(folder, "node.lock")
+    with open(lock, "w") as out:
+        out.write("")
+    with pytest.raises(StoreError) as raised:
+        ensure_node(folder, port, start=True)
+    assert "did not listen" in str(raised.value)
+    with open(lock) as held:
+        assert held.read() == ""
 
 
 def test_a_lock_past_its_age_limit_is_taken_over(project):
