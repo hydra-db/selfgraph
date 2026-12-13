@@ -482,24 +482,72 @@ class SQLiteStore(AutoCommitStore):
 
     def _write_edges(self, ns: str, from_label: str, to_label: str, rows: list[tuple[str, str, str, dict]]) -> None:
         with self._atomic():
+
+            def existing(label: str, ids: list[str]) -> set[str]:
+                found: set[str] = set()
+                unique = list(dict.fromkeys(ids))
+                for i in range(0, len(unique), _BATCH):
+                    batch = unique[i : i + _BATCH]
+                    found.update(
+                        r["id"]
+                        for r in self._fetch(
+                            f"SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN ({_marks(batch)})",
+                            [ns, label, *batch],
+                        )
+                    )
+                return found
+
+            from_ok = existing(from_label, [from_id for _, from_id, _, _ in rows])
+            to_ok = existing(to_label, [to_id for _, _, to_id, _ in rows])
+            versioned = {
+                (props.get("id"), props.get("revision"), from_id, to_id)
+                for _, from_id, to_id, props in rows
+                if props.get("id") is not None
+                and props.get("revision") is not None
+                and from_id in from_ok
+                and to_id in to_ok
+            }
+            held: set[tuple[Any, Any, str, str]] = set()
+            if versioned:
+                sids = list(dict.fromkeys(s for s, _, _, _ in versioned))
+                for i in range(0, len(sids), _BATCH):
+                    batch = sids[i : i + _BATCH]
+                    held.update(
+                        (r["sid"], r["revision"], r["from_id"], r["to_id"])
+                        for r in self._fetch(
+                            "SELECT sid, revision, from_id, to_id FROM edges "
+                            f"WHERE ns = ? AND sid IN ({_marks(batch)})",
+                            [ns, *batch],
+                        )
+                    )
+            updates: list[tuple] = []
+            inserts: list[tuple] = []
+            seen: set[tuple[Any, Any, str, str]] = set()
             for type, from_id, to_id, props in rows:
-                if not self._has(ns, from_label, from_id) or not self._has(ns, to_label, to_id):
+                if from_id not in from_ok or to_id not in to_ok:
                     continue
-                sid, rev, isc, doc = props.get("id"), props.get("revision"), _flag(props.get("is_current")), _jv(props)
-                if (
-                    sid is not None
-                    and rev is not None
-                    and self._execute(
-                        "UPDATE edges SET etype = ?, is_current = ?, doc = ? "
-                        "WHERE ns = ? AND sid = ? AND revision = ? AND from_id = ? AND to_id = ?",
-                        (type, isc, doc, ns, sid, rev, from_id, to_id),
-                    ).rowcount
-                ):
-                    continue
-                self._execute(
+                sid, rev = props.get("id"), props.get("revision")
+                isc, doc = _flag(props.get("is_current")), _jv(props)
+                key = (sid, rev, from_id, to_id)
+                if sid is not None and rev is not None and (key in held or key in seen):
+                    updates.append((type, isc, doc, ns, sid, rev, from_id, to_id))
+                else:
+                    inserts.append((ns, sid, type, from_id, to_id, isc, rev, doc))
+                    if sid is not None and rev is not None:
+                        seen.add(key)
+            if updates:
+                self._sqlite(
+                    self._conn.executemany,
+                    "UPDATE edges SET etype = ?, is_current = ?, doc = ? "
+                    "WHERE ns = ? AND sid = ? AND revision = ? AND from_id = ? AND to_id = ?",
+                    updates,
+                )
+            if inserts:
+                self._sqlite(
+                    self._conn.executemany,
                     "INSERT INTO edges(ns, sid, etype, from_id, to_id, is_current, revision, doc) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (ns, sid, type, from_id, to_id, isc, rev, doc),
+                    inserts,
                 )
 
     async def remove_node_label(self, ns: str, label: str, id: str, drop_label: str) -> None:

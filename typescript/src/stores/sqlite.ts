@@ -475,20 +475,61 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   ): Promise<void> {
     for (const [, , , props] of rows) requireKeys(props);
     await this.atomic(() => {
+      const existing = (label: string, ids: readonly string[]): Set<string> => {
+        const found = new Set<string>();
+        for (let i = 0; i < ids.length; i += BATCH) {
+          const batch = [...new Set(ids.slice(i, i + BATCH))];
+          for (const row of this.rows(`SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN (${marks(batch)})`, [
+            ns,
+            label,
+            ...batch,
+          ]))
+            found.add(row.id as string);
+        }
+        return found;
+      };
+      const fromOk = existing(
+        fromLabel,
+        rows.map(([, fromId]) => fromId),
+      );
+      const toOk = existing(
+        toLabel,
+        rows.map(([, , toId]) => toId),
+      );
+      const versionKey = (sid: unknown, rev: unknown, fromId: string, toId: string): string =>
+        JSON.stringify([sid, rev, fromId, toId]);
+      const held = new Set<string>();
+      const sids = [
+        ...new Set(
+          rows.flatMap(([, fromId, toId, props]) =>
+            props.id != null && props.revision != null && fromOk.has(fromId) && toOk.has(toId)
+              ? [props.id as string]
+              : [],
+          ),
+        ),
+      ];
+      for (let i = 0; i < sids.length; i += BATCH) {
+        const batch = sids.slice(i, i + BATCH);
+        for (const row of this.rows(
+          `SELECT sid, revision, from_id, to_id FROM edges WHERE ns = ? AND sid IN (${marks(batch)})`,
+          [ns, ...batch],
+        ))
+          held.add(versionKey(row.sid, row.revision, row.from_id as string, row.to_id as string));
+      }
+      const seen = new Set<string>();
       for (const [type, fromId, toId, props] of rows) {
-        if (!this.has(ns, fromLabel, fromId) || !this.has(ns, toLabel, toId)) continue;
+        if (!fromOk.has(fromId) || !toOk.has(toId)) continue;
         const [sid, rev, isc, doc] = [props.id ?? null, props.revision ?? null, flag(props.is_current), jv(props)];
-        if (
-          sid !== null &&
-          rev !== null &&
+        const key = versionKey(sid, rev, fromId, toId);
+        if (sid !== null && rev !== null && (held.has(key) || seen.has(key))) {
           this.write(
             "UPDATE edges SET etype = ?, is_current = ?, doc = ? " +
               "WHERE ns = ? AND sid = ? AND revision = ? AND from_id = ? AND to_id = ?",
             [type, isc, doc, ns, sid, rev, fromId, toId],
-          )
-        ) {
+          );
           continue;
         }
+        if (sid !== null && rev !== null) seen.add(key);
         this.write(
           "INSERT INTO edges(ns, sid, etype, from_id, to_id, is_current, revision, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
           [ns, sid, type, fromId, toId, isc, rev, doc],

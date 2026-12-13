@@ -100,6 +100,42 @@ def test_sqlite_write_waits_for_another_writer_once_and_names_the_file(tmp_path)
     run(g.close())
 
 
+def test_sqlite_relation_inserts_batch_their_endpoint_probes(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+    g = SelfGraph(store=SQLiteStore(path), namespace="sq")
+    n = 1000
+    run(
+        g.insert.facts(
+            {
+                "entities": (
+                    [{"type": "Person", "name": f"Person {i}"} for i in range(n)]
+                    + [{"type": "Company", "name": f"Company {i}"} for i in range(n)]
+                )
+            }
+        )
+    )
+    statements = []
+    g.store._conn.set_trace_callback(statements.append)
+    run(
+        g.insert.facts(
+            {
+                "relations": [
+                    {
+                        "from_entity": f"person:person-{i}",
+                        "type": "WORKS_AT",
+                        "to_entity": f"company:company-{i}",
+                    }
+                    for i in range(n)
+                ]
+            }
+        )
+    )
+    g.store._conn.set_trace_callback(None)
+    assert len(statements) < 2500
+    assert len(run(g.relations.list(limit=1000)).items) == n
+    run(g.close())
+
+
 def test_sqlite_store_serializes_writers_on_separate_store_objects_without_warning(tmp_path, caplog):
     path = str(tmp_path / "graph.sqlite")
     schema = {
