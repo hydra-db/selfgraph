@@ -1298,6 +1298,14 @@ describe("LLM extraction through the AI SDK", () => {
     expect(queried).toBe("Error: GET https://host.example/v1?key=***&model=m failed");
     expect(maskUri(`https://host.example/v1?api_key=${secret}`)).toBe("https://host.example/v1?api_key=***");
     expect(maskUri("https://host.example/v1?author=me&mode=1")).toBe("https://host.example/v1?author=me&mode=1");
+    expect(maskUri("https://host.example/v1?api%5Fkey=abc&%6Bey=def")).toBe(
+      "https://host.example/v1?api%5Fkey=***&%6Bey=***",
+    );
+    expect(maskUri("https://u:pa'ss@host.example/v1?key=ab'cd&m=1")).toBe("https://***@host.example/v1?key=***&m=1");
+    const quoted = summarizeError(
+      new Error("POST https://u:pa'ss@host.example/v1 failed, 'https://host.example/v1?key=ab'cd'"),
+    );
+    expect(quoted).toBe("Error: POST https://***@host.example/v1 failed, 'https://host.example/v1?key=***'");
   });
 
   it("masks the api key when the config is printed, serialized, or logged", async () => {

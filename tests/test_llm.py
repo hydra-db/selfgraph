@@ -133,6 +133,14 @@ def test_1571_summarize_error_masks_credentials_without_a_configured_base_url_or
     assert queried == "RuntimeError: GET https://host.example/v1?key=***&model=m failed"
     assert mask_uri(f"https://host.example/v1?api_key={secret}") == "https://host.example/v1?api_key=***"
     assert mask_uri("https://host.example/v1?author=me&mode=1") == "https://host.example/v1?author=me&mode=1"
+    assert (
+        mask_uri("https://host.example/v1?api%5Fkey=abc&%6Bey=def") == "https://host.example/v1?api%5Fkey=***&%6Bey=***"
+    )
+    assert mask_uri("https://u:pa'ss@host.example/v1?key=ab'cd&m=1") == "https://***@host.example/v1?key=***&m=1"
+    quoted = summarize_error(
+        RuntimeError("POST https://u:pa'ss@host.example/v1 failed, 'https://host.example/v1?key=ab'cd'")
+    )
+    assert quoted == "RuntimeError: POST https://***@host.example/v1 failed, 'https://host.example/v1?key=***'"
 
 
 def test_summarize_error_names_the_host_and_reason_of_a_refused_connection():

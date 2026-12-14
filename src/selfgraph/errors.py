@@ -8,6 +8,7 @@ import socket
 import unicodedata
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import unquote
 
 __all__ = [
     "ErrorCode",
@@ -845,11 +846,28 @@ def _uri_userinfo(uri: str) -> tuple[int, str]:
     return len(uri) - len(rest), authority[: max(end, 0)]
 
 
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
-_SECRET_PARAM = re.compile(
-    r"([?&#;][A-Za-z0-9_-]*(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?=)[^&#\s'\"]+",
-    re.IGNORECASE,
-)
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s\"'<>]|'(?=[^\s\"<>]))+")
+_PARAM = re.compile(r"[?&#;]([^&#;=\s'\"]*)=")
+_PARAM_VALUE = re.compile(r"(?:[^&#\s\"']|'(?=[^&#\s\"]))+")
+_SECRET_NAME = re.compile(r"(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?$")
+
+
+def _mask_params(text: str) -> str:
+    """Replace the value of each query or fragment parameter whose decoded name looks like a credential with ***.
+
+    @param text (str): a URI, or text that holds one.
+    @return (str): the text with those values hidden; a parameter name is read after percent-decoding, text is kept.
+    """
+    out: list[str] = []
+    kept = scan = 0
+    while found := _PARAM.search(text, scan):
+        scan = found.end()
+        name = re.sub(r"[^a-z0-9]", "", unquote(found[1]).lower())
+        value = _PARAM_VALUE.match(text, scan)
+        if value and _SECRET_NAME.search(name):
+            out += [text[kept:scan], "***"]
+            kept = scan = value.end()
+    return "".join(out) + text[kept:]
 
 
 def mask_uri(uri: str) -> str:
@@ -861,7 +879,7 @@ def mask_uri(uri: str) -> str:
     """
     start, userinfo = _uri_userinfo(uri)
     hidden = f"{uri[:start]}***{uri[start + len(userinfo) :]}" if userinfo else uri
-    return _SECRET_PARAM.sub(r"\1***", hidden)
+    return _mask_params(hidden)
 
 
 def redact_uri(text: str, uri: str | None) -> str:

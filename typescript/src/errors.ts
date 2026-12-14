@@ -568,9 +568,37 @@ function uriUserinfo(uri: string): [number, string] {
   return [uri.length - rest.length, authority.slice(0, Math.max(end, 0))];
 }
 
-const URL_TEXT = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>]+/g;
-const SECRET_PARAM =
-  /([?&#;][A-Za-z0-9_-]*(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?=)[^&#\s'"]+/gi;
+const URL_TEXT = /[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^\s"'<>]|'(?=[^\s"<>]))+/g;
+const SECRET_NAME = /(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?$/;
+
+/**
+ * Replace the value of each query or fragment parameter whose decoded name looks like a credential with ***.
+ *
+ * @param text (string): a URI, or text that holds one.
+ * @return (string): the text with those values hidden; a parameter name is read after percent-decoding, text is kept.
+ */
+function maskParams(text: string): string {
+  const param = /[?&#;]([^&#;=\s'"]*)=/g;
+  const value = /(?:[^&#\s"']|'(?=[^&#\s"]))+/y;
+  let out = "";
+  let kept = 0;
+  for (let found = param.exec(text); found; found = param.exec(text)) {
+    let name = found[1]!;
+    try {
+      name = decodeURIComponent(name);
+    } catch {
+      name = found[1]!;
+    }
+    value.lastIndex = param.lastIndex;
+    const held = value.exec(text);
+    if (held && SECRET_NAME.test(name.toLowerCase().replace(/[^a-z0-9]/g, ""))) {
+      out += `${text.slice(kept, param.lastIndex)}***`;
+      kept = value.lastIndex;
+      param.lastIndex = kept;
+    }
+  }
+  return out + text.slice(kept);
+}
 
 /**
  * Hide the user and password of a URI, and the value of a credential query parameter, so a message can show it.
@@ -582,7 +610,7 @@ const SECRET_PARAM =
 export function maskUri(uri: string): string {
   const [start, userinfo] = uriUserinfo(uri);
   const hidden = userinfo ? `${uri.slice(0, start)}***${uri.slice(start + userinfo.length)}` : uri;
-  return hidden.replace(SECRET_PARAM, "$1***");
+  return maskParams(hidden);
 }
 
 /**
