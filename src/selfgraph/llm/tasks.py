@@ -4,9 +4,10 @@ from collections.abc import Mapping
 from typing import TypedDict
 
 from ..errors import ValidationError, needs_llm
+from ..models import LLMConfig, as_input
 from ..protocols import LLMClient
 from ..tiers import clamp
-from .base import EmbedderArg, LLMArg, resolve_llm
+from .base import EmbedderArg, LLMArg, model_shorthand, resolve_llm
 
 __all__ = ["LLMTasks", "LLMTask", "EmbeddingTask"]
 
@@ -74,11 +75,44 @@ def task_tier(name: str, requested: str, enabled: bool | None, cap: str) -> str:
     return clamp(name, requested, cap)
 
 
-def extraction_models(tasks: LLMTasks, fallback: LLMClient | None) -> dict[str, LLMClient | None]:
+def _llm_config(llm: LLMArg | None) -> LLMConfig | None:
+    """Read an llm argument as settings.
+
+    @param llm (LLMArg | None): a shorthand, an LLMConfig, a mapping of its fields, or a client.
+    @return (LLMConfig | None): its settings, or None for a client or no LLM.
+    """
+    if isinstance(llm, str):
+        return model_shorthand(llm)
+    if isinstance(llm, LLMConfig):
+        return llm
+    if isinstance(llm, Mapping) and ("provider" in llm or "model" in llm):
+        return as_input(LLMConfig, llm, "llm config")
+    return None
+
+
+def task_llm(model: LLMArg | None, graph: LLMArg | None) -> LLMClient | None:
+    """Resolve a task model, filling its unset api_key and base_url from a graph LLM of the same provider.
+
+    @param model (LLMArg | None): the task model.
+    @param graph (LLMArg | None): the graph llm argument.
+    @return (LLMClient | None): the task client, or None when the task names no model.
+    """
+    own = _llm_config(model)
+    base = _llm_config(graph) if own is not None else None
+    if own is None or base is None or own.provider.lower() != base.provider.lower():
+        return resolve_llm(model)
+    inherited = {key: getattr(base, key) for key in ("api_key", "base_url") if getattr(own, key) is None}
+    return resolve_llm(LLMConfig.model_validate({**dict(own), **inherited}))
+
+
+def extraction_models(
+    tasks: LLMTasks, fallback: LLMClient | None, graph: LLMArg | None = None
+) -> dict[str, LLMClient | None]:
     """Resolve enabled extraction passes.
 
     @param tasks (LLMTasks): the task settings.
     @param fallback (LLMClient | None): the graph LLM.
+    @param graph (LLMArg | None): the graph llm argument whose api_key and base_url task models inherit.
     @return (dict): each pass model, or None for a disabled pass.
     """
     models = {}
@@ -86,7 +120,7 @@ def extraction_models(tasks: LLMTasks, fallback: LLMClient | None) -> dict[str, 
         task = tasks.get(name, {})
         model = None
         if task.get("enabled") is not False:
-            override = resolve_llm(task.get("model"))
+            override = task_llm(task.get("model"), graph)
             model = fallback if override is None else override
             if model is None:
                 raise needs_llm("extraction 'llm'")
@@ -94,8 +128,8 @@ def extraction_models(tasks: LLMTasks, fallback: LLMClient | None) -> dict[str, 
     return models
 
 
-def resolved_passes(tasks: LLMTasks, fallback: LLMClient | None) -> LLMTasks:
+def resolved_passes(tasks: LLMTasks, fallback: LLMClient | None, graph: LLMArg | None = None) -> LLMTasks:
     return {
         name: {"enabled": model is not None, "model": model}
-        for name, model in extraction_models(tasks, fallback).items()
+        for name, model in extraction_models(tasks, fallback, graph).items()
     }

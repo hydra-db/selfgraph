@@ -46,6 +46,13 @@ def test_a_store_with_seed_candidates_seeds_only_from_them():
     assert run(g.retrieve("nobody here")).reason == "no_seeds_matched"
 
 
+def test_seed_candidates_get_accented_query_words_as_written_too():
+    g, store = _graph(candidates=[])
+    run(g.retrieve("José Müller"))
+    run(g.retrieve("Jose Muller"))
+    assert store.asked == [["jose", "josé", "muller", "müller"], ["jose", "muller"]]
+
+
 def test_a_read_a_store_cut_short_marks_each_walk_result_truncated():
     g, _ = _graph(partial=True)
     retrieved = run(g.retrieve(entity_ids=["person:ann"]))

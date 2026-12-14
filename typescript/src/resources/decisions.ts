@@ -1,3 +1,4 @@
+import { ValidationError } from "../errors.js";
 import { canonicalId } from "../ids.js";
 import {
   type DateTimeInput,
@@ -8,8 +9,9 @@ import {
   type Status,
 } from "../models.js";
 import * as ops from "../ops.js";
+import { decisionAt } from "../retrieval.js";
 import { checkOptions, keysOf, parseTime } from "../validate.js";
-import { paginate, Resource } from "./common.js";
+import { GET_KEYS, type GetOptions, paginate, Resource } from "./common.js";
 
 export interface DecisionCreateOptions {
   steps?: readonly string[];
@@ -96,9 +98,21 @@ export class Decisions extends Resource {
     );
   }
 
-  async get(id: string): Promise<DecisionTrace | null> {
+  /**
+   * Look up a decision trace by its id, now or as retrieve shows it at a point in time.
+   *
+   * @param id (string): the decision id.
+   * @param options (GetOptions): as_of, keep the trace only when it took effect by then and every entity it names was visible then; known_at, read only what the graph held at that time (alone, it also sets as_of).
+   * @return (DecisionTrace | null): the trace, or null when the id is unknown or it was not visible at as_of.
+   */
+  async get(id: string, options: GetOptions = {}): Promise<DecisionTrace | null> {
+    checkOptions("decisions.get", options, GET_KEYS);
     ops.validateOwnId("decision", id);
-    return this.graph.read((store, ns) => ops.getTrace(store, ns, id));
+    const at = ops.parseAsOf(options.as_of, options.known_at);
+    return this.graph.read(async (store, ns) => {
+      const trace = await ops.getTrace(store, ns, id);
+      return trace === null || at === null ? trace : decisionAt(store, ns, trace, at);
+    });
   }
 
   async list(options: DecisionListOptions = {}): Promise<Page<DecisionTrace>> {
@@ -148,6 +162,25 @@ export class Decisions extends Resource {
       else (out as Record<string, unknown>)[key] = value;
     }
     return this.graph.write((tx, ns) => ops.updateTrace(tx, ns, id, out));
+  }
+
+  /**
+   * Correct when a decision took effect. A decision keeps no versions, so its event_time is set in place.
+   *
+   * @param id (string): the decision id.
+   * @param options ({ event_time: DateTimeInput }): when the decision really took effect.
+   * @return (DecisionTrace): the corrected trace.
+   */
+  async correct(id: string, options: { event_time: DateTimeInput }): Promise<DecisionTrace> {
+    checkOptions("decisions.correct", options, ["event_time"]);
+    ops.validateOwnId("decision", id);
+    const eventTime = parseTime(options.event_time, "event_time");
+    if (eventTime === null) {
+      throw new ValidationError(`correcting decision ${id} needs event_time, the time it really took effect`, {
+        field: "event_time",
+      });
+    }
+    return this.graph.write((tx, ns) => ops.updateTrace(tx, ns, id, { event_time: eventTime }));
   }
 
   async delete(id: string): Promise<DeleteResult> {

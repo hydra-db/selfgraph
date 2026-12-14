@@ -6,15 +6,13 @@ import time
 
 import pytest
 
+from selfgraph import _install
 from selfgraph.cli import main
 from selfgraph.runtime import SETTING_KEYS
 
 HOOKS = ("post-commit", "post-merge", "post-checkout")
-BLOCK = (
-    "# >>> selfgraph code hook >>>\n"
-    "(selfgraph code index .) </dev/null >/dev/null 2>&1 &\n"
-    "# <<< selfgraph code hook <<<\n"
-)
+LOG = '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &'
+BLOCK = f"# >>> selfgraph code hook >>>\n(selfgraph code index .) </dev/null {LOG}\n# <<< selfgraph code hook <<<\n"
 
 
 def git(*argv):
@@ -37,7 +35,7 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     for key in SETTING_KEYS:
         monkeypatch.delenv(f"SELFGRAPH_{key.upper()}", raising=False)
-    monkeypatch.setattr("selfgraph.cli.server_command", lambda: ("selfgraph", ["mcp"]))
+    monkeypatch.setattr("selfgraph.cli.server_command", lambda bare=True: ("selfgraph", ["mcp"]))
     root = tmp_path / "repo"
     root.mkdir()
     monkeypatch.chdir(root)
@@ -69,13 +67,13 @@ def test_passes_flags_roots_and_folder_and_replaces_on_reinstall(capsys, repo):
     assert code == 0
     assert out[0] == "post-commit: wrote ../.git/hooks/post-commit"
     run = "(cd app && selfgraph --store kuzu --uri 'code db.kuzu' --namespace 'it'\"'\"'s' code index src .)"
-    assert (repo / ".git/hooks/post-merge").read_text().splitlines()[2] == f"{run} </dev/null >/dev/null 2>&1 &"
+    assert (repo / ".git/hooks/post-merge").read_text().splitlines()[2] == f"{run} </dev/null {LOG}"
     code, _, err = hook(capsys, "--namespace", "other", "--auth", "u:p")
     assert (code, "--auth holds a credential" in err) == (2, True)
-    hook(capsys, "--store", "sqlite", "--namespace", "other", "--auth", "ignored")
+    hook(capsys, "--store", "sqlite", "--namespace", "other", "--auth", "ignored", "--start-local")
     text = (repo / ".git/hooks/post-merge").read_text()
     assert text.count("selfgraph code hook >>>") == 1
-    assert "(cd app && selfgraph --store sqlite --namespace other code index .)" in text
+    assert "(cd app && selfgraph --store sqlite --namespace other --start-local code index .)" in text
 
 
 def test_keeps_other_hook_lines_and_removes_only_its_own(capsys, repo):
@@ -177,9 +175,9 @@ def test_refuses_outside_a_git_repository(capsys, repo, tmp_path):
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake CLI is a shell script")
 def test_commit_runs_the_index_without_waiting_or_failing(capsys, repo, tmp_path, monkeypatch):
     fake, ran = tmp_path / "fake-selfgraph", tmp_path / "ran"
-    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "{ran}"\nexit 1\n')
+    fake.write_text(f'#!/bin/sh\necho index failed >&2\nprintf "%s\\n" "$PWD" "$@" > "{ran}"\nexit 1\n')
     fake.chmod(0o755)
-    monkeypatch.setattr("selfgraph.cli.server_command", lambda: (str(fake), ["mcp"]))
+    monkeypatch.setattr("selfgraph.cli.server_command", lambda bare=True: (str(fake), ["mcp"]))
     (repo / "lib").mkdir()
     os.chdir(repo / "lib")
     hook(capsys, "--namespace", "app")
@@ -193,3 +191,36 @@ def test_commit_runs_the_index_without_waiting_or_failing(capsys, repo, tmp_path
     lines = ran.read_text().splitlines()
     assert os.path.realpath(lines[0]) == os.path.realpath(repo / "lib")
     assert lines[1:] == ["--namespace", "app", "code", "index", "."]
+    log = repo / ".git/selfgraph-hook.log"
+    while not (log.exists() and log.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert log.read_text() == "index failed\n"
+
+
+def test_hook_runs_this_install_and_the_store_set_in_the_environment(capsys, repo, tmp_path, monkeypatch):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "selfgraph").write_text("#!/bin/sh\n")
+    (scripts / "selfgraph").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{scripts}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr("selfgraph._install.sysconfig.get_path", lambda name: str(scripts))
+    monkeypatch.setattr("selfgraph.cli.server_command", _install.server_command)
+    monkeypatch.setenv("SELFGRAPH_STORE", "sqlite")
+    monkeypatch.setenv("SELFGRAPH_URI", "/data/code.sqlite")
+    assert hook(capsys, "--namespace", "app")[0] == 0
+    run = (repo / ".git/hooks/post-commit").read_text().splitlines()[2]
+    flag = "-P" if sys.version_info >= (3, 11) else "-I"
+    command = f"{sys.executable} {flag} -m selfgraph --store sqlite --uri /data/code.sqlite --namespace app"
+    assert run.startswith(f"({command} code index .)")
+
+
+def test_hook_leaves_a_credential_set_in_the_environment_to_git(capsys, repo, monkeypatch):
+    monkeypatch.setenv("SELFGRAPH_STORE", "neo4j")
+    monkeypatch.setenv("SELFGRAPH_URI", "bolt://neo4j:s3cret@127.0.0.1:7687")
+    assert hook(capsys)[0] == 0
+    assert (
+        (repo / ".git/hooks/post-commit")
+        .read_text()
+        .splitlines()[2]
+        .startswith("(selfgraph --store neo4j code index .)")
+    )

@@ -10,8 +10,18 @@ from .. import _ops
 from .._serde import now, to_iso
 from ..errors import NotFoundError
 from ..ids import _canonical_id, normalize_rel_type
-from ..models import DeleteResult, Evidence, EvidenceInput, JsonValue, Page, Relation, _NoOptions, check_options
-from ..schema import ContradictionMode, canonical_relation_type, relation_type_forms
+from ..models import (
+    CorrectedRelation,
+    DeleteResult,
+    Evidence,
+    EvidenceInput,
+    JsonValue,
+    Page,
+    Relation,
+    _NoOptions,
+    check_options,
+)
+from ..schema import ContradictionMode, alias_refs, canonical_relation_type, relation_type_forms
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Relations"]
@@ -63,7 +73,8 @@ class Relations(Resource):
         check_options(
             "relations.create", options, ["id", "properties", "event_time", "evidence", "contradiction", "placeholders"]
         )
-        await self._c._ensure_ready()
+        reader, ns = await self._c._reader(), self._c.namespace
+        from_entity, to_entity = await alias_refs(reader, ns, [from_entity, to_entity], self._c.schema)
         return await self._c._create_relation(
             contradiction,
             from_entity=from_entity,
@@ -76,17 +87,25 @@ class Relations(Resource):
             placeholders=placeholders,
         )
 
-    async def get(self, id: str, **options: Unpack[_NoOptions]) -> Relation | None:
-        """Fetch the current version of a relation.
+    async def get(
+        self,
+        id: str,
+        *,
+        as_of: date | str | None = None,
+        known_at: date | str | None = None,
+        **options: Unpack[_NoOptions],
+    ) -> Relation | None:
+        """Fetch the current version of a relation, or the version valid at a point in time.
 
         @param id (str): the relation id.
-        @return (Relation | None): the current version, or None when the id is unknown, a contradiction retired
-            it, or it is scheduled for later; versions and list(include_invalidated=True) still return a retired
-            relation.
+        @param as_of (date | str | None): fetch the version valid at this time, as retrieve reads it, or None for now.
+        @param known_at (date | str | None): read only what the graph held at this time; alone, it also sets as_of.
+        @return (Relation | None): the version, or None when the id is unknown, a contradiction retired it, or it is
+            scheduled for later; versions and list(include_invalidated=True) still return a retired relation.
         """
-        check_options("relations.get", options, [])
+        check_options("relations.get", options, ["as_of", "known_at"])
         _ops._validate_own_id("relation", id)
-        at = await self._c._read_at()
+        at = await self._c._read_at(as_of, known_at)
         return await _ops.get_relation_current(await self._c._reader(), self._c.namespace, id, at)
 
     async def list(
@@ -217,6 +236,35 @@ class Relations(Resource):
             event_time=event_time,
             evidence=None if evidence is None else self._evidence(evidence),
             schema_check=self._c._schema_check,
+            contradiction="supersede" if self._c._contradiction in ("supersede", "llm") else "off",
+            caps=self._c._caps(),
+        )
+
+    async def correct(
+        self, id: str, *, event_time: date | str, revision: int | None = None, **options: Unpack[_NoOptions]
+    ) -> CorrectedRelation:
+        """Correct when a revision of a relation took effect, in place, instead of adding a later version.
+
+        update(event_time=...) says the new values start later, so the old version still answers until then. correct
+        says the old start was wrong: the revision answers only from the new time, and under supersede the relations
+        it retired are retired from the new time instead, so reads as_of between the two times return them again.
+        Moving the start earlier retires what the revision now overlaps at a max_count endpoint, as an insert at that
+        time would. A read with known_at before the correction still sees the old time.
+
+        @param id (str): the relation id.
+        @param event_time (date | str): when the revision really took effect.
+        @param revision (int | None): the revision to correct, or None for the current one.
+        @return (CorrectedRelation): the corrected revision, and the ids of the relations whose validity changed;
+            raises ValidationError for a retired relation or an unknown revision.
+        """
+        check_options("relations.correct", options, ["event_time", "revision"])
+        _ops._validate_own_id("relation", id)
+        await self._c._ensure_ready()
+        return await self._c._write(
+            _ops.correct_relation,
+            id,
+            event_time,
+            revision,
             contradiction="supersede" if self._c._contradiction in ("supersede", "llm") else "off",
             caps=self._c._caps(),
         )

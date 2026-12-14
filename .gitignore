@@ -10,6 +10,7 @@ dist/
 .venv/
 venv/
 *.db
+*.sqlite
 *.sqlite3
 *.kuzu*
 .selfgraph/

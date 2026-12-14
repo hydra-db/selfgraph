@@ -1,5 +1,5 @@
 import pytest
-from helpers import AUTO_COMMIT, create_entities, cut_store_write, fresh_graph, new_graph, run, skip_on_generic
+from helpers import AUTO_COMMIT, as_read, create_entities, cut_store_write, fresh_graph, new_graph, run, skip_on_generic
 
 from selfgraph import ConflictError, NotFoundError, ValidationError, ids
 from selfgraph._serde import L_ENTITY, L_STEP, L_TRACE
@@ -244,7 +244,7 @@ def test_insert_restating_a_decision_keeps_what_it_leaves_out():
     }
     run(g.insert.facts({"decisions": [full]}, source_id="design"))
     [kept] = run(g.insert.facts({"decisions": [title]}, source_id="notes")).decisions
-    assert kept == run(g.decisions.get(kept.id))
+    assert as_read(kept) == run(g.decisions.get(kept.id))
     assert (kept.summary, kept.rationale, kept.outcome_entity, kept.alternative_entities, kept.status) == (
         "embedded wins",
         "needs temporal history",

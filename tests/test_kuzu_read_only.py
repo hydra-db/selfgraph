@@ -46,12 +46,12 @@ def built() -> str:
     return path
 
 
-def drop_key_table(path: str) -> None:
+def drop_key_table(path: str, table: str = "K") -> None:
     kuzu = importlib.import_module(EmbeddedStore.package)
 
     db = kuzu.Database(path)
     conn = kuzu.Connection(db)
-    conn.execute("DROP TABLE K")
+    conn.execute(f"DROP TABLE {table}")
     conn.close()
     db.close()
 
@@ -99,6 +99,19 @@ def test_a_graph_stored_before_the_key_table_reads_back_read_only():
     ids, context = run(read_only(path))
     assert ids == ["company:acme", "person:ann"]
     assert "Ann -[WORKS_AT]-> Acme" in context
+
+
+@pytest.mark.skipif(not KUZU, reason="read_only is Kuzu's")
+def test_a_graph_stored_before_the_edge_key_table_reads_relation_history_read_only():
+    path = built()
+    drop_key_table(path, "E")
+
+    async def history() -> tuple[str, int]:
+        async with SelfGraph(store=EmbeddedStore(path, read_only=True)) as graph:
+            rel = (await graph.relations.list()).items[0]
+            return (await graph.relations.get(rel.id)).type, len(await graph.relations.versions(rel.id))
+
+    assert run(history()) == ("WORKS_AT", 1)
 
 
 @pytest.mark.skipif(not KUZU, reason="read_only is Kuzu's")

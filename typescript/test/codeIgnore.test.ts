@@ -24,6 +24,8 @@ describe("code ignore rules", () => {
     ["/build", "src/build", true, false],
     ["src/gen", "src/gen", true, true],
     ["src/gen", "lib/src/gen", true, false],
+    ["\uFEFFvendor_stuff/\n*.log", "vendor_stuff", true, true],
+    ["\uFEFFvendor_stuff/\n*.log", "a.log", false, true],
     ["out/", "out", true, true],
     ["out/", "out", false, false],
     ["out/", "a/out", true, true],

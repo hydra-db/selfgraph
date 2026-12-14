@@ -1,6 +1,8 @@
 import logging
 import random
 import unicodedata
+from datetime import date
+from unittest.mock import MagicMock
 
 import pytest
 from helpers import FakeLLM, extracting_llm, fresh_graph, new_graph, run, utc
@@ -14,6 +16,7 @@ from selfgraph import (
     ParsedDocument,
     PromptTemplate,
     PromptTemplateError,
+    RelationInput,
     Schema,
     SelfGraph,
     SQLiteStore,
@@ -608,6 +611,17 @@ def test_partial_failure_warnings_are_summarized_and_carry_the_source():
     assert all(w.source_id == "m-sum" for w in res.warnings)
 
 
+def test_a_failed_extraction_call_is_logged(caplog):
+    responses = _full_responses()
+    responses["_RelationsOut"] = TimeoutError("relations call timed out")
+    g = fresh_graph("logged", llm=FakeLLM(responses))
+    with caplog.at_level(logging.WARNING, logger="selfgraph"):
+        res = run(g.insert.text("Soham prefers HydraDB.", source_id="logged"))
+    message = "relations extraction failed on chunk 0: TimeoutError: relations call timed out"
+    assert [(w.code, w.message) for w in res.warnings] == [("extraction_partial_failure", message)]
+    assert [r.getMessage() for r in caplog.records] == [f"extraction_partial_failure: {message}"]
+
+
 @pytest.mark.parametrize(
     ("responses", "match"),
     [
@@ -627,8 +641,12 @@ def test_partial_failure_warnings_are_summarized_and_carry_the_source():
             {"_RelationsOut": {"entities": [{"type": "Person", "name": "Ann"}]}},
             "^LLM client returned an invalid result for the relations pass: relations: field required$",
         ),
+        (
+            {"_RelationsOut": MagicMock()},
+            "^LLM client returned an invalid result for the relations pass: relations: expected array$",
+        ),
     ],
-    ids=["nothing-extracted", "fatal-llm-error", "malformed-output", "wrong-shape"],
+    ids=["nothing-extracted", "fatal-llm-error", "malformed-output", "wrong-shape", "mock-reply"],
 )
 def test_unrecoverable_extraction_raises(responses, match):
     g = fresh_graph("fail", llm=FakeLLM({"_EntitiesOut": _full_responses()["_EntitiesOut"], **responses}))
@@ -1135,3 +1153,86 @@ def test_issue_342_dropped_preference_does_not_block_the_one_a_relation_states()
     assert stored["relations"] == []
     assert len(result.warnings) == 1
     assert result.warnings[0].message.startswith("dropped an extracted preference: ")
+
+
+class _RotatingLLM:
+    def __init__(self):
+        self.calls = 0
+        self.company = ""
+
+    async def generate(self, *, system, user, output):
+        kind = next(iter(output.model_fields))
+        if kind == "entities":
+            self.company = ["Acme", "Globex", "Initech"][self.calls % 3]
+            self.calls += 1
+            return {kind: [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": self.company}]}
+        if kind == "relations":
+            return {kind: [{"from_name": "Ann", "type": "WORKS_AT", "to_name": self.company}]}
+        return {kind: []}
+
+
+def _employers(g):
+    return sorted(r.to_entity for r in run(g.relations.list(type="WORKS_AT")).items if r.is_current)
+
+
+def test_issue_1296_inserting_the_same_text_again_skips_extraction_unless_forced():
+    llm = _RotatingLLM()
+    g = fresh_graph("same-text", llm=llm)
+    text = "Ann works\nat a company."
+    first = run(g.insert.text(text, source_id="doc1"))
+    again = run(g.insert.text(text.replace("\n", "\r\n"), source_id="doc1", replace_source=True))
+    assert llm.calls == 1 and _employers(g) == ["company:acme"]
+    assert (again.source_version, again.relations, again.entities) == (first.source_version, [], [])
+    assert [(w.code, w.source_id) for w in again.warnings] == [("source_unchanged", "doc1")]
+    assert again.source_diff.model_dump() == {"kept": [first.relations[0].id], "added": [], "retired": []}
+    assert repr("doc1") in again.warnings[0].message and first.source_version in again.warnings[0].message
+    assert run(g.insert.text(text, source_id="doc1", chunking="markdown")).relations
+    assert llm.calls == 2
+    forced = run(g.insert.text(text, source_id="doc1", chunking="markdown", force=True))
+    assert llm.calls == 3 and forced.relations and not forced.warnings
+    run(g.insert.text(text, facts={"entities": [{"type": "Person", "name": "Ann"}]}, source_id="doc1"))
+    assert llm.calls == 3
+    with pytest.raises(ValidationError, match="force"):
+        run(g.insert.text(text, source_id="doc1", force="yes"))
+
+
+def test_issue_1296_same_text_is_extracted_when_its_version_is_not_the_only_current_one_to_replace():
+    llm = _RotatingLLM()
+    g = fresh_graph("same-text-replace", llm=llm)
+    run(g.insert.text("Ann works at a company.", source_id="doc1"))
+    firm = run(g.insert.text("Ann works at a firm.", source_id="doc1")).relations[0].id
+    assert run(g.insert.text("Ann works at a company.", source_id="doc1")).warnings[0].code == "source_unchanged"
+    assert llm.calls == 2
+    result = run(g.insert.text("Ann works at a company.", source_id="doc1", replace_source=True))
+    assert llm.calls == 3 and result.source_diff.retired == [firm]
+    assert _employers(g) == ["company:acme", "company:initech"]
+    assert run(g.insert.text("Ann works at a company.", source_id="doc2")).relations
+    assert llm.calls == 4
+
+
+def test_issue_1296_same_text_with_a_new_event_time_or_metadata_is_extracted_again():
+    seen = []
+
+    class Tagger:
+        async def extract(self, document):
+            seen.append(document.metadata)
+            people = [EntityInput(type="Person", name="Ann"), EntityInput(type="Company", name="Acme")]
+            works = RelationInput(
+                from_entity="person:ann", type="WORKS_AT", to_entity="company:acme", properties=document.metadata
+            )
+            return Extraction(entities=people, relations=[works])
+
+    g = fresh_graph("same-text-dated", extractor=Tagger())
+    text = "Ann works at Acme."
+    run(g.insert.text(text, source_id="doc1", event_time="2020-01-01", metadata={"a": 1, "b": [2]}))
+    same = run(g.insert.text(text, source_id="doc1", event_time=date(2020, 1, 1), metadata={"b": [2], "a": 1}))
+    assert len(seen) == 1 and [w.code for w in same.warnings] == ["source_unchanged"]
+    dated = run(g.insert.text(text, source_id="doc1", event_time="2024-06-01", metadata={"a": 1, "b": [2]}))
+    assert len(seen) == 2 and not dated.warnings
+    assert [(r.event_time, r.properties) for r in run(g.relations.list(type="WORKS_AT")).items if r.is_current] == [
+        (utc(2024, 6, 1), {"a": 1, "b": [2]})
+    ]
+    tagged = run(g.insert.text(text, source_id="doc1", event_time="2020-01-01", metadata={"a": 3}))
+    assert seen[-1] == {"a": 3} and not tagged.warnings
+    assert [r.properties for r in run(g.relations.list(type="WORKS_AT")).items if r.is_current] == [{"a": 3, "b": [2]}]
+    assert run(g.insert.text(text, source_id="doc1")).relations and len(seen) == 4

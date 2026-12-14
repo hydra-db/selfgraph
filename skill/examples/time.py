@@ -1,11 +1,11 @@
 import asyncio
 import sys
 
-from selfgraph import KuzuStore, SelfGraph
+from selfgraph import SelfGraph, SQLiteStore
 
 
 async def main():
-    async with SelfGraph(KuzuStore(sys.argv[1], buffer_pool_size=128 << 20), extraction="regex") as graph:
+    async with SelfGraph(SQLiteStore(sys.argv[1]), extraction="regex") as graph:
         print(await graph.relations.versions(sys.argv[2]))
 
 

@@ -62,6 +62,16 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("nobody here")).reason).toBe("no_seeds_matched");
   });
 
+  it("seedCandidates gets accented query words as written too", async () => {
+    const { g, asked } = await graph({ candidates: [] });
+    await g.retrieve("José Müller");
+    await g.retrieve("Jose Muller");
+    expect(asked).toEqual([
+      ["jose", "josé", "muller", "müller"],
+      ["jose", "muller"],
+    ]);
+  });
+
   it("a read a store cut short marks each walk result truncated", async () => {
     const { g } = await graph({ partial: true });
     expect((await g.retrieve(null, { entity_ids: ["person:ann"] })).truncated).toBe(true);

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { HINTS } from "../src/errors.js";
-import { ExtractionError, type LLMClient } from "../src/index.js";
+import { ExtractionError, type Extractor, type LLMClient } from "../src/index.js";
+import { setLogger } from "../src/internal/log.js";
 import { freshGraphs, KUZU_SPEC } from "./helpers.js";
 
 const graph = freshGraphs(KUZU_SPEC, "llm_regression");
@@ -155,4 +156,132 @@ it("333 chunk with only invalid entities still inserts", async () => {
   const stored = Object.fromEntries((await g.entities.list()).items.map((e) => [e.id, e.type]));
   expect(stored).toEqual({ "thing:ann": "Thing", "thing:acme": "Thing" });
   expect(result.warnings.map((w) => w.message)).toEqual([BLANK_NAME, BLANK_TYPE, BLANK_NAME, BLANK_TYPE]);
+});
+
+function rotating(): LLMClient & { calls: number } {
+  let company = "";
+  return {
+    calls: 0,
+    async generate({ output }) {
+      const fields = (output as unknown as { shape: Record<string, unknown> }).shape;
+      if ("entities" in fields) {
+        company = ["Acme", "Globex", "Initech"][this.calls % 3]!;
+        this.calls += 1;
+        return {
+          entities: [
+            { type: "Person", name: "Ann" },
+            { type: "Company", name: company },
+          ],
+        } as never;
+      }
+      if ("relations" in fields)
+        return { relations: [{ from_name: "Ann", type: "WORKS_AT", to_name: company }] } as never;
+      return { [Object.keys(fields)[0]!]: [] } as never;
+    },
+  };
+}
+
+async function employers(g: ReturnType<typeof graph>): Promise<string[]> {
+  const items = (await g.relations.list({ type: "WORKS_AT" })).items;
+  return items
+    .filter((r) => r.is_current)
+    .map((r) => r.to_entity)
+    .sort();
+}
+
+it("1296 inserting the same text again skips extraction unless forced", async () => {
+  const llm = rotating();
+  const g = graph({ llm, extraction: "llm" });
+  const text = "Ann works\nat a company.";
+  const first = await g.insert.text(text, { source_id: "doc1" });
+  const again = await g.insert.text(text.replaceAll("\n", "\r\n"), { source_id: "doc1", replace_source: true });
+  expect([llm.calls, await employers(g)]).toEqual([1, ["company:acme"]]);
+  expect([again.source_version, again.relations, again.entities]).toEqual([first.source_version, [], []]);
+  expect(again.warnings.map((w) => [w.code, w.source_id])).toEqual([["source_unchanged", "doc1"]]);
+  expect(again.source_diff).toEqual({ kept: [first.relations[0]!.id], added: [], retired: [] });
+  expect(again.warnings[0]!.message).toContain(`'doc1' already holds this text as version ${first.source_version}`);
+  expect((await g.insert.text(text, { source_id: "doc1", chunking: "markdown" })).relations).not.toEqual([]);
+  expect(llm.calls).toBe(2);
+  const forced = await g.insert.text(text, { source_id: "doc1", chunking: "markdown", force: true });
+  expect([llm.calls, forced.relations.length > 0, forced.warnings]).toEqual([3, true, []]);
+  await g.insert.text(text, { facts: { entities: [{ type: "Person", name: "Ann" }] }, source_id: "doc1" });
+  expect(llm.calls).toBe(3);
+  await expect(g.insert.text(text, { source_id: "doc1", force: "yes" as never })).rejects.toThrow("force");
+});
+
+it("1296 same text is extracted when its version is not the only current one to replace", async () => {
+  const llm = rotating();
+  const g = graph({ llm, extraction: "llm" });
+  await g.insert.text("Ann works at a company.", { source_id: "doc1" });
+  const firm = (await g.insert.text("Ann works at a firm.", { source_id: "doc1" })).relations[0]!.id;
+  const skipped = await g.insert.text("Ann works at a company.", { source_id: "doc1" });
+  expect([skipped.warnings[0]!.code, llm.calls]).toEqual(["source_unchanged", 2]);
+  const result = await g.insert.text("Ann works at a company.", { source_id: "doc1", replace_source: true });
+  expect([llm.calls, result.source_diff?.retired]).toEqual([3, [firm]]);
+  expect(await employers(g)).toEqual(["company:acme", "company:initech"]);
+  expect((await g.insert.text("Ann works at a company.", { source_id: "doc2" })).relations).not.toEqual([]);
+  expect(llm.calls).toBe(4);
+});
+
+it("1296 same text with a new event_time or metadata is extracted again", async () => {
+  const seen: unknown[] = [];
+  const extractor: Extractor = {
+    extract: async (document) => {
+      seen.push(document.metadata);
+      return {
+        entities: [
+          { type: "Person", name: "Ann" },
+          { type: "Company", name: "Acme" },
+        ],
+        relations: [
+          { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme", properties: document.metadata },
+        ],
+      };
+    },
+  };
+  const g = graph({ extractor });
+  const text = "Ann works at Acme.";
+  const works = async () =>
+    (await g.relations.list({ type: "WORKS_AT" })).items
+      .filter((r) => r.is_current)
+      .map((r) => [r.event_time, r.properties]);
+  await g.insert.text(text, { source_id: "doc1", event_time: "2020-01-01", metadata: { a: 1, b: [2] } });
+  const same = await g.insert.text(text, {
+    source_id: "doc1",
+    event_time: new Date(Date.UTC(2020, 0, 1)),
+    metadata: { b: [2], a: 1 },
+  });
+  expect([seen.length, same.warnings.map((w) => w.code)]).toEqual([1, ["source_unchanged"]]);
+  const dated = await g.insert.text(text, { source_id: "doc1", event_time: "2024-06-01", metadata: { a: 1, b: [2] } });
+  expect([seen.length, dated.warnings]).toEqual([2, []]);
+  expect(await works()).toEqual([[new Date("2024-06-01T00:00:00Z"), { a: 1, b: [2] }]]);
+  const tagged = await g.insert.text(text, { source_id: "doc1", event_time: "2020-01-01", metadata: { a: 3 } });
+  expect([seen.at(-1), tagged.warnings]).toEqual([{ a: 3 }, []]);
+  expect((await works()).map(([, properties]) => properties)).toEqual([{ a: 3, b: [2] }]);
+  expect((await g.insert.text(text, { source_id: "doc1" })).relations).not.toEqual([]);
+  expect(seen.length).toBe(4);
+});
+
+it("1284 a failed extraction call is logged", async () => {
+  const base = client({});
+  const llm: LLMClient = {
+    async generate(args) {
+      if ("relations" in (args.output as unknown as { shape: object }).shape) {
+        throw new Error("relations call timed out");
+      }
+      return base.generate(args);
+    },
+  };
+  const logged: string[] = [];
+  const previous = setLogger((message, level) => {
+    if (level === "warning") logged.push(message);
+  });
+  try {
+    const result = await graph({ llm, extraction: "llm" }).insert.text("A knows C.", { source_id: "logged" });
+    const message = "relations extraction failed on chunk 0: Error: relations call timed out";
+    expect(result.warnings.map((w) => [w.code, w.message])).toEqual([["extraction_partial_failure", message]]);
+    expect(logged).toEqual([`extraction_partial_failure: ${message}`]);
+  } finally {
+    setLogger(previous);
+  }
 });

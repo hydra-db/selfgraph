@@ -147,6 +147,51 @@ function suite(spec: StoreSpec): void {
     expect(defaultModel.prompts).toEqual([]);
   });
 
+  it("rejects a task model without a provider", async () => {
+    const llm = { provider: "openai", model: "gpt-4o-mini", api_key: "sk-graph" };
+    const failure = await (async () =>
+      open({ llm, llm_tasks: { entities: { model: { model: "small" } as never } } }).insert.text(
+        "Ada met Bob.",
+      ))().catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(ValidationError);
+    expect([(failure as ValidationError).code, (failure as ValidationError).field]).toEqual([
+      "invalid_argument",
+      "provider",
+    ]);
+  });
+
+  it("lets task models inherit the graph key and base_url for the same provider", async () => {
+    const sent: Record<string, [string, string | null]> = {};
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-env");
+    vi.stubGlobal("fetch", async (url: unknown, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      const model = (JSON.parse(String(init.body)) as { model: string }).model;
+      sent[model] = [String(url), headers.get("authorization") ?? headers.get("x-api-key")];
+      return Response.json({ error: { message: "stop" } }, { status: 400 });
+    });
+    try {
+      const g = open({
+        llm: { provider: "openai", model: "gpt-4o-mini", api_key: "sk-graph", base_url: "http://127.0.0.1:9/v1" },
+        llm_tasks: {
+          entities: { model: "openai/small" },
+          relations: { model: { provider: "openai", model: "big", api_key: "sk-task" } },
+          preferences: { model: "anthropic/claude-x" },
+          decisions: { model: { provider: "OpenAI", model: "own", base_url: "http://127.0.0.1:8/v1" } },
+        },
+      });
+      await expect(g.insert.text("Ada Lovelace met Charles Babbage.")).rejects.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+    expect(sent).toEqual({
+      small: ["http://127.0.0.1:9/v1/chat/completions", "Bearer sk-graph"],
+      big: ["http://127.0.0.1:9/v1/chat/completions", "Bearer sk-task"],
+      "claude-x": ["https://api.anthropic.com/v1/messages", "sk-env"],
+      own: ["http://127.0.0.1:8/v1/chat/completions", "Bearer sk-graph"],
+    });
+  });
+
   it("routes distinct embedding tasks and respects the cap", async () => {
     const seeds = new FakeEmbedder();
     const rerank = new FakeEmbedder();

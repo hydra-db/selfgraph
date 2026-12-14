@@ -24,8 +24,11 @@ import {
   autoCommit,
   CONNECT_TIMEOUT,
   CypherPrimitives,
+  checkReadTimeout,
   graphProperties,
+  READ_TIMEOUT,
   WRITE_COUNTER_NAMES,
+  within,
 } from "./cypherPrimitives.js";
 
 const TRANSIENT_MARKERS = [
@@ -80,6 +83,7 @@ export interface FalkorDBSocketOptions {
 export interface FalkorDBStoreOptions {
   graph?: string;
   read_only?: boolean;
+  read_timeout?: number | null;
   username?: string;
   password?: string;
   socket?: FalkorDBSocketOptions;
@@ -93,6 +97,7 @@ export interface FalkorDBStoreOptions {
 const OPTION_KEYS = keysOf<FalkorDBStoreOptions>({
   graph: true,
   read_only: true,
+  read_timeout: true,
   username: true,
   password: true,
   socket: true,
@@ -212,7 +217,8 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
   constructor(host = "localhost", port = 6379, options: FalkorDBStoreOptions = {}) {
     super();
     checkOptions("FalkorDBStore", options, OPTION_KEYS);
-    const { graph = "selfgraph", read_only = false, password, ...clientOptions } = options;
+    const { graph = "selfgraph", read_only = false, read_timeout = READ_TIMEOUT, password, ...clientOptions } = options;
+    this.readTimeout = checkReadTimeout(read_timeout);
     this.host = host;
     this.port = port;
     this.graphName = graph;
@@ -251,8 +257,9 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
     const redis = await this.lease.get();
     const send = async (args: string[]): Promise<unknown> => {
       try {
-        return await redis.sendCommand(args);
+        return await within(redis.sendCommand(args), this.deadline(), `${this.host}:${this.port}`);
       } catch (exc) {
+        if (exc instanceof StoreError) throw exc;
         throw failure(exc, `${this.host}:${this.port}`);
       }
     };
@@ -296,11 +303,13 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
     const run = this.readOnly ? graph.roQuery.bind(graph) : graph.query.bind(graph);
     let res: GraphReply<Record<string, unknown>>;
     try {
-      res = await run<Record<string, unknown>>(query, {
+      const work = run<Record<string, unknown>>(query, {
         params: (params ?? {}) as QueryParams,
         ...(timeout === null ? {} : { TIMEOUT: timeoutMs(timeout) }),
       });
+      res = await within(work, this.deadline(timeout), `${this.host}:${this.port}`);
     } catch (exc) {
+      if (exc instanceof StoreError) throw exc;
       if (!connectionLost(exc) && this.socketError !== null && !(await client.connection).isReady) {
         throw new StoreError(
           `failed connecting to FalkorDB at ${this.host}:${this.port}: ${connectionReason(this.socketError)}`,
@@ -362,7 +371,8 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
    */
   private async resultsetSize(): Promise<number | null> {
     try {
-      const reply = await (await this.connection.get()).client.configGet("RESULTSET_SIZE");
+      const { client } = await this.connection.get();
+      const reply = await within(client.configGet("RESULTSET_SIZE"), this.deadline(), `${this.host}:${this.port}`);
       const cap = Number(reply[1]);
       return Number.isInteger(cap) ? cap : null;
     } catch {

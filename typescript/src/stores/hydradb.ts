@@ -23,7 +23,7 @@ import {
   type Props,
   type UpsertNodeOptions,
 } from "../protocols.js";
-import { matchKeys } from "../resolution.js";
+import { lookupKeys } from "../resolution.js";
 import { decodeEntity } from "../serde.js";
 import { hasSurrogate } from "../validate.js";
 import {
@@ -345,7 +345,7 @@ const sets = (alias: string, row: Props, skip: readonly string[]): string =>
  */
 function keysOf(props: Props): Set<string> {
   const ent = decodeEntity(props);
-  return matchKeys(ent.name, ent.aliases, ent.external_ids);
+  return lookupKeys(ent.id, ent.name, ent.aliases, ent.external_ids);
 }
 
 /**
@@ -427,6 +427,8 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   readonly parallelReads = 4;
   readonly queryLabels: readonly string[] = [EDGE];
   readonly relationEdge = EDGE;
+  readonly typeMatch = "match (n:Entity) and filter on n.type = '{}'";
+  readonly typeLabel = LABEL_KEY;
   protected driver: Driver;
   protected uri: SecretStr;
   private readonly database: string;
@@ -1024,7 +1026,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
    * Read the entities sharing a match key with some keys, through the key index instead of a scan. A key row whose entity is gone or no longer has that key, after an alias or external id was removed, is deleted on the way, so the index never grows stale.
    *
    * @param ns (string): the namespace.
-   * @param keys (Iterable<string>): the match keys, as matchKeys derives them.
+   * @param keys (Iterable<string>): the match keys, as lookupKeys derives them.
    * @return (Props[]): the matching entities' properties.
    */
   async entitiesMatching(ns: string, keys: Iterable<string>): Promise<Props[]> {

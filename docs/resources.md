@@ -354,6 +354,45 @@ relation.
 Creating a retired relation again reasserts it as the next revision, carrying
 nothing over, with a `relation_reasserted` warning on the `selfgraph` logger.
 
+### Correcting a start time
+
+`update(id, event_time=T)` says the new values start at T, so the version
+before still answers until then. `correct(id, event_time=T)` says the recorded
+start was wrong: it rewrites that version's `event_time` in place, so the
+relation answers only from T.
+
+```python
+# Ann's move to Globex was recorded as 2022, but she joined in 2025
+fixed = await graph.relations.correct(globex.id, event_time="2025-01-01")
+fixed.relation   # the corrected version
+fixed.changed    # ids whose validity changed, such as the Acme relation
+```
+
+- It corrects the current version, or the one `revision=` names. A retired
+  relation fails with `relation_invalidated`, as `update` does. A T at or
+  after the next revision's start, or the version's own end, fails with
+  `invalid_argument` and `field="event_time"`, since that version would then
+  answer no `as_of` read.
+- Calling it again with the same T writes nothing new but settles the
+  endpoints again, so it finishes a correction that a failure left half
+  written on an auto-commit store such as Kuzu.
+- Under `contradiction="supersede"`, the relations it retired at a
+  [max_count](schema.md#contradictions) endpoint are retired from T instead,
+  so `as_of` between the old and the new start returns them again. Moving the
+  start earlier retires what it now overlaps, as an insert at T would.
+- The old time is kept in the version's `corrections` (`event_time`, `at`), so
+  a [`known_at`](retrieval.md#as-the-graph-knew-it) read from before the
+  correction still sees it.
+- TypeScript: `graph.relations.correct(id, { event_time, revision })`. CLI:
+  `selfgraph relation correct ID --event-time T [--revision N]`. MCP:
+  `correct_relation` (write profile).
+- `preferences.correct(id, event_time=, revision=)` does the same for a
+  preference: moving any of its versions also moves the retirement of the
+  opposite stance it retired to the preference's new start, or brings that
+  stance back when it now took effect later. `decisions.correct(id, event_time=)` sets a decision's
+  `event_time`, which keeps no versions, so it matches
+  `decisions.update(id, event_time=)`.
+
 ## Preferences
 
 A preference records that a subject prefers or avoids a value entity along a key.
@@ -445,6 +484,39 @@ await graph.decisions.create(
   because its [source stopped stating it](inserting.md#replacing-a-source).
   `DecisionTraceInput.status` is therefore `None` until the insert fills it. To clear a field, use `decisions.update(clear=[...])`.
 
+## Sources
+
+Every `source_id` an insert or a sync wrote is a source. `graph.sources` lists
+them, reads one, and retires one, whether it came in as text, as facts, or as a
+synced file.
+
+```python
+page = await graph.sources.list(limit=50)
+crm = await graph.sources.get("crm-export-2024")
+print(crm.source_version, crm.entities, crm.relations)
+
+result = await graph.sources.retire("crm-export-2024")
+print(result.source_diff.retired, result.warnings)
+```
+
+- A `SourceInfo` holds the source node `id`, the `source_id`, its
+  `source_version` (the newest current version, `None` once retired), every
+  version oldest first in `versions`, `created_at` of its first version,
+  `retired_at`, and how many `entities`, `relations`, `preferences`, and
+  `decisions` its current versions back.
+- `get` returns `None` for a source the namespace never stored.
+- `retire` does what `insert.sync` does for a removed file (see
+  [Replacing a source](inserting.md#replacing-a-source)): a relation or
+  preference only this source states is retired, a decision is marked reversed,
+  and shared facts drop it from `source_count`. Nothing is deleted, so `as_of`
+  before `at` still reads them. `at` defaults to now and may not be in the
+  future. The result's `source_diff.retired` lists the retired relations and
+  `warnings` carries one `fact_retired_by_source` per retired fact. Retiring a
+  retired source changes nothing and returns an empty result. An unknown
+  `source_id` raises `NotFoundError`.
+- TypeScript takes the same calls: `graph.sources.list({ limit })`,
+  `graph.sources.get(id)`, and `graph.sources.retire(id, { at })`.
+
 ## Listing and iterating
 
 ```python
@@ -460,7 +532,7 @@ follows the cursor for you. Pass `None` as the cursor to start.
 
 Cursors are opaque:
 
-- For entities, relations, preferences, and decisions, a cursor marks the last id
+- For entities, relations, preferences, decisions, and sources, a cursor marks the last id
   returned (keyset paging in id order) and carries the listing's filters.
   Deleting or adding items while you iterate never skips or repeats one. Offset
   cursors from earlier releases are no longer accepted.

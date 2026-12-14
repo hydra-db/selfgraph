@@ -1,7 +1,9 @@
+import { basename } from "node:path";
 import { canonicalEntityId, contentHash } from "../ids.js";
 import { comparePy, cpLen, pyJsonDumps, utf8 } from "../internal/py.js";
 import { DATA, tables } from "./languages.js";
 import type { FileModel, ProjectModel, ResolvedEdge, Span } from "./model.js";
+import { dirname, PLACES } from "./resolve.js";
 
 export const MAX_ID_BYTES = 1000;
 
@@ -79,12 +81,63 @@ function moduleScope(language: string): string {
 }
 
 /**
+ * Rename each relative import of a language with package markers, such as Python's __init__.py, to the dotted name it
+ * has from the top of its package when that top is a place the resolver searches, so it shares the id of the same
+ * module imported by name.
+ *
+ * @param project (ProjectModel): the parsed project; module references are renamed in place.
+ */
+function packageModules(project: ProjectModel): void {
+  const rules = (language: string) => tables(language).resolve?.modules ?? {};
+  const packages = new Set(
+    project.files
+      .filter((f) => (rules(f.source.language).packages ?? []).includes(basename(f.source.path)))
+      .map((f) => `${f.source.root}\u0000${dirname(f.source.path)}`),
+  );
+  for (const model of project.files) {
+    const here = dirname(model.source.path);
+    let top = here;
+    while (top && packages.has(`${model.source.root}\u0000${top}`)) top = dirname(top);
+    const m = rules(model.source.language);
+    const bases = new Set((m.search ?? []).map((w) => PLACES[w]));
+    if (m.relative !== "dots" || top === here || !bases.has(top)) continue;
+    const prefix = top ? `${top}/` : "";
+    for (const ref of model.modules) {
+      const rest = ref.module.slice(prefix.length);
+      if (ref.relative && ref.module.startsWith(prefix) && rest && !rest.startsWith("..")) {
+        ref.module = rest.split("/").join(m.separator ?? "/");
+        ref.relative = false;
+      }
+    }
+  }
+}
+
+/**
+ * Give a file's declarations their ids, numbering stubs such as @overload signatures after the others of a name.
+ *
+ * @param model (FileModel): the parsed file.
+ * @return (string[]): the ids, in declaration order.
+ */
+function declarationIds(model: FileModel): string[] {
+  const path = model.source.source_id;
+  const decls = model.declarations;
+  const order = decls.map((_, i) => i).sort((a, b) => Number(decls[a]!.stub) - Number(decls[b]!.stub) || a - b);
+  const raw = unique(order.map((i) => `${DATA.types[decls[i]!.kind]!.toLowerCase()}:${path}:${decls[i]!.qualified}`));
+  const ids: string[] = [];
+  order.forEach((i, k) => {
+    ids[i] = raw[k]!;
+  });
+  return ids;
+}
+
+/**
  * Give every file, declaration, module reference, call site, and endpoint of a project its "<type>:<path>[:<name>]"
  * or "endpoint:<METHOD> <path>" id.
  *
  * @param project (ProjectModel): the parsed project; ids are set in place, and a later name that collides by case or spacing, in document or path order, gets a "#2" suffix.
  */
 export function assignIds(project: ProjectModel): void {
+  packageModules(project);
   const files = [...project.files].sort((a, b) => comparePy(a.source.source_id, b.source.source_id));
   const fileIds = unique(files.map((f) => `file:${f.source.source_id}`));
   files.forEach((model, i) => {
@@ -105,9 +158,7 @@ export function assignIds(project: ProjectModel): void {
   const endpointId = new Map(endpoints.map(([key], i) => [key, endpointIds[i]!]));
   for (const model of project.files) {
     const path = model.source.source_id;
-    const declIds = unique(
-      model.declarations.map((d) => `${DATA.types[d.kind]!.toLowerCase()}:${path}:${d.qualified}`),
-    );
+    const declIds = declarationIds(model);
     model.declarations.forEach((decl, i) => {
       decl.id = declIds[i]!;
     });

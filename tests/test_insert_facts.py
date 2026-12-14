@@ -215,6 +215,37 @@ def test_missing_relation_endpoints_are_named():
         run(g.relations.create("t:y", "R", "t:a"))
 
 
+def test_1317_endpoints_given_by_type_and_name_resolve_like_entities_in_the_facts():
+    g = new_graph()
+    ann, acme, initech = {"type": "Human", "name": " Ann "}, {"type": "Company", "name": "Acme"}, "company:initech"
+    facts = {
+        "entities": [
+            {"type": "Person", "name": "Ann"},
+            {"type": "Company", "name": "Acme"},
+            {"type": "Company", "name": "Initech"},
+        ],
+        "relations": [{"from_entity": ann, "type": "WORKS_AT", "to_entity": acme}],
+        "preferences": [{"subject_entity": ann, "key": "employer", "value_entity": acme, "about_entity": acme}],
+        "decisions": [
+            {"title": "Join", "actor_entity": ann, "outcome_entity": acme, "alternative_entities": [initech]}
+        ],
+    }
+    schema = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Company"}]}
+    res = run(g.insert.facts(facts, schema=schema))
+    assert (res.relations[0].from_entity, res.relations[0].to_entity) == ("person:ann", "company:acme")
+    pref = res.preferences[0]
+    assert (pref.subject_entity, pref.value_entity, pref.about_entity) == ("person:ann", "company:acme", "company:acme")
+    assert (res.decisions[0].actor_entity, res.decisions[0].outcome_entity) == ("person:ann", "company:acme")
+    stored = {"from_entity": {"type": "Person", "name": "ANN"}, "type": "KNOWS", "to_entity": acme}
+    assert run(g.insert.facts({"relations": [stored]})).relations[0].from_entity == "person:ann"
+    missing = {**stored, "from_entity": {"type": "Person", "name": "Zed"}}
+    with pytest.raises(
+        ValidationError, match=r"^relation endpoint not found \(from='person:zed'\); .* or \{type, name\}"
+    ):
+        run(g.insert.facts({"relations": [missing]}))
+    run(g.close())
+
+
 def test_insert_facts_event_time_accepts_iso_text():
     g = new_graph()
     res = run(g.insert.facts(PAYLOAD, event_time="2024-03-01T00:00:00Z"))

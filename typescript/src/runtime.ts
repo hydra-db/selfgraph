@@ -69,6 +69,7 @@ import { invalidatedNote, readAt } from "./ops.js";
 import type { GraphStore } from "./protocols.js";
 import { redactor } from "./redact.js";
 import { requireResolver } from "./resolution.js";
+import type { GetOptions } from "./resources/common.js";
 import type { PruneOptions } from "./resources/maintenance.js";
 import { asSchema, type ParsedSchema, requireContradictionMode, requireSchemaMode, type Schema } from "./schema.js";
 import { parseAuth } from "./stores/bolt.js";
@@ -167,7 +168,14 @@ const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkor
 const PARAM_REF = new RegExp(`\\$([${PY_WORD_CLASS}]+)`, "gu");
 
 export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
-const ENV_KEYS = [...SETTING_KEYS, "mcp_token", "maintenance_every", "maintenance_prune"];
+const ENV_KEYS = [
+  ...SETTING_KEYS,
+  "mcp_token",
+  "mcp_allowed_hosts",
+  "maintenance_every",
+  "maintenance_prune",
+  "output",
+];
 const KEY_SETTINGS: Array<keyof GraphSettings> = ["llm_api_key", "llm_api_key_env"];
 
 /**
@@ -191,11 +199,17 @@ export async function namespaceListing(
  * @param graph (SelfGraph): the graph.
  * @param id (string): the relation id.
  * @param hint (string): how to read a retired relation on this surface, appended to the error.
- * @return (Relation | null): the current version, or null when the id has no version.
+ * @param at (GetOptions): as_of and known_at, to fetch the version valid then instead, never failing for a retired one.
+ * @return (Relation | null): the version, or null when the id has no version.
  */
-export async function currentRelation(graph: SelfGraph, id: string, hint: string): Promise<Relation | null> {
-  const rel = await graph.relations.get(id);
-  if (rel !== null) return rel;
+export async function currentRelation(
+  graph: SelfGraph,
+  id: string,
+  hint: string,
+  at: GetOptions = {},
+): Promise<Relation | null> {
+  const rel = await graph.relations.get(id, at);
+  if (rel !== null || at.as_of != null || at.known_at != null) return rel;
   let latest: Relation;
   try {
     [latest] = (await graph.relations.versions(id)) as [Relation];
@@ -775,19 +789,33 @@ async function cypherNotes(graph: SelfGraph, query: string): Promise<string[]> {
   const ns = graph.namespace;
   const entities = await scanEntities(graph.store, ns);
   const relations = await scanRelations(graph.store, ns, await readAt(graph.store, ns));
-  const store = graph.store as { queryLabels?: readonly string[]; relationEdge?: string };
+  const store = graph.store as {
+    queryLabels?: readonly string[];
+    relationEdge?: string;
+    typeMatch?: string;
+    typeLabel?: RegExp;
+  };
   const edge = store.relationEdge;
   const advice = `match [r:${edge}] and filter on r.etype`;
   const physical = new Set([...LABELS, ...EDGE_TYPES, ...PREFERENCE_EDGE_TYPES, ...(store.queryLabels ?? [])]);
+  const typeMatch = store.typeMatch ?? "";
+  const entityTypes = [...new Set(entities.map((e) => e.type))].sort(comparePy);
+  const unlabeled = new Set(entityTypes.filter((t) => typeMatch && !physical.has(t) && !store.typeLabel?.test(t)));
   const notes: string[] = [];
   const kinds: Array<[string, string[], string[]]> = [
-    ["label", labels, [...new Set(entities.map((e) => e.type))].sort(comparePy)],
+    ["label", labels, entityTypes],
     ["relationship type", types, [...new Set(relations.map((r) => r.type))].sort(comparePy)],
   ];
   for (const [kind, used, stored] of kinds) {
     const listed = stored.slice(0, LISTED_NAMES).join(", ") || "none";
     for (const name of used) {
       const onEdge = kind !== "label" && !!edge && name !== edge;
+      if (kind === "label" && unlabeled.has(name)) {
+        notes.push(
+          `label ${pyRepr(name)} is an entity type, not a label in this store; ${typeMatch.replace("{}", () => name)}`,
+        );
+        continue;
+      }
       if (physical.has(name) || stored.includes(name)) {
         if (onEdge)
           notes.push(`${kind} ${pyRepr(name)} is not an edge type in this store; ${advice} = ${pyRepr(name)}`);
@@ -812,7 +840,7 @@ async function cypherNotes(graph: SelfGraph, query: string): Promise<string[]> {
 /**
  * Run a Cypher query and, when it returns no rows or fails, explain likely mistakes.
  *
- * A note names each label or relationship type the namespace never stored (internal ones and the store's own physical names count as stored) and each name literal no entity has exactly while one differs only by letter case or spacing. On a store that keeps every relation under one edge type, such as HydraDB, a note also says to match that type and filter on r.etype. Notes go in the result's warnings, or are appended to the StoreError of a failed query. The checks read every entity and relation, so they run only then.
+ * A note names each label or relationship type the namespace never stored (internal ones and the store's own physical names count as stored) and each name literal no entity has exactly while one differs only by letter case or spacing. On a store that keeps every relation under one edge type, such as HydraDB, a note also says to match that type and filter on r.etype, and on a store that keeps an entity type out of labels, such as Kuzu, a note says how to match that type. Notes go in the result's warnings, or are appended to the StoreError of a failed query. The checks read every entity and relation, so they run only then.
  *
  * @param graph (SelfGraph): the open graph.
  * @param query (string): the Cypher query.
@@ -975,7 +1003,7 @@ function requirePostgres(uri: string, database: string | null): void {
   }
 }
 
-const FILE_STORES: readonly string[] = ["kuzu", "ladybug", "sqlite"];
+export const FILE_STORES: readonly string[] = ["kuzu", "ladybug", "sqlite"];
 export const STORES: readonly string[] = [...Object.keys(SERVER_STORES), ...FILE_STORES];
 
 /**
@@ -1175,7 +1203,14 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
   const folder = defaultStorePath("hydradb");
   requireStoreFile(folder, readOnly);
   const local = new LocalHydraDBStore(folder, settings.database, switchSetting(settings.start_local, "start_local"));
-  if (!settings.store && !readOnly) closeSync(openSync(join(folder, "migrated"), "a"));
+  if (!settings.store && !readOnly) {
+    const opened = local.initialize.bind(local);
+    /** Open the node, then mark the project migrated so the default stays on it. @return (Promise<void>): nothing. */
+    local.initialize = async (): Promise<void> => {
+      await opened();
+      closeSync(openSync(join(folder, "migrated"), "a"));
+    };
+  }
   return local;
 }
 

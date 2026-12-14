@@ -132,7 +132,7 @@ what the parser recovered, and each error line is reported as a notice.
 |-------------|----|------|------------|
 | `File` | `file:<path>` | the path | `path`, `language`, `lines`, `digest` |
 | `Function`, `Method`, `Class`, `Interface`, `Struct`, `Enum`, `Type`, `Namespace` | `<type>:<path>:<qualified name>` | the qualified name, such as `Service.run`; the plain name is an alias | `path`, `language`, `line`, `column`, `end_line`, `end_column`, `signature` (the first line, up to 500 characters) |
-| `Module` | `module:<language>:<name>` | the module as imported; a relative import is named by the path it leads to | `language`, `relative` |
+| `Module` | `module:<language>:<name>` | the module as imported; a Python relative import inside a package that sits at the top of a root or of `src/` is named by its dotted module name, so `from .core import x` and `import pkg.core` share one module, and any other relative import by the path it leads to | `language`, `relative` |
 | `Table` | `table:<path>:<model qualified name>` | the mapped table name | `path`, `language` |
 | `CallSite` | `callsite:<path>:<callee>` | the callee as written, such as `self.store.get` | `path`, `language` |
 | `Endpoint` | `endpoint:<METHOD> <path>` | the method and path, such as `GET /users/{id}` | `method`, `path` |
@@ -171,12 +171,19 @@ module. Nothing is matched by a name's spelling alone.
 An import that names a file inside the roots links the two files with `IMPORTS`,
 or `REEXPORTS` for a re-export, and `resolution` is `path`. The file is found the
 way the language finds it: Python reads leading dots and packages with their
-`__init__.py`, JavaScript and TypeScript try the usual extensions and `index`
+`__init__.py` and looks for a module next to the importing file, in its parent
+folders, at the top of the roots, and in a top-level `src/` folder, so tests
+reach a package kept under `src/`; JavaScript and TypeScript try the usual extensions and `index`
 files. An import that names a declaration rather than a file, such as a Java,
 Kotlin, or PHP class or a Rust function, links to the file that declares it. A
 plain Python import of a standard library module, such as `import json`, is
 looked up only at the top of the roots, never next to the importing file, so a
-sibling `json.py` inside a package does not capture it.
+sibling `json.py` inside a package does not capture it. A Python import whose
+first name is a top-level package folder in the index (one with an `__init__.py`
+whose parent holds none, so a stub-only folder such as `typings/requests` does
+not count) but that reaches no indexed file, as for a package kept under
+a folder other than `src/`, gives an `unresolved_import` notice, since calls
+through it are not linked.
 
 A call is linked to a declaration only when the scopes around it determine the
 target: a plain name such as `helper()` resolves to the nearest declaration of
@@ -562,7 +569,9 @@ Ids follow the usual [id rules](resources.md#ids): they are canonical, so they a
 lowercase with whitespace turned into `-`. An id does not depend on line numbers,
 so moving a function within its file keeps its id. Two declarations that would
 share an id, such as overloads or names that differ only in case, are told apart
-in document order: the second gets `#2`, the third `#3`. An id longer than 1000
+in document order: the second gets `#2`, the third `#3`. A Python `@overload`
+signature is numbered after the other declarations of its name, so the
+implementation keeps the plain id. An id longer than 1000
 bytes is cut and ends with `~` and a digest of the whole.
 
 ## Sources and evidence
@@ -577,7 +586,8 @@ count characters in the file, so `text[start_offset:end_offset]` is the quote.
 The result lists every file with its `status` (`added`, `updated`, `unchanged`,
 or `removed`, see [Incremental runs](#incremental-runs)), `language`, `source_version`, `entities` and `relations`
 counts, and `source_diff`. `notices` lists syntax errors, declarations skipped
-because their name holds a control character, unreadable ignore files, and
+because their name holds a control character, Python imports of an indexed
+package that reach no indexed file, unreadable ignore files, and
 nested `go.mod` and `Cargo.toml` files that resolution does not read,
 `ignored` counts the paths the ignore rules excluded, `totals` counts the run
 (`files` by status, `skipped`, the `entities` and `relations` the indexed files
@@ -789,7 +799,8 @@ files: its `separator`, the `suffixes` to try, where to `search`, `relative`
 dots, `directory` packages, `anchors` such as `crate`, a major `version` suffix
 the local name skips, and the project `configs` it reads. Outside `resolve`, a
 language's `arguments` names the argument list and trailing lambda nodes a call
-counts, a call entry's `prefix` names the unary node a callee unwraps, and
+counts, a call entry's `prefix` names the unary node a callee unwraps, `stubs`
+names the decorators that mark a signature-only declaration, and
 `branches` keeps only the first branch of each `#if` block. The resolver is one generic function per SDK over these captures and this
 table, so a language gains resolution by adding queries and data. It must stay
 deterministic and identical in both SDKs, and must never pick a target by a

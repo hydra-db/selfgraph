@@ -42,6 +42,21 @@ def test_rename_relation_type_keeps_versions_evidence_steps_and_retirements(caps
         assert run(srv.get_relation(relation_id("person:ann", "MET", "person:ann")))["type"] == "MET"
 
 
+@pytest.mark.parametrize("new", ["works at", "employed by"])
+def test_rename_relation_type_equivalent_spelling_keeps_history(new):
+    g = fresh_graph("rn", schema={"relations": [{"type": "WORKS_AT", "aliases": ["employed by"]}]})
+    run(g.entities.create("Ann", "Person"))
+    run(g.entities.create("Acme", "Company"))
+    first = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", evidence=[EvidenceInput(source_id="s1")]))
+    run(g.relations.update(first.id, set_properties={"role": "dev"}))
+    before = [v.model_dump() for v in run(g.relations.versions(first.id))]
+    for dry_run in (False, True):
+        result = run(g.maintenance.rename_type("WORKS_AT", new, kind="relation", dry_run=dry_run))
+        assert [v.model_dump() for v in run(g.relations.versions(first.id))] == before
+        assert (result.old, result.new, result.relations, result.dry_run) == ("WORKS_AT", "WORKS_AT", 0, dry_run)
+    assert [e.source_id for e in run(g.relations.evidence(first.id)).items] == ["s1"]
+
+
 def _staffed():
     g = employment_graph("rn", contradiction="supersede")
     run(g.entities.create("Initech", "Startup"))

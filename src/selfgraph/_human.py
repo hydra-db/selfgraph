@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from .errors import ValidationError
+
+OUTPUTS = ("auto", "json", "text")
+COLORS = ("auto", "always", "never")
+_STYLES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "cyan": "36", "error": "1;31"}
+_STATUS_STYLES = {
+    "added": "green",
+    "created": "green",
+    "ready": "green",
+    "updated": "yellow",
+    "removed": "red",
+    "failed": "red",
+    "not ready": "red",
+}
+_STATUSES = ("added", "updated", "removed", "failed", "unchanged")
+_CHANGES = ("created", "updated", "unchanged")
+_RECORDS = ("entities", "relations", "preferences", "decisions")
+
+
+def output_mode(flag: str | None, env: str | None, tty: bool) -> str:
+    """Resolve --output, else SELFGRAPH_OUTPUT, else auto, to json or text."""
+    mode = flag or env or "auto"
+    if mode not in OUTPUTS:
+        raise ValidationError(
+            f"output must be one of {', '.join(OUTPUTS)}, got {mode!r}", code="invalid_setting", field="output"
+        )
+    return ("text" if tty else "json") if mode == "auto" else mode
+
+
+def color_on(flag: str | None, env: Mapping[str, str], tty: bool) -> bool:
+    """Whether to color a stream: --color, else NO_COLOR, else FORCE_COLOR, else a terminal whose TERM is not dumb."""
+    if flag in ("always", "never"):
+        return flag == "always"
+    if env.get("NO_COLOR"):
+        return False
+    if env.get("FORCE_COLOR"):
+        return env["FORCE_COLOR"] != "0"
+    return tty and env.get("TERM") != "dumb"
+
+
+def paint(text: str, style: str | None, color: bool) -> str:
+    """Wrap text in an ANSI style when color is on."""
+    return f"\x1b[{_STYLES[style]}m{text}\x1b[0m" if color and style else text
+
+
+def _count(n: int, noun: str) -> str:
+    """Count a noun, such as "1 hit" or "2 entities"."""
+    plural = noun[:-1] + "ies" if noun.endswith("y") else noun + "s"
+    return f"{n} {noun if n == 1 else plural}"
+
+
+def _tally(counts: Mapping[str, int], order: tuple[str, ...], color: bool) -> str:
+    """List the nonzero counts in a fixed order, such as "2 added, 1 unchanged"."""
+    return ", ".join(f"{counts[k]} {paint(k, _STATUS_STYLES.get(k), color)}" for k in order if counts.get(k))
+
+
+def _score(value: float) -> str:
+    """Format a score with three decimals, rounding halves away from zero as both SDKs do."""
+    return str(Decimal(value + 0.0).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP))
+
+
+def _record_line(item: Any, color: bool) -> str | None:
+    """One line for an entity or a relation, or None for anything else."""
+    if not isinstance(item, dict) or not isinstance(item.get("id"), str) or "type" not in item:
+        return None
+    if "from_entity" in item and "to_entity" in item:
+        retired = "" if item.get("is_current", True) else "  " + paint("(retired)", "dim", color)
+        edge = f"{item['from_entity']} -[{item['type']}]-> {item['to_entity']}"
+        return f"{paint(item['id'], 'cyan', color)}  {edge}{retired}"
+    if "name" in item:
+        return f"{paint(item['id'], 'cyan', color)}  {item['name']}  ({item['type']})"
+    return None
+
+
+def _search(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a search result: one line per hit with kind, id or source, score, and matched terms."""
+    hits = data["hits"]
+    if quiet:
+        return [hit["id"] for hit in hits]
+    lines = []
+    for hit in hits:
+        label = hit["passage"]["source_id"] if hit.get("passage") else hit["id"]
+        parts = [paint(hit["kind"].ljust(7), "dim", color), paint(label, "cyan", color), _score(hit["score"])]
+        lines.append("  ".join(parts + ([", ".join(hit["matched"])] if hit.get("matched") else [])))
+    lines.append(_count(len(hits), "hit"))
+    return lines + ([f"reason: {data['reason']}"] if data.get("reason") else [])
+
+
+def _diff_counts(entry: dict[str, Any]) -> Mapping[str, int] | None:
+    """The added, kept, and retired relation counts of a source or file, or None when it has no diff."""
+    diff = entry.get("source_diff")
+    if diff is None:
+        return None
+    return (entry.get("counts") or {}).get("source_diff") or {k: len(diff[k]) for k in ("added", "kept", "retired")}
+
+
+def _changed(status: str, name: str, counts: Mapping[str, int] | None, color: bool) -> str:
+    """One line for a changed source or file, such as "added a.md (2 added, 0 kept, 0 retired)"."""
+    tail = "" if counts is None else f" ({counts['added']} added, {counts['kept']} kept, {counts['retired']} retired)"
+    return f"{paint(status, _STATUS_STYLES.get(status), color)} {name}{tail}"
+
+
+def _sync(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a sync result: one line per changed source and a total line."""
+    changed = [s for s in data["sources"] if s["status"] != "unchanged"]
+    if quiet:
+        return [s["source_id"] for s in changed]
+    statuses = {k: sum(s["status"] == k for s in data["sources"]) for k in _STATUSES}
+    total = _count(len(data["sources"]), "source")
+    lines = [_changed(s["status"], s["source_id"], _diff_counts(s), color) for s in changed]
+    return [*lines, f"{total}: {_tally(statuses, _STATUSES, color)}" if data["sources"] else total]
+
+
+def _code(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a code index result: one line per changed file and a total line."""
+    changed = [f for f in data["files"] if f["status"] != "unchanged"]
+    if quiet:
+        return [f["path"] for f in changed]
+    totals = data["totals"]
+    head = _count(sum(totals["files"].values()), "file")
+    tally = _tally(totals["files"], _STATUSES, color)
+    skipped = f", {totals['skipped']} skipped" if totals["skipped"] else ""
+    made = f"{_count(totals['entities'], 'entity')}, {_count(totals['relations'], 'relation')}"
+    lines = [_changed(f["status"], f["path"], _diff_counts(f), color) for f in changed]
+    return [*lines, f"{head}{': ' + tally if tally else ''}{skipped}; {made}"]
+
+
+def _readiness(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a readiness report: ready or not and why, the counts, and one line per lint issue."""
+    where = f"namespace {data['namespace']} on {data['store']}"
+    counts = data.get("counts") or {}
+    held = [_count(counts[k], noun) for k, noun in (("entities", "entity"), ("relations", "relation")) if k in counts]
+    if data["ready"]:
+        head = f"{paint('ready', 'green', color)}: {', '.join([where, *held])}"
+    elif not data["reachable"]:
+        head = f"{paint('not ready', 'red', color)}: the store is unreachable: {data.get('error')}"
+    else:
+        head = f"{paint('not ready', 'red', color)}: {where} holds no entities"
+    if quiet:
+        return [head]
+    return [head, *(f"lint {issue['code']}: {issue['count']}" for issue in data.get("lint") or [])]
+
+
+def _changes(items: list[dict[str, Any]], at: str) -> dict[str, int]:
+    """Count the records an insert created, updated, and left unchanged, from their timestamps."""
+    counts: dict[str, int] = dict.fromkeys(_CHANGES, 0)
+    for item in items:
+        new = item.get("created_at") == at
+        if new and item.get("revision", 1) == 1:
+            counts["created"] += 1
+        elif new or item.get("updated_at") == at:
+            counts["updated"] += 1
+        else:
+            counts["unchanged"] += 1
+    return counts
+
+
+def _insert(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render an insert result: the source, and how many records it created, updated, and left unchanged."""
+    if quiet:
+        return [item["id"] for key in _RECORDS for item in data.get(key) or []]
+    lines = [f"source {data['source_id']} ({data['source_version']})"] if data.get("source_id") else []
+    for key in _RECORDS:
+        items = data.get(key) or []
+        if items or key in ("entities", "relations"):
+            lines.append(f"{key}: {_tally(_changes(items, data['created_at']), _CHANGES, color) or 'none'}")
+    retired = (data.get("source_diff") or {}).get("retired") or []
+    return lines + ([f"retired: {_count(len(retired), 'relation')}"] if retired else [])
+
+
+def _records(data: Any, quiet: bool, color: bool) -> list[str] | None:
+    """Render an entity, a relation, a list or page of them, one line each, else None; quiet lists any result's ids."""
+    paged = isinstance(data, dict) and set(data) == {"items", "next_cursor"}
+    cursor = data["next_cursor"] if paged else None
+    items = data["items"] if paged else data if isinstance(data, list) else [data]
+    if quiet:
+        return [item["id"] for item in items if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    lines = [_record_line(item, color) for item in items]
+    if any(line is None for line in lines) or (not paged and not lines):
+        return None
+    rows = [line for line in lines if line is not None] or [_count(0, "item")]
+    return rows + ([f"next cursor: {cursor}"] if cursor else [])
+
+
+def summary(data: Any, *, verbose: int = 0, quiet: bool = False, color: bool = False) -> str | None:
+    """Render a command's JSON result as a short text summary, or None when the result has no summary."""
+    lines: list[str] | None = None
+    if isinstance(data, dict) and "hits" in data and "query" in data:
+        lines = _search(data, quiet, color)
+    elif isinstance(data, dict) and "sources" in data:
+        lines = _sync(data, quiet, color)
+    elif isinstance(data, dict) and "files" in data and "totals" in data:
+        lines = _code(data, quiet, color)
+    elif isinstance(data, dict) and "ready" in data and "reachable" in data:
+        lines = _readiness(data, quiet, color)
+    elif isinstance(data, dict) and "source_version" in data and "entities" in data and "created_at" in data:
+        lines = _insert(data, quiet, color)
+    else:
+        lines = _records(data, quiet, color)
+    if lines is None:
+        return None
+    if verbose and not quiet and isinstance(data, dict):
+        warnings = data.get("warnings") or []
+        lines += [f"{paint('warning', 'yellow', color)}: {w['code']}: {w['message']}" for w in warnings]
+        tiers = data.get("tiers") or {}
+        lines += [f"tiers: {', '.join(f'{k}={tiers[k]}' for k in sorted(tiers))}"] if tiers else []
+    return "\n".join(lines)

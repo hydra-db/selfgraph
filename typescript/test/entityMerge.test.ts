@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { NotFoundError, relationId, type SelfGraph, ValidationError } from "../src/index.js";
+import { type LLMClient, NotFoundError, relationId, type SelfGraph, ValidationError } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const [ACME, ACME_W, ADA, GLOBEX] = ["company:acme", "company:acme-widgets", "person:ada", "company:globex"];
@@ -82,6 +82,45 @@ function suite(spec: StoreSpec) {
     expect(await current()).toEqual([[ACME_W, { title: "CTO" }]]);
     expect(await state(g)).toEqual(before);
   });
+
+  for (const [rival, restated] of [
+    ["WORKS_AT", false],
+    ["ADVISES", false],
+    ["WORKS_AT", true],
+  ] as const) {
+    it(`restores a survivor relation the judge retired for the merge when it unmerges (${rival}, ${restated})`, async () => {
+      const capped = { type: "ADVISES", from: { types: ["Person"], max_count: 1 } };
+      const relations = [{ type: "WORKS_AT" }, ...(rival === "ADVISES" ? [capped] : [])];
+      const schema = { entities: [{ name: "Person" }, { name: "Company" }], relations };
+      const llm: LLMClient = { generate: async ({ output }) => output.parse({ retired: [1] }) };
+      const g = open({ schema, contradiction: "llm", llm, extraction: "regex" });
+      const [ann, kept] = ["person:ann-smith", relationId("person:ann-smith", rival, GLOBEX)];
+      const people = [{ type: "Person", name: "Ann Smith", aliases: ["Annie"] }, ENTITIES[0]!, ENTITIES[3]!];
+      const old = { from_entity: ann, type: rival, to_entity: GLOBEX, event_time: "2020-01-01" };
+      const own = restated ? [{ ...old, type: "WORKS_AT", to_entity: ACME }] : [];
+      await g.insert.facts({ entities: people, relations: [old, ...own] }, { source_id: "a" });
+      const to = rival === "ADVISES" ? GLOBEX : ACME;
+      const fresh = { from_entity: "person:annie", type: "WORKS_AT", to_entity: to, event_time: "2022-01-01" };
+      const annie = [{ type: "Person", name: "Annie" }];
+      const res = await g.insert.facts({ entities: annie, relations: [fresh] }, { source_id: "b" });
+      expect(res.warnings.map((w) => w.code)).toEqual(["entity_merged", "relation_superseded"]);
+      expect((await g.relations.versions(kept))[0]!.is_current).toBe(false);
+      await g.entities.unmerge(res.merges[0]!.id);
+      const [back] = await g.relations.versions(kept);
+      expect([back!.revision, back!.is_current, back!.invalidated_by, back!.invalidated_at]).toEqual([
+        1,
+        true,
+        null,
+        null,
+      ]);
+      const sources = new Set((await g.relations.list()).items.map((r) => r.from_entity));
+      expect(sources).toEqual(new Set([ann, "person:annie"]));
+      if (restated) {
+        const acme = await g.relations.versions(relationId(ann, "WORKS_AT", ACME));
+        expect(acme.map((v) => v.revision)).toEqual([1]);
+      }
+    });
+  }
 
   it("moves everything to the survivor and unmerge restores it", async () => {
     const g = await graph();

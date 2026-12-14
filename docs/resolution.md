@@ -265,7 +265,9 @@ absorbed id would fold them, so unmerging restores them too.
   existed before the merge goes back to the revision it had when only the merge
   wrote after it, nothing certified it, and no other live merge or statement
   backs it, so one the merge made current again goes back retired. A survivor
-  relation a removed relation retired is current again.
+  relation a removed relation retired, by a `max_count` cap or the
+  [LLM judge](schema.md#llm-judged-contradictions), is current again, and so
+  is one the judge retired for a relation whose merge revision is undone.
   One a contradiction retired comes back current, since the conflict came from
   the merged identity. Likewise a survivor preference that a moved opposite
   stance superseded is current again.
@@ -349,8 +351,9 @@ Each match is `{entity, score, matched}`:
 
 | `matched` | When | `score` |
 |-----------|------|---------|
-| `name` | The name equals the entity's name after NFC normalization and case folding. | 1.0 |
+| `name` | The name equals the entity's name after NFC normalization and case folding, or derives the entity's id under its type, as an insert that merges into it would: `Acme Incorporated` and `Acme` find `company:acme`. | 1.0 |
 | `alias` | It equals one of the entity's aliases the same way. | 1.0 |
+| `name` or `alias` | They are equal only once accents on Latin letters are dropped: `Jose Muller` finds `José Müller`. | 0.95 |
 | `similarity` | Only with `fuzzy`: the lexical similarity of the names reaches 0.92 and `distinct_names` keeps them together. | the similarity |
 
 Matches come highest score first, then by id. `type` keeps one type, ignoring
@@ -363,8 +366,8 @@ one `{system: id}` pair, matched exactly as resolution compares external ids,
 and each match has `matched` `external_id` and `score` 1.0. Pass a name or
 `external_id`, not both; `fuzzy` works only with a name. TypeScript passes
 `null` for the name: `entities.find(null, { external_id: { crm: "42" } })`.
-A name or external id lookup reads the index resolution keeps; `fuzzy` reads
-every entity.
+A name or external id lookup reads the index resolution keeps, a key table on
+SQLite; `fuzzy` reads every entity.
 
 ## CLI and MCP
 

@@ -27,7 +27,9 @@ displaces stays current until then.
 `as_of` to choose the effective time and `known_at` to limit the read to
 what the graph had recorded by then. A backdated correction can change the
 answer for an earlier `as_of` date while leaving an earlier `known_at`
-read unchanged.
+read unchanged. A `known_at` with no digits past the millisecond, such as a
+JavaScript `Date` or its `toISOString()` text, covers that whole millisecond, so
+a timestamp SelfGraph returned reads the same in any of those forms.
 
 **Supersede** is a policy for conflicting relations. If a schema allows only
 one employer per person, writing a newer employer retires the older relation

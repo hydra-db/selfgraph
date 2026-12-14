@@ -1,7 +1,7 @@
 import { needsLlm, ValidationError } from "../errors.js";
 import type { LLMClient } from "../protocols.js";
 import { LADDERS, type Level } from "../tiers.js";
-import { type EmbedderArg, type LLMArg, resolveLlm } from "./index.js";
+import { type EmbedderArg, type LLMArg, llmConfig, resolveLlm } from "./index.js";
 
 export const PASSES = ["entities", "relations", "preferences", "decisions"] as const;
 const TASKS = [...PASSES, "resolution", "contradiction", "seeds", "rerank"] as const;
@@ -68,22 +68,48 @@ export function taskModel<Model, Client>(
   return task?.model == null ? fallback : resolve(task.model);
 }
 
-/** Resolve extraction pass models. @param tasks (ExtractionTasks) Pass options. @param fallback (LLMClient | null) The graph LLM. @return (Record) The active models by pass. */
-export function extractionTasks(tasks: ExtractionTasks, fallback: LLMClient | null): Record<Pass, LLMClient | null> {
+/** Resolve a task model, filling its unset api_key and base_url from a graph LLM of the same provider. @param model (LLMArg) The task model. @param graph (LLMArg) The graph llm argument. @return (LLMClient | null) The task client, or null when the task names no model. */
+export function taskLlm(model: LLMArg, graph: LLMArg): LLMClient | null {
+  const own = llmConfig(model);
+  const base = own === null ? null : llmConfig(graph);
+  if (
+    own === null ||
+    base === null ||
+    typeof own.provider !== "string" ||
+    own.provider.toLowerCase() !== base.provider.toLowerCase()
+  )
+    return resolveLlm(model);
+  const inherited = (["api_key", "base_url"] as const).filter((key) => own[key] == null && base[key] != null);
+  return resolveLlm({ ...own, ...Object.fromEntries(inherited.map((key) => [key, base[key]])) });
+}
+
+/** Resolve extraction pass models. @param tasks (ExtractionTasks) Pass options. @param fallback (LLMClient | null) The graph LLM. @param graph (LLMArg) The graph llm argument whose api_key and base_url task models inherit. @return (Record) The active models by pass. */
+export function extractionTasks(
+  tasks: ExtractionTasks,
+  fallback: LLMClient | null,
+  graph: LLMArg = null,
+): Record<Pass, LLMClient | null> {
   return Object.fromEntries(
     PASSES.map((name) => {
       const task = tasks[name];
       if (task?.enabled === false) return [name, null];
-      const model = resolveLlm(task?.model) ?? fallback;
+      const model = taskLlm(task?.model, graph) ?? fallback;
       if (model === null) throw needsLlm("extraction 'llm'");
       return [name, model];
     }),
   ) as Record<Pass, LLMClient | null>;
 }
 
-/** Reuse resolved pass models. @param tasks (ExtractionTasks) Pass options. @param fallback (LLMClient | null) The graph LLM. @return (ExtractionTasks) Resolved pass options. */
-export function resolvedPasses(tasks: ExtractionTasks, fallback: LLMClient | null): ExtractionTasks {
+/** Reuse resolved pass models. @param tasks (ExtractionTasks) Pass options. @param fallback (LLMClient | null) The graph LLM. @param graph (LLMArg) The graph llm argument. @return (ExtractionTasks) Resolved pass options. */
+export function resolvedPasses(
+  tasks: ExtractionTasks,
+  fallback: LLMClient | null,
+  graph: LLMArg = null,
+): ExtractionTasks {
   return Object.fromEntries(
-    Object.entries(extractionTasks(tasks, fallback)).map(([name, model]) => [name, { enabled: model !== null, model }]),
+    Object.entries(extractionTasks(tasks, fallback, graph)).map(([name, model]) => [
+      name,
+      { enabled: model !== null, model },
+    ]),
   );
 }

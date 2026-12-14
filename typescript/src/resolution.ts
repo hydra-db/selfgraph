@@ -37,6 +37,7 @@ import {
   type JsonObject,
   type MergeRecord,
   type MergeRewrite,
+  noOutcomes,
   type ParsedDecisionTraceInput,
   type ParsedEntityInput,
   type ParsedExtraction,
@@ -51,7 +52,7 @@ import {
 } from "./models.js";
 import * as ops from "./ops.js";
 import type { EdgeRow, EdgeWrite, GraphPrimitives, LLMClient, Props } from "./protocols.js";
-import { fold, nameTokens } from "./retrieval.js";
+import { fold, nameTokens, plain } from "./retrieval.js";
 import { canonicalEntityType, entityIndex, lineage, type ParsedSchema, requireMode } from "./schema.js";
 import { decodeEntity, decodeEvidence } from "./serde.js";
 import { clamp, type Level } from "./tiers.js";
@@ -369,6 +370,26 @@ export function matchKeys(name: string, aliases: readonly string[], externalIds:
   return new Set([...forms, ...Object.entries(externalIds).map(([k, v]) => `xid:${dumps([k, v])}`)]);
 }
 
+/**
+ * The keys a store indexes an entity under: its match keys, and its accent-free forms and id name for lookups.
+ *
+ * @param eid (string): the entity id.
+ * @param name (string): the name.
+ * @param aliases (readonly string[]): the aliases.
+ * @param externalIds (Record<string, string>): the external ids.
+ * @return (Set<string>): the keys.
+ */
+export function lookupKeys(
+  eid: string,
+  name: string,
+  aliases: readonly string[],
+  externalIds: Record<string, string>,
+): Set<string> {
+  const at = eid.indexOf(":");
+  const forms = [...formsOf(name, aliases), ...formsOf(name, aliases, false), at < 0 ? "" : eid.slice(at + 1)];
+  return new Set([...matchKeys(name, aliases, externalIds), ...forms.map((f) => `plain:${plain(f)}`)]);
+}
+
 const noMatch = (): ResolutionDecision => ({ target_id: null, confidence: 0, reason: "no_match" });
 
 /**
@@ -543,22 +564,41 @@ function question(candidate: ParsedEntityInput, ent: Entity): string {
 }
 
 /**
- * Score one entity as a match for a looked up name, by the default resolver's alias and similarity signals.
+ * Score one entity as a match for a looked up name, by the default resolver's id, alias and similarity signals.
  *
  * @param name (string): the cleaned name looked up.
  * @param form (string): its folded form.
+ * @param bare (string): its folded form without accents.
  * @param ent (Entity): the stored entity.
  * @param fuzzy (boolean): also score similar names, as a fuzzy merge would.
  * @return (EntityMatch | null): the match, or null when nothing does.
  */
-function lookupMatch(name: string, form: string, ent: Entity, fuzzy: boolean): EntityMatch | null {
-  if (folded(ent.name) === form) return { entity: ent, score: 1, matched: "name" };
-  if (formsOf(ent.name, ent.aliases, false).has(form)) return { entity: ent, score: 1, matched: "alias" };
+function lookupMatch(name: string, form: string, bare: string, ent: Entity, fuzzy: boolean): EntityMatch | null {
+  const forms = formsOf(ent.name, ent.aliases, false);
+  const eid = ids.entityId(ent.type, name);
+  if (folded(ent.name) === form || eid === ent.id) return { entity: ent, score: 1, matched: "name" };
+  if (forms.has(form)) return { entity: ent, score: 1, matched: "alias" };
+  if (plain(ent.name) === bare || plain(eid) === plain(ent.id)) {
+    return { entity: ent, score: ALIAS_CONFIDENCE, matched: "name" };
+  }
+  if ([...forms].some((f) => plain(f) === bare)) return { entity: ent, score: ALIAS_CONFIDENCE, matched: "alias" };
   if (fuzzy && !distinctNames(name, ent.name)) {
     const score = nameSimilarity(name, ent.name);
     if (score >= DEFAULT_THRESHOLD) return { entity: ent, score, matched: "similarity" };
   }
   return null;
+}
+
+/**
+ * The index keys a name lookup reads: the folded and accent-free name, and the id names it derives.
+ *
+ * @param name (string): the cleaned name looked up.
+ * @param type (string | null): the schema type it derives ids under, or null for the plain and organisation rules.
+ * @return (string[]): the keys.
+ */
+function lookupIndex(name: string, type: string | null): string[] {
+  const slugs = (type === null ? ["", "company"] : [type]).map((t) => ids.canonicalName(t, name));
+  return [...new Set([`form:${fold(name)}`, ...[name, ...slugs].map((s) => `plain:${plain(s)}`)])].sort(comparePy);
 }
 
 /**
@@ -584,9 +624,13 @@ export async function findEntities(
 ): Promise<EntityMatch[]> {
   const external = args.external_id ?? null;
   const form = name === null ? "" : fold(name);
-  const index = external === null ? `form:${form}` : `xid:${dumps(external)}`;
+  const bare = name === null ? "" : plain(name);
+  const index =
+    external === null
+      ? lookupIndex(name!, args.type === null ? null : (args.canonical?.(args.type) ?? args.type))
+      : [`xid:${dumps(external)}`];
   const score = (ent: Entity): EntityMatch | null => {
-    if (external === null) return lookupMatch(name!, form, ent, args.fuzzy);
+    if (external === null) return lookupMatch(name!, form, bare, ent, args.fuzzy);
     const [system, value] = external;
     return Object.hasOwn(ent.external_ids, system) && ent.external_ids[system] === value
       ? { entity: ent, score: 1, matched: "external_id" }
@@ -596,7 +640,7 @@ export async function findEntities(
   const wanted = args.type === null ? null : key(args.type);
   async function* candidates(): AsyncGenerator<Props[]> {
     if (runner.entitiesMatching && !args.fuzzy) {
-      yield await runner.entitiesMatching(ns, [index]);
+      yield await runner.entitiesMatching(ns, index);
       return;
     }
     yield* ops.scanNodes(runner, ns, L_ENTITY);
@@ -1088,6 +1132,7 @@ const dumpDecision = (d: ParsedDecisionTraceInput): JsonObject => ({
  */
 function viewOf(ent: ParsedEntityInput, eid: string, etype: string, ename: string, at: Date): Entity {
   return {
+    outcome: null,
     id: eid,
     type: etype,
     name: ename,
@@ -2387,6 +2432,8 @@ export async function mergeEntities(
     merges,
     tiers: {},
     source_diff: null,
+    status: "unchanged",
+    outcomes: noOutcomes(),
   };
 }
 
@@ -2719,13 +2766,13 @@ function explained(
  * @param ns (string): the namespace.
  * @param rec (MergeRecord): the merge being reverted.
  * @param rw (MergeRewrite): one of its rewrites onto the existing relation.
- * @return (Promise<void>): nothing.
+ * @return (Promise<EdgeRow | null>): the newest edge row the undo removed, or null when it left the relation as it is.
  */
-async function undoRevision(runner: Runner, ns: string, rec: MergeRecord, rw: MergeRewrite): Promise<void> {
+async function undoRevision(runner: Runner, ns: string, rec: MergeRecord, rw: MergeRewrite): Promise<EdgeRow | null> {
   const edges = await ops.relationEdges(runner, ns, rw.id);
   const wrote = edges.map((e) => fromIso(e.props.created_at as string)!.getTime() === rec.created_at.getTime());
   const first = Math.max(0, wrote.indexOf(true));
-  if (first === 0 || !wrote.slice(first).every(Boolean)) return;
+  if (first === 0 || !wrote.slice(first).every(Boolean)) return null;
   const before = ops.relationOf(edges[first - 1]!);
   const newest = ops.relationOf(edges[edges.length - 1]!);
   const rows = await ops.scan(ops.nodeListing(runner, ns, L_MERGE, { equals: { created_at: toIso(rec.created_at) } }));
@@ -2735,7 +2782,7 @@ async function undoRevision(runner: Runner, ns: string, rec: MergeRecord, rw: Me
     .filter((r) => r.kind === rw.kind && r.id === rw.id && r.existed && !r.dropped)
     .map((r) => parseOrThrow(RelationInput, r.rewritten, "relation"));
   if (before.certifications.length > 0 || newest.certifications.length > 0 || !explained(before, stated, newest)) {
-    return;
+    return null;
   }
   const kept: EdgeWrite[] = edges.slice(0, first - 1).map((e) => [e.type, e.from_id, e.to_id, e.props]);
   const last = edges[first - 1]!;
@@ -2745,6 +2792,7 @@ async function undoRevision(runner: Runner, ns: string, rec: MergeRecord, rw: Me
   kept.push([last.type, last.from_id, last.to_id, { ...last.props, ...ending }]);
   await runner.deleteEdges(ns, rw.id);
   await runner.createEdges(ns, L_ENTITY, L_ENTITY, kept);
+  return edges[edges.length - 1]!;
 }
 
 /**
@@ -3003,6 +3051,7 @@ export async function unmerge(
   const moved: Moved = [];
   const handed = new Set<string>();
   const gone: EdgeRow[] = [];
+  const undone: EdgeRow[] = [];
   const superseded: Array<[Relation, Relation]> = [];
   let relations: Relation[] = [];
   for (const rw of rec.rewrites.filter((r) => r.kind === "relation")) {
@@ -3057,7 +3106,8 @@ export async function unmerge(
     });
     if (keep) {
       if (rw.existed && !rec.source_ids.some((id) => split.sources.has(id)) && !backedElsewhere(rw, rec, siblings)) {
-        await undoRevision(runner, ns, rec, rw);
+        const edge = await undoRevision(runner, ns, rec, rw);
+        if (edge) undone.push(edge);
       }
       await leaveEvidence(runner, ns, rw.id, split);
     } else if (latest !== undefined && !reused) {
@@ -3229,7 +3279,10 @@ export async function unmerge(
   const left = moved.filter(([rw]) => rw.kind !== "relation" && !rw.existed);
   const back = left.filter(([rw]) => !handed.has(JSON.stringify([rw.kind, rw.id])));
   await moveEvidence(runner, ns, new Map(back.map(([rw, to]) => [rw.id, to.id])));
-  await ops.resettleEndpoints(runner, ns, gone, caps, at, true);
+  const judged = await ops.retiredBy(runner, ns, gone, new Set(gone.map((edge) => edge.props.id as string)));
+  const undid = await ops.retiredBy(runner, ns, undone, new Set(undone.map((edge) => edge.props.id as string)));
+  judged.push(...undid.filter((edge) => edge.props.invalidated_known_at === toIso(rec.created_at)));
+  await ops.resettleEndpoints(runner, ns, gone, caps, at, true, null, new Set(), false, judged);
   if (moved.length) await forwardSiblings(runner, ns, rec.id, moved, deleted, handed, liveMerges, liveEntries);
   const survivor = (await exists(rec.survivor_id))
     ? await ops.updateEntity(
@@ -3248,5 +3301,7 @@ export async function unmerge(
     const [latest] = await ops.listRelationVersions(runner, ns, rid, true);
     if (latest !== undefined) restoredRelations.push(latest);
   }
+  if (held === null) entity!.outcome = "created";
+  ops.stampOutcomes([entity, survivor, ...restoredRelations, ...preferences, ...decisions], at);
   return { merge: reverted, entity: entity!, survivor, relations: restoredRelations, preferences, decisions };
 }

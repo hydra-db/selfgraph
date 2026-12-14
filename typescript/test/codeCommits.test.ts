@@ -409,7 +409,8 @@ describe("code commits from the CLI and the hook", () => {
 
   it("records commits after indexing when asked", () => {
     expect(hookBlock(["selfgraph"], {}, ["src", "a b"], "", true).split("\n")[1]).toBe(
-      "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') " + "</dev/null >/dev/null 2>&1 &",
+      "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null " +
+        '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &',
     );
     expect(hookBlock(["selfgraph"], {}, [], "")).not.toContain("code commits");
   });

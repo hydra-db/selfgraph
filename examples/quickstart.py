@@ -1,10 +1,10 @@
 import asyncio
 
-from selfgraph import KuzuStore, SelfGraph
+from selfgraph import SelfGraph, SQLiteStore
 
 
 async def main() -> None:
-    async with SelfGraph(store=KuzuStore("quickstart.kuzu")) as graph:
+    async with SelfGraph(store=SQLiteStore("quickstart.sqlite")) as graph:
         await graph.insert.facts(
             {
                 "entities": [

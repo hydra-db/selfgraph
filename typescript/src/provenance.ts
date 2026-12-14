@@ -8,6 +8,23 @@ import type { GraphPrimitives, NodeRow } from "./protocols.js";
 import { evidenceOf } from "./serde.js";
 
 /**
+ * Serialize an insert's event_time and metadata the way a new source version stores them.
+ *
+ * @param metadata (JsonObject | null): the insert's metadata.
+ * @param eventTime (Date | null | undefined): the insert's event time.
+ * @return ({ event_time: string | null; metadata_json: string }): the version's event_time and metadata_json properties.
+ */
+export function versionFields(
+  metadata: JsonObject | null,
+  eventTime: Date | null | undefined,
+): { event_time: string | null; metadata_json: string } {
+  return {
+    event_time: toIso(eventTime),
+    metadata_json: pyJsonDumps(metadata ?? {}, { sortKeys: true, default: pyStr }),
+  };
+}
+
+/**
  * Write the source, content-addressed version, and chunks, leaving the version unlinked until linkVersion.
  *
  * @param runner (GraphPrimitives): the graph runner.
@@ -43,8 +60,7 @@ export async function recordSource(
       source_id: sourceId,
       media_type: args.media_type,
       created_at: toIso(args.created_at),
-      event_time: toIso(args.event_time),
-      metadata_json: pyJsonDumps(args.metadata ?? {}, { sortKeys: true, default: pyStr }),
+      ...versionFields(args.metadata, args.event_time),
       ...(incomplete ? { incomplete: true } : {}),
     });
   } else if (incomplete && !stored.incomplete) {

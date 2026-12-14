@@ -87,7 +87,9 @@ function suite(store: StoreSpec) {
     store.properties = { zip: "12345", floor: "3", opened: "2021-06-01T09:00:00Z" };
     expect((await checked.insert.facts({ entities: [store] })).warnings).toEqual([]);
     const month = { ...store, properties: { opened: "2021-06" } };
-    await expect(checked.insert.facts({ entities: [month] })).rejects.toThrow("property 'opened' should be datetime");
+    expect((await checked.insert.facts({ entities: [month] })).warnings).toEqual([]);
+    const words = { ...store, properties: { opened: "June 2021" } };
+    await expect(checked.insert.facts({ entities: [words] })).rejects.toThrow("property 'opened' should be datetime");
   });
 
   it("extends a schema with only what it does not declare", async () => {

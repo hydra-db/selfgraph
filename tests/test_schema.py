@@ -327,6 +327,54 @@ def test_inconsistent_schemas_are_rejected_with_a_path(spec, message):
     assert str(direct.value) == f"invalid schema: {message}"
 
 
+def test_schema_rejects_duplicate_and_retyped_properties_and_blank_aliases():
+    person = {"name": "Person", "properties": [{"name": "age", "type": "string"}]}
+    cases = [
+        (
+            {"entities": [{"name": "Person", "properties": [{"name": "age"}, {"name": "age", "type": "integer"}]}]},
+            "entities[0].properties[1].name: duplicate property 'age'",
+        ),
+        (
+            {"relations": [{"type": "R", "properties": [{"name": "since"}, {"name": "since"}]}]},
+            "relations[0].properties[1].name: duplicate property 'since'",
+        ),
+        (
+            {"entities": [{"name": "Person", "aliases": [""]}]},
+            "entities[0].aliases[0]: must be a non-empty string, got ''",
+        ),
+        (
+            {"relations": [{"type": "R", "aliases": [" "]}]},
+            "relations[0].aliases[0]: must be a non-empty string, got ' '",
+        ),
+        (
+            {
+                "entities": [
+                    person,
+                    {"name": "Employee", "parent": "Person", "properties": [{"name": "age", "type": "integer"}]},
+                ]
+            },
+            "entities[1].properties[0].type: property 'age' is 'string' in parent type 'Person', got 'integer'",
+        ),
+        (
+            {
+                "entities": [
+                    {"name": "Manager", "parent": "Employee", "properties": [{"name": "age", "type": "float"}]},
+                    {"name": "Employee", "parent": "Person"},
+                    person,
+                ]
+            },
+            "entities[0].properties[0].type: property 'age' is 'string' in parent type 'Employee', got 'float'",
+        ),
+    ]
+    for spec, message in cases:
+        with pytest.raises(ValidationError) as err:
+            as_schema(spec)
+        assert str(err.value) == f"invalid schema: {message}"
+        assert err.value.field == message.split(":")[0]
+    child = {"name": "Employee", "parent": "Person", "properties": [{"name": "age", "required": True}]}
+    assert as_schema({"entities": [person, child]}).entities[1].properties[0].required is True
+
+
 @pytest.mark.parametrize(
     ("spec", "field"),
     [
@@ -578,7 +626,8 @@ def test_datetime_properties_must_be_iso_8601():
     def check(value):
         return codes(spec, {"entities": [{"type": "Event", "name": "E", "properties": {"at": value}}]})
 
-    assert [check(v) for v in ("2024-01-02", "2024-01-02T03:04:05Z", "2024-01-02T03:04:05+05:30")] == [[], [], []]
+    good = ("2024-01-02", "2024-01-02T03:04:05Z", "2024-01-02T03:04:05+05:30", "2024", "2024-03")
+    assert [check(v) for v in good] == [[]] * 5
     assert [check(v) for v in ("yesterday", "", "2024-13-01", 5)] == [["property_type_mismatch"]] * 4
 
 
@@ -994,6 +1043,18 @@ def test_explicit_entity_ids_accept_all_schema_alias_references(prefix):
     assert (decision.actor_entity, decision.outcome_entity) == ("company:42",) * 2
     assert decision.alternative_entities == ["company:42"]
     assert [s.relation_id for s in decision.steps] == [relation.id]
+
+
+def test_alias_prefixed_ids_read_and_link_entities_created_earlier():
+    schema = {"entities": [{"name": "Person", "aliases": ["contact"]}, {"name": "Company", "aliases": ["org"]}]}
+    g = fresh_graph("alias_ids", schema={**schema, "relations": [{"type": "WORKS_AT"}, {"type": "KNOWS"}]})
+    assert run(g.entities.create("Bob", "contact", id="contact:bob")).id == "person:bob"
+    run(g.entities.create("Acme", "org", id="org:acme"))
+    assert run(g.entities.get("contact:bob")).id == "person:bob"
+    rel = run(g.relations.create("contact:bob", "WORKS_AT", "org:acme"))
+    assert (rel.from_entity, rel.to_entity) == ("person:bob", "company:acme")
+    res = run(g.insert.facts({"relations": [{"from_entity": "org:acme", "type": "KNOWS", "to_entity": "contact:bob"}]}))
+    assert [(r.from_entity, r.to_entity) for r in res.relations] == [("company:acme", "person:bob")]
 
 
 def test_endpoint_types_resolve_like_entity_types_and_are_only_checked_with_entities():

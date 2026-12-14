@@ -25,6 +25,7 @@ import { asSchema } from "../src/schema.js";
 import { expandTokens, schemaForms } from "../src/terms.js";
 import {
   ANN_AT_ACME,
+  asRead,
   buildCli,
   captureLog,
   forEachStore,
@@ -61,6 +62,7 @@ const flatEmbedder: Embedder = { embed: async (texts: string[]) => texts.map(() 
 
 const entity = (id: string, name: string, type = "Thing"): Entity => ({
   warnings: [],
+  outcome: null,
   id,
   type,
   name,
@@ -77,6 +79,7 @@ const entity = (id: string, name: string, type = "Thing"): Entity => ({
 
 const relation = (id: string, from: string, to: string): Relation => ({
   warnings: [],
+  outcome: null,
   id,
   revision: 1,
   from_entity: from,
@@ -95,6 +98,7 @@ const relation = (id: string, from: string, to: string): Relation => ({
   certified_at: null,
   certified_by: null,
   certifications: [],
+  corrections: [],
 });
 
 function suite(spec: StoreSpec): void {
@@ -413,6 +417,50 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("needs every word of a multi-word relation synonym, in order, in check_answerable", async () => {
+    const g = open({
+      schema: {
+        entities: [{ name: "Drug" }, { name: "Disease" }, { name: "Company" }, { name: "Person" }],
+        relations: [
+          { type: "TREATS", synonyms: ["used for"] },
+          { type: "BOUGHT_BY", synonyms: ["used by"] },
+          { type: "LEADS", synonyms: ["chief executive"] },
+        ],
+      },
+    });
+    await g.insert.facts({
+      entities: [
+        { name: "Aspirin", type: "Drug" },
+        { name: "Pain", type: "Disease" },
+        { name: "Bayer", type: "Company" },
+        { name: "Bill", type: "Person" },
+      ],
+      relations: [
+        { type: "TREATS", from_entity: "drug:aspirin", to_entity: "disease:pain" },
+        { type: "BOUGHT_BY", from_entity: "drug:aspirin", to_entity: "company:bayer" },
+        { type: "LEADS", from_entity: "person:bill", to_entity: "company:bayer" },
+      ],
+    });
+    const cases: Array<[string, string[] | undefined, string[]]> = [
+      ["what is aspirin used for", undefined, ["TREATS"]],
+      ["who is aspirin used by", undefined, ["BOUGHT_BY"]],
+      ["who is the chief executive of Bayer", undefined, ["LEADS"]],
+      ["who are the chief executives of Bayer", undefined, ["LEADS"]],
+      ["who is the executive of Bayer", undefined, []],
+      ["who is the executive chief of Bayer", undefined, []],
+      ["what is aspirin used for", ["used"], ["TREATS"]],
+      ["aspirin", ["used for"], ["TREATS"]],
+      ["aspirin", ["used"], []],
+    ];
+    for (const [question, terms, relations] of cases) {
+      const report = await g.checkAnswerable(question, terms ? { terms } : {});
+      expect(
+        report.terms.filter((t) => t.status === "relation").map((t) => t.matches),
+        `${question} ${terms}`,
+      ).toEqual(relations.length ? [relations] : []);
+    }
+  });
+
   it("lists hubs, marks lines through them, and can skip them", async () => {
     const g = open();
     const names = ["Ada", "Bo", ...Array.from({ length: HUB_DEGREE }, (_, i) => `Leaf${i}`)];
@@ -506,7 +554,7 @@ function suite(spec: StoreSpec): void {
 
       expect([inserted.revision, inserted.is_current, inserted.properties]).toEqual([2, true, expected]);
       expect(inserted.event_time).toEqual(new Date("2024-01-01T00:00:00Z"));
-      expect(await g.relations.get(rel.id)).toEqual(inserted);
+      expect(await g.relations.get(rel.id)).toEqual(asRead(inserted));
       expect((await g.relations.versions(rel.id)).map((v) => [v.revision, v.is_current])).toEqual([
         [2, true],
         [1, false],
@@ -1015,6 +1063,37 @@ function suite(spec: StoreSpec): void {
       }
       if (note) expect(notes.join(" ")).toContain(note);
       else expect(notes.join(" ")).not.toContain("relationship type");
+    }
+  });
+
+  it("shows how to match an entity type the store keeps out of labels", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Big Co", name: "Acme" },
+      ],
+    });
+    const keptOut = spec.name === "kuzu" ? ["Person", "Big Co"] : spec.name === "hydradb" ? ["Big Co"] : [];
+    for (const etype of ["Person", "Big Co"]) {
+      let text: string;
+      try {
+        text = (
+          await checkedCypher(g, `MATCH (n:\`${etype}\`) WHERE n.ns = 'none' RETURN count(*) AS c`)
+        ).warnings.join(" ");
+      } catch (exc) {
+        if (!(exc instanceof StoreError)) throw exc;
+        text = exc.message;
+      }
+      const prefix = `label '${etype}' is an entity type, not a label in this store; match (n:`;
+      if (!keptOut.includes(etype)) {
+        expect(text).not.toContain("is an entity type");
+        continue;
+      }
+      expect(text).toContain(prefix);
+      const [label, where] = (text.split(prefix)[1] ?? "").split(") and filter on ");
+      const query = `MATCH (n:${label}) WHERE ${where?.split("; ")[0]} AND n.ns = $ns RETURN count(*) AS c`;
+      expect((await g.runCypher(query, { ns: g.namespace })).rows).toEqual([{ c: 1 }]);
     }
   });
 

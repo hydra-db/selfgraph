@@ -26,7 +26,7 @@ def leaks(value) -> bool:
 
 
 def stored(g) -> list:
-    return run(g.export_snapshot())[1:-1]
+    return [row.model_dump() for row in run(g.export_snapshot())[1:-1]]
 
 
 def test_the_shared_patterns_and_cases_match_the_fixture_both_sdks_read():
@@ -110,6 +110,12 @@ def test_redact_false_or_extra_patterns_per_call_and_on_the_graph():
     g = fresh_graph("redact-graph-extra", redact=[r"\bACME-[0-9]{6}\b"])
     run(g.insert.sync({"t.md": f"Ticket ACME-654321 and {KEY}."}))
     assert "ACME-654321" not in json.dumps(stored(g), default=str) and not leaks(stored(g))
+
+
+def test_extra_patterns_may_reuse_a_group_name():
+    rules = redactor([r"(?P<v>ACME-\d+)", r"(?P<v>CORP-\d+)"])
+    assert rules is not None
+    assert rules.mask("ACME-1 and CORP-2") == ("[redacted] and [redacted]", 2, 0)
 
 
 @pytest.mark.parametrize(

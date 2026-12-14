@@ -139,7 +139,10 @@ class Maintenance(Resource):
         that time is deleted with every version, and every other relation loses each older version whose successor was
         written and took effect before it, keeping its newest version. With orphaned and retired_before, a relation
         version retired at or after that time keeps both its endpoints, so an orphan prune never takes history the
-        compaction keeps. An item never scored by decay has no relevance and never matches min_relevance. With
+        compaction keeps. An item never scored by decay, or written since decay last scored it (an entity updated or a
+        relation version created after its relevance_at), never matches min_relevance, and with min_relevance a current
+        relation like that keeps both its endpoints, so a fact added since decay never goes with an entity decay scored
+        low. With
         older_than, a relation version, current or retired, whose latest timestamp is not before it keeps both its
         endpoints, so a newer relation is never removed through an old entity; this covers relations only, and newer
         preferences and decisions still go with their old entities. types narrows the entities to these entity types
@@ -235,16 +238,19 @@ class Maintenance(Resource):
             return cutoff is None or _m.epoch_ms(_m.latest(stamps)) < _m.epoch_ms(cutoff)
 
         def entity_matches(e: Entity) -> bool:
-            return matches(e.relevance, (e.created_at, e.updated_at), type_key(e.type), entity_types)
+            return matches(_m.fresh_relevance(e), (e.created_at, e.updated_at), type_key(e.type), entity_types)
 
         at = _now()
 
         def relation_matches(r: Relation) -> bool:
             stamps = (r.created_at, r.event_time)
-            return not orphaned and not _ops.pending(r, at) and matches(r.relevance, stamps, r.type, rel_types)
+            fresh = _m.fresh_relevance(r)
+            return not orphaned and not _ops.pending(r, at) and matches(fresh, stamps, r.type, rel_types)
 
         def holds(r: Relation) -> bool:
             if _ops.pending(r, at):
+                return True
+            if min_relevance is not None and r.is_current and _m.fresh_relevance(r) is None:
                 return True
             if cutoff is not None and _m.epoch_ms(_m.latest((r.created_at, r.event_time))) >= _m.epoch_ms(cutoff):
                 return True

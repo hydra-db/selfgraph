@@ -28,6 +28,7 @@ import {
   type InsertWarning,
   insertWarning,
   type JsonObject,
+  noOutcomes,
   type ParsedDecisionTraceInput,
   type ParsedDocument,
   type ParsedExtraction,
@@ -38,8 +39,8 @@ import {
   type SyncResult,
 } from "./models.js";
 import * as ops from "./ops.js";
-import type { Extractor, LLMClient } from "./protocols.js";
-import { linkVersion, recordSource } from "./provenance.js";
+import type { Extractor, LLMClient, Props } from "./protocols.js";
+import { linkVersion, recordSource, versionFields } from "./provenance.js";
 import { type Redact, type Redactor, redactedWarning, redactor } from "./redact.js";
 import {
   type EntityResolver,
@@ -56,7 +57,7 @@ import {
 import {
   asSchema,
   type ContradictionMode,
-  canonicalizeTypes,
+  canonicalizeStoredTypes,
   dropOffSchema,
   enforceSchema,
   type ParsedSchema,
@@ -104,6 +105,8 @@ export interface InsertTextOptions {
   facts?: FactsInput | null;
   /** Mask private blocks and secrets in the text and evidence quotes: true for the shared patterns, false for none, or extra regular expressions. Defaults to the graph's setting. */
   redact?: Redact | null;
+  /** Extract the text again even when source_id already holds it with the same event_time, metadata, and extraction settings. */
+  force?: boolean;
 }
 
 export interface InsertFactsOptions {
@@ -142,6 +145,7 @@ const TEXT_KEYS = keysOf<InsertTextOptions>({
   chunking: true,
   facts: true,
   redact: true,
+  force: true,
 });
 
 export interface SyncOptions {
@@ -162,6 +166,7 @@ export interface SyncOptions {
   redact?: Redact | null;
 }
 
+const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
 const SYNC_KEYS = keysOf<SyncOptions>({
   remove_missing: true,
   folder: true,
@@ -216,6 +221,44 @@ function fingerprint(extractor: Extractor | null, tier: string, chunking: Chunki
   const settings: Record<string, unknown> = { chunking, extraction: tier };
   if (extractor instanceof LLMExtractor) settings.passes = extractor.settings();
   return ids.contentHash(utf8(pyJsonDumps(settings, { sortKeys: true })));
+}
+
+/**
+ * Tell whether a stored source version is complete and was extracted with these extraction settings.
+ *
+ * @param stored (Props | null): the stored version, or null when absent.
+ * @param settings (string): the digest of this insert's extraction settings.
+ * @return (boolean): true when extracting it again would repeat the stored extraction.
+ */
+function fresh(stored: Props | null, settings: string): boolean {
+  return !stored?.incomplete && stored?.extraction_fingerprint === settings;
+}
+
+/**
+ * Report a text insert skipped because its source already holds the text, its inputs, and extraction settings.
+ *
+ * @param sourceId (string): the source id.
+ * @param version (string): the stored version id.
+ * @param diff (SourceDiff | null): what replace_source keeps, or null without replace_source.
+ * @return (InsertResult): the result with no new facts and a source_unchanged warning.
+ */
+function unchanged(sourceId: string, version: string, diff: SourceDiff | null): InsertResult {
+  const message = `source ${pyRepr(sourceId)} already holds this text as version ${version}, extracted with the same settings; nothing was extracted or written, pass force to extract it again`;
+  return {
+    source_id: sourceId,
+    source_version: version,
+    created_at: now(),
+    entities: [],
+    relations: [],
+    preferences: [],
+    decisions: [],
+    warnings: [{ ...insertWarning("source_unchanged", message), source_id: sourceId }],
+    merges: [],
+    tiers: {},
+    source_diff: diff,
+    status: "unchanged",
+    outcomes: noOutcomes(),
+  };
 }
 
 /**
@@ -376,7 +419,6 @@ export class Insert {
     extraction: string | null = null,
     placeholders = false,
   ): Promise<InsertResult> {
-    const createdAt = now();
     await this.graph.ensureReady();
     const activeSchema = schema ?? this.graph.schema;
     const mode = schemaMode ?? this.graph.schemaMode;
@@ -392,11 +434,18 @@ export class Insert {
       contradiction: judged ? "llm" : conflicts,
     };
     return this.graph.write(async (tx, ns) => {
+      const createdAt = now();
       if (source.replace_source && source.source_id !== null) {
         await ops.lockKeys(tx, ns, [ids.sourceNodeId(source.source_id)]);
       }
       const missing: string[] | undefined = placeholders ? [] : undefined;
-      const canonical = await ops.validateFacts(tx, ns, facts, (o) => canonicalizeTypes(o, activeSchema), missing);
+      const canonical = await ops.validateFacts(
+        tx,
+        ns,
+        facts,
+        (o) => canonicalizeStoredTypes(tx, ns, o, activeSchema),
+        missing,
+      );
       const stamped = {
         ...canonical,
         relations: canonical.relations.map((r) => ({ ...r, event_time: r.event_time ?? source.default_event_time })),
@@ -442,6 +491,7 @@ export class Insert {
         source.replace_source && source.source_id !== null
           ? await ops.sourceTargets(tx, ns, source.source_id)
           : new Set<string>();
+      const had = source.source_id === null ? [] : await ops.currentVersions(tx, ns, source.source_id);
 
       const restates =
         source.restated === true &&
@@ -590,8 +640,10 @@ export class Insert {
         merges,
         tiers: used,
         source_diff: diff,
+        status: "unchanged",
+        outcomes: noOutcomes(),
       };
-      return foldBridges(result, bridged);
+      return ops.insertOutcomes(foldBridges(result, bridged), had, createdAt);
     });
   }
 
@@ -626,7 +678,10 @@ export class Insert {
    * With replace_source, the text is the new content of source_id: every current relation that only older versions of
    * the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing deleted, still
    * visible to as_of), and the result's source_diff lists what was kept, added, and retired. Facts given with a
-   * text the source held before restate it, so what they no longer state is retired the same way.
+   * text the source held before restate it, so what they no longer state is retired the same way. Text that a
+   * current, complete version of source_id already holds, with the same event_time and metadata and extracted with
+   * the same extraction settings, is not extracted or written again (with replace_source, only when that version is
+   * the only current one); the result has a source_unchanged warning, unless force is set.
    *
    * @param text - Text to extract facts from.
    * @param options - Source metadata, extraction and schema overrides, and replacement behavior.
@@ -657,6 +712,36 @@ export class Insert {
       () => this.extractText(text, options, restated, rules),
       insertAttributes,
     );
+  }
+
+  /**
+   * Read a source's current versions and one stored version of it.
+   *
+   * @param sourceId (string): the source id.
+   * @param version (string): the version id to read.
+   * @return ([string[], Props | null]): the current version ids, and the stored version, or null when absent.
+   */
+  private storedVersion(sourceId: string, version: string): Promise<[string[], Props | null]> {
+    return this.graph.read(async (store, ns) => [
+      await ops.currentVersions(store, ns, sourceId),
+      await store.getNode(ns, L_SOURCE_VERSION, version),
+    ]);
+  }
+
+  /**
+   * Diff a source that a skipped replace_source insert keeps as it is: every current relation it states is kept.
+   *
+   * @param sourceId (string): the source id.
+   * @return (SourceDiff): the kept relation ids, with nothing added or retired.
+   */
+  private kept(sourceId: string): Promise<SourceDiff> {
+    return this.graph.read(async (store, ns) => {
+      const kept: string[] = [];
+      for (const target of [...(await ops.sourceTargets(store, ns, sourceId))].sort(comparePy)) {
+        if ((await ops.getRelationCurrent(store, ns, target)) !== null) kept.push(target);
+      }
+      return { kept, added: [], retired: [] };
+    });
   }
 
   /**
@@ -694,6 +779,8 @@ export class Insert {
     requireOptionalText("source_id", options.source_id);
     const replaceSource = options.replace_source ?? false;
     requireBool("replace_source", replaceSource);
+    const force = options.force ?? false;
+    requireBool("force", force);
     const chunking = options.chunking ?? "tokens";
     requireChunking(chunking);
     if (replaceSource && options.source_id == null) {
@@ -753,6 +840,18 @@ export class Insert {
       options.source_id ?? null,
       chunking,
     );
+    const tier = this.tierOf(extractor);
+    const settings = fingerprint(extractor, tier, chunking);
+    if (options.source_id != null && !force) {
+      const version = ids.sourceVersionId(options.source_id, ids.contentHash(utf8(text)));
+      const [current, stored] = await this.storedVersion(options.source_id, version);
+      const held = replaceSource ? current.length === 1 && current[0] === version : current.includes(version);
+      const same = Object.entries(versionFields(options.metadata ?? null, eventTime)).every(
+        ([k, v]) => (stored?.[k] ?? null) === v,
+      );
+      if (held && same && fresh(stored, settings))
+        return unchanged(options.source_id, version, replaceSource ? await this.kept(options.source_id) : null);
+    }
     const document: ParsedDocument = { text, media_type: "text/plain", metadata: { ...(options.metadata ?? {}) } };
     const [facts, found, held] = masked(await this.extract(extractor, document), rules);
     const warnings: InsertWarning[] = [
@@ -769,7 +868,6 @@ export class Insert {
         ),
       );
     }
-    const tier = this.tierOf(extractor);
     return this.apply(
       facts,
       {
@@ -782,7 +880,7 @@ export class Insert {
         replace_source: replaceSource,
         restated,
         chunking,
-        fingerprint: fingerprint(extractor, tier, chunking),
+        fingerprint: settings,
         held: extractor instanceof LLMExtractor ? extractor.held : null,
       },
       activeSchema,
@@ -804,10 +902,11 @@ export class Insert {
    * longer yields is retired. An empty text, or one of only whitespace, retires its source as replace_source would
    * retire it (invalidated_at set, nothing deleted). With remove_missing, every other source an earlier sync with the
    * same folder wrote is retired the same way. A source that throws is reported as failed with a source_failed
-   * warning, the rest still run, and remove_missing then retires nothing. With a path, remove_missing also retires
-   * nothing, with a folder_conflict warning, while a source it would retire was synced from another directory that
-   * still exists. Sources whose text is unchanged but whose extraction settings changed add one
-   * extraction_settings_changed warning.
+   * warning, the rest still run, and remove_missing then retires nothing. An LLM error every source would hit
+   * (llm_auth_failed, llm_model_not_found, missing_package) stops the sync and is thrown once. With a path,
+   * remove_missing also retires nothing, with a folder_conflict warning, while a source it would retire was synced
+   * from another directory that still exists. Sources whose text is unchanged but whose extraction settings changed
+   * add one extraction_settings_changed warning.
    *
    * @param sources (Record<string, string | null>): each source id with its full text, empty to retire it; null leaves that source as it is.
    * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), the path of the directory the sources were read from, force to extract every given source again, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
@@ -867,6 +966,7 @@ export class Insert {
     const synced: SyncedSource[] = [];
     const warnings: InsertWarning[] = [];
     const changed: string[] = [];
+    let stop: SelfGraphError | null = null;
     const given = Object.keys(sources)
       .filter((sourceId) => sources[sourceId] != null)
       .sort(comparePy);
@@ -877,12 +977,9 @@ export class Insert {
         continue;
       }
       const version = ids.sourceVersionId(sourceId, ids.contentHash(utf8(rules === null ? text : rules.mask(text)[0])));
-      const [current, stored] = await this.graph.read(async (store, ns) => [
-        await ops.currentVersions(store, ns, sourceId),
-        await store.getNode(ns, L_SOURCE_VERSION, version),
-      ]);
+      const [current, stored] = await this.storedVersion(sourceId, version);
       const same = current.length === 1 && current[0] === version;
-      if (same && !force && !stored?.incomplete && stored?.extraction_fingerprint === settings) {
+      if (same && !force && fresh(stored, settings)) {
         synced.push({
           source_id: sourceId,
           status: "unchanged",
@@ -897,11 +994,15 @@ export class Insert {
       try {
         result = await this.tracedText(
           text,
-          { ...textOptions, source_id: sourceId, replace_source: true },
+          { ...textOptions, source_id: sourceId, replace_source: true, force: true },
           same,
           rules,
         );
       } catch (exc) {
+        if (exc instanceof SelfGraphError && STOPS_SYNC.has(exc.code)) {
+          stop = exc;
+          break;
+        }
         synced.push({ source_id: sourceId, status: "failed", source_version: null, source_diff: null, result: null });
         const message = `${sourceId} failed: ${summarizeError(exc)}`;
         warnings.push({ ...insertWarning("source_failed", message), source_id: sourceId });
@@ -924,6 +1025,7 @@ export class Insert {
     for (const source of synced.filter((s) => s.status !== "removed")) {
       await this.graph.write((tx, ns) => ops.markSynced(tx, ns, source.source_id, key, path));
     }
+    if (stop !== null) throw stop;
     if (removeMissing && !synced.some((s) => s.status === "failed")) {
       const stored = await this.graph.read((store, ns) => ops.syncedSources(store, ns, key));
       const missing = [...stored.keys()].filter((sourceId) => !Object.hasOwn(sources, sourceId));

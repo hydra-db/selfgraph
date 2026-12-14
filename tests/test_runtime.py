@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from helpers import NEO4J_URI, DriverError, make_store, run, store_settings
+from helpers import NEO4J_URI, DriverError, as_read, make_store, run, store_settings
 
 from selfgraph import KuzuStore, Neo4jStore, Schema, SelfGraph, SyncSelfGraph, runtime
 from selfgraph._serde import LABELS, _cached_iso, _parse_iso, from_iso
@@ -669,7 +669,7 @@ def test_kuzu_relative_path_uses_each_stores_working_directory(tmp_path, monkeyp
         monkeypatch.chdir(other)
         with SyncSelfGraph(KuzuStore("graph.kuzu")) as second:
             assert second.entities.get(entity.id) is None
-        assert first.entities.get(entity.id) == entity
+        assert first.entities.get(entity.id) == as_read(entity)
 
 
 def test_kuzu_reopens_its_connection_without_changing_results(tmp_path):
@@ -834,7 +834,10 @@ def test_a_closed_store_says_so_on_reuse():
     run(g.close())
     again = SelfGraph(store, namespace="closed-reuse")
     for call in (again.initialize(), again.entities.list()):
-        with pytest.raises(StoreError, match=r"^this store is closed; create a new store for each SelfGraph$"):
+        with pytest.raises(
+            StoreError,
+            match=r"^this store is closed because its last SelfGraph closed or close\(\) was called on it; open a new store$",
+        ):
             run(call)
 
 

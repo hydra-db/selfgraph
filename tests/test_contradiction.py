@@ -4,6 +4,7 @@ import re
 import pytest
 from helpers import (
     ANN_ACME_GLOBEX,
+    as_read,
     cli,
     extracting_llm,
     fresh_graph,
@@ -55,7 +56,7 @@ def test_strict_retired_historical_replay(side, default_time):
     options = {"event_time": "2020-01-01"} if default_time else {}
     result = run(g.insert.facts({"relations": [replay, replay]}, **options))
     assert result.warnings == []
-    assert result.relations == before
+    assert as_read(result.relations) == before
     assert run(g.relations.versions(rid)) == before
     assert run(g.relations.get(rid)) is None
     assert len(run(g.relations.list()).items) == 1
@@ -910,7 +911,7 @@ def test_an_insert_that_moves_a_fact_reports_what_it_stored():
     insert(g, works_at("globex", 2022))
     result = insert(g, works_at("acme", 2020), works_at("globex", 2019))
     stored = [run(g.relations.versions(rid))[0] for rid in (ACME, GLOBEX)]
-    assert result.relations == stored
+    assert as_read(result.relations) == stored
     assert [(r.is_current, r.invalidated_by) for r in stored] == [(True, None), (False, ACME)]
 
 

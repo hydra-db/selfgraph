@@ -19,6 +19,8 @@ const FACTS: FactsInput = {
   ],
 };
 
+const NUL_QUOTE_MESSAGE = "evidence quote cannot contain NUL or unpaired surrogate characters";
+
 const MEMORY: FactsInput = {
   entities: [
     { type: "Person", name: "Ann Lee" },
@@ -323,6 +325,40 @@ await forEachStore("insert.text with facts", (spec) => {
       "instructions and prompts guide extraction, which facts skip; pass one or the other",
     );
     expect((await g.entities.list()).items).toEqual([]);
+  });
+
+  it.each(["a\x00b", "a\ud800b"])(
+    "refuses an evidence quote with NUL or a lone surrogate before any write",
+    async (quote) => {
+      const g = open();
+      const relation = { ...FACTS.relations![0]!, evidence: [{ quote }] };
+      const facts = { ...FACTS, relations: [relation] } as FactsInput;
+      for (const call of [
+        () => g.insert.text(TEXT, { source_id: "doc1", facts }),
+        () => g.insert.facts(facts, { source_id: "doc2" }),
+      ]) {
+        const error = await call().catch((exc: unknown) => exc);
+        expect(error).toBeInstanceOf(ValidationError);
+        expect((error as ValidationError).message).toBe(NUL_QUOTE_MESSAGE);
+        expect((error as ValidationError).code).toBe("invalid_argument");
+      }
+      expect((await g.entities.list()).items).toEqual([]);
+      expect((await g.relations.list()).items).toEqual([]);
+    },
+  );
+
+  it("refuses a NUL quote on a relation created by hand but keeps a control character", async () => {
+    const g = open();
+    await g.insert.facts({ entities: FACTS.entities });
+    const error = await g.relations
+      .create("person:ann-lee", "LEADS", "team:payments", { evidence: [{ source_id: "s", quote: "a\x00b" }] })
+      .catch((exc: unknown) => exc);
+    expect(error).toBeInstanceOf(ValidationError);
+    expect((error as ValidationError).message).toBe(NUL_QUOTE_MESSAGE);
+    const kept = await g.relations.create("person:ann-lee", "LEADS", "team:payments", {
+      evidence: [{ source_id: "s", quote: "a\x07b" }],
+    });
+    expect((await g.relations.evidence(kept.id)).items.map((ev) => ev.quote)).toEqual(["a\x07b"]);
   });
 });
 

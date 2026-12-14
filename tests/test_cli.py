@@ -978,6 +978,20 @@ def test_unknown_flags_arguments_and_commands_report_the_same_coded_error_as_typ
     assert (out, err) == ("", cli_error("invalid_argument", text, f"selfgraph {command}", field))
 
 
+def test_arguments_that_are_not_utf8_are_rejected_before_the_command_runs(capsys, tmp_path):
+    base = ["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite")]
+    for argv, field, command in (
+        (["retrieve", "caf\udce9"], "query", "retrieve"),
+        (["entity", "list", "--type", "caf\udce9"], "type", "entity list"),
+    ):
+        assert main([*base, *argv]) == 2
+        out, err = capsys.readouterr()
+        assert (out, err) == (
+            "",
+            cli_error("invalid_argument", f"{field} is not valid UTF-8", f"selfgraph {command}", field),
+        )
+
+
 def test_version_and_help_text(capsys):
     for flag in ("--version", "-V"):
         with pytest.raises(SystemExit) as exc:
@@ -1036,6 +1050,20 @@ def test_multi_chunk_llm_insert_prints_progress_on_stderr(capsys, tmp_path, monk
     assert "selfgraph: extracting chunk 1/" in err and "selfgraph: extracting chunk 2/" in err
 
 
+def test_a_failed_extraction_call_is_printed_once(capsys, tmp_path, monkeypatch):
+    llm = extracting_llm([("Person", "Ann")])
+    llm.responses["_RelationsOut"] = TimeoutError("relations call timed out")
+    monkeypatch.setattr(selfgraph.runtime, "_build_llm", lambda settings: llm)
+    assert kuzu_main(tmp_path, "insert", "text", "Ann prefers HydraDB.") == 0
+    assert capsys.readouterr().err.count("extraction_partial_failure: relations extraction failed") == 1
+
+
+def test_a_dropped_basic_extraction_item_is_printed_once(capsys, tmp_path):
+    text = "The United States Department Of Health And Human Services Office sent Ann a letter."
+    assert kuzu_main(tmp_path, "insert", "text", text) == 0
+    assert capsys.readouterr().err.count("extraction_partial_failure: dropped an extracted entity") == 1
+
+
 def test_evidence_commands_and_parity_flags(capsys, tmp_path):
     g = fresh_graph("cli-parity")
     path = json_file(tmp_path, "ab.json", AB_FACTS)
@@ -1072,3 +1100,12 @@ def test_evidence_commands_and_parity_flags(capsys, tmp_path):
 def test_cli_rejects_proto_keys(capsys, tmp_path, flags):
     assert kuzu_main(tmp_path, "entity", "create", "--name", "Proto", "--type", "Person", *flags) == 2
     assert "property and external id keys cannot be '__proto__'" in capsys.readouterr().err
+
+
+def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unless_forced(capsys):
+    g = new_graph()
+    args = ["insert", "text", "Acme Corp hired Jane Doe.", "--source-id", "note"]
+    assert cli(g, args, capsys)["relations"]
+    again = cli(g, args, capsys)
+    assert again["relations"] == [] and [w["code"] for w in again["warnings"]] == ["source_unchanged"]
+    assert cli(g, [*args, "--force"], capsys)["relations"]

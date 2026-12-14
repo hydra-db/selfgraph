@@ -107,6 +107,12 @@ export interface Provider extends LLMClient, Embedder {
   rerank(query: string, texts: string[]): Promise<RerankScores>;
 }
 
+export interface AnswerVocabulary {
+  types: Array<[string, unknown]>;
+  relation_types: string[];
+  keys: string[];
+}
+
 export interface GraphPrimitives {
   readonly parallelReads?: number;
   /**
@@ -258,7 +264,7 @@ export interface GraphPrimitives {
    * Read the entities sharing a match key with some keys from a key index, for a store that keeps one.
    *
    * @param ns (string): the namespace.
-   * @param keys (Iterable<string>): the match keys, as matchKeys derives them.
+   * @param keys (Iterable<string>): the match keys, as lookupKeys derives them.
    * @return (Props[]): the matching entities' properties.
    */
   entitiesMatching?(ns: string, keys: Iterable<string>): Promise<Props[]>;
@@ -270,6 +276,22 @@ export interface GraphPrimitives {
    * @return (Props[]): the candidate entities' properties, which retrieve and search rank with BM25.
    */
   seedCandidates?(ns: string, terms: readonly string[]): Promise<Props[]>;
+  /**
+   * Read the entities holding any, or every, of some answerKeys keys from an answer-key index, for a store that keeps one.
+   *
+   * @param ns (string): the namespace.
+   * @param keys (string[]): the keys.
+   * @param every (boolean): keep only the entities holding every key.
+   * @return (Props[]): the entities' properties.
+   */
+  answerCandidates?(ns: string, keys: string[], every: boolean): Promise<Props[]>;
+  /**
+   * Read the distinct entity types, current relation types, and property keys of a namespace, for a store that has answerCandidates.
+   *
+   * @param ns (string): the namespace.
+   * @return (AnswerVocabulary): the types with their placeholder flag, the relation types, and the property keys.
+   */
+  answerVocabulary?(ns: string): Promise<AnswerVocabulary>;
   /**
    * List the CREATE INDEX that each display column a name lookup reads needs, for a store whose lookups scan without one.
    *

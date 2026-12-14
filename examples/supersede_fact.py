@@ -1,6 +1,6 @@
 import asyncio
 
-from selfgraph import KuzuStore, SelfGraph
+from selfgraph import SelfGraph, SQLiteStore
 
 
 async def main() -> None:
@@ -10,7 +10,7 @@ async def main() -> None:
             {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}
         ],
     }
-    async with SelfGraph(store=KuzuStore(":memory:"), schema=schema, contradiction="supersede") as graph:
+    async with SelfGraph(store=SQLiteStore(":memory:"), schema=schema, contradiction="supersede") as graph:
         await graph.entities.create("Ann", "Person", id="person:ann")
         await graph.entities.create("Acme", "Company", id="company:acme")
         await graph.entities.create("Globex", "Company", id="company:globex")

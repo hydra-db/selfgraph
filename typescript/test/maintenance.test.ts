@@ -346,9 +346,9 @@ function suite(spec: StoreSpec) {
     };
     const history = async (g: SelfGraph) =>
       (await g.exportSnapshot())
-        .filter((r) => r.kind === "edge" && ["KNOWS", "WORKS_AT"].includes(r.type as string))
-        .map((r) => {
-          const p = r.props as { id: string; revision: number; is_current: boolean };
+        .flatMap((r) => (r.kind === "edge" && ["KNOWS", "WORKS_AT"].includes(r.type) ? [r.props] : []))
+        .map((props) => {
+          const p = props as { id: string; revision: number; is_current: boolean };
           return [p.id, p.revision, p.is_current] as const;
         })
         .sort((a, b) => (a[0] === b[0] ? a[1] - b[1] : a[0] < b[0] ? -1 : 1));
@@ -507,6 +507,27 @@ function suite(spec: StoreSpec) {
     expect([done.entity_ids, done.relation_ids]).toEqual([["t:c"], []]);
     expect(await g.relations.get(fresh)).not.toBeNull();
     expect(sorted((await g.entities.list()).items.map((e) => e.id))).toEqual(["t:a", "t:b"]);
+  });
+
+  it("keeps what was written since decay out of a min_relevance prune", async () => {
+    const g = open();
+    for (const name of ["a", "b", "c", "d"]) await g.entities.create(name.toUpperCase(), "T", { id: `t:${name}` });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await g.maintenance.decay({ now: later(0), half_life_days: 1e-9, dry_run: false });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await g.insert.facts({ entities: [{ name: "A", type: "T" }] }, { source_id: "again" });
+    const fresh = (await g.relations.create("t:b", "KNOWS", "t:c")).id;
+    expect((await g.entities.get("t:a"))!.relevance).not.toBeNull();
+    const plan = await g.maintenance.prune({ min_relevance: 0.5 });
+    expect([plan.entity_ids, plan.relation_ids]).toEqual([["t:d"], []]);
+    const done = await g.maintenance.prune({ min_relevance: 0.5, dry_run: false });
+    expect([done.entity_ids, done.relation_ids]).toEqual([["t:d"], []]);
+    expect(await g.relations.get(fresh)).not.toBeNull();
+    expect(sorted((await g.entities.list()).items.map((e) => e.id))).toEqual(["t:a", "t:b", "t:c"]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await g.maintenance.decay({ now: later(0), half_life_days: 1e-9, dry_run: false });
+    const again = await g.maintenance.prune({ min_relevance: 0.5 });
+    expect([again.entity_ids, again.relation_ids]).toEqual([["t:a", "t:b", "t:c"], [fresh]]);
   });
 
   it("keeps the endpoints of a retired relation newer than older_than", async () => {

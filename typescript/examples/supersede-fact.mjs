@@ -1,10 +1,10 @@
-import { KuzuStore, SelfGraph } from "@hydradb/selfgraph";
+import { SelfGraph, SQLiteStore } from "@hydradb/selfgraph";
 
 const schema = {
   entities: [{ name: "Person" }, { name: "Company" }],
   relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } }],
 };
-const graph = new SelfGraph(new KuzuStore(":memory:"), { schema, contradiction: "supersede" });
+const graph = new SelfGraph(new SQLiteStore(":memory:"), { schema, contradiction: "supersede" });
 try {
   await graph.entities.create("Ann", "Person", { id: "person:ann" });
   await graph.entities.create("Acme", "Company", { id: "company:acme" });

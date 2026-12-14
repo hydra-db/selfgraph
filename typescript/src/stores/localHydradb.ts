@@ -8,6 +8,7 @@ import {
   linkSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
@@ -344,6 +345,38 @@ function releaseLock(folder: string, mine: string): void {
   } catch {}
 }
 
+/**
+ * The entries of a directory as paths, none when it cannot be read.
+ *
+ * @param dir (string): the directory.
+ * @return (string[]): the paths of its entries.
+ */
+function children(dir: string): string[] {
+  try {
+    return readdirSync(dir).map((name) => join(dir, name));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Delete the write leases a node stopped without a clean shutdown left, which a new node cannot take over.
+ *
+ * @param folder (string): the project's HydraDB folder.
+ * @return (void): nothing.
+ */
+function clearLeases(folder: string): void {
+  let paths = [join(folder, "store", "graph", "data", "namespaces")];
+  for (const step of ["*", "graphs", "*", "_writer_leases", "*", "*"]) {
+    paths = paths.flatMap((path) => (step === "*" ? children(path) : [join(path, step)]));
+  }
+  for (const path of paths) {
+    try {
+      unlinkSync(path);
+    } catch {}
+  }
+}
+
 function which(name: string): string | null {
   const suffixes = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE").split(";") : [""];
   for (const dir of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
@@ -423,6 +456,7 @@ async function launch(folder: string, port: number, log: string): Promise<boolea
  */
 export async function ensureNode(folder: string, port: number, start = false): Promise<void> {
   if (await listening(port)) return;
+  clearLeases(folder);
   const uri = `bolt://127.0.0.1:${port}`;
   const log = join(folder, "node.log");
   const command = startLine(folder, port);

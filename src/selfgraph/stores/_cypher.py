@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable, Mapping
+import threading
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, TypeVar
 
 from neo4j.graph import Node, Path, Relationship
 
+from .._cypher_guard import check_run_limits
 from .._ops import _batches
 from .._serde import L_EDGE_KEY, L_ENTITY, LABELS, decode_entity
 from ..errors import (
@@ -26,9 +29,10 @@ from ..errors import (
 )
 from ..ids import quote_label, quote_reltype, require_identifier
 from ..models import CypherResult, JsonValue, check_options
-from ..resolution import match_keys
+from ..resolution import lookup_keys
 
 CONNECT_TIMEOUT = 10.0
+READ_TIMEOUT = 30.0
 _WRITE_BATCH = 500
 _BOLT_DRIVER_OPTIONS = (
     "auth",
@@ -157,6 +161,41 @@ def bolt_driver(uri: str, auth: Any, *, store: str = "the store", **kwargs: Any)
         check_options(store, _rejected_options(exc), _BOLT_DRIVER_OPTIONS)
         reason = redact_uri(str(exc), uri)
     raise StoreError(f"cannot open a Bolt driver for {mask_uri(uri)!r}: {reason}", code="invalid_setting", field="uri")
+
+
+_T = TypeVar("_T")
+
+
+def check_read_timeout(value: object) -> float | None:
+    """Check a store's read_timeout: seconds a call may wait for the server past its own query timeout, or None.
+
+    @param value (object): the option value.
+    @return (float | None): the seconds, or None for no bound.
+    """
+    if value is None:
+        return None
+    check_run_limits(value, 1, "read_")
+    return float(value)  # type: ignore[arg-type]
+
+
+async def within(work: Awaitable[_T], seconds: float | None, server: str) -> _T:
+    """Await one exchange with a server, failing with store_unreachable when no reply comes in time.
+
+    @param work (Awaitable[_T]): the exchange.
+    @param seconds (float | None): how long to wait, or None to wait for ever.
+    @param server (str): the server for the message, with any credentials masked.
+    @return (_T): the exchange's result.
+    """
+    if seconds is None:
+        return await work
+    try:
+        return await asyncio.wait_for(work, seconds)
+    except asyncio.TimeoutError:
+        raise StoreError(
+            f"the server at {server} sent no reply within {seconds!r} seconds; check that it is running and not "
+            "stalled, or raise read_timeout for slow queries",
+            code="store_unreachable",
+        ) from None
 
 
 def bolt_failure(exc: BaseException) -> str | None:
@@ -297,13 +336,13 @@ def entity_keys(props: Mapping[str, Any]) -> frozenset[str]:
     """The match keys of a stored entity, none for a document that is not a readable entity.
 
     @param props (Mapping[str, Any]): the encoded entity properties.
-    @return (frozenset[str]): its keys, as resolution.match_keys derives them.
+    @return (frozenset[str]): its keys, as resolution.lookup_keys derives them.
     """
     try:
         ent = decode_entity(dict(props))
     except Exception:  # noqa: BLE001
         return frozenset()
-    return match_keys(ent.name, ent.aliases, ent.external_ids)
+    return lookup_keys(ent.id, ent.name, ent.aliases, ent.external_ids)
 
 
 def _with_keys(label: str, props: dict) -> dict:
@@ -382,6 +421,15 @@ def where_after(column: str, id_gt: str | None, where: list[str], params: dict) 
 
 class CypherRunner:
     _closed = False
+    _read_timeout: float | None = None
+
+    def _deadline(self, timeout: float | None = None) -> float | None:
+        """Seconds a call may wait for the server: the read timeout plus any query timeout, or None with no bound.
+
+        @param timeout (float | None): the query's own timeout in seconds, or None.
+        @return (float | None): the seconds.
+        """
+        return None if self._read_timeout is None else self._read_timeout + (timeout or 0)
 
     async def _run(self, query: str, params: Mapping[str, Any] | None = None) -> CypherResult:
         raise NotImplementedError
@@ -413,6 +461,54 @@ class CypherRunner:
         return await self._run(query, params)
 
 
+_PENDING: ContextVar[tuple[Future[None], ...]] = ContextVar("selfgraph_queue_locks", default=())
+
+
+class QueueLock:
+    def __init__(self) -> None:
+        released: Future[None] = Future()
+        released.set_result(None)
+        self._tail = released
+        self._claim = threading.Lock()
+
+    def _join(self) -> tuple[Future[None], Future[None]]:
+        """Take the next place in the queue.
+
+        @return (tuple[Future[None], Future[None]]): the future to wait on, and this waiter's own token.
+        """
+        with self._claim:
+            previous = self._tail
+            mine: Future[None] = Future()
+            self._tail = mine
+        return previous, mine
+
+    async def __aenter__(self) -> None:
+        """Wait for the holder ahead in the queue to release, from any thread or event loop.
+
+        @return (None): nothing.
+        """
+        previous, mine = self._join()
+        _PENDING.set((*_PENDING.get(), mine))
+        try:
+            if not previous.done():
+                await asyncio.shield(asyncio.wrap_future(previous))
+        except BaseException:
+            _PENDING.set(_PENDING.get()[:-1])
+            previous.add_done_callback(lambda _done, _mine=mine: _mine.set_result(None))
+            raise
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        """Release the lock and hand the queue to the next waiter.
+
+        @param exc_info (object): the exception triple, ignored.
+        @return (None): nothing.
+        """
+        pending = _PENDING.get()
+        token = pending[-1]
+        _PENDING.set(pending[:-1])
+        token.set_result(None)
+
+
 class AutoCommitStore(CypherRunner):
     lock_refreshes_reads = False
     isolates_processes = False
@@ -436,9 +532,7 @@ class AutoCommitStore(CypherRunner):
         if _IN_WRITE.get():
             yield self
             return
-        if "_write_lock" not in self.__dict__:
-            self._write_lock = asyncio.Lock()
-        async with self._write_lock:
+        async with self.__dict__.setdefault("_write_lock", QueueLock()):
             token = _IN_WRITE.set(True)
             try:
                 async with self._hold_writers():
@@ -690,7 +784,7 @@ class CypherPrimitives(CypherRunner):
         """Read the entities sharing a match key with some keys, and any entity stored without _keys.
 
         @param ns (str): namespace.
-        @param keys (Iterable[str]): the match keys, as resolution.match_keys derives them.
+        @param keys (Iterable[str]): the match keys, as resolution.lookup_keys derives them.
         @return (list[dict]): the matching entities' properties.
         """
         project = " RETURN properties(n) AS n" if self._node_page_maps else " RETURN n"

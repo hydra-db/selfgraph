@@ -9,6 +9,7 @@ from helpers import (
     KUZU,
     SQLITE,
     EmbeddedStore,
+    as_read,
     create_entities,
     employment_graph,
     fresh_graph,
@@ -352,7 +353,7 @@ def test_an_update_completes_a_relation_an_interrupted_update_left_without_a_cur
     updated = run(g.relations.update(rel.id, **changes))
 
     assert (updated.revision, updated.is_current, updated.properties) == (2, True, expected)
-    assert run(g.relations.get(rel.id)) == updated
+    assert run(g.relations.get(rel.id)) == as_read(updated)
     history = run(g.relations.versions(rel.id))
     assert [(v.revision, v.is_current, v.properties) for v in history] == [
         (2, True, expected),
@@ -456,7 +457,7 @@ def test_an_insert_completes_a_relation_an_interrupted_update_left_without_a_cur
 
     assert (inserted.revision, inserted.is_current, inserted.properties) == (2, True, expected)
     assert inserted.event_time == utc(2024)
-    assert run(g.relations.get(rel.id)) == inserted
+    assert run(g.relations.get(rel.id)) == as_read(inserted)
     assert [(v.revision, v.is_current) for v in run(g.relations.versions(rel.id))] == [(2, True), (1, False)]
 
 

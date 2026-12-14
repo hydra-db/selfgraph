@@ -92,7 +92,12 @@ match "Joanne Smith". Types, definitions, relation types, and keys match with th
 ignoring a plain plural ending, or as a substring when it has three or more
 letters. A type's alias or synonym matches only a term with exactly its words,
 so the synonym `heart attack` covers "heart attacks" but not "heart" or "atta",
-as [synonym seeding](retrieval.md#seeding-tiers) does. When some term matches an entity, a relation type covers a term only
+as [synonym seeding](retrieval.md#seeding-tiers) does. A relation type's synonym of
+more than one word matches only when the question or the term holds all its words
+side by side and in order, stopwords included, ignoring a plain plural ending: with
+`used for` on `TREATS` and `used by` on `BOUGHT_BY`, "What is aspirin used for?"
+matches only `TREATS`, and with `chief executive` on `LEADS`, "Who is the executive
+of Ford?" does not match `LEADS`. When some term matches an entity, a relation type covers a term only
 when a walk of at most `depth` hops from a matched entity crosses a relation of
 that type, so "Where does Smith live?" stays `partial` when only Tim has a `LIVES_IN`.
 A term that no entity, type, definition, relation type, or key covers is then
@@ -211,7 +216,13 @@ returns no rows. `warnings` names:
   case or spacing;
 - on Kuzu and HydraDB, which keep every relation under one edge type (`R` and
   `RELATES`), each relationship type used in a pattern, with a note to match that
-  edge type and filter on `r.etype`.
+  edge type and filter on `r.etype`;
+- each stored entity type used as a label on a store that keeps it out of
+  labels, with the pattern that matches it. Kuzu keeps every entity in table
+  `N`, so `MATCH (n:Person)` gets
+  `match (n:N) and filter on json_extract(n.doc, 'type') = '"Person"'`.
+  HydraDB does the same for a type that is not a valid HydraDB label, such as
+  `Big Co`: `match (n:Entity) and filter on n.type = 'Big Co'`.
 
 When the backend rejects the query instead (Kuzu does for an unknown label), the
 same notes are appended to the error. The notes read every entity and relation,

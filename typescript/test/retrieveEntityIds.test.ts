@@ -213,7 +213,7 @@ function suite(spec: StoreSpec): void {
       await expect(call()).rejects.toThrow(message);
     }
     await expect(g.retrieve(null, { entity_ids: ["service:auth", "Service:Zed"] })).rejects.toThrow(
-      new NotFoundError("Entity", "service:zed"),
+      new NotFoundError("Entity", "service:zed", undefined, { namespace: g.namespace }),
     );
   });
 }

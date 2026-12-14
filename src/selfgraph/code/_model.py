@@ -39,6 +39,7 @@ class Declaration:
     span: Span
     signature: str
     excerpt: str
+    stub: bool = False
     id: str = ""
 
 

@@ -10,13 +10,14 @@ import { activeStores, activeWrites, activeWriteWarnings, warnSchema } from "./i
 import { Lazy } from "./internal/lazy.js";
 import { log } from "./internal/log.js";
 import { deepEqual, pyRepr } from "./internal/py.js";
-import { sleep } from "./internal/time.js";
+import { sleep, upcoming } from "./internal/time.js";
 import { type LLMTasks, taskCap } from "./llm/tasks.js";
 import type { InsertWarning } from "./models.js";
 import {
   bumpWriteGeneration,
   type RelationCap,
   type SchemaCheck,
+  stampOutcomes,
   storedSchema,
   storeSchema,
   withClaims,
@@ -28,9 +29,11 @@ import {
   type ContradictionMode,
   contradictionCaps,
   enforceSchema,
+  outdatedSchema,
   type ParsedSchema,
   requireContradictionMode,
   requireSchemaForMode,
+  requireSchemaNotOlder,
   type SchemaMode,
 } from "./schema.js";
 import { clamp, type Level, type RerankTier, requireTier, type SeedTier } from "./tiers.js";
@@ -60,6 +63,18 @@ const CLOSED_WRITE_MESSAGE =
   "this SelfGraph was closed while a write was running and the write did not finish; " +
   "run it again on a new SelfGraph";
 const CLOSE_WAIT_MS = 30_000;
+const storeHolds = new WeakMap<GraphStore, number>();
+
+/** Drop one open graph's hold on a store, or every hold when its owner shuts down, closing the store once none is left. */
+export async function releaseStore(store: GraphStore, every = false): Promise<void> {
+  const held = storeHolds.get(store) ?? 0;
+  storeHolds.delete(store);
+  if (held > 1 && !every) {
+    storeHolds.set(store, held - 1);
+    return;
+  }
+  if (held > 0 || !every) await store.close?.();
+}
 
 export interface TierSetup {
   llm: LLMClient | null;
@@ -168,6 +183,7 @@ export class GraphAccess {
   ) {
     this.schemaUnsaved = schema !== null;
     this.ready = new Lazy(() => this.prepare());
+    storeHolds.set(store, (storeHolds.get(store) ?? 0) + 1);
   }
 
   /**
@@ -223,9 +239,13 @@ export class GraphAccess {
    * Adopt the namespace's stored schema when none was passed, warning when the passed one differs.
    */
   async loadSchema(): Promise<void> {
-    const stored = asSchema(await this.readNow((store, ns) => storedSchema(store, ns)));
+    const document = await this.readNow((store, ns) => storedSchema(store, ns));
+    const stored = asSchema(document);
+    const outdated = this.schema === null ? null : outdatedSchema(this.namespace, this.schema, document);
     if (this.schema === null) {
       this.schema = stored;
+    } else if (outdated !== null) {
+      log(`${outdated}; this graph's writes fail with schema_outdated`);
     } else if (stored !== null && !deepEqual(stored, this.schema)) {
       log(
         `namespace ${pyRepr(this.namespace)} stores a different schema; this graph uses the one passed and stores it on its next write`,
@@ -235,7 +255,7 @@ export class GraphAccess {
   }
 
   /**
-   * Close the store once, after waiting up to 30 seconds for running writes; every later call fails with StoreError.
+   * Wait up to 30 seconds for running writes, then close the store unless another open SelfGraph uses it; every later call fails with StoreError.
    */
   async close(): Promise<void> {
     if (this.closed) return;
@@ -249,7 +269,7 @@ export class GraphAccess {
       clearTimeout(timer);
       this.abandoned = this.writes.size > 0;
     }
-    await this.store.close?.();
+    await releaseStore(this.store);
   }
 
   /**
@@ -319,13 +339,15 @@ export class GraphAccess {
   }
 
   /**
-   * Store the graph's schema when it differs from the stored one or the namespace no longer stores one.
+   * Store the graph's schema when it differs from the stored one, refusing to replace a higher version.
    *
    * @param tx (GraphPrimitives): the write's transaction.
    */
   private async saveSchema(tx: GraphPrimitives): Promise<void> {
     if (this.schema === null) return;
-    if (this.schemaUnsaved || (await storedSchema(tx, this.namespace)) === null) {
+    const stored = await storedSchema(tx, this.namespace);
+    if (this.schemaUnsaved || stored === null) {
+      requireSchemaNotOlder(this.namespace, this.schema, stored);
       await storeSchema(tx, this.namespace, this.schema);
     }
   }
@@ -361,8 +383,11 @@ export class GraphAccess {
             return activeWriteWarnings.run(found, async () => {
               if (bumps && this.store.lockRefreshesReads === false) await bumpWriteGeneration(tx, this.namespace);
               await this.saveSchema(tx);
+              const since = upcoming();
               const result = await op(tx, this.namespace);
-              for (const record of Array.isArray(result) ? result : [result]) {
+              const records: unknown[] = Array.isArray(result) ? result : [result];
+              stampOutcomes(records, since);
+              for (const record of records) {
                 if (record && typeof record === "object" && "warnings" in record && Array.isArray(record.warnings)) {
                   const warnings: InsertWarning[] = [...record.warnings];
                   for (const w of found) {

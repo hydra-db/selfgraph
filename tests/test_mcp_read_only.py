@@ -1,4 +1,5 @@
 import importlib.util
+import logging
 
 import pytest
 from helpers import mcp_session, run, unique_ns
@@ -9,6 +10,16 @@ from selfgraph.errors import ValidationError
 from selfgraph.runtime import GraphSettings, check_settings, settings_from_env
 
 needs_mcp = pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="mcp is not installed")
+READ_ONLY_REFUSAL = "tool {!r} is not served: this server is read-only; restart it without --read-only (or SELFGRAPH_READ_ONLY) to write"
+PINNED_REFUSAL = (
+    "tool {!r} is not served: this server is pinned to its namespace; restart it with --no-pin-namespace "
+    "(or SELFGRAPH_PIN_NAMESPACE=0) to switch"
+)
+READ_ONLY_PROFILE_REFUSAL = (
+    "tool {!r} is not served: this server is read-only; restart it without --read-only (or SELFGRAPH_READ_ONLY) "
+    "and with --tools {} (or SELFGRAPH_TOOLS={}) to write"
+)
+REFUSED = ("tool_not_served", "read_only")
 
 
 def test_read_only_setting_takes_booleans_and_truthy_words(monkeypatch):
@@ -40,7 +51,7 @@ def test_cli_read_only_flag_and_bad_variable(capsys, monkeypatch):
 @needs_mcp
 def test_read_only_server_lists_only_reads_and_refuses_writes():
     with mcp_session(prefix="ro"):
-        assert len(run(srv.build_server().list_tools())) == 58
+        assert len(run(srv.build_server().list_tools())) == 59
         assert not run(srv.build_server().call_tool("check_readiness", {})).is_error
         assert srv.build_server().instructions == srv.INSTRUCTIONS
     try:
@@ -66,8 +77,8 @@ def test_read_only_server_lists_only_reads_and_refuses_writes():
             for name in ("insert_facts", "delete_entity", "maintenance_prune"):
                 result = run(server.call_tool(name, {}))
                 assert result.is_error
-                assert result.structured_content["error"] == f"unknown tool {name!r}"
-                assert result.structured_content["code"] == "invalid_argument"
+                body = result.structured_content
+                assert (body["error"], body["code"], body["field"]) == (READ_ONLY_REFUSAL.format(name), *REFUSED)
             assert run(server.call_tool("check_readiness", {})).structured_content["reachable"] is True
     finally:
         run(srv.configure())
@@ -187,13 +198,27 @@ def test_descriptions_name_only_served_tools_and_unknown_tools_name_the_profile(
     assert str(srv._unknown_tool("upsert_text", False, "admin", False)) == (
         "unknown tool 'upsert_text'; call insert_text, which does the same"
     )
-    for name, read_only, pinned in (
-        ("create_entity", True, False),
-        ("run_cypher", False, True),
-        ("nope", False, False),
+    for name, read_only, pinned, message, code, field in (
+        ("insert_text", True, True, READ_ONLY_REFUSAL, *REFUSED),
+        ("create_entity", True, False, READ_ONLY_PROFILE_REFUSAL.replace("{}", "write"), *REFUSED),
+        ("create_entity", True, True, READ_ONLY_PROFILE_REFUSAL.replace("{}", "write"), *REFUSED),
+        ("maintenance_prune", True, True, READ_ONLY_PROFILE_REFUSAL.replace("{}", "admin"), *REFUSED),
+        ("upsert_facts", True, False, READ_ONLY_REFUSAL, *REFUSED),
+        ("use_namespace", True, True, PINNED_REFUSAL, "tool_not_served", "pin_namespace"),
+        ("use_namespace", False, True, PINNED_REFUSAL, "tool_not_served", "pin_namespace"),
+        (
+            "run_cypher",
+            False,
+            True,
+            "tool {!r} is not served: this server is pinned to its namespace; restart it with --no-pin-namespace "
+            "(or SELFGRAPH_PIN_NAMESPACE=0) and with --tools admin (or SELFGRAPH_TOOLS=admin) to switch",
+            "tool_not_served",
+            "pin_namespace",
+        ),
+        ("nope", True, True, "unknown tool {!r}", "invalid_argument", None),
     ):
         err = srv._unknown_tool(name, read_only, "core", pinned)
-        assert (str(err), err.field) == (f"unknown tool {name!r}", None)
+        assert (str(err), err.code, err.field) == (message.format(name), code, field)
 
 
 PIN_MESSAGE = "pin_namespace must be true or false (1, true, yes, on, 0, false, no, off), got"
@@ -242,8 +267,12 @@ def test_pinned_server_hides_the_other_namespaces_and_their_escapes():
             listed = run(built.call_tool("list_namespaces", {})).structured_content
             assert listed["active"] == pub and [n["namespace"] for n in listed["namespaces"]] == [pub]
             for name, args in (("use_namespace", {"namespace": secret}), ("run_cypher", {"query": "RETURN 1"})):
-                result = run(built.call_tool(name, args))
-                assert result.is_error and result.structured_content["error"] == f"unknown tool {name!r}"
+                body = run(built.call_tool(name, args)).structured_content
+                assert (body["error"], body["code"], body["field"]) == (
+                    PINNED_REFUSAL.format(name),
+                    "tool_not_served",
+                    "pin_namespace",
+                )
         with mcp_session(namespace=pub, read_only="true", pin_namespace="off", tools="admin") as server:
             built = server.build_server()
             assert {"use_namespace", "run_cypher"} <= {t.name for t in run(built.list_tools())}
@@ -251,3 +280,12 @@ def test_pinned_server_hides_the_other_namespaces_and_their_escapes():
             assert {pub, secret} <= {n["namespace"] for n in listed["namespaces"]}
     finally:
         run(srv.configure())
+
+
+@needs_mcp
+def test_build_server_leaves_the_root_logger_alone(monkeypatch):
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", logging.ERROR)
+    srv.build_server()
+    assert (root.handlers, root.level) == ([], logging.ERROR)

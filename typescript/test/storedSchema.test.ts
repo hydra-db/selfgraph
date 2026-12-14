@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { beforeAll, expect, it } from "vitest";
 
-import { SelfGraph } from "../src/index.js";
+import { SelfGraph, ValidationError } from "../src/index.js";
 import { asSchema, type Schema } from "../src/schema.js";
 import { buildCli, captureLog, KUZU_SPEC, runCli, tempDir, uniqueNs } from "./helpers.js";
 
@@ -70,6 +70,52 @@ it("a different schema warns and replaces the stored one on write", async () => 
   expect(after.schema).toEqual(other.schema);
 });
 
+it("an older schema version never replaces a newer stored one", async () => {
+  const ns = uniqueNs("stored_schema");
+  const v1: Schema = { version: "1", entities: [{ name: "Person" }] };
+  await using newer = await open(ns, { ...SCHEMA, version: "2" });
+  await using older = await open(ns, v1);
+  await newer.entities.create("Ann", "Person");
+  const caught = await older.entities.create("Bob", "Person").catch((e: unknown) => e);
+  expect(caught).toBeInstanceOf(ValidationError);
+  expect(caught).toMatchObject({
+    code: "schema_outdated",
+    field: "schema",
+    message: `namespace '${ns}' stores schema version '2', newer than this graph's schema version '1'; the stored schema was not replaced`,
+  });
+  await using after = await open(ns);
+  expect((await after.entities.list()).items.map((e) => e.id)).toEqual(["person:ann"]);
+  expect(after.schema).toEqual(newer.schema);
+  const { result: reopened, logged } = await captureLog(() => open(ns, v1));
+  await using _reopened = reopened;
+  expect(logged).toEqual([
+    `warning: namespace '${ns}' stores schema version '2', newer than this graph's schema version '1'; this graph's writes fail with schema_outdated`,
+  ]);
+});
+
+it("schema versions compare as dotted numbers", async () => {
+  const cases: [string, string, boolean][] = [
+    ["1.9", "1.10", true],
+    ["1.10", "1.9", false],
+    ["10", "9", false],
+    ["2.0", "2", true],
+    ["2", "beta", true],
+  ];
+  const versions: unknown[] = [];
+  for (const [stored, passed] of cases) {
+    const ns = uniqueNs("stored_schema");
+    await using first = await open(ns, { ...SCHEMA, version: stored });
+    await first.entities.create("Ann", "Person");
+    await using graph = await open(ns, { ...OTHER, version: passed });
+    await graph.entities.create("Paris", "City").catch((e: unknown) => {
+      expect(e).toMatchObject({ code: "schema_outdated" });
+    });
+    await using after = await open(ns);
+    versions.push(after.schema?.version);
+  }
+  expect(versions).toEqual(cases.map(([stored, passed, replaced]) => (replaced ? passed : stored)));
+});
+
 it("reads store no schema", async () => {
   const ns = uniqueNs("stored_schema");
   await using graph = new SelfGraph(KUZU_SPEC.make(), { namespace: ns, schema: SCHEMA });
@@ -86,7 +132,9 @@ it("import snapshot restores the stored schema only into a graph without one", a
   await source.entities.create("Ann", "Person");
   const rows = await source.exportSnapshot();
   const nodes = rows.filter((row) => row.kind === "node").length;
-  expect(rows.filter((row) => row.label === "GraphSchema").map((row) => row.label)).toEqual(["GraphSchema"]);
+  expect(rows.flatMap((row) => (row.kind === "node" && row.label === "GraphSchema" ? [row.label] : []))).toEqual([
+    "GraphSchema",
+  ]);
   await using bare = await open(uniqueNs("stored_schema"));
   expect(await bare.importSnapshot(rows)).toEqual({ nodes, edges: 0 });
   expect(bare.schema).toEqual(source.schema);

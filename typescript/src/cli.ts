@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, normalize, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, OptionValues } from "@commander-js/extra-typings";
 import { Command as CommanderCommand, CommanderError, Option as CommanderOption } from "commander";
@@ -30,12 +31,21 @@ import { inside, remoteName } from "./code/remote.js";
 import { CONTEXT_FORMATS, type ContextFormat } from "./context.js";
 import { DIAGRAM_FORMATS, type DiagramFormat, neighborsDot, neighborsMermaid } from "./diagram.js";
 import { diffTimeline, diffTimelineView } from "./diff.js";
-import { internalError, NotFoundError, SelfGraphError, surfaceHint, ValidationError, WARNING_HINTS } from "./errors.js";
+import {
+  internalError,
+  maskUri,
+  NotFoundError,
+  SelfGraphError,
+  surfaceHint,
+  ValidationError,
+  WARNING_HINTS,
+} from "./errors.js";
 import { toOssie } from "./export.js";
 import {
   AGENTS,
   applyChanges,
   applyHooks,
+  ENTRY_SETTINGS,
   HYDRADB_INSTALL_WARNING,
   hookCommand,
   installLlm,
@@ -44,6 +54,7 @@ import {
   planInstall,
   SERVER_ARGS,
   SERVER_COMMAND,
+  secretOf,
 } from "./install.js";
 import { log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr } from "./internal/py.js";
@@ -57,6 +68,7 @@ import {
   type CodeIndexResult,
   DEFAULT_STANCE,
   DEFAULT_STATUS,
+  type DropNamespaceResult,
   type EvidenceInput,
   type FactsInput,
   type InsertResult,
@@ -71,10 +83,10 @@ import {
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
-import { dumps, toJsonable } from "./output.js";
+import { COLORS, colorOn, dumps, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
 import type { GraphStore } from "./protocols.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
-import { DEFAULT_PAGE_LIMIT } from "./resources/common.js";
+import { DEFAULT_PAGE_LIMIT, type GetOptions } from "./resources/common.js";
 import type { PruneOptions } from "./resources/maintenance.js";
 import {
   type CodeImpactOptions,
@@ -89,11 +101,13 @@ import {
 } from "./retrieval.js";
 import {
   bindParams,
+  buildStore,
   checkedCypher,
   checkSettings,
   currentRelation,
   DEFAULT_SETTINGS,
   defaultStorePath,
+  FILE_STORES,
   type FolderScan,
   type GraphSettings,
   globPattern,
@@ -149,6 +163,7 @@ const USAGE_CODES: ReadonlySet<string> = new Set([
   "embedder_required",
   "schema_required",
   "schema_violation",
+  "schema_outdated",
   "immutable_identity",
   "unknown_reference",
   "relation_certified",
@@ -163,7 +178,7 @@ const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_prompt_template",
 ]);
 const NEO4J_KEYS = ["node_types", "relationship_types", "patterns", "constraints", "nodeTypes", "relationshipTypes"];
-const LOGGED_WARNINGS = ["basic_extraction", "ner_extraction", "caseless_script"];
+const LOGGED_WARNINGS = ["basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure"];
 const QUERY_EXAMPLES = `
 examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
@@ -229,9 +244,13 @@ type GlobalOptions = {
   maxTier?: string;
   redact?: string;
   startLocal?: boolean;
+  output?: string;
+  color?: string;
+  quiet?: true;
+  verbose?: number | true;
 };
 
-const collect = (value: string, prev: string[]): string[] => [...prev, value];
+const collect = (value: string, prev: string[] = []): string[] => [...prev, value];
 
 class Text {
   constructor(readonly text: string) {}
@@ -438,6 +457,13 @@ const EVIDENCE_HELP =
   "evidence as JSON: {source_id, chunk_id?, quote?, start_offset?, end_offset?, confidence?} or an array of them (repeatable)";
 
 const listOrNull = (items: string[]): string[] | null => (items.length ? items : null);
+/** Return the --relation-type values and those of its deprecated --type alias, warning when --type was given. */
+const relationTypes = (o: { relationType: string[]; type: string[] }, command: string): string[] | null => {
+  if (o.type.length) {
+    process.stderr.write(`warning: ${command} --type filters relation types and is deprecated; use --relation-type\n`);
+  }
+  return listOrNull([...o.relationType, ...o.type]);
+};
 
 const checkedSettings = new WeakMap<object, GraphSettings>();
 
@@ -460,7 +486,7 @@ function checked<T>(result: T, passed: boolean): T {
 const flag = (key: string) => key.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
 
 function settingsOf(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettings {
-  const o: Record<string, string | boolean | undefined> = cmd.optsWithGlobals();
+  const o: Record<string, string | number | boolean | undefined> = cmd.optsWithGlobals();
   const settings = settingsFromEnv(Object.fromEntries(SETTING_KEYS.map((key) => [key, o[flag(key)]])));
   lastSettings = settings;
   return settings;
@@ -484,7 +510,7 @@ function connectSettings(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettin
 }
 
 /**
- * The settings given as flags that the store does not ignore, as the strings typed.
+ * The settings given as flags that the store does not ignore, as the strings typed and "1" for a switch.
  *
  * @param cmd (Command): the command being run.
  * @param settings (GraphSettings): the effective settings, including inherited environment variables.
@@ -495,10 +521,34 @@ function givenSettings(
   settings = connectSettings(cmd),
 ): Record<string, string> {
   const given: Record<string, unknown> = cmd.optsWithGlobals();
+  const value = (key: string) => (given[flag(key)] === true ? "1" : given[flag(key)]);
   const keys = SETTING_KEYS.filter(
-    (key) => typeof given[flag(key)] === "string" && settings[key as keyof GraphSettings] !== null,
+    (key) => typeof value(key) === "string" && settings[key as keyof GraphSettings] !== null,
   );
-  return Object.fromEntries(keys.map((key) => [key, given[flag(key)] as string]));
+  return Object.fromEntries(keys.map((key) => [key, value(key) as string]));
+}
+
+/**
+ * The store settings set as SELFGRAPH_* variables and not as flags, which install writes as it writes flags.
+ *
+ * @param given (Record<string, string>): the settings given as flags that the store does not ignore.
+ * @param settings (GraphSettings): the effective settings, with the ignored ones unset.
+ * @return (Record<string, string>): each store, uri, database, or namespace setting the environment sets, as typed; one
+ *   that holds a credential is left for the environment to supply.
+ */
+function envStore(given: Record<string, string>, settings: GraphSettings): Record<string, string> {
+  const found: Record<string, string> = {};
+  for (const key of ENTRY_SETTINGS) {
+    const value = process.env[`SELFGRAPH_${key.toUpperCase()}`];
+    if (
+      !(key in given) &&
+      settings[key as keyof GraphSettings] !== null &&
+      value &&
+      secretOf({ [key]: value }) === undefined
+    )
+      found[key] = value;
+  }
+  return found;
 }
 
 /**
@@ -621,6 +671,21 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
   };
 }
 
+/** Print a command's result: its JSON, or in text mode its summary, falling back to JSON when it has none. */
+function printResult(cmd: { optsWithGlobals(): GlobalOptions }, result: unknown, started: number): Promise<void> {
+  const o = cmd.optsWithGlobals();
+  if (result instanceof Text) return writeOut(`${result.text}\n`);
+  if (outputMode(o.output, process.env.SELFGRAPH_OUTPUT, process.stdout.isTTY === true) !== "text") {
+    return writeOut(`${dumps(result)}\n`);
+  }
+  const verbose = Number(o.verbose ?? 0);
+  const quiet = o.quiet === true;
+  const color = colorOn(o.color, process.env, process.stdout.isTTY === true);
+  let text = summary(toJsonable(result), { verbose, quiet, color }) ?? dumps(result);
+  if (verbose && !quiet) text += `\ntook ${((performance.now() - started) / 1000).toFixed(2)}s`;
+  return text ? writeOut(`${text}\n`) : Promise.resolve();
+}
+
 /**
  * Open the graph from the command's settings, run one call, print its JSON, and close the graph.
  *
@@ -630,11 +695,42 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
 async function emit(cmd: { optsWithGlobals(): GlobalOptions }, call: (graph: SelfGraph) => Promise<unknown>) {
   const graph = SelfGraph.connect(connectSettings(cmd));
   try {
-    const result = await call(graph);
-    await writeOut(`${result instanceof Text ? result.text : dumps(result)}\n`);
+    const started = performance.now();
+    await printResult(cmd, await call(graph), started);
   } finally {
     await graph.close();
   }
+}
+
+/**
+ * Drop the active namespace, or count what it holds with --dry-run, asking for its name on a terminal.
+ *
+ * @param graph (SelfGraph): the open graph.
+ * @param opts ({ yes?: true; dryRun?: true; confirm?: string }): the command's options.
+ * @return (Promise<DropNamespaceResult>): the namespace and what was deleted, or would be.
+ */
+async function dropNamespace(
+  graph: SelfGraph,
+  opts: { yes?: true; dryRun?: true; confirm?: string },
+): Promise<DropNamespaceResult> {
+  const dryRun = opts.dryRun ?? false;
+  let confirm = opts.confirm ?? null;
+  if (!dryRun && !opts.yes) {
+    throw new ValidationError("drop-namespace needs --yes to drop the namespace, or --dry-run to count what it holds", {
+      field: "yes",
+    });
+  }
+  if (!dryRun && confirm === null && process.stdin.isTTY) {
+    const prompt = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+      confirm = (await prompt.question(`type the namespace name to drop ${pyRepr(graph.namespace)}: `)).trim();
+    } catch {
+      confirm = "";
+    } finally {
+      prompt.close();
+    }
+  }
+  return graph.dropNamespace({ dry_run: dryRun, confirm });
 }
 
 /**
@@ -673,6 +769,16 @@ function isSqlite(path: string): boolean {
   }
 }
 
+/** Run one call on a namespace of a store through a graph closed after it, leaving the store open. */
+async function inNamespace<T>(store: GraphStore, namespace: string, call: (g: SelfGraph) => Promise<T>): Promise<T> {
+  const g = new SelfGraph(store, { namespace });
+  try {
+    return await call(g);
+  } finally {
+    await g.close();
+  }
+}
+
 /**
  * Copy every namespace of one store, history included, into another that holds none, through snapshots.
  *
@@ -680,6 +786,8 @@ function isSqlite(path: string): boolean {
  * @param target (GraphStore): the store to write; the namespaces this call wrote are dropped when it fails or SIGINT stops it.
  * @param to (string): the target's path or URI, for the error when it already holds data.
  * @param hint (string): how to proceed when the target already holds data.
+ * @param only (string | undefined): the one namespace to copy, else every one.
+ * @param shared (boolean): refuse only the copied namespaces the target holds, not every one it holds.
  * @return (Promise<Record<string, unknown>[]>): the nodes and edges written per namespace.
  */
 async function copyGraph(
@@ -687,6 +795,8 @@ async function copyGraph(
   target: GraphStore,
   to: string,
   hint: string,
+  only?: string,
+  shared = false,
 ): Promise<Record<string, unknown>[]> {
   const reader = new SelfGraph(source);
   const writer = new SelfGraph(target);
@@ -698,12 +808,24 @@ async function copyGraph(
   const written: string[] = [];
   try {
     await reader.initialize();
-    const names = (await reader.namespaces()).map((info) => info.namespace);
-    const deleted = [...(await source.countNodesByNs(L_TOMBSTONE)).keys()].filter((ns) => !names.includes(ns));
+    let names = (await reader.namespaces()).map((info) => info.namespace);
+    let deleted = [...(await source.countNodesByNs(L_TOMBSTONE)).keys()].filter((ns) => !names.includes(ns));
+    if (only !== undefined) {
+      if (!names.includes(only) && !deleted.includes(only)) {
+        const listed = names.map((ns) => pyRepr(ns)).join(", ") || "none";
+        throw new ValidationError(`the graph to migrate has no namespace ${pyRepr(only)}; it holds ${listed}`, {
+          field: "namespace",
+        });
+      }
+      names = names.filter((ns) => ns === only);
+      deleted = deleted.filter((ns) => ns === only);
+    }
     for (const ns of deleted.sort(comparePy)) {
       process.stderr.write(`note: namespace ${pyRepr(ns)} holds only deletion records, so migrate skips it\n`);
     }
-    const held = new Set((await writer.namespaces()).map((info) => info.namespace));
+    const held = new Set(
+      (await writer.namespaces()).map((info) => info.namespace).filter((ns) => !shared || names.includes(ns)),
+    );
     for (const ns of names) if (await holdsRows(target, ns)) held.add(ns);
     if (held.size) {
       const listed = [...held]
@@ -715,16 +837,16 @@ async function copyGraph(
       });
     }
     const undo = async () => {
-      for (const ns of written) await new SelfGraph(target, { namespace: ns }).dropNamespace().catch(() => {});
+      for (const ns of written) await inNamespace(target, ns, (g) => g.dropNamespace()).catch(() => {});
     };
     const copied: Record<string, unknown>[] = [];
     process.on("SIGINT", stop);
     try {
       for (const ns of names) {
         if (signal) break;
-        const rows = await new SelfGraph(source, { namespace: ns }).exportSnapshot();
+        const rows = await inNamespace(source, ns, (g) => g.exportSnapshot());
         written.push(ns);
-        copied.push({ namespace: ns, ...(await new SelfGraph(target, { namespace: ns }).importSnapshot(rows)) });
+        copied.push({ namespace: ns, ...(await inNamespace(target, ns, (g) => g.importSnapshot(rows))) });
       }
     } catch (exc) {
       process.off("SIGINT", stop);
@@ -751,6 +873,8 @@ async function copyGraph(
  * @param to (string | undefined): a new or empty SQLite file to copy into instead of this project's HydraDB node, or the LadybugDB file with toStore ladybug (default this project's).
  * @param start (boolean): start the project's node with graph-node or Docker when none runs.
  * @param toStore (string | undefined): ladybug to copy into a LadybugDB file, else undefined.
+ * @param into (GraphSettings | undefined): the store settings to copy into instead, its namespaces kept apart from the target's others; no migrated marker is written.
+ * @param only (string | undefined): with into, the one namespace to copy, else every one.
  * @return (Promise<Record<string, unknown>>): the source path, the target path or URI, and the nodes and edges written per namespace.
  */
 async function migrateGraph(
@@ -758,7 +882,16 @@ async function migrateGraph(
   to: string | undefined,
   start: boolean,
   toStore?: string,
+  into?: GraphSettings,
+  only?: string,
 ): Promise<Record<string, unknown>> {
+  if (into && (to !== undefined || toStore !== undefined)) {
+    const flag = to !== undefined ? "--to" : "--to-store";
+    throw new ValidationError(
+      `cannot pass both --store and ${flag} to migrate; --store copies into the store it names and ${flag} into a file, so drop one`,
+      { field: "store" },
+    );
+  }
   const sqlite = defaultStorePath("sqlite");
   const source = databasePath(from || (existsSync(sqlite) ? sqlite : kuzuFile()));
   if (!existsSync(source)) {
@@ -766,7 +899,27 @@ async function migrateGraph(
       field: "from",
     });
   }
+  const settings = into && checkSettings({ ...into, namespace: only || into.namespace });
+  const kind = settings ? storeKind(settings) : "";
+  const file =
+    settings && FILE_STORES.includes(kind)
+      ? databasePath(settings.uri || (kind === "kuzu" ? kuzuFile() : defaultStorePath(kind)))
+      : "";
+  if (file && existsSync(file) && realpathSync(file) === realpathSync(source)) {
+    throw new ValidationError(
+      `cannot migrate ${pyRepr(source)} into itself; pass --uri with another store, or --from with the file to copy`,
+      { field: "uri" },
+    );
+  }
   const reader = isSqlite(source) ? new SQLiteStore(source) : new KuzuStore(source);
+  if (settings) {
+    const store = buildStore(settings);
+    const uri =
+      file || (settings.uri ? maskUri(settings.uri) : `bolt://127.0.0.1:${(store as LocalHydraDBStore).port}`);
+    const hint =
+      "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, or copy into another store";
+    return { from: source, to: uri, namespaces: await copyGraph(reader, store, uri, hint, only, true) };
+  }
   const ladybug = toStore === "ladybug";
   const open = (path: string): GraphStore => (ladybug ? new LadybugStore(path) : new SQLiteStore(path));
   const sidecars = ladybug ? ["", ".wal"] : ["", "-wal", "-shm"];
@@ -840,7 +993,8 @@ type SyncFlags = {
   glob: string[];
   removeMissing?: true;
   force?: true;
-  watch?: number | true;
+  watch?: true;
+  watchInterval?: number;
   fullResult?: true;
   resolver?: string;
   contradiction?: string;
@@ -856,10 +1010,23 @@ type SyncFlags = {
 const secondsArg = (value: string) => {
   const n = Number(value);
   if (value.trim() === "" || !(n > 0) || !Number.isFinite(n)) {
-    throw new ValidationError(`--watch expects a positive number of seconds, got ${pyRepr(value)}`, { field: "watch" });
+    throw new ValidationError(`--watch-interval expects a positive number of seconds, got ${pyRepr(value)}`, {
+      field: "watch_interval",
+    });
   }
   return n;
 };
+
+/**
+ * Refuse --watch-interval without --watch.
+ *
+ * @param o (SyncFlags | CodeFlags): the sync or code index command's flags.
+ */
+function checkWatch(o: { watch?: true; watchInterval?: number }): void {
+  if (o.watchInterval !== undefined && o.watch === undefined) {
+    throw new ValidationError("--watch-interval needs --watch", { field: "watch_interval" });
+  }
+}
 
 /**
  * Sync the changed files of a folder, leaving the others as they are, and print each warning on stderr.
@@ -907,12 +1074,12 @@ function changedLine(status: string, name: string, diff: SourceDiff | null): str
  *
  * @param graph (SelfGraph): the open graph.
  * @param folder (string): the synced folder.
- * @param o (SyncFlags): the sync command's flags; watch holds the seconds between polls, or true for 2.
+ * @param o (SyncFlags): the sync command's flags; watchInterval holds the seconds between polls, or undefined for 2.
  * @return (AsyncGenerator<string>): one line per source each sync added, updated, removed, or failed.
  */
 export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlags): AsyncGenerator<string> {
   const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
-  const seconds = o.watch === true || o.watch === undefined ? 2 : o.watch;
+  const seconds = o.watchInterval ?? 2;
   let seen: Map<string, string> | null = null;
   for (;;) {
     const scan = scanFolder(folder, globs);
@@ -953,6 +1120,7 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
     isDirectory = statSync(directory).isDirectory();
   } catch {}
   if (!isDirectory) throw new ValidationError(`${pyRepr(directory)} is not a directory`, { field: "directory" });
+  checkWatch(o);
   if (o.watch === undefined) {
     const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
     return emit(cmd, async (g) => {
@@ -975,7 +1143,8 @@ type CodeFlags = {
   language: string[];
   ignore: string[];
   keepMissing?: true;
-  watch?: number | true;
+  watch?: true;
+  watchInterval?: number;
 } & Record<string, unknown>;
 
 /**
@@ -1038,11 +1207,11 @@ export function codeStamps(roots: string[], patterns: string[]): Map<string, str
  *
  * @param graph (SelfGraph): the open graph.
  * @param directories (string[]): the roots.
- * @param o (CodeFlags): the command's flags; watch holds the seconds between polls, or true for 2.
+ * @param o (CodeFlags): the command's flags; watchInterval holds the seconds between polls, or undefined for 2.
  * @return (AsyncGenerator<string>): one line per file each run added, updated, or removed.
  */
 export async function* watchCode(graph: SelfGraph, directories: string[], o: CodeFlags): AsyncGenerator<string> {
-  const seconds = o.watch === true || o.watch === undefined ? 2 : o.watch;
+  const seconds = o.watchInterval ?? 2;
   let seen: Map<string, string> | null = null;
   for (;;) {
     const found = codeStamps(directories, o.ignore);
@@ -1064,6 +1233,7 @@ export async function* watchCode(graph: SelfGraph, directories: string[], o: Cod
  * @param o (CodeFlags): the command's flags.
  */
 async function codeCommand(cmd: { optsWithGlobals(): GlobalOptions }, directories: string[], o: CodeFlags) {
+  checkWatch(o);
   if (o.watch !== undefined && directories.some((root) => remoteName(root) !== null)) {
     throw new ValidationError("watch requires local code roots", { field: "watch" });
   }
@@ -1086,6 +1256,26 @@ function paging<A extends unknown[], O extends OptionValues, G extends OptionVal
       DEFAULT_PAGE_LIMIT,
     );
 }
+
+/**
+ * Add the --as-of and --known-at flags of a point read.
+ *
+ * @param cmd (Command): the get command.
+ * @return (Command): the command with the flags.
+ */
+function pointInTime<A extends unknown[], O extends OptionValues, G extends OptionValues>(cmd: Command<A, O, G>) {
+  return cmd
+    .option("--as-of <iso>", `read it as of this time (${ISO})`, timeArg("as_of"))
+    .option("--known-at <iso>", `read only what the graph held at this time (${ISO})`, timeArg("known_at"));
+}
+
+/**
+ * The as_of and known_at options of a point read, from the flags pointInTime added.
+ *
+ * @param o ({ asOf?: string; knownAt?: string }): the parsed flags.
+ * @return (GetOptions): the read options.
+ */
+const at = (o: { asOf?: string; knownAt?: string }): GetOptions => ({ as_of: o.asOf, known_at: o.knownAt });
 
 const callResolver = () =>
   new Option("--resolver <mode>", "entity resolution for this insert (default: the global --resolver)")
@@ -1115,10 +1305,9 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
         }),
       ),
     );
-  ent
-    .command("get <id>")
-    .description("print one entity")
-    .action((id, _o, cmd) => emit(cmd, (g) => g.entities.get(id).then(found(g, "Entity", id))));
+  pointInTime(ent.command("get <id>").description("print one entity")).action((id, o, cmd) =>
+    emit(cmd, (g) => g.entities.get(id, at(o)).then(found(g, "Entity", id))),
+  );
   paging(
     ent
       .command("list")
@@ -1204,7 +1393,7 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
 function relationCommands(program: Command<[], GlobalOptions>): void {
   const rel = program
     .command("relation")
-    .description("create/get/list/versions/evidence/update/certify/delete relations");
+    .description("create/get/list/versions/evidence/update/correct/certify/delete relations");
   rel
     .command("create <FROM> <TYPE> <TO>")
     .description("create a relation; fail if its current id exists, except a retired relation is reasserted")
@@ -1224,16 +1413,13 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
         }),
       ),
     );
-  rel
-    .command("get <id>")
-    .description("print the current version of a relation")
-    .action((id, _o, cmd) =>
-      emit(cmd, (g) =>
-        currentRelation(g, id, "use relation versions or relation list --include-invalidated").then(
-          found(g, "Relation", id),
-        ),
+  pointInTime(rel.command("get <id>").description("print the current version of a relation")).action((id, o, cmd) =>
+    emit(cmd, (g) =>
+      currentRelation(g, id, "use relation versions or relation list --include-invalidated", at(o)).then(
+        found(g, "Relation", id),
       ),
-    );
+    ),
+  );
   paging(
     rel
       .command("list")
@@ -1291,6 +1477,14 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
       ),
     );
   rel
+    .command("correct <id>")
+    .description("fix when a relation version took effect, in place, instead of adding one")
+    .requiredOption("--event-time <iso>", `when the version really took effect (${ISO})`, timeArg("event_time"))
+    .option("--revision <n>", "the revision to correct (default: the current one)", intArg("--revision"))
+    .action((id, o, cmd) =>
+      emit(cmd, (g) => g.relations.correct(id, { event_time: o.eventTime, revision: o.revision ?? null })),
+    );
+  rel
     .command("certify <id>")
     .description("mark a current relation as verified, so nothing retires it automatically")
     .requiredOption("--by <name>", "who verified it")
@@ -1333,10 +1527,9 @@ function preferenceCommands(program: Command<[], GlobalOptions>): void {
         }),
       ),
     );
-  pref
-    .command("get <id>")
-    .description("print the current version of a preference")
-    .action((id, _o, cmd) => emit(cmd, (g) => g.preferences.get(id).then(found(g, "Preference", id))));
+  pointInTime(pref.command("get <id>").description("print the current version of a preference")).action((id, o, cmd) =>
+    emit(cmd, (g) => g.preferences.get(id, at(o)).then(found(g, "Preference", id))),
+  );
   paging(
     pref
       .command("list [subject]")
@@ -1413,10 +1606,9 @@ function decisionCommands(program: Command<[], GlobalOptions>): void {
         }),
       ),
     );
-  dec
-    .command("get <id>")
-    .description("print one decision trace")
-    .action((id, _o, cmd) => emit(cmd, (g) => g.decisions.get(id).then(found(g, "DecisionTrace", id))));
+  pointInTime(dec.command("get <id>").description("print one decision trace")).action((id, o, cmd) =>
+    emit(cmd, (g) => g.decisions.get(id, at(o)).then(found(g, "DecisionTrace", id))),
+  );
   paging(
     dec
       .command("list")
@@ -1699,6 +1891,23 @@ export function buildParser(): Command<[], GlobalOptions> {
       "mask private blocks and secrets in inserted text before it is stored or sent to the LLM: true (default), false, or a JSON list of extra regular expressions",
     )
     .option("--start-local", "start this project's local HydraDB node when none runs (default $SELFGRAPH_START_LOCAL)")
+    .addOption(
+      new Option("--output <mode>", "auto: text on a terminal, else JSON (default $SELFGRAPH_OUTPUT, else auto)")
+        .choices(OUTPUTS)
+        .argParser(choiceArg("--output", OUTPUTS)),
+    )
+    .addOption(
+      new Option("--color <when>", "color text and errors (default auto, honouring NO_COLOR, FORCE_COLOR)")
+        .choices(COLORS)
+        .argParser(choiceArg("--color", COLORS)),
+    )
+    .option("-q, --quiet", "print only ids, or nothing, on success; keep errors")
+    .option(
+      "-v, --verbose",
+      "add warnings, tiers, and timings to text; -vv adds debug logs",
+      (_v: string, n: number) => n + 1,
+      0,
+    )
     .hook("preAction", (_program, action) => {
       const misspelt = misspeltEnv(settingsOf(action).llm_api_key_env);
       if (action.name() === "drop-namespace" && misspelt.length > 0) {
@@ -1710,6 +1919,9 @@ export function buildParser(): Command<[], GlobalOptions> {
       }
       for (const [name, meant] of misspelt) process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
       if (action.name() !== "migrate") checkedSettings.set(action, checkSettings(settingsOf(action)));
+      const o: GlobalOptions = action.optsWithGlobals();
+      outputMode(o.output, process.env.SELFGRAPH_OUTPUT, process.stdout.isTTY === true);
+      if (o.quiet) setLogger(null);
     });
 
   program
@@ -1725,7 +1937,7 @@ export function buildParser(): Command<[], GlobalOptions> {
   program
     .command("version")
     .description("print the installed version")
-    .action(() => writeOut(`${dumps({ selfgraph: version })}\n`));
+    .action((_o, cmd) => printResult(cmd, { selfgraph: version }, performance.now()));
   program
     .command("mcp")
     .description("run the MCP server over stdio or streamable HTTP; it honours the global options listed below")
@@ -1739,6 +1951,12 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option(
       "--token <token>",
       "bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on stderr)",
+    )
+    .option(
+      "--allowed-host <host>",
+      "on a loopback host, also accept this Host or Origin name, such as a reverse proxy's public name " +
+        "(repeatable; default $SELFGRAPH_MCP_ALLOWED_HOSTS, comma-separated)",
+      collect,
     )
     .option(
       "--read-only",
@@ -1771,9 +1989,18 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .configureHelp({ showGlobalOptions: true })
     .action(
-      async (o: { transport?: string; host?: string; port?: string; token?: string } & MaintenanceOptions, cmd) => {
+      async (
+        o: {
+          transport?: string;
+          host?: string;
+          port?: string;
+          token?: string;
+          allowedHost?: string[];
+        } & MaintenanceOptions,
+        cmd,
+      ) => {
         if (o.transport !== "http") return runStdio(connectSettings(cmd), o);
-        const server = await runHttp(connectSettings(cmd), o);
+        const server = await runHttp(connectSettings(cmd), { ...o, allowedHosts: o.allowedHost });
         const signal = await interrupted();
         await server.close();
         process.kill(process.pid, signal);
@@ -1801,13 +2028,13 @@ export function buildParser(): Command<[], GlobalOptions> {
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
       const settings = connectSettings(cmd);
-      const { tools: _, ...given } = givenSettings(cmd, settings);
+      const { tools: _, read_only: __, ...given } = givenSettings(cmd, settings);
       const changes = planInstall(agents, {
         user: o.global === true,
         remove: o.remove === true,
         command: SERVER_COMMAND,
         args: SERVER_ARGS,
-        settings: given,
+        settings: { ...envStore(given, settings), ...given },
         cwd: process.cwd(),
         home: homedir(),
         tools: o.tools === undefined ? null : settings.tools,
@@ -1824,20 +2051,23 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("configure LLM extraction")
     .command("enable <model> [AGENT...]")
     .description("install the LLM extra and merge settings into existing agent entries")
-    .option("--api-key-env <name>", "environment variable holding the key", "SELFGRAPH_LLM_KEY")
+    .option(
+      "--api-key-env <name>",
+      "environment variable holding the key (default: the provider's own, such as OPENAI_API_KEY)",
+    )
     .option("--global", "write the user-level config")
     .option("--dry-run", "print what would change and write nothing")
     .action(async (model, agents: string[], o, cmd) => {
       const separator = model.indexOf("/");
       if (separator < 1 || separator === model.length - 1)
         throw new ValidationError("model must be provider/model", { field: "model" });
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(o.apiKeyEnv))
+      if (o.apiKeyEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(o.apiKeyEnv))
         throw new ValidationError("api_key_env must be an environment variable name", { field: "api_key_env" });
       const settings = {
         ...givenSettings(cmd),
         llm_provider: model.slice(0, separator),
         llm_model: model.slice(separator + 1),
-        llm_api_key_env: o.apiKeyEnv,
+        ...(o.apiKeyEnv === undefined ? {} : { llm_api_key_env: o.apiKeyEnv }),
       };
       const changes = planInstall(agents, {
         user: o.global === true,
@@ -1890,7 +2120,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("draft a schema from table metadata JSON, or '-' for stdin")
     .action((path, _o, cmd) => {
       connectSettings(cmd);
-      return writeOut(`${dumps(fromTables(readJson(path) as object[]))}\n`);
+      return printResult(cmd, fromTables(readJson(path) as object[]), performance.now());
     });
   schema
     .command("import <path>")
@@ -1968,12 +2198,14 @@ export function buildParser(): Command<[], GlobalOptions> {
   program
     .command("drop-namespace")
     .description("delete everything the active namespace stores, history, tombstones, and schema included")
-    .requiredOption("--yes", "confirm the drop, which cannot be undone")
-    .action((_o, cmd) => emit(cmd, async (g) => ({ namespace: g.namespace, ...(await g.dropNamespace()) })));
+    .option("--yes", "confirm the drop, which cannot be undone")
+    .option("--dry-run", "count what the drop would delete and write nothing")
+    .option("--confirm <NAME>", "the namespace name, which must match the active one (asked on a terminal)")
+    .action((o, cmd) => emit(cmd, (g) => dropNamespace(g, o)));
   program
     .command("migrate")
     .description(
-      "copy every namespace of a Kuzu or SQLite graph file, history included, into this project's HydraDB node; ignores the store settings",
+      "copy every namespace of a Kuzu or SQLite graph file, history included, into the store --store names (only --namespace when given), else this project's HydraDB node",
     )
     .option(
       "--from <path>",
@@ -1992,8 +2224,12 @@ export function buildParser(): Command<[], GlobalOptions> {
         .argParser(choiceArg("--to-store", MIGRATE_STORES)),
     )
     .action(async (o, cmd) => {
-      const start = switchSetting(settingsOf(cmd).start_local, "start_local");
-      await writeOut(`${dumps(await migrateGraph(o.from, o.to, start, o.toStore))}\n`);
+      const started = performance.now();
+      const settings = settingsOf(cmd);
+      const start = switchSetting(settings.start_local, "start_local");
+      const only = cmd.optsWithGlobals().namespace || process.env.SELFGRAPH_NAMESPACE;
+      const into = settings.store ? settings : undefined;
+      await printResult(cmd, await migrateGraph(o.from, o.to, start, o.toStore, into, only), started);
     });
   program
     .command("check-answerable <question...>")
@@ -2223,9 +2459,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("check an answer's [n] citations against retrieve --numbered evidence; exits 1 when not ok")
     .argument("<ANSWER_FILE>", "the answer text file, or - for stdin")
     .requiredOption("--evidence <file>", "the JSON that retrieve --numbered printed")
-    .action((file, o) => {
+    .action((file, o, cmd) => {
+      const started = performance.now();
       const report = checkCitations(readText(file), readJson(o.evidence));
-      return writeOut(`${dumps(checked(report, report.ok))}\n`);
+      return printResult(cmd, checked(report, report.ok), started);
     });
   program
     .command("search <query...>")
@@ -2273,7 +2510,8 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("list the entities within --depth hops of an entity, nearest first")
     .option("--depth <n>", `hops to walk, 1 to ${MAX_DEPTH}`, intArg("--depth"), NEIGHBORS_DEFAULTS.depth)
     .addOption(directionOption())
-    .option("--type <type>", "follow only relations of this type (repeatable)", collect, [])
+    .option("--relation-type <type>", "follow only relations of this type (repeatable)", collect, [])
+    .option("--type <type>", "deprecated alias of --relation-type", collect, [])
     .option("--as-of <iso>", `walk the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
@@ -2288,7 +2526,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           await g.neighbors(id, {
             depth: o.depth,
             direction: o.direction,
-            types: listOrNull(o.type),
+            types: relationTypes(o, "neighbors"),
             limit: o.limit,
             as_of: o.asOf,
             known_at: o.knownAt,
@@ -2306,7 +2544,8 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("find one shortest path between two entities")
     .option("--max-depth <n>", `most hops, 1 to ${MAX_DEPTH}`, intArg("--max-depth"), PATH_DEFAULTS.max_depth)
     .addOption(directionOption())
-    .option("--type <type>", "follow only relations of this type (repeatable)", collect, [])
+    .option("--relation-type <type>", "follow only relations of this type (repeatable)", collect, [])
+    .option("--type <type>", "deprecated alias of --relation-type", collect, [])
     .option("--as-of <iso>", `walk the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .addOption(formatOption())
@@ -2316,7 +2555,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           await g.findPath(fromId, toId, {
             max_depth: o.maxDepth,
             direction: o.direction,
-            types: listOrNull(o.type),
+            types: relationTypes(o, "path"),
             as_of: o.asOf,
             known_at: o.knownAt,
           }),
@@ -2342,6 +2581,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .option("--replace-source", "the text replaces --source-id's earlier versions: retire relations only they stated")
     .option("--facts <path>", "a facts JSON file to store with the text instead of extracting, or '-' for stdin")
+    .option(
+      "--force",
+      "extract the text again, even when --source-id already holds it with the same event time, metadata, and extraction settings",
+    )
     .addOption(chunkingOption())
     .addOption(callResolver())
     .addOption(contradictionOption())
@@ -2357,6 +2600,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             replace_source: o.replaceSource === true,
             chunking: o.chunking,
             facts: o.facts === undefined ? undefined : (readJson(o.facts, "facts") as FactsInput),
+            force: o.force === true,
           })
           .then(inserted),
       ),
@@ -2404,11 +2648,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       "retire the sources of files gone since an earlier sync of DIRECTORY, whatever --glob matches: relations only they stated are invalidated",
     )
     .option("--force", "extract every file again, even when its text and extraction settings are unchanged")
-    .option(
-      "--watch [SECONDS]",
-      "keep polling DIRECTORY every SECONDS (default 2) and sync what changed, until interrupted",
-      secondsArg,
-    )
+    .option("--watch", "keep polling DIRECTORY and sync what changed, until interrupted")
+    .option("--watch-interval <SECONDS>", "seconds between --watch polls (default 2)", secondsArg)
     .option(
       "--full-result",
       "print each insert result in full instead of the first 50 ids of each list and their counts",
@@ -2436,11 +2677,8 @@ export function buildParser(): Command<[], GlobalOptions> {
     code.option(`${flag} <N>`, `${key} limit (default ${value})`, intArg(flag));
   }
   code
-    .option(
-      "--watch [SECONDS]",
-      "keep polling the directories every SECONDS (default 2) and index again when a file changes",
-      secondsArg,
-    )
+    .option("--watch", "keep polling the directories and index again when a file changes, until interrupted")
+    .option("--watch-interval <SECONDS>", "seconds between --watch polls (default 2)", secondsArg)
     .action((directories: string[], o: CodeFlags, cmd) => codeCommand(cmd, directories, o));
   codeGroup
     .command("impact [id]")
@@ -2449,7 +2687,8 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--since <REF>", "start from the declarations changed since REF: --diff REF...HEAD")
     .option("--out", "follow what it reaches instead of what reaches it")
     .option("--depth <n>", "most hops (default: until nothing new is reached)", intArg("--depth"))
-    .option("--type <type>", "follow this relation type instead (repeatable)", collect, [])
+    .option("--relation-type <type>", "follow this relation type instead (repeatable)", collect, [])
+    .option("--type <type>", "deprecated alias of --relation-type", collect, [])
     .option("--limit <n>", "most entities to return", intArg("--limit"), IMPACT_DEFAULTS.limit)
     .option("--as-of <iso>", `walk the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
@@ -2463,7 +2702,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         }
         const options: CodeImpactOptions = {
           direction: o.out === true ? "out" : "in",
-          types: listOrNull(o.type),
+          types: relationTypes(o, "code impact"),
           max_depth: o.depth ?? null,
           limit: o.limit,
           as_of: o.asOf,
@@ -2511,11 +2750,13 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--commits", "also record the roots' commits with code commits")
     .configureHelp({ showGlobalOptions: true })
     .action(async (directories: string[], o, cmd) => {
+      const settings = connectSettings(cmd);
+      const given = givenSettings(cmd, settings);
       const changes = planHooks(directories, {
         remove: o.remove === true,
         commits: o.commits === true,
         command: hookCommand(process.argv[1] ?? ""),
-        settings: givenSettings(cmd),
+        settings: { ...envStore(given, settings), ...given },
       });
       const lines = applyHooks(changes);
       if (lines.length) await writeOut(`${lines.join("\n")}\n`);
@@ -2533,11 +2774,12 @@ export function buildParser(): Command<[], GlobalOptions> {
  *
  * @param exc (SelfGraphError): the error.
  * @param command (string): the command that failed, such as "selfgraph relation certify".
+ * @param color (boolean): color the first line.
  * @return (string): the lines.
  */
-function errorText(exc: SelfGraphError, command: string): string {
+function errorText(exc: SelfGraphError, command: string, color = false): string {
   return [
-    `error[${exc.code}]: ${surfaceHint(exc.message).trimEnd()}`,
+    `${paint(`error[${exc.code}]`, "error", color)}: ${surfaceHint(exc.message).trimEnd()}`,
     `command: ${command}`,
     ...(exc.field === undefined ? [] : [`field: ${exc.field}`]),
     `hint: ${exc.hint}`,
@@ -2824,14 +3066,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (exc instanceof CommanderError) {
       return exc.code === "commander.helpDisplayed" || exc.code === "commander.version" || exc.exitCode === 0 ? 0 : 2;
     }
+    const color = colorOn(program.opts().color, process.env, process.stderr.isTTY === true);
     if (exc instanceof SelfGraphError) {
-      process.stderr.write(`${errorText(exc, words.join(" "))}\n`);
+      process.stderr.write(`${errorText(exc, words.join(" "), color)}\n`);
       return exitCodeFor(exc);
     }
     if ((exc as NodeJS.ErrnoException).code === "EPIPE") return 141;
     const settings = lastSettings ?? settingsFromEnv();
     const coded = internalError(exc, settings.uri, settings.llm_base_url);
-    process.stderr.write(`${errorText(coded, words.join(" "))}\n`);
+    process.stderr.write(`${errorText(coded, words.join(" "), color)}\n`);
     return 1;
   } finally {
     setLogger(previous);

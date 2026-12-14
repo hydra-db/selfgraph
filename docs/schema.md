@@ -16,13 +16,26 @@ schema when it first touches the store, so every client on the namespace, such
 as the MCP server next to an SDK app, applies the same aliases and `max_count`
 rules. A graph opened with a schema that differs from the stored one logs a
 warning, uses the schema it was given, and replaces the stored one on its next
-write. Reads store nothing. `graph.schema` reports the stored schema once the
+write, unless the stored one has a higher `version` (see
+[Schema versions](#schema-versions)). Reads store nothing. `graph.schema` reports the stored schema once the
 graph has touched the store, which `initialize()` and `async with` do.
 
 The schema defines types; stored items only name them. `EntityType` and
 `RelationType` are schema definitions, while `Entity.type` and `Relation.type`
 are the plain type names on stored items, such as `"Person"` or `"WORKS_AT"`.
 Without a schema, any name is accepted.
+
+### Schema versions
+
+`version` is optional. When the schema passed and the stored one both have a
+`version` made of dot-separated digits, such as `"2"` or `"1.4.0"`, they are
+compared part by part as numbers, with a missing part counting as zero. A write
+from a graph whose schema has a lower version than the stored one raises
+`ValidationError` with code [`schema_outdated`](errors.md#schema_outdated) and
+writes nothing, so a process still running an older schema cannot roll the
+namespace back. Opening such a graph logs a warning that names both versions
+and says its writes fail with `schema_outdated`. Any other `version`, or none, is not compared, and the schema
+passed replaces the stored one as above.
 
 ## Generating typed models
 
@@ -90,10 +103,11 @@ insert. The [naming glossary](naming.md) lists the keys for each surface.
 
 **Properties.** Property types are `string`, `integer`, `float`, `boolean`,
 `datetime`, or `json`. A `datetime` is ISO 8601 text, parsed like the CLI time
-flags but without the relative form.
+flags but without the relative form, so `2021` and `2021-03` are valid too.
 
 **Parents.** An entity type may name a `parent`. A child inherits its parent's
-properties, including required ones. Endpoint checks follow the parent chain, so
+properties, including required ones. A child may declare an inherited property
+again, for example to make it required, but only with the same `type`. Endpoint checks follow the parent chain, so
 a `Manager` satisfies an endpoint that wants a `Person`.
 
 **Type aliases.** A type alias is rewritten to the schema name before the ID
@@ -105,6 +119,9 @@ is derived. This applies on insert and in `entities.create` and
   `WORKS_AT`.
 - References in the same insert may use `org:acme` or `company:acme`. An
   explicit ID using a type alias is rewritten the same way. See [IDs](resources.md#ids).
+- Later calls find it by either ID too: `entities.get("org:acme")`,
+  `relations.create`, and insert references read `company:acme`, unless the
+  graph holds an entity stored as `org:acme`, such as one written before the alias.
 - Entity types match names and aliases ignoring case, and an exact match wins, so
   `person` becomes `Person`. Relation types match after UPPER_SNAKE
   normalization.
@@ -139,11 +156,14 @@ first problem by its path:
 | Problem | Message |
 |---------|---------|
 | Two entity types with the same name, ignoring case | `entities[1].name: duplicate entity type 'Person'` |
+| An entity or relation type alias that is blank | `entities[0].aliases[0]: must be a non-empty string, got ''` |
 | An entity type alias that is another type's name or alias, ignoring case | `entities[1].aliases[0]: 'Person' is already a name or alias of entity type 'Person'` |
 | An entity type synonym that is another type's name, alias, or synonym, ignoring case | `entities[1].synonyms[0]: 'Law' is already a name, alias, or synonym of entity type 'Statute'` |
 | A relation type alias that names another relation after normalization | `relations[1].aliases[0]: 'works at' is already a name or alias of relation type 'WORKS_AT'` |
 | A `parent` that is no entity type name or alias | `entities[1].parent: unknown type 'X'` |
 | A `parent` chain that loops back | `entities[0].parent: parent cycle 'A' -> 'B' -> 'A'` |
+| Two properties with the same name on one entity or relation type | `entities[0].properties[1].name: duplicate property 'age'` |
+| A property declared with another type than its parent type gives it | `entities[1].properties[0].type: property 'age' is 'string' in parent type 'Person', got 'integer'` |
 | An endpoint type that is no entity type name or alias, in a schema with entities | `relations[0].to.types[1]: unknown type 'B'` |
 | Two relation types equal after normalization | `relations[1].type: duplicate relation type 'works at'` |
 | `max_count` below 1 | `relations[0].from.max_count: must be >= 1` |
@@ -443,7 +463,7 @@ common = await graph.suggest_schema(min_count=3)      # { min_count: 3 }
 - **Entity types.** Every stored type, with each property that holds a non-null
   value. Types that differ only in letter case are one type, named by the
   spelling most entities use. Placeholders are left out.
-- **Property types.** `boolean`, `integer`, `float`, `datetime` (ISO 8601 text),
+- **Property types.** `boolean`, `integer`, `float`, `datetime` (ISO 8601 text with a full date),
   `string`, or `json` (lists and objects). Integers mixed with floats give
   `float`, dates mixed with other text give `string`, and any other mix gives
   `json`, so every stored value checks against the suggestion. A property is

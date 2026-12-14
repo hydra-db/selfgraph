@@ -123,6 +123,7 @@ export interface LanguageSpec {
   declarations?: Record<string, DeclarationSpec>;
   elixir?: { call: string; modules: string[]; functions: string[] };
   calls?: Record<string, CallSpec | null>;
+  stubs?: { decorator: string; names: string[] };
   imports?: Record<string, ImportRule>;
   require?: RequireSpec;
   relative?: string;

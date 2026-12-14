@@ -3,13 +3,27 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from ._serde import _dumps, json_iso
+from ._serde import _dumps, aware
 from ._unicode import casefold
 from .errors import ValidationError
 from .ids import evidence_id, normalize_rel_type
-from .models import DecisionTrace, Entity, Evidence, Preference, Relation
+from .models import (
+    CertificationInput,
+    DecisionTrace,
+    DecisionTraceInput,
+    Entity,
+    EntityInput,
+    Evidence,
+    EvidenceInput,
+    ExportFacts,
+    Preference,
+    PreferenceInput,
+    Relation,
+    RelationInput,
+)
 
 if TYPE_CHECKING:
     from .schema import Schema
@@ -260,13 +274,22 @@ def _set(**fields: Any) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v is not None and v != [] and v != {}}
 
 
+def _utc(dt: datetime | None) -> datetime | None:
+    """Move a stored time to UTC, so its JSON form ends in Z.
+
+    @param dt (datetime | None): the time.
+    @return (datetime | None): the time in UTC, or None.
+    """
+    return None if dt is None else aware(dt).astimezone(timezone.utc)
+
+
 def facts_document(
     entities: list[Entity],
     relations: list[Relation],
     evidence: Mapping[str, list[Evidence]],
     preferences: list[Preference],
     decisions: list[DecisionTrace],
-) -> dict[str, Any]:
+) -> ExportFacts:
     """Render a graph's current state as facts that insert.facts reads back, each list ordered by id.
 
     Placeholders are left out, so their references need insert.facts with placeholders. Evidence is listed as an
@@ -278,76 +301,79 @@ def facts_document(
     @param evidence (Mapping[str, list[Evidence]]): each target id's evidence records, in stored order.
     @param preferences (list[Preference]): the current preferences.
     @param decisions (list[DecisionTrace]): the decisions.
-    @return (dict[str, Any]): the facts, as JSON-ready data.
+    @return (ExportFacts): the facts, with only the fields each record sets.
     """
     current = {r.id for r in relations}
 
-    def cited(rid: str) -> list[dict[str, Any]]:
+    def cited(rid: str) -> list[EvidenceInput]:
         unique: dict[str, Evidence] = {}
         for ev in evidence.get(rid, []):
             manual = f"{ev.source_id}:manual"
             key = evidence_id(rid, ev.source_id, manual, ev.chunk_id, ev.quote, ev.start_offset, ev.end_offset)
             unique.setdefault(key, ev)
         return [
-            _set(
-                source_id=ev.source_id,
-                chunk_id=ev.chunk_id,
-                quote=ev.quote,
-                start_offset=ev.start_offset,
-                end_offset=ev.end_offset,
-                confidence=ev.confidence,
+            EvidenceInput.model_construct(
+                **_set(
+                    source_id=ev.source_id,
+                    chunk_id=ev.chunk_id,
+                    quote=ev.quote,
+                    start_offset=ev.start_offset,
+                    end_offset=ev.end_offset,
+                    confidence=ev.confidence,
+                )
             )
             for _, ev in sorted(unique.items())
         ]
 
-    return {
-        "entities": [
-            {
-                "id": e.id,
-                "type": e.type,
-                "name": e.name,
+    return ExportFacts.model_construct(
+        entities=[
+            EntityInput.model_construct(
+                id=e.id,
+                type=e.type,
+                name=e.name,
                 **_set(aliases=e.aliases, external_ids=e.external_ids, properties=e.properties),
-            }
+            )
             for e in sorted(entities, key=lambda e: e.id)
             if not e.placeholder
         ],
-        "relations": [
-            {
-                "id": r.id,
-                "from_entity": r.from_entity,
-                "type": r.type,
-                "to_entity": r.to_entity,
+        relations=[
+            RelationInput.model_construct(
+                id=r.id,
+                from_entity=r.from_entity,
+                type=r.type,
+                to_entity=r.to_entity,
                 **_set(
                     properties=r.properties,
-                    event_time=json_iso(r.event_time),
+                    event_time=_utc(r.event_time),
                     evidence=cited(r.id),
                     certifications=[
-                        _set(by=c.by, at=json_iso(c.at), until=json_iso(c.until)) for c in r.certifications
+                        CertificationInput.model_construct(**_set(by=c.by, at=_utc(c.at), until=_utc(c.until)))
+                        for c in r.certifications
                     ],
                 ),
-            }
+            )
             for r in sorted(relations, key=lambda r: r.id)
         ],
-        "preferences": [
-            {
-                "id": p.id,
-                "subject_entity": p.subject_entity,
-                "stance": p.stance,
-                "key": p.key,
-                "value_entity": p.value_entity,
+        preferences=[
+            PreferenceInput.model_construct(
+                id=p.id,
+                subject_entity=p.subject_entity,
+                stance=p.stance,
+                key=p.key,
+                value_entity=p.value_entity,
                 **_set(
                     about_entity=p.about_entity,
                     strength=p.strength,
                     properties=p.properties,
-                    event_time=json_iso(p.event_time),
+                    event_time=_utc(p.event_time),
                 ),
-            }
+            )
             for p in sorted(preferences, key=lambda p: p.id)
         ],
-        "decisions": [
-            {
-                "id": d.id,
-                "title": d.title,
+        decisions=[
+            DecisionTraceInput.model_construct(
+                id=d.id,
+                title=d.title,
                 **_set(
                     steps=[s.relation_id for s in sorted(d.steps, key=lambda s: s.order) if s.relation_id in current],
                     actor_entity=d.actor_entity,
@@ -356,9 +382,9 @@ def facts_document(
                     outcome_entity=d.outcome_entity,
                     alternative_entities=d.alternative_entities,
                 ),
-                "status": d.status,
-                **_set(event_time=json_iso(d.event_time)),
-            }
+                status=d.status,
+                **_set(event_time=_utc(d.event_time)),
+            )
             for d in sorted(decisions, key=lambda d: d.id)
         ],
-    }
+    )

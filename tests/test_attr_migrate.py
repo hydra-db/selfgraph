@@ -1,5 +1,5 @@
 import pytest
-from helpers import cli, fresh_graph, make_store, mcp_session, run
+from helpers import as_read, cli, fresh_graph, make_store, mcp_session, run
 
 from selfgraph import ConflictError, EntityType, Schema, SelfGraph, SyncSelfGraph, ValidationError
 
@@ -46,7 +46,7 @@ def test_migrate_attributes_preserves_values_clashes_scope_and_idempotence():
     ]
     assert run(g.entities.get("other:x")).properties == {"old": value}
     assert run(other.entities.get("person:a")).properties == {"old": value}
-    assert run(g.relations.get(rel.id)) == rel
+    assert run(g.relations.get(rel.id)) == as_read(rel)
     assert run(g.maintenance.migrate_attributes("Missing", "drop", key="old")).entities == 0
 
 

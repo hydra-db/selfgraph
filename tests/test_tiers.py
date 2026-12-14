@@ -14,7 +14,7 @@ from helpers import (
     works_at,
 )
 
-from selfgraph import Schema, StoreError, ValidationError, ids
+from selfgraph import ExtractionError, Schema, StoreError, ValidationError, ids
 from selfgraph.contradiction import _line
 from selfgraph.retrieval import _format_props
 from selfgraph.runtime import build_graph
@@ -140,6 +140,46 @@ def test_llm_tasks_are_applied_by_cli_and_mcp(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("SELFGRAPH_LLM_TASKS", tasks)
     with mcp_session(resolver="llm", llm_tasks=tasks) as server:
         assert run(server.create_entity("Ann", "Person"))["name"] == "Ann"
+
+
+def test_llm_task_models_inherit_the_graph_key_and_base_url_for_the_same_provider(monkeypatch):
+    pytest.importorskip("instructor")
+    litellm = pytest.importorskip("litellm")
+    sent = {}
+
+    async def acompletion(**kwargs):
+        sent[kwargs["model"]] = (kwargs.get("api_key"), kwargs.get("api_base"))
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    g = fresh_graph(
+        llm={"provider": "openai", "model": "gpt-4o-mini", "api_key": "sk-graph", "base_url": "http://127.0.0.1:9/v1"},
+        llm_tasks={
+            "entities": {"model": "openai/small"},
+            "relations": {"model": {"provider": "openai", "model": "big", "api_key": "sk-task"}},
+            "preferences": {"model": "anthropic/claude-x"},
+            "decisions": {"model": {"provider": "OpenAI", "model": "own", "base_url": "http://127.0.0.1:8/v1"}},
+        },
+    )
+    with pytest.raises(ExtractionError):
+        run(g.insert.text("Ada Lovelace met Charles Babbage."))
+    assert sent == {
+        "openai/small": ("sk-graph", "http://127.0.0.1:9/v1"),
+        "openai/big": ("sk-task", "http://127.0.0.1:9/v1"),
+        "anthropic/claude-x": (None, None),
+        "OpenAI/own": ("sk-graph", "http://127.0.0.1:8/v1"),
+    }
+
+
+def test_a_task_model_without_a_provider_is_rejected():
+    pytest.importorskip("instructor")
+    pytest.importorskip("litellm")
+    llm = {"provider": "openai", "model": "gpt-4o-mini", "api_key": "sk-graph"}
+    with pytest.raises(ValidationError) as raised:
+        g = fresh_graph(llm=llm, llm_tasks={"entities": {"model": {"model": "small"}}})
+        run(g.insert.text("Ada met Bob."))
+    assert (raised.value.code, raised.value.field) == ("invalid_argument", "provider")
 
 
 def test_levels_set_every_default_and_reject_unknown_names(monkeypatch):

@@ -7,7 +7,7 @@ extra and pass `--store kuzu`. A HydraDB server of your own takes a URI and cred
 `unsupported_store_version` at connect. For the local server address and token setup, see
 [Run HydraDB locally](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md#run-hydradb-locally).
 Store logic stays separate from SDK logic.
-Every graph closes its store; create a new store for a new graph instance.
+Graphs on one store, one per namespace, share it; the store closes when the last of them closes, and a closed store cannot be reused.
 
 Configure the same store, URI, and namespace on every surface. CLI connection flags
 also read `SELFGRAPH_*` variables. Use `selfgraph init` and `selfgraph readiness`

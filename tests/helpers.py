@@ -26,11 +26,23 @@ def _env(*names, default=None):
     return default
 
 
-TEST_STORE = (
-    (os.environ.get("SELFGRAPH_TEST_STORE") or _env("SELFGRAPH_TEST_STORES", default="neo4j").split(",")[0])
-    .strip()
-    .lower()
-)
+TEST_STORES = ("neo4j", "cypher", "memgraph", "falkordb", "kuzu", "ladybug", "sqlite", "hydradb")
+
+
+def selected_store(environ) -> str:
+    """Return the test store named by SELFGRAPH_TEST_STORE or the first of SELFGRAPH_TEST_STORES, raising on an unknown name.
+
+    @param environ (Mapping[str, str]): the environment to read.
+    @return (str): the store name.
+    """
+    raw = environ.get("SELFGRAPH_TEST_STORE") or (environ.get("SELFGRAPH_TEST_STORES") or "neo4j").split(",")[0]
+    name = raw.strip().lower()
+    if name not in TEST_STORES:
+        raise ValueError(f"unknown test store {name!r}; use one of: {', '.join(TEST_STORES)}")
+    return name
+
+
+TEST_STORE = selected_store(os.environ)
 HYDRADB = TEST_STORE == "hydradb"
 CYPHER = TEST_STORE in ("cypher", "memgraph")
 FALKORDB = TEST_STORE == "falkordb"
@@ -66,6 +78,17 @@ AB_FACTS = {
 }
 
 _LOOP = None
+
+
+def as_read(value):
+    """Clear the outcome a write gives each record, so it compares equal to the same record read back.
+
+    @param value (Any): a record or a list of records.
+    @return (Any): the same with outcome None.
+    """
+    if isinstance(value, list):
+        return [as_read(v) for v in value]
+    return value.model_copy(update={"outcome": None})
 
 
 def run(coro):

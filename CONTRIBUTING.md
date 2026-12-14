@@ -72,6 +72,7 @@ Most review rounds are spent on mechanical misses. Catch them yourself first.
 - Reuse existing helpers; grep for the literal, regex, or Cypher before you write a new function.
 - No dead, defensive, backward-compatibility, legacy-data, or migration code.
 - One-line doxygen docstrings only; give the TypeScript side the same `@return`; no narration comments, em dashes, or BOMs.
+- A result field covered by `scripts/gen_spec.py` needs a `Field(description=...)` in Python; run `python scripts/gen_spec.py` to write the TypeScript JSDoc from it.
 - Change Python and TypeScript together (results, ids, encoding, error text, warning codes, flags, MCP shapes); any change to parsing, validation, error text, or ordering needs a case in both `py_side.py` and `ts_side.ts`.
 - Fix every sibling path: node and edge, single and batch, every store, scalar and nested, explicit and generated ids, API and CLI and MCP.
 - Key by owner and name, not the surface form; scope synonyms and certification to the owner; handle keys with `\0`, `:`, and `"`.

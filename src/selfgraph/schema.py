@@ -31,6 +31,8 @@ __all__ = [
     "require_schema_mode",
     "require_contradiction_mode",
     "require_schema_for_mode",
+    "require_schema_not_older",
+    "outdated_schema",
     "contradiction_caps",
     "validate_against_schema",
     "enforce_schema",
@@ -192,6 +194,42 @@ def _consistency_error(path: tuple[str | int, ...], message: str) -> PydanticVal
     )
 
 
+def _check_property_specs(
+    path: tuple[str | int, ...], specs: list[PropertySpec], inherited: list[PropertySpec], parent: str | None
+) -> None:
+    """Reject a property declared twice on one type, or declared with another type than its parent type gives it.
+
+    @param path (tuple[str | int, ...]): the type's location.
+    @param specs (list[PropertySpec]): the type's own property specs.
+    @param inherited (list[PropertySpec]): the parent type's property specs, own and inherited.
+    @param parent (str | None): the parent type name, or None.
+    """
+    given = {spec.name: spec.type for spec in inherited}
+    seen: set[str] = set()
+    for j, spec in enumerate(specs):
+        if spec.name in seen:
+            raise _consistency_error((*path, "properties", j, "name"), f"duplicate property {spec.name!r}")
+        seen.add(spec.name)
+        expected = given.get(spec.name, spec.type)
+        if expected != spec.type:
+            raise _consistency_error(
+                (*path, "properties", j, "type"),
+                f"property {spec.name!r} is {expected!r} in parent type {parent!r}, got {spec.type!r}",
+            )
+
+
+def _check_aliases_not_blank(types: Sequence[EntityType | RelationType], kind: str) -> None:
+    """Reject a blank entity or relation type alias.
+
+    @param types (Sequence[EntityType | RelationType]): the entity or relation types.
+    @param kind (str): their key in the schema, entities or relations.
+    """
+    for i, item in enumerate(types):
+        for j, alias in enumerate(item.aliases):
+            if not alias.strip():
+                raise _consistency_error((kind, i, "aliases", j), f"must be a non-empty string, got {alias!r}")
+
+
 class Schema(TopInputModel):
     input_label: ClassVar[str] = "schema"
 
@@ -236,15 +274,17 @@ class Schema(TopInputModel):
     def _check_consistency(self) -> "Schema":
         """Reject a schema whose types contradict each other, naming the first problem by its path.
 
-        @return (Schema): the schema; raises ValueError on a duplicate name, an alias or synonym of another type, an
-            unknown or cyclic parent, an endpoint type that is no entity type name or alias, or an impossible endpoint
-            count.
+        @return (Schema): the schema; raises ValueError on a duplicate name or property, a blank alias, an alias or
+            synonym of another type, an unknown or cyclic parent, a property retyped from its parent type, an endpoint
+            type that is no entity type name or alias, or an impossible endpoint count.
         """
         names: set[str] = set()
         for i, entity in enumerate(self.entities):
             if casefold(entity.name) in names:
                 raise _consistency_error(("entities", i, "name"), f"duplicate entity type {entity.name!r}")
             names.add(casefold(entity.name))
+        _check_aliases_not_blank(self.entities, "entities")
+        _check_aliases_not_blank(self.relations, "relations")
         owners = {casefold(entity.name): i for i, entity in enumerate(self.entities)}
         for i, entity in enumerate(self.entities):
             for j, alias in enumerate(entity.aliases):
@@ -287,6 +327,11 @@ class Schema(TopInputModel):
                     break
                 seen.add(current.name)
                 current = index.get(current.parent) if current.parent is not None else None
+        for i, entity in enumerate(self.entities):
+            inherited = _property_specs(index[entity.parent], index) if entity.parent is not None else []
+            _check_property_specs(("entities", i), entity.properties, inherited, entity.parent)
+        for i, relation in enumerate(self.relations):
+            _check_property_specs(("relations", i), relation.properties, [], None)
         types: dict[str, int] = {}
         for i, relation in enumerate(self.relations):
             try:
@@ -424,6 +469,66 @@ def require_schema_for_mode(mode: object, schema: object) -> None:
         raise ValidationError("schema_mode 'strict' needs a schema", code="schema_required")
 
 
+def _version_parts(version: object) -> list[str] | None:
+    """Split a dotted numeric schema version into its parts without leading zeros.
+
+    @param version (object): the version.
+    @return (list[str] | None): the parts, or None when the version is not dotted digits.
+    """
+    if not isinstance(version, str):
+        return None
+    parts = version.split(".")
+    if not all(p.isascii() and p.isdigit() for p in parts):
+        return None
+    return [p.lstrip("0") or "0" for p in parts]
+
+
+def _older_version(version: object, than: object) -> bool:
+    """Tell whether a dotted numeric version is lower than another, missing parts counting as zero.
+
+    @param version (object): the version to test.
+    @param than (object): the version to compare against.
+    @return (bool): True when both are dotted digits and the first is lower.
+    """
+    a, b = _version_parts(version), _version_parts(than)
+    if a is None or b is None:
+        return False
+    for i in range(max(len(a), len(b))):
+        x = a[i] if i < len(a) else "0"
+        y = b[i] if i < len(b) else "0"
+        if x != y:
+            return (len(x), x) < (len(y), y)
+    return False
+
+
+def outdated_schema(ns: str, schema: Schema, stored: Mapping | None) -> str | None:
+    """Describe a stored schema whose version is higher than the graph's, or return None when it is not.
+
+    @param ns (str): the namespace.
+    @param schema (Schema): the graph's schema.
+    @param stored (Mapping | None): the stored schema document, or None.
+    @return (str | None): the description, or None when the graph's version is not lower.
+    """
+    newer = None if stored is None else stored.get("version")
+    if not _older_version(schema.version, newer):
+        return None
+    return (
+        f"namespace {ns!r} stores schema version {newer!r}, newer than this graph's schema version {schema.version!r}"
+    )
+
+
+def require_schema_not_older(ns: str, schema: Schema, stored: Mapping | None) -> None:
+    """Refuse to replace a namespace's stored schema with one of a lower version.
+
+    @param ns (str): the namespace.
+    @param schema (Schema): the graph's schema.
+    @param stored (Mapping | None): the stored schema document, or None.
+    """
+    outdated = outdated_schema(ns, schema, stored)
+    if outdated is not None:
+        raise ValidationError(f"{outdated}; the stored schema was not replaced", code="schema_outdated", field="schema")
+
+
 def require_contradiction_mode(mode: object) -> None:
     """Reject a contradiction mode other than off, warn, supersede, or llm.
 
@@ -524,6 +629,67 @@ def canonical_entity_ref(eid: Any, etype: str, schema: Schema | None) -> Any:
     return eid
 
 
+def schema_entity_id(eid: Any, schema: Schema | None) -> Any:
+    """Rewrite an entity id whose prefix is a schema type alias, and no type's name, to the id writes store.
+
+    @param eid (Any): the entity id as given.
+    @param schema (Schema | None): the active schema.
+    @return (Any): the canonical entity id under its schema type's name, or eid canonicalized but otherwise unchanged.
+    """
+    eid = _canonical_id(eid)
+    if schema is None or not isinstance(eid, str) or ":" not in eid:
+        return eid
+    prefix, name = eid.split(":", 1)
+    if any(slug(t.name) == prefix for t in schema.entities):
+        return eid
+    matched = next((t for t in schema.entities if any(slug(a) == prefix for a in t.aliases)), None)
+    return eid if matched is None else f"{slug(matched.name)}:{name}"
+
+
+async def aliased_ids(runner: Any, ns: str, refs: Iterable[Any], schema: Schema | None) -> dict[str, str]:
+    """Map each entity id whose prefix is a schema type alias, and that the graph does not hold, to the id writes store.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param refs (Iterable[Any]): the entity references as given.
+    @param schema (Schema | None): the active schema.
+    @return (dict[str, str]): each such canonical id to its id under the schema type's name.
+    """
+    moved = {eid: target for eid in map(_canonical_id, refs) if (target := schema_entity_id(eid, schema)) != eid}
+    held = await _ops._nodes_by_id(runner, ns, L_ENTITY, list(moved)) if moved else {}
+    return {eid: target for eid, target in moved.items() if eid not in held}
+
+
+async def alias_refs(runner: Any, ns: str, refs: Sequence[Any], schema: Schema | None) -> list[Any]:
+    """Rewrite the entity references aliased_ids maps, keeping every other one as given.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param refs (Sequence[Any]): the entity references as given.
+    @param schema (Schema | None): the active schema.
+    @return (list[Any]): the references, in order.
+    """
+    moved = await aliased_ids(runner, ns, refs, schema)
+    return [moved.get(eid, ref) if isinstance(eid := _canonical_id(ref), str) else ref for ref in refs]
+
+
+async def canonicalize_stored_types(runner: Any, ns: str, facts: Extraction, schema: Schema | None) -> Extraction:
+    """Canonicalize types as canonicalize_types does, reading an aliased reference the graph lacks as its type's id.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param facts (Extraction): the facts.
+    @param schema (Schema | None): the active schema.
+    @return (Extraction): the facts with canonical types.
+    """
+    refs = [
+        *(r for rel in facts.relations for r in (rel.from_entity, rel.to_entity)),
+        *(r for p in facts.preferences for r in (p.subject_entity, p.value_entity, p.about_entity)),
+        *(r for d in facts.decisions for r in (d.actor_entity, d.outcome_entity, *d.alternative_entities)),
+    ]
+    return canonicalize_types(facts, schema, await aliased_ids(runner, ns, refs, schema))
+
+
 def canonical_relation_type(rtype: str, schema: Schema | None) -> str:
     """Rename a relation type written as a schema alias to the schema's normalized type.
 
@@ -549,11 +715,14 @@ def relation_type_forms(rtype: str, schema: Schema | None) -> frozenset[str]:
     return frozenset({given} if matched is None else (form for form, rel in index.items() if rel is matched))
 
 
-def canonicalize_types(facts: Extraction, schema: Schema | None) -> Extraction:
+def canonicalize_types(
+    facts: Extraction, schema: Schema | None, aliased: Mapping[str, str] | None = None
+) -> Extraction:
     """Rename entity and relation types written as schema aliases to the schema names and follow the moved ids.
 
     @param facts (Extraction): the facts.
     @param schema (Schema | None): the active schema.
+    @param aliased (Mapping[str, str] | None): stored references to move too, as aliased_ids maps them.
     @return (Extraction): the facts with canonical types.
     """
     if schema is None:
@@ -587,7 +756,7 @@ def canonicalize_types(facts: Extraction, schema: Schema | None) -> Extraction:
         moved = {old: new for old, new in moved.items() if old not in kept}
 
     def m(eid: str | None) -> str | None:
-        return moved.get(eid, eid) if eid is not None else None
+        return moved.get(eid, (aliased or {}).get(eid, eid)) if eid is not None else None
 
     steps: dict[str, str] = {}
     relations = []
@@ -681,13 +850,11 @@ def _type_ok(value: object, expected: PropertyType) -> bool:
 
 
 def _is_iso_time(text: str) -> bool:
-    """Report whether text is an ISO 8601 date or time with a full date, in the grammar the time arguments read.
+    """Report whether text is an ISO 8601 date or time in the grammar the time arguments read.
 
     @param text (str): the text.
-    @return (bool): True when it parses and is not a bare year or month.
+    @return (bool): True when it parses.
     """
-    if len(text) < 10:
-        return False
     try:
         _ops.parse_time(text, "value", relative=False)
     except ValidationError:
@@ -1047,7 +1214,7 @@ def _value_type(value: object) -> str | None:
         whole = isinstance(value, int) or value.is_integer()
         return "integer" if whole and abs(value) <= MAX_SAFE_INTEGER else "float"
     if isinstance(value, str):
-        return "datetime" if _is_iso_time(value) else "string"
+        return "datetime" if len(value) >= 10 and _is_iso_time(value) else "string"
     return "json"
 
 

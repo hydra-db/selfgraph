@@ -43,6 +43,8 @@ def verdict(text, path, is_dir=False, base=""):
         ("?.py", "a.py", False, True),
         ("?.py", "ab.py", False, False),
         ("?.txt", "\U0001f600.txt", False, True),
+        ("\ufeffvendor_stuff/\n*.log", "vendor_stuff", True, True),
+        ("\ufeffvendor_stuff/\n*.log", "a.log", False, True),
     ],
 )
 def test_ignore_patterns_follow_gitignore_rules(text, path, is_dir, expected):

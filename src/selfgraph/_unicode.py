@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from types import ModuleType
 from typing import Any
 
 from ._marks import char_class
@@ -53,6 +54,18 @@ class LazyPattern:
         value = getattr(self._compiled, name)
         setattr(self, name, value)
         return value
+
+
+def warm(*modules: ModuleType) -> None:
+    """Compile every lazy pattern the modules define, so their first use later does no compiling.
+
+    @param modules (ModuleType): the modules whose module-level patterns to compile.
+    @return (None): nothing.
+    """
+    for module in modules:
+        for value in list(vars(module).values()):
+            if isinstance(value, LazyPattern):
+                value.match  # noqa: B018
 
 
 _CASED = LazyPattern(f"[{_CASED_CLASS}]")

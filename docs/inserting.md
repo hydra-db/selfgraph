@@ -14,6 +14,27 @@ same input twice gives the same graph. If a later insert names a stored entity
 another way, such as `Acme, Inc.` after `Acme`, the stored name stays and the new
 form becomes an alias.
 
+Each entity, relation, preference, and decision in the result has an `outcome`:
+`"created"`, `"updated"` (a stored record changed, a relation or preference
+got a new revision, or the insert retired it), or `"unchanged"`. `outcomes`
+counts them per kind, with all four kinds present even when zero, and `status`
+sums up the insert the same way: `"created"` for a source with no current
+version before (or, with no `source_id`, an insert that only created records),
+`"unchanged"` when the source's version was already current and no record
+changed, else `"updated"`. An insert counts only what it wrote once it held the
+write lock, so of two writers inserting the same facts at once only the first
+reports them created. `entities.create`, `entities.update`, `entities.merge`
+(which also sets `status` and `outcomes`), `entities.unmerge`, `entities.retype`,
+`relations.create`, `relations.update`, `relations.certify`,
+`relations.uncertify`, and the other resource writes set `outcome` on the
+records they return. Deletes and `sources.retire` return counts and ids, not
+records, so they have no `outcome`.
+
+```python
+result = await graph.insert.facts(facts, source_id="crm")
+print(result.status, result.outcomes["entities"])  # created {'created': 1, 'updated': 0, 'unchanged': 0}
+```
+
 Property and external-id maps reject the key `__proto__` at any nesting depth,
 including inside arrays, with a `ValidationError` in both SDKs. This also applies
 to CLI, MCP, and custom extractor inputs.
@@ -35,6 +56,7 @@ result = await graph.insert.text(
 | `replace_source` | The text is the new content of `source_id`. See [Replacing a source](#replacing-a-source). |
 | `chunking` | `"tokens"` (default) or `"markdown"`. See [Chunking](#chunking). |
 | `redact` | Masks secrets and `<private>` blocks first. See [Redacting secrets](#redacting-secrets). |
+| `force` | Extracts the text again even when `source_id` already holds it. See [Inserting the same text again](#inserting-the-same-text-again). |
 
 Empty or whitespace-only text raises `ValidationError` before any LLM call.
 
@@ -55,6 +77,27 @@ Which extractor runs depends on what you configure:
 `extraction=` on the graph pins the choice: `"regex"` or `"spacy"` keeps the LLM
 out of extraction even when `llm=` is set, and `"llm"` requires one. The result's
 `tiers["extraction"]` names the engine that ran. See [tiers](tiers.md).
+
+### Inserting the same text again
+
+A retry, or a script that saves the same note twice, costs nothing. When a
+current version of `source_id` already holds exactly this text (line endings
+and a leading BOM aside, after [redaction](#redacting-secrets)), is complete,
+was stored with the same `event_time` and `metadata` (a date and its ISO text
+are the same time, and key order does not matter), and was extracted with the
+same extraction settings (extractor, model, prompts, instructions, schema, and
+chunking), `insert.text` makes no extraction and no writes. The result names
+that `source_version`, lists no facts, and carries a
+[`source_unchanged`](errors.md#source_unchanged) warning. With
+`replace_source`, the version must be the source's only current one, as in
+[`insert.sync`](#keeping-a-folder-in-sync), and `source_diff` lists every
+current relation of the source as kept. Pass `force=True` to extract it
+again: what the new extraction yields is added next to what the version already
+holds. A new `event_time` or `metadata` extracts the text again, so the new
+facts carry that event time and a custom extractor sees that metadata. The
+version keeps the `event_time` and metadata it was first stored with, so later
+inserts with the new values extract again too. Text given with `facts` is always
+written.
 
 ### Replacing a source
 
@@ -211,6 +254,9 @@ Each source gets one status:
   [`source_failed`](errors.md#source_failed) warning, and the sources after it
   still run. When any source failed, `remove_missing` retires nothing in that
   call, so a failure never retires a source by mistake.
+- An LLM error that every source would hit, `llm_auth_failed`,
+  `llm_model_not_found`, or `missing_package`, stops the sync at the first
+  source and is raised once, instead of failing each source the same way.
 - The mapping is checked before any write. Each key must be a non-empty source
   id, and each text a string without NUL characters, or `None`.
 - `sync` also takes `instructions`, `prompts`, `schema`, `schema_mode`,
@@ -542,7 +588,14 @@ await graph.insert.text(note, source_id="note", redact=False)  # this call keeps
 
 Patterns match case-insensitively, with `\b`, `\w`, and `\d` limited to
 ASCII, the same in Python and TypeScript. Write extra patterns in syntax both
-regex engines accept. `insert.sync` masks each text before it hashes it, so an
+regex engines accept. Each extra pattern is matched on its own, so its groups,
+group names, and backreferences such as `\1` refer to that pattern only.
+For a backreference to a group that may be skipped, put the `?` inside the
+group, as in `(['"]?)ACME-\d+\1`: Python and JavaScript disagree on
+`(['"])?ACME-\d+\1` when the group is skipped. Write each pattern so every
+match is non-empty; a pattern such as `|CORP-\d+` matches empty text first and
+masks nothing there.
+`insert.sync` masks each text before it hashes it, so an
 unchanged note with a secret stays unchanged on the next sync. The CLI takes
 `--redact` and the MCP server `SELFGRAPH_REDACT`: `true`, `false`, or a JSON
 list of extra patterns. Masking does not touch text stored before it was on;
@@ -565,6 +618,17 @@ extracted. For example, pass the following dictionary to `await graph.insert.fac
     ]
 }
 ```
+
+An endpoint is an entity id or `{"type": ..., "name": ...}`: a relation's
+`from_entity` and `to_entity`, a preference's `subject_entity`, `value_entity`,
+and `about_entity`, and a decision's `actor_entity`, `outcome_entity`, and each
+of its `alternative_entities`. A `{type, name}` endpoint becomes the id an entity
+of that type and name gets, `entity_id(type, name)`, so the caller never builds
+an id. When that entity is in the same facts, schema aliases and the resolver
+apply as they do to it; a stored entity is matched by its id, so give its schema
+type.
+For example, `{"from_entity": {"type": "Person", "name": "Jane Doe"}, "type":
+"WORKS_AT", "to_entity": "company:acme"}` links `person:jane-doe`.
 
 A relation can list `certifications`, each `{by, at, until}`, as an
 [export](retrieval.md#export-as-facts) writes them. They are stored only on a

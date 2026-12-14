@@ -1,8 +1,8 @@
-from selfgraph import KuzuStore, SyncSelfGraph
+from selfgraph import SQLiteStore, SyncSelfGraph
 
 
 def main() -> None:
-    with SyncSelfGraph(store=KuzuStore(":memory:")) as graph:
+    with SyncSelfGraph(store=SQLiteStore(":memory:")) as graph:
         graph.entities.create("Acme", "Company", id="company:acme")
         graph.entities.create("Beta Corp", "Company", id="company:beta")
         graph.relations.create("company:acme", "ACQUIRED", "company:beta")

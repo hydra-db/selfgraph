@@ -506,6 +506,7 @@ function whereDocAnyOf(
 export class KuzuStore extends AutoCommitStore implements GraphStore {
   readonly queryLabels: readonly string[] = ["N", "R"];
   readonly relationEdge = "R";
+  readonly typeMatch = `match (n:N) and filter on json_extract(n.doc, 'type') = '"{}"'`;
   override readonly isolatesProcesses = true;
   private readonly path: string;
   private readonly cacheKey: string | symbol;
@@ -632,6 +633,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   private statements = 0;
   private leases = 0;
   private raw = false;
+  private edgeKeys = true;
 
   /**
    * Release the connection lease a read scope took when its first statement pinned the connection.
@@ -883,10 +885,13 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     return this.executeQuery(query, params, raw);
   }
 
-  /** Create the node, relationship, and entity key tables if they do not exist, and index entities stored before the key table; a read-only store writes nothing, so it does neither. */
+  /** Create the node, relationship, and entity key tables if they do not exist, and index entities stored before the key table; a read-only store writes nothing, so it only checks whether its edge keys are there. */
   async initialize(): Promise<void> {
     await this.conn.get();
-    if (DATABASE_OPTIONS.get(this.cacheKey)?.read_only) return;
+    if (DATABASE_OPTIONS.get(this.cacheKey)?.read_only) {
+      this.edgeKeys = await this.edgeKeysDone();
+      return;
+    }
     for (const stmt of SCHEMA) await this._run(stmt);
     await this.backfillEdgeKeys();
     if (toCount((await this._run("MATCH (k:K) RETURN count(*) AS n")).rows)) return;
@@ -905,9 +910,15 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     }
   }
 
+  /** Tell whether the edge key table exists and holds the marker that every stored edge has its key. */
+  private async edgeKeysDone(): Promise<boolean> {
+    if (!(await this._run("CALL show_tables() RETURN name")).rows.some((r) => r.name === "E")) return false;
+    return (await this._run("MATCH (e:E {pk:$pk}) RETURN e.pk AS pk", { pk: EDGE_KEYS_DONE })).rows.length > 0;
+  }
+
   /** Write the missing edge keys of edges stored before the key table once, then a marker so later opens skip it. */
   private async backfillEdgeKeys(): Promise<void> {
-    if ((await this._run("MATCH (e:E {pk:$pk}) RETURN e.pk AS pk", { pk: EDGE_KEYS_DONE })).rows.length) return;
+    if (await this.edgeKeysDone()) return;
     await this._run(BACKFILL_EDGE_KEYS, { sep: "\x00" });
     await this._run("MERGE (e:E {pk:$pk}) SET e.src = $pk", { pk: EDGE_KEYS_DONE });
   }
@@ -943,7 +954,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    * Read the entities sharing a match key with some keys, through the key table instead of a scan. A key row whose entity is gone or no longer has that key, after an alias or external id was removed, is deleted on the way, so the index never grows stale.
    *
    * @param ns (string): the namespace.
-   * @param keys (Iterable<string>): the match keys, as matchKeys derives them.
+   * @param keys (Iterable<string>): the match keys, as lookupKeys derives them.
    * @return (Props[]): the matching entities' properties.
    */
   async entitiesMatching(ns: string, keys: Iterable<string>): Promise<Props[]> {
@@ -1301,14 +1312,19 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Read an edge id's source node from the edge key table, so a by-id statement expands only that node.
+   * Read an edge id's source node from the edge key table, or by a scan on a read-only file stored before it.
    *
    * @param ns (string): namespace.
    * @param id (string): edge id.
    * @return (Promise<Props | null>): the parameters of a BY_SID statement, or null when no edge has that id.
    */
   private async bySid(ns: string, id: string): Promise<Props | null> {
-    const res = await this._run("MATCH (e:E {pk:$pk}) RETURN e.src AS src", { pk: pk(ns, id) });
+    const res = this.edgeKeys
+      ? await this._run("MATCH (e:E {pk:$pk}) RETURN e.src AS src", { pk: pk(ns, id) })
+      : await this._run("MATCH (a:N)-[r:R]->(:N) WHERE r.ns = $ns AND r.sid = $sid RETURN a.pk AS src LIMIT 1", {
+          ns,
+          sid: id,
+        });
     const row = res.rows[0];
     return row ? { ns, sid: id, src: row.src } : null;
   }

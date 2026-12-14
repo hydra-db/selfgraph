@@ -11,10 +11,20 @@ from neo4j import Query
 
 from .._cypher_guard import cypher_timeout_error, timeout_ms
 from .._serde import L_EDGE_KEY, LABELS
-from ..errors import SelfGraphError, StoreError, TransientError
+from ..errors import SelfGraphError, StoreError, TransientError, mask_uri
 from ..ids import content_hash
 from ..models import CypherResult, JsonValue
-from ._cypher import CypherPrimitives, bolt_driver, bolt_error, query_error, records_to_result, syntax_detail
+from ._cypher import (
+    READ_TIMEOUT,
+    CypherPrimitives,
+    bolt_driver,
+    bolt_error,
+    check_read_timeout,
+    query_error,
+    records_to_result,
+    syntax_detail,
+    within,
+)
 
 __all__ = ["CypherStore", "Neo4jStore"]
 
@@ -85,10 +95,11 @@ class _CypherWriter(CypherPrimitives):
     _node_page_maps = True
     _counted_node_delete = True
 
-    def __init__(self, tx, uri: str, database: str | None) -> None:
+    def __init__(self, tx, uri: str, database: str | None, read_timeout: float | None) -> None:
         self._tx = tx
         self._uri = uri
         self._database = database
+        self._read_timeout = read_timeout
         self._keys: dict[str, set[str]] = {}
 
     async def lock_and_get_node(self, ns: str, label: str, id: str) -> dict | None:
@@ -146,12 +157,14 @@ class _CypherWriter(CypherPrimitives):
 
     async def _run(self, query: str, params: Mapping[str, Any] | None = None) -> CypherResult:
         try:
-            result = await self._tx.run(query, dict(params or {}))
-            return await records_to_result(result)
+            return await within(self._fetch(query, params), self._deadline(), mask_uri(self._uri))
         except SelfGraphError:
             raise
         except Exception as exc:  # noqa: BLE001
             raise _translate_cypher_error(exc, self._uri, self._database) from exc
+
+    async def _fetch(self, query: str, params: Mapping[str, Any] | None) -> CypherResult:
+        return await records_to_result(await self._tx.run(query, dict(params or {})))
 
 
 class CypherStore(CypherPrimitives):
@@ -164,6 +177,7 @@ class CypherStore(CypherPrimitives):
         *,
         auth: str | tuple[str, str] | None = None,
         database: str | None = None,
+        read_timeout: float | None = READ_TIMEOUT,
         **driver_kwargs: Any,
     ) -> None:
         """Open a Bolt driver with server notifications off.
@@ -175,8 +189,11 @@ class CypherStore(CypherPrimitives):
         @param uri (str): the Bolt URI.
         @param auth (str | tuple[str, str] | None): the auth, as bolt_auth takes it.
         @param database (str | None): the database name, or None for the server default.
+        @param read_timeout (float | None): seconds a call waits for a reply past its own query timeout, 30 by
+            default; None waits for ever.
         @param driver_kwargs (Any): extra keyword arguments for the neo4j driver.
         """
+        self._read_timeout = check_read_timeout(read_timeout)
         logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
         kwargs = dict(driver_kwargs)
         kwargs.setdefault("notifications_min_severity", "OFF")
@@ -201,14 +218,17 @@ class CypherStore(CypherPrimitives):
         @return (CypherResult): the rows.
         """
         self._require_open()
+        deadline = self._deadline(query.timeout if isinstance(query, Query) else None)
         try:
-            async with self._session() as session:
-                result = await session.run(query, dict(params or {}))
-                return await records_to_result(result)
+            return await within(self._fetch(query, params), deadline, mask_uri(self._uri))
         except SelfGraphError:
             raise
         except Exception as exc:  # noqa: BLE001
             raise _translate_cypher_error(exc, self._uri, self._database) from exc
+
+    async def _fetch(self, query: str | Query, params: Mapping[str, Any] | None) -> CypherResult:
+        async with self._session() as session:
+            return await records_to_result(await session.run(query, dict(params or {})))
 
     async def run_cypher(
         self,
@@ -381,22 +401,27 @@ class CypherStore(CypherPrimitives):
     @asynccontextmanager
     async def transaction(self):
         self._require_open()
+        server, deadline = mask_uri(self._uri), self._deadline()
         async with self._session() as session:
             try:
-                tx = await session.begin_transaction()
+                tx = await within(session.begin_transaction(), deadline, server)
+            except SelfGraphError:
+                raise
             except Exception as exc:  # noqa: BLE001
                 raise _translate_cypher_error(exc, self._uri, self._database) from exc
             try:
-                writer = _CypherWriter(tx, self._uri, self._database)
+                writer = _CypherWriter(tx, self._uri, self._database, deadline)
                 yield writer
                 await writer.release_keys()
             except BaseException:
                 with suppress(Exception):
-                    await tx.rollback()
+                    await within(tx.rollback(), deadline, server)
                 raise
             else:
                 try:
-                    await tx.commit()
+                    await within(tx.commit(), deadline, server)
+                except SelfGraphError:
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     raise _translate_cypher_error(exc, self._uri, self._database) from exc
 

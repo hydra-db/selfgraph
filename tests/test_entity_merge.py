@@ -134,6 +134,36 @@ def test_unmerge_retires_a_survivor_relation_the_merge_reasserted():
     assert _state(g) == before
 
 
+class _Judge:
+    async def generate(self, *, system, user, output):
+        return output(retired=[1])
+
+
+@pytest.mark.parametrize(("rival", "restated"), [("WORKS_AT", False), ("ADVISES", False), ("WORKS_AT", True)])
+def test_unmerge_restores_a_survivor_relation_the_judge_retired_for_the_merge(rival, restated):
+    capped = {"type": "ADVISES", "from": {"types": ["Person"], "max_count": 1}}
+    rivals = [{"type": "WORKS_AT"}, *([capped] if rival == "ADVISES" else [])]
+    schema = {"entities": [{"name": "Person"}, {"name": "Company"}], "relations": rivals}
+    g = fresh_graph("merge", schema=schema, contradiction="llm", llm=_Judge(), extraction="regex")
+    ann, kept = "person:ann-smith", relation_id("person:ann-smith", rival, GLOBEX)
+    people = [{"type": "Person", "name": "Ann Smith", "aliases": ["Annie"]}, FACTS["entities"][0], FACTS["entities"][3]]
+    old = {"from_entity": ann, "type": rival, "to_entity": GLOBEX, "event_time": "2020-01-01"}
+    own = [{**old, "type": "WORKS_AT", "to_entity": ACME}] if restated else []
+    run(g.insert.facts({"entities": people, "relations": [old, *own]}, source_id="a"))
+    new = {"from_entity": "person:annie", "type": "WORKS_AT", "to_entity": ACME, "event_time": "2022-01-01"}
+    if rival == "ADVISES":
+        new["to_entity"] = GLOBEX
+    res = run(g.insert.facts({"entities": [{"type": "Person", "name": "Annie"}], "relations": [new]}, source_id="b"))
+    assert [w.code for w in res.warnings] == ["entity_merged", "relation_superseded"]
+    assert not run(g.relations.versions(kept))[0].is_current
+    run(g.entities.unmerge(res.merges[0].id))
+    [back] = run(g.relations.versions(kept))
+    assert (back.revision, back.is_current, back.invalidated_by, back.invalidated_at) == (1, True, None, None)
+    assert {r.from_entity for r in run(g.relations.list()).items} == {ann, "person:annie"}
+    if restated:
+        assert [v.revision for v in run(g.relations.versions(relation_id(ann, "WORKS_AT", ACME)))] == [1]
+
+
 def test_merge_keeps_the_survivors_own_preference_and_decision_and_unmerge_restores_both():
     g = fresh_graph("merge", resolver="exact")
     pref = {"key": "partner", "value_entity": GLOBEX, "properties": {"tier": "gold"}}

@@ -39,6 +39,8 @@
     {"name": "plain prose is kept", "text": "Ann works at Acme. The key point is the secret sauce.", "redacted": "Ann works at Acme. The key point is the secret sauce.", "secrets": 0, "private": 0},
     {"name": "extra pattern", "text": "ticket ACME-123456 and acme-654321 sk-FAKEFAKEFAKEFAKEFAKE00", "redacted": "ticket [redacted] and [redacted] [redacted]", "secrets": 3, "private": 0, "extra": ["\\bACME-[0-9]{6}\\b"]},
     {"name": "empty extra match is ignored", "text": "abc", "redacted": "abc", "secrets": 0, "private": 0, "extra": ["x*"]},
+    {"name": "extra patterns keep their own groups", "text": "a 'ACME-12' b #CORP-34# c \"ACME-5' d", "redacted": "a [redacted] b [redacted] c \"ACME-5' d", "secrets": 2, "private": 0, "extra": ["(['\"])ACME-\\d+\\1", "(#)CORP-\\d+\\1"]},
+    {"name": "an optional quote sits inside its group", "text": "id ACME-123 end, 'ACME-45' and \"ACME-6'", "redacted": "id [redacted] end, [redacted] and \"[redacted]'", "secrets": 3, "private": 0, "extra": ["(['\"]?)ACME-\\d+\\1"]},
     {"name": "masks are not masked again", "text": "token=[redacted] and [private] and postgres://u:[redacted]@h", "redacted": "token=[redacted] and [private] and postgres://u:[redacted]@h", "secrets": 0, "private": 0},
     {"name": "passwords with symbols", "text": "DB_PASSWORD: P@ssw0rd!\npassword: S3cure!Pass\nPASSWORD=P@ssw0rd! next", "redacted": "DB_PASSWORD: [redacted]\npassword: [redacted]\nPASSWORD=[redacted] next", "secrets": 3, "private": 0},
     {"name": "uri password holding @", "text": "https://u:p@ss@h/db and postgres://admin:P@ssw0rd9@db.internal/app", "redacted": "https://u:[redacted]@h/db and postgres://admin:[redacted]@db.internal/app", "secrets": 2, "private": 0},

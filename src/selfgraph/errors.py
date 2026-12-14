@@ -33,6 +33,7 @@ ErrorCode = Literal[
     "embedder_required",
     "schema_required",
     "schema_violation",
+    "schema_outdated",
     "immutable_identity",
     "external_id_conflict",
     "unknown_reference",
@@ -46,6 +47,7 @@ ErrorCode = Literal[
     "read_only_query",
     "remote_code_disabled",
     "profile_required",
+    "tool_not_served",
     "cypher_query_limit",
     "cypher_run_limit",
     "scan_too_large",
@@ -118,6 +120,11 @@ HINTS: dict[ErrorCode, str] = {
         "endpoints, or relation counts identified in the message and retry the write. Ask the user before "
         "changing the schema or its mode."
     ),
+    "schema_outdated": (
+        "A newer schema version is stored in the namespace, and this graph's older schema would replace it, "
+        "so the write was refused. Open the graph with the stored schema or a newer version of it, or without "
+        "a schema to use the stored one. Ask the user before lowering the stored schema's version."
+    ),
     "immutable_identity": (
         "The change touches a field that is part of the object's id: an entity's type, a relation's endpoints "
         "and type, or a preference's subject, stance, key, and value. Create a new object instead of updating "
@@ -168,6 +175,11 @@ HINTS: dict[ErrorCode, str] = {
     "profile_required": (
         "This MCP server's tool profile does not allow the argument named by `field`. Leave the argument out, or ask "
         "the user to restart the server with the `--tools` profile the message names or `SELFGRAPH_TOOLS`."
+    ),
+    "tool_not_served": (
+        "This MCP server leaves the tool out on purpose: it is read-only, or it keeps every session in one "
+        "namespace. Do not retry the call under another name; use the tools it lists, or ask the user to restart "
+        "the server with the flag the message names."
     ),
     "cypher_query_limit": "Shorten the Cypher statement or reduce its delimiter nesting before trying again.",
     "cypher_run_limit": (
@@ -231,8 +243,8 @@ HINTS: dict[ErrorCode, str] = {
         "before making another call."
     ),
     "store_closed": (
-        "This store instance has been closed, possibly by closing its graph. Create a new store for the new "
-        "graph; do not reuse the closed store."
+        "This store instance has been closed because the last SelfGraph using it closed or close() was called "
+        "on the store. Open a new store for the next graph; do not reuse the closed store."
     ),
     "store_unreachable": (
         "The connection to the backend failed. Check the host, port, and reason in the message, verify the "
@@ -426,6 +438,11 @@ WARNING_HINTS: dict[str, str] = {
         "same settings everywhere: pin `extraction` on every host, to `regex` when Python and TypeScript share it, "
         "since spaCy runs only in Python. After a change you made on purpose, this shows once."
     ),
+    "source_unchanged": (
+        "`insert.text` made no extraction and no writes, because a current, complete version of its `source_id` "
+        "already holds this exact text, with the same `event_time` and metadata, extracted with the same extraction "
+        "settings. Pass `force` to extract it again."
+    ),
     "grammar_missing": (
         "`code.index` parsed no file, because no grammar is installed for the languages of the files it found. "
         'Install them with `pip install "selfgraph[code]"` in Python, or `web-tree-sitter` and the grammar packages '
@@ -610,7 +627,9 @@ CLOSED_WRITE_MESSAGE = (
 LLM_HINT = "pass llm= to SelfGraph (or set SELFGRAPH_LLM_PROVIDER and SELFGRAPH_LLM_MODEL)"
 EMBEDDER_HINT = "pass embedder= to SelfGraph"
 RERANK_EMBEDDER_HINT = "pass embedder= to SelfGraph to rerank by embeddings"
-STORE_CLOSED_MESSAGE = "this store is closed; create a new store for each SelfGraph"
+STORE_CLOSED_MESSAGE = (
+    "this store is closed because its last SelfGraph closed or close() was called on it; open a new store"
+)
 TOKEN_HINT = "pass auth=TOKEN to HydraDBStore (or set SELFGRAPH_AUTH)"
 STORE_KUZU_HINT = 'pass store="kuzu" (or SELFGRAPH_STORE=kuzu)'
 STORE_HYDRADB_HINT = 'pass store="hydradb" (or SELFGRAPH_STORE=hydradb)'

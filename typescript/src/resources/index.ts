@@ -1,3 +1,4 @@
+export type { CorrectOptions, GetOptions } from "./common.js";
 export {
   type DecisionCreateOptions,
   type DecisionListOptions,
@@ -30,3 +31,4 @@ export {
   Relations,
   type RelationUpdateOptions,
 } from "./relations.js";
+export { type SourceListOptions, type SourceRetireOptions, Sources } from "./sources.js";

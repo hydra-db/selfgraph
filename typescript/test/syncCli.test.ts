@@ -281,10 +281,29 @@ it("rejects a missing directory and a bad interval", () => {
     2,
     cliError("invalid_argument", `'${nope}' is not a directory`, "selfgraph sync", "directory"),
   ]);
-  const watch = cli(["sync", dir, "--watch", "0"]);
+  const watch = cli(["sync", dir, "--watch", "--watch-interval", "0"]);
   expect([watch.code, watch.err]).toEqual([
     2,
-    cliError("invalid_argument", "--watch expects a positive number of seconds, got '0'", "selfgraph sync", "watch"),
+    cliError(
+      "invalid_argument",
+      "--watch-interval expects a positive number of seconds, got '0'",
+      "selfgraph sync",
+      "watch_interval",
+    ),
+  ]);
+  const alone = cli(["sync", dir, "--watch-interval", "1"]);
+  expect([alone.code, alone.err]).toEqual([
+    2,
+    cliError("invalid_argument", "--watch-interval needs --watch", "selfgraph sync", "watch_interval"),
+  ]);
+});
+
+it("reads the word after --watch as the directory", () => {
+  const nope = join(dir, "nope");
+  const watch = cli(["sync", "--watch", nope]);
+  expect([watch.code, watch.err]).toEqual([
+    2,
+    cliError("invalid_argument", `'${nope}' is not a directory`, "selfgraph sync", "directory"),
   ]);
 });
 
@@ -300,7 +319,7 @@ it("logs a failed sync while watching and keeps going", async () => {
     if (calls === 1) throw new Error("store hiccup");
     return sync(sources, options);
   };
-  const lines = watchFolder(g, folder, { glob: [], watch: 0.01 });
+  const lines = watchFolder(g, folder, { glob: [], watch: true, watchInterval: 0.01 });
   try {
     const { result, logged } = await captureLog(() => lines.next());
     expect(result.value).toBe("added watch-fail/a.md (1 added, 0 kept, 0 retired)");
@@ -322,7 +341,7 @@ it("retires a file deleted while another failed", async () => {
     if (body.includes("BOOM")) throw new Error("provider 500");
     return text(body, ...rest);
   };
-  const lines = watchFolder(g, folder, { glob: [], watch: 0.01, removeMissing: true });
+  const lines = watchFolder(g, folder, { glob: [], watch: true, watchInterval: 0.01, removeMissing: true });
   try {
     expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
       "added watch-gone/a.md (1 added, 0 kept, 0 retired)",
@@ -354,7 +373,7 @@ it.skipIf(ROOT_OR_WINDOWS)("retires a file deleted while its directory was locke
     }
     return sync(sources, options);
   };
-  const lines = watchFolder(g, folder, { glob: [], watch: 0.01, removeMissing: true });
+  const lines = watchFolder(g, folder, { glob: [], watch: true, watchInterval: 0.01, removeMissing: true });
   try {
     expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
       "added watch-locked/a.md (1 added, 0 kept, 0 retired)",
@@ -375,7 +394,7 @@ it("watches a folder and syncs a changed file", async () => {
   mkdirSync(folder);
   writeFileSync(join(folder, "a.md"), "Alice works at Acme.");
   writeFileSync(join(folder, "b.md"), "Bob knows Carol.");
-  const lines = watchFolder(open({ extraction: "regex" }), folder, { glob: [], watch: 0.01 });
+  const lines = watchFolder(open({ extraction: "regex" }), folder, { glob: [], watch: true, watchInterval: 0.01 });
   try {
     expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
       "added watch/a.md (1 added, 0 kept, 0 retired)",

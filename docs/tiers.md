@@ -107,7 +107,10 @@ optional `enabled` and `model` fields. The same JSON works with `--llm-tasks`
 Use the `provider/model` shorthand for `llm`, `embedder`, or a task's `model`.
 Replace the placeholders with a provider and model installed and configured for
 your SDK. Use a full LLM config object for explicit credentials or endpoint
-settings. A task override uses its own connection settings. SDK callers can
+settings. An LLM task model with the same provider as the graph's `llm` inherits
+its `api_key` and `base_url` when it does not set them, so `--llm-api-key` and
+`--llm-base-url` given once reach every pass. A model from another provider
+uses only its own settings. SDK callers can
 also pass existing client objects or create a library-backed embedder with
 `build_embedder` in Python or `buildEmbedder` in TypeScript.
 

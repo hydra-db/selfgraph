@@ -110,7 +110,7 @@ def test_retype_and_migrate_attributes_accept_stored_values_that_skipped_validat
     g = fresh_graph("evolve")
     run(g.entities.create("Max", "Person", properties={"n": 1}))
     rows = run(g.export_snapshot())
-    rows[1]["props"]["properties_json"] = json.dumps({"n": 2**53 + 1})
+    rows[1].props["properties_json"] = json.dumps({"n": 2**53 + 1})
     store, ns = make_store(), unique_ns("evolve")
     back = new_graph(store=store, namespace=ns)
     run(back.import_snapshot(rows))

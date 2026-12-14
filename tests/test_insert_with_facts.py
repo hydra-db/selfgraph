@@ -310,3 +310,34 @@ def test_withdrawing_the_opposite_stance_brings_back_the_preference_another_sour
     else:
         run(g.insert.text("Use Adyen.", source_id="avoids", replace_source=True, facts=ADYEN))
     assert [(p.id, p.stance) for p in run(g.preferences.list("person:ann-lee")).items] == [(pref.id, "preference")]
+
+
+NUL_QUOTE_MESSAGE = "evidence quote cannot contain NUL or unpaired surrogate characters"
+
+
+@pytest.mark.parametrize("quote", ["a\x00b", "a\ud800b"])
+def test_an_evidence_quote_with_a_nul_or_lone_surrogate_is_refused_before_any_write(quote):
+    facts = {**FACTS, "relations": [{**FACTS["relations"][0], "evidence": [{"quote": quote}]}]}
+    g = fresh_graph("nulquote")
+    for call in (
+        lambda: g.insert.text(TEXT, source_id="doc1", facts=facts),
+        lambda: g.insert.facts(facts, source_id="doc2"),
+    ):
+        with pytest.raises(ValidationError) as caught:
+            run(call())
+        assert str(caught.value) == NUL_QUOTE_MESSAGE
+        assert caught.value.code == "invalid_argument"
+    assert run(g.entities.list()).items == []
+    assert run(g.relations.list()).items == []
+
+
+def test_a_relation_created_by_hand_refuses_a_nul_quote_but_keeps_a_control_character():
+    g = fresh_graph("nulquote-hand")
+    run(g.insert.facts({"entities": FACTS["entities"]}))
+    bad = [{"source_id": "s", "quote": "a\x00b"}]
+    with pytest.raises(ValidationError) as caught:
+        run(g.relations.create("person:ann-lee", "LEADS", "team:payments", evidence=bad))
+    assert str(caught.value) == NUL_QUOTE_MESSAGE
+    ok = [{"source_id": "s", "quote": "a\x07b"}]
+    kept = run(g.relations.create("person:ann-lee", "LEADS", "team:payments", evidence=ok))
+    assert [ev.quote for ev in run(g.relations.evidence(kept.id)).items] == ["a\x07b"]

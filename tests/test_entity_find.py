@@ -85,6 +85,31 @@ def test_a_store_without_a_key_table_scans_for_the_same_matches():
     assert found(scanned) == found(run(g.entities.find("ann")))
 
 
+def test_names_insert_merges_and_accent_free_spellings_are_found():
+    g = fresh_graph("find")
+    run(
+        g.insert.facts(
+            {"entities": [{"type": "Company", "name": "Acme Inc"}, {"type": "Person", "name": "José Müller"}]}
+        )
+    )
+    run(g.entities.create("Zoe Muller", "Person", aliases=["Chloé"]))
+    for name, kwargs in [
+        ("Acme Incorporated", {"type": "Company"}),
+        ("Acme Incorporated", {"type": "Company", "fuzzy": True}),
+        ("Acme, Inc.", {}),
+        ("Acme", {}),
+    ]:
+        assert found(run(g.entities.find(name, **kwargs))) == [("company:acme", 1.0, "name")]
+    assert found(run(g.entities.find("josé müller"))) == [("person:josé-müller", 1.0, "name")]
+    assert found(run(g.entities.find("Jose Muller"))) == [("person:josé-müller", 0.95, "name")]
+    assert found(run(g.entities.find("Jose Muller", fuzzy=True)))[0] == ("person:josé-müller", 0.95, "name")
+    assert found(run(g.entities.find("Zöe Müller"))) == [("person:zoe-muller", 0.95, "name")]
+    assert found(run(g.entities.find("chloe"))) == [("person:zoe-muller", 0.95, "alias")]
+    for name in ("Acme", "Jose Muller", "chloe"):
+        scanned = run(find_entities(NoKeyTable(g.store), g.namespace, name, type=None, fuzzy=False, limit=10))
+        assert found(scanned) == found(run(g.entities.find(name)))
+
+
 def test_external_id_matches_exactly_by_system_and_id():
     g = graph()
     run(g.entities.update("person:ann-lee", external_ids={"crm": "42", "github": "ann"}))

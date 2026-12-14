@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
+from datetime import date
 from functools import partial
 from typing import Any, Literal, TypedDict, overload
 
@@ -24,7 +25,8 @@ from ..models import (
     _NoOptions,
     check_options,
 )
-from ..schema import canonical_entity_ref, canonical_entity_type
+from ..retrieval import entity_at
+from ..schema import alias_refs, canonical_entity_ref, canonical_entity_type
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Entities"]
@@ -87,10 +89,29 @@ class Entities(Resource):
             schema_check=self._c._schema_check,
         )
 
-    async def get(self, id: str, **options: Unpack[_NoOptions]) -> Entity | None:
-        """Look up an entity by its id. Return None if the entity is absent."""
-        check_options("entities.get", options, [])
-        return await _ops.get_entity(await self._c._reader(), self._c.namespace, id)
+    async def get(
+        self,
+        id: str,
+        *,
+        as_of: date | str | None = None,
+        known_at: date | str | None = None,
+        **options: Unpack[_NoOptions],
+    ) -> Entity | None:
+        """Look up an entity by its id or a schema type alias, now or as it stood at a point in time.
+
+        Args:
+            id: the entity id.
+            as_of: read the entity as retrieve does at this valid time, with the properties stored then.
+            known_at: read only what the graph held at this time; alone, it also sets as_of.
+
+        Returns:
+            the entity, or None when it is absent or was not visible at as_of.
+        """
+        check_options("entities.get", options, ["as_of", "known_at"])
+        at = _ops.parse_as_of(as_of, known_at)
+        reader, ns = await self._c._reader(), self._c.namespace
+        entity = await _ops.get_entity(reader, ns, (await alias_refs(reader, ns, [id], self._c.schema))[0])
+        return entity if entity is None or at is None else await entity_at(self._c, entity, at)
 
     async def list(
         self,
@@ -164,7 +185,7 @@ class Entities(Resource):
         or external id.
 
         Args:
-            name: the name or alias, matched ignoring letter case; give this or external_id.
+            name: the name or alias, matched ignoring case, then accents, or by its id; give this or external_id.
             external_id: one {system: id} pair, matched exactly.
             type: keep only this type, ignoring letter case; with a schema, an alias matches its type.
             fuzzy: also return names whose similarity reaches the default resolver threshold.
@@ -246,7 +267,15 @@ class Entities(Resource):
         """
         check_options("entities.merge", options, [])
         await self._c._ensure_ready()
-        return await self._c._write(resolution.merge_entities, survivor_id, absorbed_id, self._c.schema)
+        schema = self._c.schema
+
+        async def merge(tx: Any, ns: str) -> InsertResult:
+            """Merge, then stamp what the merge wrote. @param tx (Any): transaction. @return (InsertResult): result."""
+            since = _ops.now()
+            result = await resolution.merge_entities(tx, ns, survivor_id, absorbed_id, schema)
+            return _ops.insert_outcomes(result, [], since)
+
+        return await self._c._write(merge)
 
     async def unmerge(self, merge_id: str, **options: Unpack[_NoOptions]) -> UnmergeResult:
         """Reverse one merge: recreate the absorbed entity, drop the aliases it added, and move its references back.

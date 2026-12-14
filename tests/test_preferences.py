@@ -1,5 +1,15 @@
 import pytest
-from helpers import AUTO_COMMIT, HYDRADB, RAW_CYPHER, create_entities, fresh_graph, interrupt_write, new_graph, run
+from helpers import (
+    AUTO_COMMIT,
+    HYDRADB,
+    RAW_CYPHER,
+    as_read,
+    create_entities,
+    fresh_graph,
+    interrupt_write,
+    new_graph,
+    run,
+)
 
 from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError, preference_id
 
@@ -190,7 +200,7 @@ def test_an_update_completes_a_preference_an_interrupted_update_left_without_a_c
     updated = run(g.preferences.update(pref.id, **changes))
 
     assert (updated.revision, updated.is_current, updated.strength) == (2, True, expected)
-    assert run(g.preferences.get(pref.id)) == updated
+    assert run(g.preferences.get(pref.id)) == as_read(updated)
     history = run(g.preferences.versions(pref.id))
     assert [(v.revision, v.is_current, v.strength) for v in history] == [(2, True, expected), (1, False, 0.5)]
     assert [p.id for p in run(g.preferences.list("person:soham")).items] == [pref.id]
@@ -207,7 +217,7 @@ def test_an_insert_completes_a_preference_an_interrupted_update_left_without_a_c
     [inserted] = run(g.insert.facts({"preferences": [{**facts, "properties": {"b": 2}}]})).preferences
 
     assert (inserted.revision, inserted.is_current, inserted.strength) == (2, True, 0.5)
-    assert run(g.preferences.get(pref.id)) == inserted
+    assert run(g.preferences.get(pref.id)) == as_read(inserted)
     history = run(g.preferences.versions(pref.id))
     assert [(v.revision, v.is_current, v.properties) for v in history] == [
         (2, True, {"a": 1, "b": 2}),
@@ -293,7 +303,7 @@ def test_an_insert_supersedes_an_opposite_stance_and_warns_once():
     flipped = {"preferences": [{**pref, "stance": "disinterest"}]}
     result = run(g.insert.facts(flipped))
     assert [w.code for w in result.warnings] == ["preference_superseded"]
-    assert run(g.preferences.list("person:soham")).items == [result.preferences[0]]
+    assert run(g.preferences.list("person:soham")).items == [as_read(result.preferences[0])]
     assert run(g.preferences.get(liked.id)) is None
     assert run(g.insert.facts(flipped)).warnings == []
 
@@ -322,7 +332,7 @@ def test_replays_write_no_preference_revisions_or_warnings_and_merges_keep_both_
         stale = run(g.insert.facts(liked))
         assert stale.warnings == [] and not stale.preferences[0].is_current
         assert run(g.insert.facts(avoided)).warnings == []
-    assert run(g.preferences.list("person:soham")).items == [newest]
+    assert run(g.preferences.list("person:soham")).items == [as_read(newest)]
     both = {"preferences": [{**pref, "key": "ide"}, {**pref, "key": "ide", "stance": "disinterest"}]}
     for _ in range(3):
         result = run(g.insert.facts(both))
@@ -351,7 +361,7 @@ def test_an_older_opposite_stance_arriving_late_is_written_as_history_and_keeps_
     assert late.warnings[0].message.startswith(f"preference {liked.id} was superseded by {newest.id}")
     assert not liked.is_current and liked.invalidated_by == newest.id
     assert liked.invalidated_at == newest.event_time
-    assert run(g.preferences.list("person:soham")).items == [newest]
+    assert run(g.preferences.list("person:soham")).items == [as_read(newest)]
     assert "avoids Neo4j" in run(g.retrieve("Soham", as_of="2026-09-01")).context
     early = run(g.retrieve("Soham", as_of="2025-06-01")).context
     assert "prefers Neo4j" in early and "avoids Neo4j" not in early
@@ -376,3 +386,86 @@ def test_preference_keys_that_differ_only_in_case_are_one_key():
     result = run(g.insert.facts({"preferences": [flipped]}))
     assert result.preferences[0].id == liked.id and [w.code for w in result.warnings] == ["preference_superseded"]
     assert preference_id("person:soham", "preference", "DATABASE", "company:neo4j") == liked.id
+
+
+def test_correct_moves_a_preference_start_and_resettles_the_opposite_stance():
+    g = new_graph()
+    seed(g)
+    liked = run(g.preferences.create("person:soham", "database", "company:neo4j", event_time="2020-01-01"))
+    avoided = run(
+        g.preferences.create("person:soham", "database", "company:neo4j", stance="disinterest", event_time="2022-01-01")
+    )
+
+    def context(when):
+        return run(g.retrieve("Soham", as_of=when)).context
+
+    fixed = run(g.preferences.correct(avoided.id, event_time="2025-01-01"))
+    assert (fixed.preference.is_current, fixed.changed, len(fixed.preference.corrections)) == (True, [liked.id], 1)
+    assert "prefers Neo4j" in context("2023-06-01") and "avoids Neo4j" in context("2026-06-01")
+    early = run(g.preferences.correct(avoided.id, event_time="2019-01-01"))
+    assert (early.preference.is_current, early.changed) == (False, sorted([liked.id, avoided.id]))
+    assert run(g.preferences.get(liked.id)).is_current
+    assert "prefers Neo4j" in context("2021-06-01")
+    with pytest.raises(ValidationError) as err:
+        run(g.preferences.correct(avoided.id, event_time="2018-01-01"))
+    assert err.value.code == "preference_invalidated"
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store leaves the gap between retire and revive")
+def test_correct_again_with_the_same_time_finishes_a_preference_cut_after_retiring_it_before_its_rival(monkeypatch):
+    g = new_graph()
+    seed(g)
+    liked = run(g.preferences.create("person:soham", "database", "company:neo4j", event_time="2020-01-01"))
+    avoided = run(
+        g.preferences.create("person:soham", "database", "company:neo4j", stance="disinterest", event_time="2022-01-01")
+    )
+    original, calls = g.store.create_edges, []
+
+    async def retire_then_drop(ns, from_label, to_label, rows):
+        calls.append(rows)
+        if len(calls) == 2:
+            await original(ns, from_label, to_label, [r for r in rows if r[3].get("is_current") is False])
+            raise ConnectionError("dropped")
+        return await original(ns, from_label, to_label, rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(g.store, "create_edges", retire_then_drop)
+        with pytest.raises(ConnectionError):
+            run(g.preferences.correct(avoided.id, event_time="2019-01-01"))
+    assert [run(g.preferences.get(p.id)) for p in (liked, avoided)] == [None, None]
+    retry = run(g.preferences.correct(avoided.id, event_time="2019-01-01"))
+    assert (retry.preference.is_current, retry.changed) == (False, sorted([liked.id, avoided.id]))
+    assert run(g.preferences.get(liked.id)).is_current
+    assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2023-06-01")).context
+
+
+def test_correct_sets_a_decision_time_and_needs_one():
+    g = new_graph()
+    seed(g)
+    trace = run(g.decisions.create(title="Pick a database", event_time="2022-01-01"))
+    fixed = run(g.decisions.correct(trace.id, event_time="2021-01-01"))
+    assert fixed.event_time.year == 2021
+    with pytest.raises(ValidationError, match="needs event_time") as err:
+        run(g.decisions.correct(trace.id, event_time=None))
+    assert err.value.field == "event_time"
+
+
+@pytest.mark.parametrize("revision", [1, 2])
+def test_correct_any_revision_keeps_the_opposite_stance_retired_from_the_preference_start(revision):
+    g = new_graph()
+    seed(g)
+    liked = run(g.preferences.create("person:soham", "database", "company:neo4j", event_time="2020-01-01"))
+    avoided = run(
+        g.preferences.create("person:soham", "database", "company:neo4j", stance="disinterest", event_time="2022-01-01")
+    )
+    run(g.preferences.update(avoided.id, properties={"why": "cost"}, event_time="2023-01-01"))
+    moved = {1: "2021-01-01", 2: "2024-01-01"}[revision]
+    fixed = run(g.preferences.correct(avoided.id, event_time=moved, revision=revision))
+    assert fixed.changed == ([liked.id] if revision == 1 else [])
+
+    def stances(year):
+        context = run(g.retrieve("Soham", as_of=f"{year}-06-01")).context
+        return ("prefers Neo4j" in context, "avoids Neo4j" in context)
+
+    start = 2021 if revision == 1 else 2022
+    assert [stances(y) for y in (2020, start, 2023, 2025)] == [(True, False)] + [(False, True)] * 3

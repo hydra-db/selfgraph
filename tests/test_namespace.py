@@ -46,6 +46,21 @@ def test_namespaces_isolate_reads_and_writes():
     assert all(e.name == "Soham" for e in a_list.items)
 
 
+def test_closing_one_namespace_keeps_a_shared_store_open_until_the_last_graph_closes():
+    store = make_store()
+    work, home = (SelfGraph(store=store, namespace=unique_ns(f"shared-{x}")) for x in ("work", "home"))
+    run(work.entities.create("Ann", "Person"))
+    run(home.entities.create("Bo", "Person"))
+    run(home.close())
+    run(home.close())
+    run(work.entities.create("Cy", "Person"))
+    assert sorted(e.name for e in run(work.entities.list()).items) == ["Ann", "Cy"]
+    run(work.close())
+    with pytest.raises(StoreError) as err:
+        run(SelfGraph(store=store, namespace=work.namespace).entities.list())
+    assert err.value.code == "store_closed"
+
+
 def test_transaction_rolls_back_on_error():
     g = new_graph()
     run(g.entities.create("A", "T", id="t:a"))

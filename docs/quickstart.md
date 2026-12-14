@@ -50,11 +50,15 @@ These entities derive the ids `person:jane-doe` and `company:acme` from their
 - `async with` initializes the store on entry and closes it on exit.
 - Without `async with`, the store initializes on first use. Call
   `await graph.close()` yourself.
-- `namespace=` (default `default`) keeps several graphs in one store.
+- `namespace=` (default `default`) keeps several graphs in one store. You can
+  pass the same store object to one `SelfGraph` per namespace; `close()` closes
+  the store when the last of them closes.
   `await graph.namespaces()` lists the ones that hold data, with entity and
   relation counts.
 
-`SyncSelfGraph` has the same API without `await`:
+`SyncSelfGraph` has the same API without `await`. Each method, including those
+under `graph.entities` and the other resources, takes the same parameters and
+returns the same types, so editors and type checkers see them:
 
 ```python
 from selfgraph import SQLiteStore, SyncSelfGraph

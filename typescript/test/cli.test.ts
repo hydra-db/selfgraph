@@ -56,10 +56,27 @@ describe("built CLI against Kuzu", () => {
     expect(result.err).not.toContain("Usage:");
   });
 
+  it("prints a dropped basic extraction item once", () => {
+    const text = "The United States Department Of Health And Human Services Office sent Ann a letter.";
+    const result = cli(["--store", "kuzu", "--uri", join(dir, "dropped.kuzu"), "insert", "text", text]);
+    expect(result.code).toBe(0);
+    expect(result.err.split("extraction_partial_failure: dropped an extracted entity")).toHaveLength(2);
+  });
+
   const kuzu = ["--store", "kuzu", "--uri", join(dir, "cli.kuzu")];
   const seed = (ns: string[], ...names: string[]) => {
     for (const name of names) cli([...kuzu, ...ns, "entity", "create", "--name", name, "--type", "T"]);
   };
+
+  it("reads one entity as of a time with entity get --as-of", () => {
+    const ns = ["--namespace", "cli_point_as_of"];
+    seed(ns, "A");
+    const past = cli([...kuzu, ...ns, "entity", "get", "t:a", "--as-of", "2000-01-01"]);
+    expect(past.code).toBe(1);
+    expect(past.err).toContain("error[not_found]: Entity 't:a' does not exist");
+    const now = new Date().toISOString();
+    expect((cli([...kuzu, ...ns, "entity", "get", "t:a", "--known-at", now]).out as { id: string }).id).toBe("t:a");
+  });
 
   it("merges two stored entities with entity merge", () => {
     const ns = ["--namespace", "cli_merge"];
@@ -166,6 +183,24 @@ describe("built CLI against Kuzu", () => {
     expect(kvForm.out).toMatchObject({ source_id: "s2" });
   });
 
+  it("1296 insert text skips a source that already holds the text unless forced", () => {
+    const args = [
+      ...kuzu,
+      "--namespace",
+      "cli_same_text",
+      "insert",
+      "text",
+      "Acme Corp hired Jane Doe.",
+      "--source-id",
+      "note",
+    ];
+    type Reply = { relations: unknown[]; warnings: { code: string }[] };
+    expect((cli(args).out as Reply).relations).not.toEqual([]);
+    const again = cli(args).out as Reply;
+    expect([again.relations, again.warnings.map((w) => w.code)]).toEqual([[], ["source_unchanged"]]);
+    expect((cli([...args, "--force"]).out as Reply).relations).not.toEqual([]);
+  });
+
   it("prints diff summaries and JSON", () => {
     const ns = ["--namespace", "cli_diff"];
     seed(ns, "Ann", "Anvil");
@@ -193,7 +228,7 @@ describe("built CLI against Kuzu", () => {
       relations_certified: [{ id: rel.id }],
       preferences_added: [{ id: pref.id }],
       decisions_created: [{ id: decision.id }],
-      limitations: ["Entity edits are not visible."],
+      limitations: ["Entity edits are not visible.", "Event time corrections are not visible."],
     });
     const anvil = cli([...args, "--entity", "T:Anvil", "--json"]).out as Record<string, Array<{ id: string }>>;
     expect(anvil.entities_created!.map((e) => e.id)).toEqual(["t:anvil"]);
@@ -207,8 +242,11 @@ describe("built CLI against Kuzu", () => {
       "preference_added",
     ]);
     const lines = (cli([...args, "--entity", "t:anvil", "--timeline"]).out as string).trimEnd().split("\n");
-    expect(lines[1]).toBe("Note: Entity edits are not visible.");
-    expect(lines.slice(2).map((line) => line.split(" ").slice(1).join(" "))).toEqual([
+    expect(lines.slice(1, 3)).toEqual([
+      "Note: Entity edits are not visible.",
+      "Note: Event time corrections are not visible.",
+    ]);
+    expect(lines.slice(3).map((line) => line.split(" ").slice(1).join(" "))).toEqual([
       "entity_created t:anvil",
       `relation_added ${rel.id} revision 1`,
       `relation_certified ${rel.id} revision 1`,
@@ -633,7 +671,6 @@ describe("built CLI against Kuzu", () => {
       [["relation", "certify"], "the following arguments are required: id, --by", "relation certify"],
       [["check-answerable"], "the following arguments are required: question", "check-answerable"],
       [["code", "index"], "the following arguments are required: DIRECTORY", "code index"],
-      [["drop-namespace"], "the following arguments are required: --yes", "drop-namespace"],
       [["entity", "list", "--limit"], "expected one argument", "entity list", "limit"],
       [["entity", "create", "--name", "--type", "T"], "expected one argument", "entity create", "name"],
       [["relation", "list", "--", "extra"], "unexpected argument 'extra'", "relation list"],
@@ -697,6 +734,9 @@ describe("built CLI against Kuzu", () => {
     const ns = ["--namespace", "cli_update"];
     seed(ns, "a", "b", "c");
     const rel = (cli([...kuzu, ...ns, "relation", "create", "t:a", "KNOWS", "t:b"]).out as { id: string }).id;
+    const correct = ["relation", "correct", rel, "--event-time", "2022-01-01", "--revision", "1"];
+    const corrected = cli([...kuzu, ...ns, ...correct]);
+    expect(corrected.out).toMatchObject({ relation: { event_time: "2022-01-01T00:00:00Z" }, changed: [] });
     const pref = (cli([...kuzu, ...ns, "preference", "create", "t:a", "likes", "t:b"]).out as { id: string }).id;
     const decision = (...args: string[]) => cli([...kuzu, ...ns, "decision", ...args]);
     const update = (...args: string[]) => decision("update", "decision:d", ...args);

@@ -7,15 +7,17 @@ import re
 from bisect import bisect_right
 from typing import Any
 
+from ..models import CodeNotice
 from ._languages import tables
-from ._model import Binding, Declaration, FileModel, ProjectModel, Request, ResolvedEdge
+from ._model import Binding, Declaration, FileModel, ModuleRef, ProjectModel, Request, ResolvedEdge
 
-__all__ = ["CONFIG_FILES", "clean_type", "resolve", "shape_type"]
+__all__ = ["CONFIG_FILES", "PLACES", "clean_type", "resolve", "shape_type"]
 
 CONFIG_FILES = ("tsconfig.json", "jsconfig.json", "package.json", "go.mod", "Cargo.toml")
 TYPE_KINDS = frozenset({"class", "struct", "interface", "enum", "type"})
 FUNC_KINDS = frozenset({"function", "method"})
 _DEPTH = 6
+PLACES = {"root": "", "lib": "lib", "src": "src"}
 _IDENT = re.compile(r"(?a)^[$@#]?[A-Za-z_][A-Za-z0-9_$]*$")
 _TYPE = re.compile(r"(?a)^\\?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$")
 _WRAPPERS = re.compile(
@@ -547,7 +549,8 @@ class _Resolver:
             scope = self._scope_at(f, decl.span.start)
             while scope.parent is not None and scope.start >= decl.span.start and scope.end <= decl.span.end:
                 scope = scope.parent
-            scope.names.setdefault(sym.name, []).append(("sym", sym))
+            held = [*scope.names.get(sym.name, []), ("sym", sym)]
+            scope.names[sym.name] = sorted(held, key=lambda entry: entry[1].decl.stub)
             sym.home = scope
         for b in sorted(f.model.bindings, key=lambda b: b.kind == "write"):
             scope = self._scope_at(f, b.span.start)
@@ -1209,7 +1212,7 @@ class _Resolver:
                     parts = f.dir.split("/") if f.dir else []
                     bases.extend((f.root, "/".join(parts[:i])) for i in range(len(parts), -1, -1))
                 else:
-                    place = {"file": f.dir, "root": "", "lib": "lib"}.get(where)
+                    place = {"file": f.dir, **PLACES}.get(where)
                     bases.append((f.root, place if place is not None else self._anchor(f, where)))
             if "root" in search:
                 bases.extend((i, "") for i in range(len(self.roots)) if i != f.root)
@@ -2352,6 +2355,29 @@ class _Resolver:
             f, offset, receiver, segs[-1], args, valued, hint
         )
 
+    def _unresolved(self, f: _File, ref: ModuleRef) -> None:
+        """Add a notice for an import that names a top-level runtime package of the index but no indexed file.
+
+        @param f (_File): the importing file.
+        @param ref (ModuleRef): the import, which resolved to no file.
+        @return (None): nothing.
+        """
+        head = ref.specifier.split(f.m.get("separator", "/"))[0]
+        if "packages" not in f.m or head in f.m.get("stdlib", []):
+            return
+        if ("packages",) not in self.cache:
+            dirs = {(o.root, o.dir) for o in self.files if posixpath.basename(o.path) in o.m.get("packages", [])[:1]}
+            self.cache[("packages",)] = {
+                posixpath.basename(d) for root, d in dirs if d and (root, posixpath.dirname(d)) not in dirs
+            }
+        if head in self.cache[("packages",)]:
+            line = ref.span.line
+            message = (
+                f"line {line} imports {ref.specifier}, which names the package {head} in the index but no indexed "
+                "file; calls through it are not linked"
+            )
+            f.model.notices.append(CodeNotice(path=f.sid, line=line, code="unresolved_import", message=message))
+
     def edges(self) -> list[ResolvedEdge]:
         """Resolve every import, base, call, route handler, and client call of the project.
 
@@ -2409,6 +2435,8 @@ class _Resolver:
                         ):
                             if target not in targets:
                                 targets.append(target)
+                if not targets:
+                    self._unresolved(f, ref)
                 rtype = "REEXPORTS" if ref.span.start in reexports else "IMPORTS"
                 for target in targets:
                     if target is not f:

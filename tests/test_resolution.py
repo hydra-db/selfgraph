@@ -809,7 +809,7 @@ def test_hydradb_key_index_finds_alias_and_external_id_matches_and_drops_stale_k
     robert = entity_id("Person", "Robert Smith")
     keys = "MATCH (k:_SgEntityKey) WHERE k.eid IN $iids RETURN count(*) AS n"
     own = {"iids": [_sk(ns, robert)]}
-    assert run(new_graph(namespace=ns).run_cypher(keys, own)).rows == [{"n": 2}]
+    assert run(new_graph(namespace=ns).run_cypher(keys, own)).rows == [{"n": 5}]
 
     g = new_graph(namespace=ns, resolver="default")
     facts = {
@@ -823,7 +823,8 @@ def test_hydradb_key_index_finds_alias_and_external_id_matches_and_drops_stale_k
 
     run(g.entities.update(robert, remove_aliases=run(g.entities.get(robert)).aliases))
     assert run(g.insert.facts({"entities": [{"type": "Person", "name": "Bob Smith"}]})).merges == []
-    assert run(g.run_cypher(keys, own)).rows == [{"n": 1}]
+    assert [m.entity.id for m in run(g.entities.find("Bob Smith"))] == ["person:bob-smith"]
+    assert run(g.run_cypher(keys, own)).rows == [{"n": 3}]
 
     run(g.entities.delete(robert))
     assert run(g.run_cypher(keys, own)).rows == [{"n": 0}]
@@ -840,7 +841,7 @@ def test_kuzu_key_table_finds_alias_and_external_id_matches_and_drops_stale_keys
     robert = entity_id("Person", "Robert Smith")
     keys = "MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN count(*) AS n"
     own = {"ns": ns, "eid": robert}
-    assert run(new_graph(namespace=ns).run_cypher(keys, own)).rows == [{"n": 2}]
+    assert run(new_graph(namespace=ns).run_cypher(keys, own)).rows == [{"n": 5}]
 
     g = new_graph(namespace=ns, resolver="default")
     facts = {
@@ -854,7 +855,8 @@ def test_kuzu_key_table_finds_alias_and_external_id_matches_and_drops_stale_keys
 
     run(g.entities.update(robert, remove_aliases=run(g.entities.get(robert)).aliases))
     assert run(g.insert.facts({"entities": [{"type": "Person", "name": "Bob Smith"}]})).merges == []
-    assert run(g.run_cypher(keys, own)).rows == [{"n": 1}]
+    assert [m.entity.id for m in run(g.entities.find("Bob Smith"))] == ["person:bob-smith"]
+    assert run(g.run_cypher(keys, own)).rows == [{"n": 3}]
 
     run(g.entities.delete(robert))
     assert run(g.run_cypher(keys, own)).rows == [{"n": 0}]

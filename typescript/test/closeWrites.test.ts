@@ -156,3 +156,19 @@ it.skipIf(sqlite === undefined)("close waits for a text insert still extracting"
   expect((await again.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
   await again.close();
 });
+
+it.skipIf(sqlite === undefined)("a shared store stays open until its last graph closes", async () => {
+  const store = new SQLiteStore(":memory:");
+  const closeStore = vi.spyOn(store, "close");
+  const work = new SelfGraph(store, { namespace: "work" });
+  const home = new SelfGraph(store, { namespace: "home" });
+  await work.entities.create("Ann", "Person");
+  await home.entities.create("Bo", "Person");
+  await home.close();
+  await home.close();
+  expect(closeStore).not.toHaveBeenCalled();
+  await work.entities.create("Cy", "Person");
+  expect((await work.entities.list()).items.map((e) => e.name).sort()).toEqual(["Ann", "Cy"]);
+  await work.close();
+  expect(closeStore).toHaveBeenCalledTimes(1);
+});

@@ -82,7 +82,7 @@ def test_multi_statement_read_keeps_one_connection():
             store._statements = 499
             facts = await graph.export_facts()
             assert store._conn is conn
-            assert [entity["id"] for entity in facts["entities"]] == ["t:a", "t:b"]
+            assert [entity.id for entity in facts.entities] == ["t:a", "t:b"]
         finally:
             await graph.close()
 

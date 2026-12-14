@@ -146,7 +146,7 @@ function suite(spec: StoreSpec): void {
 
   it("rejects missing entities and never walks through a deleted one", async () => {
     const g = await graph();
-    await expect(g.neighbors("thing:zed")).rejects.toThrow(new NotFoundError("Entity", "thing:zed"));
+    await expect(g.neighbors("thing:zed")).rejects.toThrow("Entity 'thing:zed' does not exist");
     await expect(g.findPath("thing:zed", "thing:a")).rejects.toThrow("Entity 'thing:zed' does not exist");
     await expect(g.findPath("thing:a", "thing:zed")).rejects.toThrow(NotFoundError);
     await g.entities.delete("thing:d");

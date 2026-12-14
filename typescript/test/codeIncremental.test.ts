@@ -134,7 +134,7 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     const env = { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } };
     const once = runCli([...kuzu, "code", "index", root, "--language", "python"], env);
     expect([once.code, (once.out as CodeIndexResult).files.map((f) => f.status)]).toEqual([0, ["added", "added"]]);
-    const lines = watchCode(open(), [root], { language: [], ignore: [], watch: 0.01 });
+    const lines = watchCode(open(), [root], { language: [], ignore: [], watch: true, watchInterval: 0.01 });
     try {
       expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
         "added a.py (1 added, 0 kept, 0 retired)",
@@ -151,7 +151,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
       cliError("invalid_argument", "--limit-files expects an integer, got 'x'", "selfgraph code index", "limit_files"),
     ]);
   });
-
   it("reads only inside the MCP server's working directory", async () => {
     const root = realpathSync(tree(join(dir, "project"), { "src/a.py": "def a():\n    pass\n" }));
     await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_code") });

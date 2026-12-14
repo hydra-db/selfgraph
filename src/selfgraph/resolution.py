@@ -61,7 +61,7 @@ from .models import (
     UnmergeResult,
 )
 from .protocols import LLMClient
-from .retrieval import _fold, _name_tokens
+from .retrieval import _fold, _name_tokens, _plain
 from .schema import Schema, _entity_index, _lineage, _require_mode, canonical_entity_type
 
 __all__ = [
@@ -363,6 +363,20 @@ def match_keys(name: str, aliases: Sequence[str], external_ids: Mapping[str, str
     return frozenset((*forms, *(f"xid:{_dumps([k, v])}" for k, v in external_ids.items())))
 
 
+def lookup_keys(eid: str, name: str, aliases: Sequence[str], external_ids: Mapping[str, str]) -> frozenset[str]:
+    """The keys a store indexes an entity under: its match keys, and its accent-free forms and id name for lookups.
+
+    @param eid (str): the entity id.
+    @param name (str): the name.
+    @param aliases (Sequence[str]): the aliases.
+    @param external_ids (Mapping[str, str]): the external ids.
+    @return (frozenset[str]): the keys.
+    """
+    forms = _folded_forms(name, tuple(aliases)) | _folded_forms(name, tuple(aliases), False)
+    plain = {f"plain:{_plain(f)}" for f in (*forms, eid.partition(":")[2])}
+    return match_keys(name, aliases, external_ids) | plain
+
+
 def _surface_match(candidate: EntityInput, ent: Entity) -> bool:
     """Report whether any of the candidate's name and aliases matches the entity's name or one of its aliases.
 
@@ -494,24 +508,42 @@ class DefaultResolver:
         return ResolutionDecision(target_id=target, confidence=confidence, reason=reason)
 
 
-def _lookup_score(name: str, form: str, ent: Entity, fuzzy: bool) -> tuple[float, str] | None:
-    """Score one entity as a match for a looked up name, by the default resolver's alias and similarity signals.
+def _lookup_score(name: str, form: str, plain: str, ent: Entity, fuzzy: bool) -> tuple[float, str] | None:
+    """Score one entity as a match for a looked up name, by the default resolver's id, alias and similarity signals.
 
     @param name (str): the cleaned name looked up.
     @param form (str): its folded form.
+    @param plain (str): its folded form without accents.
     @param ent (Entity): the stored entity.
     @param fuzzy (bool): also score similar names, as a fuzzy merge would.
     @return (tuple[float, str] | None): the score and what matched, or None when nothing does.
     """
-    if _fold(ent.name.strip()) == form:
+    forms = _folded_forms(ent.name, tuple(ent.aliases), False)
+    eid = _ids.entity_id(ent.type, name)
+    if _fold(ent.name.strip()) == form or eid == ent.id:
         return 1.0, "name"
-    if form in _folded_forms(ent.name, tuple(ent.aliases), False):
+    if form in forms:
         return 1.0, "alias"
+    if _plain(ent.name) == plain or _plain(eid) == _plain(ent.id):
+        return _ALIAS_CONFIDENCE, "name"
+    if plain in {_plain(f) for f in forms}:
+        return _ALIAS_CONFIDENCE, "alias"
     if fuzzy and not distinct_names(name, ent.name):
         similarity = name_similarity(name, ent.name)
         if similarity >= _DEFAULT_THRESHOLD:
             return similarity, "similarity"
     return None
+
+
+def _lookup_index(name: str, type: str | None) -> list[str]:
+    """The index keys a name lookup reads: the folded and accent-free name, and the id names it derives.
+
+    @param name (str): the cleaned name looked up.
+    @param type (str | None): the schema type it derives ids under, or None for the plain and organisation rules.
+    @return (list[str]): the keys.
+    """
+    slugs = {_ids._canonical_name(t, name) for t in (("", "company") if type is None else (type,))}
+    return sorted({f"form:{_fold(name)}", *(f"plain:{_plain(s)}" for s in (name, *slugs))})
 
 
 async def find_entities(
@@ -542,16 +574,17 @@ async def find_entities(
     """
     if external_id is not None:
         system, value = external_id
-        index = f"xid:{_dumps([system, value])}"
+        index = [f"xid:{_dumps([system, value])}"]
 
         def score(ent: Entity) -> tuple[float, str] | None:
             return (1.0, "external_id") if ent.external_ids.get(system) == value else None
     else:
-        form = _fold(name)
-        index = f"form:{form}"
+        assert name is not None
+        form, plain = _fold(name), _plain(name)
+        index = _lookup_index(name, None if type is None else (canonical or str)(type))
 
         def score(ent: Entity) -> tuple[float, str] | None:
-            return _lookup_score(name, form, ent, fuzzy)
+            return _lookup_score(name, form, plain, ent, fuzzy)
 
     key = partial(_ops.entity_type_key, canonical=canonical)
     wanted = None if type is None else key(type)
@@ -559,7 +592,7 @@ async def find_entities(
     async def candidates() -> AsyncIterator[list[dict[str, Any]]]:
         lookup = getattr(runner, "entities_matching", None)
         if lookup is not None and not fuzzy:
-            yield await lookup(ns, [index])
+            yield await lookup(ns, index)
             return
         async for rows in _ops.scan_nodes(runner, ns, L_ENTITY):
             yield rows
@@ -1075,7 +1108,7 @@ _UNRECORDED = {"evidence", "certifications"}
 
 
 def _dump(model: BaseModel, **kwargs: Any) -> dict[str, Any]:
-    return model.model_dump(mode="json", exclude=set(kwargs.pop("exclude", ())) | {"warnings"}, **kwargs)
+    return model.model_dump(mode="json", exclude=set(kwargs.pop("exclude", ())) | {"warnings", "outcome"}, **kwargs)
 
 
 def _fold_absorbed(base: EntityInput, ent: EntityInput) -> EntityInput:
@@ -2508,7 +2541,7 @@ def _explained(before: Relation, stated: list[RelationInput], newest: Relation) 
     return True
 
 
-async def _undo_revision(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewrite) -> None:
+async def _undo_revision(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewrite) -> dict | None:
     """Put a relation that existed before the merge back to the version it had, when only the merge wrote after it.
 
     The versions the merge insert wrote carry its created_at. They are removed, and the version before them takes the
@@ -2521,13 +2554,13 @@ async def _undo_revision(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewrit
     @param ns (str): namespace.
     @param rec (MergeRecord): the merge being reverted.
     @param rw (MergeRewrite): one of its rewrites onto the existing relation.
-    @return (None): nothing.
+    @return (dict | None): the newest edge row the undo removed, or None when it left the relation as it is.
     """
     edges = sorted(await _ops._typed_edge_versions(runner, ns, rw.id, _ops._is_relation_type), key=_ops._revision)
     wrote = [from_iso(e["props"]["created_at"]) == rec.created_at for e in edges]
     first = wrote.index(True) if True in wrote else 0
     if first == 0 or not all(wrote[first:]):
-        return
+        return None
     before, newest = _ops._relation_of(edges[first - 1]), _ops._relation_of(edges[-1])
     rows = await _ops._paged(partial(runner.match_nodes, ns, L_MERGE, equals={"created_at": to_iso(rec.created_at)}))
     inserted = [rec, *(m for m in await decode_merges(runner, ns, rows) if m.id != rec.id)]
@@ -2538,7 +2571,7 @@ async def _undo_revision(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewrit
         if (r.kind, r.id) == (rw.kind, rw.id) and r.existed and not r.dropped
     ]
     if before.certifications or newest.certifications or not _explained(before, stated, newest):
-        return
+        return None
     kept = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in edges[: first - 1]]
     last, ended = edges[first - 1], edges[-1]["props"]
     ends = () if before.invalidated_at else ("is_current", "invalidated_at", "invalidated_by", "invalidated_known_at")
@@ -2546,6 +2579,7 @@ async def _undo_revision(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewrit
     kept.append((last["type"], last["from_id"], last["to_id"], {**last["props"], **ending}))
     await runner.delete_edges(ns, rw.id)
     await runner.create_edges(ns, L_ENTITY, L_ENTITY, kept)
+    return edges[-1]
 
 
 async def _withdrawal(runner: Any, ns: str, rows: list[dict[str, Any]]) -> tuple[str, datetime] | None:
@@ -2776,6 +2810,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     moved: list[tuple[MergeRewrite, MergeRewrite]] = []
     handed: set[tuple[str, str]] = set()
     gone: list[dict[str, Any]] = []
+    undone: list[dict[str, Any]] = []
     superseded: list[tuple[Relation, Relation]] = []
     relations = []
     for rw in (r for r in rec.rewrites if r.kind == "relation"):
@@ -2840,8 +2875,9 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
                 rw.existed
                 and not split.sources.intersection(rec.source_ids)
                 and not _backed_elsewhere(rw, rec, siblings)
+                and (edge := await _undo_revision(runner, ns, rec, rw)) is not None
             ):
-                await _undo_revision(runner, ns, rec, rw)
+                undone.append(edge)
             await _leave_evidence(runner, ns, rw.id, split)
         elif versions and not reused:
             handed.discard((rw.kind, rw.id))
@@ -3020,7 +3056,14 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
 
     left = [(rw, to) for rw, to in moved if rw.kind != "relation" and not rw.existed]
     await _move_evidence(runner, ns, {rw.id: to.id for rw, to in left if (rw.kind, rw.id) not in handed})
-    await _ops.resettle_endpoints(runner, ns, [e for e in gone if e is not None], caps, at, in_place=True)
+    gone = [e for e in gone if e is not None]
+    judged = await _ops.retired_by(runner, ns, gone, {e["props"]["id"] for e in gone})
+    judged += [
+        e
+        for e in await _ops.retired_by(runner, ns, undone, {e["props"]["id"] for e in undone})
+        if e["props"].get("invalidated_known_at") == to_iso(rec.created_at)
+    ]
+    await _ops.resettle_endpoints(runner, ns, gone, caps, at, in_place=True, back=judged)
     if moved:
         await _forward_siblings(runner, ns, rec.id, moved, deleted, handed, live=live_merges, entries=live_entries)
     newest = [
@@ -3039,6 +3082,9 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         )
     reverted = rec.model_copy(update={"reverted_at": at})
     await _write_merges(runner, ns, [reverted], {rec.id: entries})
+    if held is None:
+        entity.outcome = "created"
+    _ops.stamp_outcomes([entity, survivor, *relations, *preferences, *decisions], at)
     return UnmergeResult(
         merge=reverted,
         entity=entity,

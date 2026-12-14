@@ -627,6 +627,77 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     ]);
   });
 
+  it("reaches a src layout package from tests under one module id", async () => {
+    const root = tempDir("sg-code-src-layout-");
+    const files: Record<string, string> = {
+      "src/pkg/__init__.py": "from .core import helper\n",
+      "src/pkg/core.py": "def helper(x):\n    return x\n",
+      "src/pkg/api.py": "from pkg.core import helper\n\n\ndef run(x):\n    return helper(x)\n",
+      "tests/test_core.py": "from pkg.core import helper\n\n\ndef test_helper():\n    helper(1)\n",
+      "tests/test_pkg.py": "import pkg\n\n\ndef test_reexport():\n    pkg.helper(1)\n",
+      "tests/test_mod.py": "import pkg.core\n\n\ndef test_module_attr():\n    pkg.core.helper(1)\n",
+      "tests/test_api.py": "from pkg.api import run\n\n\ndef test_run():\n    run(1)\n",
+      "tools/extra/__init__.py": "def f():\n    return 1\n",
+      "tests/test_extra.py": "import extra\n\n\ndef test_f():\n    extra.f()\n",
+      "src/pkg/plugins/__init__.py": "",
+      "tests/test_plugins.py": "import plugins.web\n",
+      "src/acme/api/__init__.py": "from .models import X\n",
+      "src/acme/api/models.py": "X = 1\n",
+      "src/beta/api/__init__.py": "from .models import Y\n",
+      "src/beta/api/models.py": "Y = 1\n",
+      "typings/requests/__init__.pyi": "def get(url: str) -> str: ...\n",
+      "tests/test_http.py": "import requests\nfrom requests.auth import HTTPBasicAuth\n",
+    };
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(root, name, ".."), { recursive: true });
+      writeFileSync(join(root, name), text);
+    }
+    const g = open();
+    const result = await g.code.index(root);
+    const reached = (await g.code.impact("function:src/pkg/core.py:helper")).reached.map((r) => r.entity.id);
+    expect(reached.sort()).toEqual([
+      "function:src/pkg/api.py:run",
+      "function:tests/test_api.py:test_run",
+      "function:tests/test_core.py:test_helper",
+      "function:tests/test_mod.py:test_module_attr",
+      "function:tests/test_pkg.py:test_reexport",
+    ]);
+    const modules = (await g.entities.list({ limit: 500 })).items.filter((e) => e.type === "Module").map((e) => e.id);
+    expect(modules.sort()).toEqual([
+      "module:python:extra",
+      "module:python:pkg",
+      "module:python:pkg.api",
+      "module:python:pkg.core",
+      "module:python:plugins.web",
+      "module:python:requests",
+      "module:python:requests.auth",
+      "module:python:src/acme/api/models",
+      "module:python:src/beta/api/models",
+    ]);
+    expect(result.notices.map((n) => [n.path, n.line, n.code])).toEqual([
+      ["tests/test_extra.py", 1, "unresolved_import"],
+    ]);
+  });
+
+  it("keeps the plain id and the calls on an overload implementation", async () => {
+    const root = tempDir("sg-code-overloads-");
+    writeFileSync(
+      join(root, "m.py"),
+      "from typing import overload\n\n\nclass C:\n    @overload\n    def m(self, x: int) -> int: ...\n" +
+        "    @overload\n    def m(self, x: str) -> str: ...\n    def m(self, x):\n        return x\n\n\n" +
+        "def use():\n    return C().m(1)\n\n\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\n" +
+        "def f(x):\n    return x\n\n\ndef call():\n    return f(1)\n",
+    );
+    writeFileSync(join(root, "b.py"), "from m import f\n\n\ndef far():\n    return f(1)\n");
+    const g = open();
+    await g.code.index(root);
+    expect((await g.entities.get("method:m.py:c.m"))?.properties.signature).toBe("def m(self, x):");
+    const reached = (await g.code.impact("method:m.py:c.m")).reached.map((r) => r.entity.id);
+    expect(reached).toEqual(["function:m.py:use"]);
+    const callers = (await g.code.impact("function:m.py:f")).reached.map((r) => r.entity.id);
+    expect(callers.sort()).toEqual(["function:b.py:far", "function:m.py:call"]);
+  });
+
   it("keeps a call on a variable whose bindings disagree as a call site", async () => {
     writeFileSync(join(flow, "m.py"), AMBIGUOUS);
     const g = open();

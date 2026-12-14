@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import glob
 import hashlib
 import json
 import os
@@ -31,6 +32,7 @@ _NODE_ENV = {
     "GRAPH_NODE_LOG": "warn",
     "RUST_MIN_STACK": "33554432",
 }
+_LEASES = ("store", "graph", "data", "namespaces", "*", "graphs", "*", "_writer_leases", "*", "*")
 
 
 def _container_name(port: int) -> str:
@@ -296,6 +298,17 @@ def _release_lock(folder: str, mine: str) -> None:
         os.remove(path)
 
 
+def _clear_leases(folder: str) -> None:
+    """Delete the write leases a node stopped without a clean shutdown left, which a new node cannot take over.
+
+    @param folder (str): the project's HydraDB folder.
+    @return (None): nothing.
+    """
+    for lease in glob.glob(os.path.join(glob.escape(folder), *_LEASES)):
+        with contextlib.suppress(OSError):
+            os.remove(lease)
+
+
 def _launch(folder: str, port: int, log: str) -> bool:
     """Start the project's node in the background with graph-node from PATH, else with Docker, and record it.
 
@@ -354,6 +367,7 @@ def ensure_node(folder: str, port: int, start: bool = False) -> None:
     """
     if _listening(port):
         return
+    _clear_leases(folder)
     uri, log = f"bolt://127.0.0.1:{port}", os.path.join(folder, "node.log")
     command = start_line(folder, port)
     if not start:

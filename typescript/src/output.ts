@@ -1,4 +1,5 @@
-import { isPlainObject, pyJsonDumps, pyStr } from "./internal/py.js";
+import { ValidationError } from "./errors.js";
+import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStr } from "./internal/py.js";
 import { jsonIso } from "./internal/time.js";
 
 /**
@@ -29,4 +30,217 @@ export function toJsonable(obj: unknown): unknown {
  */
 export function dumps(obj: unknown): string {
   return pyJsonDumps(toJsonable(obj), { sortKeys: true, indent: 2, ensureAscii: false, default: pyStr });
+}
+
+export const OUTPUTS = ["auto", "json", "text"] as const;
+export const COLORS = ["auto", "always", "never"] as const;
+const STYLES: Record<string, string> = {
+  bold: "1",
+  dim: "2",
+  red: "31",
+  green: "32",
+  yellow: "33",
+  cyan: "36",
+  error: "1;31",
+};
+const STATUS_STYLES: Record<string, string> = {
+  added: "green",
+  created: "green",
+  ready: "green",
+  updated: "yellow",
+  removed: "red",
+  failed: "red",
+  "not ready": "red",
+};
+const STATUSES = ["added", "updated", "removed", "failed", "unchanged"];
+const CHANGES = ["created", "updated", "unchanged"];
+const RECORDS = ["entities", "relations", "preferences", "decisions"];
+
+// biome-ignore lint/suspicious/noExplicitAny: the summaries read the untyped JSON result of every command.
+type Json = Record<string, any>;
+
+/** Resolve --output, else SELFGRAPH_OUTPUT, else auto, to json or text. */
+export function outputMode(flag: string | undefined, env: string | undefined, tty: boolean): "json" | "text" {
+  const mode = flag || env || "auto";
+  if (!(OUTPUTS as readonly string[]).includes(mode)) {
+    throw new ValidationError(`output must be one of ${OUTPUTS.join(", ")}, got ${pyRepr(mode)}`, {
+      code: "invalid_setting",
+      field: "output",
+    });
+  }
+  return mode === "auto" ? (tty ? "text" : "json") : (mode as "json" | "text");
+}
+
+/** Whether to color a stream: --color, else NO_COLOR, else FORCE_COLOR, else a terminal whose TERM is not dumb. */
+export function colorOn(flag: string | undefined, env: Record<string, string | undefined>, tty: boolean): boolean {
+  if (flag === "always" || flag === "never") return flag === "always";
+  if (env.NO_COLOR) return false;
+  if (env.FORCE_COLOR) return env.FORCE_COLOR !== "0";
+  return tty && env.TERM !== "dumb";
+}
+
+/** Wrap text in an ANSI style when color is on. */
+export function paint(text: string, style: string | undefined, color: boolean): string {
+  return color && style ? `\x1b[${STYLES[style]}m${text}\x1b[0m` : text;
+}
+
+/** Count a noun, such as "1 hit" or "2 entities". */
+function count(n: number, noun: string): string {
+  const plural = noun.endsWith("y") ? `${noun.slice(0, -1)}ies` : `${noun}s`;
+  return `${n} ${n === 1 ? noun : plural}`;
+}
+
+/** List the nonzero counts in a fixed order, such as "2 added, 1 unchanged". */
+function tally(counts: Record<string, number>, order: string[], color: boolean): string {
+  return order
+    .filter((k) => counts[k])
+    .map((k) => `${counts[k]} ${paint(k, STATUS_STYLES[k], color)}`)
+    .join(", ");
+}
+
+/** One line for an entity or a relation, or null for anything else. */
+function recordLine(item: unknown, color: boolean): string | null {
+  if (!isPlainObject(item) || typeof item.id !== "string" || !("type" in item)) return null;
+  const r = item as Json;
+  if ("from_entity" in r && "to_entity" in r) {
+    const retired = (r.is_current ?? true) ? "" : `  ${paint("(retired)", "dim", color)}`;
+    return `${paint(r.id, "cyan", color)}  ${r.from_entity} -[${r.type}]-> ${r.to_entity}${retired}`;
+  }
+  return "name" in r ? `${paint(r.id, "cyan", color)}  ${r.name}  (${r.type})` : null;
+}
+
+/** Render a search result: one line per hit with kind, id or source, score, and matched terms. */
+function searchLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const hits: Json[] = data.hits;
+  if (quiet) return hits.map((hit) => hit.id);
+  const lines = hits.map((hit) => {
+    const label = hit.passage ? hit.passage.source_id : hit.id;
+    const parts = [paint(hit.kind.padEnd(7), "dim", color), paint(label, "cyan", color), (hit.score + 0).toFixed(3)];
+    return [...parts, ...(hit.matched?.length ? [hit.matched.join(", ")] : [])].join("  ");
+  });
+  lines.push(count(hits.length, "hit"));
+  return data.reason ? [...lines, `reason: ${data.reason}`] : lines;
+}
+
+/** The added, kept, and retired relation counts of a source or file, or null when it has no diff. */
+function diffCounts(entry: Json): Record<string, number> | null {
+  const diff = entry.source_diff;
+  if (diff === null || diff === undefined) return null;
+  return (
+    entry.counts?.source_diff ?? { added: diff.added.length, kept: diff.kept.length, retired: diff.retired.length }
+  );
+}
+
+/** One line for a changed source or file, such as "added a.md (2 added, 0 kept, 0 retired)". */
+function changedText(status: string, name: string, counts: Record<string, number> | null, color: boolean): string {
+  const tail = counts === null ? "" : ` (${counts.added} added, ${counts.kept} kept, ${counts.retired} retired)`;
+  return `${paint(status, STATUS_STYLES[status], color)} ${name}${tail}`;
+}
+
+/** Render a sync result: one line per changed source and a total line. */
+function syncLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const sources: Json[] = data.sources;
+  const changed = sources.filter((s) => s.status !== "unchanged");
+  if (quiet) return changed.map((s) => s.source_id);
+  const statuses = Object.fromEntries(STATUSES.map((k) => [k, sources.filter((s) => s.status === k).length]));
+  const total = count(sources.length, "source");
+  const lines = changed.map((s) => changedText(s.status, s.source_id, diffCounts(s), color));
+  return [...lines, sources.length ? `${total}: ${tally(statuses, STATUSES, color)}` : total];
+}
+
+/** Render a code index result: one line per changed file and a total line. */
+function codeLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const changed = (data.files as Json[]).filter((f) => f.status !== "unchanged");
+  if (quiet) return changed.map((f) => f.path);
+  const totals = data.totals;
+  const head = count(
+    (Object.values(totals.files) as number[]).reduce((a, b) => a + b, 0),
+    "file",
+  );
+  const counted = tally(totals.files, STATUSES, color);
+  const skipped = totals.skipped ? `, ${totals.skipped} skipped` : "";
+  const made = `${count(totals.entities, "entity")}, ${count(totals.relations, "relation")}`;
+  const lines = changed.map((f) => changedText(f.status, f.path, diffCounts(f), color));
+  return [...lines, `${head}${counted ? `: ${counted}` : ""}${skipped}; ${made}`];
+}
+
+/** Render a readiness report: ready or not and why, the counts, and one line per lint issue. */
+function readinessLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const where = `namespace ${data.namespace} on ${data.store}`;
+  const counts = data.counts ?? {};
+  const nouns: [string, string][] = [
+    ["entities", "entity"],
+    ["relations", "relation"],
+  ];
+  const held = nouns.filter(([k]) => k in counts).map(([k, noun]) => count(counts[k], noun));
+  let head: string;
+  if (data.ready) head = `${paint("ready", "green", color)}: ${[where, ...held].join(", ")}`;
+  else if (!data.reachable) head = `${paint("not ready", "red", color)}: the store is unreachable: ${data.error}`;
+  else head = `${paint("not ready", "red", color)}: ${where} holds no entities`;
+  if (quiet) return [head];
+  return [head, ...((data.lint ?? []) as Json[]).map((issue) => `lint ${issue.code}: ${issue.count}`)];
+}
+
+/** Count the records an insert created, updated, and left unchanged, from their timestamps. */
+function changes(items: Json[], at: string): Record<string, number> {
+  const counts: Record<string, number> = { created: 0, updated: 0, unchanged: 0 };
+  for (const item of items) {
+    const fresh = item.created_at === at;
+    if (fresh && (item.revision ?? 1) === 1) counts.created! += 1;
+    else if (fresh || item.updated_at === at) counts.updated! += 1;
+    else counts.unchanged! += 1;
+  }
+  return counts;
+}
+
+/** Render an insert result: the source, and how many records it created, updated, and left unchanged. */
+function insertLines(data: Json, quiet: boolean, color: boolean): string[] {
+  if (quiet) return RECORDS.flatMap((key) => ((data[key] ?? []) as Json[]).map((item) => item.id));
+  const lines = data.source_id ? [`source ${data.source_id} (${data.source_version})`] : [];
+  for (const key of RECORDS) {
+    const items: Json[] = data[key] ?? [];
+    if (items.length || key === "entities" || key === "relations") {
+      lines.push(`${key}: ${tally(changes(items, data.created_at), CHANGES, color) || "none"}`);
+    }
+  }
+  const retired: unknown[] = data.source_diff?.retired ?? [];
+  return retired.length ? [...lines, `retired: ${count(retired.length, "relation")}`] : lines;
+}
+
+/** Render an entity, a relation, a list or page of them, one line each, else null; quiet lists any result's ids. */
+function recordLines(data: unknown, quiet: boolean, color: boolean): string[] | null {
+  const keys = isPlainObject(data) ? Object.keys(data).sort() : [];
+  const paged = keys.length === 2 && keys[0] === "items" && keys[1] === "next_cursor";
+  const items = (paged ? (data as Json).items : Array.isArray(data) ? data : [data]) as Json[];
+  if (quiet) return items.filter((item) => isPlainObject(item) && typeof item.id === "string").map((item) => item.id);
+  const lines = items.map((item) => recordLine(item, color));
+  if (lines.some((line) => line === null) || (!paged && !lines.length)) return null;
+  const rows = lines.length ? (lines as string[]) : [count(0, "item")];
+  const cursor = paged ? (data as Json).next_cursor : null;
+  return cursor ? [...rows, `next cursor: ${cursor}`] : rows;
+}
+
+/** Render a command's JSON result as a short text summary, or null when the result has no summary. */
+export function summary(
+  data: unknown,
+  { verbose = 0, quiet = false, color = false }: { verbose?: number; quiet?: boolean; color?: boolean } = {},
+): string | null {
+  const d = (isPlainObject(data) ? data : {}) as Json;
+  const has = (...keys: string[]) => isPlainObject(data) && keys.every((k) => k in d);
+  let lines: string[] | null;
+  if (has("hits", "query")) lines = searchLines(d, quiet, color);
+  else if (has("sources")) lines = syncLines(d, quiet, color);
+  else if (has("files", "totals")) lines = codeLines(d, quiet, color);
+  else if (has("ready", "reachable")) lines = readinessLines(d, quiet, color);
+  else if (has("source_version", "entities", "created_at")) lines = insertLines(d, quiet, color);
+  else lines = recordLines(data, quiet, color);
+  if (lines === null) return null;
+  if (verbose && !quiet && isPlainObject(data)) {
+    for (const w of (d.warnings ?? []) as Json[])
+      lines.push(`${paint("warning", "yellow", color)}: ${w.code}: ${w.message}`);
+    const tiers: Record<string, string> = d.tiers ?? {};
+    const names = Object.keys(tiers).sort(comparePy);
+    if (names.length) lines.push(`tiers: ${names.map((k) => `${k}=${tiers[k]}`).join(", ")}`);
+  }
+  return lines.join("\n");
 }

@@ -180,6 +180,12 @@ export function schemaForms(
   return found;
 }
 
+/** Map each surface form of a relation synonym of more than one word to its words in order, stopwords kept. */
+export function relationPhrases(schema: ParsedSchema | null, split: (text: string) => string[]): Map<string, string[]> {
+  const synonyms = forms((schema?.relations ?? []).flatMap((r) => r.synonyms));
+  return new Map(synonyms.map((form) => [form, split(form)] as const).filter(([, words]) => words.length > 1));
+}
+
 /**
  * Report whether a question holds every word of a schema form, ignoring a plain plural ending.
  *

@@ -445,12 +445,12 @@ export class Code {
         continue;
       }
       models.push(model);
-      notices.push(...model.notices);
     }
     const project = { roots: real, names: prefixes, files: models, configs: await configsOf(real) };
     assignIds(project);
     const edges = new Map<string, ResolvedEdge[]>();
     for (const edge of resolve(project)) edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
+    for (const model of models) notices.push(...model.notices);
     const facts = models.map((model) => [model, fileFacts(model, edges.get(model.source.source_id) ?? [])] as const);
     for (const kind of ["entities", "relations"] as const) {
       const bound = bounds[kind];

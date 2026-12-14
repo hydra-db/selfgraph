@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { ConflictError, preferenceId, type SelfGraph, ValidationError } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
@@ -169,6 +169,108 @@ function suite(spec: StoreSpec) {
     expect(result.warnings.map((w) => w.code)).toEqual(["preference_superseded"]);
     expect(preferenceId("person:soham", "preference", "DATABASE", "company:neo4j")).toBe(liked.id);
   });
+
+  it("correct moves a preference start and resettles the opposite stance", async () => {
+    const g = open();
+    await seed(g);
+    const liked = await g.preferences.create("person:soham", "database", "company:neo4j", {
+      event_time: "2020-01-01",
+    });
+    const avoided = await g.preferences.create("person:soham", "database", "company:neo4j", {
+      stance: "disinterest",
+      event_time: "2022-01-01",
+    });
+    const context = async (as_of: string) => (await g.retrieve("Soham", { as_of })).context;
+    const fixed = await g.preferences.correct(avoided.id, { event_time: "2025-01-01" });
+    expect([fixed.preference.is_current, fixed.changed, fixed.preference.corrections.length]).toEqual([
+      true,
+      [liked.id],
+      1,
+    ]);
+    expect(await context("2023-06-01")).toContain("prefers Neo4j");
+    expect(await context("2026-06-01")).toContain("avoids Neo4j");
+    const early = await g.preferences.correct(avoided.id, { event_time: "2019-01-01" });
+    expect([early.preference.is_current, early.changed]).toEqual([false, [liked.id, avoided.id].sort()]);
+    expect((await g.preferences.get(liked.id))!.is_current).toBe(true);
+    expect(await context("2021-06-01")).toContain("prefers Neo4j");
+    await expect(g.preferences.correct(avoided.id, { event_time: "2018-01-01" })).rejects.toMatchObject({
+      code: "preference_invalidated",
+    });
+  });
+
+  it.runIf(!spec.transactional)(
+    "correct again with the same time finishes a preference cut after retiring it before its rival",
+    async () => {
+      const g = open();
+      await seed(g);
+      const liked = await g.preferences.create("person:soham", "database", "company:neo4j", {
+        event_time: "2020-01-01",
+      });
+      const avoided = await g.preferences.create("person:soham", "database", "company:neo4j", {
+        stance: "disinterest",
+        event_time: "2022-01-01",
+      });
+      const original = g.store.createEdges.bind(g.store);
+      let calls = 0;
+      const spy = vi.spyOn(g.store, "createEdges").mockImplementation(async (ns, from, to, rows) => {
+        calls += 1;
+        if (calls !== 2) return original(ns, from, to, rows);
+        await original(
+          ns,
+          from,
+          to,
+          rows.filter((r) => r[3].is_current === false),
+        );
+        throw new Error("dropped");
+      });
+      await expect(g.preferences.correct(avoided.id, { event_time: "2019-01-01" })).rejects.toThrow("dropped");
+      spy.mockRestore();
+      expect([await g.preferences.get(liked.id), await g.preferences.get(avoided.id)]).toEqual([null, null]);
+      const retry = await g.preferences.correct(avoided.id, { event_time: "2019-01-01" });
+      expect([retry.preference.is_current, retry.changed]).toEqual([false, [liked.id, avoided.id].sort()]);
+      expect((await g.preferences.get(liked.id))!.is_current).toBe(true);
+      expect((await g.retrieve("Soham", { as_of: "2023-06-01" })).context).toContain("prefers Neo4j");
+    },
+  );
+
+  it("correct sets a decision time and needs one", async () => {
+    const g = open();
+    await seed(g);
+    const trace = await g.decisions.create("Pick a database", { event_time: "2022-01-01" });
+    const fixed = await g.decisions.correct(trace.id, { event_time: "2021-01-01" });
+    expect(fixed.event_time!.getUTCFullYear()).toBe(2021);
+    await expect(g.decisions.correct(trace.id, { event_time: null as never })).rejects.toMatchObject({
+      message: expect.stringContaining("needs event_time"),
+      field: "event_time",
+    });
+  });
+
+  it.each([1, 2])(
+    "correct revision %i keeps the opposite stance retired from the preference start",
+    async (revision) => {
+      const g = open();
+      await seed(g);
+      const liked = await g.preferences.create("person:soham", "database", "company:neo4j", {
+        event_time: "2020-01-01",
+      });
+      const avoided = await g.preferences.create("person:soham", "database", "company:neo4j", {
+        stance: "disinterest",
+        event_time: "2022-01-01",
+      });
+      await g.preferences.update(avoided.id, { properties: { why: "cost" }, event_time: "2023-01-01" });
+      const moved = revision === 1 ? "2021-01-01" : "2024-01-01";
+      const fixed = await g.preferences.correct(avoided.id, { event_time: moved, revision });
+      expect(fixed.changed).toEqual(revision === 1 ? [liked.id] : []);
+      const stances = async (year: number) => {
+        const context = (await g.retrieve("Soham", { as_of: `${year}-06-01` })).context;
+        return [context.includes("prefers Neo4j"), context.includes("avoids Neo4j")];
+      };
+      const start = revision === 1 ? 2021 : 2022;
+      const seen = [];
+      for (const year of [2020, start, 2023, 2025]) seen.push(await stances(year));
+      expect(seen).toEqual([[true, false], ...Array(3).fill([false, true])]);
+    },
+  );
 }
 
 await forEachStore("preference stance", suite);

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import posixpath
 from collections.abc import Iterable
 from typing import Any
 
 from ..ids import canonical_entity_id, content_hash
 from ._languages import DATA, tables
 from ._model import FileModel, ProjectModel, ResolvedEdge, Span
+from ._resolve import PLACES
 
 __all__ = ["MAX_ID_BYTES", "assign_ids", "file_facts"]
 
@@ -52,6 +54,47 @@ def _module_scope(language: str) -> str:
     return tables(language).get("modules", language)
 
 
+def _package_modules(project: ProjectModel) -> None:
+    """Rename each relative import of a language with package markers, such as Python's __init__.py, to the dotted
+    name it has from the top of its package when that top is a place the resolver searches, so it shares the id of
+    the same module imported by name.
+
+    @param project (ProjectModel): the parsed project; module references are renamed in place.
+    @return (None): nothing.
+    """
+    rules = {f.source.language: tables(f.source.language).get("resolve", {}).get("modules", {}) for f in project.files}
+    packages = {
+        (f.source.root, posixpath.dirname(f.source.path))
+        for f in project.files
+        if posixpath.basename(f.source.path) in rules[f.source.language].get("packages", [])
+    }
+    for model in project.files:
+        here = top = posixpath.dirname(model.source.path)
+        while top and (model.source.root, top) in packages:
+            top = posixpath.dirname(top)
+        m = rules[model.source.language]
+        if m.get("relative") != "dots" or top == here or top not in {PLACES.get(w) for w in m.get("search", [])}:
+            continue
+        prefix = top + "/" if top else ""
+        for ref in model.modules:
+            rest = ref.module[len(prefix) :]
+            if ref.relative and ref.module.startswith(prefix) and rest and not rest.startswith(".."):
+                ref.module, ref.relative = rest.replace("/", m.get("separator", "/")), False
+
+
+def _declaration_ids(model: FileModel) -> list[str]:
+    """Give a file's declarations their ids, numbering stubs such as @overload signatures after the others of a name.
+
+    @param model (FileModel): the parsed file.
+    @return (list[str]): the ids, in declaration order.
+    """
+    path = model.source.source_id
+    order = sorted(range(len(model.declarations)), key=lambda i: model.declarations[i].stub)
+    raw = [f"{_TYPES[model.declarations[i].kind].lower()}:{path}:{model.declarations[i].qualified}" for i in order]
+    ids = dict(zip(order, _unique(raw), strict=True))
+    return [ids[i] for i in range(len(order))]
+
+
 def assign_ids(project: ProjectModel) -> None:
     """Give every file, declaration, module reference, call site, and endpoint of a project its "<type>:<path>[:<name>]"
     or "endpoint:<METHOD> <path>" id.
@@ -60,6 +103,7 @@ def assign_ids(project: ProjectModel) -> None:
         or spacing, in document or path order, gets a "#2" suffix.
     @return (None): nothing.
     """
+    _package_modules(project)
     files = sorted(project.files, key=lambda f: f.source.source_id)
     for model, fid in zip(files, _unique(f"file:{f.source.source_id}" for f in files), strict=True):
         model.id = fid
@@ -69,10 +113,7 @@ def assign_ids(project: ProjectModel) -> None:
     endpoint_ids = dict(zip(endpoints, _unique(f"endpoint:{m} {p}" for m, p in endpoints), strict=True))
     for model in project.files:
         path = model.source.source_id
-        decls = model.declarations
-        for decl, did in zip(
-            decls, _unique(f"{_TYPES[d.kind].lower()}:{path}:{d.qualified}" for d in decls), strict=True
-        ):
+        for decl, did in zip(model.declarations, _declaration_ids(model), strict=True):
             decl.id = did
         scope = _module_scope(model.source.language)
         for ref in model.modules:

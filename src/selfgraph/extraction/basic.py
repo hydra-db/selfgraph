@@ -7,7 +7,7 @@ from .._marks import MARK_CLASS, UPPERCASE_CLASS
 from .._unicode import CASELESS_LETTER, DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern, lower, upper
 from ..errors import LLM_HINT
 from ..models import EntityInput, Extraction, InsertWarning, ParsedDocument
-from .extractor import _FALLBACK_TYPE, LLMExtractor, _RelOut, _WarningSink
+from .extractor import _FALLBACK_TYPE, LLMExtractor, _RelOut, _WarningSink, log_partial_failures
 
 _log = logging.getLogger("selfgraph")
 
@@ -178,4 +178,6 @@ class NERExtractor(_WarningSink):
         self._warnings = [InsertWarning(code=code, message=message)]
         if nlp is None and not document.text.isascii() and _CASELESS.search(document.text):
             self._warnings.append(_caseless_warning())
-        return LLMExtractor._assemble(entities, relations, [], [], self._warnings)
+        facts = LLMExtractor._assemble(entities, relations, [], [], self._warnings)
+        log_partial_failures(self._warnings)
+        return facts

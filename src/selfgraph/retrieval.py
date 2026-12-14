@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from functools import partial, wraps
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from . import _ops
 from ._context import ContextFormat, ContextRenderer, fit_context, prompt_line
@@ -32,7 +32,7 @@ from ._serde import (
     preference_edge_type,
 )
 from ._unicode import WORD_CLASS, LazyPattern, casefold
-from .errors import NotFoundError, ValidationError
+from .errors import ValidationError
 from .extraction.chunking import count_tokens
 from .ids import _word_runs, content_hash, embedding_key, normalize_text, profile_id
 from .models import (
@@ -61,7 +61,7 @@ from .models import (
     TermCoverage,
 )
 from .schema import canonical_entity_type, contradiction_caps, relation_type_forms
-from .terms import definition_index, expand_tokens, grounded_terms, schema_forms, spells, stem
+from .terms import definition_index, expand_tokens, grounded_terms, relation_phrases, schema_forms, spells, stem
 
 _log = logging.getLogger("selfgraph")
 
@@ -335,6 +335,15 @@ def _short_tokens(text: str) -> set[str]:
     @return (set[str]): the distinct casefolded one-character tokens.
     """
     return {t for t in _word_runs(_CLITIC.sub("", _plain(text))) if len(t) == 1}
+
+
+def _accented_runs(text: str) -> set[str]:
+    """The content runs of a text that carry accents, as written but casefolded, for stores that match names as stored.
+
+    @param text (str): the text to tokenize.
+    @return (set[str]): the distinct runs whose accent-free form differs.
+    """
+    return {t for t in _runs(_fold(text)) if _plain(t) != t}
 
 
 def _code_words(text: str) -> str:
@@ -679,6 +688,7 @@ async def _scan_seeds(
     as_of: AsOf | None,
     valid: list[Preference] | None,
     keep: Callable[[Entity], bool] | None = None,
+    accented: set[str] | frozenset[str] = frozenset(),
 ) -> list[tuple[Entity, float]]:
     """Rank every entity as a seed, as _select_seeds does, streaming id-ordered pages.
 
@@ -690,6 +700,7 @@ async def _scan_seeds(
     @param as_of (AsOf | None): score only the entities visible at this time, or None for all.
     @param valid (list[Preference] | None): the preference versions valid at as_of.
     @param keep (Callable[[Entity], bool] | None): score only the entities it accepts, or None for all.
+    @param accented (set[str] | frozenset[str]): the query's accented runs as written, also sent to seed_candidates.
     @return (list[tuple[Entity, float]]): seed entities with their scores, best first.
     """
     entries = None if as_of is not None else await _seed_index(graph, ns)
@@ -702,7 +713,7 @@ async def _scan_seeds(
     first_docs: list[tuple[str, list[str]]] | None = None
     pages_read = 0
     query_stems: set[str] | None = None
-    terms = query_tokens | exact
+    terms = query_tokens | exact | accented
     async for page in _entity_pages(graph, ns, as_of, valid, keep, terms):
         stats, docs = _seed_corpus(page, query_tokens, stats, retain=kept is not None)
         pages_read += 1
@@ -908,7 +919,9 @@ async def _embedding_seeds(
     model = getattr(embedder, "model", None)
     model = model if isinstance(model, str) else None
     best: list[tuple[Entity, float]] = []
-    async for page in _entity_pages(graph, ns, as_of, valid, keep, _tokens(query) | _short_tokens(query)):
+    async for page in _entity_pages(
+        graph, ns, as_of, valid, keep, _tokens(query) | _short_tokens(query) | _accented_runs(query)
+    ):
         texts = {e.id: _entity_text(e) for e in page}
         keys = {eid: embedding_key(model, text) for eid, text in texts.items()}
         found = {e.id: cache[(ns, e.id)][1] for e in page if cache.get((ns, e.id), ("", []))[0] == keys[e.id]}
@@ -973,7 +986,11 @@ async def _seed(
     tokens, exact, tier = _tokens(_code_words(query) if code else query), _short_tokens(query), "bm25"
     if seeds != "bm25" and graph.schema is not None:
         tokens, tier = expand_tokens(tokens, graph.schema, _tokens), "synonyms"
-    scored = await _scan_seeds(graph, ns, tokens, k, exact, as_of, valid, keep) if tokens or exact else []
+    scored = (
+        await _scan_seeds(graph, ns, tokens, k, exact, as_of, valid, keep, _accented_runs(query))
+        if tokens or exact
+        else []
+    )
     if seeds == "embeddings" and graph._embedder is not None:
         scored = _fuse([scored, await _embedding_seeds(graph, ns, query, k, as_of, valid, keep)], k)
         tier = "embeddings"
@@ -1305,6 +1322,49 @@ async def _collect_decisions(
         if as_of is None or (_ops.effective_time(t) <= as_of.valid and _ops._known_by(t.created_at, as_of.known))
     ]
     return visible, set(stepped)
+
+
+async def _visible_ids(graph: SelfGraph, entities: list[Entity], as_of: AsOf) -> set[str]:
+    """List the entities visible at a point in time, reading the preferences only when one was stored later.
+
+    @param graph (SelfGraph): the open graph.
+    @param entities (list[Entity]): the entities to judge.
+    @param as_of (AsOf): the valid time, and the time the graph knew it by.
+    @return (set[str]): the ids of the visible entities.
+    """
+    late = any(e.created_at > as_of.valid or not _ops._known_by(e.created_at, as_of.known) for e in entities)
+    preferences = await _ops.preferences_as_of(graph.store, graph.namespace, as_of) if late else []
+    return await _visible_at(graph, graph.namespace, entities, as_of, preferences)
+
+
+async def entity_at(graph: SelfGraph, entity: Entity, as_of: AsOf) -> Entity | None:
+    """Return an entity as it stood at a point in time, by the rules retrieve reads entities with.
+
+    @param graph (SelfGraph): the open graph.
+    @param entity (Entity): the entity as stored now.
+    @param as_of (AsOf): the valid time, and the time the graph knew it by.
+    @return (Entity | None): the entity with the properties it held then, or None when it was not visible then.
+    """
+    if entity.id not in await _visible_ids(graph, [entity], as_of):
+        return None
+    [held] = await _ops.entities_as_of(graph.store, graph.namespace, [entity], as_of)
+    return held
+
+
+async def decision_at(graph: SelfGraph, trace: DecisionTrace, as_of: AsOf) -> DecisionTrace | None:
+    """Return a decision trace when retrieve would show it at a point in time.
+
+    @param graph (SelfGraph): the open graph.
+    @param trace (DecisionTrace): the trace.
+    @param as_of (AsOf): the valid time, and the time the graph knew it by.
+    @return (DecisionTrace | None): the trace, or None when it took effect later or names an entity not visible then.
+    """
+    if _ops.effective_time(trace) > as_of.valid or not _ops._known_by(trace.created_at, as_of.known):
+        return None
+    known: dict[str, Entity] = {}
+    await _load(graph, graph.namespace, known, _decision_refs(trace))
+    visible = await _visible_ids(graph, list(known.values()), as_of)
+    return trace if all(r in visible for r in _decision_refs(trace)) else None
 
 
 def _quotable(version: dict | None, as_of: AsOf | None) -> bool:
@@ -1685,6 +1745,37 @@ async def _assemble(
     return prompt, selected
 
 
+async def _attach_sources(graph: SelfGraph, ns: str, records: list[ContextRecord], as_of: AsOf | None) -> None:
+    """Set each record's sources: a passage's source and version, else the sources of its evidence quotable at as_of.
+
+    @param graph (SelfGraph): the open graph to read.
+    @param ns (str): the namespace to read.
+    @param records (list[ContextRecord]): the admitted records, updated in place.
+    @param as_of (AsOf | None): the point in time read, or None for now.
+    @return (None): the records carry source_id, source_version, and source_ids.
+    """
+    facts = [r.id for r in records if r.kind != "passage"]
+    rows = await _ops._nodes_where(graph.store, ns, L_EVIDENCE, "target_id", facts) if facts else []
+    chunked = [r.id.rpartition(":chunk:")[0] for r in records if r.kind == "passage"]
+    wanted = _ops._dedup_list([*chunked, *(row["source_version"] for row in rows)])
+    versions = await _ops._nodes_by_id(graph.store, ns, L_SOURCE_VERSION, wanted)
+    sources: dict[str, set[str]] = {}
+    for row in rows:
+        version = versions.get(row["source_version"])
+        if (version is None or _quotable(version, as_of)) and (
+            as_of is None or _ops._known_by(from_iso(row.get("created_at")), as_of.known)
+        ):
+            sources.setdefault(row["target_id"], set()).add(row["source_id"])
+    for record in records:
+        if record.kind == "passage":
+            record.source_version = record.id.rpartition(":chunk:")[0]
+            version = versions.get(record.source_version)
+            record.source_ids = [version["source_id"]] if version else []
+        else:
+            record.source_ids = sorted(sources.get(record.id, ()))
+        record.source_id = record.source_ids[0] if record.source_ids else None
+
+
 def _truncate(text: str, budget: int) -> str:
     """Cut text to its longest prefix, in characters, whose token count fits the budget.
 
@@ -1729,7 +1820,7 @@ async def _id_seeds(graph: SelfGraph, ns: str, entity_ids: list[str]) -> list[tu
     await _load(graph, ns, known, entity_ids)
     for eid in entity_ids:
         if eid not in known:
-            raise NotFoundError("Entity", eid)
+            raise await _ops.missing_entity(graph.store, ns, eid)
     return [(known[eid], 1.0) for eid in entity_ids]
 
 
@@ -1881,12 +1972,13 @@ async def retrieve(
         seed_ids,
         {rid for c in conflicts for rid in c.relations},
     )
+    await _attach_sources(graph, ns, records, as_of)
     subgraph = Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions)
     context, records = fit_context(
         context_format, ContextData(subgraph=subgraph, records=records), prompt, budget_tokens
     )
     evidence = (
-        [ContextEvidence(n=r.n, kind=r.kind, id=r.id, text=r.text) for r in records if r.n is not None]
+        [ContextEvidence.model_validate(r.model_dump(exclude={"labels"})) for r in records if r.n is not None]
         if numbered
         else None
     )
@@ -2087,7 +2179,7 @@ async def _endpoint(graph: SelfGraph, ns: str, eid: str) -> Entity:
     """
     entity = await _ops.get_entity(graph.store, ns, eid)
     if entity is None:
-        raise NotFoundError("Entity", eid)
+        raise await _ops.missing_entity(graph.store, ns, eid)
     return entity
 
 
@@ -2427,6 +2519,75 @@ def _question_terms(question: str, names: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(terms))
 
 
+def _graph_terms(question: str, entities: Iterable[Entity], forms: Mapping[str, Mapping[str, object]]) -> list[str]:
+    """Split a question into terms by the names and aliases of some entities, placeholders left out, and term forms.
+
+    @param question (str): the question.
+    @param entities (Iterable[Entity]): the entities whose names a run may spell.
+    @param forms (Mapping[str, Mapping[str, object]]): the schema term forms by kind.
+    @return (list[str]): the distinct terms, in question order.
+    """
+    names = [n for e in entities if not e.placeholder for n in (e.name, *e.aliases)]
+    return _question_terms(question, [*names, *(f for named in forms.values() for f in named)])
+
+
+def _term_parts(term: str, explicit: bool) -> tuple[list[str], bool, str]:
+    """Split a term into the words an entity name must cover, whether it must match a name exactly, and its folded text.
+
+    @param term (str): the term.
+    @param explicit (bool): the caller gave the terms, so stopwords are dropped and a lone letter matches exactly.
+    @return (tuple[list[str], bool, str]): the words, the exact flag, and the folded term.
+    """
+    folded = _plain(term).strip()
+    runs = _word_runs(_fold(term))
+    words = [_plain(t) for t in runs if not explicit or t not in _STOPWORDS]
+    return words, explicit and (len(folded) == 1 or (bool(runs) and not words)), folded
+
+
+def _names_match(entity: Entity, words: list[str], exact: bool, folded: str) -> bool:
+    """Report whether an entity's name or an alias matches a term split by _term_parts.
+
+    @param entity (Entity): the entity.
+    @param words (list[str]): the term's words.
+    @param exact (bool): match the folded name exactly instead of by its words.
+    @param folded (str): the folded term.
+    @return (bool): True when a name matches.
+    """
+    names = (entity.name, *entity.aliases)
+    if exact:
+        return any(_plain(n).strip() == folded for n in names)
+    return bool(words) and any(_covers(words, n, False) for n in names)
+
+
+def _term_keys(words: list[str], exact: bool, folded: str) -> list[str]:
+    """The index keys an entity must all hold to match a term split by _term_parts; see answer_keys.
+
+    @param words (list[str]): the term's words.
+    @param exact (bool): the term matches a name exactly.
+    @param folded (str): the folded term.
+    @return (list[str]): the keys, none when no entity can match.
+    """
+    if exact:
+        return [f"name:{folded}"]
+    return sorted({f"word:{stem(w)}" for w in words})
+
+
+def answer_keys(names: Iterable[str]) -> set[str]:
+    """The index keys of an entity's names, which find every entity a check_answerable term or phrase can match.
+
+    @param names (Iterable[str]): the entity's name and aliases.
+    @return (set[str]): its folded names, the stems of their words, and their multi-word phrases.
+    """
+    keys: set[str] = set()
+    for n in names:
+        phrase = [stem(w) for w in _term_words(n)]
+        keys.add(f"name:{_plain(n).strip()}")
+        keys.update(f"word:{stem(t)}" for t in _plain_runs(_fold(n)))
+        if len(phrase) > 1:
+            keys.add(f"phrase:{' '.join(phrase)}")
+    return keys
+
+
 def _date_kind(word: str) -> str:
     """Classify a folded word as a year, a month or weekday name, an ordinal, a short number, or none of them.
 
@@ -2475,6 +2636,19 @@ def _covers(words: list[str], text: str, substring: bool = True) -> bool:
     folded = _plain(text)
     stems = {stem(t) for t in _plain_runs(_fold(text))}
     return all(stem(t) in stems or (substring and _grep_score({t}, folded)) for t in words)
+
+
+def _phrase(text: str) -> list[str]:
+    """Split text into its accent-free words in order, each without a plain plural ending, stopwords kept."""
+    return [stem(_plain(w)) for w in _word_runs(_CLITIC.sub("", _fold(text)))]
+
+
+def _says(form: str, phrases: Mapping[str, list[str]], said: Iterable[list[str]]) -> bool:
+    """Report whether a form is no multi-word synonym, or one of the word lists holds all its words side by side."""
+    phrase = phrases.get(form)
+    return phrase is None or any(
+        words[i : i + len(phrase)] == phrase for words in said for i in range(len(words) - len(phrase) + 1)
+    )
 
 
 def _near(start: set[str], adjacency: dict[str, set[str]], hops: int) -> set[str]:
@@ -2533,6 +2707,7 @@ def answerability(
     schema: Schema | None,
     depth: int,
     passages: Mapping[str, str] | None = None,
+    types: tuple[Collection[str], Collection[str]] | None = None,
 ) -> AnswerabilityReport:
     """Judge whether a graph holds what a question asks about, by lexical matching only.
 
@@ -2547,35 +2722,34 @@ def answerability(
     @param passages (Mapping[str, str] | None): quotable passage texts and their chunk ids; a term no graph record
         covers is covered when one passage holds all its words, and the terms so covered connect when one passage
         covers them all.
+    @param types (tuple[Collection[str], Collection[str]] | None): every stored entity type, placeholders left out,
+        and every current relation type, or None to take them from entities and relations; given them, entities
+        need only hold every entity a term can match, and relations every one within depth - 1 hops of those.
     @return (AnswerabilityReport): the coverage of each term, the connectivity, and the verdict.
     """
     entities = [e for e in entities if not e.placeholder]
     definitions = definition_index(schema)
     forms = schema_forms(schema, definitions)
+    phrases = relation_phrases(schema, _phrase)
+    spoken = _phrase(question)
     explicit = terms is not None
     if terms is None:
-        names = [n for e in entities for n in (e.name, *e.aliases)]
-        terms = _question_terms(question, [*names, *(f for named in forms.values() for f in named)])
+        terms = _graph_terms(question, entities, forms)
     dates = set() if explicit else _date_words(question)
-    held = grounded_terms(schema, (e.type for e in entities), (r.type for r in relations))
-    type_names = {e.type for e in entities} | {e.name for e in (schema.entities if schema is not None else ())}
+    entity_types, relation_types = types or ({e.type for e in entities}, {r.type for r in relations})
+    held = grounded_terms(schema, entity_types, relation_types)
+    type_names = set(entity_types) | {e.name for e in (schema.entities if schema is not None else ())}
     kinds: tuple[tuple[str, dict[str, list[tuple[str, bool]]]], ...] = (
-        ("type", {**{e.type: [(e.type, False)] for e in entities}, **forms["type"]}),
+        ("type", {**{t: [(t, False)] for t in entity_types}, **forms["type"]}),
         ("definition", forms["definition"]),
-        ("relation", {**{r.type: [(r.type, False)] for r in relations}, **forms["relation"]}),
+        ("relation", {**{t: [(t, False)] for t in relation_types}, **forms["relation"]}),
         ("property", {k: [(k, False)] for k in keys}),
     )
     matched: dict[str, tuple[list[str], bool, set[str]]] = {}
     linked: dict[str, set[str]] = {}
     for term in terms:
-        folded = _plain(term).strip()
-        runs = _word_runs(_fold(term))
-        words = [_plain(t) for t in runs if not explicit or t not in _STOPWORDS]
-        exact = explicit and (len(folded) == 1 or (bool(runs) and not words))
-        if exact:
-            found = {e.id for e in entities if any(_plain(n).strip() == folded for n in (e.name, *e.aliases))}
-        else:
-            found = {e.id for e in entities if words and any(_covers(words, n, False) for n in (e.name, *e.aliases))}
+        words, exact, folded = _term_parts(term, explicit)
+        found = {e.id for e in entities if _names_match(e, words, exact, folded)}
         matched[term] = (words, exact, found)
         if found:
             linked[term] = found
@@ -2606,6 +2780,7 @@ def answerability(
             declared: list[tuple[str, bool]] = []
             stems = _stems(_tokens(question) | _tokens(term))
             need = _stems(words)
+            heard = (spoken, _phrase(term))
             for kind, named in kinds:
                 covered = [
                     form
@@ -2614,7 +2789,7 @@ def answerability(
                     and (
                         need <= said[form]
                         if kind == "passage"
-                        else _covers(words, form)
+                        else _covers(words, form) and (kind != "relation" or _says(form, phrases, heard))
                         if kind != "type" or form in type_names
                         else _covers(words, form, False) and spells(form, stems, _tokens)
                     )
@@ -2660,14 +2835,64 @@ def answerability(
     )
 
 
+async def _answer_reads(
+    graph: SelfGraph, ns: str, question: str, terms: list[str] | None, depth: int
+) -> tuple[list[Entity], list[Relation], tuple[set[str], set[str]], list[str]]:
+    """Read only what answerability needs from a store with an answer_keys index, for the same report as a full scan.
+
+    @param graph (SelfGraph): the open graph.
+    @param ns (str): the namespace.
+    @param question (str): the question.
+    @param terms (list[str] | None): the terms to check, or None to take them from the question.
+    @param depth (int): the most hops between matched entities.
+    @return (tuple[list[Entity], list[Relation], tuple[set[str], set[str]], list[str]]): the entities a term can
+        match, the current relations within depth - 1 hops of the matched ones, the stored entity and relation types,
+        and the property keys.
+    """
+    store: Any = graph.store
+    found: dict[str, Entity] = {}
+
+    async def fetch(keys: list[str], every: bool) -> None:
+        """Add the entities holding any, or every, of some index keys.
+
+        @param keys (list[str]): the keys.
+        @param every (bool): require every key.
+        @return (None): nothing.
+        """
+        found.update((e.id, e) for e in map(decode_entity, await store.answer_candidates(ns, keys, every)))
+
+    explicit = terms is not None
+    if terms is None:
+        stems = [stem(w) for w in _term_words(question) if w not in _FILLER]
+        runs = {f"phrase:{' '.join(stems[i:j])}" for i in range(len(stems)) for j in range(i + 2, len(stems) + 1)}
+        await fetch(sorted(runs), False)
+        terms = _graph_terms(question, found.values(), schema_forms(graph.schema, definition_index(graph.schema)))
+    parts = [_term_parts(t, explicit) for t in terms]
+    for keys in dict.fromkeys(tuple(_term_keys(*part)) for part in parts):
+        if keys:
+            await fetch(list(keys), True)
+    entities = [found[eid] for eid in sorted(found)]
+    level = sorted({e.id for e in entities if not e.placeholder and any(_names_match(e, *p) for p in parts)})
+    seen, walked = set(level), {}
+    for _ in range(depth):
+        adjacent = await _neighbors(graph, ns, level)
+        walked.update((r.id, r) for rels in adjacent.values() for r in rels)
+        level = sorted({o for rels in adjacent.values() for r in rels for o in (r.from_entity, r.to_entity)} - seen)
+        seen.update(level)
+    vocabulary = await store.answer_vocabulary(ns)
+    types = {t for t, placeholder in vocabulary["types"] if not placeholder}, set(vocabulary["relation_types"])
+    return entities, [walked[rid] for rid in sorted(walked)], types, vocabulary["keys"]
+
+
 async def check_answerable(
     graph: SelfGraph, question: str, *, terms: list[str] | None, as_of: AsOf | None, depth: int
 ) -> AnswerabilityReport:
     """Read the namespace and judge whether it holds what a question asks about; see answerability.
 
     A store with a seed_candidates read is judged, when as_of is None, over the entities the question names and
-    those within depth hops of them, and the report has truncated set to true. A term no graph record covers is
-    then looked for in the quotable source passages, as retrieve quotes them.
+    those within depth hops of them, and the report has truncated set to true. A store with an answer_candidates read
+    is judged, when as_of is None, from what _answer_reads reads, for the same report as a full read. A term no graph
+    record covers is then looked for in the quotable source passages, as retrieve quotes them.
 
     @param graph (SelfGraph): the open graph to read.
     @param question (str): the question.
@@ -2679,6 +2904,8 @@ async def check_answerable(
     ns = graph.namespace
     asked = _ops.explicit(as_of)
     seeded = asked is None and getattr(graph.store, "seed_candidates", None) is not None
+    indexed = as_of is None and not seeded and getattr(graph.store, "answer_candidates", None) is not None
+    types = None
     if seeded:
         found, _, _ = await _seed(graph, ns, " ".join([question, *(terms or [])]), _MAX_POOL, "bm25", None, None)
         seed_ids = [e.id for e, _ in found]
@@ -2686,22 +2913,25 @@ async def check_answerable(
         known = {e.id: e for e, _ in found}
         await _load(graph, ns, known, dist)
         entities = [known[eid] for eid in dist if eid in known]
+    elif indexed:
+        entities, relations, types, keys = await _answer_reads(graph, ns, question, terms, depth)
     else:
         entities = await scan_entities(graph.store, ns)
     preferences = await _ops.preferences_as_of(graph.store, ns, as_of)
     if asked is None:
-        if not seeded:
+        if not seeded and not indexed:
             relations = await scan_relations(graph.store, ns, as_of)
     else:
         relations = await _ops.relations_as_of(graph.store, ns, asked)
         visible = await _visible_at(graph, ns, entities, asked, preferences)
         entities = [e for e in entities if e.id in visible]
-    keys = [k for item in (*entities, *relations) for k in item.properties]
-    keys += [p.key for p in preferences]
-    report = answerability(question, terms, entities, relations, keys, graph.schema, depth)
+    if not indexed:
+        keys = [k for item in (*entities, *relations) for k in item.properties]
+    keys = [*keys, *(p.key for p in preferences)]
+    report = answerability(question, terms, entities, relations, keys, graph.schema, depth, types=types)
     if report.missing:
         hits = await _passage_hits(graph, ns, _tokens(" ".join(report.missing)), sys.maxsize, as_of)
         passages = {_quoted(h.passage.section, h.passage.text): h.id for h in hits if h.passage is not None}
-        report = answerability(question, terms, entities, relations, keys, graph.schema, depth, passages)
+        report = answerability(question, terms, entities, relations, keys, graph.schema, depth, passages, types)
     report.truncated = seeded
     return report

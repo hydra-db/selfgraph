@@ -65,7 +65,7 @@ compacts history with `retired_before`. At least one of `min_relevance`,
 
 | Argument | Matches |
 |----------|---------|
-| `min_relevance` | Items whose `relevance` is below this, a number in `[0, 1]`. Items never scored do not match. |
+| `min_relevance` | Items whose `relevance` is below this, a number in `[0, 1]`. Items never scored, or written since `decay` scored them, do not match. A current relation like that keeps both its endpoints. |
 | `older_than` | Items whose latest timestamp is before this time. A relation, current or retired, whose latest timestamp is not before it keeps both its endpoints. A time more than one minute ahead raises `ValidationError`. |
 | `orphaned` | Entities that no current relation, current preference, decision, live merge record, or evidence record references. No relation matches. With `retired_before`, a relation version retired at or after that time keeps both its endpoints. |
 | `types` | Narrows the entities to these entity types, ignoring letter case; with a schema, an alias matches its type. Not a criterion on its own. |
@@ -90,6 +90,12 @@ is current or a [contradiction](schema.md#contradictions) retired it. An old
 entity that a new relation touches stays, and so does the new relation. The
 check runs again under the locks of an applied prune, so a relation created
 since the scan keeps its endpoints too.
+
+A score is a snapshot from the last `decay`. An entity updated after its
+`relevance_at`, say by a new mention, and a relation version created after its
+`relevance_at` count as unscored until the next `decay`. With `min_relevance`, a
+current relation like that keeps both its endpoints, so a fact added since the
+last `decay` never goes with an entity that `decay` scored low.
 
 This covers relations only. A preference or decision created after the cutoff
 does not keep its old subject, value, or actor entity, so it goes with that

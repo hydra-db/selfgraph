@@ -2,6 +2,10 @@ import asyncio
 import importlib.util
 import json
 import logging
+import os
+import select
+import subprocess
+import sys
 from unittest.mock import AsyncMock
 
 import pytest
@@ -23,7 +27,7 @@ from helpers import (
 import selfgraph
 import selfgraph.mcp.server as srv
 from selfgraph.errors import HINTS, WARNING_HINTS, SelfGraphError, ValidationError
-from selfgraph.models import CypherResult
+from selfgraph.models import CypherResult, DecisionTraceInput, EntityInput, PreferenceInput, RelationInput
 from selfgraph.runtime import check_settings
 
 _HAS_MCP = importlib.util.find_spec("mcp") is not None
@@ -69,6 +73,9 @@ def test_namespace_tools_list_switch_and_scope_every_tool():
         counts = {n["namespace"]: (n["entities"], n["relations"]) for n in listed["namespaces"]}
         assert (counts[first], counts[second]) == ((2, 1), (1, 0))
         run(srv.close())
+        with pytest.raises(selfgraph.StoreError) as err:
+            run(selfgraph.SelfGraph(store=store, namespace=first).entities.list())
+        assert err.value.code == "store_closed"
         assert [e["id"] for e in run(srv.list_entities())["items"]] == ["person:solo"]
         back = run(srv.use_namespace(first))
         assert back == {"namespace": first, "previous": second, "entities": 2, "relations": 1, "empty": False}
@@ -138,6 +145,7 @@ class _SlowGraph:
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.closed = 0
+        self.store = None
 
     async def initialize(self):
         self.started.set()
@@ -336,7 +344,7 @@ def test_server_metadata_tools_and_annotations(server):
     assert logging.getLogger("mcp").getEffectiveLevel() == logging.WARNING
     listed = run(server.list_tools())
     names = [t.name for t in listed]
-    assert len(names) == len(TOOL_NAMES) == 58
+    assert len(names) == len(TOOL_NAMES) == 59
     assert sorted(names) == sorted(TOOL_NAMES)
     tools = {t.name: t.annotations.model_dump(by_alias=True) for t in listed}
     for name in (
@@ -607,6 +615,36 @@ def test_937_tool_schemas_carry_the_runtime_bounds_and_enums(server):
 
 
 @needs_mcp
+def test_1317_insert_facts_schema_is_typed_and_takes_endpoints_by_type_and_name(server):
+    facts = {t.name: t.input_schema["properties"] for t in run(server.list_tools())}["insert_facts"]["facts"]
+    assert facts["additionalProperties"] is False
+    for key, model in (
+        ("entities", EntityInput),
+        ("relations", RelationInput),
+        ("preferences", PreferenceInput),
+        ("decisions", DecisionTraceInput),
+    ):
+        item = facts["properties"][key]["items"]
+        assert (list(item["properties"]), item["additionalProperties"]) == (list(model.model_fields), False)
+        assert all(prop.get("description") for prop in item["properties"].values())
+    assert facts["properties"]["relations"]["items"]["properties"]["from_entity"]["anyOf"][1]["required"] == [
+        "type",
+        "name",
+    ]
+    entities = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
+    by_name = {"from_entity": {"type": "Person", "name": "Ann"}, "type": "WORKS_AT", "to_entity": entities[1]}
+    done = run(server.call_tool("insert_facts", {"facts": {"entities": entities, "relations": [by_name]}}))
+    assert not done.is_error, done.content[0].text
+    assert run(srv.list_relations())["items"][0]["from_entity"] == "person:ann"
+    bare = {"from_entity": "Ann", "type": "WORKS_AT", "to_entity": "Acme"}
+    failure = tool_failure(server, "insert_facts", {"facts": {"relations": [bare]}})
+    assert failure["error"] == (
+        "relation endpoints not found (from='Ann', to='Acme'); endpoints must be entity ids ('type:name') or "
+        "{type, name} objects naming an entity in these facts or already in the graph"
+    )
+
+
+@needs_mcp
 def test_937_graph_diff_timeline_returns_json_through_the_server(server):
     run(server.call_tool("create_entity", {"name": "A", "type": "Person"}))
     result = run(server.call_tool("graph_diff", {"since": "1d", "timeline": True}))
@@ -763,6 +801,44 @@ def test_run_stdio_validates_settings_and_files_at_startup(tmp_path):
         srv.run_stdio(
             srv.GraphSettings(store="kuzu", prompts='{"entities": {"system": "s", "user": "x", "version": "1"}}')
         )
+
+
+def stdio_reply(proc, line: bytes) -> dict | None:
+    """Send one JSON-RPC line to a stdio server and read its reply.
+
+    @param proc (subprocess.Popen): the server process.
+    @param line (bytes): the message, without the newline.
+    @return (dict | None): the reply, or None when none comes within 30 seconds.
+    """
+    proc.stdin.write(line + b"\n")
+    proc.stdin.flush()
+    ready, _, _ = select.select([proc.stdout], [], [], 30)
+    return json.loads(proc.stdout.readline()) if ready else None
+
+
+@needs_mcp
+def test_stdio_server_answers_a_request_holding_a_lone_surrogate_and_keeps_serving(tmp_path):
+    source = os.path.dirname(os.path.dirname(selfgraph.__file__))
+    command = [sys.executable, "-m", "selfgraph", "--store", "sqlite", "--uri", str(tmp_path / "g.sqlite"), "mcp"]
+    env = {**os.environ, "PYTHONPATH": source}
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    try:
+        hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
+        assert stdio_reply(
+            proc, json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello}).encode()
+        )
+        proc.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        call = b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_entities","arguments":{"name":"a\\ud800b"}}}'
+        reply = stdio_reply(proc, call)
+        assert reply is not None and reply["id"] == 2
+        assert reply["error"]["message"] == "request cannot contain unpaired surrogate characters"
+        assert reply["error"]["data"]["code"] == "invalid_argument"
+        proc.stdin.write(b'{"jsonrpc":"2.0","id":"x\\ud800","method":"tools/list"}\n')
+        listed = stdio_reply(proc, b'{"jsonrpc":"2.0","id":3,"method":"tools/list"}')
+        assert listed is not None and listed["id"] == 3 and listed["result"]["tools"]
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 @needs_mcp
@@ -958,3 +1034,13 @@ def test_namespace_selection_is_scoped_to_each_client(monkeypatch):
         assert srv._graph.namespace == "default"
 
     run(exercise())
+
+
+@needs_mcp
+def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unless_forced(server):
+    args = {"text": "Acme Corp hired Jane Doe.", "source_id": "note"}
+    assert run(server.call_tool("insert_text", args)).structured_content["counts"]["relations"]
+    again = run(server.call_tool("insert_text", args)).structured_content
+    assert again["counts"]["relations"] == 0 and [w["code"] for w in again["warnings"]] == ["source_unchanged"]
+    forced = run(server.call_tool("insert_text", {**args, "force": True})).structured_content
+    assert forced["counts"]["relations"]

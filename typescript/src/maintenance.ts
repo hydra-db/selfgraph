@@ -70,6 +70,18 @@ export function latest(timestamps: ReadonlyArray<Date | null>): Date {
 }
 
 /**
+ * The stored relevance of an entity or relation version, or null when it was written after decay scored it.
+ *
+ * @param item (Entity | Relation): the entity or relation version.
+ * @return (number | null): the relevance, or null when unscored or stale.
+ */
+export function freshRelevance(item: Entity | Relation): number | null {
+  const written = "updated_at" in item ? item.updated_at : item.created_at;
+  if (item.relevance_at === null || written.getTime() > item.relevance_at.getTime()) return null;
+  return item.relevance;
+}
+
+/**
  * Score how relevant a memory is from its recency and how often it was seen.
  *
  * recency = 0.5 ** (age_days / half_life_days), where age_days counts whole milliseconds from the latest timestamp to now and is never negative; frequency = signal / (signal + 1); the score is recency * (1 + frequency) / 2, rounded half up to six decimals, so it lies in [0, 1).
@@ -816,8 +828,10 @@ export async function retypeEntity(
   const subject = { id: nid, type, name: entity.name, properties: entity.properties };
   await schemaCheck?.(runner, { entities: [subject], relations: [] });
   const moved = await retype(runner, ns, [entity], entity.type, type, true);
+  const retyped = (await ops.getEntity(runner, ns, nid))!;
+  retyped.outcome = retyped.id !== id || retyped.type !== entity.type ? "updated" : "unchanged";
   return {
-    entity: (await ops.getEntity(runner, ns, nid))!,
+    entity: retyped,
     old_id: id,
     old_type: entity.type,
     relations: moved.relations,
@@ -1076,6 +1090,18 @@ export async function renameRelationType(
   apply: boolean,
 ): Promise<RenameTypeResult> {
   const rtype = normalizeRelType(old);
+  const result: RenameTypeResult = {
+    dry_run: !apply,
+    old: rtype,
+    new: type,
+    entities: 0,
+    relations: 0,
+    preferences: 0,
+    decisions: 0,
+    conflicts: [],
+    warnings: [],
+  };
+  if (rtype === type) return result;
   const edges = await ops.allEdges(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY, type: rtype });
   const sources = [...new Set(edges.map((e) => e.from_id))].sort(comparePy);
   await ops.lockNodes(runner, ns, L_ENTITY, apply ? sources : []);
@@ -1083,18 +1109,9 @@ export async function renameRelationType(
   const changed = [...rids].filter(([rid, nid]) => rid !== nid).map(([rid]) => rid);
   const tids = await ops.tracesTouchingRelations(runner, ns, changed);
   const fresh = new Set(changed.map((rid) => rids.get(rid)!));
-  const conflicts = await takenRelations(runner, ns, movedRows(edges, new Map(), type, rids), fresh);
-  const result: RenameTypeResult = {
-    dry_run: !apply,
-    old: rtype,
-    new: type,
-    entities: 0,
-    relations: rids.size,
-    preferences: 0,
-    decisions: tids.size,
-    conflicts,
-    warnings: [],
-  };
+  result.relations = rids.size;
+  result.decisions = tids.size;
+  result.conflicts = await takenRelations(runner, ns, movedRows(edges, new Map(), type, rids), fresh);
   if (!apply) return result;
   if (result.conflicts.length) throw new ConflictError("Relation", result.conflicts[0]!);
   await ops.repointSteps(runner, ns, tids.keys(), await moveRelations(runner, ns, edges, new Map(), type));

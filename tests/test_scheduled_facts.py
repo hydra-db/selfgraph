@@ -121,7 +121,7 @@ def test_merge_keeps_the_relation_and_preference_a_scheduled_fact_displaces_unti
 def test_export_keeps_the_stored_timeline_so_an_insert_schedules_it_again():
     g = scheduled()
     doc = run(g.export_facts())
-    assert [r["to_entity"] for r in doc["relations"]] == ["company:globex"]
+    assert [r.to_entity for r in doc.relations] == ["company:globex"]
     h = fresh_graph("schedfact", schema=WORKS_AT_SPEC, contradiction="supersede")
     run(h.insert.facts(doc))
     assert run(h.relations.get(g.globex.id)) is None

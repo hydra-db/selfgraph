@@ -80,6 +80,22 @@ await forEachStore("maintenance.renameType", (spec) => {
     await expect(g.maintenance.renameType("LIKES", "X", { kind: "edge" as never })).rejects.toThrow(/kind must be/);
   });
 
+  it.each(["works at", "employed by"])("preserves relation history when renamed to %s", async (type) => {
+    const g = open({ schema: { relations: [{ type: "WORKS_AT", aliases: ["employed by"] }] } });
+    await g.insert.facts({ entities: ANN_AT_ACME.entities });
+    const first = await g.relations.create("person:ann", "WORKS_AT", "company:acme", {
+      evidence: [{ source_id: "s1" }],
+    });
+    await g.relations.update(first.id, { set_properties: { role: "dev" } });
+    const before = await g.relations.versions(first.id);
+    for (const dry_run of [false, true]) {
+      const result = await g.maintenance.renameType("WORKS_AT", type, { kind: "relation", dry_run });
+      expect(await g.relations.versions(first.id)).toEqual(before);
+      expect(result).toMatchObject({ old: "WORKS_AT", new: "WORKS_AT", relations: 0, dry_run });
+    }
+    expect((await g.relations.evidence(first.id)).items.map((e) => e.source_id)).toEqual(["s1"]);
+  });
+
   it("moves ids, every relation version, and what references them", async () => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
     const first = await staffed(g);

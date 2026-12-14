@@ -127,6 +127,27 @@ describe("explicit entity alias references", () => {
     expect(decision.alternative_entities).toEqual(["company:42"]);
     expect(decision.steps.map((s) => s.relation_id)).toEqual([relation.id]);
   });
+
+  it("alias-prefixed ids read and link entities created earlier", async () => {
+    const graph = fresh({
+      schema: {
+        entities: [
+          { name: "Person", aliases: ["contact"] },
+          { name: "Company", aliases: ["org"] },
+        ],
+        relations: [{ type: "WORKS_AT" }, { type: "KNOWS" }],
+      },
+    });
+    expect((await graph.entities.create("Bob", "contact", { id: "contact:bob" })).id).toBe("person:bob");
+    await graph.entities.create("Acme", "org", { id: "org:acme" });
+    expect((await graph.entities.get("contact:bob"))?.id).toBe("person:bob");
+    const rel = await graph.relations.create("contact:bob", "WORKS_AT", "org:acme");
+    expect([rel.from_entity, rel.to_entity]).toEqual(["person:bob", "company:acme"]);
+    const res = await graph.insert.facts({
+      relations: [{ from_entity: "org:acme", type: "KNOWS", to_entity: "contact:bob" }],
+    });
+    expect(res.relations.map((r) => [r.from_entity, r.to_entity])).toEqual([["company:acme", "person:bob"]]);
+  });
 });
 
 describe("endpoint types", () => {
@@ -317,6 +338,47 @@ describe("Schema.parse and asSchema", () => {
         expect.objectContaining({ name: "ValidationError", message: `invalid schema: ${message}` }),
       );
     }
+  });
+
+  it("rejects duplicate and retyped properties and blank aliases", () => {
+    const person = { name: "Person", properties: [{ name: "age", type: "string" as const }] };
+    const cases: Array<[Schema, string]> = [
+      [
+        { entities: [{ name: "Person", properties: [{ name: "age" }, { name: "age", type: "integer" }] }] },
+        "entities[0].properties[1].name: duplicate property 'age'",
+      ],
+      [
+        { relations: [{ type: "R", properties: [{ name: "since" }, { name: "since" }] }] },
+        "relations[0].properties[1].name: duplicate property 'since'",
+      ],
+      [{ entities: [{ name: "Person", aliases: [""] }] }, "entities[0].aliases[0]: must be a non-empty string, got ''"],
+      [{ relations: [{ type: "R", aliases: [" "] }] }, "relations[0].aliases[0]: must be a non-empty string, got ' '"],
+      [
+        { entities: [person, { name: "Employee", parent: "Person", properties: [{ name: "age", type: "integer" }] }] },
+        "entities[1].properties[0].type: property 'age' is 'string' in parent type 'Person', got 'integer'",
+      ],
+      [
+        {
+          entities: [
+            { name: "Manager", parent: "Employee", properties: [{ name: "age", type: "float" }] },
+            { name: "Employee", parent: "Person" },
+            person,
+          ],
+        },
+        "entities[0].properties[0].type: property 'age' is 'string' in parent type 'Employee', got 'float'",
+      ],
+    ];
+    for (const [spec, message] of cases) {
+      expect(() => asSchema(spec)).toThrow(
+        expect.objectContaining({
+          name: "ValidationError",
+          message: `invalid schema: ${message}`,
+          field: message.split(":")[0],
+        }),
+      );
+    }
+    const child = { name: "Employee", parent: "Person", properties: [{ name: "age", required: true }] };
+    expect(asSchema({ entities: [person, child] })?.entities[1]?.properties[0]?.required).toBe(true);
   });
 
   it.each([
@@ -623,7 +685,8 @@ describe("validateAgainstSchema", () => {
     const spec = { entities: [{ name: "Event", properties: [{ name: "at", type: "datetime" }] }] };
     const codes = (value: unknown) =>
       check(spec, { entities: [{ type: "Event", name: "E", properties: { at: value } }] }).map((w) => w.code);
-    expect(["2024-01-02", "2024-01-02T03:04:05Z", "2024-01-02T03:04:05+05:30"].map(codes)).toEqual([[], [], []]);
+    const good = ["2024-01-02", "2024-01-02T03:04:05Z", "2024-01-02T03:04:05+05:30", "2024", "2024-03"];
+    expect(good.map(codes)).toEqual(Array(5).fill([]));
     expect(["yesterday", "", "2024-13-01", 5].map(codes)).toEqual(Array(4).fill(["property_type_mismatch"]));
   });
 

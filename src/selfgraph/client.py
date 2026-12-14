@@ -7,12 +7,12 @@ import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import date, datetime
-from functools import partial
+from functools import cache, partial
 from typing import Any, Literal, TypedDict, overload
 
 from typing_extensions import Unpack
 
-from . import _ops, tiers
+from . import _ops, ids, resolution, retrieval, tiers
 from ._context import ContextFormat, ContextRenderer, validate_context_format
 from ._cypher_guard import (
     CYPHER_MAX_ROWS,
@@ -29,6 +29,7 @@ from ._redact import Redact, redactor
 from ._serde import L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
+from ._unicode import warm
 from .citations import CitationEvidence, check_citations
 from .code import Code
 from .code._git import commit_known_at
@@ -58,13 +59,15 @@ from .ids import (
 )
 from .insert import Insert
 from .llm.base import EmbedderArg, LLMArg, build_embedder, resolve_llm
-from .llm.tasks import PASSES, LLMTasks, check_llm_tasks, resolved_passes, task_tier
+from .llm.tasks import PASSES, LLMTasks, check_llm_tasks, resolved_passes, task_llm, task_tier
 from .models import (
     AnswerabilityReport,
     CitationReport,
     CypherResult,
     DecisionTrace,
     DecisionTraceInput,
+    DropNamespaceResult,
+    ExportFacts,
     Extraction,
     ExtractionInstructions,
     ExtractionPrompts,
@@ -79,6 +82,8 @@ from .models import (
     Readiness,
     RetrievalResult,
     SearchResult,
+    SnapshotImport,
+    SnapshotRow,
     SourceDiff,
     _NoOptions,
     as_input,
@@ -98,7 +103,7 @@ from .resolution import (
     save_merges,
     trim_resolution,
 )
-from .resources import Decisions, Entities, Maintenance, Preferences, Relations
+from .resources import Decisions, Entities, Maintenance, Preferences, Relations, Sources
 from .resources._common import page_limit
 from .retrieval import KINDS, first_number, followed, require_hops
 from .retrieval import check_answerable as _check_answerable
@@ -111,14 +116,16 @@ from .schema import (
     Schema,
     SchemaMode,
     as_schema,
-    canonicalize_types,
+    canonicalize_stored_types,
     contradiction_caps,
     drop_off_schema,
     enforce_schema,
     log_schema_warnings,
+    outdated_schema,
     require_contradiction_mode,
     require_schema_for_mode,
     require_schema_mode,
+    require_schema_not_older,
     suggest_from_graph,
 )
 
@@ -132,6 +139,35 @@ _LEXICAL_NOTE = "the check is lexical; embedding seeds may still find what the m
 
 _log = logging.getLogger("selfgraph")
 _UNISOLATED_WARNED: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
+_STORE_HOLDS: dict[int, int] = {}
+
+
+def _hold_store(store: Any) -> None:
+    """Count one more open graph on a store, forgetting the count once the store is garbage collected."""
+    key = id(store)
+    if key not in _STORE_HOLDS:
+        try:
+            weakref.finalize(store, _STORE_HOLDS.pop, key, None)
+        except TypeError:
+            return
+    _STORE_HOLDS[key] = _STORE_HOLDS.get(key, 0) + 1
+
+
+async def release_store(store: Any, every: bool = False) -> None:
+    """Drop one graph's hold on a store, or every hold when its owner shuts down, and close it once none is left."""
+    held = _STORE_HOLDS.pop(id(store), 0)
+    if held > 1 and not every:
+        _STORE_HOLDS[id(store)] = held - 1
+        return
+    close = getattr(store, "close", None)
+    if close is not None and (held > 0 or not every):
+        await close()
+
+
+@cache
+def _warm_write_patterns() -> None:
+    """Compile the name patterns a write uses before its transaction, so a first write does not hold a lock for it."""
+    warm(_ops, ids, resolution, retrieval)
 
 
 def _warn_unisolated(store: Any) -> None:
@@ -384,15 +420,16 @@ class SelfGraph:
             extraction = "llm" if opted_in else preset["extraction"]
         self._extraction = None if extraction is None else tiers.clamp("extraction", extraction, max_tier)
         self._llm = default_llm
-        self._passes = resolved_passes(tasks, default_llm) if self._extraction == "llm" and extractor is None else {}
+        extracts = self._extraction == "llm" and extractor is None
+        self._passes = resolved_passes(tasks, default_llm, llm) if extracts else {}
         if self._extraction == "llm" and extractor is not None and default_llm is None and not tasks:
             raise needs_llm("extraction 'llm'")
 
         shared_embedder = build_embedder(embedder) if embedder is not None and max_tier == "max" else None
         self._embedder = self._task_model("seeds", build_embedder, shared_embedder)
         self._rerank_embedder = self._task_model("rerank", build_embedder, shared_embedder)
-        self._judge_llm = self._task_model("contradiction", resolve_llm, default_llm)
-        self._resolver_llm = self._task_model("resolution", resolve_llm, default_llm)
+        self._judge_llm = self._task_model("contradiction", lambda model: task_llm(model, llm), default_llm)
+        self._resolver_llm = self._task_model("resolution", lambda model: task_llm(model, llm), default_llm)
         if seeds is None:
             seeds = self._task_default("seeds", preset["seeds"])
             if seeds == "embeddings" and self._embedder is None and tasks.get("seeds", {}).get("enabled") is not True:
@@ -437,10 +474,12 @@ class SelfGraph:
         self.relations = Relations(self)
         self.preferences = Preferences(self)
         self.decisions = Decisions(self)
+        self.sources = Sources(self)
         self.maintenance = Maintenance(self)
         self.insert = Insert(self)
         self.content = self.insert
         self.code = Code(self)
+        _hold_store(store)
 
     def _task_model(self, name, resolve, fallback):
         """Resolve the configured model for an available task.
@@ -608,9 +647,13 @@ class SelfGraph:
 
         @return (None): nothing.
         """
-        stored = as_schema(await _ops.stored_schema(self.store, self.namespace))
+        document = await _ops.stored_schema(self.store, self.namespace)
+        stored = as_schema(document)
+        outdated = None if self._schema is None else outdated_schema(self.namespace, self._schema, document)
         if self._schema is None:
             self._schema = stored
+        elif outdated is not None:
+            _log.warning("%s; this graph's writes fail with schema_outdated", outdated)
         elif stored is not None and stored != self._schema:
             _log.warning(
                 "namespace %r stores a different schema; "
@@ -663,7 +706,7 @@ class SelfGraph:
         return await _ops.read_at(reader, self.namespace, at)
 
     async def close(self) -> None:
-        """Wait up to 30 seconds for running writes, then close the underlying store; later calls raise StoreError."""
+        """Wait for running writes, close the store if no other open SelfGraph holds it; later calls fail."""
         if self._closed:
             return
         self._closed = True
@@ -672,9 +715,7 @@ class SelfGraph:
                 await asyncio.wait(set(self._writes), timeout=_CLOSE_WAIT)
         finally:
             self._abandoned = bool(self._writes)
-            close = getattr(self.store, "close", None)
-            if close is not None:
-                await close()
+            await release_store(self.store)
 
     async def __aenter__(self) -> SelfGraph:
         """Initialize the store and return the graph for use in an async with block, closing it when that fails."""
@@ -1251,7 +1292,7 @@ class SelfGraph:
         return obsidian_vault(entities, relations, preferences, decisions)
 
     @_store_call
-    async def export_facts(self) -> dict[str, Any]:
+    async def export_facts(self) -> ExportFacts:
         """Export the namespace's current state as facts that insert.facts reads back, each list ordered by id.
 
         Entities come with aliases, external ids, and properties; current relations with properties, evidence, and
@@ -1259,7 +1300,7 @@ class SelfGraph:
         and source history are left out, so inserting the export into an empty namespace and exporting again gives
         the same JSON.
 
-        @return (dict[str, Any]): the facts, as JSON-ready data.
+        @return (ExportFacts): the facts, whose model_dump keeps only the fields each record sets.
         """
         reader = await self._reader()
         ns = self.namespace
@@ -1275,28 +1316,31 @@ class SelfGraph:
         )
 
     @_store_call
-    async def export_snapshot(self) -> list[dict[str, Any]]:
+    async def export_snapshot(self) -> list[SnapshotRow]:
         """Export every stored row of the namespace, for a backup that import_snapshot restores in full.
 
         Unlike export_facts, the snapshot keeps retired relation versions, sources with their versions and passages,
         evidence, merge records, profiles, and decisions, each with its stored timestamps, so a restored graph
         answers as_of, known_at, and passage search as the original did.
 
-        @return (list[dict[str, Any]]): the header row, node and edge rows, then the end row with their counts.
+        @return (list[SnapshotRow]): the header row, node and edge rows, then the end row with their counts.
         """
         return await snapshot_rows(await self._reader(), self.namespace)
 
     @_store_call
-    async def import_snapshot(self, rows: list[dict[str, Any]], **options: Unpack[_NoOptions]) -> dict[str, int]:
+    async def import_snapshot(
+        self, rows: Sequence[SnapshotRow | dict[str, Any]], **options: Unpack[_NoOptions]
+    ) -> SnapshotImport:
         """Restore an export_snapshot into this graph's namespace, which must hold no data.
 
         Rows are written as stored, with their ids, versions, and timestamps; nothing is extracted, merged, or
         validated against the schema. The namespace may differ from the one the snapshot was exported from. The
         snapshot's stored schema is restored and adopted only when this graph has none. Rows cut off before the end
-        row, or whose end row counts differ, raise ValidationError before anything is written.
+        row, whose end row counts differ, or that a read would reject as malformed raise ValidationError before
+        anything is written.
 
-        @param rows (list[dict[str, Any]]): the rows export_snapshot returned.
-        @return (dict[str, int]): the nodes and edges written.
+        @param rows (Sequence[SnapshotRow | dict[str, Any]]): the rows export_snapshot returned, or their JSON objects.
+        @return (SnapshotImport): the nodes and edges written.
         """
         check_options("import_snapshot", options, [])
         checked = check_snapshot(rows)
@@ -1306,22 +1350,41 @@ class SelfGraph:
         return written
 
     @_store_call
-    async def drop_namespace(self) -> dict[str, int]:
+    async def drop_namespace(
+        self, *, dry_run: bool = False, confirm: str | None = None, **options: Unpack[_NoOptions]
+    ) -> DropNamespaceResult:
         """Delete all rows of the namespace, tombstones and schema included, in one transaction on transactional stores.
 
-        @return (dict[str, int]): the nodes deleted.
+        @param dry_run (bool): count what the drop would delete and write nothing.
+        @param confirm (str | None): the namespace name, which must equal this graph's namespace when given.
+        @return (DropNamespaceResult): the nodes deleted, or that would be, with the counts by kind.
         """
-        return await self._in_tx(lambda tx: drop_rows(tx, self.namespace), bump=False)
+        check_options("drop_namespace", options, ["dry_run", "confirm"])
+        _ops._require_bool("dry_run", dry_run)
+        if confirm is not None and not isinstance(confirm, str):
+            raise ValidationError(f"confirm must be a string, got {type_name(confirm)}", field="confirm")
+        if confirm is not None and confirm != self.namespace:
+            raise ValidationError(
+                f"confirm {confirm!r} does not match the active namespace {self.namespace!r}; nothing was dropped",
+                field="confirm",
+            )
+        if dry_run:
+            counts = await drop_rows(await self._reader(), self.namespace, dry_run=True)
+        else:
+            counts = await self._in_tx(lambda tx: drop_rows(tx, self.namespace), bump=False)
+        return DropNamespaceResult(namespace=self.namespace, **counts)
 
     async def _save_schema(self, tx: Any) -> None:
-        """Store the graph's schema when it differs from the stored one or the namespace no longer stores one.
+        """Store the graph's schema when it differs from the stored one, refusing to replace a higher version.
 
         @param tx (Any): the write's transaction.
         @return (None): nothing.
         """
         if self._schema is None:
             return
-        if self._schema_unsaved or await _ops.stored_schema(tx, self.namespace) is None:
+        stored = await _ops.stored_schema(tx, self.namespace)
+        if self._schema_unsaved or stored is None:
+            require_schema_not_older(self.namespace, self._schema, stored)
             await _ops.store_schema(tx, self.namespace, self._schema)
 
     async def _in_tx(self, fn: Callable[[Any], Awaitable[Any]], *, bump: bool = True) -> Any:
@@ -1333,6 +1396,7 @@ class SelfGraph:
         """
         async with self._writing():
             await self._ensure_ready()
+            _warm_write_patterns()
             return await self._run_tx(fn, bump)
 
     async def _run_tx(self, fn: Callable[[Any], Awaitable[Any]], bump: bool) -> Any:
@@ -1380,8 +1444,11 @@ class SelfGraph:
             found: list[InsertWarning] = []
             token = _WRITE_WARNINGS.set(found)
             try:
+                since = now()
                 result = await op(tx, self.namespace, *args, **kwargs)
-                for record in result if isinstance(result, list) else [result]:
+                records = result if isinstance(result, list) else [result]
+                _ops.stamp_outcomes(records, since)
+                for record in records:
                     if hasattr(record, "warnings"):
                         record.warnings.extend(w for w in found if w not in record.warnings)
                 return result
@@ -1544,7 +1611,6 @@ class SelfGraph:
         @return (InsertResult): the insert result.
         """
         await self._ensure_ready()
-        created_at = now()
         ns = self.namespace
         warnings = list(warnings or [])
         active_schema = schema if schema is not None else self._schema
@@ -1563,12 +1629,17 @@ class SelfGraph:
             used = {"extraction": extraction, **used}
 
         async def _apply(tx: Any) -> InsertResult:
+            created_at = now()
             _ops._require_datetime("event_time", default_event_time)
             if replace_source and source_id is not None:
                 await _ops.lock_keys(tx, ns, [source_node_id(source_id)])
             missing: list[str] | None = [] if placeholders else None
             canonical = await _ops.validate_facts(
-                tx, ns, facts, rewrite=lambda o: canonicalize_types(o, active_schema), placeholders=missing
+                tx,
+                ns,
+                facts,
+                rewrite=partial(canonicalize_stored_types, tx, ns, schema=active_schema),
+                placeholders=missing,
             )
             resolution = None
             if active_resolver is not None:
@@ -1615,6 +1686,7 @@ class SelfGraph:
             source_version: str | None = None
             base_evidence = []
             prior = await _ops.source_targets(tx, ns, source_id) if replace_source and source_id else set()
+            had = await _ops.current_versions(tx, ns, source_id) if source_id is not None else []
             restates = False
             if restated and source_id is not None:
                 version = source_version_id(source_id, content_hash((parsed_text or "").encode("utf-8")))
@@ -1791,6 +1863,6 @@ class SelfGraph:
                 tiers=used,
                 source_diff=diff,
             )
-            return fold_bridges(result, bridged)
+            return _ops.insert_outcomes(fold_bridges(result, bridged), had, created_at)
 
         return await self._in_tx(_apply)

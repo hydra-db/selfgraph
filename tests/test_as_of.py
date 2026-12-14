@@ -1,9 +1,22 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from helpers import cli, create_entities, employment_graph, fresh_graph, instant, mcp_session, run, utc, works_at
+from helpers import (
+    AUTO_COMMIT,
+    SQLITE,
+    as_read,
+    cli,
+    create_entities,
+    employment_graph,
+    fresh_graph,
+    instant,
+    mcp_session,
+    run,
+    utc,
+    works_at,
+)
 
-from selfgraph import EntityInput, Extraction, StoreError, ValidationError, _ops
+from selfgraph import EntityInput, Extraction, NotFoundError, StoreError, ValidationError, _ops
 from selfgraph._ops import _retired
 from selfgraph._serde import from_iso
 from selfgraph.runtime import to_jsonable
@@ -209,6 +222,14 @@ def test_known_at_reads_what_the_graph_held_before_a_backdated_correction():
     assert old.invalidated_known_at > learned
 
 
+def test_known_at_text_to_the_millisecond_covers_that_millisecond():
+    g = graph()
+    rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    stamp = rel.created_at.astimezone(timezone.utc)
+    for known_at in (stamp, stamp.isoformat(), stamp.isoformat(timespec="milliseconds")):
+        assert [r.id for r in run(g.neighbors("person:ann", known_at=known_at)).relations] == [rel.id]
+
+
 def test_known_at_leaves_out_what_was_written_later():
     g = graph()
     rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
@@ -373,7 +394,7 @@ def test_a_failed_update_keeps_the_certification_until_one_succeeds(monkeypatch)
         patch.setattr(_ops, "_precheck_edges", too_large)
         with pytest.raises(StoreError, match="value too large"):
             run(g.relations.update(rel.id, set_properties={"role": "senior"}))
-    assert run(g.relations.versions(rel.id)) == [certified]
+    assert run(g.relations.versions(rel.id)) == [as_read(certified)]
     run(g.relations.update(rel.id, set_properties={"role": "senior"}))
     [new, old] = run(g.relations.versions(rel.id))
     assert [(c.by, c.until) for c in old.certifications] == [("alice", new.created_at)]
@@ -426,7 +447,7 @@ def test_known_at_quotes_an_entity_passage_once_its_evidence_was_recorded_and_a_
     run(g.insert.text("Ann met Bob.", source_id="note"))
     learned = instant()
     names.names = ["Ann", "Bob"]
-    run(g.insert.text("Ann met Bob.", source_id="note"))
+    run(g.insert.text("Ann met Bob.", source_id="note", force=True))
     assert "Ann met Bob." in run(g.retrieve(entity_ids=[bob])).context
     assert "Ann met Bob." not in run(g.retrieve(entity_ids=[bob], known_at=learned)).context
     assert "Ann met Bob." in run(g.retrieve("Bob", known_at=learned)).context
@@ -550,3 +571,198 @@ def test_entity_property_edits_read_as_of_and_known_at():
     assert props(as_of=third, known_at=first) == {"title": "Engineer"}
     assert run(g.neighbors("human:ann", as_of=first)).start.properties == {"title": "Engineer"}
     assert run(g.search("Ann", as_of=second)).hits[0].entity.properties == {"title": "CTO"}
+
+
+def test_point_reads_take_as_of_and_known_at_like_retrieve(capsys):
+    g = fresh_graph("asof")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "Engineer"}}]}))
+    first = instant()
+    run(g.entities.update("person:ann", properties={"title": "CTO"}))
+    second = instant()
+    create_entities(g, "Person:Zed", "Company:Acme")
+    rel = run(g.relations.create("person:zed", "KNOWS", "company:acme", event_time=utc(2020)))
+    pref = run(g.preferences.create("person:ann", "likes", "company:acme", event_time=utc(2022)))
+    zed = run(
+        g.decisions.create("Hire", actor_entity="person:zed", outcome_entity="company:acme", event_time=utc(2020))
+    )
+    ann = run(g.decisions.create("Join", actor_entity="person:ann", event_time=utc(2020)))
+
+    assert run(g.entities.get("person:ann", as_of=first)).properties == {"title": "Engineer"}
+    assert run(g.entities.get("person:ann", as_of=second)).properties == {"title": "CTO"}
+    assert run(g.entities.get("person:ann", known_at=first)).properties == {"title": "Engineer"}
+    assert run(g.entities.get("person:ann", as_of=utc(2021))) is None
+    assert run(g.entities.get("person:ann", as_of=utc(2023))).properties == {"title": "Engineer"}
+    assert run(g.entities.get("person:zed", as_of=utc(2021))).id == "person:zed"
+    assert run(g.entities.get("person:zed", as_of=utc(2019))) is None
+    assert run(g.relations.get(rel.id, as_of=utc(2019))) is None
+    assert run(g.relations.get(rel.id, as_of=utc(2021))).id == rel.id
+    assert run(g.relations.get(rel.id, known_at=first)) is None
+    assert run(g.preferences.get(pref.id, as_of=utc(2021))) is None
+    assert run(g.preferences.get(pref.id, as_of=utc(2023))).id == pref.id
+    assert run(g.decisions.get(zed.id, as_of=utc(2021))).id == zed.id
+    assert run(g.decisions.get(zed.id, as_of=utc(2019))) is None
+    assert run(g.decisions.get(ann.id, as_of=utc(2021))) is None
+    assert run(g.decisions.get(ann.id, as_of=utc(2023))).id == ann.id
+    assert run(g.decisions.get(ann.id)).id == ann.id
+    with pytest.raises(ValidationError, match="invalid as_of"):
+        run(g.entities.get("person:ann", as_of="yesterday"))
+
+    out = cli(g, ["entity", "get", "person:ann", "--as-of", first.isoformat()], capsys)
+    assert out["properties"] == {"title": "Engineer"}
+    assert cli(g, ["relation", "get", rel.id, "--as-of", "2021-01-01"], capsys)["id"] == rel.id
+    run(g.close())
+    with mcp_session("asof-mcp") as srv:
+        run(srv.insert_facts({"entities": [{"type": "Person", "name": "Ann"}]}))
+        assert run(srv.get_entity("person:ann", as_of="2000-01-01")) is None
+        assert run(srv.get_entity("person:ann"))["id"] == "person:ann"
+        assert run(srv.get_relation(rel.id, as_of="2000-01-01")) is None
+
+
+def test_entity_and_decision_gets_without_times_skip_the_scheduled_read(monkeypatch):
+    g = fresh_graph("asof")
+    create_entities(g, "Person:Ann", "Company:Acme")
+    rel = run(g.relations.create("person:ann", "KNOWS", "company:acme", event_time=utc(2090)))
+    trace = run(g.decisions.create("Join", actor_entity="person:ann"))
+    calls = []
+    scheduled = _ops.scheduled_versions
+
+    async def spy(*args):
+        calls.append(args)
+        return await scheduled(*args)
+
+    monkeypatch.setattr(_ops, "scheduled_versions", spy)
+    assert run(g.entities.get("person:ann")).id == "person:ann"
+    assert run(g.decisions.get(trace.id)).id == trace.id
+    assert calls == []
+    assert run(g.relations.get(rel.id)) is None
+    assert len(calls) == 1
+
+
+def test_entity_get_before_it_existed_does_not_suggest_its_own_id(capsys):
+    g = fresh_graph("asof")
+    create_entities(g, "Person:Ann", "Person:Anne")
+    with pytest.raises(NotFoundError, match="; did you mean 'person:anne'\\?$"):
+        cli(g, ["entity", "get", "person:ann", "--as-of", "2000-01-01"], capsys)
+    with pytest.raises(NotFoundError, match="; did you mean 'person:ann'\\?$"):
+        cli(g, ["entity", "get", "person:anne", "--as-of", "2000-01-01"], capsys)
+    run(g.close())
+
+
+def _employers(g, when, **at):
+    return [r.to_entity for r in run(g.neighbors("person:ann", as_of=when, **at)).relations]
+
+
+def test_correct_moves_a_start_and_retires_the_rival_from_the_new_time():
+    g = employment_graph("correct", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2022-01-01"))
+    before = instant()
+    fixed = run(g.relations.correct(globex.id, event_time="2025-01-01"))
+    assert (fixed.relation.event_time, fixed.relation.is_current, fixed.changed) == (utc(2025), True, [acme.id])
+    assert [(c.event_time, c.at > before) for c in fixed.relation.corrections] == [(utc(2022), True)]
+    assert [_employers(g, f"{y}-06-01") for y in (2021, 2023, 2026)] == [["company:acme"]] * 2 + [["company:globex"]]
+    assert _employers(g, "2023-06-01", known_at=before) == ["company:globex"]
+    assert len(run(g.relations.versions(globex.id))) == 1
+    back = run(g.relations.correct(globex.id, event_time="2022-01-01"))
+    assert back.changed == [acme.id] and len(back.relation.corrections) == 2
+    assert _employers(g, "2023-06-01") == ["company:globex"]
+    early = run(g.relations.correct(globex.id, event_time="2019-01-01"))
+    assert sorted(early.changed) == sorted([acme.id, globex.id]) and not early.relation.is_current
+    assert [_employers(g, f"{y}-06-01") for y in (2019, 2021)] == [["company:globex"], ["company:acme"]]
+    assert run(g.relations.get(acme.id)).is_current
+
+
+def test_correct_targets_a_revision_and_rejects_bad_input(capsys):
+    g = employment_graph("correct", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    run(g.relations.update(acme.id, set_properties={"role": "cto"}, event_time="2022-01-01"))
+    fixed = run(g.relations.correct(acme.id, event_time="2018-01-01", revision=1))
+    assert (fixed.relation.revision, fixed.relation.event_time, fixed.changed) == (1, utc(2018), [])
+    assert [r.properties for r in run(g.neighbors("person:ann", as_of="2019-01-01")).relations] == [{}]
+    unchanged = run(g.relations.correct(acme.id, event_time="2018-01-01", revision=1))
+    assert len(unchanged.relation.corrections) == 1
+    with pytest.raises(ValidationError, match="has no revision 7; its revisions run from 1 to 2") as err:
+        run(g.relations.correct(acme.id, event_time="2018-01-01", revision=7))
+    assert err.value.field == "revision"
+    with pytest.raises(ValidationError, match="needs event_time") as err:
+        run(g.relations.correct(acme.id, event_time=None))
+    assert err.value.field == "event_time"
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2023-01-01"))
+    with pytest.raises(ValidationError) as err:
+        run(g.relations.correct(acme.id, event_time="2021-01-01"))
+    assert err.value.code == "relation_invalidated"
+    out = cli(g, ["relation", "correct", globex.id, "--event-time", "2024-01-01"], capsys)
+    assert (out["relation"]["event_time"], out["changed"]) == ("2024-01-01T00:00:00Z", [acme.id])
+    with mcp_session("correct") as srv:
+        g2 = run(srv._graph_handle())
+        run(g2.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}))
+        rel = run(g2.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+        out = run(srv.correct_relation(rel.id, "2021-01-01"))
+        assert (out["relation"]["event_time"], out["changed"]) == ("2021-01-01T00:00:00Z", [])
+
+
+@pytest.mark.skipif(not (AUTO_COMMIT or SQLITE), reason="a Neo4j or Memgraph transaction writes through its own writer")
+def test_correct_again_with_the_same_time_finishes_one_cut_off_before_settling(monkeypatch):
+    g = employment_graph("correct-cut", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2022-01-01"))
+    original, calls = g.store.create_edges, []
+
+    async def drop_second(*args):
+        calls.append(args)
+        if len(calls) == 2:
+            raise ConnectionError("dropped")
+        return await original(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(g.store, "create_edges", drop_second)
+        with pytest.raises(ConnectionError):
+            run(g.relations.correct(globex.id, event_time="2025-01-01"))
+    retry = run(g.relations.correct(globex.id, event_time="2025-01-01"))
+    assert (retry.relation.event_time, retry.changed) == (utc(2025), [acme.id])
+    assert [_employers(g, f"{y}-06-01") for y in (2021, 2023, 2026)] == [["company:acme"]] * 2 + [["company:globex"]]
+    assert run(g.relations.correct(globex.id, event_time="2025-01-01")).changed == []
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store leaves the gap between retire and revive")
+def test_correct_again_with_the_same_time_finishes_one_cut_after_retiring_it_before_its_rival(monkeypatch):
+    g = employment_graph("correct-cut-early", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2022-01-01"))
+    original, calls = g.store.create_edges, []
+
+    async def retire_then_drop(ns, from_label, to_label, rows):
+        calls.append(rows)
+        if len(calls) == 2:
+            await original(ns, from_label, to_label, [r for r in rows if r[3].get("is_current") is False])
+            raise ConnectionError("dropped")
+        return await original(ns, from_label, to_label, rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(g.store, "create_edges", retire_then_drop)
+        with pytest.raises(ConnectionError):
+            run(g.relations.correct(globex.id, event_time="2019-01-01"))
+    assert [run(g.relations.get(r.id)) for r in (acme, globex)] == [None, None]
+    retry = run(g.relations.correct(globex.id, event_time="2019-01-01"))
+    assert (retry.relation.event_time, retry.relation.is_current, retry.changed) == (utc(2019), False, [acme.id])
+    assert run(g.relations.get(acme.id)).is_current
+    assert [_employers(g, f"{y}-06-01") for y in (2019, 2021, 2023)] == [["company:globex"]] + [["company:acme"]] * 2
+
+
+def test_correct_refuses_a_start_at_or_after_the_next_revision_or_the_end():
+    g = employment_graph("correct-limit", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    run(g.relations.update(acme.id, set_properties={"role": "cto"}, event_time="2022-01-01"))
+    with pytest.raises(ValidationError) as err:
+        run(g.relations.correct(acme.id, event_time="2024-01-01", revision=1))
+    assert (err.value.code, err.value.field, str(err.value)) == (
+        "invalid_argument",
+        "event_time",
+        f"relation {acme.id} revision 1 cannot start at 2024-01-01T00:00:00+00:00; it must start before "
+        "2022-01-01T00:00:00+00:00, when revision 2 starts",
+    )
+    run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2030-01-01"))
+    with pytest.raises(ValidationError, match="it must start before 2030-01-01T00:00:00\\+00:00, when it ends"):
+        run(g.relations.correct(acme.id, event_time="2030-01-01"))
+    assert [_employers(g, f"{y}-06-01") for y in (2021, 2031)] == [["company:acme"], ["company:globex"]]
+    assert not any(v.corrections for v in run(g.relations.versions(acme.id)))

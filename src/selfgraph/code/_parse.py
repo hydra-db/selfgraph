@@ -354,6 +354,25 @@ def _declaration(t: dict[str, Any], node: Any, text: _Text) -> tuple[str, str, A
     return kind, spec.get("prefix", "") + text.node(name) if name is not None else "", call
 
 
+def _stub(t: dict[str, Any], node: Any, text: _Text) -> bool:
+    """Whether a declaration carries a decorator that marks it a stub, such as Python's @overload.
+
+    @param t (dict[str, Any]): the language tables.
+    @param node (Any): the declaration node.
+    @param text (_Text): the file text.
+    @return (bool): True when one of its decorators names a stub marker.
+    """
+    spec = t.get("stubs")
+    if spec is None or node.parent is None:
+        return False
+    return any(
+        child.type == spec["decorator"]
+        and child.named_children
+        and text.node(child.named_children[0]).rsplit(".", 1)[-1] in spec["names"]
+        for child in node.parent.children
+    )
+
+
 def _callee(spec: dict[str, Any] | None, node: Any, text: _Text) -> str:
     """The callee expression of a call node as written, or "" when the node is not a call to report.
 
@@ -1186,6 +1205,7 @@ def parse_file(source: SourceFile) -> FileModel:
                         span=text.span(node, last),
                         signature=body.split("\n", 1)[0].rstrip()[: _LIMITS["signature"]],
                         excerpt=body[: _LIMITS["declaration"]],
+                        stub=_stub(t, node, text),
                     )
                 )
                 if kind == "class":

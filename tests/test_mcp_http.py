@@ -85,7 +85,7 @@ async def session_calls(url: str, calls: list[tuple[str, dict]], token: str = "s
 
 @pytest.fixture
 def http_server(tmp_path):
-    """Run `selfgraph mcp --transport http` on a free port with the token from SELFGRAPH_MCP_TOKEN.
+    """Run `selfgraph mcp --transport http` on a free port, allowing graph.example.com, with the token from the env.
 
     @param tmp_path (Path): a folder for the Kuzu file.
     @return (Iterator[str]): the endpoint URL while the server runs.
@@ -94,7 +94,8 @@ def http_server(tmp_path):
     source = os.path.dirname(os.path.dirname(selfgraph.__file__))
     env = {**os.environ, "SELFGRAPH_MCP_TOKEN": "s3cret", "PYTHONPATH": source}
     command = [sys.executable, "-m", "selfgraph", "--store", "kuzu", "--uri", str(tmp_path / "g.kuzu")]
-    proc = subprocess.Popen([*command, "mcp", "--transport", "http", "--port", str(port)], env=env)
+    flags = ["--port", str(port), "--allowed-host", "graph.example.com"]
+    proc = subprocess.Popen([*command, "mcp", "--transport", "http", *flags], env=env)
     try:
         deadline = time.monotonic() + 30
         while not listening(port):
@@ -110,14 +111,17 @@ def http_server(tmp_path):
 def test_http_server_needs_the_token_a_loopback_host_and_keeps_hints_and_evidence_per_session(http_server):
     assert post(http_server, {}) == (401, '{"error":"a valid bearer token is required"}')
     assert post(http_server, {"Authorization": "Bearer wrong"})[0] == 401
+    proxied = "; behind a reverse proxy, pass its public name to --allowed-host (or SELFGRAPH_MCP_ALLOWED_HOSTS)"
     assert post(http_server, {"Host": "evil.example:80"}) == (
         403,
-        '{"error":"the Host header must name a loopback address"}',
+        f'{{"error":"the Host header must name a loopback address{proxied}"}}',
     )
     assert post(http_server, {"Origin": "http://evil.example"}) == (
         403,
-        '{"error":"the Origin header must name a loopback address"}',
+        f'{{"error":"the Origin header must name a loopback address{proxied}"}}',
     )
+    proxy = {"Host": "Graph.Example.com:443", "Origin": "https://graph.example.com"}
+    assert post(http_server, proxy) == (401, '{"error":"a valid bearer token is required"}')
     numbered = ("retrieve", {"query": "Ann", "numbered": True})
     calls = [("list_namespaces", {}), ("nope", {}), ("nope", {}), ("insert_facts", {"facts": FACTS}), numbered]
     first = asyncio.run(session_calls(http_server, [*calls, numbered]))
@@ -218,9 +222,54 @@ def test_http_refusal_takes_the_bearer_scheme_in_any_case():
         )
 
 
+def test_http_refusal_accepts_only_the_allowed_hosts_on_loopback():
+    allowed = srv._allowed_hosts(["Graph.Example.com", "[FD00::1]"])
+    token = {"authorization": "Bearer fake-token"}
+    for host, origin in [
+        ("graph.example.com:443", "https://GRAPH.example.com"),
+        ("[fd00::1]:8443", "http://[fd00::1]"),
+    ]:
+        assert srv._http_refusal({**token, "host": host, "origin": origin}, True, "fake-token", allowed) is None
+        assert srv._http_refusal({**token, "host": host}, True, "fake-token")[0] == 403
+    assert srv._http_refusal({**token, "host": "evil.example"}, True, "fake-token", allowed)[0] == 403
+    assert srv._http_refusal({**token, "host": "127.0.0.1", "origin": "http://evil.example"}, True, "x", allowed) == (
+        403,
+        "the Origin header must name a loopback address; behind a reverse proxy, pass its public name to "
+        "--allowed-host (or SELFGRAPH_MCP_ALLOWED_HOSTS)",
+    )
+
+
+def test_allowed_hosts_read_the_env_only_without_the_option(monkeypatch):
+    monkeypatch.setenv("SELFGRAPH_MCP_ALLOWED_HOSTS", " Graph.Example.com, 10.0.0.5 ,")
+    assert srv._allowed_hosts(None) == {"graph.example.com", "10.0.0.5"}
+    assert srv._allowed_hosts(["other.example"]) == {"other.example"}
+    monkeypatch.delenv("SELFGRAPH_MCP_ALLOWED_HOSTS")
+    assert srv._allowed_hosts(None) == frozenset()
+
+
+def test_cli_mcp_forwards_the_allowed_hosts(monkeypatch):
+    from selfgraph.cli import main
+
+    seen = []
+    monkeypatch.setattr(srv, "run_http", lambda settings, **options: seen.append(options["allowed_hosts"]))
+    flags = ["--transport", "http", "--allowed-host", "a.example", "--allowed-host", "b.example"]
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", *flags]) == 0
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", "--transport", "http"]) == 0
+    assert seen == [["a.example", "b.example"], None]
+
+
 @pytest.mark.parametrize(
     ("options", "field", "message"),
     [
+        *(
+            (
+                {"allowed_hosts": [name]},
+                "allowed_hosts",
+                f"allowed host {name!r} must be a host name or IP address without a scheme, port, or path, such as "
+                "graph.example.com",
+            )
+            for name in ["https://graph.example.com", "graph.example.com:443", "*", ""]
+        ),
         (
             {"host": "0.0.0.0"},
             "token",

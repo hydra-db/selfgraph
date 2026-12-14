@@ -35,7 +35,7 @@ import {
 import { planInstall } from "../src/install.js";
 import { Lazy } from "../src/internal/lazy.js";
 import { buildLlmClient } from "../src/llm/index.js";
-import { callTool, configure, TOOLS } from "../src/mcp.js";
+import { callTool, configure, TOOLS, unknownTool } from "../src/mcp.js";
 import { parseOrThrow } from "../src/models.js";
 import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath, settingsFromEnv } from "../src/runtime.js";
 import { decodeEntity } from "../src/serde.js";
@@ -261,6 +261,9 @@ describe("error codes", () => {
     });
     const strict = { schema: { entities: [{ name: "Person" }] }, schema_mode: "strict" as const };
     const bare = new SelfGraph(g.store, { namespace: uniqueNs("bare"), schema_mode: "strict" });
+    const versioned = uniqueNs("versioned");
+    await new SelfGraph(g.store, { namespace: versioned, schema: { version: "2" } }).entities.create("Ann", "Person");
+    const outdated = new SelfGraph(g.store, { namespace: versioned, schema: { version: "1" } });
     const failing = { generate: () => Promise.reject(new Error("boom")) };
     const resolver = { resolve: async () => ({ target_id: "person:nobody", confidence: 1, reason: "test" }) };
     const triggers: Record<string, () => unknown> = {
@@ -281,6 +284,7 @@ describe("error codes", () => {
       embedder_required: () => new SelfGraph(g.store, { seeds: "embeddings" }),
       schema_required: () => bare.entities.list(),
       schema_violation: () => g.insert.facts({ entities: [{ name: "Bo", type: "Robot" }] }, strict),
+      schema_outdated: () => outdated.entities.create("Bo", "Person"),
       immutable_identity: () => g.entities.update("person:ada", { type: "Robot" }),
       unknown_reference: () => g.relations.create("person:ada", "KNOWS", "person:nobody"),
       external_id_conflict: () =>
@@ -312,6 +316,7 @@ describe("error codes", () => {
           await configure();
         }
       },
+      tool_not_served: () => raise(unknownTool("insert_text", true, "core", true)),
       cypher_query_limit: () => g.runCypher(`RETURN 1 // ${" ".repeat(65_536)}`),
       cypher_run_limit: () => g.runCypher("UNWIND range(1, 2) AS i RETURN i", null, { max_rows: 1 }),
       scan_too_large: () => g.maintenance.duplicateEntities({ max_comparisons: 1 }),
@@ -474,6 +479,19 @@ describe("error codes", () => {
     expect(readFileSync(guide!, "utf8")).toContain("#### `not_found`");
   });
 
+  it("reports a value JSON cannot hold with a documented message", async () => {
+    const g = open();
+    class Foo {}
+    const part = DOCS.slice(DOCS.indexOf("\n## Messages\n"));
+    const documented = new Set([...part.matchAll(/^\|.*\| `([^`]+)` \|$/gm)].map((m) => m[1]));
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, new Foo()]) {
+      const error = await g.entities
+        .create("Ada", "Person", { properties: { score: value as never } })
+        .catch((e: Error) => e);
+      expect(documented).toContain((error as Error).message.replace("properties", "<field>"));
+    }
+  });
+
   it("names the namespace and the closest id of the type for a missing entity", async () => {
     const g = open();
     await g.insert.facts({
@@ -503,6 +521,25 @@ describe("error codes", () => {
     await g.insert.facts({ entities: [{ name: "Zelda", type: "Person" }] });
     for (const typo of ["person:zeld", "person:zalda"]) {
       await expect(g.entities.delete(typo)).rejects.toThrow(/; did you mean 'person:zelda'\?$/);
+    }
+  });
+
+  it("names the namespace and the closest id of a missing entity on reads", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { name: "Ada Lovelace", type: "Person" },
+        { name: "Acme", type: "Company" },
+      ],
+    });
+    const message = `Entity 'person:ada-lovelac' does not exist in namespace '${g.namespace}'; did you mean 'person:ada-lovelace'?`;
+    for (const read of [
+      () => g.neighbors("person:ada-lovelac"),
+      () => g.findPath("person:ada-lovelac", "company:acme"),
+      () => g.findPath("company:acme", "person:ada-lovelac"),
+      () => g.retrieve(null, { entity_ids: ["company:acme", "person:ada-lovelac"] }),
+    ]) {
+      await expect(read()).rejects.toMatchObject({ code: "not_found", message });
     }
   });
 
@@ -584,7 +621,7 @@ it("gives actionable repair guidance for common coded errors", () => {
     ],
     [
       "store_closed",
-      "This store instance has been closed, possibly by closing its graph. Create a new store for the new graph; do not reuse the closed store.",
+      "This store instance has been closed because the last SelfGraph using it closed or close() was called on the store. Open a new store for the next graph; do not reuse the closed store.",
     ],
     [
       "store_unreachable",

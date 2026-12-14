@@ -1,6 +1,13 @@
 import { expect, it, vi } from "vitest";
 
-import { type Extractor, type LLMClient, SelfGraph, type SyncResult, ValidationError } from "../src/index.js";
+import {
+  ExtractionError,
+  type Extractor,
+  type LLMClient,
+  SelfGraph,
+  type SyncResult,
+  ValidationError,
+} from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const failing = vi.hoisted(() => ({ op: null as string | null }));
@@ -361,6 +368,20 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(old))!.is_current).toBe(true);
     const again = await g.insert.sync({ "a.md": "ann KNOWS bob", "c.md": "cid LIKES tea" }, { remove_missing: true });
     expect(statuses(again)).toEqual({ "a.md": "unchanged", "c.md": "unchanged", "old.md": "removed" });
+  });
+
+  it("stops at an LLM error every source would hit", async () => {
+    const users: string[] = [];
+    const llm: LLMClient = {
+      async generate({ user }) {
+        users.push(user);
+        throw new ExtractionError("no API key for LLM provider openai", { code: "llm_auth_failed" });
+      },
+    };
+    const sync = open({ llm }).insert.sync({ "a.md": "Ann met Bob.", "b.md": "Cid met Dee.", "c.md": "Eve met Fay." });
+    await expect(sync).rejects.toMatchObject({ code: "llm_auth_failed" });
+    expect(users.length).toBeGreaterThan(0);
+    expect(users.every((user) => user.includes("Ann met Bob."))).toBe(true);
   });
 
   it("extracts an unchanged text again when the extraction changed", async () => {

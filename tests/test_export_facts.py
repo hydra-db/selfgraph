@@ -1,9 +1,11 @@
-import pytest
-from helpers import WORKS_AT_SPEC, cli, fresh_graph, run, works_at
+import json
 
-from selfgraph import ValidationError, decision_id, relation_id
+import pytest
+from helpers import WORKS_AT_SPEC, cli, fresh_graph, run, utc, works_at
+
+from selfgraph import ExportFacts, Extraction, RelationInput, ValidationError, decision_id, relation_id
 from selfgraph._serde import json_iso
-from selfgraph.runtime import dumps
+from selfgraph.runtime import dumps, to_jsonable
 
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
 ANN_GLOBEX = relation_id("person:ann", "WORKS_AT", "company:globex")
@@ -68,7 +70,8 @@ def _filled():
 
 def test_export_lists_current_facts_by_id_and_inserts_back_to_the_same_json():
     g = _filled()
-    out = run(g.export_facts())
+    facts = run(g.export_facts())
+    out = to_jsonable(facts)
     alice, bob = run(g.relations.get(ANN_ACME)).certifications
     hr = {"source_id": "hr"}
     expected = {
@@ -94,8 +97,20 @@ def test_export_lists_current_facts_by_id_and_inserts_back_to_the_same_json():
         {"id": decision_id("person:ann", "Move to Globex"), **LATER["decisions"][0], "steps": [ANN_GLOBEX]}
     ]
     empty = _graph("export_back")
-    run(empty.insert.facts(out, placeholders=True))
+    run(empty.insert.facts(facts, placeholders=True))
     assert dumps(run(empty.export_facts())) == dumps(out)
+
+
+def test_export_facts_is_a_typed_extraction_that_dumps_only_the_fields_each_record_sets(capsys):
+    facts = run(_filled().export_facts())
+    assert isinstance(facts, ExportFacts) and isinstance(facts, Extraction)
+    ann = next(r for r in facts.relations if r.id == ANN_ACME)
+    assert isinstance(ann, RelationInput) and ann.event_time == utc(2020)
+    assert [c.by for c in ann.certifications] == ["alice", "bob"]
+    dumped = facts.model_dump(mode="json")
+    assert dumped["entities"][0] == {"id": "company:acme", "type": "Company", "name": "Acme"}
+    assert json.loads(facts.model_dump_json()) == dumped == to_jsonable(facts)
+    assert ExportFacts.model_validate(dumped).model_dump(mode="json") == dumped
 
 
 def test_inserted_certifications_start_a_new_relation_and_leave_a_stored_one_alone():
@@ -118,7 +133,7 @@ def test_inserted_certifications_start_a_new_relation_and_leave_a_stored_one_alo
 
 def test_cli_exports_to_stdout_or_a_file_that_insert_facts_reads(capsys, tmp_path):
     g = _filled()
-    out = run(g.export_facts())
+    out = to_jsonable(run(g.export_facts()))
     assert cli(g, ["export", "facts"], capsys) == out
     path = str(tmp_path / "facts.json")
     counts = {"entities": 4, "relations": 4, "preferences": 1, "decisions": 1}

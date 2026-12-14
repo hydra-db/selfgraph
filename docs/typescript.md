@@ -85,7 +85,7 @@ unchanged.
 | `SelfGraph(store, level="light", max_tier="balanced", embedder=e)`, `graph.tiers` | `new SelfGraph(store, { level: "light", max_tier: "balanced", embedder: e })`, `graph.tiers` |
 | `schema.to_ossie()` | `toOssie(schema)` |
 | `(await graph.diff(since)).timeline()` | `diffTimeline(await graph.diff(since))` |
-| `graph.check_answerable(q, terms=[...])`, `graph.readiness()`, `graph.namespaces()`, `graph.export_obsidian()`, `graph.export_facts()`, `graph.export_snapshot()`, `graph.import_snapshot(rows)`, `graph.drop_namespace()`, `graph.suggest_schema(extend=True)` | `graph.checkAnswerable(q, { terms: [...] })`, `graph.readiness()`, `graph.namespaces()`, `graph.exportObsidian()`, `graph.exportFacts()`, `graph.exportSnapshot()`, `graph.importSnapshot(rows)`, `graph.dropNamespace()`, `graph.suggestSchema({ extend: true })` |
+| `graph.check_answerable(q, terms=[...])`, `graph.readiness()`, `graph.namespaces()`, `graph.export_obsidian()`, `graph.export_facts()`, `graph.export_snapshot()`, `graph.import_snapshot(rows)`, `graph.drop_namespace(dry_run=True)`, `graph.suggest_schema(extend=True)` | `graph.checkAnswerable(q, { terms: [...] })`, `graph.readiness()`, `graph.namespaces()`, `graph.exportObsidian()`, `graph.exportFacts()`, `graph.exportSnapshot()`, `graph.importSnapshot(rows)`, `graph.dropNamespace({ dry_run: true })`, `graph.suggestSchema({ extend: true })` |
 | `graph.relations.certify(id, by="hr")` | `graph.relations.certify(id, { by: "hr" })` |
 
 `await using` needs TypeScript 5.2+ or Node 24+. In plain JavaScript on Node 20
@@ -148,7 +148,7 @@ Python:
 - `SQLiteStore` needs Node 22.13 or later ([SQLite](backends.md#sqlite)).
 - Warnings go through `setLogger`, not Python's `logging`
   ([logging](errors.md#warnings-and-logging)).
-- `FalkorDBStore(host, port, options)` accepts only `graph`, `read_only`, `username`,
+- `FalkorDBStore(host, port, options)` accepts only `graph`, `read_only`, `read_timeout`, `username`,
   `password`, `socket`, `name`, `pingInterval`, `disableClientInfo`,
   `clientInfoTag`, and `retryWritesOnConnectionLoss`. Python passes any FalkorDB
   client keyword through.
@@ -182,7 +182,8 @@ npm run lint && npm run typecheck && npm run build && npm test
 
 - Integration tests run against whichever backends are reachable.
   `SELFGRAPH_TEST_STORES=neo4j,kuzu` selects some, and `ladybug` runs the Kuzu
-  suites on `LadybugStore`.
+  suites on `LadybugStore`. An unknown name stops the run, and a selected store
+  that fails to start fails its suites instead of skipping them.
 - The cross-language conformance test runs when `SELFGRAPH_PY` points at a Python
   that has `selfgraph` installed. `test/fixtures/generate_parity.py` regenerates
   the parity fixture.

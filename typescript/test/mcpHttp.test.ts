@@ -6,7 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ValidationError } from "../src/errors.js";
 import { DEFAULT_SETTINGS } from "../src/index.js";
-import { type HttpOptions, httpOptions, httpRefusal, runHttp } from "../src/mcp.js";
+import { allowedHosts, type HttpOptions, httpOptions, httpRefusal, runHttp } from "../src/mcp.js";
 import { CLI, tempKuzu } from "./helpers.js";
 
 const FACTS = {
@@ -113,6 +113,8 @@ async function openSession(url: string): Promise<string> {
   return session!;
 }
 
+const PROXIED = "; behind a reverse proxy, pass its public name to --allowed-host (or SELFGRAPH_MCP_ALLOWED_HOSTS)";
+
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -138,17 +140,21 @@ async function sessionCalls(url: string, calls: [string, Record<string, unknown>
 describe("MCP over HTTP", () => {
   it("needs the token and a loopback host, and keeps hints and evidence per session", async () => {
     vi.stubEnv("SELFGRAPH_MCP_TOKEN", "s3cret");
-    const server = await runHttp(settings, { port: await freePort() });
+    const server = await runHttp(settings, { port: await freePort(), allowedHosts: ["graph.example.com"] });
     try {
       expect(await post(server.url, {})).toEqual([401, '{"error":"a valid bearer token is required"}']);
       expect((await post(server.url, { Authorization: "Bearer wrong" }))[0]).toBe(401);
       expect(await post(server.url, { Host: "evil.example:80" })).toEqual([
         403,
-        '{"error":"the Host header must name a loopback address"}',
+        `{"error":"the Host header must name a loopback address${PROXIED}"}`,
       ]);
       expect(await post(server.url, { Origin: "http://evil.example" })).toEqual([
         403,
-        '{"error":"the Origin header must name a loopback address"}',
+        `{"error":"the Origin header must name a loopback address${PROXIED}"}`,
+      ]);
+      expect(await post(server.url, { Host: "Graph.Example.com:443", Origin: "https://graph.example.com" })).toEqual([
+        401,
+        '{"error":"a valid bearer token is required"}',
       ]);
       const numbered: [string, Record<string, unknown>] = ["retrieve", { query: "Ann", numbered: true }];
       const calls: [string, Record<string, unknown>][] = [
@@ -323,6 +329,31 @@ describe("MCP over HTTP", () => {
       ]);
   });
 
+  it("accepts only the allowed hosts on loopback", () => {
+    const allowed = allowedHosts(["Graph.Example.com", "[FD00::1]"]);
+    const token = { authorization: "Bearer fake-token" };
+    for (const [host, origin] of [
+      ["graph.example.com:443", "https://GRAPH.example.com"],
+      ["[fd00::1]:8443", "http://[fd00::1]"],
+    ] as const) {
+      expect(httpRefusal({ ...token, host, origin }, true, "fake-token", allowed)).toBeNull();
+      expect(httpRefusal({ ...token, host }, true, "fake-token")?.[0]).toBe(403);
+    }
+    expect(httpRefusal({ ...token, host: "evil.example" }, true, "fake-token", allowed)?.[0]).toBe(403);
+    expect(httpRefusal({ ...token, host: "127.0.0.1", origin: "http://evil.example" }, true, "x", allowed)).toEqual([
+      403,
+      `the Origin header must name a loopback address${PROXIED}`,
+    ]);
+  });
+
+  it("reads SELFGRAPH_MCP_ALLOWED_HOSTS only without the option", () => {
+    vi.stubEnv("SELFGRAPH_MCP_ALLOWED_HOSTS", " Graph.Example.com, 10.0.0.5 ,");
+    expect(allowedHosts()).toEqual(new Set(["graph.example.com", "10.0.0.5"]));
+    expect(allowedHosts(["other.example"])).toEqual(new Set(["other.example"]));
+    vi.stubEnv("SELFGRAPH_MCP_ALLOWED_HOSTS", "");
+    expect(allowedHosts()).toEqual(new Set());
+  });
+
   it.each(["SIGINT", "SIGTERM"] as const)("keeps the CLI server up until %s, then closes it", async (signal) => {
     const port = await freePort();
     const url = `http://127.0.0.1:${port}/mcp`;
@@ -339,6 +370,8 @@ describe("MCP over HTTP", () => {
         "http",
         "--port",
         `${port}`,
+        "--allowed-host",
+        "graph.example.com",
       ],
       { env: { ...process.env, SELFGRAPH_MCP_TOKEN: "s3cret" }, stdio: "ignore" },
     );
@@ -352,6 +385,7 @@ describe("MCP over HTTP", () => {
         if (listed === undefined) await new Promise((resolve) => setTimeout(resolve, 100));
       }
       expect([child.exitCode, listed?.active]).toEqual([null, "default"]);
+      expect((await post(url, { Host: "graph.example.com" }))[0]).toBe(401);
       child.kill(signal);
       expect(await exited).toEqual([null, signal]);
       expect(await post(url, {}).catch((exc: NodeJS.ErrnoException) => exc.code)).toBe("ECONNREFUSED");
@@ -366,6 +400,12 @@ describe("MCP over HTTP", () => {
       "token",
       "host '0.0.0.0' is not a loopback address, so the server needs a token; pass --token (or SELFGRAPH_MCP_TOKEN)",
     ],
+    ...["https://graph.example.com", "graph.example.com:443", "*", ""].map((name): [HttpOptions, string, string] => [
+      { allowedHosts: [name] },
+      "allowed_hosts",
+      `allowed host '${name}' must be a host name or IP address without a scheme, port, or path, such as ` +
+        "graph.example.com",
+    ]),
     [{ port: "http" }, "port", "port must be an integer from 1 to 65535, got 'http'"],
     [{ port: 70000 }, "port", "port must be an integer from 1 to 65535, got 70000"],
   ])("refuses bad options before serving: %o", async (options, field, message) => {

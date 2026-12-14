@@ -81,9 +81,10 @@ selfgraph llm enable provider/model --api-key-env MY_KEY
 
 This installs the optional extraction packages, merges LLM settings into existing entries,
 and prints the diff. Set `MY_KEY` in the environment inherited by the agent, then restart it.
-The project config stores the variable name, never its value. Pass agent names after the
-model to select entries, or `--global` to update existing user entries. `--dry-run` also
-skips package installation. Package installation uses the active interpreter or the
+The project config stores the variable name, never its value. Without `--api-key-env`, the
+entry names no key variable and the provider's own one, such as `OPENAI_API_KEY`, is used.
+Pass agent names after the model to select entries, or `--global` to update existing user
+entries. `--dry-run` also skips package installation. Package installation uses the active interpreter or the
 server's package environment. Rerunning install preserves the capability launch arguments.
 
 For a manual install, `--llm-api-key-env MY_KEY` writes

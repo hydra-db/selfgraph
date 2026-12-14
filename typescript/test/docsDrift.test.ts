@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import { DEFAULT_SETTINGS } from "../src/index.js";
@@ -9,15 +9,16 @@ import { pinnedNamespace } from "../src/runtime.js";
 const ROOT = new URL("../../", import.meta.url);
 const DOC_DIRS: Array<[string, boolean]> = [
   ["", false],
-  ["docs", false],
+  ["docs", true],
   ["examples", false],
   ["skill", true],
   ["typescript", false],
 ];
 const COUNT_CLAIM = /\b\d+ (?:\[?MCP\]?(?:\([^)]*\))? )?tools\b|\btool count\b|\b\d+ of the \d+\b/gi;
 const FENCE = /^( *)```.*?^\1```/gms;
-const DOC_LINK = /\]\(([^)\s#]*)#([^)\s]+)\)/g;
+const DOC_LINK = /\]\(([^)\s#]*)(?:#([^)\s]+))?\)/g;
 const REPO = "https://github.com/hydra-db/selfgraph/blob/main/";
+const SQLITE = process.getBuiltinModule?.("node:sqlite");
 const EMBEDDED_DEFAULT =
   /\bdefault:? (?:embedded )?`?(?:sqlite|kuzu)`? (?:store|at)\b|\b(?:sqlite|kuzu)`?,? \(?the default\b/gi;
 const STATED_COUNTS =
@@ -129,17 +130,52 @@ it("lists every example in the examples README", () => {
   expect(files.filter((f) => !readme.includes(`\`${f}\``)).sort()).toEqual([]);
 });
 
-it("links docs only to headings that exist", () => {
-  const broken = docFiles().flatMap((file) =>
-    [...read(file).replace(FENCE, "").matchAll(DOC_LINK)]
-      .filter(([, target]) => !target.startsWith("http") || target.startsWith(REPO))
+it("keeps the examples, tutorial and skill on a store that needs no extra package", () => {
+  const files = [
+    "docs/tutorial/index.md",
+    "skill/SKILL.md",
+    "skill/typescript/SKILL.md",
+    ...readdirSync(new URL("../examples", import.meta.url)).map((f) => `typescript/examples/${f}`),
+  ];
+  expect(files.filter((file) => /KuzuStore|\[kuzu\]/.test(read(file)))).toEqual([]);
+});
+
+/**
+ * List relative links whose page is missing or whose anchor names no heading of it.
+ *
+ * @param pages (Array<[string, string]>): page path from the repository root and its text.
+ * @return (string[]): `page: target#anchor` for each broken link.
+ */
+const brokenLinks = (pages: Array<[string, string]>): string[] =>
+  pages.flatMap(([file, text]) =>
+    [...text.replace(FENCE, "").matchAll(DOC_LINK)]
+      .filter(([, target]) => !target.includes(":") || target.startsWith(REPO))
       .filter(([, target, anchor]) => {
         const page = target.startsWith(REPO) ? target.slice(REPO.length) : target ? join(dirname(file), target) : file;
-        return !existsSync(new URL(page, ROOT)) || !anchors(read(page)).has(anchor);
+        const url = new URL(page, ROOT);
+        if (!anchor) return !existsSync(url);
+        return !existsSync(url) || !statSync(url).isFile() || !anchors(read(page)).has(anchor);
       })
-      .map(([, target, anchor]) => `${file}: ${target}#${anchor}`),
+      .map(([, target, anchor]) => (anchor ? `${file}: ${target}#${anchor}` : `${file}: ${target}`)),
   );
-  expect(broken).toEqual([]);
+
+it("links docs only to headings that exist", () => {
+  expect(brokenLinks(docFiles().map((file) => [file, read(file)]))).toEqual([]);
+});
+
+it("flags doc links to missing pages and headings", () => {
+  const page = "[a](setup.md) [b](../index.md) [c](../gone.md) [d](../index.md#nope) [e](../../examples)";
+  expect(brokenLinks([["docs/tutorial/page.md", page]])).toEqual([
+    "docs/tutorial/page.md: setup.md",
+    "docs/tutorial/page.md: ../gone.md",
+    "docs/tutorial/page.md: ../index.md#nope",
+  ]);
+});
+
+it("reads the nested docs folders in the drift checks", () => {
+  expect(docFiles()).toEqual(
+    expect.arrayContaining(["docs/tutorial/index.md", "docs/reference/index.md", "docs/maintainers/retrieval.md"]),
+  );
 });
 
 it("keeps the README examples plain JavaScript that every supported Node parses", () => {
@@ -151,4 +187,17 @@ it("keeps the README examples plain JavaScript that every supported Node parses"
       run.status === 0 ? [] : [`block ${i}: ${run.stderr.split("\n").find((l) => l.startsWith("SyntaxError"))}`],
     );
   expect(failed).toEqual([]);
+});
+
+it.skipIf(SQLITE === undefined)("runs the tutorial's TypeScript steps and prints the output the page shows", () => {
+  const tutorial = read("docs/tutorial/index.md");
+  const steps = [...tutorial.matchAll(/^```ts\n(.*?)^```/gms)].map(([, code]) => code).join("");
+  expect(steps).toContain("new SelfGraph(");
+  const run = spawnSync(process.execPath, ["--input-type=module", "--no-warnings"], {
+    input: steps,
+    cwd: new URL("..", import.meta.url),
+    encoding: "utf8",
+  });
+  expect(run.stderr).toBe("");
+  expect(run.stdout).toBe([...tutorial.matchAll(/^```text\n(.*?)^```/gms)].map(([, out]) => out).join(""));
 });

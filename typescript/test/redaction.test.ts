@@ -86,6 +86,14 @@ it("masks the shared cases the Python SDK masks, with the same pattern list", ()
   }
 });
 
+it("lets extra patterns reuse a group name", () => {
+  expect(redactor([String.raw`(?<v>ACME-\d+)`, String.raw`(?<v>CORP-\d+)`])!.mask("ACME-1 and CORP-2")).toEqual([
+    "[redacted] and [redacted]",
+    2,
+    0,
+  ]);
+});
+
 it("reads the redact setting as words and JSON lists", () => {
   const settings = (redact: GraphSettings["redact"]) => ({
     ...DEFAULT_SETTINGS,

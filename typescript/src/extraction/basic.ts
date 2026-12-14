@@ -12,7 +12,14 @@ import {
 } from "../internal/unicode.js";
 import { type InsertWarning, insertWarning, type ParsedDocument, type ParsedExtraction } from "../models.js";
 import type { Extractor } from "../protocols.js";
-import { assembleExtraction, FALLBACK_TYPE, type RawEntity, type RawRelation, WarningSink } from "./extractor.js";
+import {
+  assembleExtraction,
+  FALLBACK_TYPE,
+  logPartialFailures,
+  type RawEntity,
+  type RawRelation,
+  WarningSink,
+} from "./extractor.js";
 
 const WORD = `[${WORD_CLASS}${MARK_CLASS}&.'\\-]`;
 const UPPER = `[${UPPERCASE_CLASS}]`;
@@ -85,6 +92,8 @@ export class NERExtractor extends WarningSink implements Extractor {
     log(`basic_extraction: ${message}`);
     this.warnings = [insertWarning("basic_extraction", message)];
     if (NON_ASCII.test(document.text) && CASELESS.test(document.text)) this.warnings.push(caselessWarning());
-    return assembleExtraction(entities, relations, [], [], this.warnings);
+    const facts = assembleExtraction(entities, relations, [], [], this.warnings);
+    logPartialFailures(this.warnings);
+    return facts;
   }
 }

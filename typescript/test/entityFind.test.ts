@@ -72,6 +72,39 @@ function suite(spec: StoreSpec): void {
     expect(found(scanned)).toEqual(found(await g.entities.find("ann")));
   });
 
+  it("finds names insert merges and accent-free spellings", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Company", name: "Acme Inc" },
+        { type: "Person", name: "José Müller" },
+      ],
+    });
+    await g.entities.create("Zoe Muller", "Person", { aliases: ["Chloé"] });
+    for (const [name, options] of [
+      ["Acme Incorporated", { type: "Company" }],
+      ["Acme Incorporated", { type: "Company", fuzzy: true }],
+      ["Acme, Inc.", {}],
+      ["Acme", {}],
+    ] as const) {
+      expect(found(await g.entities.find(name, options))).toEqual([["company:acme", 1, "name"]]);
+    }
+    expect(found(await g.entities.find("josé müller"))).toEqual([["person:josé-müller", 1, "name"]]);
+    expect(found(await g.entities.find("Jose Muller"))).toEqual([["person:josé-müller", 0.95, "name"]]);
+    expect(found(await g.entities.find("Jose Muller", { fuzzy: true }))[0]).toEqual([
+      "person:josé-müller",
+      0.95,
+      "name",
+    ]);
+    expect(found(await g.entities.find("Zöe Müller"))).toEqual([["person:zoe-muller", 0.95, "name"]]);
+    expect(found(await g.entities.find("chloe"))).toEqual([["person:zoe-muller", 0.95, "alias"]]);
+    const store = Object.assign(Object.create(g.store), { entitiesMatching: undefined });
+    for (const name of ["Acme", "Jose Muller", "chloe"]) {
+      const scanned = await findEntities(store, g.namespace, name, { type: null, fuzzy: false, limit: 10 });
+      expect(found(scanned)).toEqual(found(await g.entities.find(name)));
+    }
+  });
+
   it("matches an external id exactly by system and id", async () => {
     const g = await graph();
     await g.entities.update("person:ann-lee", { external_ids: { crm: "42", github: "ann" } });

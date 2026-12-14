@@ -10,6 +10,7 @@ import re
 import sys
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterable, Mapping
 from concurrent.futures import Future
@@ -28,6 +29,7 @@ from ..ids import quote_label, require_identifier
 from ..models import CypherResult, JsonValue, check_options
 from ._cypher import (
     AutoCommitStore,
+    QueueLock,
     count_of,
     counts_by_ns,
     entity_keys,
@@ -59,57 +61,10 @@ _DATABASE_OPTIONS: dict[object, dict[str, Any]] = {}
 _HOLDS: dict[object, Any] = {}
 
 
-_PENDING: ContextVar[tuple[Future[None], ...]] = ContextVar("selfgraph_kuzu_locks", default=())
-
-
-class _PathLock:
-    def __init__(self) -> None:
-        released: Future[None] = Future()
-        released.set_result(None)
-        self._tail = released
-        self._claim = threading.Lock()
-
-    def _join(self) -> tuple[Future[None], Future[None]]:
-        """Take the next place in the queue.
-
-        @return (tuple[Future[None], Future[None]]): the future to wait on, and this waiter's own token.
-        """
-        with self._claim:
-            previous = self._tail
-            mine: Future[None] = Future()
-            self._tail = mine
-        return previous, mine
-
-    async def __aenter__(self) -> None:
-        """Wait for the store ahead in the queue to release.
-
-        @return (None): nothing.
-        """
-        previous, mine = self._join()
-        _PENDING.set((*_PENDING.get(), mine))
-        try:
-            if not previous.done():
-                await asyncio.shield(asyncio.wrap_future(previous))
-        except BaseException:
-            _PENDING.set(_PENDING.get()[:-1])
-            previous.add_done_callback(lambda _done, _mine=mine: _mine.set_result(None))
-            raise
-
-    async def __aexit__(self, *exc_info: object) -> None:
-        """Release the lock and hand the queue to the next waiter.
-
-        @param exc_info (object): the exception triple, ignored.
-        @return (None): nothing.
-        """
-        pending = _PENDING.get()
-        token = pending[-1]
-        _PENDING.set(pending[:-1])
-        token.set_result(None)
-
-
 _CACHE_LOCK = threading.Lock()
-_LOCKS: dict[object, _PathLock] = {}
-_WRITE_LOCKS: dict[object, _PathLock] = {}
+_LIVE: weakref.WeakSet[KuzuStore] = weakref.WeakSet()
+_LOCKS: dict[object, QueueLock] = {}
+_WRITE_LOCKS: dict[object, QueueLock] = {}
 _OPEN_STORES: dict[object, int] = {}
 _SCHEMA_GEN: dict[object, int] = {}
 _MAX_SKIP = 10_000_000
@@ -496,7 +451,9 @@ _SCHEME_STORES = {
 class KuzuStore(AutoCommitStore):
     query_labels = ("N", "R")
     relation_edge = "R"
+    type_match = "match (n:N) and filter on json_extract(n.doc, 'type') = '\"{}\"'"
     isolates_processes = True
+    _forked = False
     engine = "Kuzu"
     package = "kuzu"
     extra = "kuzu"
@@ -589,11 +546,12 @@ class KuzuStore(AutoCommitStore):
                 if diffs:
                     raise ValidationError(f"{name}({path!r}) is already open with different options: {diffs}")
             _OPEN_STORES[key] = _OPEN_STORES.get(key, 0) + 1
-            self._lock = _LOCKS.setdefault(key, _PathLock())
-            self._write_lock = _WRITE_LOCKS.setdefault(key, _PathLock())
+            self._lock = _LOCKS.setdefault(key, QueueLock())
+            self._write_lock = _WRITE_LOCKS.setdefault(key, QueueLock())
         self._cache_key = key
         self._path = path
         self._read_only = _DATABASE_OPTIONS[key]["read_only"]
+        self._edge_keys = True
         self._db = db
         self._connect = partial(kuzu.Connection, db)
         try:
@@ -607,6 +565,20 @@ class KuzuStore(AutoCommitStore):
         self._plans: OrderedDict[str, Any] = OrderedDict()
         self._plans_conn = self._conn
         self._plans_gen = _schema_gen(key)
+        _LIVE.add(self)
+
+    def _require_open(self) -> None:
+        """Fail with store_locked in a forked child, whose copy of the parent's database cannot run queries.
+
+        @return (None): nothing; raises StoreError when forked or closed.
+        """
+        if self._forked:
+            raise StoreError(
+                f"this {self.engine} store was opened before os.fork(), and the parent process holds its database; "
+                f"open the store in the child instead, since {self.engine} allows one process at a time",
+                code="store_locked",
+            )
+        super()._require_open()
 
     def _load_extensions(self, kuzu: Any, db: Any) -> None:
         """Load the extensions the store's queries need into a newly opened database; Kuzu builds its JSON functions in.
@@ -876,9 +848,10 @@ class KuzuStore(AutoCommitStore):
 
     async def initialize(self) -> None:
         """Create the node, relationship, and entity key tables if they do not exist, and index entities stored
-        before the key table; a read-only store writes nothing, so it does neither.
+        before the key table; a read-only store writes nothing, so it only checks whether its edge keys are there.
         """
         if self._read_only:
+            self._edge_keys = await self._edge_keys_done()
             return
         for stmt in _SCHEMA:
             await self._run(stmt)
@@ -898,12 +871,21 @@ class KuzuStore(AutoCommitStore):
             for ns in sorted({r["ns"] for r in page.rows}):
                 await self._merge_keys(ns, _readable(r for r in page.rows if r["ns"] == ns))
 
+    async def _edge_keys_done(self) -> bool:
+        """Tell whether the edge key table exists and holds the marker that every stored edge has its key.
+
+        @return (bool): True when edge keys can be trusted.
+        """
+        if "E" not in {r["name"] for r in (await self._run("CALL show_tables() RETURN name")).rows}:
+            return False
+        return bool((await self._run("MATCH (e:E {pk:$pk}) RETURN e.pk AS pk", {"pk": _EDGE_KEYS_DONE})).rows)
+
     async def _backfill_edge_keys(self) -> None:
         """Write the missing edge keys of edges stored before the key table once, then a marker so later opens skip it.
 
         @return (None): nothing.
         """
-        if (await self._run("MATCH (e:E {pk:$pk}) RETURN e.pk AS pk", {"pk": _EDGE_KEYS_DONE})).rows:
+        if await self._edge_keys_done():
             return
         await self._run(_BACKFILL_EDGE_KEYS, {"sep": "\x00"})
         await self._run("MERGE (e:E {pk:$pk}) SET e.src = $pk", {"pk": _EDGE_KEYS_DONE})
@@ -940,7 +922,7 @@ class KuzuStore(AutoCommitStore):
         deleted on the way, so the index never grows stale.
 
         @param ns (str): namespace.
-        @param keys (Iterable[str]): the match keys, as resolution.match_keys derives them.
+        @param keys (Iterable[str]): the match keys, as resolution.lookup_keys derives them.
         @return (list[dict]): the matching entities' properties.
         """
         hits: list[tuple[str, str, str]] = []
@@ -1279,13 +1261,19 @@ class KuzuStore(AutoCommitStore):
         return True
 
     async def _by_sid(self, ns: str, id: str) -> dict | None:
-        """Read an edge id's source node from the edge key table, so a by-id statement expands only that node.
+        """Read an edge id's source node from the edge key table, or by a scan on a read-only file stored before it.
 
         @param ns (str): namespace.
         @param id (str): edge id.
         @return (dict | None): the parameters of a _BY_SID statement, or None when no edge has that id.
         """
-        res = await self._run("MATCH (e:E {pk:$pk}) RETURN e.src AS src", {"pk": _pk(ns, id)})
+        if self._edge_keys:
+            res = await self._run("MATCH (e:E {pk:$pk}) RETURN e.src AS src", {"pk": _pk(ns, id)})
+        else:
+            res = await self._run(
+                "MATCH (a:N)-[r:R]->(:N) WHERE r.ns = $ns AND r.sid = $sid RETURN a.pk AS src LIMIT 1",
+                {"ns": ns, "sid": id},
+            )
         return {"ns": ns, "sid": id, "src": res.rows[0]["src"]} if res.rows else None
 
     async def get_current_edge(self, ns: str, id: str) -> dict | None:
@@ -1484,3 +1472,31 @@ class KuzuStore(AutoCommitStore):
             sids |= {r["sid"] for r in res.rows}
             await self._run(f"MATCH {pattern} WHERE r.ns = $ns AND r.etype = $et DELETE r", params)
         await self._drop_edge_keys(ns, sids)
+
+
+def _reset_after_fork() -> None:
+    """Retire every store and database a forked child inherited, whose engine threads stayed in the parent.
+
+    Closing or freeing an inherited database waits on those threads forever, so each one is kept alive to the end.
+
+    @return (None): nothing.
+    """
+    global _CACHE_LOCK
+    _CACHE_LOCK = threading.Lock()
+    stores = list(_LIVE)
+    inherited = [*_DATABASES.values(), *(store._conn for store in stores)]
+    for table in (_DATABASES, _DATABASE_OPTIONS, _HOLDS, _LOCKS, _WRITE_LOCKS, _OPEN_STORES, _SCHEMA_GEN):
+        table.clear()
+    for store in stores:
+        store._forked = store._closed = True
+        store._lock, store._write_lock = QueueLock(), QueueLock()
+    try:
+        import ctypes
+    except ImportError:  # pragma: no cover
+        return
+    for native in inherited:
+        ctypes.pythonapi.Py_IncRef(ctypes.py_object(native))
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)

@@ -1,6 +1,6 @@
-import { KuzuStore, SelfGraph } from "@hydradb/selfgraph";
+import { SelfGraph, SQLiteStore } from "@hydradb/selfgraph";
 
-const graph = new SelfGraph(new KuzuStore("quickstart.kuzu"));
+const graph = new SelfGraph(new SQLiteStore("quickstart.sqlite"));
 try {
   await graph.insert.facts({
     entities: [

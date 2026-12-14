@@ -40,13 +40,16 @@ def user_config() -> Iterator[str]:
     """
     lines: list[str] = []
     for scope in ("--system", "--global"):
-        done = subprocess.run(
-            ["git", "config", scope, "--get-regexp", _PASSED],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=GIT_TIMEOUT,
-            check=False,
-        )
+        try:
+            done = subprocess.run(
+                ["git", "config", scope, "--get-regexp", _PASSED],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=GIT_TIMEOUT,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
         for line in done.stdout.decode("utf-8", "replace").splitlines():
             key, space, value = line.partition(" ")
             section, _, name = key.partition(".")

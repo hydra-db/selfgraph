@@ -3,7 +3,7 @@ import { main } from "../src/cli.js";
 import { ConflictError, SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
-import { forEachStore, freshGraphs, tempKuzu } from "./helpers.js";
+import { asRead, forEachStore, freshGraphs, tempKuzu } from "./helpers.js";
 
 await forEachStore("maintenance.migrateAttributes", (spec) => {
   const open = freshGraphs(spec, "attr");
@@ -58,7 +58,7 @@ await forEachStore("maintenance.migrateAttributes", (spec) => {
     ).toEqual(["person:a", "person:b", "person:c"]);
     expect((await g.entities.get("other:x"))!.properties).toEqual({ old: value });
     expect((await other.entities.get("person:a"))!.properties).toEqual({ old: value });
-    expect(await g.relations.get(rel.id)).toEqual(rel);
+    expect(await g.relations.get(rel.id)).toEqual(asRead(rel));
     expect((await g.maintenance.migrateAttributes("Missing", "drop", { key: "old" })).entities).toBe(0);
   });
 

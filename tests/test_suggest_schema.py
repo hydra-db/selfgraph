@@ -103,6 +103,8 @@ def test_only_a_full_date_suggests_datetime():
     store["properties"] = {"zip": "12345", "floor": "3", "opened": "2021-06-01T09:00:00Z"}
     assert run(checked.insert.facts({"entities": [store]})).warnings == []
     store["properties"] = {"opened": "2021-06"}
+    assert run(checked.insert.facts({"entities": [store]})).warnings == []
+    store["properties"] = {"opened": "June 2021"}
     with pytest.raises(ValidationError, match="property 'opened' should be datetime"):
         run(checked.insert.facts({"entities": [store]}))
 

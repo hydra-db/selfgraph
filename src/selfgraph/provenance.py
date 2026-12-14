@@ -18,6 +18,16 @@ from .extraction.chunking import Chunking, chunk_by
 from .models import Evidence
 
 
+def version_fields(metadata: dict[str, Any] | None, event_time: datetime | None) -> dict[str, str | None]:
+    """Serialize an insert's event_time and metadata the way a new source version stores them.
+
+    @param metadata (dict[str, Any] | None): the insert's metadata.
+    @param event_time (datetime | None): the insert's event time.
+    @return (dict[str, str | None]): the version's event_time and metadata_json properties.
+    """
+    return {"event_time": to_iso(event_time), "metadata_json": json.dumps(metadata or {}, sort_keys=True, default=str)}
+
+
 async def record_source(
     runner: Any,
     ns: str,
@@ -61,8 +71,7 @@ async def record_source(
                 "source_id": source_id,
                 "media_type": media_type,
                 "created_at": to_iso(created_at),
-                "event_time": to_iso(event_time),
-                "metadata_json": json.dumps(metadata or {}, sort_keys=True, default=str),
+                **version_fields(metadata, event_time),
                 **({"incomplete": True} if incomplete else {}),
             },
         )

@@ -1,7 +1,14 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { HINTS, WARNING_HINTS } from "../src/errors.js";
-import { buildGraph, DEFAULT_SETTINGS, type GraphSettings, SelfGraph, toNeo4jOntology } from "../src/index.js";
+import {
+  buildGraph,
+  DEFAULT_SETTINGS,
+  type GraphSettings,
+  KuzuStore,
+  SelfGraph,
+  toNeo4jOntology,
+} from "../src/index.js";
 import {
   boundedInsert,
   buildServer,
@@ -13,6 +20,7 @@ import {
   runStdio,
   TOOLS,
 } from "../src/mcp.js";
+import { DecisionTraceInput, EntityInput, PreferenceInput, RelationInput } from "../src/models.js";
 import { DEFAULT_PAGE_LIMIT } from "../src/resources/common.js";
 import { checkSettings } from "../src/runtime.js";
 import { A_KNOWS_B, ANN_AT_ACME, errorLinks, SINGLE_EMPLOYER, stubStore, tempKuzu, uniqueNs } from "./helpers.js";
@@ -26,7 +34,7 @@ const BYPASSES = [
 const READS = ["MATCH (n) RETURN n.set AS x;", "RETURN 1; MATCH (n) RETURN n"];
 
 const TOOL_NAMES =
-  `certify_relation check_answerable check_citations check_readiness code_impact create_decision create_entity create_preference
+  `certify_relation check_answerable check_citations check_readiness code_impact correct_relation create_decision create_entity create_preference
   create_relation delete_decision delete_entity delete_preference delete_relation draft_schema_from_tables entity_evidence entity_merges
   find_entities find_path get_decision get_entity get_preference get_relation get_schema graph_diff index_code insert_facts insert_text
   list_decisions list_entities list_namespaces list_preferences list_relations maintenance_decay maintenance_dedupe_relations maintenance_duplicate_entities
@@ -133,7 +141,10 @@ it("list_namespaces and use_namespace switch every tool to another graph on the 
     { namespace: first, entities: 2, relations: 1 },
     { namespace: second, entities: 1, relations: 0 },
   ]);
+  const closeStore = vi.spyOn(KuzuStore.prototype, "close");
   await close();
+  expect(closeStore).toHaveBeenCalled();
+  closeStore.mockRestore();
   expect(await mcpOk<{ items: { id: string }[] }>("list_entities", {})).toMatchObject({
     items: [{ id: "person:solo" }],
   });
@@ -196,7 +207,7 @@ it("graph_diff returns stored changes and validates the window", async () => {
     until: "2100-01-01",
   });
   expect(result.entities_created.map((e) => e.id)).toEqual(["person:ann"]);
-  expect(result.limitations).toEqual(["Entity edits are not visible."]);
+  expect(result.limitations).toEqual(["Entity edits are not visible.", "Event time corrections are not visible."]);
   expect((await callTool("graph_diff", { since: "2100-01-01", until: "1900-01-01" })).isError).toBe(true);
   await mcpOk("create_entity", { name: "Anvil", type: "Tool" });
   const anvil = await mcpOk<{ entities_created: { id: string }[] }>("graph_diff", {
@@ -281,6 +292,16 @@ it("insert_text cuts the source diff and counts it", async () => {
   const replaced = await mcpOk<InsertReply>("insert_text", args);
   expect(replaced.counts.source_diff).toEqual({ kept: 0, added: 0, retired: DEFAULT_PAGE_LIMIT + 5 });
   expect([replaced.source_diff!.retired.length, replaced.truncated]).toEqual([DEFAULT_PAGE_LIMIT, true]);
+});
+
+it("1296 insert_text skips a source that already holds the text unless forced", async () => {
+  await configure({ namespace: uniqueNs("mcp_insert_same") });
+  const args = { text: "Acme Corp hired Jane Doe.", source_id: "note" };
+  expect((await mcpOk<InsertReply>("insert_text", args)).counts.relations).toBeGreaterThan(0);
+  const again = await mcpOk<InsertReply>("insert_text", args);
+  expect([again.counts.relations, again.warnings.map((w) => w.code)]).toEqual([0, ["source_unchanged"]]);
+  const forced = await mcpOk<InsertReply>("insert_text", { ...args, force: true });
+  expect(forced.counts.relations).toBeGreaterThan(0);
 });
 
 it("insert reply keeps one warning of each code", () => {
@@ -442,6 +463,53 @@ describe("MCP hints per session", () => {
 });
 
 describe("MCP tools over Kuzu", () => {
+  it("1317 types insert_facts and takes endpoints by type and name", async () => {
+    await configure({ namespace: "mcp_1317" });
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const [server, client] = [await buildServer(), new Client({ name: "test", version: "0" })];
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    type Item = { properties: Record<string, { description?: string; anyOf?: Item[] }>; required?: string[] };
+    type Facts = { additionalProperties: boolean; properties: Record<string, { items: Item }> };
+    try {
+      const tools = Object.fromEntries(
+        (await client.listTools()).tools.map((t) => [t.name, t.inputSchema.properties as { facts: Facts }]),
+      );
+      const facts = tools.insert_facts!.facts;
+      expect(tools.upsert_facts!.facts).toEqual(facts);
+      expect(facts.additionalProperties).toBe(false);
+      const models = {
+        entities: EntityInput.out.shape,
+        relations: RelationInput.shape,
+        preferences: PreferenceInput.shape,
+        decisions: DecisionTraceInput.shape,
+      };
+      for (const [key, shape] of Object.entries(models)) {
+        const item = facts.properties[key]!.items;
+        expect(Object.keys(item.properties)).toEqual(Object.keys(shape));
+        expect(Object.values(item.properties).every((prop) => prop.description)).toBe(true);
+      }
+      expect(facts.properties.relations!.items.properties.from_entity!.anyOf![1]!.required).toEqual(["type", "name"]);
+    } finally {
+      await client.close();
+    }
+    const entities = [
+      { type: "Person", name: "Ann" },
+      { type: "Company", name: "Acme" },
+    ];
+    const byName = { from_entity: { type: "Person", name: "Ann" }, type: "WORKS_AT", to_entity: entities[1] };
+    await mcpOk("insert_facts", { facts: { entities, relations: [byName] } });
+    const listed = await mcpOk<{ items: Array<{ from_entity: string }> }>("list_relations", {});
+    expect(listed.items[0]!.from_entity).toBe("person:ann");
+    const bare = { from_entity: "Ann", type: "WORKS_AT", to_entity: "Acme" };
+    expect((await mcpError("insert_facts", { facts: { relations: [bare] } })).error).toBe(
+      "relation endpoints not found (from='Ann', to='Acme'); endpoints must be entity ids ('type:name') or " +
+        "{type, name} objects naming an entity in these facts or already in the graph",
+    );
+  });
+
   it("ranks entities with search", async () => {
     await configure({ namespace: "mcp_search" });
     const entities = [
@@ -477,7 +545,7 @@ describe("MCP tools over Kuzu", () => {
     await configure();
     const keys = (name: string) => Object.keys(mcpTool(name).input).sort();
     expect(keys("insert_text")).toEqual(
-      "chunking contradiction event_time facts full_result instructions metadata prompts replace_source resolver schema schema_mode source_id text".split(
+      "chunking contradiction event_time facts force full_result instructions metadata prompts replace_source resolver schema schema_mode source_id text".split(
         " ",
       ),
     );
@@ -494,6 +562,11 @@ describe("MCP tools over Kuzu", () => {
     expect(rel.event_time).toMatch(/^2020-01-02T03:04:05/);
     const updated = await mcpOk("update_relation", { id: rel.id, set_properties: { w: 1 }, event_time: "2021-01-01" });
     expect(updated.event_time).toMatch(/^2021-01-01/);
+    const corrected = await mcpOk<{ relation: { event_time: string }; changed: string[] }>("correct_relation", {
+      id: rel.id,
+      event_time: "2021-06-01",
+    });
+    expect([corrected.relation.event_time, corrected.changed]).toEqual(["2021-06-01T00:00:00Z", []]);
     const prefArgs = { subject_entity: "t:b", key: "employer", value_entity: "t:a", event_time: "2019-05-05" };
     let pref = await mcpOk("create_preference", prefArgs);
     expect(pref.event_time).toMatch(/^2019-05-05/);
@@ -880,6 +953,15 @@ describe("MCP tools over Kuzu", () => {
       "invalid now: 'soon' is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)",
     );
     expect(await mcpOk("get_entity", { id: "t:a" })).not.toBeNull();
+  });
+
+  it("reads one entity or relation as of a time", async () => {
+    await configure({ namespace: "mcp_point_as_of" });
+    await mcpOk("insert_facts", { facts: A_KNOWS_B });
+    expect(await mcpOk("get_entity", { id: "t:a", as_of: "2000-01-01" })).toBeNull();
+    expect((await mcpOk("get_entity", { id: "t:a" })).id).toBe("t:a");
+    const [rel] = (await mcpOk<{ items: Array<{ id: string }> }>("list_relations", {})).items;
+    expect(await mcpOk("get_relation", { id: rel!.id, as_of: "2000-01-01" })).toBeNull();
   });
 
   it("takes a resolver on insert and unmerges by id", async () => {

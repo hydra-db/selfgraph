@@ -44,35 +44,53 @@ PATTERNS: tuple[tuple[str, str, str], ...] = (
 _FLAGS = re.ASCII | re.IGNORECASE
 
 
+def _next(pattern: re.Pattern[str], text: str, pos: int) -> re.Match[str] | None:
+    """Find the first non-empty match of a pattern at or after a position.
+
+    @param pattern (re.Pattern[str]): the compiled pattern.
+    @param text (str): the text.
+    @param pos (int): the position to search from.
+    @return (re.Match[str] | None): the match, or None when there is none.
+    """
+    while pos <= len(text):
+        match = pattern.search(text, pos)
+        if match is None or match.group(0):
+            return match
+        pos = match.start() + 1
+    return None
+
+
 class Redactor:
     def __init__(self, extra: Sequence[str] = ()) -> None:
-        """Compile the shared patterns, then each extra pattern, into one left-to-right scan.
+        """Compile the shared patterns into one scan and each extra pattern on its own, so its groups stay local.
 
         @param extra (Sequence[str]): extra regular expressions whose matches are masked as secrets.
         """
-        parts = [f"({before})({secret})" for before, secret, _ in PATTERNS]
-        self._pattern = re.compile("|".join([*parts, *(f"(?:{p})" for p in extra)]), _FLAGS)
+        shared = re.compile("|".join(f"({before})({secret})" for before, secret, _ in PATTERNS), _FLAGS)
+        self._patterns = [shared, *(re.compile(f"(?:{p})", _FLAGS) for p in extra)]
 
     def mask(self, text: str) -> tuple[str, int, int]:
-        """Mask every private block and secret in a text.
+        """Mask every private block and secret in a text, taking the leftmost match and the earliest pattern on a tie.
 
         @param text (str): the text.
         @return (tuple[str, int, int]): the masked text, the secrets masked, and the private blocks masked.
         """
         counts = [0, 0]
-
-        def replace(match: re.Match[str]) -> str:
-            if not match.group(0):
-                return ""
-            for index, (_, _, mask) in enumerate(PATTERNS):
-                if match.group(2 * index + 2) is not None:
-                    counts[index == 0] += 1
-                    return match.group(2 * index + 1) + mask
-            counts[0] += 1
-            return "[redacted]"
-
-        masked = self._pattern.sub(replace, text)
-        return masked, counts[0], counts[1]
+        found = [_next(pattern, text, 0) for pattern in self._patterns]
+        out: list[str] = []
+        pos = 0
+        while True:
+            for index, match in enumerate(found):
+                if match is not None and match.start() < pos:
+                    found[index] = _next(self._patterns[index], text, pos)
+            live = [(match.start(), index, match) for index, match in enumerate(found) if match is not None]
+            if not live:
+                break
+            start, index, match = min(live, key=lambda item: item[:2])
+            out.append(text[pos:start] + _replace(match, index, counts))
+            pos = match.end()
+        out.append(text[pos:])
+        return "".join(out), counts[0], counts[1]
 
     def mask_evidence(self, evidence: list[_Quoted]) -> tuple[list[_Quoted], int, int]:
         """Mask the quote of every evidence record.
@@ -105,6 +123,23 @@ class Redactor:
             secrets, private = secrets + found, private + hidden
             relations.append(rel.model_copy(update={"evidence": evidence}))
         return facts.model_copy(update={"relations": relations}), secrets, private
+
+
+def _replace(match: re.Match[str], index: int, counts: list[int]) -> str:
+    """Build the mask for one match and count it as a secret or a private block.
+
+    @param match (re.Match[str]): the match.
+    @param index (int): 0 for the shared patterns, or the extra pattern's place after them.
+    @param counts (list[int]): the secrets and private blocks masked so far, updated in place.
+    @return (str): the text that replaces the match.
+    """
+    if index == 0:
+        for group, (_, _, mask) in enumerate(PATTERNS):
+            if match.group(2 * group + 2) is not None:
+                counts[group == 0] += 1
+                return match.group(2 * group + 1) + mask
+    counts[0] += 1
+    return "[redacted]"
 
 
 _DEFAULT: list[Redactor] = []

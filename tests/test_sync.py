@@ -1,7 +1,7 @@
 import pytest
 from helpers import AUTO_COMMIT, FakeLLM, extracting_llm, fresh_graph, new_graph, run
 
-from selfgraph import EntityInput, Extraction, RelationInput, ValidationError, _ops
+from selfgraph import EntityInput, Extraction, ExtractionError, RelationInput, ValidationError, _ops
 
 
 class CountingExtractor:
@@ -294,6 +294,15 @@ def test_a_failing_source_is_reported_and_the_rest_still_sync():
     assert run(g.relations.get(old)).is_current
     again = run(g.insert.sync({"a.md": "ann KNOWS bob", "c.md": "cid LIKES tea"}, remove_missing=True))
     assert statuses(again) == {"a.md": "unchanged", "c.md": "unchanged", "old.md": "removed"}
+
+
+def test_an_llm_error_every_source_would_hit_stops_the_sync():
+    llm = FakeLLM({"_EntitiesOut": ExtractionError("no API key for LLM provider openai", code="llm_auth_failed")})
+    g = fresh_graph("sync-keyless", llm=llm)
+    with pytest.raises(ExtractionError) as caught:
+        run(g.insert.sync({"a.md": "Ann met Bob.", "b.md": "Cid met Dee.", "c.md": "Eve met Fay."}))
+    assert caught.value.code == "llm_auth_failed"
+    assert llm.calls and all("Ann met Bob." in user for _, _, user in llm.calls)
 
 
 def test_a_changed_extraction_extracts_an_unchanged_text_again():

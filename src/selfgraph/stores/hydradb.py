@@ -16,7 +16,7 @@ from .._serde import L_ENTITY, L_EVIDENCE, L_MERGE, decode_entity
 from ..errors import OTHER_ENGINE_HINT, TOKEN_HINT, SelfGraphError, StoreError, TransientError
 from ..ids import quote_label, require_identifier
 from ..models import CypherResult
-from ..resolution import match_keys
+from ..resolution import lookup_keys
 from ._cypher import (
     AutoCommitStore,
     bolt_auth,
@@ -269,10 +269,10 @@ def _keys_of(props: Mapping[str, Any]) -> frozenset[str]:
     """The match keys of a stored entity.
 
     @param props (Mapping[str, Any]): the encoded entity properties.
-    @return (frozenset[str]): its keys, as resolution.match_keys derives them.
+    @return (frozenset[str]): its keys, as resolution.lookup_keys derives them.
     """
     ent = decode_entity(dict(props))
-    return match_keys(ent.name, ent.aliases, ent.external_ids)
+    return lookup_keys(ent.id, ent.name, ent.aliases, ent.external_ids)
 
 
 def _key_rows(ns: str, rows: Iterable[tuple[str, Mapping[str, Any]]]) -> list[dict]:
@@ -325,6 +325,8 @@ class HydraDBStore(AutoCommitStore):
     parallel_reads = 4
     query_labels = (_EDGE,)
     relation_edge = _EDGE
+    type_match = "match (n:Entity) and filter on n.type = '{}'"
+    type_label = _LABEL_KEY
 
     def __init__(
         self,
@@ -821,7 +823,7 @@ class HydraDBStore(AutoCommitStore):
         deleted on the way, so the index never grows stale.
 
         @param ns (str): namespace.
-        @param keys (Iterable[str]): the match keys, as resolution.match_keys derives them.
+        @param keys (Iterable[str]): the match keys, as resolution.lookup_keys derives them.
         @return (list[dict]): the matching entities' properties.
         """
         wanted = {_sk(ns, k): k for k in keys}

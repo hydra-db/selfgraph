@@ -228,6 +228,19 @@ _DecisionsOut = DecisionsOut
 
 
 _log = logging.getLogger("selfgraph")
+
+
+def log_partial_failures(warnings: list[InsertWarning]) -> None:
+    """Log each extraction_partial_failure warning, so the CLI need not print it again.
+
+    @param warnings (list[InsertWarning]): the extraction's warnings.
+    @return (None): nothing.
+    """
+    for warning in warnings:
+        if warning.code == "extraction_partial_failure":
+            _log.warning("%s: %s", warning.code, warning.message)
+
+
 _FALLBACK_TYPE = "Thing"
 _LETTER = LazyPattern(f"[{LETTER_CLASS}]")
 
@@ -300,6 +313,9 @@ def _checked_output(result: object, schema: type[BaseModel], kind: str) -> BaseM
         hasattr(result, "__dict__") and not hasattr(result, kind)
     ):
         raise ExtractionError(f"{head}: {kind}: field required", code="invalid_llm_output")
+    value = result.get(kind) if isinstance(result, Mapping) else getattr(result, kind, [])
+    if not isinstance(value, (list, tuple)):
+        raise ExtractionError(f"{head}: {kind}: expected array", code="invalid_llm_output")
     try:
         return schema.model_validate(result, from_attributes=True)
     except PydanticValidationError as exc:
@@ -334,7 +350,7 @@ class LLMExtractor(_WarningSink):
         check_prompts(prompts)
         check_prompts(call_prompts)
         self._llm = resolve_llm(llm) if isinstance(llm, str) else llm
-        self._models = extraction_models(check_llm_tasks(llm_tasks), self._llm)
+        self._models = extraction_models(check_llm_tasks(llm_tasks), self._llm, llm)
         self._schema = schema
         self._source_id = source_id
         self._chunking = chunking
@@ -469,6 +485,7 @@ class LLMExtractor(_WarningSink):
                 f"extraction failed for the whole input ({failed} of {len(tasks)} LLM calls failed); "
                 f"first: {self._warnings[0].message}"
             )
+        log_partial_failures(self._warnings)
         _log.debug(
             "LLM extraction: %d entities, %d relations from %d chunks (%d warnings)",
             len(facts.entities),

@@ -1,10 +1,13 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, TransientError } from "../src/index.js";
 import { storePackage } from "../src/install.js";
+import { sleep } from "../src/internal/time.js";
 import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath } from "../src/runtime.js";
 import { LocalHydraDBStore } from "../src/stores/localHydradb.js";
 import { tempDir } from "./helpers.js";
@@ -16,6 +19,42 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+const SQL_PROCESS = `
+const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+const { createInterface } = await import("node:readline");
+const db = new DatabaseSync(process.argv[1]);
+for await (const line of createInterface({ input: process.stdin })) {
+  db.exec(line);
+  console.log("ok");
+}
+`;
+
+/**
+ * Open a SQLite file in another process that runs each statement it is sent, as another writer would.
+ *
+ * @param path (string): the database file.
+ * @return ({ sql, end }): sql runs statements there one at a time, end closes that process.
+ */
+function otherProcess(path: string) {
+  const child = spawn(process.execPath, ["--input-type=module", "-e", SQL_PROCESS, path], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  return {
+    async sql(...statements: string[]): Promise<void> {
+      for (const statement of statements) {
+        child.stdin.write(`${statement}\n`);
+        expect((await lines.next()).value).toBe("ok");
+      }
+    },
+    async end(): Promise<void> {
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      child.stdin.end();
+      await exited;
+    },
+  };
+}
 
 it("raises missing_package on a Node older than 22.13", () => {
   vi.stubGlobal("process", { ...process, versions: { ...process.versions, node: "22.12.0" } });
@@ -54,6 +93,35 @@ it("does not make a home folder that is a git repo every folder's project", () =
 });
 
 describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
+  it("reads through the endpoint indexes, not the whole namespace", async () => {
+    const store = new SQLiteStore(":memory:");
+    const g = new SelfGraph(store, { namespace: "sq" });
+    await g.initialize();
+    await g.insert.facts({
+      entities: [
+        { name: "A", type: "T", id: "t:a" },
+        { name: "B", type: "T", id: "t:b" },
+      ],
+      relations: [{ id: "relation:ab", from_entity: "t:a", type: "KNOWS", to_entity: "t:b" }],
+    });
+    const seen = await recorded(store, async () => {
+      for (const filters of [{ from_id: "t:a" }, { to_id: "t:b" }, { from_in: ["t:a"] }, { to_in: ["t:b"] }]) {
+        expect((await store.matchEdges("sq", { from_label: "Entity", ...filters })).length).toBeGreaterThan(0);
+      }
+    });
+    const reads = seen.filter(([sql]) => sql.includes("FROM edges r JOIN nodes a"));
+    expect(reads).toHaveLength(4);
+    for (const [sql, params] of reads) {
+      const plan = (store as unknown as RawSqlite).db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...params)
+        .map((row) => row.detail)
+        .join(" ");
+      expect([sql, plan]).toEqual([sql, expect.stringMatching(/INDEX edges_(from|to) /)]);
+    }
+    await g.close();
+  });
+
   it("is a store name with a per-project default file", async () => {
     const app = join(dir, "app");
     mkdirSync(join(app, ".git"), { recursive: true });
@@ -459,6 +527,43 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await store.close();
   });
 
+  it("opens and reads while another process writes", async () => {
+    const path = join(dir, "other-writer.sqlite");
+    const g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+    await g.close();
+    const other = otherProcess(path);
+    await other.sql("BEGIN IMMEDIATE");
+    const started = Date.now();
+    const again = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    expect((await again.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
+    expect(Date.now() - started).toBeLessThan(2000);
+    await again.close();
+    await other.end();
+  });
+
+  it("opens a new file while another process creates it and keeps writing", async () => {
+    const scratch = new SQLiteStore(join(dir, "schema.sqlite"));
+    await scratch.initialize();
+    await scratch.close();
+    const reader = new sqlite!.DatabaseSync(join(dir, "schema.sqlite"));
+    const schema = reader
+      .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
+      .all()
+      .map((row) => String(row.sql));
+    reader.close();
+    const path = join(dir, "created.sqlite");
+    const other = otherProcess(path);
+    await other.sql("PRAGMA journal_mode = WAL", "BEGIN IMMEDIATE");
+    const g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    const listed = g.entities.list();
+    await sleep(300);
+    await other.sql(...schema, "COMMIT", "BEGIN IMMEDIATE");
+    expect((await listed).items).toEqual([]);
+    await g.close();
+    await other.end();
+  });
+
   it("raises a retryable write_conflict once the wait for a writer runs out", async () => {
     const path = join(dir, "locked.sqlite");
     const store = new SQLiteStore(path);
@@ -607,6 +712,47 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     } finally {
       chmodSync(path, 0o600);
     }
+  });
+
+  it("finds entities through the entity key table instead of reading every entity", async () => {
+    const path = join(dir, "entity-keys.sqlite");
+    let g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    const people = Array.from({ length: 30 }, (_, i) => ({ type: "Person", name: `Person ${i}` }));
+    await g.insert.facts({ entities: [...people, { type: "Person", name: "José Müller", aliases: ["Pepe"] }] });
+    const scans: string[] = [];
+    const read = g.store.matchNodes.bind(g.store);
+    g.store.matchNodes = (ns, label, options) => {
+      scans.push(label);
+      return read(ns, label, options);
+    };
+    for (const name of ["pepe", "Jose Muller", "Person 7"]) expect(await g.entities.find(name)).toHaveLength(1);
+    expect(scans).not.toContain("Entity");
+    await g.entities.update("person:josé-müller", { remove_aliases: ["Pepe"] });
+    expect(await g.entities.find("pepe")).toEqual([]);
+    await g.entities.delete("person:person-7");
+    await g.close();
+    const db = new sqlite!.DatabaseSync(path);
+    expect(db.prepare("SELECT 1 FROM entity_keys WHERE id = 'person:person-7'").all()).toEqual([]);
+    db.exec("DROP TRIGGER nodes_drop_keys; DROP TABLE entity_keys");
+    db.close();
+    g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    expect((await g.entities.find("Jose Muller")).map((m) => m.entity.id)).toEqual(["person:josé-müller"]);
+    await g.close();
+  });
+
+  it("resolves an alias another writer added without key rows", async () => {
+    const path = join(dir, "older-writer.sqlite");
+    let g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    await g.insert.facts({ entities: [{ name: "Robert Smith", type: "Person" }] });
+    await g.close();
+    const raw = new sqlite!.DatabaseSync(path);
+    raw.exec(`UPDATE nodes SET doc = json_set(doc, '$.aliases', json('["Bobby"]')) WHERE label = 'Entity'`);
+    raw.close();
+    g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    const res = await g.insert.facts({ entities: [{ name: "Bobby", type: "Person" }] });
+    expect(res.entities.map((e) => e.id)).toEqual(["person:robert-smith"]);
+    expect((await g.entities.find("Bobby")).map((m) => m.entity.id)).toEqual(["person:robert-smith"]);
+    await g.close();
   });
 
   it("refuses writes and keeps reads under the read_only setting", async () => {

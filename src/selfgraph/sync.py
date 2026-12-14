@@ -1,113 +1,153 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import threading
-from collections.abc import Coroutine, Iterable, Iterator, Mapping
-from datetime import date
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast, overload
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
+from typing import Any, Concatenate, ParamSpec, TypeVar, cast
 
 from typing_extensions import Unpack
 
-from .client import SelfGraph, _ConnectionOptions, _GraphOptions, _RetrieveOptions
+from .client import SelfGraph, _ConnectionOptions, _GraphOptions
+from .code import Code
 from .errors import CLOSED_MESSAGE, StoreError
-from .models import CypherResult, Entity, EvidenceInput, JsonValue, Relation, RetrievalResult, _NoOptions
+from .insert import Insert
 from .protocols import GraphStore
-from .resources._common import DEFAULT_PAGE_LIMIT
-from .schema import ContradictionMode, Schema
+from .resources import Decisions, Entities, Maintenance, Preferences, Relations, Sources
+from .schema import Schema
 
 __all__ = ["SyncSelfGraph"]
 
 
+_P = ParamSpec("_P")
 _Result = TypeVar("_Result")
+_Item = TypeVar("_Item")
 
 
-class _SyncProxy:
-    def __init__(self, target: Any, run) -> None:
+def _sync(
+    method: Callable[Concatenate[Any, _P], Coroutine[Any, Any, _Result]],
+) -> Callable[Concatenate[Any, _P], _Result]:
+    """Mirror an async method as a blocking one with the same parameters and result type."""
+
+    @functools.wraps(method)
+    def call(self: Any, *args: _P.args, **kwargs: _P.kwargs) -> _Result:
+        return self._run(getattr(self._target, method.__name__)(*args, **kwargs))
+
+    return call
+
+
+def _sync_iter(
+    method: Callable[Concatenate[Any, _P], AsyncIterator[_Item]],
+) -> Callable[Concatenate[Any, _P], Iterator[_Item]]:
+    """Mirror a method that returns an async iterator as one that returns a blocking iterator."""
+
+    @functools.wraps(method)
+    def call(self: Any, *args: _P.args, **kwargs: _P.kwargs) -> Iterator[_Item]:
+        return _drain(self._run, getattr(self._target, method.__name__)(*args, **kwargs))
+
+    sig = inspect.signature(method)
+    call.__signature__ = sig.replace(return_annotation=str(sig.return_annotation).removeprefix("Async"))  # type: ignore[attr-defined]
+    return call
+
+
+def _drain(run: Callable[[Coroutine[Any, Any, _Item]], _Item], items: AsyncIterator[_Item]) -> Iterator[_Item]:
+    """Yield each item of an async iterator, awaiting every step on the graph's event loop."""
+    while True:
+        try:
+            yield run(cast(Coroutine[Any, Any, _Item], items.__anext__()))
+        except StopAsyncIteration:
+            return
+
+
+class _SyncResource:
+    def __init__(self, target: Any, run: Callable[[Coroutine[Any, Any, Any]], Any]) -> None:
         self._target = target
         self._run = run
 
-    def __getattr__(self, name: str) -> Any:
-        attr = getattr(self._target, name)
-        if not callable(attr):
-            return attr
 
-        def call(*args, **kwargs):
-            result = attr(*args, **kwargs)
-            if inspect.iscoroutine(result):
-                return self._run(result)
-            if inspect.isasyncgen(result):
-                return self._drain(result)
-            return result
-
-        return call
-
-    def _drain(self, agen):
-        while True:
-            try:
-                yield self._run(agen.__anext__())
-            except StopAsyncIteration:
-                return
+class _SyncEntities(_SyncResource):
+    create = _sync(Entities.create)
+    get = _sync(Entities.get)
+    list = _sync(Entities.list)
+    find = _sync(Entities.find)
+    evidence = _sync(Entities.evidence)
+    merges = _sync(Entities.merges)
+    merge = _sync(Entities.merge)
+    unmerge = _sync(Entities.unmerge)
+    retype = _sync(Entities.retype)
+    iterate = _sync_iter(Entities.iterate)
+    update = _sync(Entities.update)
+    update_many = _sync(Entities.update_many)
+    delete = _sync(Entities.delete)
+    delete_many = _sync(Entities.delete_many)
 
 
-if TYPE_CHECKING:
+class _SyncRelations(_SyncResource):
+    create = _sync(Relations.create)
+    get = _sync(Relations.get)
+    list = _sync(Relations.list)
+    iterate = _sync_iter(Relations.iterate)
+    update = _sync(Relations.update)
+    correct = _sync(Relations.correct)
+    update_many = _sync(Relations.update_many)
+    evidence = _sync(Relations.evidence)
+    versions = _sync(Relations.versions)
+    certify = _sync(Relations.certify)
+    uncertify = _sync(Relations.uncertify)
+    delete = _sync(Relations.delete)
+    delete_many = _sync(Relations.delete_many)
 
-    class _SyncResource(Protocol):
-        def __getattr__(self, name: str) -> Any: ...
 
-    class _SyncEntities(_SyncResource, Protocol):
-        def create(
-            self,
-            name: str,
-            type: str,
-            *,
-            id: str | None = None,
-            aliases: list[str] | None = None,
-            external_ids: dict[str, str] | None = None,
-            properties: dict[str, JsonValue] | None = None,
-        ) -> Entity:
-            """Create an entity with an explicit id or derive one from its type and name."""
-            ...
+class _SyncPreferences(_SyncResource):
+    create = _sync(Preferences.create)
+    get = _sync(Preferences.get)
+    list = _sync(Preferences.list)
+    iterate = _sync_iter(Preferences.iterate)
+    versions = _sync(Preferences.versions)
+    update = _sync(Preferences.update)
+    correct = _sync(Preferences.correct)
+    delete = _sync(Preferences.delete)
 
-        def iterate(
-            self,
-            *,
-            type: str | None = None,
-            name: str | None = None,
-            limit: int = DEFAULT_PAGE_LIMIT,
-            placeholder: bool | None = None,
-        ) -> Iterator[Entity]:
-            """Yield entities across pages with optional type, name, and placeholder filters."""
-            ...
 
-    class _SyncRelations(_SyncResource, Protocol):
-        def create(
-            self,
-            from_entity: str,
-            type: str,
-            to_entity: str,
-            *,
-            id: str | None = None,
-            properties: Mapping[str, JsonValue] | None = None,
-            event_time: date | str | None = None,
-            evidence: Iterable[EvidenceInput] = (),
-            contradiction: ContradictionMode | None = None,
-            placeholders: bool = False,
-        ) -> Relation:
-            """Create a current relation between two entities."""
-            ...
+class _SyncDecisions(_SyncResource):
+    create = _sync(Decisions.create)
+    get = _sync(Decisions.get)
+    list = _sync(Decisions.list)
+    iterate = _sync_iter(Decisions.iterate)
+    update = _sync(Decisions.update)
+    correct = _sync(Decisions.correct)
+    delete = _sync(Decisions.delete)
 
-        def iterate(
-            self,
-            *,
-            from_entity: str | None = None,
-            type: str | None = None,
-            to_entity: str | None = None,
-            limit: int = DEFAULT_PAGE_LIMIT,
-            include_invalidated: bool = False,
-        ) -> Iterator[Relation]:
-            """Yield relations across pages with optional relation and endpoint filters."""
-            ...
+
+class _SyncSources(_SyncResource):
+    list = _sync(Sources.list)
+    get = _sync(Sources.get)
+    retire = _sync(Sources.retire)
+
+
+class _SyncMaintenance(_SyncResource):
+    decay = _sync(Maintenance.decay)
+    prune = _sync(Maintenance.prune)
+    dedupe_relations = _sync(Maintenance.dedupe_relations)
+    duplicate_entities = _sync(Maintenance.duplicate_entities)
+    rename_type = _sync(Maintenance.rename_type)
+    migrate_attributes = _sync(Maintenance.migrate_attributes)
+
+
+class _SyncInsert(_SyncResource):
+    text = _sync(Insert.text)
+    sync = _sync(Insert.sync)
+    facts = _sync(Insert.facts)
+    upsert_text = text
+    upsert_facts = facts
+
+
+class _SyncCode(_SyncResource):
+    index = _sync(Code.index)
+    commits = _sync(Code.commits)
+    impact = _sync(Code.impact)
+    change_impact = _sync(Code.change_impact)
 
 
 class SyncSelfGraph:
@@ -149,17 +189,18 @@ class SyncSelfGraph:
     def _bind(self, graph: SelfGraph) -> None:
         self._loop = asyncio.new_event_loop()
         self._loop_lock = threading.RLock()
-        self._async = graph
+        self._target = graph
         self.store = graph.store
         self.namespace = graph.namespace
-        self.entities = cast("_SyncEntities", _SyncProxy(graph.entities, self._run))
-        self.relations = cast("_SyncRelations", _SyncProxy(graph.relations, self._run))
-        self.preferences = _SyncProxy(graph.preferences, self._run)
-        self.decisions = _SyncProxy(graph.decisions, self._run)
-        self.maintenance = _SyncProxy(graph.maintenance, self._run)
-        self.insert = _SyncProxy(graph.insert, self._run)
+        self.entities = _SyncEntities(graph.entities, self._run)
+        self.relations = _SyncRelations(graph.relations, self._run)
+        self.preferences = _SyncPreferences(graph.preferences, self._run)
+        self.decisions = _SyncDecisions(graph.decisions, self._run)
+        self.sources = _SyncSources(graph.sources, self._run)
+        self.maintenance = _SyncMaintenance(graph.maintenance, self._run)
+        self.insert = _SyncInsert(graph.insert, self._run)
         self.content = self.insert
-        self.code = _SyncProxy(graph.code, self._run)
+        self.code = _SyncCode(graph.code, self._run)
 
     @property
     def schema(self) -> Schema | None:
@@ -167,7 +208,15 @@ class SyncSelfGraph:
 
         @return (Schema | None): the schema, or None when none is set.
         """
-        return self._async.schema
+        return self._target.schema
+
+    @property
+    def tiers(self) -> dict[str, str]:
+        """The level and the tier each capability runs at by default.
+
+        @return (dict[str, str]): the level, the cap, and each capability's default tier.
+        """
+        return self._target.tiers
 
     def _run(self, coro: Coroutine[Any, Any, _Result]) -> _Result:
         """Run a graph operation to completion on the graph's private event loop."""
@@ -195,8 +244,7 @@ class SyncSelfGraph:
                 raise out["error"]
             return cast(_Result, out["value"])
 
-    def initialize(self) -> None:
-        return self._run(self._async.initialize())
+    initialize = _sync(SelfGraph.initialize)
 
     def close(self) -> None:
         """Close the underlying store connection and the private event loop; safe to call twice.
@@ -207,86 +255,27 @@ class SyncSelfGraph:
             if self._loop.is_closed():
                 return
             try:
-                self._run(self._async.close())
+                self._run(self._target.close())
             finally:
                 if not self._loop.is_closed():
                     self._loop.close()
 
-    def run_cypher(
-        self,
-        query: str,
-        params: Mapping[str, JsonValue] | None = None,
-        *,
-        timeout: float | None = None,
-        max_rows: int | None = None,
-        **options: Unpack[_NoOptions],
-    ) -> CypherResult:
-        """Run one raw Cypher statement directly against the store, within its timeout and row cap."""
-        return self._run(self._async.run_cypher(query, params, timeout=timeout, max_rows=max_rows, **options))
-
-    @overload
-    def retrieve(
-        self, query: str, *, entity_ids: None = None, **options: Unpack[_RetrieveOptions]
-    ) -> RetrievalResult: ...
-
-    @overload
-    def retrieve(
-        self, query: None = None, *, entity_ids: list[str], **options: Unpack[_RetrieveOptions]
-    ) -> RetrievalResult: ...
-
-    def retrieve(self, *args: Any, **kwargs: Any) -> RetrievalResult:
-        """Retrieve budgeted context from a query or from starting entity ids."""
-        return self._run(self._async.retrieve(*args, **kwargs))
-
-    @property
-    def tiers(self) -> dict[str, str]:
-        """The level and the tier each capability runs at by default.
-
-        @return (dict[str, str]): the level, the cap, and each capability's default tier.
-        """
-        return self._async.tiers
-
-    def check_answerable(self, *args: Any, **kwargs: Any):
-        return self._run(self._async.check_answerable(*args, **kwargs))
-
-    def check_citations(self, *args: Any, **kwargs: Any):
-        return self._run(self._async.check_citations(*args, **kwargs))
-
-    def search(self, *args: Any, **kwargs: Any):
-        return self._run(self._async.search(*args, **kwargs))
-
-    def neighbors(self, *args: Any, **kwargs: Any):
-        return self._run(self._async.neighbors(*args, **kwargs))
-
-    def find_path(self, *args: Any, **kwargs: Any):
-        return self._run(self._async.find_path(*args, **kwargs))
-
-    def diff(self, *args: Any, **kwargs: Any):
-        return self._run(self._async.diff(*args, **kwargs))
-
-    def readiness(self):
-        return self._run(self._async.readiness())
-
-    def namespaces(self):
-        return self._run(self._async.namespaces())
-
-    def suggest_schema(self, **kwargs: Any):
-        return self._run(self._async.suggest_schema(**kwargs))
-
-    def export_obsidian(self):
-        return self._run(self._async.export_obsidian())
-
-    def export_facts(self):
-        return self._run(self._async.export_facts())
-
-    def export_snapshot(self):
-        return self._run(self._async.export_snapshot())
-
-    def import_snapshot(self, rows: list[dict[str, Any]], **options: Unpack[_NoOptions]):
-        return self._run(self._async.import_snapshot(rows, **options))
-
-    def drop_namespace(self):
-        return self._run(self._async.drop_namespace())
+    run_cypher = _sync(SelfGraph.run_cypher)
+    retrieve = _sync(SelfGraph.retrieve)
+    check_citations = _sync(SelfGraph.check_citations)
+    search = _sync(SelfGraph.search)
+    check_answerable = _sync(SelfGraph.check_answerable)
+    neighbors = _sync(SelfGraph.neighbors)
+    find_path = _sync(SelfGraph.find_path)
+    diff = _sync(SelfGraph.diff)
+    readiness = _sync(SelfGraph.readiness)
+    suggest_schema = _sync(SelfGraph.suggest_schema)
+    namespaces = _sync(SelfGraph.namespaces)
+    export_obsidian = _sync(SelfGraph.export_obsidian)
+    export_facts = _sync(SelfGraph.export_facts)
+    export_snapshot = _sync(SelfGraph.export_snapshot)
+    import_snapshot = _sync(SelfGraph.import_snapshot)
+    drop_namespace = _sync(SelfGraph.drop_namespace)
 
     def __enter__(self) -> SyncSelfGraph:
         """Initialize the store and return the graph for use in a with block, closing it when that fails.

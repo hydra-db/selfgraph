@@ -104,7 +104,7 @@ def parse_rules(text: str, base: str) -> list[Rule]:
     @return (list[Rule]): the rules in file order.
     """
     rules: list[Rule] = []
-    for raw in text.split("\n"):
+    for raw in text.removeprefix("\ufeff").split("\n"):
         line = raw.rstrip("\r")
         while line.endswith(" ") and not line.endswith("\\ "):
             line = line[:-1]

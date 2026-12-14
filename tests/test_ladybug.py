@@ -51,7 +51,7 @@ async def dump():
     store = (LadybugStore if sys.argv[2] == "ladybug" else KuzuStore)(sys.argv[1])
     async with SelfGraph(store=store) as g:
         names = [info.namespace for info in await g.namespaces()]
-        rows = {ns: await SelfGraph(store=store, namespace=ns).export_snapshot() for ns in names}
+        rows = {ns: [r.model_dump() for r in await SelfGraph(store=store, namespace=ns).export_snapshot()] for ns in names}
     print(json.dumps(rows))
 
 asyncio.run(dump())

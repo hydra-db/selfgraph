@@ -101,9 +101,9 @@ describe("read-only MCP server", () => {
     }
   });
 
-  it("lists only the reads, refuses writes as unknown tools, and says it is read-only", async () => {
+  it("lists only the reads, refuses writes as not served, and says it is read-only", async () => {
     const full = await connect(null, "all", { uri: listed });
-    expect((await full.listTools()).tools).toHaveLength(58);
+    expect((await full.listTools()).tools).toHaveLength(59);
     expect(full.getInstructions()).toBe(INSTRUCTIONS);
     expect((await full.callTool({ name: "check_readiness", arguments: {} })).isError).toBeFalsy();
     await full.close();
@@ -130,7 +130,11 @@ describe("read-only MCP server", () => {
       for (const name of ["insert_facts", "delete_entity", "maintenance_prune"]) {
         const res = await client.callTool({ name, arguments: {} });
         expect(res.isError).toBe(true);
-        expect(res.structuredContent).toMatchObject({ error: `unknown tool '${name}'`, code: "invalid_argument" });
+        expect(res.structuredContent).toMatchObject({
+          error: `tool '${name}' is not served: this server is read-only; restart it without --read-only (or SELFGRAPH_READ_ONLY) to write`,
+          code: "tool_not_served",
+          field: "read_only",
+        });
       }
       const ready = await client.callTool({ name: "check_readiness", arguments: {} });
       expect(ready.structuredContent).toMatchObject({ reachable: true });
@@ -241,10 +245,12 @@ describe("MCP namespace pin", () => {
         ["run_cypher", { query: "RETURN 1" }],
       ] as const) {
         const res = await pinned.callTool({ name, arguments: args });
-        expect([res.isError, (res.structuredContent as { error: string }).error]).toEqual([
-          true,
-          `unknown tool '${name}'`,
-        ]);
+        expect(res.isError).toBe(true);
+        expect(res.structuredContent).toMatchObject({
+          error: `tool '${name}' is not served: this server is pinned to its namespace; restart it with --no-pin-namespace (or SELFGRAPH_PIN_NAMESPACE=0) to switch`,
+          code: "tool_not_served",
+          field: "pin_namespace",
+        });
       }
     } finally {
       await pinned.close();
@@ -267,7 +273,7 @@ describe("MCP namespace pin", () => {
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     for (const [flags, count] of [
       [["--read-only", "--no-pin-namespace"], 30],
-      [["--pin-namespace"], 56],
+      [["--pin-namespace"], 57],
     ] as const) {
       const client = new Client({ name: "test", version: "0" });
       const args = [CLI, "--store", "kuzu", "--uri", tempKuzu("selfgraph-mcp-pin-cli-"), "mcp", ...flags];
@@ -368,6 +374,44 @@ describe("MCP tool profiles", () => {
       } finally {
         await client.close();
       }
+    }
+  });
+
+  it("names the flag and the larger profile when a read-only or pinned core server needs both", async () => {
+    const client = await connect("true", null);
+    try {
+      for (const [name, flag, field, profile, verb] of [
+        [
+          "create_entity",
+          "read-only; restart it without --read-only (or SELFGRAPH_READ_ONLY)",
+          "read_only",
+          "write",
+          "write",
+        ],
+        [
+          "maintenance_prune",
+          "read-only; restart it without --read-only (or SELFGRAPH_READ_ONLY)",
+          "read_only",
+          "admin",
+          "write",
+        ],
+        [
+          "run_cypher",
+          "pinned to its namespace; restart it with --no-pin-namespace (or SELFGRAPH_PIN_NAMESPACE=0)",
+          "pin_namespace",
+          "admin",
+          "switch",
+        ],
+      ] as const) {
+        const res = await client.callTool({ name, arguments: {} });
+        expect(res.structuredContent).toMatchObject({
+          error: `tool '${name}' is not served: this server is ${flag} and with --tools ${profile} (or SELFGRAPH_TOOLS=${profile}) to ${verb}`,
+          code: "tool_not_served",
+          field,
+        });
+      }
+    } finally {
+      await client.close();
     }
   });
 

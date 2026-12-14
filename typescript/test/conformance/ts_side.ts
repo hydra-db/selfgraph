@@ -65,6 +65,8 @@ import type {
   Relation,
   RetrievalResult,
   SearchOptions,
+  SnapshotNode,
+  SourceInfo,
 } from "../../src/index.js";
 import {
   checkCitations,
@@ -103,15 +105,18 @@ import {
 import { ALNUM_CLASS, DECIMAL_CLASS, LETTER_CLASS, lower, SYMBOL_CLASS, upper } from "../../src/internal/unicode.js";
 import { modelShorthand } from "../../src/llm/index.js";
 import {
+  allowedHosts,
   boundedInsert,
   boundedSync,
   callTool,
   compact,
+  FACTS_SCHEMA,
   httpOptions,
   httpRefusal,
   isBlockedQuery,
   servedTools,
   TOOLS,
+  unknownTool,
 } from "../../src/mcp.js";
 import {
   EntityInput,
@@ -124,9 +129,9 @@ import {
   RelationInput,
 } from "../../src/models.js";
 import { storedSchema, storeSchema } from "../../src/ops.js";
-import { dumps } from "../../src/output.js";
+import { dumps, summary } from "../../src/output.js";
 import type { EdgeRow, EdgeWrite, GraphPrimitives, NodeRow, Props } from "../../src/protocols.js";
-import { tokenList, tokens } from "../../src/retrieval.js";
+import { answerKeys, tokenList, tokens } from "../../src/retrieval.js";
 import {
   buildLlm,
   checkSettings,
@@ -148,7 +153,7 @@ import {
   TOOL_PROFILES,
   toolsSetting,
 } from "../../src/runtime.js";
-import { asSchema, Schema, validateAgainstSchema } from "../../src/schema.js";
+import { asSchema, type ParsedSchema, requireSchemaNotOlder, Schema, validateAgainstSchema } from "../../src/schema.js";
 import { requireIdentifier } from "../../src/stores/cypherPrimitives.js";
 import { parseDoc } from "../../src/stores/docRows.js";
 import { checkKuzuVersion, kuzuError } from "../../src/stores/kuzu.js";
@@ -285,6 +290,7 @@ const FENCED_TEXTS = [
 const TERM_QUESTIONS = [
   "What is the staff size of the firm Acme by ad spend?",
   "users employed by employers",
+  "who was employed at Acme",
   "which employers hired staff members named Hopper",
   "total for invoice lines and Works At",
   "Zoë ÅNGSTRÖM",
@@ -594,6 +600,36 @@ function llmPrefixErrors(): unknown[] {
   });
 }
 
+const SCHEMA_VERSION_PAIRS: [string | null, string][] = [
+  ["1.9", "1.10"],
+  ["1.10", "1.9"],
+  ["10", "9"],
+  ["2.0", "2"],
+  ["1.0.1", "1"],
+  ["007", "7"],
+  ["2", "beta"],
+  ["v2", "1"],
+  [null, "1"],
+  ["99999999999999999999", "99999999999999999998"],
+];
+
+/**
+ * Check a passed schema version against a stored one for each pair.
+ *
+ * @return (unknown[]): "accepted", or the error code, field, and message, per stored and passed version pair.
+ */
+function schemaVersionErrors(): unknown[] {
+  return SCHEMA_VERSION_PAIRS.map(([stored, passed]) => {
+    try {
+      requireSchemaNotOlder("ns", asSchema({ version: passed }) as ParsedSchema, { version: stored });
+      return "accepted";
+    } catch (exc) {
+      if (!(exc instanceof ValidationError)) throw exc;
+      return [exc.code, exc.field ?? null, exc.message];
+    }
+  });
+}
+
 const DEEP_PROPERTY_DEPTHS = [63, 64, 1000];
 
 /**
@@ -741,7 +777,7 @@ function mcpToolBounds(): Record<string, Record<string, Record<string, unknown>>
 /**
  * Parse the MCP switches and tools setting, list each profile's tools, pinned or not, and refuse remote roots.
  *
- * @return ({ settings: unknown[]; tools: string[]; remote: unknown[]; profiles: unknown[]; pinned: unknown[]; profile_settings: unknown[] }): each value's parsed setting or error, the sorted tool names, and each remote root's outcome.
+ * @return ({ settings: unknown[]; tools: string[]; remote: unknown[]; profiles: unknown[]; pinned: unknown[]; profile_settings: unknown[]; refused: unknown[] }): each value's parsed setting or error, the sorted tool names, each remote root's outcome, and each hidden tool's refusal.
  */
 function mcpReadOnly(): {
   settings: unknown[];
@@ -750,6 +786,7 @@ function mcpReadOnly(): {
   profiles: unknown[];
   pinned: unknown[];
   profile_settings: unknown[];
+  refused: unknown[];
 } {
   const parsed = <T>(parse: (value: T) => unknown, values: T[]) =>
     values.map((value) => {
@@ -796,6 +833,22 @@ function mcpReadOnly(): {
       "\u0131",
       3 as unknown as string,
     ]),
+    refused: [
+      "insert_text",
+      "create_entity",
+      "use_namespace",
+      "run_cypher",
+      "upsert_facts",
+      "get_entity",
+      "nope",
+    ].flatMap((name) =>
+      [false, true].flatMap((readOnly) =>
+        [false, true].map((pinned) => {
+          const err = unknownTool(name, readOnly, "core", pinned);
+          return [err.code, err.field ?? null, err.message];
+        }),
+      ),
+    ),
   };
 }
 
@@ -1051,6 +1104,7 @@ export function schemaWarnings(): {
   schema_dump_roundtrip: unknown;
   generated_properties: unknown[];
   schema_types: string[];
+  schema_property_errors: string[];
   alias_errors: string[];
   consistency_errors: Array<{ code: string; field: string | null; message: string }>;
   neo4j_description_errors: Array<{ code: string; field: string | null; message: string }>;
@@ -1078,6 +1132,7 @@ export function schemaWarnings(): {
   llm_config_errors: unknown[];
   llm_endpoint_aliases: unknown[];
   deep_property_errors: unknown[];
+  schema_version_errors: unknown[];
   llm_setting_errors: unknown[];
   llm_task_settings: unknown[];
   mcp_read_only: {
@@ -1088,6 +1143,7 @@ export function schemaWarnings(): {
     profile_settings: unknown[];
   };
   mcp_tool_bounds: Record<string, Record<string, Record<string, unknown>>>;
+  mcp_facts_schema: Record<string, unknown>;
   iso_times: string[];
   relative_times: string[];
   intervals: Array<number | string>;
@@ -1316,6 +1372,16 @@ export function schemaWarnings(): {
         { relations: [{ type: "R", certified: value }] },
       ].map((spec) => unknownKeyError("schema", spec)),
     ),
+    schema_property_errors: [
+      { entities: [{ name: "P", properties: [{ name: "age" }, { name: "age", type: "integer" }] }] },
+      { relations: [{ type: "R", aliases: [" "] }] },
+      {
+        entities: [
+          { name: "P", properties: [{ name: "age" }] },
+          { name: "E", parent: "P", properties: [{ name: "age", type: "json" }] },
+        ],
+      },
+    ].map((spec) => unknownKeyError("schema", spec)),
     tables: toJsonable(fromTables(TABLES, { name: "sales" })),
     tables_errors: tablesReferenceErrors(),
     entity_type_from_id: toJsonable(Extraction.parse({ entities: [{ id: "Person:Jane Doe", name: "Jane Doe" }] })),
@@ -1347,10 +1413,12 @@ export function schemaWarnings(): {
     llm_config_errors: llmConfigErrors(),
     llm_endpoint_aliases: llmEndpointAliases(),
     deep_property_errors: deepPropertyErrors(),
+    schema_version_errors: schemaVersionErrors(),
     llm_setting_errors: llmSettingErrors(),
     llm_task_settings: llmTaskSettings(),
     mcp_read_only: mcpReadOnly(),
     mcp_tool_bounds: mcpToolBounds(),
+    mcp_facts_schema: FACTS_SCHEMA,
     error_hints: HINTS,
     extraction_prompts: DEFAULT_PROMPTS,
     extraction_renders: [
@@ -1533,6 +1601,7 @@ const CODE_IGNORE_CASES: Array<[Array<[string, string]>, string[]]> = [
     ["docs/x/y.md", "o/docs/y.md", "p/tmp/", "vendor/", "vendor/x", "a/b"],
   ],
   [[["f[0-9]\n[!a]b\n[]x]\n[a-]\n[ab\n[z-a]\n[a&&b]", ""]], ["f3", "fx", "cb", "ab", "]", "-", "[ab", "&", "z"]],
+  [[["\uFEFFvendor_stuff/\n*.log", ""]], ["vendor_stuff/", "s/vendor_stuff/", "a.log", "app.py"]],
   [[["\\#h\n\\!b\na\\*b\nt\\ \n# c\n?.py\r\n", ""]], ["#h", "!b", "a*b", "axb", "t ", "a.py", "\u{1f600}.py", "ab.py"]],
   [
     [
@@ -2239,9 +2308,14 @@ const TERM_FOLDING_QUESTIONS = [
 /**
  * Tokenize accented and CJK text, search it, and check dated questions, as search and term matching see them.
  *
- * @return (Promise<{ tokens: string[][]; hits: unknown[][][]; answerable: unknown }>): the tokens of each text, the hits of each query, and the answerability of each question.
+ * @return (Promise<{ tokens: string[][]; hits: unknown[][][]; answerable: unknown; keys: string[][] }>): the tokens of each text, the hits of each query, the answerability of each question, and the answer keys of each text, query, and question.
  */
-export async function termFolding(): Promise<{ tokens: string[][]; hits: unknown[][][]; answerable: unknown }> {
+export async function termFolding(): Promise<{
+  tokens: string[][];
+  hits: unknown[][][];
+  answerable: unknown;
+  keys: string[][];
+}> {
   const g = new SelfGraph(new KuzuStore(":memory:"));
   try {
     const none = { entities: [], relations: [] };
@@ -2268,6 +2342,9 @@ export async function termFolding(): Promise<{ tokens: string[][]; hits: unknown
       tokens: TERM_FOLDING_TEXTS.map(tokenList),
       hits,
       answerable: toJsonable(answerable),
+      keys: [...TERM_FOLDING_TEXTS, ...TERM_FOLDING_QUERIES, ...TERM_FOLDING_QUESTIONS].map((t) =>
+        [...answerKeys([t])].sort(comparePy),
+      ),
     };
   } finally {
     await g.close();
@@ -2457,6 +2534,9 @@ const FACTS_TYPE_CASES: unknown[] = [
       relations: [{ ...JOINED, evidence: [{ source_id: "s", [offset]: value }] }],
     })),
   ),
+  ...["a\x00b", "a\ud83db"].map((quote) => ({
+    relations: [{ ...JOINED, evidence: [{ source_id: "s", quote }] }],
+  })),
   { relations: [{ ...JOINED, event_time: "2021" }] },
   { relations: [{ ...JOINED, event_time: 2021 }] },
   { relations: [{ ...JOINED, event_time: true }] },
@@ -2470,6 +2550,11 @@ const FACTS_TYPE_CASES: unknown[] = [
   { relations: [{ ...JOINED, event_time: "2021-01-01T00:00:00+05:60" }] },
   { preferences: [{ ...LIKES, event_time: "9999-12-31T23:59:59-05:00" }] },
   { entities: [{ type: "EntityEmbedding", name: "x" }] },
+  { relations: [{ ...JOINED, from_entity: { type: "Company" } }] },
+  { relations: [{ ...JOINED, from_entity: { type: "Company", name: "Acme", id: "x" } }] },
+  { relations: [{ ...JOINED, to_entity: { type: 1, name: "Jane" } }] },
+  { preferences: [{ ...LIKES, value_entity: { type: "Company", name: " " } }] },
+  { decisions: [{ title: "t", alternative_entities: [{ type: "a:b", name: "x" }] }] },
 ];
 
 export const TEXT =
@@ -3000,6 +3085,37 @@ export async function cutDecisionDeletes(
 }
 
 /**
+ * Whether two anonymous Kuzu graphs stay apart, then the error a second open of a file with other options raises.
+ *
+ * @param path (string): the Kuzu file to reopen.
+ * @return (Promise<(boolean | string)[]>): the isolation checks, then one message per reopen.
+ */
+export async function kuzuIsolation(path: string): Promise<(boolean | string)[]> {
+  const result: (boolean | string)[] = [];
+  for (const anonymous of ["", ":memory:"]) {
+    await using first = new SelfGraph(new KuzuStore(anonymous));
+    await using second = new SelfGraph(new KuzuStore(anonymous));
+    const entity = await first.entities.create("Jane", "Person");
+    result.push((await second.entities.get(entity.id)) === null);
+    await second.insert.facts({ entities: [{ name: "Jane", type: "Person" }] });
+    await second.entities.delete(entity.id);
+    result.push((await first.entities.get(entity.id))?.id === entity.id);
+  }
+  const shared = new KuzuStore(path);
+  await shared.initialize();
+  for (const options of [{ read_only: true }, { read_only: true, max_db_size: 1024 }]) {
+    try {
+      await new KuzuStore(path, options).initialize();
+      result.push("no error");
+    } catch (exc) {
+      result.push(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+  await shared.close();
+  return result;
+}
+
+/**
  * The error each server URI raises from KuzuStore, as code, field, and message.
  *
  * @return (Array<[string | undefined, string | undefined, string] | "no error">): one entry per URI.
@@ -3386,6 +3502,46 @@ async function failedSync(graph: SelfGraph): Promise<object> {
 }
 
 /**
+ * List two sources written as facts, retire one, and read it again, as the Python side does.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<object>): each listed source's id, versions, and counts, the retire result, the retired source, and the error.
+ */
+async function sourcesRetire(graph: SelfGraph): Promise<object> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_sources` });
+  const people = [
+    { type: "Person", name: "Ann" },
+    { type: "Company", name: "Acme" },
+  ];
+  const works = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" };
+  const knows = { from_entity: "person:ann", type: "KNOWS", to_entity: "company:acme" };
+  await g.insert.facts({ entities: people, relations: [works, knows] }, { source_id: "crm" });
+  await g.insert.facts({ entities: people, relations: [works] }, { source_id: "wiki" });
+  const info = (s: SourceInfo) => [
+    s.id,
+    s.source_id,
+    s.source_version,
+    s.versions.length,
+    s.entities,
+    s.relations,
+    s.retired_at === null,
+  ];
+  const listed = (await g.sources.list()).items.map(info);
+  const result = await g.sources.retire("crm");
+  const error = await g.sources.retire("nope").then(
+    () => null,
+    (exc: NotFoundError) => [exc.code, exc.message.replace(g.namespace, "NS")],
+  );
+  return {
+    listed,
+    retired: result.source_diff.retired,
+    warnings: result.warnings.map((w) => [w.code, w.source_id, w.message]),
+    after: info((await g.sources.get("crm"))!),
+    error,
+  };
+}
+
+/**
  * Insert and sync one text with LF, CRLF, CR, and a BOM, as the Python side does.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
@@ -3688,6 +3844,13 @@ const HTTP_REQUESTS: [Record<string, string>, boolean, string | null][] = [
   [{ host: "evil.example", authorization: "bearer t" }, false, "t"],
   [{ host: "localhost:1" }, true, "t"],
 ];
+const ALLOWED_REQUESTS: Record<string, string>[] = [
+  { host: "Graph.Example.com:443", origin: "https://graph.example.com" },
+  { host: "[FD00::1]:8443", origin: "http://[fd00::1]" },
+  { host: "graph.example.com.evil.example" },
+  { host: "graph.example.com", origin: "https://evil.example" },
+];
+const ALLOWED_NAMES = ["https://graph.example.com", "graph.example.com:443", "*", "", "10.0.0.5", "[::2]"];
 
 /**
  * Pass bad input (a stance, status, evidence shape, key, type, reference, or cursor) to resource methods.
@@ -3708,6 +3871,10 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
       HTTP_OPTIONS.map(([host, port]) => errorOf(async () => httpOptions({ host, port, token: "" }))),
     ),
     mcp_http_refusals: HTTP_REQUESTS.map(([headers, loopback, token]) => httpRefusal(headers, loopback, token)),
+    mcp_http_allowed: ALLOWED_REQUESTS.map((headers) =>
+      httpRefusal(headers, true, null, allowedHosts(["Graph.Example.com", "[fd00::1]"])),
+    ),
+    mcp_allowed_hosts: await Promise.all(ALLOWED_NAMES.map((name) => errorOf(async () => allowedHosts([name])))),
     proto_value_type: await errorOf(() =>
       graph.content.upsert_facts({
         entities: [{ type: "Person", name: "Proto", external_ids: JSON.parse('{"__proto__":1}') }],
@@ -3766,6 +3933,11 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
     ),
     rel_create_evidence_item: await errorOf(() =>
       graph.relations.create("person:jane-doe", "KNOWS", "company:acme", { evidence: [bad] }),
+    ),
+    rel_create_evidence_nul_quote: await errorOf(() =>
+      graph.relations.create("person:jane-doe", "KNOWS", "company:acme", {
+        evidence: [{ source_id: "s", quote: "a\x00b" }],
+      }),
     ),
     rel_update_evidence: await errorOf(() => graph.relations.update(worksAt, { evidence: bad })),
     rel_update_evidence_item: await errorOf(() => graph.relations.update(worksAt, { evidence: [bad] })),
@@ -3841,6 +4013,11 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
       throw kuzuError(new Error("a\tb  c\x85d\u202ee"), "Kuzu query failed");
     }),
     entity_missing_near: await errorOf(() => graph.entities.delete("person:jane-do")),
+    read_missing_near: [
+      await errorOf(() => graph.neighbors("person:jane-do")),
+      await errorOf(() => graph.findPath("company:acme", "person:jane-do")),
+      await errorOf(() => graph.retrieve(null, { entity_ids: ["person:jane-do"] })),
+    ],
     unknown_options: [
       await errorOf(() => graph.search("x", { kind: ["entity"] } as never)),
       await errorOf(() => graph.neighbors("person:jane-doe", { dept: 2 } as never)),
@@ -4208,6 +4385,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.synced_folder = await syncedFolder(graph);
   out.failed_sync = await failedSync(graph);
   out.line_ending_sync = await lineEndingSync(graph);
+  out.sources_retire = await sourcesRetire(graph);
   out.merge_key_order = await mergeKeyOrder(graph);
   const externalIdErrors: unknown[] = [];
   for (const bad of [{ crm: "" }, { crm: " \t" }]) {
@@ -4748,6 +4926,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.diagrams = await diagrams(graph);
   out.retrieval_entity_ids = await retrievalEntityIds(graph);
   out.citations = await citations(graph);
+  out.text_summaries = await textSummaries(graph);
   out.entity_lookup = await entityLookup(graph);
   const migrated = new SelfGraph(graph.store, { namespace: `${graph.namespace}_attr` });
   await migrated.entities.create("A", "Person", { properties: { old: [null, false, 0] } });
@@ -5507,6 +5686,28 @@ async function citations(graph: SelfGraph): Promise<unknown> {
   });
 }
 
+/** Render real insert, search, list, and preference results as the CLI's text summaries, verbose and quiet. */
+async function textSummaries(graph: SelfGraph): Promise<unknown> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_text` });
+  const facts = {
+    entities: [
+      { type: "Person", name: "Zoë" },
+      { type: "City", name: "Århus" },
+    ],
+    relations: [{ from_entity: "person:zoë", type: "LIVES_IN", to_entity: "city:århus" }],
+  };
+  const results: unknown[] = [
+    await g.insert.facts(facts, { source_id: "s" }),
+    await g.insert.facts(facts, { source_id: "s" }),
+  ];
+  results.push(
+    await g.search("Zoë"),
+    await g.entities.list(),
+    await g.preferences.create("person:zoë", "home", "city:århus"),
+  );
+  return results.map((r) => [summary(toJsonable(r), { verbose: 1 }), summary(toJsonable(r), { quiet: true })]);
+}
+
 /**
  * Retrieve from given entity ids, in another case and repeated, at a depth, by PageRank, as_of, and the errors.
  *
@@ -6011,6 +6212,7 @@ async function renamedTypes(graph: SelfGraph): Promise<unknown> {
   await g.entities.create("Ann", "Employer");
   const plan = await g.maintenance.renameType("company", "Employer");
   const done = await g.maintenance.renameType("company", "Employer", { dry_run: false });
+  const relation_noop = await g.maintenance.renameType("works at", "WORKS_AT", { kind: "relation", dry_run: false });
   const relation = await g.maintenance.renameType("works at", "employed_by", { kind: "relation", dry_run: false });
   const edges = [];
   for (const label of ["Entity", "Profile", "DecisionTrace"])
@@ -6022,6 +6224,7 @@ async function renamedTypes(graph: SelfGraph): Promise<unknown> {
     plan,
     done,
     relation,
+    relation_noop,
     edges,
     nodes,
     errors: [
@@ -6115,6 +6318,7 @@ async function entityLookup(graph: SelfGraph): Promise<unknown> {
     ["\u00c9cole", "Place", ["Stra\u00dfe"]],
     ["Jonathan Smithers", "Person", []],
     ["Project 12", "Project", []],
+    ["Acme Inc", "Company", []],
     ["Gone", "Thing", ["Ann"]],
   ];
   for (const [name, type, aliases] of entities) await g.entities.create(name, type, { aliases });
@@ -6132,6 +6336,9 @@ async function entityLookup(graph: SelfGraph): Promise<unknown> {
       found(await g.entities.find("annie")),
       found(await g.entities.find("STRASSE")),
       found(await g.entities.find("\u00e9cole")),
+      found(await g.entities.find("Ecole")),
+      found(await g.entities.find("Acme Incorporated", { type: "Company" })),
+      found(await g.entities.find("Acme")),
       found(await g.entities.find("Jonathon Smithers")),
       found(await g.entities.find("Jonathon Smithers", { fuzzy: true })),
       found(await g.entities.find("Project 13", { fuzzy: true })),
@@ -6173,14 +6380,16 @@ async function exportRoundTrip(graph: SelfGraph): Promise<{ first: Extraction; s
 }
 
 /**
- * List the snapshot rows of the export case's namespace by kind and label or type, and bad snapshots' errors.
+ * List the export case's snapshot rows by kind and label or type, its drop dry run, and bad inputs' errors.
  *
  * @param graph (SelfGraph): the conformance graph, after exportRoundTrip filled its export namespace.
- * @return (Promise<Record<string, unknown>>): each row's shape and each error's fields.
+ * @return (Promise<Record<string, unknown>>): each row's shape, the drop dry run's counts, and each error's fields.
  */
 async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> {
-  const rows = await new SelfGraph(graph.store, { namespace: `${graph.namespace}_export` }).exportSnapshot();
+  const exported = new SelfGraph(graph.store, { namespace: `${graph.namespace}_export` });
+  const rows = await exported.exportSnapshot();
   const empty = new SelfGraph(graph.store, { namespace: `${graph.namespace}_snapshot` });
+  const entity = rows.find((r) => r.kind === "node" && r.label === "Entity") as SnapshotNode;
   const bad = [
     {},
     [],
@@ -6190,12 +6399,31 @@ async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> 
     rows.slice(0, -1),
     [...rows.slice(0, -2), rows.at(-1)],
     [...rows.slice(0, -1), { kind: "end", nodes: true, edges: 0 }],
+    [
+      rows[0],
+      { ...entity, props: { ...(entity.props as object), created_at: "yesterday" } },
+      { kind: "end", nodes: 1, edges: 0 },
+    ],
   ];
   const errors = [];
   for (const given of bad) errors.push(await errorOf(() => empty.importSnapshot(given as never)));
+  const { namespace: _ns, ...drop } = await exported.dropNamespace({ dry_run: true });
+  const dropErrors = [];
+  for (const options of [{ dry_runn: true }, { dry_run: "yes" }, { confirm: 1 }]) {
+    dropErrors.push(await errorOf(() => empty.dropNamespace(options as never)));
+  }
   return {
-    rows: rows.slice(1).map((r) => [r.kind, r.label ?? r.type ?? null, r.from_label ?? null, r.to_label ?? null]),
+    rows: rows
+      .slice(1)
+      .map((r) => [
+        r.kind,
+        "label" in r ? r.label : "type" in r ? r.type : null,
+        r.kind === "edge" ? r.from_label : null,
+        r.kind === "edge" ? r.to_label : null,
+      ]),
     errors,
+    drop,
+    drop_errors: dropErrors,
   };
 }
 
@@ -7062,6 +7290,39 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     v.certified_by,
     v.certifications.map((c) => [c.by, c.until !== null && c.until.getTime() === written.get(v.revision + 1)]),
   ]);
+  const fixing = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}-correct`,
+    schema: SUPERSEDE_SCHEMA,
+    contradiction: "supersede",
+  });
+  await fixing.initialize();
+  await fixing.insert.facts({
+    entities: [{ type: "Person", name: "Ann" }, ...["Acme", "Globex"].map((name) => ({ type: "Company", name }))],
+  });
+  const first = await fixing.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: "2020-01-01" });
+  const later = await fixing.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2022-01-01" });
+  const fixed = await fixing.relations.correct(later.id, { event_time: "2025-01-01" });
+  const corrected_start: unknown[] = [fixed.changed];
+  for (const rid of [first.id, later.id]) {
+    corrected_start.push(
+      (await fixing.relations.versions(rid)).map((v) => [
+        v.revision,
+        v.is_current,
+        v.invalidated_by,
+        v.event_time ? jsonIso(v.event_time) : null,
+        v.corrections.map((c) => (c.event_time ? jsonIso(c.event_time) : null)),
+        v.invalidated_at ? jsonIso(v.invalidated_at) : null,
+      ]),
+    );
+  }
+  await fixing.relations.update(later.id, { set_properties: { role: "cto" }, event_time: "2027-01-01" });
+  let corrected_too_late: unknown = null;
+  try {
+    await fixing.relations.correct(later.id, { event_time: "2028-01-01", revision: 1 });
+  } catch (exc) {
+    if (!(exc instanceof ValidationError)) throw exc;
+    corrected_too_late = [exc.code, exc.field, exc.message];
+  }
   return {
     warnings,
     versions,
@@ -7080,6 +7341,8 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     reasserted_earlier,
     reasserted_earlier_valid,
     certified_history,
+    corrected_start,
+    corrected_too_late,
   };
 }
 

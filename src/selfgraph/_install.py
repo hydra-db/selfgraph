@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ValidationError, mask_uri
-from .runtime import SETTING_KEYS, GraphSettings, _switch, _tool_profile, parse_json, store_kind
+from .runtime import _FILE_STORES, SETTING_KEYS, GraphSettings, _switch, _tool_profile, parse_json, store_kind
 
 __all__ = [
     "AGENTS",
@@ -41,13 +41,15 @@ _MEMORY = "references/memory.md"
 _READ_ONLY_MEMORY = "references/memory-read-only.md"
 _WRITE_MEMORY = "references/memory-write.md"
 _RECORD = ".selfgraph-install.json"
+_READINESS = "scripts/readiness.sh"
 _SECRETS = ("auth", "llm_api_key")
-_CONNECTION_ENV = ("SELFGRAPH_URI", "SELFGRAPH_AUTH", "SELFGRAPH_DATABASE")
+_CONNECTION_ENV = ("SELFGRAPH_URI", "SELFGRAPH_AUTH", "SELFGRAPH_DATABASE", "SELFGRAPH_START_LOCAL")
 _TOML_TABLE = ("mcp_servers", _SERVER)
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _HOOKS = ("post-commit", "post-merge", "post-checkout")
 _HOOK_START = "# >>> selfgraph code hook >>>"
 _HOOK_END = "# <<< selfgraph code hook <<<"
+_HOOK_LOG = "selfgraph-hook.log"
 _SH_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
 _HOOK_EXEC = re.compile(r"^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S", re.M)
 _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
@@ -299,6 +301,18 @@ def _entry_store(text: str, key: str | None) -> str:
 _ARG_SETTINGS = ("store", "uri", "database", "namespace")
 
 
+def _opens_local_node(text: str, key: str | None) -> bool:
+    """Whether an entry opens this project's local HydraDB node and leaves start_local unset.
+
+    @param text (str): the config text.
+    @param key (str | None): the object that holds the servers, or None for a TOML file.
+    @return (bool): True when nothing in the entry starts the node.
+    """
+    found = entry_settings(text, key)
+    kind = store_kind(GraphSettings(store=found.get("store") or None))
+    return kind == "hydradb" and not found.get("uri") and "start_local" not in found
+
+
 def entry_settings(text: str, key: str | None) -> dict[str, str]:
     """The settings the entry's server starts with: its SELFGRAPH_* env, then the connection flags in its args.
 
@@ -447,13 +461,14 @@ def _entry_memory(text: str, key: str | None) -> str:
         return _MEMORY
 
 
-def server_command() -> tuple[str, list[str]]:
+def server_command(bare: bool = True) -> tuple[str, list[str]]:
     """The command an agent runs to start this install's MCP server.
 
-    @return (tuple[str, list[str]]): `selfgraph` when the one on PATH belongs to this install, else this interpreter
-        with the working folder kept off sys.path.
+    @param bare (bool): allow the bare `selfgraph` on PATH; a git hook passes False, as it may run without that PATH.
+    @return (tuple[str, list[str]]): `selfgraph` when allowed and the one on PATH belongs to this install, else this
+        interpreter with the working folder kept off sys.path.
     """
-    found = shutil.which(_SERVER)
+    found = shutil.which(_SERVER) if bare else None
     if found:
         script = Path(sysconfig.get_path("scripts")) / Path(found).name
         if script.exists() and Path(found).resolve() == script.resolve():
@@ -542,17 +557,50 @@ def _skill_files() -> dict[str, str]:
     raise ValidationError("skill directory is missing from this install; reinstall selfgraph")
 
 
-def _installed_skill(memory: str = _MEMORY) -> dict[str, str]:
-    """The Python skill files install writes, with the memory reference that matches the server.
+def _installed_skill(memory: str = _MEMORY, server: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The Python skill files install writes, with the memory reference and store settings that match the server.
 
     @param memory (str): the reference whose tools and arguments the server serves, written as references/memory.md.
+    @param server (Mapping[str, str] | None): the settings the server entry starts with; its store, uri, database,
+        and namespace are exported at the top of scripts/readiness.sh, so it checks the store the server opens.
     @return (dict[str, str]): relative paths and text.
     """
     files = {rel: text for rel, text in _skill_files().items() if not rel.startswith("typescript/")}
     chosen = files[memory]
     for rel in (_READ_ONLY_MEMORY, _WRITE_MEMORY):
         del files[rel]
-    return {**files, _MEMORY: chosen}
+    return {**files, _MEMORY: chosen, _READINESS: _readiness_script(files[_READINESS], server or {})}
+
+
+def _readiness_script(text: str, server: Mapping[str, str]) -> str:
+    """Export the server entry's store settings right after the shebang of readiness.sh.
+
+    @param text (str): the packaged script.
+    @param server (Mapping[str, str]): the settings the server entry starts with.
+    @return (str): the script; a value with a ${VAR} reference, which only the agent expands, or a credential is
+        left out.
+    """
+    exports = "".join(
+        f"export SELFGRAPH_{key.upper()}={shlex.quote(server[key])}\n"
+        for key in _ARG_SETTINGS
+        if server.get(key) and "${" not in server[key] and _secret({key: server[key]}) is None
+    )
+    head, _, rest = text.partition("\n")
+    return f"{head}\n{exports}{rest}"
+
+
+def _absolute_uri(settings: Mapping[str, str], cwd: Path) -> dict[str, str]:
+    """Resolve a relative embedded store path against the folder install ran in, for a config every project shares.
+
+    @param settings (Mapping[str, str]): the settings written to the entry.
+    @param cwd (Path): the folder install ran in.
+    @return (dict[str, str]): the settings, with a relative SQLite, Kuzu, or Ladybug uri made absolute.
+    """
+    uri = settings.get("uri")
+    relative = uri and not os.path.isabs(uri) and not uri.startswith(("~", "$")) and uri != ":memory:"
+    if not uri or not relative or (settings.get("store") or "").lower() not in _FILE_STORES:
+        return dict(settings)
+    return {**settings, "uri": os.path.normpath(os.path.join(cwd, uri))}
 
 
 def _digest(path: Path) -> str:
@@ -1038,6 +1086,7 @@ def plan_install(
     @param force (bool): overwrite skill files edited since install wrote them.
     @return (list[Change]): one change per file, in output order.
     """
+    settings = _absolute_uri(settings, cwd) if user else settings
     secret = _secret(settings)
     roots = {"project": cwd, "user": home}
     changes: list[Change] = []
@@ -1073,6 +1122,7 @@ def plan_install(
                 entry["env"] = {f"SELFGRAPH_{key.upper()}": value for key, value in settings.items()}
         notes = agent.notes.get(scope)
         memory = _MEMORY
+        started: dict[str, str] = {}
         for rel in [agent.files[scope], *([_SKILL] if name == "claude" else []), *([notes] if notes else [])]:
             path = roots[scope] / rel
             shown = rel if scope == "project" else f"~/{rel}"
@@ -1100,18 +1150,22 @@ def plan_install(
                 if entry is not None and moved:
                     entry["env"] = {**dict.fromkeys(_CONNECTION_ENV), **entry.get("env", {})}
                     new = _merge_entry(old, agent.key, entry, shown, drop)
+                if entry is not None and new is not None and not existing_only and _opens_local_node(new, agent.key):
+                    entry["env"] = {**entry.get("env", {}), "SELFGRAPH_START_LOCAL": "1"}
+                    new = _merge_entry(old, agent.key, entry, shown, drop)
                 if entry is not None and new is not None:
                     store = _entry_store(new, agent.key)
                     memory = _entry_memory(new, agent.key)
+                    started = entry_settings(new, agent.key)
                     off = entry_value(new, agent.key, "disabled") is True or entry_value(new, agent.key, "envFile")
                     if not off and entry_value(new, agent.key, "enabled") is not False:
-                        server, where = entry_settings(new, agent.key), entry_value(new, agent.key, "cwd")
+                        server, where = started, entry_value(new, agent.key, "cwd")
                         where = where if isinstance(where, str) and where else None
             elif remove:
                 new = old if path.parent.is_symlink() else None
                 files = {}
             else:
-                files = _installed_skill(memory)
+                files = _installed_skill(memory, started)
                 new = files["SKILL.md"]
                 kept = _edited_skill(path.parent, shown, files, force)
             if old is not None or new is not None:
@@ -1373,6 +1427,9 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
     return lines
 
 
+_SWITCHES = frozenset({"start_local"})
+
+
 def hook_block(
     command: Sequence[str], settings: Mapping[str, str], directories: Sequence[str], prefix: str, commits: bool = False
 ) -> str:
@@ -1385,13 +1442,17 @@ def hook_block(
     @param commits (bool): also record the roots' commits with code commits once the index is done.
     @return (str): the block, from its start marker to its end marker and newline.
     """
-    flags = [part for key, value in settings.items() for part in (f"--{key.replace('_', '-')}", value)]
+    flags = [
+        part
+        for key, value in settings.items()
+        for part in (f"--{key.replace('_', '-')}", *(() if key in _SWITCHES else (value,)))
+    ]
     roots = list(directories or ["."])
     steps = [["code", "index", *roots], *([["code", "commits", *roots]] if commits else [])]
     run = " && ".join(" ".join(shlex.quote(part) for part in [*command, *flags, *step]) for step in steps)
     if prefix:
         run = f"cd {shlex.quote(prefix)} && {run}"
-    return f"{_HOOK_START}\n({run}) </dev/null >/dev/null 2>&1 &\n{_HOOK_END}\n"
+    return f'{_HOOK_START}\n({run}) </dev/null >"$(git rev-parse --git-dir)/{_HOOK_LOG}" 2>&1 &\n{_HOOK_END}\n'
 
 
 def merge_hook(text: str | None, block: str | None, shown: str) -> str | None:

@@ -122,15 +122,17 @@ def child_edge_id(edge_type: str, child_id: str) -> str:
 
 _LAST_NOW = [datetime.min.replace(tzinfo=timezone.utc)]
 _NOW_LOCK = threading.Lock()
+_CLOCK_SLACK = timedelta(seconds=1)
 
 
 def now() -> datetime:
-    """The current UTC time, a microsecond past the last one this process took when the clock has not moved.
+    """The current UTC time, a microsecond past the last one taken unless the clock went back more than a second.
 
     @return (datetime): the aware UTC time.
     """
     with _NOW_LOCK:
-        _LAST_NOW[0] = max(datetime.now(timezone.utc), _LAST_NOW[0] + timedelta(microseconds=1))
+        wall, last = datetime.now(timezone.utc), _LAST_NOW[0]
+        _LAST_NOW[0] = wall if wall + _CLOCK_SLACK < last else max(wall, last + timedelta(microseconds=1))
         return _LAST_NOW[0]
 
 
@@ -365,6 +367,7 @@ def decode_relation(props: dict[str, Any], *, from_entity: str, to_entity: str, 
         certified_at=from_iso(props.get("certified_at")),
         certified_by=props.get("certified_by"),
         certifications=_loads(props.get("certifications_json"), []),
+        corrections=_loads(props.get("corrections_json"), []),
     )
 
 
@@ -436,6 +439,7 @@ def decode_preference(props: dict[str, Any], *, value_entity: str, profile_id: s
         invalidated_at=from_iso(props.get("invalidated_at")),
         invalidated_by=props.get("invalidated_by"),
         invalidated_known_at=from_iso(props.get("invalidated_known_at")),
+        corrections=_loads(props.get("corrections_json"), []),
     )
 
 

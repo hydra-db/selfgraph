@@ -7,8 +7,10 @@ from typing import Literal, TypedDict
 from typing_extensions import Unpack
 
 from .. import _ops
+from ..errors import ValidationError
 from ..ids import _canonical_id
 from ..models import DecisionTrace, DeleteResult, Page, Status, _NoOptions, check_options
+from ..retrieval import decision_at
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Decisions"]
@@ -86,15 +88,27 @@ class Decisions(Resource):
             event_time=event_time,
         )
 
-    async def get(self, id: str, **options: Unpack[_NoOptions]) -> DecisionTrace | None:
-        """Look up a decision trace by its id.
+    async def get(
+        self,
+        id: str,
+        *,
+        as_of: date | str | None = None,
+        known_at: date | str | None = None,
+        **options: Unpack[_NoOptions],
+    ) -> DecisionTrace | None:
+        """Look up a decision trace by its id, now or as retrieve shows it at a point in time.
 
         @param id (str): the decision id.
-        @return (DecisionTrace | None): the trace, or None when the id is unknown.
+        @param as_of (date | str | None): keep the trace only when it took effect by this time and every entity it
+            names was visible then, or None for now.
+        @param known_at (date | str | None): read only what the graph held at this time; alone, it also sets as_of.
+        @return (DecisionTrace | None): the trace, or None when the id is unknown or it was not visible at as_of.
         """
-        check_options("decisions.get", options, [])
+        check_options("decisions.get", options, ["as_of", "known_at"])
         _ops._validate_own_id("decision", id)
-        return await _ops.get_trace(await self._c._reader(), self._c.namespace, id)
+        at = _ops.parse_as_of(as_of, known_at)
+        trace = await _ops.get_trace(await self._c._reader(), self._c.namespace, id)
+        return trace if trace is None or at is None else await decision_at(self._c, trace, at)
 
     async def list(
         self,
@@ -162,6 +176,21 @@ class Decisions(Resource):
         """
         _ops._validate_own_id("decision", id)
         return await self._c._write(_ops.update_trace, id, clear=clear, **fields)
+
+    async def correct(self, id: str, *, event_time: date | str, **options: Unpack[_NoOptions]) -> DecisionTrace:
+        """Correct when a decision took effect. A decision keeps no versions, so its event_time is set in place.
+
+        @param id (str): the decision id.
+        @param event_time (date | str): when the decision really took effect.
+        @return (DecisionTrace): the corrected trace.
+        """
+        check_options("decisions.correct", options, ["event_time"])
+        _ops._validate_own_id("decision", id)
+        if _ops.parse_time(event_time, "event_time") is None:
+            raise ValidationError(
+                f"correcting decision {id} needs event_time, the time it really took effect", field="event_time"
+            )
+        return await self._c._write(_ops.update_trace, id, event_time=event_time)
 
     async def delete(self, id: str, **options: Unpack[_NoOptions]) -> DeleteResult:
         """Delete a decision trace and its steps.

@@ -392,6 +392,74 @@ def test_a_stdlib_import_skips_a_same_named_sibling_and_a_bare_decorator_is_call
     }
 
 
+SRC_LAYOUT = {
+    "src/pkg/__init__.py": "from .core import helper\n",
+    "src/pkg/core.py": "def helper(x):\n    return x\n",
+    "src/pkg/api.py": "from pkg.core import helper\n\n\ndef run(x):\n    return helper(x)\n",
+    "tests/test_core.py": "from pkg.core import helper\n\n\ndef test_helper():\n    helper(1)\n",
+    "tests/test_pkg.py": "import pkg\n\n\ndef test_reexport():\n    pkg.helper(1)\n",
+    "tests/test_mod.py": "import pkg.core\n\n\ndef test_module_attr():\n    pkg.core.helper(1)\n",
+    "tests/test_api.py": "from pkg.api import run\n\n\ndef test_run():\n    run(1)\n",
+    "tools/extra/__init__.py": "def f():\n    return 1\n",
+    "tests/test_extra.py": "import extra\n\n\ndef test_f():\n    extra.f()\n",
+    "src/pkg/plugins/__init__.py": "",
+    "tests/test_plugins.py": "import plugins.web\n",
+    "src/acme/api/__init__.py": "from .models import X\n",
+    "src/acme/api/models.py": "X = 1\n",
+    "src/beta/api/__init__.py": "from .models import Y\n",
+    "src/beta/api/models.py": "Y = 1\n",
+    "typings/requests/__init__.pyi": "def get(url: str) -> str: ...\n",
+    "tests/test_http.py": "import requests\nfrom requests.auth import HTTPBasicAuth\n",
+}
+OVERLOADS = (
+    "from typing import overload\n\n\nclass C:\n    @overload\n    def m(self, x: int) -> int: ...\n"
+    "    @overload\n    def m(self, x: str) -> str: ...\n    def m(self, x):\n        return x\n\n\n"
+    "def use():\n    return C().m(1)\n\n\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\n"
+    "def f(x):\n    return x\n\n\ndef call():\n    return f(1)\n"
+)
+
+
+def test_a_src_layout_package_is_reached_from_tests_under_one_module_id(tmp_path):
+    for name, text in SRC_LAYOUT.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, "utf-8")
+    g = fresh_graph("code-src-layout")
+    result = run(g.code.index(str(tmp_path)))
+    reached = {r.entity.id for r in run(g.code.impact("function:src/pkg/core.py:helper")).reached}
+    assert reached == {
+        "function:src/pkg/api.py:run",
+        "function:tests/test_core.py:test_helper",
+        "function:tests/test_pkg.py:test_reexport",
+        "function:tests/test_mod.py:test_module_attr",
+        "function:tests/test_api.py:test_run",
+    }
+    modules = {e.id for e in run(g.entities.list(limit=500)).items if e.type == "Module"}
+    assert modules == {
+        "module:python:pkg",
+        "module:python:pkg.core",
+        "module:python:pkg.api",
+        "module:python:extra",
+        "module:python:plugins.web",
+        "module:python:src/acme/api/models",
+        "module:python:src/beta/api/models",
+        "module:python:requests",
+        "module:python:requests.auth",
+    }
+    assert [(n.path, n.line, n.code) for n in result.notices] == [("tests/test_extra.py", 1, "unresolved_import")]
+
+
+def test_an_overload_implementation_keeps_the_plain_id_and_takes_the_calls(tmp_path):
+    (tmp_path / "m.py").write_text(OVERLOADS, "utf-8")
+    (tmp_path / "b.py").write_text("from m import f\n\n\ndef far():\n    return f(1)\n", "utf-8")
+    g = fresh_graph("code-overloads")
+    run(g.code.index(str(tmp_path)))
+    assert run(g.entities.get("method:m.py:c.m")).properties["signature"] == "def m(self, x):"
+    reached = run(g.code.impact("method:m.py:c.m")).reached
+    assert [r.entity.id for r in reached] == ["function:m.py:use"]
+    reached = {r.entity.id for r in run(g.code.impact("function:m.py:f")).reached}
+    assert reached == {"function:m.py:call", "function:b.py:far"}
+
+
 def test_a_variable_whose_bindings_disagree_stays_a_call_site(tmp_path):
     (tmp_path / "m.py").write_text(AMBIGUOUS, encoding="utf-8")
     g = fresh_graph("code-flow-ambiguous")

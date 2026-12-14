@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 import pytest
-from helpers import create_entities, employment_graph, fresh_graph, instant, run
+from helpers import as_read, create_entities, employment_graph, fresh_graph, instant, run
 
 from selfgraph import ValidationError, _serde
 
@@ -51,6 +51,26 @@ def test_writes_within_one_clock_tick_order_by_when_they_ran(monkeypatch, first,
     assert sorted(r.id for r in run(g.diff(until)).relations_added) == sorted([older.id, newer.id])
 
 
+def test_a_graph_after_time_frozen_in_the_future_stamps_real_time(monkeypatch):
+    class Frozen(type):
+        def __instancecheck__(cls, value):
+            return isinstance(value, datetime)
+
+    class Clock(datetime, metaclass=Frozen):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2090, 1, 1, tzinfo=timezone.utc)
+
+    with monkeypatch.context() as frozen:
+        frozen.setattr(_serde, "datetime", Clock)
+        create_entities(fresh_graph("diff-frozen"), "Person:Ann")
+    g = fresh_graph("diff-thawed")
+    create_entities(g, "Person:Bob")
+    known = datetime.now(timezone.utc)
+    assert run(g.entities.get("person:bob")).created_at <= known
+    assert [s.id for s in run(g.retrieve("Bob", known_at=known)).seeds] == ["person:bob"]
+
+
 def test_diff_entities_empty_window_validation_and_namespace():
     g = fresh_graph("diff")
     start = instant()
@@ -58,7 +78,7 @@ def test_diff_entities_empty_window_validation_and_namespace():
     end = instant()
     d = run(g.diff(start.isoformat(), end))
     assert [e.id for e in d.entities_created] == ["person:ann", "person:bob"]
-    assert d.limitations == ["Entity edits are not visible."]
+    assert d.limitations == ["Entity edits are not visible.", "Event time corrections are not visible."]
     assert d.relations_added == d.relations_retired == d.relations_revised == []
     assert run(g.diff(end, end)).entities_created == []
     assert run(fresh_graph("other").diff(start, end)).entities_created == []
@@ -148,9 +168,9 @@ def test_diff_sync():
         entity = g.entities.create("Ann", "Person")
         end = instant()
         d = g.diff(start, end)
-        assert d.entities_created == [entity]
+        assert d.entities_created == [as_read(entity)]
         assert d.relations_added == d.relations_revised == d.relations_retired == []
-        assert d.limitations == ["Entity edits are not visible."]
+        assert d.limitations == ["Entity edits are not visible.", "Event time corrections are not visible."]
 
 
 def test_diff_pages_entities_and_skips_internal_edges():
@@ -662,8 +682,8 @@ def test_timeline_on_the_cli_and_mcp(capsys):
         assert cli(g, [*flags, "--timeline", "--json"], capsys) == to_jsonable(d.timeline())
         run(dispatch(g, build_parser().parse_args([*flags, "--timeline"])))
         lines = capsys.readouterr().out.splitlines()
-        assert lines[1] == "Note: Entity edits are not visible."
-        assert lines[2:] == [
+        assert lines[1:3] == ["Note: Entity edits are not visible.", "Note: Event time corrections are not visible."]
+        assert lines[3:] == [
             f"{d.entities_created[0].created_at.isoformat()} entity_created tool:anvil",
             f"{rel.created_at.isoformat()} relation_added {rel.id} revision 1",
         ]
@@ -712,7 +732,7 @@ def test_diff_reports_deleted_pruned_and_deduped_entities_and_relations(capsys):
     }
     assert [t.id for t in d.relations_deleted] == sorted(t.id for t in d.relations_deleted)
     assert all(start < t.deleted_at <= end for t in [*d.entities_deleted, *d.relations_deleted])
-    assert d.limitations == ["Entity edits are not visible."]
+    assert d.limitations == ["Entity edits are not visible.", "Event time corrections are not visible."]
     events = d.timeline()
     changes = [e.change for e in events]
     assert (changes.count("entity_deleted"), changes.count("relation_deleted")) == (2, 4)

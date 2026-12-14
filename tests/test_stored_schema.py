@@ -1,9 +1,10 @@
 import json
 import logging
 
+import pytest
 from helpers import kuzu_main, make_store, new_graph, run, unique_ns
 
-from selfgraph import Schema, SelfGraph
+from selfgraph import Schema, SelfGraph, ValidationError
 
 SCHEMA = {
     "entities": [{"name": "Person"}, {"name": "Company", "aliases": ["org"]}],
@@ -55,6 +56,44 @@ def test_a_different_schema_warns_and_replaces_the_stored_one_on_write(caplog):
     assert new_graph(namespace=ns).schema == other.schema
 
 
+def test_an_older_schema_version_never_replaces_a_newer_stored_one(caplog):
+    ns = unique_ns("stored-schema")
+    v1 = {"version": "1", "entities": [{"name": "Person"}]}
+    newer = new_graph(namespace=ns, schema={**SCHEMA, "version": "2"})
+    older = new_graph(namespace=ns, schema=v1)
+    run(newer.entities.create("Ann", "Person"))
+    with pytest.raises(ValidationError) as caught:
+        run(older.entities.create("Bob", "Person"))
+    assert (caught.value.code, caught.value.field, str(caught.value)) == (
+        "schema_outdated",
+        "schema",
+        f"namespace {ns!r} stores schema version '2', newer than this graph's schema version '1'; "
+        "the stored schema was not replaced",
+    )
+    assert _ids(new_graph(namespace=ns)) == ["person:ann"]
+    assert new_graph(namespace=ns).schema == newer.schema
+    with caplog.at_level(logging.WARNING, logger="selfgraph"):
+        new_graph(namespace=ns, schema=v1)
+    assert [r.getMessage() for r in caplog.records] == [
+        f"namespace {ns!r} stores schema version '2', newer than this graph's schema version '1'; "
+        "this graph's writes fail with schema_outdated"
+    ]
+
+
+def test_schema_versions_compare_as_dotted_numbers():
+    cases = [("1.9", "1.10", True), ("1.10", "1.9", False), ("10", "9", False), ("2.0", "2", True), ("2", "beta", True)]
+    versions = []
+    for stored, passed, _ in cases:
+        ns = unique_ns("stored-schema")
+        run(new_graph(namespace=ns, schema={**SCHEMA, "version": stored}).entities.create("Ann", "Person"))
+        try:
+            run(new_graph(namespace=ns, schema={**OTHER, "version": passed}).entities.create("Paris", "City"))
+        except ValidationError as exc:
+            assert exc.code == "schema_outdated"
+        versions.append(new_graph(namespace=ns).schema.version)
+    assert versions == [passed if replaced else stored for stored, passed, replaced in cases]
+
+
 def test_reads_store_no_schema():
     ns = unique_ns("stored-schema")
     graph = SelfGraph(make_store(), namespace=ns, schema=SCHEMA)
@@ -80,12 +119,12 @@ def test_import_snapshot_restores_the_stored_schema_only_into_a_graph_without_on
     source = new_graph(namespace=unique_ns("stored-schema"), schema=SCHEMA)
     run(source.entities.create("Ann", "Person"))
     rows = run(source.export_snapshot())
-    nodes = sum(row["kind"] == "node" for row in rows)
-    assert [row["label"] for row in rows if row.get("label") == "GraphSchema"] == ["GraphSchema"]
+    nodes = sum(row.kind == "node" for row in rows)
+    assert [row.label for row in rows if getattr(row, "label", None) == "GraphSchema"] == ["GraphSchema"]
     bare = new_graph(namespace=unique_ns("stored-schema"))
-    assert run(bare.import_snapshot(rows)) == {"nodes": nodes, "edges": 0}
+    assert run(bare.import_snapshot(rows)).model_dump() == {"nodes": nodes, "edges": 0}
     assert bare.schema == source.schema
     assert new_graph(namespace=bare.namespace).schema == source.schema
     other = new_graph(namespace=unique_ns("stored-schema"), schema=OTHER)
-    assert run(other.import_snapshot(rows)) == {"nodes": nodes - 1, "edges": 0}
+    assert run(other.import_snapshot(rows)).model_dump() == {"nodes": nodes - 1, "edges": 0}
     assert new_graph(namespace=other.namespace).schema == other.schema

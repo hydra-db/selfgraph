@@ -99,14 +99,14 @@ describe("code hook install", () => {
     expect(hook(app, args).out[0]).toBe("post-commit: wrote ../.git/hooks/post-commit");
     const run = `(cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .)`;
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8").split("\n")[2]).toBe(
-      `${run} </dev/null >/dev/null 2>&1 &`,
+      `${run} </dev/null >"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &`,
     );
     const refused = hook(app, ["--namespace", "other", "--auth", "u:p"]);
     expect([refused.code, refused.err.includes("--auth holds a credential")]).toEqual([2, true]);
-    hook(app, ["--store", "sqlite", "--namespace", "other", "--auth", "ignored"]);
+    hook(app, ["--store", "sqlite", "--namespace", "other", "--auth", "ignored", "--start-local"]);
     const text = readFileSync(join(root, ".git/hooks/post-merge"), "utf8");
     expect(text.split("selfgraph code hook >>>")).toHaveLength(2);
-    expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other code index .)`);
+    expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other --start-local code index .)`);
   });
 
   it("refuses a hook whose block lost its end marker and leaves every hook alone", () => {
@@ -213,6 +213,27 @@ describe("code hook install", () => {
     const lines = readFileSync(ran, "utf8").split("\n");
     expect(realpathSync(lines[0]!)).toBe(realpathSync(join(root, "lib")));
     expect(lines.slice(1, -1)).toEqual([realpathSync(CLI), "--namespace", "app", "code", "index", "."]);
+    const log = join(root, ".git/selfgraph-hook.log");
+    await waitFor(() => existsSync(log) && readFileSync(log, "utf8") !== "");
+    expect(readFileSync(log, "utf8")).toBe("index failed\n");
+  });
+
+  it("passes the store set in the environment", () => {
+    const root = repo();
+    const env = { ...ENV, SELFGRAPH_STORE: "sqlite", SELFGRAPH_URI: "/data/code.sqlite" };
+    expect(runCli(["code", "hook", "install", "--namespace", "app"], { cwd: root, env }).code).toBe(0);
+    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8").split("\n")[2]).toContain(
+      `(${RUN} --store sqlite --uri /data/code.sqlite --namespace app code index .)`,
+    );
+  });
+
+  it("leaves a credential set in the environment to git", () => {
+    const root = repo();
+    const env = { ...ENV, SELFGRAPH_STORE: "neo4j", SELFGRAPH_URI: "bolt://neo4j:s3cret@127.0.0.1:7687" };
+    expect(runCli(["code", "hook", "install"], { cwd: root, env }).code).toBe(0);
+    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8").split("\n")[2]).toContain(
+      `(${RUN} --store neo4j code index .)`,
+    );
   });
 
   it.skipIf(process.platform === "win32")(
@@ -261,7 +282,7 @@ function capture(): { env: Record<string, string>; ran: string } {
     stub,
     `if (process.argv[1] === ${JSON.stringify(realpathSync(CLI))}) {\n` +
       `  require("fs").writeFileSync(${JSON.stringify(ran)}, [process.cwd(), ...process.argv.slice(1), ""].join("\\n"));\n` +
-      "  process.exit(1);\n}\n",
+      '  process.stderr.write("index failed\\n");\n  process.exit(1);\n}\n',
   );
   return { env: { NODE_OPTIONS: `--require ${stub}` }, ran };
 }

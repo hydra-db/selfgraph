@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ids, KuzuStore, type Readiness, SelfGraph } from "../src/index.js";
+import { ids, type Readiness } from "../src/index.js";
 import { KUZU, live, mask, PY, py, specs, ts } from "./conformance/helpers.js";
 import {
   answerablePassages,
@@ -14,6 +14,7 @@ import {
   exitCodes,
   hydradbVersions,
   insertWithFacts,
+  kuzuIsolation,
   kuzuOpenErrors,
   kuzuParamErrors,
   kuzuReadOnly,
@@ -131,27 +132,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
   );
 
   it.skipIf(!live.get("kuzu"))("isolates anonymous Kuzu databases in both languages", async () => {
-    const result: (boolean | string)[] = [];
-    for (const path of ["", ":memory:"]) {
-      await using first = new SelfGraph(new KuzuStore(path));
-      await using second = new SelfGraph(new KuzuStore(path));
-      const entity = await first.entities.create("Jane", "Person");
-      result.push((await second.entities.get(entity.id)) === null);
-      await second.insert.facts({ entities: [{ name: "Jane", type: "Person" }] });
-      await second.entities.delete(entity.id);
-      result.push((await first.entities.get(entity.id))?.id === entity.id);
-    }
-    const shared = new KuzuStore(KUZU);
-    await shared.initialize();
-    for (const options of [{ read_only: true }, { read_only: true, max_db_size: 1024 }]) {
-      try {
-        await new KuzuStore(KUZU, options).initialize();
-        result.push("no error");
-      } catch (exc) {
-        result.push(exc instanceof Error ? exc.message : String(exc));
-      }
-    }
-    await shared.close();
+    const result = await kuzuIsolation(KUZU);
     expect(result.slice(0, 4)).toEqual([true, true, true, true]);
     expect(py("kuzu_isolation", "-", "-")).toEqual(result);
   });

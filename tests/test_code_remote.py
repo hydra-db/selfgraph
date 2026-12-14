@@ -121,6 +121,15 @@ def test_ref_rejects_local_roots_and_invalid_values(repository):
         assert caught.value.field == "ref"
 
 
+def test_cli_code_index_reads_the_words_after_watch_as_the_directories():
+    from selfgraph.cli import build_parser, dispatch
+
+    args = build_parser().parse_args(["code", "index", "--watch", "https://example.com/team/app.git"])
+    with pytest.raises(ValidationError, match=r"^watch requires local code roots$") as remote:
+        run(dispatch(fresh_graph("code-watch-order"), args))
+    assert remote.value.field == "watch"
+
+
 def test_cli_and_mcp_forward_remote_refs_and_reject_remote_watch(repository, capsys):
     from helpers import mcp_session
 

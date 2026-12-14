@@ -231,16 +231,28 @@ def test_cli_sync_rejects_a_missing_directory_and_a_bad_interval(tmp_path):
     with pytest.raises(ValidationError, match="is not a directory$") as missing:
         cli(g, ["sync", str(tmp_path / "nope")], None)
     assert missing.value.field == "directory"
-    with pytest.raises(ValidationError, match=r"^--watch expects a positive number of seconds, got '0'$") as bad:
-        build_parser().parse_args(["sync", str(tmp_path), "--watch", "0"])
-    assert bad.value.field == "watch"
+    with pytest.raises(
+        ValidationError, match=r"^--watch-interval expects a positive number of seconds, got '0'$"
+    ) as bad:
+        build_parser().parse_args(["sync", str(tmp_path), "--watch", "--watch-interval", "0"])
+    assert bad.value.field == "watch_interval"
+    with pytest.raises(ValidationError, match=r"^--watch-interval needs --watch$") as alone:
+        cli(g, ["sync", str(tmp_path), "--watch-interval", "1"], None)
+    assert alone.value.field == "watch_interval"
+
+
+def test_cli_sync_reads_the_word_after_watch_as_the_directory(tmp_path):
+    g = fresh_graph("sync-cli-watch-order", extraction="regex")
+    with pytest.raises(ValidationError, match="is not a directory$") as missing:
+        cli(g, ["sync", "--watch", str(tmp_path / "nope")], None)
+    assert missing.value.field == "directory"
 
 
 def test_watch_syncs_a_changed_file(tmp_path):
     (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
     (tmp_path / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
     g = fresh_graph("sync-watch", extraction="regex")
-    args = build_parser().parse_args(["sync", str(tmp_path), "--watch", "0.01"])
+    args = build_parser().parse_args(["sync", "--watch", "--watch-interval", "0.01", str(tmp_path)])
     lines = _watch(g, args)
     assert [run(anext(lines)) for _ in range(2)] == [
         "added vault/a.md (1 added, 0 kept, 0 retired)",
@@ -263,7 +275,7 @@ def test_watch_logs_a_failed_sync_and_keeps_going(tmp_path, caplog, monkeypatch)
         return await sync(sources, **options)
 
     monkeypatch.setattr(g.insert, "sync", flaky)
-    lines = _watch(g, build_parser().parse_args(["sync", str(tmp_path), "--watch", "0.01"]))
+    lines = _watch(g, build_parser().parse_args(["sync", str(tmp_path), "--watch", "--watch-interval", "0.01"]))
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/a.md (1 added, 0 kept, 0 retired)"
     run(lines.aclose())
     assert "sync failed: RuntimeError: store hiccup" in caplog.messages
@@ -281,7 +293,9 @@ def test_watch_retires_a_file_deleted_while_another_failed(tmp_path, monkeypatch
         return await text(body, **options)
 
     monkeypatch.setattr(g.insert, "_text", flaky)
-    lines = _watch(g, build_parser().parse_args(["sync", str(tmp_path), "--watch", "0.01", "--remove-missing"]))
+    lines = _watch(
+        g, build_parser().parse_args(["sync", str(tmp_path), "--watch", "--watch-interval", "0.01", "--remove-missing"])
+    )
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/a.md (1 added, 0 kept, 0 retired)"
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/b.md (1 added, 0 kept, 0 retired)"
     (tmp_path / "b.md").unlink()
@@ -308,7 +322,9 @@ def test_watch_retires_a_file_deleted_while_its_directory_was_locked(tmp_path, m
         return await sync(sources, **options)
 
     monkeypatch.setattr(g.insert, "sync", unlock)
-    lines = _watch(g, build_parser().parse_args(["sync", str(tmp_path), "--watch", "0.01", "--remove-missing"]))
+    lines = _watch(
+        g, build_parser().parse_args(["sync", str(tmp_path), "--watch", "--watch-interval", "0.01", "--remove-missing"])
+    )
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/a.md (1 added, 0 kept, 0 retired)"
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/locked/c.md (1 added, 0 kept, 0 retired)"
     locked.chmod(0)

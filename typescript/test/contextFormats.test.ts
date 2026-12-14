@@ -1,6 +1,12 @@
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { countTokens, DEFAULT_SETTINGS, type RetrieveOptions } from "../src/index.js";
+import {
+  type ContextEvidence,
+  type ContextRecord,
+  countTokens,
+  DEFAULT_SETTINGS,
+  type RetrieveOptions,
+} from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, tempDir, tempKuzu } from "./helpers.js";
 
@@ -72,7 +78,8 @@ await forEachStore("context formats", (spec) => {
     const line = "Ann [Person] (aka Annie) {title=CTO}";
     expect((await graph.retrieve("what is Ann's title")).context).toBe(`GRAPH | ${line}`);
     const json = await graph.retrieve("what is Ann's title", { context_format: "json" });
-    expect(JSON.parse(json.context)).toEqual([{ kind: "entity", id: "person:ann", text: line, labels: [], n: null }]);
+    const entity = { kind: "entity", id: "person:ann", text: line, labels: [], n: null };
+    expect(JSON.parse(json.context)).toEqual([{ ...entity, source_id: null, source_version: null, source_ids: [] }]);
     const tight = await graph.retrieve("what is Ann's title", { budget_tokens: 5 });
     expect(countTokens(tight.context)).toBeLessThanOrEqual(5);
     expect(tight.context_records).toEqual([]);
@@ -196,6 +203,9 @@ await forEachStore("context formats", (spec) => {
       text: "Hub -[HAS]-> Ada",
       labels: ["certified", "via_hub"],
       n: 3,
+      source_id: null,
+      source_version: null,
+      source_ids: [],
     });
     expect(
       (
@@ -208,6 +218,47 @@ await forEachStore("context formats", (spec) => {
     for (const format of ["xml", () => 42]) {
       await expect(retrieve({ context_format: format as never })).rejects.toMatchObject({ field: "context_format" });
     }
+  });
+
+  it("gives context records and evidence their sources", async () => {
+    const graph = open();
+    const ann = { type: "Person", name: "Ann Lee" };
+    const globex = { type: "Company", name: "Globex" };
+    const facts = {
+      entities: [ann, globex],
+      relations: [{ from_entity: "person:ann-lee", type: "WORKS_AT", to_entity: "company:globex" }],
+    };
+    await graph.insert.text("Ann Lee works at Globex.", { source_id: "notes/b.md", facts });
+    const inserted = await graph.insert.text("Ann Lee joined Globex in March.", { source_id: "notes/a.md", facts });
+    const rid = inserted.relations[0]!.id;
+    const before = new Date().toISOString();
+    await graph.insert.text("Ann Lee left.", {
+      source_id: "notes/b.md",
+      facts: { entities: [ann] },
+      replace_source: true,
+    });
+    const sources = (result: { context_records: ContextRecord[] }) =>
+      new Map(result.context_records.map((r) => [r.id, [r.source_id, r.source_version, r.source_ids]]));
+
+    const now = await graph.retrieve("Ann Lee Globex", { numbered: true });
+    const passages = now.context_records.filter((r) => r.kind === "passage");
+    expect(Object.fromEntries(passages.map((r) => [r.text, r.source_ids]))).toEqual({
+      "Ann Lee joined Globex in March.": ["notes/a.md"],
+      "Ann Lee left.": ["notes/b.md"],
+    });
+    for (const r of passages) {
+      expect([r.source_id, r.source_version]).toEqual([r.source_ids[0], r.id.slice(0, r.id.lastIndexOf(":chunk:"))]);
+    }
+    const found = sources(now);
+    expect(found.get(rid)).toEqual(["notes/a.md", null, ["notes/a.md"]]);
+    expect(found.get("person:ann-lee")).toEqual(["notes/a.md", null, ["notes/a.md", "notes/b.md"]]);
+    expect(found.get("company:globex")).toEqual(["notes/a.md", null, ["notes/a.md"]]);
+    expect(now.evidence).toEqual(now.context_records.map(({ labels: _, ...rest }) => rest));
+
+    const earlier = await graph.retrieve("Ann Lee Globex", { as_of: before });
+    expect(sources(earlier).get(rid)).toEqual(["notes/a.md", null, ["notes/a.md", "notes/b.md"]]);
+    const structured = await graph.retrieve("Ann Lee Globex", { context_format: "json" });
+    expect(JSON.parse(structured.context)).toEqual(structured.context_records);
   });
 });
 
@@ -228,4 +279,13 @@ it("selects the context format through the CLI and MCP", async () => {
   await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-context-mcp-"), namespace: "context_mcp" });
   const found = await callTool("retrieve", { query: "unknown", context_format: "json" });
   expect(found).toMatchObject({ isError: false, result: { context: "[]" } });
+});
+
+it("lists the sources of numbered evidence through MCP", async () => {
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-sources-mcp-"), namespace: "sources_mcp" });
+  await callTool("insert_text", { text: "Ann Lee joined Globex in March.", source_id: "notes/a.md" });
+  const found = await callTool("retrieve", { query: "Ann Lee Globex", numbered: true });
+  const evidence = (found.result as { evidence: ContextEvidence[] }).evidence;
+  expect(new Set(evidence.map((e) => e.source_id))).toEqual(new Set(["notes/a.md"]));
+  expect(evidence[0]!.source_version).toBe(evidence[0]!.id.slice(0, evidence[0]!.id.lastIndexOf(":chunk:")));
 });

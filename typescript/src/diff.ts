@@ -139,7 +139,7 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
     source_versions_added: [],
     entities_deleted: [],
     relations_deleted: [],
-    limitations: ["Entity edits are not visible."],
+    limitations: ["Entity edits are not visible.", "Event time corrections are not visible."],
     next_cursor: null,
   };
   const within = (stamp: Date | null): boolean =>

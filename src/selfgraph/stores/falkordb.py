@@ -11,6 +11,7 @@ from typing import Any
 from .._cypher_guard import cypher_timeout_error, timeout_ms
 from .._serde import L_EVIDENCE, LABELS
 from ..errors import (
+    SelfGraphError,
     StoreError,
     TransientError,
     connection_lost,
@@ -19,7 +20,16 @@ from ..errors import (
     missing_store,
 )
 from ..models import CypherResult, JsonValue, check_options
-from ._cypher import CONNECT_TIMEOUT, WRITE_COUNTERS, AutoCommitStore, CypherPrimitives, graph_properties
+from ._cypher import (
+    CONNECT_TIMEOUT,
+    READ_TIMEOUT,
+    WRITE_COUNTERS,
+    AutoCommitStore,
+    CypherPrimitives,
+    check_read_timeout,
+    graph_properties,
+    within,
+)
 
 __all__ = ["FalkorDBStore"]
 
@@ -97,6 +107,7 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         *,
         graph: str = "selfgraph",
         read_only: bool = False,
+        read_timeout: float | None = READ_TIMEOUT,
         **client_kwargs: Any,
     ) -> None:
         try:
@@ -109,7 +120,8 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         client_options = [
             p for p in inspect.signature(FalkorDB.__init__).parameters if p not in {"self", "host", "port"}
         ]
-        check_options("FalkorDBStore", client_kwargs, ["graph", "read_only", *client_options])
+        check_options("FalkorDBStore", client_kwargs, ["graph", "read_only", "read_timeout", *client_options])
+        self._read_timeout = check_read_timeout(read_timeout)
         client_kwargs.setdefault("socket_connect_timeout", CONNECT_TIMEOUT)
         self._FalkorDB = FalkorDB
         self._host, self._port, self._graph_name, self._client_kwargs = host, port, graph, client_kwargs
@@ -145,13 +157,14 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         self._require_open()
         self._ensure_connected()
         run = self._graph.ro_query if self._read_only else self._graph.query
+        limit = {} if timeout is None else {"timeout": timeout_ms(timeout)}
+        where = f"{self._host}:{self._port}"
         try:
-            if timeout is None:
-                res = await run(query, dict(params or {}))
-            else:
-                res = await run(query, dict(params or {}), timeout=timeout_ms(timeout))
+            res = await within(run(query, dict(params or {}), **limit), self._deadline(timeout), where)
+        except SelfGraphError:
+            raise
         except Exception as exc:  # noqa: BLE001
-            raise _failure(exc, f"{self._host}:{self._port}") from exc
+            raise _failure(exc, where) from exc
         columns = [head[-1] for head in (res.header or [])]
         rows = [{col: _to_json(val) for col, val in zip(columns, row, strict=False)} for row in (res.result_set or [])]
         counters = {name: int(getattr(res, name, 0) or 0) for name in WRITE_COUNTERS}
@@ -165,10 +178,13 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         """
         self._require_open()
         self._ensure_connected()
+        where = f"{self._host}:{self._port}"
         try:
-            return await self._db.connection.execute_command(*args)
+            return await within(self._db.connection.execute_command(*args), self._deadline(), where)
+        except SelfGraphError:
+            raise
         except Exception as exc:  # noqa: BLE001
-            raise _failure(exc, f"{self._host}:{self._port}") from exc
+            raise _failure(exc, where) from exc
 
     @asynccontextmanager
     async def _hold_writers(self) -> AsyncIterator[None]:
@@ -190,7 +206,7 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         finally:
             renew.cancel()
             with suppress(Exception):
-                await self._db.connection.execute_command("EVAL", _RELEASE, 1, key, token)
+                await self._redis("EVAL", _RELEASE, 1, key, token)
 
     async def _renew_lease(self, key: str, token: str) -> None:
         """Extend the write lease while this store still holds it.
@@ -202,7 +218,7 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         while True:
             await asyncio.sleep(_WRITE_LEASE_MS / 3000)
             with suppress(Exception):
-                await self._db.connection.execute_command("EVAL", _RENEW, 1, key, token, _WRITE_LEASE_MS)
+                await self._redis("EVAL", _RENEW, 1, key, token, _WRITE_LEASE_MS)
 
     async def run_cypher(
         self,

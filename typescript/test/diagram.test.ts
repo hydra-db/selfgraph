@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   type Entity,
+  type ImpactResult,
   type NeighborsResult,
   neighborsDot,
   neighborsMermaid,
@@ -59,6 +60,7 @@ const PATH_DOT = `digraph {
 
 const entity = (id: string, name: string): Entity => ({
   warnings: [],
+  outcome: null,
   id,
   type: "Thing",
   name,
@@ -75,6 +77,7 @@ const entity = (id: string, name: string): Entity => ({
 
 const relation = (id: string, from: string, type: string, to: string): Relation => ({
   warnings: [],
+  outcome: null,
   id,
   revision: 1,
   from_entity: from,
@@ -93,6 +96,7 @@ const relation = (id: string, from: string, type: string, to: string): Relation 
   certified_at: null,
   certified_by: null,
   certifications: [],
+  corrections: [],
 });
 
 function suite(spec: StoreSpec): void {
@@ -182,6 +186,39 @@ describe("built CLI --format", () => {
     expect(cli([...path, "--format", "mermaid"]).out).toBe(`${PATH_MERMAID}\n`);
     expect(cli([...path, "--format", "dot"]).out).toBe(`${PATH_DOT}\n`);
     expect(cli(path).out).toMatchObject({ found: true });
+  });
+
+  it("filters a walk with --relation-type and warns on the deprecated --type alias", () => {
+    expect(cli(["insert", "facts", "-"], JSON.stringify(FACTS)).code).toBe(0);
+    const walks: [string, string[], (out: unknown) => string[], string[]][] = [
+      [
+        "neighbors",
+        ["neighbors", "person:ada"],
+        (out) => (out as NeighborsResult).neighbors.map((n) => n.entity.id),
+        ["person:bob"],
+      ],
+      [
+        "path",
+        ["path", "person:bob", "person:ada"],
+        (out) => (out as PathResult).steps.map((s) => s.relation.id),
+        ["relation:knows"],
+      ],
+      [
+        "code impact",
+        ["code", "impact", "person:ada"],
+        (out) => (out as ImpactResult).reached.map((n) => n.entity.id),
+        ["person:bob"],
+      ],
+    ];
+    for (const [command, walk, read, expected] of walks) {
+      const exact = cli([...walk, "--relation-type", "KNOWS"]);
+      expect([exact.code, read(exact.out), exact.err]).toEqual([0, expected, ""]);
+      const alias = cli([...walk, "--type", "KNOWS"]);
+      expect([alias.code, read(alias.out)]).toEqual([0, expected]);
+      expect(alias.err).toBe(
+        `warning: ${command} --type filters relation types and is deprecated; use --relation-type\n`,
+      );
+    }
   });
 
   it("rejects an unknown format with a coded error", () => {

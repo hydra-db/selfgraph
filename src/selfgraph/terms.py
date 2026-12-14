@@ -12,6 +12,7 @@ __all__ = [
     "definition_index",
     "expand_tokens",
     "grounded_terms",
+    "relation_phrases",
     "schema_forms",
     "spells",
     "stem",
@@ -181,6 +182,12 @@ def grounded_terms(
     stored = {normalize_rel_type(canonical_relation_type(t, schema)) for t in rels}
     held["relation"].update(r.type for r in schema.relations if normalize_rel_type(r.type) in stored)
     return held
+
+
+def relation_phrases(schema: Schema | None, split: Callable[[str], list[str]]) -> dict[str, list[str]]:
+    """Map each surface form of a relation synonym of more than one word to its words in order, stopwords kept."""
+    synonyms = _forms(s for r in (schema.relations if schema is not None else ()) for s in r.synonyms)
+    return {form: words for form in synonyms if len(words := split(form)) > 1}
 
 
 def spells(form: str, stems: set[str], tokenize: Tokenize) -> bool:

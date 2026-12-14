@@ -288,13 +288,13 @@ class Code:
                 )
             else:
                 models.append(model)
-                notices.extend(model.notices)
         configs = await asyncio.to_thread(_configs, real)
         project = ProjectModel(roots=real, names=prefixes, files=models, configs=configs)
         assign_ids(project)
         edges: dict[str, list[ResolvedEdge]] = {}
         for edge in await asyncio.to_thread(resolve, project):
             edges.setdefault(edge.source_id, []).append(edge)
+        notices.extend(notice for model in models for notice in model.notices)
         facts = [(model, file_facts(model, edges.get(model.source.source_id, []))) for model in models]
         for kind, bound in (("entities", bounds.entities), ("relations", bounds.relations)):
             if sum(len(f[kind]) for _, f in facts) > bound:

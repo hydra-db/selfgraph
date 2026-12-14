@@ -72,6 +72,18 @@ def latest(timestamps: Iterable[datetime | None]) -> datetime:
     return max((aware(t) for t in timestamps if t is not None), key=epoch_ms)
 
 
+def fresh_relevance(item: Entity | Relation) -> float | None:
+    """The stored relevance of an entity or relation version, or None when it was written after decay scored it.
+
+    @param item (Entity | Relation): the entity or relation version.
+    @return (float | None): the relevance, or None when unscored or stale.
+    """
+    written = item.updated_at if isinstance(item, Entity) else item.created_at
+    if item.relevance_at is None or epoch_ms(written) > epoch_ms(item.relevance_at):
+        return None
+    return item.relevance
+
+
 def relevance_score(timestamps: Iterable[datetime | None], now: datetime, half_life_days: float, signal: int) -> float:
     """Score how relevant a memory is from its recency and how often it was seen.
 
@@ -162,7 +174,7 @@ async def write_entity_relevance(runner: Any, ns: str, scores: dict[str, float],
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, props in (await _ops._nodes_by_id(runner, ns, L_ENTITY, list(scores))).items():
         e = decode_entity(props)
-        fields = e.model_dump(exclude={"relevance", "relevance_at", "warnings"})
+        fields = e.model_dump(exclude={"relevance", "relevance_at", "warnings", "outcome"})
         encoded = encode_entity_props(ns=ns, **fields, relevance=scores[eid], relevance_at=at) | _ops.property_history(
             props
         )
@@ -722,12 +734,15 @@ async def retype_entity(
         subject = EntityInput.model_construct(id=nid, type=new, name=entity.name, properties=entity.properties)
         await schema_check(runner, Extraction(entities=[subject]))
     moved = await _retype(runner, ns, [entity], entity.type, new, True)
-    return RetypeResult(
+    result = RetypeResult(
         entity=await _ops.get_entity(runner, ns, nid),
         old_id=eid,
         old_type=entity.type,
         **moved.model_dump(include={"relations", "preferences", "decisions"}),
     )
+    changed = (result.entity.id, result.entity.type) != (eid, entity.type)
+    result.entity.outcome = "updated" if changed else "unchanged"
+    return result
 
 
 async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: str, apply: bool) -> RenameTypeResult:
@@ -799,7 +814,9 @@ async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: s
     rows = [
         (
             swap(e.id),
-            encode_entity_props(ns=ns, **{**e.model_dump(exclude={"warnings"}), "id": swap(e.id), "type": new})
+            encode_entity_props(
+                ns=ns, **{**e.model_dump(exclude={"warnings", "outcome"}), "id": swap(e.id), "type": new}
+            )
             | _ops.property_history(stored.get(e.id)),
         )
         for e in entities
@@ -934,6 +951,8 @@ async def rename_relation_type(runner: Any, ns: str, old: str, new: str, apply: 
     @return (RenameTypeResult): what moves, and the new ids already stored; raises ConflictError on apply when any is.
     """
     rtype = normalize_rel_type(old)
+    if rtype == new:
+        return RenameTypeResult(dry_run=not apply, old=rtype, new=new)
     fetch = partial(runner.match_edges, ns, from_label=L_ENTITY, to_label=L_ENTITY, type=rtype)
     edges = await _ops._paged(fetch, page=_ops._BATCH)
     await _ops._lock_nodes(runner, ns, L_ENTITY, sorted({e["from_id"] for e in edges}) if apply else [])
@@ -1171,7 +1190,7 @@ async def migrate_attributes(
         )
         befores.append(EntityInput.model_construct(id=entity.id, type=entity.type, name=entity.name, properties=props))
         if apply:
-            fields = entity.model_dump(exclude={"warnings"})
+            fields = entity.model_dump(exclude={"warnings", "outcome"})
             fields["properties"] = properties
             fields["updated_at"] = _ops.now()
             encoded = encode_entity_props(ns=ns, **fields) | _ops.property_history(

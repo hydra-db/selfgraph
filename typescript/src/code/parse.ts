@@ -466,6 +466,23 @@ function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, 
 }
 
 /**
+ * Whether a declaration carries a decorator that marks it a stub, such as Python's @overload.
+ *
+ * @param t (LanguageSpec): the language tables.
+ * @param node (Node): the declaration node.
+ * @param text (Text): the file text.
+ * @return (boolean): true when one of its decorators names a stub marker.
+ */
+function isStub(t: LanguageSpec, node: Node, text: Text): boolean {
+  const spec = t.stubs;
+  if (spec === undefined || node.parent === null) return false;
+  return node.parent.children.some((child) => {
+    const expr = child?.type === spec.decorator ? child.namedChildren[0] : null;
+    return expr !== null && expr !== undefined && spec.names.includes(text.node(expr).split(".").pop()!);
+  });
+}
+
+/**
  * The callee expression of a call node as written, or "" when the node is not a call to report.
  *
  * @param spec (CallSpec | null): the call table entry, null for the general rule.
@@ -1392,6 +1409,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
             span: text.span(node, last),
             signature: head(body.split("\n", 1)[0]!.replace(TRAILING_WS, ""), LIMITS.signature),
             excerpt: head(body, LIMITS.declaration),
+            stub: isStub(t, node, text),
             id: "",
           });
           if (kind === "class") {

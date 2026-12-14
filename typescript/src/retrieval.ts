@@ -5,7 +5,7 @@ import { locate, readChanges } from "./code/changes.js";
 import { readAtCommit } from "./code/git.js";
 import { constructs } from "./code/languages.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
-import { NotFoundError, ValidationError } from "./errors.js";
+import { ValidationError } from "./errors.js";
 import { canonicalEntityId, contentHash, embeddingKey, normalizeText, profileId, wordRuns } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
 import { loads } from "./internal/json.js";
@@ -51,7 +51,7 @@ import * as ops from "./ops.js";
 import type { Embedder, GraphPrimitives, Props } from "./protocols.js";
 import { canonicalEntityType, type ParsedSchema, relationTypeForms } from "./schema.js";
 import { decodeEntity } from "./serde.js";
-import { definitionIndex, expandTokens, groundedTerms, schemaForms, spells, stem } from "./terms.js";
+import { definitionIndex, expandTokens, groundedTerms, relationPhrases, schemaForms, spells, stem } from "./terms.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
 import { checkOptions, keysOf, requireBool, requireInt, requireList, typeName } from "./validate.js";
 
@@ -178,7 +178,7 @@ export function fold(text: string): string {
  * @param text (string): the text to fold.
  * @return (string): the NFC-normalized, casefolded text without accents on its Latin letters.
  */
-function plain(text: string): string {
+export function plain(text: string): string {
   return normalizeText(fold(text).normalize("NFD").replace(ACCENT, "$1"));
 }
 
@@ -258,6 +258,16 @@ export function nameTokens(text: string): Set<string> {
  */
 function stemSet(words: Iterable<string>): Set<string> {
   return new Set([...words].map(stem));
+}
+
+/**
+ * The content runs of a text that carry accents, as written but casefolded, for stores that match names as stored.
+ *
+ * @param text (string): the text to tokenize.
+ * @return (Set<string>): the distinct runs whose accent-free form differs.
+ */
+function accentedRuns(text: string): Set<string> {
+  return new Set(runs(fold(text)).filter((t) => plain(t) !== t));
 }
 
 /**
@@ -637,6 +647,7 @@ export function selectSeeds(entities: Entity[], queryTokens: Set<string>, k: num
  * @param valid (Preference[] | null): the preference versions valid at asOf.
  * @param keep (((e: Entity) => boolean) | null): score only the entities it accepts, or null for all.
  * @param index (Map | null): the graph's seed index cache by namespace, or null to stream every page.
+ * @param accented (Set<string>): the query's accented runs as written, also sent to seedCandidates.
  * @return (Array<[Entity, number]>): seed entities with their scores, best first.
  */
 async function scanSeeds(
@@ -649,6 +660,7 @@ async function scanSeeds(
   valid: Preference[] | null,
   keep: ((e: Entity) => boolean) | null = null,
   index: Map<string, readonly [string | null, SeedDoc[] | null]> | null = null,
+  accented: Set<string> = new Set(),
 ): Promise<Array<[Entity, number]>> {
   const entries = asOf !== null || index === null ? null : await seedIndex(store, ns, index);
   if (entries !== null) {
@@ -666,7 +678,7 @@ async function scanSeeds(
   let firstDocs: EntityDoc[] | null = null;
   let pagesRead = 0;
   let queryStems: Set<string> = new Set();
-  const terms = new Set([...queryTokens, ...exact]);
+  const terms = new Set([...queryTokens, ...exact, ...accented]);
   for await (const page of entityPages(store, ns, asOf, valid, keep, terms)) {
     let docs: EntityDoc[] | null;
     [stats, docs] = seedCorpus(page, queryTokens, stats, kept !== null);
@@ -930,7 +942,7 @@ async function embeddingSeeds(
   const model = typeof embedder.model === "string" ? embedder.model : null;
   const cacheKey = (eid: string): string => JSON.stringify([ns, eid]);
   let best: Array<[Entity, number]> = [];
-  const terms = new Set([...tokens(query), ...shortTokens(query)]);
+  const terms = new Set([...tokens(query), ...shortTokens(query), ...accentedRuns(query)]);
   for await (const page of entityPages(store, ns, asOf, valid, keep, terms)) {
     const texts = new Map(page.map((e) => [e.id, entityText(e)]));
     const keys = new Map(page.map((e) => [e.id, embeddingKey(model, texts.get(e.id)!)]));
@@ -1023,7 +1035,9 @@ async function seed(
     tier = "synonyms";
   }
   let scored =
-    found.size || exact.size ? await scanSeeds(store, ns, found, k, exact, asOf, valid, keep, graph.seedIndex) : [];
+    found.size || exact.size
+      ? await scanSeeds(store, ns, found, k, exact, asOf, valid, keep, graph.seedIndex, accentedRuns(query))
+      : [];
   if (seeds === "embeddings" && graph.tiers.embedder !== null) {
     scored = fuse([scored, await embeddingSeeds(graph, store, query, k, asOf, valid, keep)], k);
     tier = "embeddings";
@@ -1404,6 +1418,71 @@ async function collectDecisions(
 }
 
 /**
+ * List the entities visible at a point in time, reading the preferences only when one was stored later.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace to read.
+ * @param entities (Entity[]): the entities to judge.
+ * @param asOf (AsOf): the valid time, and the time the graph knew it by.
+ * @return (Set<string>): the ids of the visible entities.
+ */
+async function visibleIds(
+  store: GraphPrimitives,
+  ns: string,
+  entities: Entity[],
+  asOf: ops.AsOf,
+): Promise<Set<string>> {
+  const late = entities.some(
+    (e) => epochMicros(e.created_at) > epochMicros(asOf.valid) || !ops.knownBy(e.created_at, asOf.known),
+  );
+  return visibleAt(store, ns, entities, asOf, late ? await ops.preferencesAsOf(store, ns, asOf) : []);
+}
+
+/**
+ * Return an entity as it stood at a point in time, by the rules retrieve reads entities with.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace to read.
+ * @param entity (Entity): the entity as stored now.
+ * @param asOf (AsOf): the valid time, and the time the graph knew it by.
+ * @return (Entity | null): the entity with the properties it held then, or null when it was not visible then.
+ */
+export async function entityAt(
+  store: GraphPrimitives,
+  ns: string,
+  entity: Entity,
+  asOf: ops.AsOf,
+): Promise<Entity | null> {
+  if (!(await visibleIds(store, ns, [entity], asOf)).has(entity.id)) return null;
+  const [held] = await ops.entitiesAsOf(store, ns, [entity], asOf);
+  return held!;
+}
+
+/**
+ * Return a decision trace when retrieve would show it at a point in time.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace to read.
+ * @param trace (DecisionTrace): the trace.
+ * @param asOf (AsOf): the valid time, and the time the graph knew it by.
+ * @return (DecisionTrace | null): the trace, or null when it took effect later or names an entity not visible then.
+ */
+export async function decisionAt(
+  store: GraphPrimitives,
+  ns: string,
+  trace: DecisionTrace,
+  asOf: ops.AsOf,
+): Promise<DecisionTrace | null> {
+  if (epochMicros(ops.effectiveTime(trace)) > epochMicros(asOf.valid) || !ops.knownBy(trace.created_at, asOf.known)) {
+    return null;
+  }
+  const known = new Map<string, Entity>();
+  await load(store, ns, known, decisionRefs(trace));
+  const visible = await visibleIds(store, ns, [...known.values()], asOf);
+  return decisionRefs(trace).every((r) => visible.has(r)) ? trace : null;
+}
+
+/**
  * Report whether a source version can supply passages: it exists, took effect by asOf, and was not replaced by a newer version of its source by then. With asOf.known, a version or replacement written later does not count.
  *
  * @param version (Props | undefined): the stored source version, or undefined when it is gone.
@@ -1769,7 +1848,7 @@ async function assemble(
     id: string,
     text: string,
     labels: ContextLabel[] = [],
-  ): ContextRecord => ({ kind, id, text, labels, n: null });
+  ): ContextRecord => ({ kind, id, text, labels, n: null, source_id: null, source_version: null, source_ids: [] });
   let records = Array.from(passages, ([text, id]) => record("passage", id, text));
 
   const distOf = distanceIn(dist);
@@ -1830,6 +1909,50 @@ async function assemble(
 
   const prompt = lines.length || first === null ? lines.join("\n") : truncate(first, budgetTokens, countTokens);
   return [prompt, selected];
+}
+
+/**
+ * Set each record's sources: a passage's source and version, else the sources of its evidence quotable at asOf.
+ *
+ * @param store (GraphPrimitives): the graph to read.
+ * @param ns (string): the namespace to read.
+ * @param records (ContextRecord[]): the admitted records, updated in place.
+ * @param asOf (AsOf | null): the point in time read, or null for now.
+ * @return (Promise<void>): the records carry source_id, source_version, and source_ids.
+ */
+async function attachSources(
+  store: GraphPrimitives,
+  ns: string,
+  records: ContextRecord[],
+  asOf: ops.AsOf | null,
+): Promise<void> {
+  const facts = records.filter((r) => r.kind !== "passage").map((r) => r.id);
+  const rows = facts.length ? await ops.nodesWhere(store, ns, L_EVIDENCE, "target_id", facts) : [];
+  const versionOf = (id: string): string => id.slice(0, id.lastIndexOf(":chunk:"));
+  const chunked = records.filter((r) => r.kind === "passage").map((r) => versionOf(r.id));
+  const wanted = [...new Set([...chunked, ...rows.map((row) => row.source_version as string)])];
+  const versions = await ops.nodesById(store, ns, L_SOURCE_VERSION, wanted);
+  const sources = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const version = versions.get(row.source_version as string);
+    if (
+      (version === undefined || quotable(version, asOf)) &&
+      (asOf === null || ops.knownBy(fromIso(row.created_at), asOf.known))
+    ) {
+      const found = sources.get(row.target_id as string) ?? new Set<string>();
+      sources.set(row.target_id as string, found.add(row.source_id as string));
+    }
+  }
+  for (const record of records) {
+    if (record.kind === "passage") {
+      record.source_version = versionOf(record.id);
+      const version = versions.get(record.source_version);
+      record.source_ids = version ? [version.source_id as string] : [];
+    } else {
+      record.source_ids = [...(sources.get(record.id) ?? [])].sort(comparePy);
+    }
+    record.source_id = record.source_ids[0] ?? null;
+  }
 }
 
 /**
@@ -2027,11 +2150,9 @@ function firstNumber(numbered: unknown): number {
 async function idSeeds(store: GraphPrimitives, ns: string, entityIds: readonly string[]): Promise<[Entity, number][]> {
   const known = new Map<string, Entity>();
   await load(store, ns, known, entityIds);
-  return entityIds.map((eid) => {
-    const entity = known.get(eid);
-    if (entity === undefined) throw new NotFoundError("Entity", eid);
-    return [entity, 1];
-  });
+  const missing = entityIds.find((eid) => !known.has(eid));
+  if (missing !== undefined) throw await ops.missingEntity(store, ns, missing);
+  return entityIds.map((eid) => [known.get(eid) as Entity, 1]);
 }
 
 /**
@@ -2145,8 +2266,9 @@ async function run(
     seedIds,
     new Set(conflicts.flatMap((c) => c.relations)),
   );
+  await attachSources(store, ns, admitted, asOf);
   const [context, records] = fitContext(format, { subgraph, records: admitted }, prompt, budgetTokens, countTokens);
-  const evidence = records.flatMap(({ n, kind, id, text }) => (n === null ? [] : [{ n, kind, id, text }]));
+  const evidence = records.flatMap(({ labels: _, n, ...rest }) => (n === null ? [] : [{ n, ...rest }]));
 
   const reason = records.length
     ? null
@@ -2461,7 +2583,7 @@ function* steps(
  */
 async function endpoint(store: GraphPrimitives, ns: string, eid: string): Promise<Entity> {
   const entity = await ops.getEntity(store, ns, eid);
-  if (entity === null) throw new NotFoundError("Entity", eid);
+  if (entity === null) throw await ops.missingEntity(store, ns, eid);
   return entity;
 }
 
@@ -2992,6 +3114,82 @@ function questionTerms(question: string, names: Iterable<string>): string[] {
 }
 
 /**
+ * Split a question into terms by the names and aliases of some entities, placeholders left out, and term forms.
+ *
+ * @param question (string): the question.
+ * @param entities (Iterable<Entity>): the entities whose names a run may spell.
+ * @param forms (Record<string, Map<string, unknown>>): the schema term forms by kind.
+ * @return (string[]): the distinct terms, in question order.
+ */
+function graphTerms(
+  question: string,
+  entities: Iterable<Entity>,
+  forms: Record<string, Map<string, unknown>>,
+): string[] {
+  const names = [...entities].filter((e) => !e.placeholder).flatMap((e) => [e.name, ...e.aliases]);
+  return questionTerms(question, [...names, ...Object.values(forms).flatMap((named) => [...named.keys()])]);
+}
+
+/**
+ * Split a term into the words an entity name must cover, whether it must match a name exactly, and its folded text.
+ *
+ * @param term (string): the term.
+ * @param explicit (boolean): the caller gave the terms, so stopwords are dropped and a lone letter matches exactly.
+ * @return ([string[], boolean, string]): the words, the exact flag, and the folded term.
+ */
+function termParts(term: string, explicit: boolean): [string[], boolean, string] {
+  const folded = pyStrip(plain(term));
+  const runs = wordRuns(fold(term));
+  const words = runs.filter((t) => !explicit || !STOPWORDS.has(t)).map(plain);
+  return [words, explicit && (cpLen(folded) === 1 || (runs.length > 0 && !words.length)), folded];
+}
+
+/**
+ * Report whether an entity's name or an alias matches a term split by termParts.
+ *
+ * @param entity (Entity): the entity.
+ * @param words (string[]): the term's words.
+ * @param exact (boolean): match the folded name exactly instead of by its words.
+ * @param folded (string): the folded term.
+ * @return (boolean): true when a name matches.
+ */
+function namesMatch(entity: Entity, words: string[], exact: boolean, folded: string): boolean {
+  const names = [entity.name, ...entity.aliases];
+  if (exact) return names.some((n) => pyStrip(plain(n)) === folded);
+  return words.length > 0 && names.some((n) => covers(words, n, false));
+}
+
+/**
+ * The index keys an entity must all hold to match a term split by termParts; see answerKeys.
+ *
+ * @param words (string[]): the term's words.
+ * @param exact (boolean): the term matches a name exactly.
+ * @param folded (string): the folded term.
+ * @return (string[]): the keys, none when no entity can match.
+ */
+function termKeys(words: string[], exact: boolean, folded: string): string[] {
+  if (exact) return [`name:${folded}`];
+  return [...new Set(words.map((w) => `word:${stem(w)}`))].sort(comparePy);
+}
+
+/**
+ * The index keys of an entity's names, which find every entity a checkAnswerable term or phrase can match.
+ *
+ * @param names (Iterable<string>): the entity's name and aliases.
+ * @return (Set<string>): its folded names, the stems of their words, and their multi-word phrases.
+ */
+export function answerKeys(names: Iterable<string>): Set<string> {
+  const keys = new Set<string>();
+  for (const n of names) {
+    const phrase = termWords(n).map(stem);
+    keys.add(`name:${pyStrip(plain(n))}`);
+    for (const t of plainRuns(fold(n))) keys.add(`word:${stem(t)}`);
+    if (phrase.length > 1) keys.add(`phrase:${phrase.join(" ")}`);
+  }
+  return keys;
+}
+
+/**
  * Classify a folded word as a year, a month or weekday name, an ordinal, a short number, or none of them.
  *
  * @param word (string): the folded word.
@@ -3048,6 +3246,20 @@ function covers(words: string[], text: string, substring = true): boolean {
   const folded = plain(text);
   const stems = new Set(plainRuns(fold(text)).map(stem));
   return words.every((t) => stems.has(stem(t)) || (substring && grepScore(new Set([t]), folded) > 0));
+}
+
+/** Split text into its accent-free words in order, each without a plain plural ending, stopwords kept. */
+function phrase(text: string): string[] {
+  return wordRuns(fold(text).replace(CLITIC, "")).map((w) => stem(plain(w)));
+}
+
+/** Report whether a form is no multi-word synonym, or one of the word lists holds all its words side by side. */
+function says(form: string, phrases: ReadonlyMap<string, string[]>, said: readonly string[][]): boolean {
+  const words = phrases.get(form);
+  if (words === undefined) return true;
+  return said.some((heard) =>
+    heard.some((_, i) => i + words.length <= heard.length && words.every((w, j) => heard[i + j] === w)),
+  );
 }
 
 /**
@@ -3116,6 +3328,7 @@ function reaches(
  * @param schema (ParsedSchema | null): its entity types, definitions, and relation types match too.
  * @param depth (number): the most hops between matched entities.
  * @param passages (Map<string, string>): quotable passage texts and their chunk ids; a term no graph record covers is covered when one passage holds all its words, and the terms so covered connect when one passage covers them all.
+ * @param types ([Iterable<string>, Iterable<string>] | null): every stored entity type, placeholders left out, and every current relation type, or null to take them from given and relations; given them, given need only hold every entity a term can match, and relations every one within depth - 1 hops of those.
  * @return (AnswerabilityReport): the coverage of each term, the connectivity, and the verdict.
  */
 export function answerability(
@@ -3127,51 +3340,35 @@ export function answerability(
   schema: ParsedSchema | null,
   depth: number,
   passages: Map<string, string> = new Map(),
+  types: [Iterable<string>, Iterable<string>] | null = null,
 ): AnswerabilityReport {
   const entities = given.filter((e) => !e.placeholder);
   const definitions = definitionIndex(schema);
   const found = schemaForms(schema, definitions);
+  const phrases = relationPhrases(schema, phrase);
+  const spoken = phrase(question);
   const explicit = terms !== null;
-  const asked =
-    terms ??
-    questionTerms(question, [
-      ...entities.flatMap((e) => [e.name, ...e.aliases]),
-      ...Object.values(found).flatMap((named) => [...named.keys()]),
-    ]);
+  const asked = terms ?? graphTerms(question, entities, found);
   const dates = explicit ? new Set<string>() : dateWords(question);
-  const held = groundedTerms(
-    schema,
-    entities.map((e) => e.type),
-    relations.map((r) => r.type),
-  );
-  const typeNames = new Set([...entities.map((e) => e.type), ...(schema?.entities ?? []).map((e) => e.name)]);
+  const entityTypes = new Set(types?.[0] ?? entities.map((e) => e.type));
+  const relationTypes = new Set(types?.[1] ?? relations.map((r) => r.type));
+  const held = groundedTerms(schema, entityTypes, relationTypes);
+  const typeNames = new Set([...entityTypes, ...(schema?.entities ?? []).map((e) => e.name)]);
   const isHeld = (kind: TermCoverage["status"], term: string): boolean =>
     !(kind in held) || held[kind as keyof typeof held].has(term);
   const own = (names: Iterable<string>) =>
     new Map<string, Array<readonly [string, boolean]>>([...names].map((n) => [n, [[n, false] as const]]));
   const kinds: Array<[TermCoverage["status"], Map<string, Array<readonly [string, boolean]>>]> = [
-    ["type", new Map([...own(entities.map((e) => e.type)), ...found.type])],
+    ["type", new Map([...own(entityTypes), ...found.type])],
     ["definition", found.definition],
-    ["relation", new Map([...own(relations.map((r) => r.type)), ...found.relation])],
+    ["relation", new Map([...own(relationTypes), ...found.relation])],
     ["property", own(keys)],
   ];
   const matches = new Map<string, readonly [string[], boolean, string[]]>();
   const linked = new Map<string, Set<string>>();
   for (const term of asked) {
-    const folded = pyStrip(plain(term));
-    const runs = wordRuns(fold(term));
-    const words = runs.filter((t) => !explicit || !STOPWORDS.has(t)).map(plain);
-    const exact = explicit && (cpLen(folded) === 1 || (runs.length > 0 && !words.length));
-    let matched: string[];
-    if (exact) {
-      matched = entities
-        .filter((e) => [e.name, ...e.aliases].some((n) => pyStrip(plain(n)) === folded))
-        .map((e) => e.id);
-    } else {
-      matched = words.length
-        ? entities.filter((e) => [e.name, ...e.aliases].some((n) => covers(words, n, false))).map((e) => e.id)
-        : [];
-    }
+    const [words, exact, folded] = termParts(term, explicit);
+    const matched = entities.filter((e) => namesMatch(e, words, exact, folded)).map((e) => e.id);
     matches.set(term, [words, exact, matched]);
     if (matched.length) linked.set(term, new Set(matched));
   }
@@ -3208,11 +3405,12 @@ export function answerability(
       let declared: Array<readonly [string, boolean]> = [];
       const stems = stemSet([...tokens(question), ...tokens(term)]);
       const need = stemSet(words);
+      const heard = [spoken, phrase(term)];
       const names = (kind: TermCoverage["status"], form: string): boolean =>
         kind === "passage"
           ? [...need].every((s) => said.get(form)!.has(s))
           : kind !== "type" || typeNames.has(form)
-            ? covers(words, form)
+            ? covers(words, form) && (kind !== "relation" || says(form, phrases, heard))
             : covers(words, form, false) && spells(form, stems, tokens);
       for (const [kind, named] of kinds) {
         const covered = words.length ? [...named.keys()].filter((form) => names(kind, form)) : [];
@@ -3263,7 +3461,69 @@ export function answerability(
 }
 
 /**
- * Read the namespace and judge whether it holds what a question asks about; see answerability. A store with a seedCandidates read is judged, when asOf is null, over the entities the question names and those within depth hops of them, and the report has truncated set to true. A term no graph record covers is then looked for in the quotable source passages, as retrieve quotes them.
+ * Read only what answerability needs from a store with an answerKeys index, for the same report as a full scan.
+ *
+ * @param graph (GraphAccess): the graph, for its schema.
+ * @param store (GraphPrimitives): the graph reader, with answerCandidates and answerVocabulary.
+ * @param ns (string): the namespace.
+ * @param question (string): the question.
+ * @param terms (string[] | null): the terms to check, or null to take them from the question.
+ * @param depth (number): the most hops between matched entities.
+ * @return ([Entity[], Relation[], [Set<string>, Set<string>], string[]]): the entities a term can match, the current relations within depth - 1 hops of the matched ones, the stored entity and relation types, and the property keys.
+ */
+async function answerReads(
+  graph: GraphAccess,
+  store: GraphPrimitives,
+  ns: string,
+  question: string,
+  terms: string[] | null,
+  depth: number,
+): Promise<[Entity[], Relation[], [Set<string>, Set<string>], string[]]> {
+  const found = new Map<string, Entity>();
+  const fetch = async (keys: string[], every: boolean): Promise<void> => {
+    for (const e of (await store.answerCandidates!(ns, keys, every)).map(decodeEntity)) found.set(e.id, e);
+  };
+  const explicit = terms !== null;
+  let asked = terms;
+  if (asked === null) {
+    const stems = termWords(question)
+      .filter((w) => !FILLER.has(w))
+      .map(stem);
+    const runs = new Set<string>();
+    for (let i = 0; i < stems.length; i++) {
+      for (let j = i + 2; j <= stems.length; j++) runs.add(`phrase:${stems.slice(i, j).join(" ")}`);
+    }
+    await fetch([...runs].sort(comparePy), false);
+    asked = graphTerms(question, found.values(), schemaForms(graph.schema));
+  }
+  const parts = asked.map((t) => termParts(t, explicit));
+  for (const keys of new Set(parts.map((part) => termKeys(...part).join("\n")))) {
+    if (keys) await fetch(keys.split("\n"), true);
+  }
+  const entities = [...found.keys()].sort(comparePy).map((eid) => found.get(eid)!);
+  const matched = entities.filter((e) => !e.placeholder && parts.some((part) => namesMatch(e, ...part)));
+  let level = [...new Set(matched.map((e) => e.id))].sort(comparePy);
+  const seen = new Set(level);
+  const walked = new Map<string, Relation>();
+  for (let hop = 0; hop < depth; hop++) {
+    const next = new Set<string>();
+    for (const rels of (await neighbors(store, ns, level)).values()) {
+      for (const r of rels) {
+        walked.set(r.id, r);
+        for (const eid of [r.from_entity, r.to_entity]) if (!seen.has(eid)) next.add(eid);
+      }
+    }
+    level = [...next].sort(comparePy);
+    for (const eid of level) seen.add(eid);
+  }
+  const vocabulary = await store.answerVocabulary!(ns);
+  const types = new Set(vocabulary.types.filter(([, placeholder]) => !placeholder).map(([type]) => type));
+  const relations = [...walked.keys()].sort(comparePy).map((rid) => walked.get(rid)!);
+  return [entities, relations, [types, new Set(vocabulary.relation_types)], vocabulary.keys];
+}
+
+/**
+ * Read the namespace and judge whether it holds what a question asks about; see answerability. A store with a seedCandidates read is judged, when asOf is null, over the entities the question names and those within depth hops of them, and the report has truncated set to true. A store with an answerCandidates read is judged, when asOf is null, from what answerReads reads, for the same report as a full read. A term no graph record covers is then looked for in the quotable source passages, as retrieve quotes them.
  *
  * @param graph (GraphAccess): the graph, for its schema.
  * @param store (GraphPrimitives): the graph reader.
@@ -3285,8 +3545,11 @@ export async function checkAnswerable(
 ): Promise<AnswerabilityReport> {
   const asked = ops.explicit(asOf);
   const seeded = asked === null && store.seedCandidates !== undefined;
+  const indexed = asOf === null && !seeded && store.answerCandidates != null;
   let entities: Entity[];
   let relations: Relation[] = [];
+  let keys: string[] = [];
+  let types: [Set<string>, Set<string>] | null = null;
   if (seeded) {
     const [found] = await seed(graph, store, ns, [question, ...(terms ?? [])].join(" "), MAX_POOL, "bm25", null, null);
     const seedIds = found.map(([e]) => e.id);
@@ -3295,24 +3558,26 @@ export async function checkAnswerable(
     const known = new Map(found.map(([e]) => [e.id, e]));
     await load(store, ns, known, dist.keys());
     entities = [...dist.keys()].flatMap((eid) => known.get(eid) ?? []);
+  } else if (indexed) {
+    [entities, relations, types, keys] = await answerReads(graph, store, ns, question, terms, depth);
   } else {
     entities = await scanEntities(store, ns);
   }
   const preferences = await ops.preferencesAsOf(store, ns, asOf);
   if (asked === null) {
-    if (!seeded) relations = await scanRelations(store, ns, asOf);
+    if (!seeded && !indexed) relations = await scanRelations(store, ns, asOf);
   } else {
     relations = await ops.relationsAsOf(store, ns, asked, {});
     const visible = await visibleAt(store, ns, entities, asked, preferences);
     entities = entities.filter((e) => visible.has(e.id));
   }
-  const keys = [...entities, ...relations].flatMap((item) => Object.keys(item.properties));
-  keys.push(...preferences.map((p) => p.key));
-  let report = answerability(question, terms, entities, relations, keys, graph.schema, depth);
+  if (!indexed) keys = [...entities, ...relations].flatMap((item) => Object.keys(item.properties));
+  keys = [...keys, ...preferences.map((p) => p.key)];
+  let report = answerability(question, terms, entities, relations, keys, graph.schema, depth, new Map(), types);
   if (report.missing.length) {
     const hits = await passageHits(store, ns, tokens(report.missing.join(" ")), Number.MAX_SAFE_INTEGER, asOf);
     const passages = new Map(hits.map((h) => [quoted(h.passage!.section, h.passage!.text), h.id]));
-    report = answerability(question, terms, entities, relations, keys, graph.schema, depth, passages);
+    report = answerability(question, terms, entities, relations, keys, graph.schema, depth, passages, types);
   }
   if (seeded) report.truncated = true;
   return report;

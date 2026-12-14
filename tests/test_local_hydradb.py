@@ -115,6 +115,22 @@ def test_readiness_reports_a_missing_local_node_with_the_command_that_starts_it(
     run(starting.close())
 
 
+def test_a_node_that_does_not_open_leaves_the_project_unmarked_so_its_sqlite_file_still_opens(project):
+    from selfgraph import SQLiteStore
+
+    graph = build_graph(GraphSettings())
+    assert not run(graph.readiness()).reachable
+    with pytest.raises(StoreError) as raised:
+        run(graph.initialize())
+    run(graph.close())
+    assert raised.value.code == "store_not_started"
+    assert not os.path.exists(os.path.join(runtime._default_store_path("hydradb"), "migrated"))
+    sqlite = SQLiteStore(runtime._default_store_path("sqlite"))
+    run(sqlite.initialize())
+    run(sqlite.close())
+    assert runtime.resolved_kind(GraphSettings()) == "sqlite"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake graph-node is a shebang script")
 def test_a_missing_local_node_starts_with_graph_node_from_path_only_when_asked(project):
     fake = project / "graph-node"
@@ -554,3 +570,22 @@ def test_the_rejected_token_error_names_the_node_selfgraph_started(project, monk
     stop.set()
     server.close()
     run(store.close())
+
+
+def test_a_missing_node_drops_the_write_leases_a_killed_node_left_and_keeps_its_data(project):
+    folder = runtime._default_store_path("hydradb")
+    node_token(folder)
+    graph = os.path.join(folder, "store", "graph", "data", "namespaces", "default", "graphs", "default")
+    lease, data = os.path.join(graph, "_writer_leases", "v2", "cell-0"), os.path.join(graph, "cell-0", "wal", "1.sst")
+    for path in (lease, data):
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as out:
+            out.write("graph-node-0\nactive\n")
+    server = socket.create_server(("127.0.0.1", 0))
+    threading.Thread(target=lambda: server.accept()[0].sendall(bytes(4)), daemon=True).start()
+    ensure_node(folder, server.getsockname()[1])
+    server.close()
+    assert os.path.exists(lease)
+    with pytest.raises(StoreError):
+        ensure_node(folder, node_port(folder))
+    assert (os.path.exists(lease), os.path.exists(data)) == (False, True)

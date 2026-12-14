@@ -17,7 +17,7 @@ To use the MCP server as your memory (when to recall, what to save), read `refer
 ## Setup
 
 The default store is a local HydraDB node per project; `--start-local` starts it with `graph-node` or Docker, and `--store sqlite` picks embedded SQLite.
-Install `selfgraph[kuzu]` and pass `--store kuzu` for embedded Kuzu, and `selfgraph[llm]` for extraction.
+SQLite needs no extra. Install `selfgraph[llm]` for extraction.
 Configure the store and namespace before writing. `selfgraph init` checks the connection.
 `selfgraph install` adds the MCP server and this directory to a supported agent config.
 Use `selfgraph readiness` to check reachability and graph contents. The helper
@@ -42,11 +42,11 @@ with `graph.check_citations(answer, result)`. Missing evidence means the graph c
 
 ```python
 import asyncio
-from selfgraph import KuzuStore, SelfGraph
+from selfgraph import SelfGraph, SQLiteStore
 
 
 async def main():
-    async with SelfGraph(KuzuStore("notes.kuzu", buffer_pool_size=128 << 20), extraction="regex") as graph:
+    async with SelfGraph(SQLiteStore("notes.sqlite"), extraction="regex") as graph:
         await graph.insert.text("Ann works at Acme.", source_id="note")
         result = await graph.retrieve("Ann")
         print(result.context)

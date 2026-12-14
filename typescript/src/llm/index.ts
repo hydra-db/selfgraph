@@ -554,6 +554,13 @@ export function resolveLlm(llm: LLMArg): LLMClient | null {
   );
 }
 
+/** Read an llm argument as settings. @param llm (LLMArg) The argument. @return (LLMConfig | null) Its settings, or null for a client, model object or no LLM. */
+export function llmConfig(llm: LLMArg): LLMConfig | null {
+  if (typeof llm === "string") return modelShorthand(llm);
+  if (llm == null || typeof llm !== "object" || isLlmClient(llm) || isLanguageModel(llm)) return null;
+  return "provider" in llm || "model" in llm ? (llm as LLMConfig) : null;
+}
+
 /** List LLM dependencies. @param config (LLMConfig): settings. @return (string[]): packages to install. */
 export function llmPackages(config: LLMConfig): string[] {
   return ["ai", providerEntry(checkLlmConfig(config))[0]];

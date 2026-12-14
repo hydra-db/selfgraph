@@ -169,44 +169,55 @@ export const KUZU_SPEC = STORE_SPECS.find((s) => s.name === "kuzu")!;
 export const specLabel = (spec: StoreSpec): string => spec.label ?? spec.name;
 
 /**
- * The store specs selected by SELFGRAPH_TEST_STORES (comma-separated), or all of them.
+ * The store specs selected by SELFGRAPH_TEST_STORES (comma-separated), or all of them; an unknown name throws.
  *
  * @return (StoreSpec[]): the selected specs.
  */
 export function selectedStores(): StoreSpec[] {
-  const wanted = process.env.SELFGRAPH_TEST_STORES?.split(",").map((s) => s.trim());
-  return wanted ? STORE_SPECS.filter((s) => wanted.includes(specLabel(s))) : STORE_SPECS;
+  const raw = process.env.SELFGRAPH_TEST_STORES;
+  if (!raw) return STORE_SPECS;
+  const known = STORE_SPECS.map(specLabel);
+  const wanted = raw.split(",").map((s) => s.trim().toLowerCase());
+  const unknown = wanted.find((name) => !known.includes(name));
+  if (unknown !== undefined) throw new Error(`unknown test store '${unknown}'; use one of: ${known.join(", ")}`);
+  return STORE_SPECS.filter((s) => wanted.includes(specLabel(s)));
 }
 
+const ABSENT_BACKEND: string[] = ["store_unreachable", "missing_package"];
+
 /**
- * Report whether a store answers a trivial query, so suites for absent backends are skipped.
+ * Report whether a store answers a trivial query; only an absent backend reports false, unless the store is required.
  *
  * @param spec (StoreSpec): the store spec.
+ * @param required (boolean): rethrow every failure, so a store asked for by name never turns into a skip.
  * @return (boolean): true when reachable.
  */
-export async function reachable(spec: StoreSpec): Promise<boolean> {
-  const store = spec.make();
+export async function reachable(spec: StoreSpec, required = false): Promise<boolean> {
+  let store: GraphStore | undefined;
   try {
+    store = spec.make();
     await store.initialize();
     await store.matchNodes("__probe__", "Entity", { limit: 1 });
     return true;
-  } catch {
-    return false;
+  } catch (exc) {
+    if (!required && exc instanceof SelfGraphError && ABSENT_BACKEND.includes(exc.code)) return false;
+    throw exc;
   } finally {
-    await store.close?.().catch(() => undefined);
+    await store?.close?.().catch(() => undefined);
   }
 }
 
 /**
- * Register one describe block per selected store, skipped when the store is unreachable.
+ * Register one describe block per selected store, skipped when an unselected store's backend is absent.
  *
  * @param title (string): the describe title prefix.
  * @param suite ((spec: StoreSpec) => void): the suite body.
  * @return (Promise<void>): resolves once every block is registered.
  */
 export async function forEachStore(title: string, suite: (spec: StoreSpec) => void): Promise<void> {
+  const required = Boolean(process.env.SELFGRAPH_TEST_STORES);
   for (const spec of selectedStores()) {
-    const run = (await reachable(spec)) ? describe : describe.skip;
+    const run = (await reachable(spec, required)) ? describe : describe.skip;
     run(`${title}: ${specLabel(spec)}`, () => suite(spec));
   }
 }
@@ -267,6 +278,17 @@ export function uniqueNs(prefix: string): string {
 }
 
 /**
+ * Clear the outcome a write gives each record, so it compares equal to the same record read back.
+ *
+ * @param value (T): a record or a list of records.
+ * @return (T): the same with outcome null.
+ */
+export function asRead<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(asRead) as T;
+  return { ...value, outcome: null };
+}
+
+/**
  * Build a stored entity with empty optional fields, for resolver tests that need no backend.
  *
  * @param fields (Pick<Entity, "id" | "type" | "name"> & Partial<Entity>): the fields to set.
@@ -276,6 +298,7 @@ export function storedEntity(fields: Pick<Entity, "id" | "type" | "name"> & Part
   const at = new Date("2024-01-01T00:00:00Z");
   return {
     warnings: [],
+    outcome: null,
     aliases: [],
     external_ids: {},
     properties: {},

@@ -9,7 +9,17 @@ from typing_extensions import Unpack
 from .. import _ops
 from ..errors import NotFoundError
 from ..ids import _canonical_id, preference_key
-from ..models import DeleteResult, InsertWarning, JsonValue, Page, Preference, Stance, _NoOptions, check_options
+from ..models import (
+    CorrectedPreference,
+    DeleteResult,
+    InsertWarning,
+    JsonValue,
+    Page,
+    Preference,
+    Stance,
+    _NoOptions,
+    check_options,
+)
 from ..schema import log_schema_warnings
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
@@ -68,15 +78,25 @@ class Preferences(Resource):
         log_schema_warnings(found)
         return pref
 
-    async def get(self, id: str, **options: Unpack[_NoOptions]) -> Preference | None:
-        """Look up the current version of a preference by its id.
+    async def get(
+        self,
+        id: str,
+        *,
+        as_of: date | str | None = None,
+        known_at: date | str | None = None,
+        **options: Unpack[_NoOptions],
+    ) -> Preference | None:
+        """Look up the current version of a preference by its id, or the version valid at a point in time.
 
         @param id (str): the preference id.
-        @return (Preference | None): the current version, or None when there is none.
+        @param as_of (date | str | None): fetch the version valid at this time, as retrieve reads it, or None for now.
+        @param known_at (date | str | None): read only what the graph held at this time; alone, it also sets as_of.
+        @return (Preference | None): the version, or None when there is none.
         """
-        check_options("preferences.get", options, [])
+        check_options("preferences.get", options, ["as_of", "known_at"])
         _ops._validate_own_id("preference", id)
-        return await _ops.get_preference(await self._c._reader(), self._c.namespace, id, await self._c._read_at())
+        at = await self._c._read_at(as_of, known_at)
+        return await _ops.get_preference(await self._c._reader(), self._c.namespace, id, at)
 
     async def list(
         self,
@@ -183,6 +203,25 @@ class Preferences(Resource):
             event_time=event_time,
             clear=clear,
         )
+
+    async def correct(
+        self, id: str, *, event_time: date | str, revision: int | None = None, **options: Unpack[_NoOptions]
+    ) -> CorrectedPreference:
+        """Correct when a revision of a preference took effect, in place, instead of adding a later version.
+
+        Moving the current revision also moves the retirement of the opposite stance it retired, or brings that one
+        back as current when it now took effect later. A read with known_at before the correction still sees the old
+        time. See relations.correct.
+
+        @param id (str): the preference id.
+        @param event_time (date | str): when the revision really took effect.
+        @param revision (int | None): the revision to correct, or None for the current one.
+        @return (CorrectedPreference): the corrected revision, and the ids of the preferences whose validity changed;
+            raises ValidationError for a retired preference or an unknown revision.
+        """
+        check_options("preferences.correct", options, ["event_time", "revision"])
+        _ops._validate_own_id("preference", id)
+        return await self._c._write(_ops.correct_preference, id, event_time, revision)
 
     async def delete(self, id: str, **options: Unpack[_NoOptions]) -> DeleteResult:
         """Delete a preference and every version of it.

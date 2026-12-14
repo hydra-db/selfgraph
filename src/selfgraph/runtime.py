@@ -84,6 +84,7 @@ from .models import (
     LLMConfig,
     PruneResult,
     Relation,
+    SnapshotRow,
     SyncResult,
     as_input,
     check_options,
@@ -200,7 +201,7 @@ class GraphSettings:
 
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
-_ENV_KEYS = (*SETTING_KEYS, "mcp_token", "maintenance_every", "maintenance_prune")
+_ENV_KEYS = (*SETTING_KEYS, "mcp_token", "mcp_allowed_hosts", "maintenance_every", "maintenance_prune", "output")
 _KEY_SETTINGS = ("llm_api_key", "llm_api_key_env")
 
 
@@ -395,14 +396,25 @@ async def _cypher_notes(graph: SelfGraph, query: str) -> list[str]:
     edge = getattr(graph.store, "relation_edge", None)
     advice = f"match [r:{edge}] and filter on r.etype"
     physical = {*LABELS, *EDGE_TYPES, *PREFERENCE_EDGE_TYPES, *getattr(graph.store, "query_labels", ())}
+    type_match = getattr(graph.store, "type_match", None) or ""
+    type_label = getattr(graph.store, "type_label", None)
+    entity_types = sorted({e.type for e in entities})
+    unlabeled = {
+        t for t in entity_types if type_match and t not in physical and not (type_label and type_label.fullmatch(t))
+    }
     notes = []
     for kind, used, stored in (
-        ("label", labels, sorted({e.type for e in entities})),
+        ("label", labels, entity_types),
         ("relationship type", types, sorted({r.type for r in relations})),
     ):
         listed = ", ".join(stored[:_LISTED_NAMES]) or "none"
         for name in used:
             on_edge = kind != "label" and edge and name != edge
+            if kind == "label" and name in unlabeled:
+                notes.append(
+                    f"label {name!r} is an entity type, not a label in this store; {type_match.replace('{}', name)}"
+                )
+                continue
             if name in physical or name in stored:
                 if on_edge:
                     notes.append(f"{kind} {name!r} is not an edge type in this store; {advice} = {name!r}")
@@ -426,7 +438,8 @@ async def checked_cypher(graph: SelfGraph, query: str, params: Mapping[str, Any]
     A note names each label or relationship type the namespace never stored (internal ones and the store's own
     physical names count as stored) and each name literal no entity has exactly while one differs only by letter
     case or spacing. On a store that keeps every relation under one edge type, such as HydraDB, a note also says to
-    match that type and filter on r.etype. Notes go in the result's warnings, or are appended to the StoreError of a
+    match that type and filter on r.etype, and on a store that keeps an entity type out of labels, such as Kuzu, a
+    note says how to match that type. Notes go in the result's warnings, or are appended to the StoreError of a
     failed query. The checks read every entity and relation, so they run only then.
 
     @param graph (SelfGraph): the open graph.
@@ -818,7 +831,17 @@ def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
     _require_store_file(folder, read_only)
     local = LocalHydraDBStore(folder, database=settings.database, start=_switch(settings.start_local, "start_local"))
     if not settings.store and not read_only:
-        Path(folder, "migrated").touch()
+        opened = local.initialize
+
+        async def initialize() -> None:
+            """Open the node, then mark the project migrated so the default stays on it.
+
+            @return (None): nothing; a node that does not open leaves the project unmarked.
+            """
+            await opened()
+            Path(folder, "migrated").touch()
+
+        local.initialize = initialize
     return local
 
 
@@ -849,11 +872,20 @@ def _is_sqlite(path: str) -> bool:
         raise
 
 
-_Reading = tuple[list[str], list[str], Callable[[str], Awaitable[list[dict[str, Any]]]]]
+_Reading = tuple[list[str], list[str], Callable[[str], Awaitable[list[SnapshotRow] | list[dict[str, Any]]]]]
 _DUMP = (
     "import sys; sys.path = [p for p in sys.path if p]; from selfgraph.runtime import dump_graph; "
     "dump_graph(sys.argv[1])"
 )
+
+
+async def _in_namespace(store: GraphStore, ns: str, call: Callable[..., Awaitable[Any]], *args: Any) -> Any:
+    """Run one SelfGraph method on a namespace of a store through a graph closed after it, leaving the store open."""
+    graph = SelfGraph(store=store, namespace=ns)
+    try:
+        return await call(graph, *args)
+    finally:
+        await graph.close()
 
 
 @asynccontextmanager
@@ -867,7 +899,7 @@ async def _read_store(source: GraphStore) -> AsyncIterator[_Reading]:
         names = [info.namespace for info in await reader.namespaces()]
         runner: Any = source
         skipped = sorted(set(await runner.count_nodes_by_ns(L_TOMBSTONE)) - set(names))
-        yield names, skipped, lambda ns: SelfGraph(store=source, namespace=ns).export_snapshot()
+        yield names, skipped, lambda ns: _in_namespace(source, ns, SelfGraph.export_snapshot)
 
 
 def dump_graph(path: str) -> None:
@@ -886,7 +918,7 @@ def dump_graph(path: str) -> None:
         async with _read_store(KuzuStore(path)) as (names, skipped, export):
             put({"namespaces": names, "skipped": skipped})
             for ns in names:
-                put(await export(ns))
+                put([row.model_dump() if isinstance(row, BaseModel) else row for row in await export(ns)])
 
     try:
         asyncio.run(dump())
@@ -918,27 +950,50 @@ async def _read_apart(path: str) -> AsyncIterator[_Reading]:
 
     try:
         head = await line()
-        yield head["namespaces"], head["skipped"], lambda _ns: line()
+        order = iter(head["namespaces"])
+
+        async def export(ns: str) -> Any:
+            """Read one namespace's snapshot rows, skipping the lines of the namespaces before it.
+
+            @param ns (str): the namespace, in the order the reader listed them.
+            @return (Any): the namespace's snapshot rows.
+            """
+            while next(order) != ns:
+                await line()
+            return await line()
+
+        yield head["namespaces"], head["skipped"], export
     finally:
         if child.returncode is None:
             child.kill()
         await child.wait()
 
 
-async def _copy_graph(source: GraphStore | str, target: GraphStore, to: str, hint: str) -> list[dict[str, Any]]:
+async def _copy_graph(
+    source: GraphStore | str, target: GraphStore, to: str, hint: str, only: str | None = None, shared: bool = False
+) -> list[dict[str, Any]]:
     """Copy every namespace of one store, history included, into another that holds none, through snapshots.
 
     @param source (GraphStore | str): the store to read, or a Kuzu file to read in a child process.
     @param target (GraphStore): the store to write; the namespaces this call wrote are dropped when it fails.
     @param to (str): the target's path or URI, for the error when it already holds data.
     @param hint (str): how to proceed when the target already holds data.
+    @param only (str | None): the one namespace to copy, else every one.
+    @param shared (bool): refuse only the copied namespaces the target holds, not every one it holds.
     @return (list[dict[str, Any]]): the nodes and edges written per namespace.
     """
     reading = _read_apart(source) if isinstance(source, str) else _read_store(source)
     async with reading as (names, skipped, export), SelfGraph(store=target) as writer:
+        if only is not None:
+            if only not in names and only not in skipped:
+                raise ValidationError(
+                    f"the graph to migrate has no namespace {only!r}; it holds {', '.join(map(repr, names)) or 'none'}",
+                    field="namespace",
+                )
+            names, skipped = [ns for ns in names if ns == only], [ns for ns in skipped if ns == only]
         for ns in skipped:
             print(f"note: namespace {ns!r} holds only deletion records, so migrate skips it", file=sys.stderr)
-        held = {info.namespace for info in await writer.namespaces()}
+        held = {info.namespace for info in await writer.namespaces() if not shared or info.namespace in names}
         held.update([ns for ns in names if await holds_rows(target, ns)])
         if held:
             raise ValidationError(
@@ -950,11 +1005,12 @@ async def _copy_graph(source: GraphStore | str, target: GraphStore, to: str, hin
             for ns in names:
                 rows = await export(ns)
                 written.append(ns)
-                copied.append({"namespace": ns, **await SelfGraph(store=target, namespace=ns).import_snapshot(rows)})
+                counts = await _in_namespace(target, ns, SelfGraph.import_snapshot, rows)
+                copied.append({"namespace": ns, **counts.model_dump()})
         except BaseException:
             for ns in written:
                 with suppress(Exception):
-                    await SelfGraph(store=target, namespace=ns).drop_namespace()
+                    await _in_namespace(target, ns, SelfGraph.drop_namespace)
             raise
     return copied
 
@@ -964,6 +1020,8 @@ async def migrate_graph(
     target: str | None = None,
     start: bool | str | None = None,
     to_store: str | None = None,
+    into: GraphSettings | None = None,
+    only: str | None = None,
 ) -> dict[str, Any]:
     """Copy every namespace of a Kuzu or SQLite file, history included, into this project's HydraDB node or a new file.
 
@@ -973,6 +1031,9 @@ async def migrate_graph(
         the LadybugDB file with to_store ladybug (default this project's).
     @param start (bool | str | None): the start_local setting: start the project's node when none runs.
     @param to_store (str | None): ladybug to copy into a LadybugDB file, else None.
+    @param into (GraphSettings | None): the store settings to copy into instead, its namespaces kept apart from the
+        target's others; no migrated marker is written.
+    @param only (str | None): with into, the one namespace to copy, else every one.
     @return (dict[str, Any]): the source path, the target path or URI, and the nodes and edges written per namespace.
     """
     from .stores._local import LocalHydraDBStore
@@ -980,6 +1041,13 @@ async def migrate_graph(
     from .stores.ladybug import LadybugStore
     from .stores.sqlite import SQLiteStore
 
+    if into is not None and (target is not None or to_store is not None):
+        flag = "--to" if target is not None else "--to-store"
+        raise ValidationError(
+            f"cannot pass both --store and {flag} to migrate; --store copies into the store it names and {flag} "
+            "into a file, so drop one",
+            field="store",
+        )
     if source is None:
         source = _default_store_path("sqlite")
         source = source if os.path.exists(source) else _kuzu_file()
@@ -989,8 +1057,27 @@ async def migrate_graph(
             f"there is no Kuzu or SQLite graph at {source!r}; pass --from with its path", field="from"
         )
     sqlite = _is_sqlite(source)
+    if into is not None:
+        into = check_settings(replace(into, namespace=only or into.namespace))
+        kind = store_kind(into)
+        path = into.uri or (_kuzu_file() if kind == "kuzu" else _default_store_path(kind))
+        to = os.path.abspath(os.path.expanduser(path)) if kind in _FILE_STORES else ""
+        if to and os.path.realpath(to) == os.path.realpath(source):
+            raise ValidationError(
+                f"cannot migrate {source!r} into itself; pass --uri with another store, or --from with the file "
+                "to copy",
+                field="uri",
+            )
+        reader: GraphStore | str = SQLiteStore(source) if sqlite else source if kind == "ladybug" else KuzuStore(source)
+        store = _build_store(into)
+        to = to or (mask_uri(into.uri) if into.uri else f"bolt://127.0.0.1:{getattr(store, 'port', '')}")
+        hint = (
+            "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, or copy into "
+            "another store"
+        )
+        return {"from": source, "to": to, "namespaces": await _copy_graph(reader, store, to, hint, only, shared=True)}
     if to_store == "ladybug":
-        reader: GraphStore | str = SQLiteStore(source) if sqlite else source
+        reader = SQLiteStore(source) if sqlite else source
         open_target, sidecars = LadybugStore, ("", ".wal")
         target = target or _default_store_path("ladybug")
     else:
@@ -1359,16 +1446,20 @@ async def namespace_listing(graph: SelfGraph, pinned: bool = False) -> dict[str,
     return {"active": graph.namespace, "namespaces": to_jsonable(held)}
 
 
-async def current_relation(graph: SelfGraph, rid: str, hint: str) -> Relation | None:
+async def current_relation(
+    graph: SelfGraph, rid: str, hint: str, as_of: str | None = None, known_at: str | None = None
+) -> Relation | None:
     """Fetch the current version of a relation, failing with who retired it when a contradiction did.
 
     @param graph (SelfGraph): the graph.
     @param rid (str): the relation id.
     @param hint (str): how to read a retired relation on this surface, appended to the error.
-    @return (Relation | None): the current version, or None when the id has no version.
+    @param as_of (str | None): fetch the version valid at this time instead, never failing for a retired one.
+    @param known_at (str | None): read only what the graph held at this time; alone, it also sets as_of.
+    @return (Relation | None): the version, or None when the id has no version.
     """
-    rel = await graph.relations.get(rid)
-    if rel is not None:
+    rel = await graph.relations.get(rid, as_of=as_of, known_at=known_at)
+    if rel is not None or as_of is not None or known_at is not None:
         return rel
     try:
         latest = (await graph.relations.versions(rid))[0]

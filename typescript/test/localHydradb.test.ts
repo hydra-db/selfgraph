@@ -14,9 +14,17 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildGraph } from "../src/client.js";
 import { StoreError } from "../src/index.js";
-import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath, storeKind } from "../src/runtime.js";
+import {
+  buildStore,
+  checkSettings,
+  DEFAULT_SETTINGS,
+  defaultStorePath,
+  resolvedKind,
+  storeKind,
+} from "../src/runtime.js";
 import { HydraDBStore } from "../src/stores/hydradb.js";
 import { ensureNode, freePort, LocalHydraDBStore, nodePort, nodeToken, writeNode } from "../src/stores/localHydradb.js";
+import { SQLiteStore } from "../src/stores/sqlite.js";
 import { tempDir } from "./helpers.js";
 
 const FAKE_NODE = `#!${process.execPath}
@@ -34,6 +42,7 @@ server.listen(Number(port), host);
 setTimeout(() => process.exit(0), 30000).unref();
 `;
 
+const sqlite = process.getBuiltinModule?.("node:sqlite");
 let bin = "";
 let app = "";
 
@@ -111,6 +120,22 @@ it("reports a missing local node in readiness with the command that starts it", 
   );
   await starting.close();
 });
+
+it.skipIf(sqlite === undefined)(
+  "leaves the project unmarked when its node does not open, so its SQLite file still opens",
+  async () => {
+    const graph = buildGraph(DEFAULT_SETTINGS);
+    expect((await graph.readiness()).reachable).toBe(false);
+    const raised = await graph.initialize().catch((exc: unknown) => exc);
+    await graph.close();
+    expect((raised as StoreError).code).toBe("store_not_started");
+    expect(existsSync(join(defaultStorePath("hydradb"), "migrated"))).toBe(false);
+    const sqlite = new SQLiteStore(defaultStorePath("sqlite"));
+    await sqlite.initialize();
+    await sqlite.close();
+    expect(resolvedKind(DEFAULT_SETTINGS)).toBe("sqlite");
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "starts a missing local node with graph-node from PATH only when asked",
@@ -541,4 +566,23 @@ it("names the started node in the error for a node that rejects the token", asyn
   expect((again as StoreError).message).toContain("a node SelfGraph started with docker is the container ");
   server.close();
   await store.close();
+});
+
+it("drops the write leases a killed node left when no node answers, and keeps its data", async () => {
+  const folder = defaultStorePath("hydradb");
+  nodeToken(folder);
+  const graph = join(folder, "store", "graph", "data", "namespaces", "default", "graphs", "default");
+  const lease = join(graph, "_writer_leases", "v2", "cell-0");
+  const data = join(graph, "cell-0", "wal", "1.sst");
+  for (const path of [lease, data]) {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "graph-node-0\nactive\n");
+  }
+  const server = createServer((socket) => socket.once("data", () => socket.end(Buffer.alloc(4))));
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  await ensureNode(folder, (server.address() as { port: number }).port);
+  server.close();
+  expect(existsSync(lease)).toBe(true);
+  await expect(ensureNode(folder, nodePort(folder))).rejects.toThrow(StoreError);
+  expect([existsSync(lease), existsSync(data)]).toEqual([false, true]);
 });

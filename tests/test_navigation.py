@@ -1,5 +1,18 @@
+import json
+
 import pytest
-from helpers import cli, employment_graph, fresh_graph, instant, kuzu_main, make_store, mcp_session, run, unique_ns
+from helpers import (
+    cli,
+    employment_graph,
+    fresh_graph,
+    instant,
+    json_file,
+    kuzu_main,
+    make_store,
+    mcp_session,
+    run,
+    unique_ns,
+)
 
 from selfgraph import NotFoundError, SyncSelfGraph, ValidationError
 
@@ -154,7 +167,7 @@ def test_sync_client_navigates():
 
 def test_cli_neighbors_and_path(capsys, tmp_path):
     g = graph()
-    near = cli(g, ["neighbors", "thing:a", "--depth", "2", "--direction", "out", "--type", "links"], capsys)
+    near = cli(g, ["neighbors", "thing:a", "--depth", "2", "--direction", "out", "--relation-type", "links"], capsys)
     assert [(n["entity"]["id"], n["distance"]) for n in near["neighbors"]] == [
         ("thing:b", 1),
         ("thing:c", 1),
@@ -174,6 +187,31 @@ def test_cli_neighbors_and_path(capsys, tmp_path):
     assert "error[not_found]: Entity 'thing:zed' does not exist" in capsys.readouterr().err
     assert kuzu_main(tmp_path, "path", "thing:a", "thing:b", "--max-depth", "9") == 2
     assert "max_depth must be between 1 and 4, got 9" in capsys.readouterr().err
+
+
+def test_cli_relation_type_names_the_walk_filter_and_type_warns(capsys, tmp_path):
+    assert kuzu_main(tmp_path, "insert", "facts", json_file(tmp_path, "nav.json", facts())) == 0
+    capsys.readouterr()
+    walks = {
+        "neighbors": (
+            ["neighbors", "thing:a", "--direction", "out"],
+            lambda r: [n["entity"]["id"] for n in r["neighbors"]],
+        ),
+        "path": (
+            ["path", "thing:a", "thing:b", "--direction", "out"],
+            lambda r: [s["relation"]["id"] for s in r["steps"]],
+        ),
+        "code impact": (["code", "impact", "thing:b"], lambda r: [n["entity"]["id"] for n in r["reached"]]),
+    }
+    expected = {"neighbors": ["thing:b"], "path": ["relation:owns"], "code impact": ["thing:a"]}
+    for command, (walk, ids) in walks.items():
+        assert kuzu_main(tmp_path, *walk, "--relation-type", "OWNS") == 0
+        exact = capsys.readouterr()
+        assert (ids(json.loads(exact.out)), exact.err) == (expected[command], "")
+        assert kuzu_main(tmp_path, *walk, "--type", "OWNS") == 0
+        alias = capsys.readouterr()
+        assert alias.err == f"warning: {command} --type filters relation types and is deprecated; use --relation-type\n"
+        assert ids(json.loads(alias.out)) == expected[command]
 
 
 def test_mcp_neighbors_and_find_path():

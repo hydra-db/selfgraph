@@ -107,13 +107,23 @@ def test_retirements_warn_once_per_file_and_the_result_has_run_totals(tmp_path):
     }
 
 
+def test_code_index_runs_when_git_is_not_on_the_path(tmp_path, monkeypatch, capsys):
+    root = tree(tmp_path, {"a.py": "def a():\n    pass\n"})
+    monkeypatch.setenv("PATH", str(tmp_path / "no-git-here"))
+    g = fresh_graph("code-no-git")
+    run(dispatch(g, build_parser().parse_args(["code", "index", str(root), "--language", "python"])))
+    assert [f["status"] for f in json.loads(capsys.readouterr().out)["files"]] == ["added"]
+
+
 def test_cli_code_index_runs_once_watches_and_rejects_a_bad_limit(tmp_path, capsys):
     root = tree(tmp_path, {"a.py": "def a():\n    pass\n", "b.py": "def b():\n    pass\n"})
     g = fresh_graph("code-cli")
     run(dispatch(g, build_parser().parse_args(["code", "index", str(root), "--language", "python"])))
     assert [f["status"] for f in json.loads(capsys.readouterr().out)["files"]] == ["added", "added"]
     watched = fresh_graph("code-watch")
-    lines = _code_watch(watched, build_parser().parse_args(["code", "index", str(root), "--watch", "0.01"]))
+    lines = _code_watch(
+        watched, build_parser().parse_args(["code", "index", "--watch", "--watch-interval", "0.01", str(root)])
+    )
     assert [run(anext(lines)) for _ in range(2)] == [
         "added a.py (1 added, 0 kept, 0 retired)",
         "added b.py (1 added, 0 kept, 0 retired)",

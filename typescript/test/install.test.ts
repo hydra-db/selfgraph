@@ -57,6 +57,7 @@ const toml = (args: string[]) =>
 const TOML = toml(SERVER_ARGS);
 const entry = { command: SERVER_COMMAND, args: SERVER_ARGS };
 const kuzuEntry = { command: SERVER_COMMAND, args: KUZU_ARGS };
+const startLocal = { SELFGRAPH_START_LOCAL: "1" };
 
 /**
  * List every file and folder under a folder, relative to it, with forward slashes.
@@ -66,6 +67,67 @@ const kuzuEntry = { command: SERVER_COMMAND, args: KUZU_ARGS };
  */
 const tree = (root: string): string[] =>
   (readdirSync(root, { recursive: true }) as string[]).map((p) => p.split(sep).join("/")).sort();
+
+it("writes an absolute embedded store path into a global config", () => {
+  const where = dirs();
+  expect(install(where, ["codex", "--global", "--store", "sqlite", "--uri", "./graph.sqlite"]).code).toBe(0);
+  const uri = JSON.stringify(join(where.project, "graph.sqlite"));
+  expect(readFileSync(join(where.home, ".codex/config.toml"), "utf8")).toContain(`SELFGRAPH_URI = ${uri}\n`);
+  expect(install(where, ["claude", "--global", "--store", "neo4j", "--uri", "bolt://127.0.0.1:7687"]).code).toBe(0);
+  const env = (json(join(where.home, ".claude.json")) as { mcpServers: { selfgraph: { env: Record<string, string> } } })
+    .mcpServers.selfgraph.env;
+  expect(env.SELFGRAPH_URI).toBe("bolt://127.0.0.1:7687");
+});
+
+it("writes the store set in the environment into the entry", () => {
+  const where = dirs();
+  const env = {
+    SELFGRAPH_STORE: "sqlite",
+    SELFGRAPH_URI: join(where.project, "work.sqlite"),
+    SELFGRAPH_NAMESPACE: "work",
+  };
+  const res = runCli(["install", "claude", "--namespace", "team"], {
+    cwd: where.project,
+    env: { ...NO_SETTINGS, ...env, SELFGRAPH_DATABASE: "ignored", HOME: where.home, USERPROFILE: where.home },
+  });
+  expect(res.code).toBe(0);
+  const entry = json(join(where.project, ".mcp.json")) as { mcpServers: { selfgraph: { env: unknown } } };
+  expect(entry.mcpServers.selfgraph.env).toEqual({ ...env, SELFGRAPH_NAMESPACE: "team" });
+});
+
+it("never writes a credential into the skill or from the environment", () => {
+  const where = dirs();
+  const uri = "bolt://neo4j:s3cret@127.0.0.1:7687";
+  const res = runCli(["install", "claude"], {
+    cwd: where.project,
+    env: { ...NO_SETTINGS, SELFGRAPH_STORE: "neo4j", SELFGRAPH_URI: uri, HOME: where.home, USERPROFILE: where.home },
+  });
+  expect(res.code).toBe(0);
+  const entry = json(join(where.project, ".mcp.json")) as { mcpServers: { selfgraph: { env: unknown } } };
+  expect(entry.mcpServers.selfgraph.env).toEqual({ SELFGRAPH_STORE: "neo4j" });
+  expect(install(where, ["claude", "--global", "--store", "neo4j", "--uri", uri]).code).toBe(0);
+  expect(readFileSync(join(where.home, ".claude.json"), "utf8")).toContain("s3cret");
+  const readiness = readFileSync(join(where.home, ".claude/skills/selfgraph/scripts/readiness.sh"), "utf8");
+  expect([readiness.includes("export SELFGRAPH_STORE=neo4j\n"), readiness.includes("s3cret")]).toEqual([true, false]);
+});
+
+it.skipIf(process.platform === "win32")("writes a readiness script that checks the store the server opens", () => {
+  const where = dirs();
+  const uri = join(where.project, "team db.sqlite");
+  expect(install(where, ["claude", "--store", "sqlite", "--uri", uri, "--namespace", "it's"]).code).toBe(0);
+  const bin = join(where.home, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "selfgraph"),
+    '#!/bin/sh\nprintf "%s\\n" "$SELFGRAPH_STORE" "$SELFGRAPH_URI" "$SELFGRAPH_NAMESPACE" "$@"\n',
+  );
+  chmodSync(join(bin, "selfgraph"), 0o755);
+  const script = join(where.project, ".claude/skills/selfgraph/scripts/readiness.sh");
+  const run = spawnSync("sh", [script, "--json"], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } });
+  expect(run.stdout.split("\n")).toEqual(["sqlite", uri, "it's", "readiness", "--json", ""]);
+  expect(install(where, ["claude", "--namespace", "other"]).code).toBe(0);
+  expect(readFileSync(script, "utf8")).toContain("export SELFGRAPH_NAMESPACE=other\n");
+});
 
 it("installs, repairs, and removes the skill directory", () => {
   const where = dirs();
@@ -187,6 +249,29 @@ for (const [agent, rel] of [
   });
 }
 
+for (const [agent, rel] of [
+  ["claude", ".mcp.json"],
+  ["codex", ".codex/config.toml"],
+]) {
+  it(`lets the ${agent} server start the local node unless the entry says otherwise`, () => {
+    const where = dirs();
+    const path = join(where.project, rel!);
+    const written = () =>
+      entryEnv(readFileSync(path, "utf8"), agent === "codex" ? null : "mcpServers").SELFGRAPH_START_LOCAL;
+    expect(install(where, [agent!]).code).toBe(0);
+    expect(written()).toBe("1");
+    expect(install(where, [agent!, "--store", "sqlite"]).code).toBe(0);
+    expect(written()).toBeUndefined();
+    expect(install(where, [agent!, "--store", "hydradb"]).code).toBe(0);
+    expect(written()).toBe("1");
+    writeFileSync(path, readFileSync(path, "utf8").replaceAll('"1"', '"0"'));
+    expect(install(where, [agent!]).out[0]).toBe(`${agent}: unchanged ${rel}`);
+    expect(written()).toBe("0");
+    expect(install(where, [agent!, "--store", "kuzu", "--uri", "graph.kuzu"]).code).toBe(0);
+    expect(written()).toBeUndefined();
+  });
+}
+
 it("enables the LLM with a key reference and preserves it on rerun", () => {
   const where = dirs();
   install(where, ["cursor", "--store", "kuzu", "--uri", "graph.kuzu"]);
@@ -229,6 +314,16 @@ it("enables the LLM with a key reference and preserves it on rerun", () => {
   expect(saved.args).toContain("ai");
   expect(install(where, ["cursor"]).code).toBe(0);
   expect(JSON.parse(readFileSync(join(where.project, ".cursor/mcp.json"), "utf8")).mcpServers.selfgraph).toEqual(saved);
+});
+
+it("enables the LLM without a key variable so the provider's own one works", () => {
+  const where = dirs();
+  install(where, ["cursor", "--store", "kuzu", "--uri", "graph.kuzu"]);
+  const env = { ...NO_SETTINGS, HOME: where.home };
+  const preview = runCli(["llm", "enable", "openai/gpt-4o-mini", "cursor", "--dry-run"], { cwd: where.project, env });
+  expect(preview.code).toBe(0);
+  expect(preview.out).toContain('+        "SELFGRAPH_LLM_MODEL": "gpt-4o-mini"\n');
+  expect(preview.out).not.toContain("SELFGRAPH_LLM_API_KEY_ENV");
 });
 
 it("masks credentials in a dry-run diff", () => {
@@ -496,7 +591,11 @@ describe("selfgraph install", () => {
   it.each([
     [[], {}, SERVER_ARGS],
     [["--store", "kuzu", "--uri", "./g.kuzu"], {}, KUZU_ARGS],
-    [[], { SELFGRAPH_STORE: "falkordb", SELFGRAPH_URI: "127.0.0.1:6379" }, SERVER_ARGS],
+    [
+      [],
+      { SELFGRAPH_STORE: "falkordb", SELFGRAPH_URI: "127.0.0.1:6379" },
+      [...SERVER_ARGS.slice(0, -2), "-p", "falkordb", "selfgraph", "mcp"],
+    ],
     [["--store", "neo4j", "--uri", "bolt://127.0.0.1:7687"], {}, SERVER_ARGS],
     [
       ["--store", "falkordb", "--uri", "127.0.0.1:6379"],
@@ -572,7 +671,12 @@ describe("selfgraph install", () => {
     expect(SERVER_ARGS).toContain(`@hydradb/selfgraph@${version}`);
     expect(SERVER_ARGS).toContain("@modelcontextprotocol/sdk@1");
     expect(install(where, ["claude"]).code).toBe(0);
-    expect(server()).toEqual({ ...entry, type: "stdio", args: [...SERVER_ARGS, "--tools", "write", "--read-only"] });
+    expect(server()).toEqual({
+      ...entry,
+      type: "stdio",
+      args: [...SERVER_ARGS, "--tools", "write", "--read-only"],
+      env: { V: "x", ...startLocal },
+    });
     const memory = join(where.project, ".claude/skills/selfgraph/references/memory.md");
     expect(readFileSync(memory, "utf8")).toBe(READ_ONLY_MEMORY);
     expect(install(where, ["claude", "--tools", "Admin"]).code).toBe(0);
@@ -665,7 +769,7 @@ describe("selfgraph install", () => {
     );
     expect(install(where, ["codex"]).code).toBe(0);
     expect(readFileSync(path, "utf8")).toMatch(
-      /\ncwd = "\/srv\/team"\n# enabled = false\n\n\[mcp_servers\.selfgraph\.env\]\nSELFGRAPH_READ_ONLY = "1"\n$/,
+      /\ncwd = "\/srv\/team"\n# enabled = false\n\n\[mcp_servers\.selfgraph\.env\]\nSELFGRAPH_READ_ONLY = "1"\nSELFGRAPH_START_LOCAL = "1"\n$/,
     );
     expect(install(where, ["codex"]).out[0]).toBe("codex: unchanged .codex/config.toml");
   });
@@ -784,18 +888,21 @@ describe("selfgraph install", () => {
       "codex: wrote AGENTS.md",
       "Restart or reload the agent to pick up the change.",
     ]);
-    const stdio = { type: "stdio", ...entry };
+    const plain = { ...entry, env: startLocal };
+    const stdio = { type: "stdio", ...plain };
     for (const [path, key, value] of [
       [join(where.project, ".mcp.json"), "mcpServers", stdio],
       [join(where.project, ".cursor/mcp.json"), "mcpServers", stdio],
       [join(where.project, ".vscode/mcp.json"), "servers", stdio],
-      [join(where.project, ".gemini/settings.json"), "mcpServers", entry],
-      [join(where.home, ".codeium/windsurf/mcp_config.json"), "mcpServers", entry],
+      [join(where.project, ".gemini/settings.json"), "mcpServers", plain],
+      [join(where.home, ".codeium/windsurf/mcp_config.json"), "mcpServers", plain],
     ] as const) {
       expect(readFileSync(path, "utf8")).toBe(`${JSON.stringify({ [key]: { selfgraph: value } }, null, 2)}\n`);
     }
     expect(readFileSync(join(where.project, ".claude/skills/selfgraph/SKILL.md"), "utf8")).toBe(SKILL);
-    expect(readFileSync(join(where.project, ".codex/config.toml"), "utf8")).toBe(TOML);
+    expect(readFileSync(join(where.project, ".codex/config.toml"), "utf8")).toBe(
+      `${TOML}\n[mcp_servers.selfgraph.env]\nSELFGRAPH_START_LOCAL = "1"\n`,
+    );
   });
 
   it("writes the user files with --global", () => {
@@ -805,8 +912,22 @@ describe("selfgraph install", () => {
       "claude: wrote ~/.claude.json",
       "claude: wrote ~/.claude/skills/selfgraph/SKILL.md",
     ]);
-    expect(json(join(where.home, ".claude.json"))).toEqual({ mcpServers: { selfgraph: { type: "stdio", ...entry } } });
+    expect(json(join(where.home, ".claude.json"))).toEqual({
+      mcpServers: { selfgraph: { type: "stdio", ...entry, env: startLocal } },
+    });
     expect(readdirSync(where.project)).toEqual([]);
+  });
+
+  it("writes --start-local into the entry as SELFGRAPH_START_LOCAL=1", () => {
+    const where = dirs();
+    expect(install(where, ["claude", "codex", "--start-local"]).code).toBe(0);
+    const env = (path: string) =>
+      (json(path) as { mcpServers: { selfgraph: { env: unknown } } }).mcpServers.selfgraph.env;
+    expect(env(join(where.project, ".mcp.json"))).toEqual({ SELFGRAPH_START_LOCAL: "1" });
+    const toml = readFileSync(join(where.project, ".codex/config.toml"), "utf8");
+    expect(toml).toContain('[mcp_servers.selfgraph.env]\nSELFGRAPH_START_LOCAL = "1"\n');
+    expect(install(where, ["claude", "--global", "--start-local"]).code).toBe(0);
+    expect(env(join(where.home, ".claude.json"))).toEqual({ SELFGRAPH_START_LOCAL: "1" });
   });
 
   it("merges with other servers, is idempotent, and removes only its own entry", () => {

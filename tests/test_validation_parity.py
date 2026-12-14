@@ -214,7 +214,10 @@ def test_unknown_option_is_coded_on_every_public_method():
             lambda g: g.diff("2020-01-01", entty="a:b"),
             "unknown option 'entty' for diff; did you mean 'entity'? (valid options: entity, cursor, limit)",
         ),
-        (lambda g: g.entities.get("a:b", as_of="2020-01-01"), "unknown option 'as_of' for entities.get"),
+        (
+            lambda g: g.entities.get("a:b", valid_from="2020-01-01"),
+            "unknown option 'valid_from' for entities.get (valid options: as_of, known_at)",
+        ),
         (lambda g: g.relations.delete_many([], dry_run=True), "unknown option 'dry_run' for relations.deleteMany"),
         (
             lambda g: g.import_snapshot([], replace=True),

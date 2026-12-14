@@ -104,7 +104,7 @@ export function translate(pattern: string): Token[] {
  */
 export function parseRules(text: string, base: string): Rule[] {
   const rules: Rule[] = [];
-  for (const raw of text.split("\n")) {
+  for (const raw of text.replace(/^\uFEFF/, "").split("\n")) {
     let line = raw.replace(/\r+$/, "");
     while (line.endsWith(" ") && !line.endsWith("\\ ")) line = line.slice(0, -1);
     if (!line || line.startsWith("#")) continue;

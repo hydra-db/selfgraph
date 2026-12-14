@@ -35,6 +35,7 @@ from .models import (
     as_input,
     check_options,
 )
+from .provenance import version_fields
 from .resolution import EntityResolver, ResolverMode
 from .schema import ContradictionMode, Schema, SchemaMode, as_schema, require_schema_for_mode
 
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
 __all__ = ["Insert"]
 
 _log = logging.getLogger("selfgraph")
+_STOPS_SYNC = frozenset({"llm_auth_failed", "llm_model_not_found", "missing_package"})
 
 
 class Insert:
@@ -75,6 +77,7 @@ class Insert:
         chunking: Chunking = "tokens",
         facts: Extraction | Mapping[str, Any] | None = None,
         redact: Redact | None = None,
+        force: bool = False,
         **options: Unpack[_NoOptions],
     ) -> InsertResult:
         """Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
@@ -83,6 +86,9 @@ class Insert:
         versions of the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing
         deleted, still visible to as_of), and the result's source_diff lists what was kept, added, and retired. Facts
         given with a text the source held before restate it, so what they no longer state is retired the same way.
+        Text that a current, complete version of source_id already holds, with the same event_time and metadata and
+        extracted with the same extraction settings, is not extracted or written again (with replace_source, only when
+        that version is the only current one); the result has a source_unchanged warning, unless force is set.
 
         Args:
             text: the text.
@@ -101,6 +107,8 @@ class Insert:
                 them; the text is still recorded as the source, and evidence without a source_id cites it.
             redact: True to mask private blocks and secrets in the text and evidence quotes with the shared patterns,
                 False for none, or extra regular expressions; None uses the graph's setting.
+            force: extract the text again even when source_id already holds it with the same event_time, metadata, and
+                extraction settings.
 
         Returns:
             what was inserted, with source_diff when replace_source is set.
@@ -122,6 +130,7 @@ class Insert:
                 "chunking",
                 "facts",
                 "redact",
+                "force",
             ],
         )
         rules = self._rules(redact)
@@ -140,6 +149,7 @@ class Insert:
                 replace_source=replace_source,
                 chunking=chunking,
                 facts=facts,
+                force=force,
                 rules=rules,
             )
 
@@ -169,6 +179,7 @@ class Insert:
         chunking: Chunking = "tokens",
         facts: Extraction | Mapping[str, Any] | None = None,
         restated: bool = False,
+        force: bool = False,
         rules: Redactor | None,
     ) -> InsertResult:
         """Validate, extract, and write one text, as insert.text does inside its span.
@@ -187,6 +198,7 @@ class Insert:
             raise ValidationError("text cannot contain NUL or unpaired surrogate characters")
         _require_optional_text("source_id", source_id)
         _require_bool("replace_source", replace_source)
+        _require_bool("force", force)
         require_chunking(chunking)
         if replace_source and source_id is None:
             raise ValidationError("replace_source needs a source_id: it replaces that source's earlier versions")
@@ -232,6 +244,15 @@ class Insert:
         extractor = self._c._build_extractor(
             instructions, prompts, schema=active_schema, source_id=source_id, chunking=chunking
         )
+        tier = self._tier(extractor)
+        fingerprint = _fingerprint(extractor, tier, chunking)
+        if source_id is not None and not force:
+            version = source_version_id(source_id, content_hash(text.encode("utf-8")))
+            current, stored = await self._version(source_id, version)
+            held = current == [version] if replace_source else version in current
+            same = all(stored.get(k) == v for k, v in version_fields(metadata, event_time).items())
+            if held and same and _fresh(stored, fingerprint):
+                return _unchanged(source_id, version, await self._kept(source_id) if replace_source else None)
         document = ParsedDocument(text=text, media_type="text/plain", metadata=dict(metadata or {}))
         facts, found, hidden = _masked(await self._extract(extractor, document), rules)
         drain = getattr(extractor, "pop_warnings", None)
@@ -244,7 +265,6 @@ class Insert:
                     message="instructions and prompts apply only to LLM extraction, and no LLM is configured",
                 )
             )
-        tier = self._tier(extractor)
         return await self._c._apply_facts(
             facts,
             source_id=source_id,
@@ -262,7 +282,7 @@ class Insert:
             replace_source=replace_source,
             restated=restated,
             chunking=chunking,
-            fingerprint=_fingerprint(extractor, tier, chunking),
+            fingerprint=fingerprint,
             held=extractor.held if isinstance(extractor, LLMExtractor) else None,
         )
 
@@ -279,6 +299,28 @@ class Insert:
             return None
         facts = await self._extract(extractor, ParsedDocument(text=text, media_type="text/plain", metadata={}))
         return facts, extractor.pop_warnings()
+
+    async def _version(self, source_id: str, version: str) -> tuple[list[str], dict[str, Any]]:
+        """Read a source's current versions and one stored version of it.
+
+        @param source_id (str): the source id.
+        @param version (str): the version id to read.
+        @return (tuple[list[str], dict[str, Any]]): the current version ids, and the stored version, empty when absent.
+        """
+        reader = await self._c._reader()
+        current = await _ops.current_versions(reader, self._c.namespace, source_id)
+        return current, await reader.get_node(self._c.namespace, L_SOURCE_VERSION, version) or {}
+
+    async def _kept(self, source_id: str) -> SourceDiff:
+        """Diff a source that a skipped replace_source insert keeps as it is: every current relation it states is kept.
+
+        @param source_id (str): the source id.
+        @return (SourceDiff): the kept relation ids, with nothing added or retired.
+        """
+        reader = await self._c._reader()
+        ns = self._c.namespace
+        targets = sorted(await _ops.source_targets(reader, ns, source_id))
+        return SourceDiff(kept=[t for t in targets if await _ops.get_relation_current(reader, ns, t) is not None])
 
     def _tier(self, extractor: Any) -> str:
         """Name the extraction tier an extractor runs: custom for a caller's own, llm, or the NER engine.
@@ -318,10 +360,11 @@ class Insert:
         longer yields is retired. An empty text, or one of only whitespace, retires its source as replace_source would
         retire it (invalidated_at set, nothing deleted). With remove_missing, every other source an earlier sync with
         the same folder wrote is retired the same way. A source that raises is reported as failed with a
-        source_failed warning, the rest still run, and remove_missing then retires nothing. With a path, remove_missing
-        also retires nothing, with a folder_conflict warning, while a source it would retire was synced from another
-        directory that still exists. Sources whose text is unchanged but whose extraction settings changed add one
-        extraction_settings_changed warning.
+        source_failed warning, the rest still run, and remove_missing then retires nothing. An LLM error every source
+        would hit (llm_auth_failed, llm_model_not_found, missing_package) stops the sync and is raised once. With a
+        path, remove_missing also retires nothing, with a folder_conflict warning, while a source it would retire was
+        synced from another directory that still exists. Sources whose text is unchanged but whose extraction settings
+        changed add one extraction_settings_changed warning.
 
         Args:
             sources: each source id with its full text, empty to retire it; None leaves that source as it is.
@@ -384,6 +427,7 @@ class Insert:
             synced: list[SyncedSource] = []
             warnings: list[InsertWarning] = []
             changed: list[str] = []
+            stop: SelfGraphError | None = None
             given = sorted(
                 (source_id, normalize_source_text(text)) for source_id, text in sources.items() if text is not None
             )
@@ -393,12 +437,9 @@ class Insert:
                     continue
                 masked = text if rules is None else rules.mask(text)[0]
                 version = source_version_id(source_id, content_hash(masked.encode("utf-8")))
-                reader = await self._c._reader()
-                current = await _ops.current_versions(reader, ns, source_id)
-                stored = await reader.get_node(ns, L_SOURCE_VERSION, version) or {}
+                current, stored = await self._version(source_id, version)
                 same = current == [version]
-                fresh = not stored.get("incomplete") and stored.get("extraction_fingerprint") == fingerprint
-                if same and fresh and not force:
+                if same and _fresh(stored, fingerprint) and not force:
                     synced.append(SyncedSource(source_id=source_id, status="unchanged", source_version=version))
                     continue
                 _log.info("syncing %s (%d/%d)", source_id, position, len(given))
@@ -415,9 +456,13 @@ class Insert:
                         replace_source=True,
                         chunking=chunking,
                         restated=same,
+                        force=True,
                         rules=rules,
                     )
                 except Exception as exc:  # noqa: BLE001
+                    if isinstance(exc, SelfGraphError) and exc.code in _STOPS_SYNC:
+                        stop = exc
+                        break
                     synced.append(SyncedSource(source_id=source_id, status="failed"))
                     message = f"{source_id} failed: {summarize_error(exc)}"
                     warnings.append(InsertWarning(code="source_failed", message=message, source_id=source_id))
@@ -442,6 +487,8 @@ class Insert:
                 await self._c._in_tx(
                     partial(_ops.mark_synced, ns=ns, source_id=source.source_id, folder=key, path=path)
                 )
+            if stop is not None:
+                raise stop
             if remove_missing and not any(s.status == "failed" for s in synced):
                 stored = await _ops.synced_sources(await self._c._reader(), ns, key)
                 missing = [source_id for source_id in stored if source_id not in sources]
@@ -571,6 +618,34 @@ def _fingerprint(extractor: Any, tier: str, chunking: Chunking) -> str:
     if isinstance(extractor, LLMExtractor):
         settings["passes"] = extractor.settings()
     return content_hash(json.dumps(settings, sort_keys=True).encode("utf-8"))
+
+
+def _fresh(stored: Mapping[str, Any], fingerprint: str) -> bool:
+    """Tell whether a stored source version is complete and was extracted with these extraction settings.
+
+    @param stored (Mapping[str, Any]): the stored version, empty when absent.
+    @param fingerprint (str): the digest of this insert's extraction settings.
+    @return (bool): True when extracting it again would repeat the stored extraction.
+    """
+    return not stored.get("incomplete") and stored.get("extraction_fingerprint") == fingerprint
+
+
+def _unchanged(source_id: str, version: str, diff: SourceDiff | None) -> InsertResult:
+    """Report a text insert skipped because its source already holds the text, its inputs, and extraction settings.
+
+    @param source_id (str): the source id.
+    @param version (str): the stored version id.
+    @param diff (SourceDiff | None): what replace_source keeps, or None without replace_source.
+    @return (InsertResult): the result with no new facts and a source_unchanged warning.
+    """
+    message = (
+        f"source {source_id!r} already holds this text as version {version}, extracted with the same settings; "
+        "nothing was extracted or written, pass force to extract it again"
+    )
+    warning = InsertWarning(code="source_unchanged", message=message, source_id=source_id)
+    return InsertResult(
+        source_id=source_id, source_version=version, created_at=now(), warnings=[warning], source_diff=diff
+    )
 
 
 def _settings_changed(stored: list[str], tier: str, chunking: Chunking) -> InsertWarning:

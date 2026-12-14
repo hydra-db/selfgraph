@@ -23,3 +23,15 @@ both SDKs. See [TypeScript](../typescript.md) for differences in names and setup
 | [MCP](../mcp.md) | The Model Context Protocol server. |
 | [Errors](../errors.md) | Exceptions, messages, and logging. |
 | [TypeScript](../typescript.md) | The npm package and how it differs from Python. |
+
+## Result field descriptions
+
+Each field of `InsertResult`, and of the records inside it (`Entity`,
+`Relation`, `Preference`, `DecisionTrace`, `Evidence`, `InsertWarning`,
+`MergeRecord`, `SourceDiff`, and their parts), carries a one-line description.
+In Python it is the field's `description`, so `InsertResult.model_json_schema()`
+includes it. In TypeScript it is the JSDoc on the interface field, which editors
+show on hover. The Python models are the source: after changing a description,
+run `python scripts/gen_spec.py` to rewrite the TypeScript JSDoc.
+`tests/test_spec.py` fails when a field has no description or the TypeScript
+JSDoc is stale.

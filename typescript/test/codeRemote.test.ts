@@ -11,6 +11,7 @@ import { codeRoots, DEFAULT_SETTINGS, settingsFromEnv } from "../src/runtime.js"
 import {
   buildCli,
   CLI,
+  cliError,
   forEachStore,
   freshGraphs,
   runCli,
@@ -358,6 +359,18 @@ it("applies one windows drive rule to file URL paths on any platform", () => {
   }
   expect(fileUrlPath("/home/user/repo", false)).toBe("/home/user/repo");
   expect(fileUrlPath("/C:/repo", false)).toBe("/C:/repo");
+});
+
+it("reads the words after code index --watch as the directories", () => {
+  buildCli();
+  const kuzu = ["--store", "kuzu", "--uri", tempKuzu("sg-watch-order-"), "--namespace", uniqueNs("watch_order")];
+  const watch = runCli([...kuzu, "code", "index", "--watch", "https://example.com/team/app.git"], {
+    env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
+  });
+  expect([watch.code, watch.err]).toEqual([
+    2,
+    cliError("invalid_argument", "watch requires local code roots", "selfgraph code index", "watch"),
+  ]);
 });
 
 await forEachStore("remote code", suite);

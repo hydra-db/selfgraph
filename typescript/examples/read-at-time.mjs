@@ -1,7 +1,7 @@
 import { setTimeout } from "node:timers/promises";
-import { KuzuStore, SelfGraph } from "@hydradb/selfgraph";
+import { SelfGraph, SQLiteStore } from "@hydradb/selfgraph";
 
-const graph = new SelfGraph(new KuzuStore(":memory:"));
+const graph = new SelfGraph(new SQLiteStore(":memory:"));
 try {
   await graph.entities.create("Ann", "Person", { id: "person:ann" });
   await graph.entities.create("Acme", "Company", { id: "company:acme" });

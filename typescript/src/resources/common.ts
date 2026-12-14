@@ -2,7 +2,15 @@ import type { GraphAccess } from "../access.js";
 import { ValidationError } from "../errors.js";
 import { isPlainObject, pyRepr, pyStrip } from "../internal/py.js";
 import { lower } from "../internal/unicode.js";
-import { type Evidence, EvidenceInput, type InsertWarning, insertWarning, type Page, parseOrThrow } from "../models.js";
+import {
+  type DateTimeInput,
+  type Evidence,
+  EvidenceInput,
+  type InsertWarning,
+  insertWarning,
+  type Page,
+  parseOrThrow,
+} from "../models.js";
 import { evidenceFromInputs } from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
 import { hasControl, keysOf, requireInt, typeName } from "../validate.js";
@@ -141,6 +149,20 @@ export interface PageOptions {
 
 export const PAGE_KEYS = keysOf<PageOptions>({ cursor: true, limit: true });
 export const VERSIONS_KEYS = ["newest_first"];
+
+export interface GetOptions {
+  as_of?: DateTimeInput | null;
+  known_at?: DateTimeInput | null;
+}
+
+export const GET_KEYS = keysOf<GetOptions>({ as_of: true, known_at: true });
+
+export interface CorrectOptions {
+  event_time: DateTimeInput;
+  revision?: number | null;
+}
+
+export const CORRECT_KEYS = keysOf<CorrectOptions>({ event_time: true, revision: true });
 
 /**
  * Validate a page size: an integer from 1 to 1000, default 50.

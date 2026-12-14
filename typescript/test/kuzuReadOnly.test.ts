@@ -21,7 +21,7 @@ async function built(prefix: string): Promise<string> {
   return path;
 }
 
-async function dropKeyTable(path: string): Promise<void> {
+async function dropKeyTable(path: string, table = "K"): Promise<void> {
   const mod = await import("kuzu");
   const kuzu = (mod.default ?? mod) as {
     Database: new (path: string) => { close(): Promise<void> };
@@ -32,7 +32,7 @@ async function dropKeyTable(path: string): Promise<void> {
   const db = new kuzu.Database(path);
   const conn = new kuzu.Connection(db);
   await conn.init();
-  await conn.query("DROP TABLE K");
+  await conn.query(`DROP TABLE ${table}`);
   await conn.close();
   await db.close();
 }
@@ -62,6 +62,20 @@ describe("kuzu read-only open", () => {
     const { ids, context } = await readOnly(path);
     expect(ids).toEqual(["company:acme", "person:ann"]);
     expect(context).toContain("Ann -[WORKS_AT]-> Acme");
+  });
+
+  it("reads relation history from a graph stored before the edge key table", async () => {
+    const path = await built("selfgraph-ts-ro-edge-");
+    await dropKeyTable(path, "E");
+    const g = new SelfGraph(new KuzuStore(path, { read_only: true }));
+    try {
+      await g.initialize();
+      const rel = (await g.relations.list()).items[0];
+      expect((await g.relations.get(rel.id))?.type).toBe("WORKS_AT");
+      expect(await g.relations.versions(rel.id)).toHaveLength(1);
+    } finally {
+      await g.close();
+    }
   });
 });
 

@@ -9,10 +9,11 @@ library.
 | Python | `pip install "selfgraph[mcp]"` |
 | TypeScript | the `@modelcontextprotocol/sdk` peer package |
 
-The default store is a [local HydraDB node per project](backends.md#the-local-hydradb-node), and the first
-tool call fails with [`store_not_started`](errors.md#store_not_started) until it runs. Set
-`SELFGRAPH_START_LOCAL=1` in the entry's `env` (or pass `--start-local` before `mcp`) and the server starts it
-with HydraDB's `graph-node` or Docker from `PATH`, or start it yourself with the command `check_readiness`
+The default store is a [local HydraDB node per project](backends.md#the-local-hydradb-node).
+`selfgraph install` writes `SELFGRAPH_START_LOCAL=1` into the entry's `env` for it, so the server starts the node
+on the first tool call with HydraDB's `graph-node` or Docker from `PATH`. An entry you write by hand needs the same
+(or `--start-local` before `mcp`); without it the first tool call fails with
+[`store_not_started`](errors.md#store_not_started) until you start the node with the command `check_readiness`
 reports. For a store that needs nothing running, use embedded SQLite with `selfgraph --store sqlite install`
 (on Node 22.13 or later for TypeScript).
 
@@ -58,7 +59,10 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
   name only tools and arguments the entry's server serves. With the core
   profile they tell the agent to save a changed fact as a correction, since
   retiring the old one with `replace_source` needs `--tools write` or larger;
-  with those profiles they name `replace_source`. For a read-only entry they say the server cannot save, and name
+  with those profiles they name `replace_source`. Since only an LLM turns a
+  summary into decisions and preferences, they tell the agent to write the facts
+  itself, with an example, once a reply's `tiers.extraction` is not `llm`, and
+  pass them as `facts` to `insert_text` or alone to `insert_facts`. For a read-only entry they say the server cannot save, and name
   no write tool and no `use_namespace`, which a read-only server leaves out
   unless started with `--no-pin-namespace`. The block sits between
   `<!-- >>> selfgraph memory >>> -->` markers; the rest of the file is kept as is.
@@ -81,6 +85,10 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
 - Connection flags you pass, such as `--store`, `--uri`, `--namespace`, and
   `--schema`, go into the entry's `env` as `SELFGRAPH_*` variables, as written.
   Variables set only in your shell are not copied.
+- When the entry opens the local HydraDB node (no store and no URI, or
+  `hydradb` with no URI), install also writes `SELFGRAPH_START_LOCAL=1` into its
+  `env`, unless the entry already sets `SELFGRAPH_START_LOCAL`, so a value such
+  as `0` you wrote is kept. Moving the entry to another store drops it again.
 - A credential (`--auth`, `--llm-api-key`, or a URI with a user or password) is
   never written to a project file, since those are often committed. Pass
   `--global` to write it to your user config instead.
@@ -149,8 +157,9 @@ that pin; a version already in the entry is kept. Restart or reload the agent af
 
 ## Client config
 
-The server runs over stdio by default, or [over HTTP](#over-http). The client
-launches it from its config:
+The server runs over stdio by default, or [over HTTP](#over-http). Over stdio
+it serves until the client closes stdin, or until SIGINT, which closes the graph
+and exits at once with status 130. The client launches it from its config:
 
 ```json
 {
@@ -200,7 +209,9 @@ runs. A SQLite or Kuzu file needs nothing running, and with `start_local` the lo
 HydraDB node starts on the first tool call.
 
 The server reports the installed SelfGraph version in its server info. The Python
-server logs only warnings and errors from the MCP SDK on stderr.
+server logs only warnings and errors from the MCP SDK on stderr. `build_server()` leaves
+the root logger's handlers and level as it found them, so an app that embeds the server
+keeps its own logging setup.
 
 **Schema and extraction.** `--schema` checks every insert tool against a
 [schema](schema.md#cli-and-mcp). The `get_schema` tool returns it
@@ -247,6 +258,7 @@ selfgraph --store kuzu --uri graph.kuzu mcp --transport http --port 8765
 | `--host` | Address to bind, default `127.0.0.1`. |
 | `--port` | Port, default `8765`, from 1 to 65535. |
 | `--token` | Bearer token every request must send. Default `SELFGRAPH_MCP_TOKEN`, else a random token made at startup. |
+| `--allowed-host` | On a loopback host, also accept this name in `Host` and `Origin`, such as a reverse proxy's public name. Repeatable. Default `SELFGRAPH_MCP_ALLOWED_HOSTS`, a comma-separated list. |
 
 The command serves until it gets SIGINT or SIGTERM, then closes the graph and
 exits with status 130 (SIGINT) or 143 (SIGTERM).
@@ -286,6 +298,19 @@ exits with status 130 (SIGINT) or 143 (SIGTERM).
 - **DNS rebinding.** On a loopback host, a request whose `Host` header, or
   `Origin` header when present, does not name a loopback address is refused with
   `403`, so a web page cannot reach the server through a name that resolves to it.
+- **Behind a reverse proxy.** A TLS proxy in front of a loopback server usually
+  forwards its public `Host`, which that check refuses. Name it with
+  `--allowed-host` (repeatable) or `SELFGRAPH_MCP_ALLOWED_HOSTS` instead of
+  binding a non-loopback address:
+
+  ```bash
+  selfgraph --store kuzu --uri graph.kuzu mcp --transport http --allowed-host graph.example.com
+  ```
+
+  Each entry is a host name or IP address with no scheme, port, or path, matched
+  without regard to case against both headers; anything else fails at startup
+  with `invalid_setting` on `allowed_hosts`. Only the names you list are added,
+  and the option has no effect on a non-loopback host, which skips the check.
 - **Sessions.** Each MCP session over HTTP sends each error code's hint once, as a
   stdio session does, and keeps its own [citation](#citations) numbering and
   evidence. All sessions share one store connection, but each keeps its own
@@ -364,8 +389,8 @@ read the graph but not change it.
   `false`, `no`, `off`, or empty to leave it off, in any letter case. Anything
   else fails at startup with `invalid_setting`.
 - The upsert, insert, create, update, delete, merge, certify, `index_code`, and writing
-  maintenance tools are not listed. Calling one by name fails as an
-  [unknown tool](#errors).
+  maintenance tools are not listed. Calling one by name fails with
+  [`tool_not_served`](errors.md#tool_not_served) and `field="read_only"`.
 - With `--no-pin-namespace`, `run_cypher` and `use_namespace` are served too.
   `run_cypher` keeps its keyword guard, which is not a sandbox. For a hard
   guarantee, connect as a store user that can only read.
@@ -378,7 +403,7 @@ read the graph but not change it.
 
 ## Tools
 
-Both servers register the same 58 tools with `--tools all`. Read-only mode serves 28 of them.
+Both servers register the same 59 tools with `--tools all`. Read-only mode serves 28 of them.
 With `--no-pin-namespace` it also serves `use_namespace` and `run_cypher`.
 Arguments keep the library's names.
 Optional ones are in brackets.
@@ -395,8 +420,8 @@ default 50) and `[cursor]`.
 | `suggest_schema` | `[extend]`, `[min_count]` (default 1), `[format]` (`selfgraph` or `neo4j`) ([suggesting a schema](schema.md#suggesting-a-schema-from-the-graph)) |
 | `list_namespaces` | none ([several graphs](#several-graphs)) |
 | `use_namespace` | `namespace` ([several graphs](#several-graphs)) |
-| `upsert_text`, `insert_text` | `text`, `[source_id]`, `[event_time]`, `[metadata]`, `[resolver]`, `[contradiction]`, `[schema]`, `[schema_mode]`, `[instructions]`, `[prompts]`, `[replace_source]`, `[chunking]` (`tokens` or `markdown`, see [markdown chunking](inserting.md#markdown)), `[facts]` (stored with the text instead of extracting, see [facts with their text](inserting.md#facts-with-their-text)), `[full_result]` (default false; [result size](#result-size)) |
-| `upsert_facts`, `insert_facts` | `facts` (an object with `entities`, `relations`, `preferences`, `decisions`), `[source_id]`, `[event_time]`, `[resolver]`, `[contradiction]`, `[schema]`, `[schema_mode]`, `[placeholders]` ([placeholders](inserting.md#references-to-entities-not-yet-inserted)), `[full_result]` (default false; [result size](#result-size)) |
+| `upsert_text`, `insert_text` | `text`, `[source_id]`, `[event_time]`, `[metadata]`, `[resolver]`, `[contradiction]`, `[schema]`, `[schema_mode]`, `[instructions]`, `[prompts]`, `[replace_source]`, `[chunking]` (`tokens` or `markdown`, see [markdown chunking](inserting.md#markdown)), `[facts]` (stored with the text instead of extracting, see [facts with their text](inserting.md#facts-with-their-text)), `[force]` (extract text the source already holds [again](inserting.md#inserting-the-same-text-again)), `[full_result]` (default false; [result size](#result-size)) |
+| `upsert_facts`, `insert_facts` | `facts` (an object with `entities`, `relations`, `preferences`, `decisions`, each field typed and described in the tool schema; an endpoint is an id or `{type, name}`, see [from facts](inserting.md#from-facts)), `[source_id]`, `[event_time]`, `[resolver]`, `[contradiction]`, `[schema]`, `[schema_mode]`, `[placeholders]` ([placeholders](inserting.md#references-to-entities-not-yet-inserted)), `[full_result]` (default false; [result size](#result-size)) |
 | `index_code` | `[paths]` (local directories inside the working directory or, with `--allow-remote-code`, remote git URLs, default the directory itself), `[ref]` (remote branch, tag or commit), `[languages]`, `[remove_missing]` (default true) ([indexing code](#indexing-code)) |
 | `sync_folder` | `directory` (inside the working directory), `[globs]` (default `**/*.md` and `**/*.txt`), `[remove_missing]` (default false), `[resolver]`, `[contradiction]`, `[chunking]` (`tokens` or `markdown`), `[force]` (default false), `[full_result]` (default false; [result size](#result-size)) ([syncing a folder](#syncing-a-folder)) |
 | `code_impact` | `entity_id` or `changes` (unified diff text, or each path's `[start, end]` line ranges, [impact of a change](code.md#impact-of-a-change)), `[direction]` (`in`, the default, or `out`), `[types]` (default `CALLS` and `CONSTRUCTS`), `[max_depth]` (default none), `[limit]` (default 500), `[as_of]`, `[known_at]`, `[at_commit]` ([reading at a commit](code.md#reading-at-a-commit)) ([impact](code.md#impact)) |
@@ -404,24 +429,29 @@ default 50) and `[cursor]`.
 | `update_entity` | `id`, `[name]`, `[type]`, `[aliases]`, `[external_ids]`, `[properties]`, `[remove_aliases]`, `[remove_properties]` |
 | `list_entities` | `[type]`, `[name]`, `[placeholder]` (true for placeholders only, false for the rest) |
 | `find_entities` | `[name]` or `[external_id]` (one `{system: id}` pair), `[type]`, `[fuzzy]`, `[limit]` (default 10) ([looking up entities](resolution.md#looking-up-entities)) |
-| `get_entity`, `delete_entity`, `entity_evidence`, `entity_merges` | `id` |
+| `get_entity` | `id`, `[as_of]`, `[known_at]` ([as of a point in time](retrieval.md#as-of-a-point-in-time)) |
+| `delete_entity`, `entity_evidence`, `entity_merges` | `id` |
 | `merge_entities` | `survivor_id`, `absorbed_id` ([merging by hand](resolution.md#merging-stored-entities-by-hand)) |
 | `unmerge_entity` | `merge_id` |
 | `retype_entity` | `id`, `type` ([changing one entity's type](resources.md#changing-an-entitys-type)) |
 | `create_relation` | `from_entity`, `type`, `to_entity`, `[id]`, `[properties]`, `[event_time]`, `[contradiction]`, `[evidence]` |
 | `update_relation` | `id`, `[set_properties]`, `[remove_properties]`, `[event_time]`, `[evidence]` |
+| `correct_relation` | `id`, `event_time`, `[revision]` ([correcting a start time](resources.md#correcting-a-start-time)) |
 | `list_relations` | `[from_entity]`, `[type]`, `[to_entity]`, `[include_invalidated]`, `[valid_from]`, `[valid_to]`, `[valid_mode]` ([event-time range](retrieval.md#over-a-range-of-event-time)) |
-| `get_relation`, `delete_relation`, `relation_evidence`, `uncertify_relation` | `id` |
+| `get_relation` | `id`, `[as_of]`, `[known_at]` |
+| `delete_relation`, `relation_evidence`, `uncertify_relation` | `id` |
 | `certify_relation` | `id`, `by` |
 | `relation_versions`, `preference_versions` | `id`, `[newest_first]` (default true) |
 | `create_preference` | `subject_entity`, `key`, `value_entity`, `[stance]`, `[id]`, `[about_entity]`, `[strength]`, `[properties]`, `[event_time]` |
 | `update_preference` | `id`, `[strength]`, `[properties]`, `[remove_properties]`, `[event_time]`, `[clear]` |
 | `list_preferences` | `[subject_entity]`, `[key]`, `[stance]` |
-| `get_preference`, `delete_preference` | `id` |
+| `get_preference` | `id`, `[as_of]`, `[known_at]` |
+| `delete_preference` | `id` |
 | `create_decision` | `title`, `[steps]` (default `[]`), `[id]`, `[actor_entity]`, `[summary]`, `[rationale]`, `[outcome_entity]`, `[alternative_entities]`, `[status]`, `[event_time]` |
 | `update_decision` | `id`, `[title]`, `[steps]`, `[actor_entity]`, `[summary]`, `[rationale]`, `[outcome_entity]`, `[alternative_entities]`, `[status]`, `[event_time]`, `[clear]` |
 | `list_decisions` | `[actor_entity]`, `[status]` |
-| `get_decision`, `delete_decision` | `id` |
+| `get_decision` | `id`, `[as_of]`, `[known_at]` |
+| `delete_decision` | `id` |
 | `retrieve` | `[query]` or `[entity_ids]` (one of them; see [from entity ids](retrieval.md#from-entity-ids)), `[strategy]` (`bfs`, `dfs`, or `ppr`), `[depth]`, `[k]`, `[max_nodes]`, `[budget_tokens]`, `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]`, `[at_commit]` (a git commit, [reading at a commit](code.md#reading-at-a-commit)), `[seeds]`, `[skip_hubs]`, `[numbered]` ([citations](#citations)), `[rerank]`, `[include_subgraph]` (default false; [result size](#result-size)) |
 | `check_citations` | `answer` ([citations](#citations)) |
 | `search` | `query`, `[types]`, `[kinds]` (`entity`, `passage`), `[k]` (default 20), `[seeds]`, `[rerank]`, `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]` ([search](retrieval.md#search)) |
@@ -466,7 +496,8 @@ the most data return a bounded result by default.
   and `retired` their first 50 ids. `warnings` holds the first warning of each
   code, then the earliest others, up to 50. `counts` gives the full length of
   each list (`counts.source_diff` for `source_diff`), and `truncated` is true
-  when a list was cut. `sync_folder` returns each source's insert result the
+  when a list was cut. `status` and `outcomes` are kept as the
+  [insert result](inserting.md) gives them. `sync_folder` returns each source's insert result the
   same way, cuts each source's `source_diff` to its first 50 ids with their
   full lengths in the source's `counts.source_diff`, keeps the first warnings
   as above with their full number in `counts.warnings`, and sets `truncated`
@@ -623,7 +654,8 @@ shared by a team that should see one graph only.
 
 - `list_namespaces` lists only that namespace.
 - `use_namespace` and `run_cypher`, which reads every namespace, are not served.
-  Calling one fails as an [unknown tool](#errors).
+  Calling one fails with [`tool_not_served`](errors.md#tool_not_served) and
+  `field="pin_namespace"`.
 - [Read-only mode](#read-only-mode) pins by default. `--no-pin-namespace`, or
   `SELFGRAPH_PIN_NAMESPACE=0`, turns it off.
 - The variable takes the same words as `SELFGRAPH_READ_ONLY`; empty follows
@@ -731,7 +763,7 @@ process can exit, and the next call reopens it.
 | `await configure(settings=None)`: sets the backend from `GraphSettings`, or the environment, and closes any open graph; its `read_only` decides the tools the next `build_server()` registers | `await configure(settings?)` |
 | `build_server()`: returns the server | `await buildServer()` |
 | `run_stdio(settings=None, *, maintenance_every=None, maintenance_prune=None)`: configures and serves over stdio, with [background maintenance](#background-maintenance) when `maintenance_every` or `SELFGRAPH_MAINTENANCE_EVERY` is set | `await runStdio(settings?, { maintenanceEvery?, maintenancePrune? })` |
-| `run_http(settings=None, *, host="127.0.0.1", port=8765, token=None, maintenance_every=None, maintenance_prune=None)`: configures and serves [over HTTP](#over-http) until interrupted; `token=None` reads `SELFGRAPH_MCP_TOKEN`, else makes and prints one | `await runHttp(settings?, { host?, port?, token?, maintenanceEvery?, maintenancePrune? })`: resolves once listening to `{ url, close() }` |
+| `run_http(settings=None, *, host="127.0.0.1", port=8765, token=None, allowed_hosts=None, maintenance_every=None, maintenance_prune=None)`: configures and serves [over HTTP](#over-http) until interrupted; `token=None` reads `SELFGRAPH_MCP_TOKEN`, else makes and prints one; `allowed_hosts=None` reads `SELFGRAPH_MCP_ALLOWED_HOSTS` | `await runHttp(settings?, { host?, port?, token?, allowedHosts?, maintenanceEvery?, maintenancePrune? })`: resolves once listening to `{ url, close() }` |
 | `await close()` | `await close()` |
 | `TOOLS`: the tool functions | `TOOLS`, plus `callTool(tool, args, hinted?)`, which runs one tool without a server and resolves to `{ result, isError }`; pass the same `hinted` set across calls to send each code's hint once, as a server session does |
 
@@ -791,6 +823,11 @@ code.
   there are at most eight.
 - An unknown tool name fails as the result above, a `ValidationError` with code
   `invalid_argument` (`unknown tool 'list_entitys'`).
+- Over stdio, the Python server answers a request whose JSON holds an unpaired
+  surrogate escape, such as `"\ud800"`, with a JSON-RPC error for its id: code
+  `-32602`, message `request cannot contain unpaired surrogate characters`, and the
+  error object above, code `invalid_argument`, as `data`. The server keeps serving.
+  The TypeScript server reads the request and the tool rejects the value.
 - Hints and the `maintenance_prune` note name the server's flags, as in the CLI
   ([errors](errors.md#messages)), and name a tool where the library names a call
   that has one: `call retype_entity to change its type`, or
@@ -804,7 +841,7 @@ times such as `7d` for the `(since, until]` known-time window. It returns the sa
 uncertified relations; added and revised preferences; created and updated
 decisions; merges and unmerges; added source versions; and deleted entities and
 relations. `until` defaults to now. It scans stored records, not a full audit
-log. Entity edits are not visible; `limitations` includes that note. `entity` keeps only the changes
+log. Entity edits and event time corrections are not visible; `limitations` includes those notes. `entity` keeps only the changes
 that involve that entity id ([one entity](retrieval.md#one-entity)).
 `timeline: true` returns `since`, `until`, `events`, `limitations` and
 `next_cursor` instead of the lists, each event `{at, change, record}`, oldest

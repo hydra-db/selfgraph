@@ -1,5 +1,6 @@
 import { ValidationError } from "../errors.js";
 import { canonicalEntityId, entityId } from "../ids.js";
+import { upcoming } from "../internal/time.js";
 import { retypeEntity } from "../maintenance.js";
 import type {
   DeleteResult,
@@ -15,7 +16,8 @@ import type {
 } from "../models.js";
 import * as ops from "../ops.js";
 import { findEntities, listMerges, mergeEntities, unmerge } from "../resolution.js";
-import { canonicalEntityRef, canonicalEntityType } from "../schema.js";
+import { entityAt } from "../retrieval.js";
+import { aliasRefs, canonicalEntityRef, canonicalEntityType } from "../schema.js";
 import {
   checkOptions,
   keysOf,
@@ -26,7 +28,7 @@ import {
   requireStr,
   requireStrMapping,
 } from "../validate.js";
-import { PAGE_KEYS, type PageOptions, paginate, Resource } from "./common.js";
+import { GET_KEYS, type GetOptions, PAGE_KEYS, type PageOptions, paginate, Resource } from "./common.js";
 
 export interface EntityCreateOptions {
   id?: string | null;
@@ -83,8 +85,20 @@ export class Entities extends Resource {
     );
   }
 
-  async get(id: string): Promise<Entity | null> {
-    return this.graph.read((store, ns) => ops.getEntity(store, ns, id));
+  /**
+   * Look up an entity by its id or a schema type alias, now or as it stood at a point in time.
+   *
+   * @param id (string): the entity id.
+   * @param options (GetOptions): as_of, read the entity as retrieve does at that valid time, with the properties stored then; known_at, read only what the graph held at that time (alone, it also sets as_of).
+   * @return (Entity | null): the entity, or null when it is absent or was not visible at as_of.
+   */
+  async get(id: string, options: GetOptions = {}): Promise<Entity | null> {
+    checkOptions("entities.get", options, GET_KEYS);
+    const at = ops.parseAsOf(options.as_of, options.known_at);
+    return this.graph.read(async (store, ns) => {
+      const entity = await ops.getEntity(store, ns, (await aliasRefs(store, ns, [id], this.graph.schema))[0]!);
+      return entity === null || at === null ? entity : entityAt(store, ns, entity, at);
+    });
   }
 
   /**
@@ -122,7 +136,7 @@ export class Entities extends Resource {
    * Look up the entities a name or an external id could mean, by the rules entity resolution merges with.
    * See also graph.search for ranked relevance across entities and passages; this resolves identity by name, alias, or external id.
    *
-   * @param name (string | null): the name or alias, matched ignoring letter case; null to look up options.external_id.
+   * @param name (string | null): the name or alias, matched ignoring letter case, then accents, or by the id it derives; null to look up options.external_id.
    * @param options (EntityFindOptions): external_id, one {system: id} pair matched exactly in place of a name; the type to keep, which ignores letter case and, with a schema, matches an alias's type; fuzzy, to also return names whose similarity reaches the default resolver threshold; the most matches to return, default 10.
    * @return (EntityMatch[]): each entity with its score and whether its name, an alias, a similar name, or the external id matched; highest score first, then by id. An entity only removed or replaced sources state, with no current relation, is left out.
    */
@@ -201,7 +215,10 @@ export class Entities extends Resource {
    * @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and the entity_merged and merge_self_loop warnings.
    */
   async merge(survivorId: string, absorbedId: string): Promise<InsertResult> {
-    return this.graph.write((tx, ns) => mergeEntities(tx, ns, survivorId, absorbedId, this.graph.schema));
+    return this.graph.write(async (tx, ns) => {
+      const since = upcoming();
+      return ops.insertOutcomes(await mergeEntities(tx, ns, survivorId, absorbedId, this.graph.schema), [], since);
+    });
   }
 
   /**
