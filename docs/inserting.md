@@ -571,7 +571,7 @@ history:
   `shpca_`, `shppa_`, `shpss_`, `dapi`, `gsk_`, `lin_api_`, `lin_oauth_`), a
   JSON Web Token (`eyJ...` in three dotted parts), a Telegram bot token
   (`123456789:AA...`, also inside an `api.telegram.org/bot...` URL), a PEM
-  private key block, a `Bearer` token, an `Authorization: Basic` credential,
+  or PGP private key block, a `Bearer` token, an `Authorization: Basic` credential,
   the secret path of a Slack (`hooks.slack.com/services/`) or Discord
   (`discord.com/api/webhooks/`) webhook URL, and the password of a URI such
   as `postgres://user:pass@host` (up to the last `@` before the host) become

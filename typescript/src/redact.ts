@@ -13,7 +13,7 @@ export const PATTERNS: ReadonlyArray<readonly [string, string, string]> = [
   ["", String.raw`<private>[\s\S]*?(?:</private>|(?![\s\S]))`, "[private]"],
   [
     "",
-    String.raw`-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END[A-Z0-9 ]{0,40}PRIVATE KEY-----|(?![\s\S]))`,
+    String.raw`-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))`,
     "[redacted]",
   ],
   [String.raw`\b[a-z][a-z0-9+.-]{0,30}://[^ \t\r\n:/?#@]{0,128}:`, String.raw`[^ \t\r\n/?#\[\]]+(?=@)`, "[redacted]"],
