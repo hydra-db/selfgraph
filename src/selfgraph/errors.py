@@ -845,6 +845,23 @@ def _uri_userinfo(uri: str) -> tuple[int, str]:
     return len(uri) - len(rest), authority[: max(end, 0)]
 
 
+_CREDENTIAL_PARAM = re.compile(
+    r"([?&](?:key|api[-_]?key|token|access[-_]?token|refresh[-_]?token|password|passwd|pwd|secret|client[-_]?secret|auth)=)"
+    r"[^&#\s\"'<>\)\]]+",
+    re.IGNORECASE,
+)
+_CREDENTIALED_URI = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s\"'<>\)\]]*@")
+
+
+def _mask_text_credentials(text: str) -> str:
+    """Hide credentialed URIs and credential query parameters anywhere in a message.
+
+    @param text (str): the message.
+    @return (str): the message with each URI userinfo and credential query value replaced by ***.
+    """
+    return _CREDENTIAL_PARAM.sub(r"\1***", _CREDENTIALED_URI.sub(r"\1***@", text))
+
+
 def mask_uri(uri: str) -> str:
     """Hide the user and password of a URI so a message can show it.
 
@@ -852,7 +869,8 @@ def mask_uri(uri: str) -> str:
     @return (str): the URI with its userinfo replaced by ***, such as redis://***@host:6379.
     """
     start, userinfo = _uri_userinfo(uri)
-    return f"{uri[:start]}***{uri[start + len(userinfo) :]}" if userinfo else uri
+    masked = f"{uri[:start]}***{uri[start + len(userinfo) :]}" if userinfo else uri
+    return _CREDENTIAL_PARAM.sub(r"\1***", masked)
 
 
 def redact_uri(text: str, uri: str | None) -> str:
@@ -863,18 +881,17 @@ def redact_uri(text: str, uri: str | None) -> str:
     @return (str): the message with each raw, repr, or JSON rendering of the whole URI replaced by the same rendering
         of the masked URI, then each such rendering of the userinfo before its separator replaced by ***.
     """
-    if not uri:
-        return text
-    start, userinfo = _uri_userinfo(uri)
-    if not userinfo:
-        return text
-    masked = mask_uri(uri)
-    for render in (repr, lambda s: json.dumps(s, ensure_ascii=False), str):
-        text = text.replace(render(uri), render(masked))
-    at = uri[start + len(userinfo)]
-    for form in (userinfo, repr(userinfo)[1:-1], json.dumps(userinfo, ensure_ascii=False)[1:-1]):
-        text = text.replace(f"{form}{at}", f"***{at}")
-    return text
+    if uri:
+        start, userinfo = _uri_userinfo(uri)
+        masked = mask_uri(uri)
+        if masked != uri:
+            for render in (repr, lambda s: json.dumps(s, ensure_ascii=False), str):
+                text = text.replace(render(uri), render(masked))
+        if userinfo:
+            at = uri[start + len(userinfo)]
+            for form in (userinfo, repr(userinfo)[1:-1], json.dumps(userinfo, ensure_ascii=False)[1:-1]):
+                text = text.replace(f"{form}{at}", f"***{at}")
+    return _mask_text_credentials(text)
 
 
 def redact_uris(text: str, *uris: str | None) -> str:

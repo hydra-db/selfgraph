@@ -574,9 +574,18 @@ function uriUserinfo(uri: string): [number, string] {
  * @param uri (string): the URI, such as redis://user:pass@host:6379.
  * @return (string): the URI with its userinfo replaced by ***, such as redis://***@host:6379.
  */
+const CREDENTIAL_PARAM =
+  /([?&](?:key|api[-_]?key|token|access[-_]?token|refresh[-_]?token|password|passwd|pwd|secret|client[-_]?secret|auth)=)[^&#\s"'<>)\]]+/gi;
+const CREDENTIALED_URI = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s"'<>)\]]*@/g;
+
+function maskTextCredentials(text: string): string {
+  return text.replace(CREDENTIALED_URI, "$1***@").replace(CREDENTIAL_PARAM, "$1***");
+}
+
 export function maskUri(uri: string): string {
   const [start, userinfo] = uriUserinfo(uri);
-  return userinfo ? `${uri.slice(0, start)}***${uri.slice(start + userinfo.length)}` : uri;
+  const masked = userinfo ? `${uri.slice(0, start)}***${uri.slice(start + userinfo.length)}` : uri;
+  return masked.replace(CREDENTIAL_PARAM, "$1***");
 }
 
 /**
@@ -588,17 +597,23 @@ export function maskUri(uri: string): string {
  *   rendering of the masked URI, then each such rendering of the userinfo before its separator replaced by ***.
  */
 export function redactUri(text: string, uri: string | null | undefined): string {
-  if (!uri) return text;
-  const [start, userinfo] = uriUserinfo(uri);
-  if (!userinfo) return text;
-  const masked = maskUri(uri);
-  const renders = [pyRepr, JSON.stringify, String] as ((value: string) => string)[];
-  const whole = renders.reduce((out, render) => out.replaceAll(render(uri), () => render(masked)), text);
-  const at = uri.charAt(start + userinfo.length);
-  return [userinfo, pyRepr(userinfo).slice(1, -1), JSON.stringify(userinfo).slice(1, -1)].reduce(
-    (out, form) => out.replaceAll(`${form}${at}`, () => `***${at}`),
-    whole,
-  );
+  let out = text;
+  if (uri) {
+    const [start, userinfo] = uriUserinfo(uri);
+    const masked = maskUri(uri);
+    if (masked !== uri) {
+      const renders = [pyRepr, JSON.stringify, String] as ((value: string) => string)[];
+      out = renders.reduce((acc, render) => acc.replaceAll(render(uri), () => render(masked)), out);
+    }
+    if (userinfo) {
+      const at = uri.charAt(start + userinfo.length);
+      out = [userinfo, pyRepr(userinfo).slice(1, -1), JSON.stringify(userinfo).slice(1, -1)].reduce(
+        (acc, form) => acc.replaceAll(`${form}${at}`, () => `***${at}`),
+        out,
+      );
+    }
+  }
+  return maskTextCredentials(out);
 }
 
 /**

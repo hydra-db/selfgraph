@@ -122,6 +122,17 @@ def test_summarize_error_masks_a_base_url_the_provider_quotes():
     assert "https://***@llm.example/v1" in summary
 
 
+def test_summarize_error_masks_credentials_without_a_base_url():
+    exc = RuntimeError("request to https://u:sekrit@llm.example/v1/chat failed")
+    summary = summarize_error(exc)
+    assert "sekrit" not in summary
+    assert "https://***@llm.example/v1" in summary
+    keyed = RuntimeError("GET https://llm.example/v1?key=sekrit failed 400")
+    keyed_summary = summarize_error(keyed, "https://llm.example/v1?key=sekrit")
+    assert "sekrit" not in keyed_summary
+    assert "key=***" in keyed_summary
+
+
 def test_summarize_error_names_the_host_and_reason_of_a_refused_connection():
     import socket
 

@@ -2557,6 +2557,20 @@ describe("store setup errors", () => {
       );
     }
     expect(redactUri("x u:pw$'@h y", "bolt://u:pw$'@h")).toBe("x ***@h y");
+    expect(maskUri("https://host.example/v1?key=sekrit&alt=json")).toBe("https://host.example/v1?key=***&alt=json");
+    expect(maskUri("postgres://host/db?password=sekrit&sslmode=require")).toBe("postgres://host/db?password=***&sslmode=require");
+    expect(redactUri("GET https://host.example/v1?key=sekrit failed", "https://host.example/v1?key=sekrit")).toBe(
+      "GET https://host.example/v1?key=*** failed",
+    );
+    expect(redactUri("POST https://u:sekrit@proxy.example/v1/chat failed", null)).toBe(
+      "POST https://***@proxy.example/v1/chat failed",
+    );
+    expect(redactUri("GET https://host.example/v1?token=sekrit failed", null)).toBe(
+      "GET https://host.example/v1?token=*** failed",
+    );
+    expect(redactUri("GET https://host.example/v1?alt=json failed", null)).toBe(
+      "GET https://host.example/v1?alt=json failed",
+    );
     const leaks = ["hun", "ter2"];
     for (const [store, uri] of [
       ["falkordb", "redis://u:hunter2@host:99999"],

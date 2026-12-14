@@ -426,6 +426,26 @@ def test_store_errors_hide_uri_credentials():
             == f"netloc '***{at}127.0.0.1:7687' is invalid"
         )
     assert redact_uri("x u:pw$'@h y", "bolt://u:pw$'@h") == "x ***@h y"
+    assert mask_uri("https://host.example/v1?key=sekrit&alt=json") == "https://host.example/v1?key=***&alt=json"
+    assert (
+        mask_uri("postgres://host/db?password=sekrit&sslmode=require")
+        == "postgres://host/db?password=***&sslmode=require"
+    )
+    assert (
+        redact_uri("GET https://host.example/v1?key=sekrit failed", "https://host.example/v1?key=sekrit")
+        == "GET https://host.example/v1?key=*** failed"
+    )
+    assert (
+        redact_uri("POST https://u:sekrit@proxy.example/v1/chat failed", None)
+        == "POST https://***@proxy.example/v1/chat failed"
+    )
+    assert (
+        redact_uri("GET https://host.example/v1?token=sekrit failed", None)
+        == "GET https://host.example/v1?token=*** failed"
+    )
+    assert (
+        redact_uri("GET https://host.example/v1?alt=json failed", None) == "GET https://host.example/v1?alt=json failed"
+    )
     leaks = ("hun", "ter2")
     for store, uri in (
         ("falkordb", "redis://u:hunter2@host:99999"),
