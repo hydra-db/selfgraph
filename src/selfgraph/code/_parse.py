@@ -650,7 +650,7 @@ def _express_paths(receiver: str, path: str, mounts: dict[str, list[tuple[str, s
 
     @param receiver (str): the app or router that registers the route.
     @param path (str): the route path.
-    @param mounts (dict[str, list[tuple[str, str]]]): parent names and prefixes by mounted name.
+    @param mounts (dict[str, list[tuple[str, str]]]): literal mounts by router, empty when all prefixes are unknown.
     @return (list[str]): the distinct paths from the outermost receivers.
     """
     paths: set[str] = set()
@@ -1027,13 +1027,10 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
     receivers = {name for name, factory in apps if factory in express}
     mounts: dict[str, list[tuple[str, str]]] = {}
     for name, parent, prefix in mounted:
-        if (
-            name in receivers
-            and (parent in receivers or parent in ("app", "router"))
-            and prefix
-            and prefix.startswith("/")
-        ):
-            mounts.setdefault(name, []).append((parent, prefix))
+        if name in receivers and (parent in receivers or parent in ("app", "router")):
+            parents = mounts.setdefault(name, [])
+            if prefix is not None and prefix.startswith("/"):
+                parents.append((parent, prefix))
     model.routes = _routes(language, routes, [owners[k] for k in sorted(owners)], text, decls, receivers, mounts)
     model.requests = _requests(requests, text)
     model.bindings = sorted([*model.bindings, *out], key=lambda b: (b.span.start, b.span.end, b.kind, b.name, b.value))

@@ -921,7 +921,7 @@ function lineOf(text: Text, node: Node): [Span, string] {
  * Resolve a route through its file's literal Express mounts.
  * @param receiver (string): the app or router that registers the route.
  * @param path (string): the route path.
- * @param mounts (Map<string, [string, string][]>): parent names and prefixes by mounted name.
+ * @param mounts (Map<string, [string, string][]>): literal mounts by router, empty when all prefixes are unknown.
  * @return (string[]): the distinct paths from the outermost receivers.
  */
 function expressPaths(receiver: string, path: string, mounts: Map<string, [string, string][]>): string[] {
@@ -1208,13 +1208,9 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
   const receivers = new Set(apps.filter(([, factory]) => express.has(factory)).map(([name]) => name));
   const mounts = new Map<string, [string, string][]>();
   for (const [name, parent, prefix] of mounted) {
-    if (
-      receivers.has(name) &&
-      (receivers.has(parent) || ["app", "router"].includes(parent)) &&
-      prefix?.startsWith("/")
-    ) {
+    if (receivers.has(name) && (receivers.has(parent) || ["app", "router"].includes(parent))) {
       const parents = mounts.get(name) ?? [];
-      parents.push([parent, prefix]);
+      if (prefix?.startsWith("/")) parents.push([parent, prefix]);
       mounts.set(name, parents);
     }
   }

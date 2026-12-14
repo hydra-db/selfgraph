@@ -79,13 +79,16 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
       "const app = express();\n" +
       "const api = Router();\n" +
       "const v1 = Router();\n" +
+      "const dynamic = Router();\n" +
       'v1.get("/items/:id", show);\n' +
       'api.get("/info", info);\n' +
+      'dynamic.get("/hidden", show);\n' +
       'app.get("/health", health);\n' +
       'api.use("/v1", v1);\n' +
       'app.use("/api/", api);\n' +
       'app.use("/other", api);\n' +
-      'unrelated.use("/wrong", api);\n';
+      'unrelated.use("/wrong", api);\n' +
+      "app.use(prefix, dynamic);\n";
     const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
     expect(model.routes.map((r) => [r.method, r.path, r.handler])).toEqual([
       ["GET", "/api/v1/items/{id}", "show"],

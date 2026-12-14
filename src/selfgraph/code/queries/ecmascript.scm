@@ -37,7 +37,7 @@
   value: (call_expression function: (identifier) @_require arguments: (arguments . (string (string_fragment) @import.module))))
   (#eq? @_require "require"))
 ((call_expression function: (member_expression object: (identifier) @route.parent property: (property_identifier) @_use)
-  arguments: (arguments . (string) @route.prefix . (identifier) @route.mount .))
+  arguments: (arguments . (_) @route.prefix . (identifier) @route.mount .))
   (#eq? @_use "use"))
 ((call_expression function: (member_expression object: (identifier) @route.named property: (property_identifier) @route.verb)
   arguments: (arguments . (string) @route.path (_) @route.handler .))

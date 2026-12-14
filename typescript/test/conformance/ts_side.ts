@@ -2005,8 +2005,11 @@ const CODE_PARSE_FILES: [string, string][] = [
     'import express, { Router } from "express";\n' +
       "const server = express();\n" +
       "const api = Router();\n" +
+      "const dynamic = Router();\n" +
       'api.get("/items", show);\n' +
-      'server.use("/api", api);\n',
+      'dynamic.get("/hidden", show);\n' +
+      'server.use("/api", api);\n' +
+      "server.use(prefix, dynamic);\n",
   ],
   [
     "src/a/m.ts",

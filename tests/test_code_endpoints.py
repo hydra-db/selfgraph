@@ -88,13 +88,16 @@ def test_express_router_mounts_prefix_routes_for_each_local_mount():
         "const app = express();\n"
         "const api = Router();\n"
         "const v1 = Router();\n"
+        "const dynamic = Router();\n"
         'v1.get("/items/:id", show);\n'
         'api.get("/info", info);\n'
+        'dynamic.get("/hidden", show);\n'
         'app.get("/health", health);\n'
         'api.use("/v1", v1);\n'
         'app.use("/api/", api);\n'
         'app.use("/other", api);\n'
         'unrelated.use("/wrong", api);\n'
+        "app.use(prefix, dynamic);\n"
     )
     model = parse_file(SourceFile(0, "r.ts", "r.ts", "typescript", text))
     assert [(r.method, r.path, r.handler) for r in model.routes] == [
