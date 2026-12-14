@@ -2293,7 +2293,7 @@ async def merge_entities(
     for pid in sorted(prefs):
         if moved[pid] != pid:
             await runner.delete_edges(ns, pid)
-    kept = {_rid_of(rel) for rel in rewritten.relations} | {rw.original["id"] for rw, _ in retired}
+    kept = {_rid_of(rel) for rel in rewritten.relations} | {str(rw.original["id"]) for rw, _ in retired}
     for rid in (rid for rid in rids if rid not in kept):
         await _ops._delete_evidence(runner, ns, rid)
         await runner.delete_edges(ns, rid)
@@ -2330,7 +2330,7 @@ async def _retired_moves(
     @return (list[tuple[MergeRewrite, list[dict]]]): each move as the merge records it, with the versions it moves.
     """
     ends = {absorbed_id: survivor_id}
-    versions: dict[str, list[dict]] = {}
+    versions: dict[str, dict[int, dict]] = {}
     for e in edges:
         rid = e["props"]["id"]
         if rid not in live and ends.get(e["from_id"], e["from_id"]) != ends.get(e["to_id"], e["to_id"]):
@@ -2389,8 +2389,9 @@ async def _retired_preference_moves(
         subject, value = swap(p.subject_entity), swap(p.value_entity)
         if subject == value == survivor_id:
             continue
-        derived = pid == _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity)
-        new = _ids.preference_id(subject, p.stance, p.key, value) if derived else pid
+        held, by = group[-1]["props"]["subject_entity"], group[-1]["to_id"]
+        derived = pid == _ids.preference_id(held, p.stance, p.key, by)
+        new = _ids.preference_id(swap(held) or held, p.stance, p.key, swap(by) or by) if derived else pid
         if new != pid and (new in taken or await _ops.preference_exists(runner, ns, new)):
             new = pid
         taken.add(new)
@@ -2424,7 +2425,7 @@ async def _move_retired_preferences(
     @param back (bool): True to move each preference from its rewritten id back to its original id.
     @return (None): nothing.
     """
-    pids = {(rw.id if back else rw.original["id"]): (rw.original["id"] if back else rw.id) for rw, _ in moves}
+    pids = {str(rw.id if back else rw.original["id"]): str(rw.original["id"] if back else rw.id) for rw, _ in moves}
     rows = []
     for rw, group in moves:
 
@@ -2434,11 +2435,11 @@ async def _move_retired_preferences(
         for e in group:
             p, by = e["props"], e["props"].get("invalidated_by")
             subject = end(p["subject_entity"], "subject_entity")
-            props = {**p, "id": pids[p["id"]], "subject_entity": subject}
+            props: dict[str, Any] = {**p, "id": pids[p["id"]], "subject_entity": subject}
             props["about_entity"] = end(p.get("about_entity"), "about_entity")
             if by:
                 props["invalidated_by"] = pids.get(by, by)
-            rows.append((e["type"], _ids.profile_id(subject), end(e["to_id"], "value_entity"), props))
+            rows.append((e["type"], _ids.profile_id(props["subject_entity"]), end(e["to_id"], "value_entity"), props))
     for pid in pids:
         await runner.delete_edges(ns, pid)
     if not rows:
@@ -2463,7 +2464,7 @@ async def _move_retired(
     @param back (bool): True to move each relation from its rewritten id back to its original id.
     @return (None): nothing.
     """
-    ids = {(rw.id if back else rw.original["id"]): (rw.original["id"] if back else rw.id) for rw, _ in moves}
+    ids = {str(rw.id if back else rw.original["id"]): str(rw.original["id"] if back else rw.id) for rw, _ in moves}
     edges = [e for _, group in moves for e in group]
     for rid in ids:
         await runner.delete_edges(ns, rid)
