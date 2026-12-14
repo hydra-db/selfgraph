@@ -1309,6 +1309,11 @@ describe("LLM extraction through the AI SDK", () => {
       new Error("POST https://u:pa'ss@host.example/v1 failed, 'https://host.example/v1?key=ab'cd'"),
     );
     expect(quoted).toBe("Error: POST https://***@host.example/v1 failed, 'https://host.example/v1?key=***'");
+    const adjacent = summarizeError(new Error("'https://one/v1','https://u:secret@two/v1'"));
+    expect(adjacent).toBe("Error: 'https://one/v1','https://***@two/v1'");
+    const repeatedStarted = performance.now();
+    maskUri(`https://host/?${"a=1;".repeat(40000)}`);
+    expect(performance.now() - repeatedStarted).toBeLessThan(2000);
     const started = performance.now();
     maskUri(`#${"?!".repeat(40000)}`);
     expect(performance.now() - started).toBeLessThan(2000);

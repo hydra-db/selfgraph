@@ -568,7 +568,7 @@ function uriUserinfo(uri: string): [number, string] {
   return [uri.length - rest.length, authority.slice(0, Math.max(end, 0))];
 }
 
-const URL_TEXT = /[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^\s"'<>]|'(?=[^\s"<>]))+/g;
+const URL_TEXT = /[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^\s"'<>]|'(?!(?:,|;)'[A-Za-z][A-Za-z0-9+.-]*:\/\/)(?=[^\s"<>]))+/g;
 const SECRET_NAME = /(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?$/;
 
 /**
@@ -589,9 +589,10 @@ function maskParams(text: string): string {
     } catch {
       name = found[1]!;
     }
+    if (!SECRET_NAME.test(name.toLowerCase().replace(/[^a-z0-9]/g, ""))) continue;
     value.lastIndex = param.lastIndex;
     const held = value.exec(text);
-    if (held && SECRET_NAME.test(name.toLowerCase().replace(/[^a-z0-9]/g, ""))) {
+    if (held) {
       out += `${text.slice(kept, param.lastIndex)}***`;
       kept = value.lastIndex;
       param.lastIndex = kept;

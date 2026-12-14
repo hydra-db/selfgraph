@@ -846,7 +846,7 @@ def _uri_userinfo(uri: str) -> tuple[int, str]:
     return len(uri) - len(rest), authority[: max(end, 0)]
 
 
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s\"'<>]|'(?=[^\s\"<>]))+")
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s\"'<>]|'(?!(?:,|;)'[A-Za-z][A-Za-z0-9+.-]*://)(?=[^\s\"<>]))+")
 _PARAM = re.compile(r"[?&#;]([^?&#;=\s'\"]*)=")
 _PARAM_VALUE = re.compile(r"(?:[^&#\s\"']|'(?=[^&#\s\"]))+")
 _SECRET_NAME = re.compile(r"(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?$")
@@ -863,8 +863,10 @@ def _mask_params(text: str) -> str:
     while found := _PARAM.search(text, scan):
         scan = found.end()
         name = re.sub(r"[^a-z0-9]", "", unquote(found[1]).lower())
+        if not _SECRET_NAME.search(name):
+            continue
         value = _PARAM_VALUE.match(text, scan)
-        if value and _SECRET_NAME.search(name):
+        if value:
             out += [text[kept:scan], "***"]
             kept = scan = value.end()
     return "".join(out) + text[kept:]
