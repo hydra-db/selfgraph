@@ -148,6 +148,9 @@ def test_1571_summarize_error_masks_credentials_without_a_configured_base_url_or
     assert mask_uri("https://host/?key=abc;secret?more") == "https://host/?key=***"
     adjacent = summarize_error(RuntimeError("'https://one/v1','https://u:secret@two/v1'"))
     assert adjacent == "RuntimeError: 'https://one/v1','https://***@two/v1'"
+    for separator in ("", ")(", "]", "+"):
+        adjacent = summarize_error(RuntimeError(f"'https://one/v1'{separator}'https://u:secret@two/v1'"))
+        assert adjacent == f"RuntimeError: 'https://one/v1'{separator}'https://***@two/v1'"
     started = time.perf_counter()
     mask_uri("https://host/?" + "a=1;" * 40000)
     assert time.perf_counter() - started < 2
