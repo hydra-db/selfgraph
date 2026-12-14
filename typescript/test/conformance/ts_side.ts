@@ -4905,6 +4905,44 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     ]);
   }
   out.unmerge_supersede = unmergedVersions;
+  const keeps = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_merge_retired`,
+    resolver: "exact",
+    schema: USES_SPEC,
+    contradiction: "supersede",
+  });
+  const keptPeople = ["Robert", "Rob"].map((name) => ({ type: "Person", name }));
+  await keeps.insert.facts({ entities: [...keptPeople, ..."abc".split("").map((name) => ({ type: "Tool", name }))] });
+  for (const [tool, year] of [
+    ["a", 2020],
+    ["b", 2021],
+    ["c", 2022],
+  ] as const) {
+    const used = { from_entity: "person:rob", type: "USES", to_entity: `tool:${tool}`, event_time: `${year}-01-01` };
+    await keeps.insert.facts({ relations: [used] });
+  }
+  const liked = { subject_entity: "person:rob", key: "editor", value_entity: "tool:a" };
+  await keeps.insert.facts({ preferences: [liked] }, { source_id: "p1" });
+  await keeps.sources.retire("p1");
+  const keptHistory = async (): Promise<string[]> =>
+    (await keeps.relations.list({ include_invalidated: true, limit: 100 })).items
+      .map((r) => `${r.from_entity} ${r.to_entity} ${Number(r.is_current)} ${r.event_time!.getUTCFullYear()}`)
+      .sort(comparePy);
+  const keptMerge = (await keeps.entities.merge("person:robert", "person:rob")).merges[0]!;
+  const keptMerged = await keptHistory();
+  const keptPrefs: string[] = [];
+  for (const rw of keptMerge.rewrites.filter((r) => r.kind === "preference")) {
+    for (const p of await keeps.preferences.versions(rw.id)) {
+      keptPrefs.push(`${p.subject_entity} ${p.value_entity} ${Number(p.is_current)}`);
+    }
+  }
+  await keeps.entities.unmerge(keptMerge.id);
+  out.merge_retired_history = {
+    rewrites: keptMerge.rewrites.map((rw) => `${rw.kind} ${Number(rw.retired)}`).sort(comparePy),
+    merged: keptMerged,
+    preferences: keptPrefs,
+    unmerged: await keptHistory(),
+  };
   const mixed = new SelfGraph(graph.store, { namespace: `${graph.namespace}_mixed_case`, resolver: "fuzzy" });
   await mixed.insert.facts({ entities: [{ type: "Person", name: "Jane Doe", aliases: ["JD"] }] });
   const mixedFuzzy = await mixed.insert.facts({

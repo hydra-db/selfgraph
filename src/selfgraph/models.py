@@ -645,6 +645,10 @@ class MergeRewrite(BaseModel):
         default_factory=list,
         description="For each evidence row, the merges that carried it; empty when all were direct.",
     )
+    retired: bool = Field(
+        default=False,
+        description="True when the relation had no current version and moved with every version and its evidence.",
+    )
 
 
 class MergeRecord(BaseModel):

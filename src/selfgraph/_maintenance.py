@@ -669,7 +669,12 @@ def _moved_rows(
 
 
 async def move_relations(
-    runner: Any, ns: str, edges: list[dict], ends: Mapping[str, str], rtype: str | None = None
+    runner: Any,
+    ns: str,
+    edges: list[dict],
+    ends: Mapping[str, str],
+    rtype: str | None = None,
+    ids: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Write every version of some relations onto new endpoints or a new type, keeping their history and evidence.
 
@@ -681,9 +686,10 @@ async def move_relations(
     @param edges (list[dict]): every version of the relations that move.
     @param ends (Mapping[str, str]): each entity id that changes to its new id.
     @param rtype (str | None): the new relation type, or None to keep each one's type.
+    @param ids (Mapping[str, str] | None): each relation id to the id it takes, or None to derive them as _relation_ids.
     @return (dict[str, str]): each moved relation id to its new id.
     """
-    moved = _relation_ids(edges, ends, rtype)
+    moved = dict(ids) if ids is not None else _relation_ids(edges, ends, rtype)
     rows = _moved_rows(edges, ends, rtype, moved)
     await _ops._precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     await _ops.schedule(runner, ns, [props for *_, props in rows])
