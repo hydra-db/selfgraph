@@ -1,6 +1,13 @@
 import { expect, it } from "vitest";
 
-import { type LLMClient, NotFoundError, relationId, type SelfGraph, ValidationError } from "../src/index.js";
+import {
+  ConflictError,
+  type LLMClient,
+  NotFoundError,
+  relationId,
+  type SelfGraph,
+  ValidationError,
+} from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const [ACME, ACME_W, ADA, GLOBEX] = ["company:acme", "company:acme-widgets", "person:ada", "company:globex"];
@@ -313,6 +320,82 @@ function suite(spec: StoreSpec) {
     expect(await history(moved!.id)).toEqual([[ACME, false, before[0]![2]]]);
     await g.entities.unmerge(res.merges[0]!.id);
     expect(await history(created!.id)).toEqual(before);
+  });
+
+  const ONE_EMPLOYER = {
+    entities: [{ name: "Person" }, { name: "Company" }],
+    relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } }],
+  };
+  const movedJob = async (): Promise<SelfGraph> => {
+    const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
+    await g.insert.facts({ entities: ENTITIES });
+    await g.insert.facts({ relations: [{ ...WORKS, event_time: "2010-01-01" }] }, { source_id: "s1" });
+    await g.insert.facts(
+      { relations: [{ ...WORKS, to_entity: GLOBEX, event_time: "2015-01-01" }] },
+      { source_id: "s2" },
+    );
+    return g;
+  };
+  const jobs = async (g: SelfGraph) =>
+    sorted(
+      (await g.relations.list({ from_entity: ADA, include_invalidated: true })).items.map((r) => [
+        r.to_entity,
+        r.is_current,
+        r.event_time?.getUTCFullYear(),
+      ]),
+    );
+
+  it("keeps a current preference whose older version was about the absorbed entity", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({ entities: ENTITIES });
+    const pref = { subject_entity: ADA, key: "vendor", value_entity: GLOBEX };
+    await g.insert.facts({ preferences: [{ ...pref, about_entity: ACME_W }] }, { source_id: "s1" });
+    const [now] = (await g.insert.facts({ preferences: [{ ...pref, about_entity: ACME }] }, { source_id: "s2" }))
+      .preferences;
+    const history = async () => (await g.preferences.versions(now!.id)).map((p) => [p.about_entity, p.is_current]);
+    expect(await history()).toEqual([
+      [ACME, true],
+      [ACME_W, false],
+    ]);
+    await g.entities.merge(ACME, ACME_W);
+    expect(await history()).toEqual([
+      [ACME, true],
+      [ACME_W, false],
+    ]);
+  });
+
+  it("refuses to unmerge over a fact written since under a moved retired id", async () => {
+    const g = await movedJob();
+    const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
+    await g.entities.create("Acme Widgets", "Company");
+    await g.insert.facts({ relations: [{ ...WORKS, event_time: "2020-01-01" }] }, { source_id: "s3" });
+    const held = await jobs(g);
+    await expect(g.entities.unmerge(merge.id)).rejects.toBeInstanceOf(ConflictError);
+    expect(await jobs(g)).toEqual(held);
+  });
+
+  it("refuses to unmerge a certified reassertion of a moved retired relation", async () => {
+    const g = await movedJob();
+    const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
+    const [back] = (
+      await g.insert.facts(
+        { relations: [{ ...WORKS, to_entity: ACME, event_time: "2020-01-01" }] },
+        { source_id: "s3" },
+      )
+    ).relations;
+    await g.relations.certify(back!.id, { by: "ops" });
+    await expect(g.entities.unmerge(merge.id)).rejects.toMatchObject({ code: "relation_certified" });
+  });
+
+  it("brings a merged retired relation back when the relation that retired it is removed", async () => {
+    const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
+    await g.insert.facts({ entities: [...ENTITIES, { type: "Person", name: "Ada L" }] });
+    const job = { from_entity: "person:ada-l", type: "WORKS_AT", to_entity: ACME, event_time: "2010-01-01" };
+    await g.insert.facts({ relations: [job] }, { source_id: "s1" });
+    await g.insert.facts({ relations: [{ ...job, to_entity: GLOBEX, event_time: "2015-01-01" }] }, { source_id: "s2" });
+    await g.entities.merge(ADA, "person:ada-l");
+    await g.sources.retire("s2");
+    expect((await g.relations.list({ from_entity: ADA })).items.map((r) => r.to_entity)).toEqual([ACME]);
   });
 
   it("follows schema type compatibility", async () => {
