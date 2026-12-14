@@ -27,6 +27,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { pyRepr } from "../src/internal/py.js";
+import { maskUri } from "../src/errors.js";
 import { fatalError, summarizeError } from "../src/llm/index.js";
 import type { InsertWarning } from "../src/models.js";
 import type { LLMClient } from "../src/protocols.js";
@@ -1284,6 +1285,19 @@ describe("LLM extraction through the AI SDK", () => {
     const summary = summarizeError(exc, "https://u:secret@llm.example/v1");
     expect(summary).not.toContain("secret");
     expect(summary).toContain("https://***@llm.example/v1");
+  });
+
+  it("1571 masks credentials without a configured base_url or in the query", () => {
+    const secret = "SENTINEL-SECRET-xyzzy-12345";
+    const bare = summarizeError(new Error(`POST https://svcuser:${secret}@proxy.example/v1/chat failed`));
+    const queried = summarizeError(
+      new Error(`GET https://host.example/v1?key=${secret}&model=m failed`),
+      `https://host.example/v1?key=${secret}`,
+    );
+    expect(bare).toBe("Error: POST https://***@proxy.example/v1/chat failed");
+    expect(queried).toBe("Error: GET https://host.example/v1?key=***&model=m failed");
+    expect(maskUri(`https://host.example/v1?api_key=${secret}`)).toBe("https://host.example/v1?api_key=***");
+    expect(maskUri("https://host.example/v1?author=me&mode=1")).toBe("https://host.example/v1?author=me&mode=1");
   });
 
   it("masks the api key when the config is printed, serialized, or logged", async () => {

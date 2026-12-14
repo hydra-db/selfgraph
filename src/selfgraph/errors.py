@@ -845,36 +845,54 @@ def _uri_userinfo(uri: str) -> tuple[int, str]:
     return len(uri) - len(rest), authority[: max(end, 0)]
 
 
-def mask_uri(uri: str) -> str:
-    """Hide the user and password of a URI so a message can show it.
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+_SECRET_PARAM = re.compile(
+    r"([?&#;][A-Za-z0-9_-]*(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?=)[^&#\s'\"]*",
+    re.IGNORECASE,
+)
 
-    @param uri (str): the URI, such as redis://user:pass@host:6379.
-    @return (str): the URI with its userinfo replaced by ***, such as redis://***@host:6379.
+
+def mask_uri(uri: str) -> str:
+    """Hide the user and password of a URI, and the value of a credential query parameter, so a message can show it.
+
+    @param uri (str): the URI, such as redis://user:pass@host:6379 or https://host/v1?key=abc.
+    @return (str): the URI with its userinfo replaced by ***, such as redis://***@host:6379, and the value of each
+        parameter named like a key, token, secret, password, signature, or auth replaced by ***.
     """
     start, userinfo = _uri_userinfo(uri)
-    return f"{uri[:start]}***{uri[start + len(userinfo) :]}" if userinfo else uri
+    hidden = f"{uri[:start]}***{uri[start + len(userinfo) :]}" if userinfo else uri
+    return _SECRET_PARAM.sub(r"\1***", hidden)
 
 
 def redact_uri(text: str, uri: str | None) -> str:
-    """Replace the user and password of a URI with *** wherever a message shows them, raw or escaped.
+    """Replace the user, password, and credential query values of a URI with *** wherever a message shows them.
 
     @param text (str): the message, which may quote the URI or repeat a driver's text about it.
     @param uri (str | None): the configured URI.
     @return (str): the message with each raw, repr, or JSON rendering of the whole URI replaced by the same rendering
         of the masked URI, then each such rendering of the userinfo before its separator replaced by ***.
     """
-    if not uri:
-        return text
-    start, userinfo = _uri_userinfo(uri)
-    if not userinfo:
+    if not uri or mask_uri(uri) == uri:
         return text
     masked = mask_uri(uri)
     for render in (repr, lambda s: json.dumps(s, ensure_ascii=False), str):
         text = text.replace(render(uri), render(masked))
-    at = uri[start + len(userinfo)]
-    for form in (userinfo, repr(userinfo)[1:-1], json.dumps(userinfo, ensure_ascii=False)[1:-1]):
-        text = text.replace(f"{form}{at}", f"***{at}")
+    start, userinfo = _uri_userinfo(uri)
+    if userinfo:
+        at = uri[start + len(userinfo)]
+        for form in (userinfo, repr(userinfo)[1:-1], json.dumps(userinfo, ensure_ascii=False)[1:-1]):
+            text = text.replace(f"{form}{at}", f"***{at}")
     return text
+
+
+def redact_urls(text: str) -> str:
+    """Mask the credentials of every URI a message quotes, whether or not the caller knows which URI it configured.
+
+    @param text (str): the message.
+    @return (str): the message with the userinfo and the credential query values of each scheme://... URI replaced
+        by *** (see mask_uri).
+    """
+    return _URL.sub(lambda m: mask_uri(m[0]), text)
 
 
 def redact_uris(text: str, *uris: str | None) -> str:

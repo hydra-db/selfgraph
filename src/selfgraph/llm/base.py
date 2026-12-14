@@ -24,6 +24,7 @@ from ..errors import (
     error_reason,
     mask_uri,
     redact_uri,
+    redact_urls,
     setting_hint,
 )
 from ..ids import type_name
@@ -198,7 +199,7 @@ def summarize_error(exc: BaseException, base_url: str | None = None) -> str:
     line = next((line.strip() for line in _ANSI.sub("", str(err)).splitlines() if line.strip()), "")
     if not line or _DANGLING.search(line):
         line = _ANSI.sub("", error_reason(err))
-    text = redact_uri(f"{type(err).__name__}: {line}", base_url)
+    text = redact_urls(redact_uri(f"{type(err).__name__}: {line}", base_url))
     return text if len(text) <= _SUMMARY_LIMIT else text[: _SUMMARY_LIMIT - 3] + "..."
 
 

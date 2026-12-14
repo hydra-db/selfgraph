@@ -568,19 +568,24 @@ function uriUserinfo(uri: string): [number, string] {
   return [uri.length - rest.length, authority.slice(0, Math.max(end, 0))];
 }
 
+const URL_TEXT = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>]+/g;
+const SECRET_PARAM = /([?&#;][A-Za-z0-9_-]*(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?=)[^&#\s'"]*/gi;
+
 /**
- * Hide the user and password of a URI so a message can show it.
+ * Hide the user and password of a URI, and the value of a credential query parameter, so a message can show it.
  *
- * @param uri (string): the URI, such as redis://user:pass@host:6379.
- * @return (string): the URI with its userinfo replaced by ***, such as redis://***@host:6379.
+ * @param uri (string): the URI, such as redis://user:pass@host:6379 or https://host/v1?key=abc.
+ * @return (string): the URI with its userinfo replaced by ***, such as redis://***@host:6379, and the value of each
+ *   parameter named like a key, token, secret, password, signature, or auth replaced by ***.
  */
 export function maskUri(uri: string): string {
   const [start, userinfo] = uriUserinfo(uri);
-  return userinfo ? `${uri.slice(0, start)}***${uri.slice(start + userinfo.length)}` : uri;
+  const hidden = userinfo ? `${uri.slice(0, start)}***${uri.slice(start + userinfo.length)}` : uri;
+  return hidden.replace(SECRET_PARAM, "$1***");
 }
 
 /**
- * Replace the user and password of a URI with *** wherever a message shows them, raw or escaped.
+ * Replace the user, password, and credential query values of a URI with *** wherever a message shows them.
  *
  * @param text (string): the message, which may quote the URI or repeat a driver's text about it.
  * @param uri (string | null | undefined): the configured URI.
@@ -589,16 +594,28 @@ export function maskUri(uri: string): string {
  */
 export function redactUri(text: string, uri: string | null | undefined): string {
   if (!uri) return text;
-  const [start, userinfo] = uriUserinfo(uri);
-  if (!userinfo) return text;
   const masked = maskUri(uri);
+  if (masked === uri) return text;
   const renders = [pyRepr, JSON.stringify, String] as ((value: string) => string)[];
   const whole = renders.reduce((out, render) => out.replaceAll(render(uri), () => render(masked)), text);
+  const [start, userinfo] = uriUserinfo(uri);
+  if (!userinfo) return whole;
   const at = uri.charAt(start + userinfo.length);
   return [userinfo, pyRepr(userinfo).slice(1, -1), JSON.stringify(userinfo).slice(1, -1)].reduce(
     (out, form) => out.replaceAll(`${form}${at}`, () => `***${at}`),
     whole,
   );
+}
+
+/**
+ * Mask the credentials of every URI a message quotes, whether or not the caller knows which URI it configured.
+ *
+ * @param text (string): the message.
+ * @return (string): the message with the userinfo and the credential query values of each scheme://... URI replaced
+ *   by *** (see maskUri).
+ */
+export function redactUrls(text: string): string {
+  return text.replace(URL_TEXT, (found) => maskUri(found));
 }
 
 /**

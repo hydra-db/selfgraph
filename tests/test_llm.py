@@ -14,7 +14,7 @@ from helpers import empty_reply, run
 
 from selfgraph import ExtractionError, LLMConfig, SelfGraph, ValidationError
 from selfgraph._ops import _require_text
-from selfgraph.errors import error_reason, surface_hint
+from selfgraph.errors import error_reason, mask_uri, surface_hint
 from selfgraph.extraction import chunking
 from selfgraph.extraction.chunking import _chunk_by_chars, chunk_text, count_tokens
 from selfgraph.extraction.extractor import LLMExtractor, _EntitiesOut, _EntityOut, _RelationsOut
@@ -120,6 +120,19 @@ def test_summarize_error_masks_a_base_url_the_provider_quotes():
     summary = summarize_error(exc, "https://u:secret@llm.example/v1")
     assert "secret" not in summary and "u:secret@" not in summary
     assert "https://***@llm.example/v1" in summary
+
+
+def test_1571_summarize_error_masks_credentials_without_a_configured_base_url_or_in_the_query():
+    secret = "SENTINEL-SECRET-xyzzy-12345"
+    bare = summarize_error(RuntimeError(f"POST https://svcuser:{secret}@proxy.example/v1/chat failed"))
+    queried = summarize_error(
+        RuntimeError(f"GET https://host.example/v1?key={secret}&model=m failed"),
+        f"https://host.example/v1?key={secret}",
+    )
+    assert bare == "RuntimeError: POST https://***@proxy.example/v1/chat failed"
+    assert queried == "RuntimeError: GET https://host.example/v1?key=***&model=m failed"
+    assert mask_uri(f"https://host.example/v1?api_key={secret}") == "https://host.example/v1?api_key=***"
+    assert mask_uri("https://host.example/v1?author=me&mode=1") == "https://host.example/v1?author=me&mode=1"
 
 
 def test_summarize_error_names_the_host_and_reason_of_a_refused_connection():

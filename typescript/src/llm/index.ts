@@ -7,6 +7,7 @@ import {
   KEY_SOURCES,
   maskUri,
   redactUri,
+  redactUrls,
   SetupError,
   settingHint,
   ValidationError,
@@ -128,7 +129,7 @@ export function summarizeError(exc: unknown, baseUrl?: string | null): string {
       .map((l) => l.trim())
       .find(Boolean) ?? "";
   const line = !first || /:[\s.]*$/.test(first) ? errorReason(err).replace(ANSI, "") : first;
-  const text = redactUri(`${name}: ${line}`, baseUrl);
+  const text = redactUrls(redactUri(`${name}: ${line}`, baseUrl));
   return text.length <= SUMMARY_LIMIT ? text : `${text.slice(0, SUMMARY_LIMIT - 3)}...`;
 }
 
