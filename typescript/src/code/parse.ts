@@ -1002,6 +1002,52 @@ function requestsOf(found: Map<number, Map<string, Node>>, text: Text): Request[
 }
 
 /**
+ * Capture each HTTP verb called on an Express route chain.
+ * @param call (Node): the `route(path)` call.
+ * @param receiver (Node): the app or router identifier.
+ * @param path (Node): the path literal.
+ * @param text (Text): the file text.
+ * @param routes (Map<number, Map<string, Node>>): the captures by verb position.
+ * @return (void): nothing.
+ */
+function captureRouteChain(
+  call: Node,
+  receiver: Node,
+  path: Node,
+  text: Text,
+  routes: Map<number, Map<string, Node>>,
+): void {
+  let member = call.parent;
+  while (member?.type === "member_expression" && member.childForFieldName("object")?.equals(call)) {
+    const next = member.parent;
+    const verb = member.childForFieldName("property");
+    if (
+      next?.type !== "call_expression" ||
+      !next.childForFieldName("function")?.equals(member) ||
+      verb === null ||
+      !["get", "post", "put", "patch", "delete"].includes(text.node(verb))
+    )
+      break;
+    const args = next.childForFieldName("arguments");
+    if (args?.type !== "arguments") break;
+    const handler = namedChildren(args)
+      .filter((node) => node.type !== "comment")
+      .at(-1);
+    if (handler === undefined) break;
+    const caps = new Map([
+      ["route.receiver", receiver],
+      ["route.path", path],
+      ["route.verb", verb],
+      ["route.handler", handler],
+    ]);
+    if (["app", "router"].includes(text.node(receiver))) caps.set("route.named", receiver);
+    routes.set(verb.startIndex, caps);
+    call = next;
+    member = call.parent;
+  }
+}
+
+/**
  * Run a language's resolution queries over a file and keep its scopes, bindings, imports, and bases.
  *
  * @param language (string): the language id.
@@ -1030,6 +1076,11 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     for (const node of caps.get("local.scope") ?? []) {
       const span = text.span(node);
       scopes.set(`${span.start}:${span.end}`, [span.start, span.end]);
+    }
+    const chain = one("route.chain");
+    if (chain !== null) {
+      captureRouteChain(chain, one("route.receiver")!, one("route.path")!, text, routes);
+      continue;
     }
     const app = one("route.app");
     if (app !== null) {

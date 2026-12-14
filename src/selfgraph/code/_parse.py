@@ -724,6 +724,41 @@ def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
     return out
 
 
+def _route_chain(call: Any, receiver: Any, path: Any, text: _Text, routes: dict[int, dict[str, Any]]) -> None:
+    """Capture each HTTP verb called on an Express route chain.
+
+    @param call (Any): the `route(path)` call.
+    @param receiver (Any): the app or router identifier.
+    @param path (Any): the path literal.
+    @param text (_Text): the file text.
+    @param routes (dict[int, dict[str, Any]]): the captures by verb position.
+    @return (None): nothing.
+    """
+    member = call.parent
+    while member is not None and member.type == "member_expression" and member.child_by_field_name("object") == call:
+        call = member.parent
+        verb = member.child_by_field_name("property")
+        if (
+            call is None
+            or call.type != "call_expression"
+            or call.child_by_field_name("function") != member
+            or verb is None
+            or text.node(verb) not in ("get", "post", "put", "patch", "delete")
+        ):
+            break
+        arguments = call.child_by_field_name("arguments")
+        if arguments is None or arguments.type != "arguments":
+            break
+        args = [node for node in arguments.named_children if node.type != "comment"]
+        if not args:
+            break
+        caps = {"route.receiver": receiver, "route.path": path, "route.verb": verb, "route.handler": args[-1]}
+        if text.node(receiver) in ("app", "router"):
+            caps["route.named"] = receiver
+        routes[verb.start_byte] = caps
+        member = call.parent
+
+
 def _guarded(check: Any, text: _Text) -> Span | None:
     """Find where a type check holds: the block an if guards with it, or the rest of the block after an exit.
 
@@ -865,6 +900,10 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         for node in caps.get("local.scope", []):
             span = text.span(node)
             scopes.add((span.start, span.end))
+        chain = one("route.chain")
+        if chain is not None:
+            _route_chain(chain, one("route.receiver"), one("route.path"), text, routes)
+            continue
         app = one("route.app")
         if app is not None:
             apps.append((text.node(app), text.node(one("route.factory"))))

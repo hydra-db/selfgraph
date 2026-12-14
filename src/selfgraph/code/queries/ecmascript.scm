@@ -47,6 +47,9 @@
 ((variable_declarator name: (identifier) @route.app
   value: (call_expression function: (member_expression object: (identifier) @route.factory property: (property_identifier) @_router)))
   (#eq? @_router "Router"))
+((call_expression function: (member_expression object: (identifier) @route.receiver property: (property_identifier) @_route)
+  arguments: (arguments . (string) @route.path .)) @route.chain
+  (#eq? @_route "route"))
 ((call_expression function: (identifier) @request.verb arguments: (arguments . [(string) (template_string)] @request.url))
   (#eq? @request.verb "fetch"))
 ((call_expression function: (identifier) @request.verb

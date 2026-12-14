@@ -58,6 +58,29 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
     ]);
   });
 
+  it("registers each verb in an Express route chain with its handler", async () => {
+    const text =
+      'import express, { Router } from "express";\n' +
+      "const server = express();\n" +
+      "const api = Router();\n" +
+      "const other = makeRouter();\n" +
+      'server.route("/books").get(list).post(create).patch(edit);\n' +
+      'api.route("/users/:id").get(show);\n' +
+      'router.route("/legacy").delete(remove);\n' +
+      'other.route("/unknown").get(list);\n' +
+      "server.route(path).get(list);\n" +
+      'server.get("/plain", list);\n';
+    const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
+    expect(model.routes.map((r) => [r.method, r.path, r.handler])).toEqual([
+      ["GET", "/books", "list"],
+      ["POST", "/books", "create"],
+      ["PATCH", "/books", "edit"],
+      ["GET", "/users/{id}", "show"],
+      ["DELETE", "/legacy", "remove"],
+      ["GET", "/plain", "list"],
+    ]);
+  });
+
   it("requests the one endpoint a client call with a literal path matches", async () => {
     const g = open();
     await g.code.index(ENDPOINTS);

@@ -2053,6 +2053,12 @@ const CODE_PARSE_FILES: [string, string][] = [
       "function +(a, b)::Int\n  map(a) do z\n    h(z)\n  end\nend\n(o::O)(x) = o.n(x)\nBase.@kwdef struct P <: Q{Int} end\nend\n",
   ],
   [
+    "web/route-chain.ts",
+    'import express from "express";\n' +
+      "const server = express();\n" +
+      'server.route("/books").get(list).post(create);\n',
+  ],
+  [
     "web/api.js",
     'app.get("/a/:id", show);\nfetch("//h.io/a/1?x#y", { method: "PUT" });\nfetch(`/b`, { method: m });\n',
   ],

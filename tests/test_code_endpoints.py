@@ -59,6 +59,30 @@ def test_client_calls_with_a_literal_path_request_the_one_endpoint_they_match():
     ]
 
 
+def test_express_route_chains_register_each_verb_with_its_handler():
+    text = (
+        'import express, { Router } from "express";\n'
+        "const server = express();\n"
+        "const api = Router();\n"
+        "const other = makeRouter();\n"
+        'server.route("/books").get(list).post(create).patch(edit);\n'
+        'api.route("/users/:id").get(show);\n'
+        'router.route("/legacy").delete(remove);\n'
+        'other.route("/unknown").get(list);\n'
+        "server.route(path).get(list);\n"
+        'server.get("/plain", list);\n'
+    )
+    model = parse_file(SourceFile(0, "r.ts", "r.ts", "typescript", text))
+    assert [(r.method, r.path, r.handler) for r in model.routes] == [
+        ("GET", "/books", "list"),
+        ("POST", "/books", "create"),
+        ("PATCH", "/books", "edit"),
+        ("GET", "/users/{id}", "show"),
+        ("DELETE", "/legacy", "remove"),
+        ("GET", "/plain", "list"),
+    ]
+
+
 def test_routes_expose_their_handlers_through_endpoints_with_templated_paths():
     g = fresh_graph("code-endpoints")
     run(g.code.index(str(ENDPOINTS)))
