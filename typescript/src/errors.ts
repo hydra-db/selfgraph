@@ -583,12 +583,7 @@ function maskParams(text: string): string {
   let out = "";
   let kept = 0;
   for (let found = param.exec(text); found; found = param.exec(text)) {
-    let name = found[1]!;
-    try {
-      name = decodeURIComponent(name);
-    } catch {
-      name = found[1]!;
-    }
+    const name = found[1]!.replace(/%[0-9a-f]{2}/gi, (encoded) => String.fromCharCode(parseInt(encoded.slice(1), 16)));
     if (!SECRET_NAME.test(name.toLowerCase().replace(/[^a-z0-9]/g, ""))) continue;
     value.lastIndex = param.lastIndex;
     const held = value.exec(text);
