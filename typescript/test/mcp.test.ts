@@ -1106,10 +1106,11 @@ it("rejects proto keys before MCP argument parsing drops them", async () => {
       },
     ],
   ] as const) {
+    const where = name === "insert_facts" ? " (entities[0], type='Person', name='Ann')" : "";
     expect(await callTool(name, args)).toEqual({
       isError: true,
       result: expect.objectContaining({
-        error: "property and external id keys cannot be '__proto__'",
+        error: `property and external id keys cannot be '__proto__'${where}`,
         error_type: "ValidationError",
         code: "invalid_argument",
       }),

@@ -3443,7 +3443,11 @@ it.each([JSON.parse('{"__proto__":1}'), JSON.parse('{"nested":[{"__proto__":1}]}
   (external_ids) => {
     expect(() =>
       parseOrThrow(Extraction, { entities: [{ type: "Person", name: "Ann", external_ids }] }, "facts"),
-    ).toThrowError(new ValidationError("property and external id keys cannot be '__proto__'"));
+    ).toThrowError(
+      new ValidationError("property and external id keys cannot be '__proto__' (entities[0], type='Person', name='Ann')", {
+        field: "entities[0]",
+      }),
+    );
   },
 );
 
