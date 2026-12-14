@@ -1309,6 +1309,9 @@ describe("LLM extraction through the AI SDK", () => {
       new Error("POST https://u:pa'ss@host.example/v1 failed, 'https://host.example/v1?key=ab'cd'"),
     );
     expect(quoted).toBe("Error: POST https://***@host.example/v1 failed, 'https://host.example/v1?key=***'");
+    const started = performance.now();
+    maskUri(`#${"?!".repeat(40000)}`);
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 
   it("masks the api key when the config is printed, serialized, or logged", async () => {

@@ -847,7 +847,7 @@ def _uri_userinfo(uri: str) -> tuple[int, str]:
 
 
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s\"'<>]|'(?=[^\s\"<>]))+")
-_PARAM = re.compile(r"[?&#;]([^&#;=\s'\"]*)=")
+_PARAM = re.compile(r"[?&#;]([^?&#;=\s'\"]*)=")
 _PARAM_VALUE = re.compile(r"(?:[^&#\s\"']|'(?=[^&#\s\"]))+")
 _SECRET_NAME = re.compile(r"(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?$")
 

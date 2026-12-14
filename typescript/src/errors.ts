@@ -578,7 +578,7 @@ const SECRET_NAME = /(?:key|token|secret|password|passwd|pwd|signature|sig|auth|
  * @return (string): the text with those values hidden; a parameter name is read after percent-decoding, text is kept.
  */
 function maskParams(text: string): string {
-  const param = /[?&#;]([^&#;=\s'"]*)=/g;
+  const param = /[?&#;]([^?&#;=\s'"]*)=/g;
   const value = /(?:[^&#\s"']|'(?=[^&#\s"]))+/y;
   let out = "";
   let kept = 0;

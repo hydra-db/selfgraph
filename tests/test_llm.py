@@ -144,6 +144,9 @@ def test_1571_summarize_error_masks_credentials_without_a_configured_base_url_or
         RuntimeError("POST https://u:pa'ss@host.example/v1 failed, 'https://host.example/v1?key=ab'cd'")
     )
     assert quoted == "RuntimeError: POST https://***@host.example/v1 failed, 'https://host.example/v1?key=***'"
+    started = time.perf_counter()
+    mask_uri("#" + "?!" * 40000)
+    assert time.perf_counter() - started < 2
 
 
 def test_summarize_error_names_the_host_and_reason_of_a_refused_connection():
