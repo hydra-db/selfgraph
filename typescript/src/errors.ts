@@ -569,13 +569,14 @@ function uriUserinfo(uri: string): [number, string] {
 }
 
 const URL_TEXT = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>]+/g;
-const SECRET_PARAM = /([?&#;][A-Za-z0-9_-]*(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?=)[^&#\s'"]*/gi;
+const SECRET_PARAM =
+  /([?&#;][A-Za-z0-9_-]*(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?=)[^&#\s'"]+/gi;
 
 /**
  * Hide the user and password of a URI, and the value of a credential query parameter, so a message can show it.
  *
- * @param uri (string): the URI, such as redis://user:pass@host:6379 or https://host/v1?key=abc.
- * @return (string): the URI with its userinfo replaced by ***, such as redis://***@host:6379, and the value of each
+ * @param uri (string): the URI, such as a Redis address with a user and password, or an https address ending in ?key=abc.
+ * @return (string): the URI with its userinfo replaced by ***, and the value of each
  *   parameter named like a key, token, secret, password, signature, or auth replaced by ***.
  */
 export function maskUri(uri: string): string {
@@ -611,7 +612,7 @@ export function redactUri(text: string, uri: string | null | undefined): string 
  * Mask the credentials of every URI a message quotes, whether or not the caller knows which URI it configured.
  *
  * @param text (string): the message.
- * @return (string): the message with the userinfo and the credential query values of each scheme://... URI replaced
+ * @return (string): the message with the userinfo and the credential query values of each URI with a scheme replaced
  *   by *** (see maskUri).
  */
 export function redactUrls(text: string): string {

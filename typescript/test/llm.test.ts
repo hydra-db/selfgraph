@@ -6,6 +6,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { loadTokenizer } from "../src/chunking.js";
+import { maskUri } from "../src/errors.js";
 import {
   assembleExtraction,
   EntitiesOut,
@@ -27,7 +28,6 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { pyRepr } from "../src/internal/py.js";
-import { maskUri } from "../src/errors.js";
 import { fatalError, summarizeError } from "../src/llm/index.js";
 import type { InsertWarning } from "../src/models.js";
 import type { LLMClient } from "../src/protocols.js";
