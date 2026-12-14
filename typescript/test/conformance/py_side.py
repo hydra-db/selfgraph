@@ -1753,6 +1753,14 @@ CODE_PARSE_FILES = [
     ),
     ("m.py", "f(1 2)\n" * 22),
     (
+        "web/router-mount.ts",
+        'import express, { Router } from "express";\n'
+        "const server = express();\n"
+        "const api = Router();\n"
+        'api.get("/items", show);\n'
+        'server.use("/api", api);\n',
+    ),
+    (
         "src/a/m.ts",
         'import a, { b } from "./b";\nimport type { T } from "../../t";\nexport * from "@lib/x";\n'
         "export { y as z } from './y';\ninterface I { m(): void }\nenum E { A }\ntype U = string;\n"

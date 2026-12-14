@@ -918,6 +918,36 @@ function lineOf(text: Text, node: Node): [Span, string] {
 }
 
 /**
+ * Resolve a route through its file's literal Express mounts.
+ * @param receiver (string): the app or router that registers the route.
+ * @param path (string): the route path.
+ * @param mounts (Map<string, [string, string][]>): parent names and prefixes by mounted name.
+ * @return (string[]): the distinct paths from the outermost receivers.
+ */
+function expressPaths(receiver: string, path: string, mounts: Map<string, [string, string][]>): string[] {
+  const paths = new Set<string>();
+  const pending: [string, string, Set<string>][] = [[receiver, path, new Set([receiver])]];
+  while (pending.length) {
+    const [name, suffix, seen] = pending.pop()!;
+    const parents = mounts.get(name);
+    if (parents === undefined) {
+      paths.add(suffix);
+      continue;
+    }
+    for (const [parent, prefix] of parents) {
+      if (!seen.has(parent)) {
+        pending.push([
+          parent,
+          `${prefix.replace(/\/+$/, "")}/${suffix.replace(/^\/+/, "")}`,
+          new Set([...seen, parent]),
+        ]);
+      }
+    }
+  }
+  return [...paths].sort(comparePy);
+}
+
+/**
  * Turn the route captures of a file into routes, one per method, skipping any whose path or methods are not literal
  * or whose receiver is not a known app or router.
  *
@@ -927,6 +957,7 @@ function lineOf(text: Text, node: Node): [Span, string] {
  * @param text (Text): the file text.
  * @param decls (Map<string, number>): the declarations, by span.
  * @param receivers (Set<string>): the names the file binds to an app or router.
+ * @param mounts (Map<string, [string, string][]>): parent names and prefixes by mounted name.
  * @return (Route[]): the routes, in document order.
  */
 function routesOf(
@@ -936,6 +967,7 @@ function routesOf(
   text: Text,
   decls: Map<string, number>,
   receivers: Set<string>,
+  mounts: Map<string, [string, string][]>,
 ): Route[] {
   const out: Route[] = [];
   for (const [, caps] of [...found.entries()].sort(([a], [b]) => a - b)) {
@@ -966,8 +998,11 @@ function routesOf(
     const target = text.node(handler);
     const handled = decls.has(`${span.start}:${span.end}`) || !PATH.test(target) ? "" : target;
     const [line, quote] = lineOf(text, caps.get("route.verb")!);
-    for (const method of listed) {
-      out.push({ method, path: template(path), handler: handled, at: span.start, span: line, excerpt: quote, id: "" });
+    const paths = receiver !== undefined && mounts.size ? expressPaths(text.node(receiver), path, mounts) : [path];
+    for (const uri of paths) {
+      for (const method of listed) {
+        out.push({ method, path: template(uri), handler: handled, at: span.start, span: line, excerpt: quote, id: "" });
+      }
     }
   }
   return out;
@@ -1021,6 +1056,7 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
   const owners = new Map<number, Map<string, Node>>();
   const requests = new Map<number, Map<string, Node>>();
   const apps: [string, string][] = [];
+  const mounted: [string, string, string | null][] = [];
   const bind = (kind: string, name: string, value: string, span: Span, owner: number | null = null) =>
     out.push({ kind, name, value, span, owner });
   for (const match of query.matches(root)) {
@@ -1034,6 +1070,11 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
     const app = one("route.app");
     if (app !== null) {
       apps.push([text.node(app), text.node(one("route.factory")!)]);
+      continue;
+    }
+    const mount = one("route.mount");
+    if (mount !== null) {
+      mounted.push([text.node(mount), text.node(one("route.parent")!), literal(text.node(one("route.prefix")!))]);
       continue;
     }
     const anchor = one("route.owner") ?? one("route.verb");
@@ -1164,13 +1205,27 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
       .filter((b) => b.kind === "import" && b.value.split("#")[0] === "express")
       .map((b) => b.name || (b.value.split("#")[1] ?? "")),
   );
+  const receivers = new Set(apps.filter(([, factory]) => express.has(factory)).map(([name]) => name));
+  const mounts = new Map<string, [string, string][]>();
+  for (const [name, parent, prefix] of mounted) {
+    if (
+      receivers.has(name) &&
+      (receivers.has(parent) || ["app", "router"].includes(parent)) &&
+      prefix?.startsWith("/")
+    ) {
+      const parents = mounts.get(name) ?? [];
+      parents.push([parent, prefix]);
+      mounts.set(name, parents);
+    }
+  }
   model.routes = routesOf(
     language,
     routes,
     [...owners.entries()].sort(([a], [b]) => a - b).map(([, entry]) => entry),
     text,
     decls,
-    new Set(apps.filter(([, factory]) => express.has(factory)).map(([name]) => name)),
+    receivers,
+    mounts,
   );
   model.requests = requestsOf(requests, text);
   model.bindings = [...model.bindings, ...out].sort(

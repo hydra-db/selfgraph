@@ -82,6 +82,30 @@ def test_routes_expose_their_handlers_through_endpoints_with_templated_paths():
     ]
 
 
+def test_express_router_mounts_prefix_routes_for_each_local_mount():
+    text = (
+        'import express, { Router } from "express";\n'
+        "const app = express();\n"
+        "const api = Router();\n"
+        "const v1 = Router();\n"
+        'v1.get("/items/:id", show);\n'
+        'api.get("/info", info);\n'
+        'app.get("/health", health);\n'
+        'api.use("/v1", v1);\n'
+        'app.use("/api/", api);\n'
+        'app.use("/other", api);\n'
+        'unrelated.use("/wrong", api);\n'
+    )
+    model = parse_file(SourceFile(0, "r.ts", "r.ts", "typescript", text))
+    assert [(r.method, r.path, r.handler) for r in model.routes] == [
+        ("GET", "/api/v1/items/{id}", "show"),
+        ("GET", "/other/v1/items/{id}", "show"),
+        ("GET", "/api/info", "info"),
+        ("GET", "/other/info", "info"),
+        ("GET", "/health", "health"),
+    ]
+
+
 def test_route_evidence_quotes_the_registration_line_and_slices_back_out_of_the_text():
     text = "s = '\U0001f600'\n\nclass Api:\n    @app.route('/café/<name>', methods=('POST',))  \n    def post(self):\n        pass\n"
     model = parse_file(SourceFile(0, "api.py", "api.py", "python", text))

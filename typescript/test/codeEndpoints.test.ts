@@ -73,6 +73,29 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
     ]);
   });
 
+  it("prefixes Express router routes for each local mount", async () => {
+    const text =
+      'import express, { Router } from "express";\n' +
+      "const app = express();\n" +
+      "const api = Router();\n" +
+      "const v1 = Router();\n" +
+      'v1.get("/items/:id", show);\n' +
+      'api.get("/info", info);\n' +
+      'app.get("/health", health);\n' +
+      'api.use("/v1", v1);\n' +
+      'app.use("/api/", api);\n' +
+      'app.use("/other", api);\n' +
+      'unrelated.use("/wrong", api);\n';
+    const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
+    expect(model.routes.map((r) => [r.method, r.path, r.handler])).toEqual([
+      ["GET", "/api/v1/items/{id}", "show"],
+      ["GET", "/other/v1/items/{id}", "show"],
+      ["GET", "/api/info", "info"],
+      ["GET", "/other/info", "info"],
+      ["GET", "/health", "health"],
+    ]);
+  });
+
   it("exposes route handlers through endpoints with templated paths", async () => {
     const g = open();
     await g.code.index(ENDPOINTS);

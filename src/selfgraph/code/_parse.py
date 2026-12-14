@@ -645,6 +645,28 @@ def _line(text: _Text, node: Any) -> tuple[Span, str]:
     return Span(begin, begin + len(quote), row + 1, lead + 1, row + 1, lead + len(quote) + 1), quote
 
 
+def _express_paths(receiver: str, path: str, mounts: dict[str, list[tuple[str, str]]]) -> list[str]:
+    """Resolve a route through its file's literal Express mounts.
+
+    @param receiver (str): the app or router that registers the route.
+    @param path (str): the route path.
+    @param mounts (dict[str, list[tuple[str, str]]]): parent names and prefixes by mounted name.
+    @return (list[str]): the distinct paths from the outermost receivers.
+    """
+    paths: set[str] = set()
+    pending = [(receiver, path, frozenset({receiver}))]
+    while pending:
+        name, suffix, seen = pending.pop()
+        parents = mounts.get(name)
+        if parents is None:
+            paths.add(suffix)
+            continue
+        for parent, prefix in parents:
+            if parent not in seen:
+                pending.append((parent, prefix.rstrip("/") + "/" + suffix.lstrip("/"), seen | {parent}))
+    return sorted(paths)
+
+
 def _routes(
     language: str,
     found: dict[int, dict[str, Any]],
@@ -652,6 +674,7 @@ def _routes(
     text: _Text,
     decls: dict[tuple[int, int], int],
     receivers: set[str],
+    mounts: dict[str, list[tuple[str, str]]],
 ) -> list[Route]:
     """Turn the route captures of a file into routes, one per method, skipping any whose path or methods are not
     literal or whose receiver is not a known app or router.
@@ -662,6 +685,7 @@ def _routes(
     @param text (_Text): the file text.
     @param decls (dict[tuple[int, int], int]): the declarations, by span.
     @param receivers (set[str]): the names the file binds to an app or router.
+    @param mounts (dict[str, list[tuple[str, str]]]): parent names and prefixes by mounted name.
     @return (list[Route]): the routes, in document order.
     """
     out: list[Route] = []
@@ -694,7 +718,10 @@ def _routes(
         target = text.node(handler)
         handled = "" if (span.start, span.end) in decls or not _PATH.match(target) else target
         line, quote = _line(text, caps["route.verb"])
-        out.extend(Route(method, _template(path), handled, span.start, line, quote) for method in methods)
+        paths = _express_paths(text.node(receiver), path, mounts) if receiver is not None and mounts else [path]
+        out.extend(
+            Route(method, _template(uri), handled, span.start, line, quote) for uri in paths for method in methods
+        )
     return out
 
 
@@ -850,6 +877,7 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
     owners: dict[int, dict[str, Any]] = {}
     requests: dict[int, dict[str, Any]] = {}
     apps: list[tuple[str, str]] = []
+    mounted: list[tuple[str, str, str | None]] = []
     for _, caps in tree_sitter.QueryCursor(query).matches(root):
 
         def one(name: str, caps: dict[str, list[Any]] = caps) -> Any:
@@ -868,6 +896,10 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         app = one("route.app")
         if app is not None:
             apps.append((text.node(app), text.node(one("route.factory"))))
+            continue
+        mount = one("route.mount")
+        if mount is not None:
+            mounted.append((text.node(mount), text.node(one("route.parent")), _literal(text.node(one("route.prefix")))))
             continue
         anchor = one("route.owner") or one("route.verb")
         if anchor is not None:
@@ -993,7 +1025,16 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         if b.kind == "import" and b.value.partition("#")[0] == "express"
     }
     receivers = {name for name, factory in apps if factory in express}
-    model.routes = _routes(language, routes, [owners[k] for k in sorted(owners)], text, decls, receivers)
+    mounts: dict[str, list[tuple[str, str]]] = {}
+    for name, parent, prefix in mounted:
+        if (
+            name in receivers
+            and (parent in receivers or parent in ("app", "router"))
+            and prefix
+            and prefix.startswith("/")
+        ):
+            mounts.setdefault(name, []).append((parent, prefix))
+    model.routes = _routes(language, routes, [owners[k] for k in sorted(owners)], text, decls, receivers, mounts)
     model.requests = _requests(requests, text)
     model.bindings = sorted([*model.bindings, *out], key=lambda b: (b.span.start, b.span.end, b.kind, b.name, b.value))
 
