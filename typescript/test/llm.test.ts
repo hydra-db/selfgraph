@@ -1302,6 +1302,9 @@ describe("LLM extraction through the AI SDK", () => {
       "https://host.example/v1?api%5Fkey=***&%6Bey=***",
     );
     expect(maskUri("https://u:pa'ss@host.example/v1?key=ab'cd&m=1")).toBe("https://***@host.example/v1?key=***&m=1");
+    expect(maskUri("https://host.example/v1?auth.token=a&token[]=b&author.name=me")).toBe(
+      "https://host.example/v1?auth.token=***&token[]=***&author.name=me",
+    );
     const quoted = summarizeError(
       new Error("POST https://u:pa'ss@host.example/v1 failed, 'https://host.example/v1?key=ab'cd'"),
     );
