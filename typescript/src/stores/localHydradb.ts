@@ -16,12 +16,19 @@ import {
 } from "node:fs";
 import { connect } from "node:net";
 import { delimiter, join } from "node:path";
-import { StoreError, settingHint } from "../errors.js";
+import { StoreError, settingHint, TransientError } from "../errors.js";
 import { pyRepr, pySplit, pyStrip, shellQuote } from "../internal/py.js";
 import { HydraDBStore } from "./hydradb.js";
 
 export const IMAGE = "ghcr.io/hydra-db/hydradb:0.5.0";
 const START_SECONDS = 60;
+const POLL_MS = 250;
+const NOT_WRITABLE_MARKERS = [
+  "notaleader",
+  "forbiddenonreadonlydatabase",
+  "no write service available",
+  "databaseunavailable",
+];
 const HANDSHAKE = Buffer.from("6060b01700000405000000040000000000000000", "hex");
 const NODE_ENV = {
   CLOUD_PROVIDER: "local",
@@ -215,15 +222,33 @@ async function launch(folder: string, port: number, log: string): Promise<boolea
 }
 
 /**
+ * Whether a write probe failure looks like a node still coming up rather than a real error.
+ *
+ * @param exc (StoreError): the failure the probe raised.
+ * @return (boolean): true while the node plausibly still starts accepting writes.
+ */
+function startingUp(exc: StoreError): boolean {
+  if (exc instanceof TransientError || exc.code === "store_unreachable") return true;
+  const texts = [exc.message.toLowerCase()];
+  const cause = exc.cause;
+  if (cause instanceof Error) texts.push(cause.message.toLowerCase());
+  if (typeof cause === "object" && cause !== null && "code" in cause && cause.code != null) {
+    texts.push(String(cause.code).toLowerCase());
+  }
+  return texts.some((text) => NOT_WRITABLE_MARKERS.some((marker) => text.includes(marker)));
+}
+
+/**
  * Find the project's node listening on its port, else, when allowed, start it and wait until it listens.
  *
  * @param folder (string): the project's HydraDB folder.
  * @param port (number): the node's Bolt port.
  * @param start (boolean): start a missing node with graph-node or Docker, as the start_local setting asks.
- * @return (Promise<void>): resolves once the node listens; throws StoreError with code store_not_started otherwise.
+ * @return (Promise<boolean>): true when this call started the node, false when it was already listening; throws
+ *   StoreError with code store_not_started when no node can be found or started.
  */
-export async function ensureNode(folder: string, port: number, start = false): Promise<void> {
-  if (await listening(port)) return;
+export async function ensureNode(folder: string, port: number, start = false): Promise<boolean> {
+  if (await listening(port)) return false;
   clearLeases(folder);
   const uri = `bolt://127.0.0.1:${port}`;
   const log = join(folder, "node.log");
@@ -244,8 +269,8 @@ export async function ensureNode(folder: string, port: number, start = false): P
   }
   const deadline = Date.now() + START_SECONDS * 1000;
   while (Date.now() < deadline) {
-    if (await listening(port)) return;
-    await new Promise((done) => setTimeout(done, 250));
+    if (await listening(port)) return true;
+    await new Promise((done) => setTimeout(done, POLL_MS));
   }
   throw new StoreError(
     `the HydraDB node for this project did not listen at ${uri} within ${START_SECONDS} seconds; see ${pyRepr(log)}`,
@@ -273,20 +298,49 @@ export class LocalHydraDBStore extends HydraDBStore {
     this.start = start;
   }
 
-  /** Find or start the project's node, then check it as HydraDBStore does, and report a node that rejects the token. @return (Promise<void>): nothing. */
+  /**
+   * Find or start the project's node, check it as HydraDBStore does, and wait until it accepts writes.
+   *
+   * @return (Promise<void>): resolves once the node accepts writes; throws StoreError when no node is found or
+   *   started, another node holds the port, or the node does not accept writes within START_SECONDS.
+   */
   override async initialize(): Promise<void> {
-    await ensureNode(this.folder, this.port, this.start);
-    try {
-      await super.initialize();
-    } catch (exc) {
-      if (!(exc instanceof StoreError) || exc.code !== "store_auth_failed") throw exc;
-      throw new StoreError(
-        `the node at bolt://127.0.0.1:${this.port} rejected this project's token, so another project's ` +
-          `HydraDB node or another Bolt service holds port ${this.port}; stop it (a node SelfGraph started ` +
-          `with docker is the container selfgraph-hydradb-${this.port}), then start this project's node ` +
-          `with: ${startLine(this.folder, this.port)}`,
-        { cause: exc, code: "store_not_started", field: "store" },
-      );
+    const uri = `bolt://127.0.0.1:${this.port}`;
+    const log = join(this.folder, "node.log");
+    const started = await ensureNode(this.folder, this.port, this.start);
+    const deadline = Date.now() + START_SECONDS * 1000;
+    const waitForWrites = started || this.start;
+    let initialized = false;
+    for (;;) {
+      try {
+        if (!initialized) {
+          await super.initialize();
+          initialized = true;
+        }
+        if (!waitForWrites) return;
+        await this.probeWrite();
+        return;
+      } catch (exc) {
+        if (!(exc instanceof StoreError)) throw exc;
+        if (exc.code === "store_auth_failed") {
+          throw new StoreError(
+            `the node at ${uri} rejected this project's token, so another project's HydraDB node or another ` +
+              `Bolt service holds port ${this.port}; stop it (a node SelfGraph started with docker is the ` +
+              `container selfgraph-hydradb-${this.port}), then start this project's node ` +
+              `with: ${startLine(this.folder, this.port)}`,
+            { cause: exc, code: "store_not_started", field: "store" },
+          );
+        }
+        if (!waitForWrites || !startingUp(exc)) throw exc;
+        if (Date.now() >= deadline) {
+          throw new StoreError(
+            `the HydraDB node for this project at ${uri} did not accept writes within ${START_SECONDS} seconds; ` +
+              `see ${pyRepr(log)}`,
+            { cause: exc, code: "store_not_started", field: "store" },
+          );
+        }
+        await new Promise((done) => setTimeout(done, POLL_MS));
+      }
     }
   }
 }

@@ -17,6 +17,7 @@ from ..errors import (
     connection_lost,
     connection_reason,
     escape_controls,
+    install_command,
     missing_store,
 )
 from ..models import CypherResult, JsonValue, check_options
@@ -114,7 +115,7 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
             from falkordb.asyncio import FalkorDB
         except ImportError as exc:  # pragma: no cover
             raise StoreError(
-                "the 'falkordb' package is required for FalkorDBStore; pip install \"selfgraph[falkordb]\"",
+                f"the 'falkordb' package is required for FalkorDBStore; {install_command('falkordb')}",
                 code="missing_package",
             ) from exc
         client_options = [

@@ -20,6 +20,40 @@ import {
 const props = (ns: string, id: string) => ({ id, ns, name: id });
 
 function suite(spec: StoreSpec) {
+  it.runIf(spec.name === "hydradb")("counts only the requested namespace in one edge read per drop", async () => {
+    const store = spec.make() as HydraDBStore;
+    const graph = new SelfGraph(store, { namespace: uniqueNs("drop_grouped") });
+    const other = new SelfGraph(store, { namespace: uniqueNs("drop_other") });
+    try {
+      for (const g of [graph, other]) {
+        const { relations } = await g.insert.facts(ANN_AT_ACME);
+        await g.relations.update(relations[0]!.id, { set_properties: { role: "editor" } });
+        const pref = await g.preferences.create("person:ann", "employer", "company:acme");
+        await g.preferences.update(pref.id, { strength: 0.5 });
+      }
+      const queue = store as unknown as { exec: (query: string, params?: Record<string, unknown>) => Promise<unknown> };
+      const execute = queue.exec.bind(store);
+      const statements: string[] = [];
+      queue.exec = (query, params) => {
+        if (query.includes("count(*)") && query.includes("MATCH")) {
+          statements.push(query);
+          expect(query).toContain(".ns = $ns");
+          expect(params?.ns).toBe(graph.namespace);
+        }
+        return execute(query, params);
+      };
+      const counts = { relations: 1, relation_history: 1, preferences: 1, preference_history: 1 };
+      const preview = await graph.dropNamespace({ dry_run: true, confirm: graph.namespace });
+      expect(preview).toMatchObject(counts);
+      expect(await graph.dropNamespace()).toEqual({ ...preview, dry_run: false });
+      expect((await graph.dropNamespace({ dry_run: true, confirm: graph.namespace })).nodes).toBe(0);
+      expect(statements.filter((q) => q.includes("RELATES"))).toHaveLength(3);
+      queue.exec = execute;
+      expect(await other.dropNamespace()).toMatchObject(counts);
+    } finally {
+      await store.close();
+    }
+  });
   it.runIf(spec.name === "hydradb")("deletes every version of a batch of edges from each source", async () => {
     const store = spec.make() as HydraDBStore;
     const ns = uniqueNs("batched_delete");

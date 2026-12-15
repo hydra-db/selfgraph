@@ -723,6 +723,29 @@ class SQLiteStore(AutoCommitStore):
             "keys": list(dict.fromkeys(r["key"] for r in (*nodes, *edges) if r["key"] is not None)),
         }
 
+    async def count_nodes_in_ns(self, ns: str, label: str) -> int:
+        """Count nodes of one label in a namespace.
+
+        @param ns (str): namespace to read.
+        @param label (str): node label.
+        @return (int): node count.
+        """
+        rows = await self._rows("SELECT count(*) AS n FROM nodes WHERE ns = ? AND label = ?", (ns, label))
+        return rows[0]["n"]
+
+    async def count_edge_versions_in_ns(self, ns: str) -> dict[tuple[str, str, bool], int]:
+        """Group one namespace's edges by endpoint labels and current status.
+
+        @param ns (str): namespace to read.
+        @return (dict): counts keyed by source label, target label and whether the version is current.
+        """
+        rows = await self._rows(
+            f"SELECT a.label AS fl, b.label AS tl, r.is_current IS 1 AS active, count(*) AS n FROM {_JOIN} "
+            "WHERE r.ns = ? GROUP BY a.label, b.label, active",
+            (ns,),
+        )
+        return {(r["fl"], r["tl"], bool(r["active"])): r["n"] for r in rows}
+
     async def count_nodes_by_ns(self, label: str) -> dict[str, int]:
         """Count the nodes of a label in each namespace.
 

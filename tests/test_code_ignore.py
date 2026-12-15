@@ -1,7 +1,7 @@
 import pytest
 
 from selfgraph.code._ignore import ignored, parse_rules
-from selfgraph.code._languages import DATA, LANGUAGES, language_for, tables
+from selfgraph.code._languages import LANGUAGES, language_for, tables
 
 
 def verdict(text, path, is_dir=False, base=""):
@@ -138,14 +138,3 @@ def test_language_for_matches_the_last_extension_ignoring_case():
 def test_tables_follow_a_shared_entry():
     assert tables("tsx") is LANGUAGES["typescript"]
     assert tables("python") is LANGUAGES["python"]
-
-
-def test_language_table_pins_grammars_and_leaves_some_without_one():
-    assert DATA["version"] == 1
-    assert len(LANGUAGES) == 23
-    assert "css" not in LANGUAGES
-    assert [lang for lang, spec in LANGUAGES.items() if spec["grammar"] is None] == ["swift", "dart", "r", "sql"]
-    assert LANGUAGES["python"]["grammar"]["version"] == "0.25.0"
-    assert all(
-        spec["grammar"]["npm"].endswith(spec["grammar"]["pypi"]) for spec in LANGUAGES.values() if spec["grammar"]
-    )

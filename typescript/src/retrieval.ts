@@ -12,7 +12,7 @@ import { loads } from "./internal/json.js";
 import { MARK_CLASS } from "./internal/marks.js";
 import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso } from "./internal/time.js";
-import { WORD_CLASS } from "./internal/unicode.js";
+import { DECIMAL_CLASS, WORD_CLASS } from "./internal/unicode.js";
 import {
   L_CHUNK,
   L_ENTITY,
@@ -3609,7 +3609,8 @@ function graphTerms(
   entities: Iterable<Entity>,
   forms: Record<string, Map<string, unknown>>,
 ): string[] {
-  return questionTerms(question, graphNames(entities, forms));
+  const terms = questionTerms(question, graphNames(entities, forms));
+  return [...terms, ...new Set(digitGroups(fold(question)).filter((g) => !terms.includes(g)))];
 }
 
 /**
@@ -3650,7 +3651,8 @@ function termParts(term: string, explicit: boolean): [string[], boolean, string]
 function namesMatch(entity: Entity, words: string[], exact: boolean, folded: string): boolean {
   const names = [entity.name, ...entity.aliases];
   if (exact) return names.some((n) => pyStrip(plain(n)) === folded);
-  return words.length > 0 && names.some((n) => covers(words, n, false));
+  const groups = digitGroups(folded);
+  return words.length > 0 && names.some((n) => covers(words, n, false, groups));
 }
 
 /**
@@ -3730,18 +3732,64 @@ function dateWords(question: string): Set<string> {
   return new Set(words.filter((_, i) => dated[i]));
 }
 
+export const DASHES = /[\u2010-\u2015\u2212]/gu;
+const DIGIT_GROUP = new RegExp(`(?<![${DECIMAL_CLASS}])[${DECIMAL_CLASS}]+(?:[-/:][${DECIMAL_CLASS}]+)+`, "gu");
+const GROUP_SEARCHES = new Map<string, RegExp>();
+
+/**
+ * Find the digit groups joined by -, / or : in folded text, such as a date, a time, or a phone number.
+ *
+ * @param text (string): the folded text.
+ * @return (string[]): the groups as written, in order.
+ */
+export function digitGroups(text: string): string[] {
+  return [...text.replace(DASHES, "-").matchAll(DIGIT_GROUP)].map((m) => m[0]);
+}
+
+/**
+ * Build the search for a digit group that starts and ends on a piece boundary, so 10:30 is in 10:30-11:30.
+ *
+ * @param group (string): the digit group.
+ * @return (RegExp): the compiled search.
+ */
+export function groupSearch(group: string): RegExp {
+  let found = GROUP_SEARCHES.get(group);
+  if (!found) {
+    found = new RegExp(`(?<![${DECIMAL_CLASS}])${group}(?![${DECIMAL_CLASS}])`, "u");
+    if (GROUP_SEARCHES.size >= 256) GROUP_SEARCHES.clear();
+    GROUP_SEARCHES.set(group, found);
+  }
+  return found;
+}
+
+/**
+ * Tell whether folded text holds every digit group as written, on piece boundaries.
+ *
+ * @param text (string): the folded text.
+ * @param groups (string[]): the digit groups.
+ * @return (boolean): true when each one occurs.
+ */
+function holdsGroups(text: string, groups: string[]): boolean {
+  const dashed = text.replace(DASHES, "-");
+  return groups.every((g) => groupSearch(g).test(dashed));
+}
+
 /**
  * Report whether every term token appears in a text as a token, ignoring a plain plural ending, or, when long enough and substring is set, as a substring.
  *
  * @param words (string[]): the term's content tokens.
  * @param text (string): the name, type, or key to match.
  * @param substring (boolean): also accept a token found inside a longer word.
+ * @param groups (string[]): the term's digit groups, each of which the text must also hold as written.
  * @return (boolean): true when the text covers the term.
  */
-function covers(words: string[], text: string, substring = true): boolean {
+function covers(words: string[], text: string, substring = true, groups: string[] = []): boolean {
   const folded = plain(text);
   const stems = new Set(plainRuns(fold(text)).map(stem));
-  return words.every((t) => stems.has(stem(t)) || (substring && grepScore(new Set([t]), folded) > 0));
+  return (
+    holdsGroups(folded, groups) &&
+    words.every((t) => stems.has(stem(t)) || (substring && grepScore(new Set([t]), folded) > 0))
+  );
 }
 
 /** Split text into its accent-free words in order, each without a plain plural ending, stopwords kept. */
@@ -3894,6 +3942,7 @@ export function answerability(
   const quoted: Array<Set<string>> = [];
   for (const term of asked) {
     const [words, exact, entityIds] = matches.get(term)!;
+    const groups = digitGroups(plain(term));
     let matched = entityIds;
     let status: TermCoverage["status"] = matched.length ? "entity" : "missing";
     let certified = false;
@@ -3904,10 +3953,10 @@ export function answerability(
       const heard = [spoken, phrase(term)];
       const names = (kind: TermCoverage["status"], form: string): boolean =>
         kind === "passage"
-          ? holds(need, said.get(form)!, form)
+          ? holds(need, said.get(form)!, form) && holdsGroups(plain(form), groups)
           : kind !== "type" || typeNames.has(form)
-            ? covers(words, form) && (kind !== "relation" || says(form, phrases, heard))
-            : covers(words, form, false) && spells(form, stems, tokens);
+            ? covers(words, form, true, groups) && (kind !== "relation" || says(form, phrases, heard))
+            : covers(words, form, false, groups) && spells(form, stems, tokens);
       for (const [kind, named] of kinds) {
         const covered = words.length ? [...named.keys()].filter((form) => names(kind, form)) : [];
         const hits = covered.flatMap((form) => named.get(form)!);
@@ -4066,7 +4115,12 @@ export async function checkAnswerable(
   } else {
     relations = await ops.relationsAsOf(store, ns, asked, {});
     const visible = await visibleAt(store, ns, entities, asked, preferences);
-    entities = entities.filter((e) => visible.has(e.id));
+    entities = await ops.entitiesAsOf(
+      store,
+      ns,
+      entities.filter((e) => visible.has(e.id)),
+      asked,
+    );
   }
   if (!indexed) keys = [...entities, ...relations].flatMap((item) => Object.keys(item.properties));
   keys = [...keys, ...preferences.map((p) => p.key)];

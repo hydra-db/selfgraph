@@ -3,7 +3,8 @@
 Build a graph, read an entity back, iterate a type, and retrieve context. This
 uses the embedded SQLite store, so there is no server to start, no
 extra to install, and no LLM to configure. Use Python 3.10 or newer, in a
-virtual environment ([install](install.md)).
+virtual environment ([install](install.md)). Upgrading from 0.3? See
+[upgrading from 0.3](../README.md#upgrading-from-03).
 
 ```bash
 pip install selfgraph

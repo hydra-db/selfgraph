@@ -705,6 +705,20 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     };
   }
 
+  async countNodesInNs(ns: string, label: string): Promise<number> {
+    const rows = await this.read("SELECT count(*) AS n FROM nodes WHERE ns = ? AND label = ?", [ns, label]);
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  async countEdgeVersionsInNs(ns: string): Promise<[string, string, boolean, number][]> {
+    const rows = await this.read(
+      `SELECT a.label AS fl, b.label AS tl, r.is_current IS 1 AS active, count(*) AS n FROM ${JOIN} ` +
+        "WHERE r.ns = ? GROUP BY a.label, b.label, active",
+      [ns],
+    );
+    return rows.map((row) => [String(row.fl), String(row.tl), Number(row.active) === 1, Number(row.n)]);
+  }
+
   async countNodesByNs(label: string): Promise<Map<string, number>> {
     const rows = await this.read("SELECT ns, count(*) AS n FROM nodes WHERE label = ? GROUP BY ns", [label]);
     return new Map(rows.map((r) => [r.ns as string, Number(r.n)]));

@@ -40,6 +40,8 @@ REQUESTED = {
     "function:py/client.py:search endpoint:post-/api/accounts/search [10]",
     "method:java/accountclient.java:accountclient.load endpoint:get-/api/accounts/{id} [8]",
     "method:java/accountclient.java:accountclient.create endpoint:post-/api/accounts [12]",
+    "function:ts/quoted.ts:quoted endpoint:patch-/users/{id} [2]",
+    "function:ts/quoted.ts:quoted endpoint:delete-/items/{item_id} [3]",
 }
 
 
@@ -59,6 +61,43 @@ def test_client_calls_with_a_literal_path_request_the_one_endpoint_they_match():
         'await fetch("/orders", options);',
         'await fetch("https://api.example.com/orders", { method: "POST" });',
     ]
+
+
+FETCH_OPTIONS = {
+    "unquoted": ('{ method: "POST" }', "endpoint:post-/orders"),
+    "double": ('{ "method": "POST" }', "endpoint:post-/orders"),
+    "single": ("{ 'method': 'POST' }", "endpoint:post-/orders"),
+    "later": ('{ headers: {}, "method": "POST" }', "endpoint:post-/orders"),
+    "template": ("{ method: `POST` }", "endpoint:post-/orders"),
+    "computed": ('{ ["method"]: "POST" }', None),
+    "computedtemplate": ('{ [`method`]: "POST" }', None),
+    "computedname": ('{ [key]: "POST" }', None),
+    "escaped": ('{ "m\\u0065thod": "POST" }', None),
+    "shorthand": ("{ method }", None),
+    "none": (None, "endpoint:get-/orders"),
+}
+
+
+@pytest.mark.parametrize("language", ["typescript", "javascript"])
+def test_fetch_reads_a_quoted_method_key_and_leaves_computed_or_shorthand_keys_unknown(language):
+    pytest.importorskip(f"tree_sitter_{language}")
+    calls = "".join(
+        f'function {name}(key, method) {{ fetch("/orders"{"" if options is None else ", " + options}); }}\n'
+        for name, (options, _) in FETCH_OPTIONS.items()
+    )
+    text = f'app.get("/orders", list);\napp.post("/orders", create);\n{calls}'
+    text += 'function remove() { fetch("/orders/7", { "method": "DELETE" }); }\napp.delete("/orders/:id", drop);\n'
+    path = "a.ts" if language == "typescript" else "a.js"
+    model = parse_file(SourceFile(0, path, path, language, text))
+    project = ProjectModel(["/r"], ["r"], [model])
+    assign_ids(project)
+    requested = {
+        r["from_entity"].rpartition(":")[2]: r["to_entity"]
+        for r in file_facts(model, resolve(project))["relations"]
+        if r["type"] == "REQUESTS"
+    }
+    expected = {name: to for name, (_, to) in FETCH_OPTIONS.items() if to is not None}
+    assert requested == {**expected, "remove": "endpoint:delete-/orders/{id}"}
 
 
 def test_routes_expose_their_handlers_through_endpoints_with_templated_paths():
@@ -236,3 +275,97 @@ def test_express_routes_register_on_any_receiver_the_file_binds_to_an_app_or_rou
         ("PATCH", "/d"),
         ("PUT", "/e"),
     ]
+
+
+def _express_routes(text: str) -> list[tuple[str, str]]:
+    """The method and path of each route a TypeScript file registers.
+
+    @param text (str): the file text.
+    @return (list[tuple[str, str]]): the routes, in document order.
+    """
+    model = parse_file(SourceFile(0, "r.ts", "r.ts", "typescript", text))
+    return [(r.method, r.path) for r in model.routes]
+
+
+EXPRESS_HEAD = 'import express, { Router } from "express";\nconst app = express();\nconst api = Router();\nfunction h(req, res) {}\n'
+
+
+def test_express_routes_chained_off_route_register_one_endpoint_per_verb():
+    text = EXPRESS_HEAD + 'app.route("/books").get(h).post(h);\napi.route("/shelves").all(h).put(h).delete(h);\n'
+    assert _express_routes(text) == [
+        ("GET", "/books"),
+        ("POST", "/books"),
+        ("PUT", "/shelves"),
+        ("DELETE", "/shelves"),
+    ]
+
+
+def test_express_route_chains_on_app_or_router_register_without_a_binding_like_direct_routes():
+    text = 'import app from "./app";\nfunction h(req, res) {}\napp.route("/x").get(h);\napp.get("/y", h);\n'
+    assert _express_routes(text) == [("GET", "/x"), ("GET", "/y")]
+
+
+def test_express_sub_router_takes_each_literal_prefix_it_is_mounted_at():
+    assert _express_routes(EXPRESS_HEAD + 'api.get("/items", h);\napp.use("/api", api);\n') == [("GET", "/api/items")]
+    with_middleware = EXPRESS_HEAD + 'api.get("/items", h);\napp.use("/api", auth, api);\n'
+    assert _express_routes(with_middleware) == [("GET", "/api/items")]
+    listed = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(["/a", "/b"], api);\n'
+    assert _express_routes(listed) == [("GET", "/a/items"), ("GET", "/b/items")]
+    twice = EXPRESS_HEAD + 'api.get("/items", h);\napp.use("/v1", api);\napp.use("/v2", api);\n'
+    assert _express_routes(twice) == [("GET", "/v1/items"), ("GET", "/v2/items")]
+
+
+def test_express_sub_router_mounted_at_the_root_keeps_its_own_paths():
+    assert _express_routes(EXPRESS_HEAD + 'api.get("/items", h);\napp.use(api);\n') == [("GET", "/items")]
+    both = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(api);\napp.use("/api", api);\n'
+    assert _express_routes(both) == [("GET", "/items"), ("GET", "/api/items")]
+    inline = EXPRESS_HEAD + 'api.get("/items", h);\napp.use((req, res, next) => next(), api);\n'
+    assert _express_routes(inline) == [("GET", "/items")]
+
+
+def test_express_first_argument_that_is_not_a_path_is_middleware_so_the_router_is_mounted_at_the_root():
+    called = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(express.json(), api);\n'
+    assert _express_routes(called) == [("GET", "/items")]
+    several = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(cors(), helmet(), api);\n'
+    assert _express_routes(several) == [("GET", "/items")]
+    listed = EXPRESS_HEAD + 'api.get("/items", h);\napp.use([cors(), helmet()], api);\n'
+    assert _express_routes(listed) == [("GET", "/items")]
+    named = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(auth, api);\n'
+    assert _express_routes(named) == [("GET", "/items")]
+    member = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(passport.session, api);\n'
+    assert _express_routes(member) == [("GET", "/items")]
+    created = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(new Limiter(), api);\n'
+    assert _express_routes(created) == [("GET", "/items")]
+    awaited = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(await mw(), api);\n'
+    assert _express_routes(awaited) == [("GET", "/items")]
+    either = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(auth || noop, api);\n'
+    assert _express_routes(either) == [("GET", "/items")]
+    prefixed = EXPRESS_HEAD + 'api.get("/items", h);\napp.use("/api", express.json(), api);\n'
+    assert _express_routes(prefixed) == [("GET", "/api/items")]
+
+
+def test_express_nested_mounts_join_every_prefix_up_to_the_app_and_stop_at_a_cycle():
+    nested = EXPRESS_HEAD + 'const v1 = Router();\nv1.get("/x", h);\napi.use("/v1", v1);\napp.use("/api", api);\n'
+    assert _express_routes(nested) == [("GET", "/api/v1/x")]
+    cycle = EXPRESS_HEAD + 'api.get("/items", h);\napi.use("/x", app);\napp.use("/api", api);\n'
+    assert _express_routes(cycle) == [("GET", "/api/items")]
+
+
+def test_express_dynamic_mount_prefix_serves_no_endpoint_and_other_objects_mount_nothing():
+    dynamic = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(`/v${version}`, api);\n'
+    assert _express_routes(dynamic) == []
+    joined = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(base + "/v1", api);\n'
+    assert _express_routes(joined) == []
+    pattern = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(/\\/v[12]/, api);\n'
+    assert _express_routes(pattern) == []
+    chosen = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(flag ? "/a" : "/b", api);\n'
+    assert _express_routes(chosen) == []
+    fallback = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(process.env.BASE || "/api", api);\n'
+    assert _express_routes(fallback) == []
+    other = EXPRESS_HEAD + 'const i18n = makeI18n();\napi.get("/items", h);\ni18n.use("/z", api);\n'
+    assert _express_routes(other) == [("GET", "/items")]
+
+
+def test_express_route_chains_accept_a_template_literal_path_without_substitutions():
+    text = EXPRESS_HEAD + "app.route(`/c`).get(h);\napp.route(`/d/${id}`).get(h);\n"
+    assert _express_routes(text) == [("GET", "/c")]

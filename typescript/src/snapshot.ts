@@ -299,6 +299,19 @@ export async function restoreRows(
   return { nodes: count(nodes), edges: count(edges) };
 }
 
+/** Count current and historical edges for a namespace drop. */
+async function dropEdgeCounts(runner: GraphPrimitives, ns: string): Promise<Record<string, number>> {
+  const edges: Record<string, number> = {};
+  const versions = await runner.countEdgeVersionsInNs(ns);
+  for (const [from, to, current, count] of versions) {
+    if (to !== L_ENTITY || (from !== L_ENTITY && from !== L_PROFILE)) continue;
+    const name = from === L_ENTITY ? "relation" : "preference";
+    const key = current ? `${name}s` : `${name}_history`;
+    edges[key] = (edges[key] ?? 0) + count;
+  }
+  return edges;
+}
+
 /**
  * Delete every stored node of a namespace with its edges, history, tombstones, and stored schema included.
  *
@@ -312,22 +325,12 @@ export async function dropRows(
   ns: string,
   dryRun = false,
 ): Promise<Omit<DropNamespaceResult, "namespace">> {
-  const edges: Record<string, number> = {};
-  for (const [name, fromLabel] of [
-    ["relation", L_ENTITY],
-    ["preference", L_PROFILE],
-  ] as const) {
-    const current = (await runner.countEdgesByNs(fromLabel, L_ENTITY, { current_only: true })).get(ns) ?? 0;
-    edges[`${name}s`] = current;
-    edges[`${name}_history`] = ((await runner.countEdgesByNs(fromLabel, L_ENTITY)).get(ns) ?? 0) - current;
-  }
+  const edges = await dropEdgeCounts(runner, ns);
   if (!dryRun) await runner.deleteNodesBy(ns, L_WRITE_GENERATION, {});
   const held = new Map<string, number>();
   for (const label of SNAPSHOT_LABELS) {
-    held.set(
-      label,
-      dryRun ? ((await runner.countNodesByNs(label)).get(ns) ?? 0) : await runner.deleteNodesBy(ns, label, {}),
-    );
+    if (!dryRun) held.set(label, await runner.deleteNodesBy(ns, label, {}));
+    else held.set(label, await runner.countNodesInNs(ns, label));
   }
   const count = (label: string) => held.get(label) ?? 0;
   return {

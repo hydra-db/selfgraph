@@ -12,13 +12,20 @@ import socket
 import subprocess
 import time
 
-from ..errors import StoreError, setting_hint
+from ..errors import StoreError, TransientError, setting_hint
 from .hydradb import HydraDBStore
 
 __all__ = ["LocalHydraDBStore", "node_port", "node_token"]
 
 IMAGE = "ghcr.io/hydra-db/hydradb:0.5.0"
 _START_SECONDS = 60
+_POLL_SECONDS = 0.25
+_NOT_WRITABLE_MARKERS = (
+    "notaleader",
+    "forbiddenonreadonlydatabase",
+    "no write service available",
+    "databaseunavailable",
+)
 _HANDSHAKE = bytes.fromhex("6060b01700000405000000040000000000000000")
 _NODE_ENV = {
     "CLOUD_PROVIDER": "local",
@@ -157,16 +164,35 @@ def _launch(folder: str, port: int, log: str) -> bool:
     return True
 
 
-def ensure_node(folder: str, port: int, start: bool = False) -> None:
+def _starting_up(exc: StoreError) -> bool:
+    """Whether a write probe failure looks like a node still coming up rather than a real error.
+
+    @param exc (StoreError): the failure the probe raised.
+    @return (bool): True while the node plausibly still starts accepting writes.
+    """
+    if isinstance(exc, TransientError) or exc.code == "store_unreachable":
+        return True
+    texts = [str(exc).lower()]
+    cause = exc.__cause__
+    if cause is not None:
+        texts.append(str(cause).lower())
+        code = getattr(cause, "code", None)
+        if code is not None:
+            texts.append(str(code).lower())
+    return any(marker in text for marker in _NOT_WRITABLE_MARKERS for text in texts)
+
+
+def ensure_node(folder: str, port: int, start: bool = False) -> bool:
     """Find the project's node listening on its port, else, when allowed, start it and wait until it listens.
 
     @param folder (str): the project's HydraDB folder.
     @param port (int): the node's Bolt port.
     @param start (bool): start a missing node with graph-node or Docker, as the start_local setting asks.
-    @return (None): nothing; raises StoreError with code store_not_started when no node can be found or started.
+    @return (bool): True when this call started the node, False when it was already listening; raises StoreError
+        with code store_not_started when no node can be found or started.
     """
     if _listening(port):
-        return
+        return False
     _clear_leases(folder)
     uri, log = f"bolt://127.0.0.1:{port}", os.path.join(folder, "node.log")
     command = start_line(folder, port)
@@ -187,8 +213,8 @@ def ensure_node(folder: str, port: int, start: bool = False) -> None:
     deadline = time.monotonic() + _START_SECONDS
     while time.monotonic() < deadline:
         if _listening(port):
-            return
-        time.sleep(0.25)
+            return True
+        time.sleep(_POLL_SECONDS)
     raise StoreError(
         f"the HydraDB node for this project did not listen at {uri} within {_START_SECONDS} seconds; see {log!r}",
         code="store_not_started",
@@ -208,21 +234,42 @@ class LocalHydraDBStore(HydraDBStore):
         super().__init__(f"bolt://127.0.0.1:{self.port}", auth=node_token(folder), database=database)
 
     async def initialize(self) -> None:
-        """Find or start the project's node, check it as HydraDBStore does, and report a node that rejects the token.
+        """Find or start the project's node, check it as HydraDBStore does, and wait until it accepts writes.
 
-        @return (None): nothing; raises StoreError when no node is found or started, or another node holds the port.
+        @return (None): nothing; raises StoreError when no node is found or started, another node holds the port,
+            or the node does not accept writes within _START_SECONDS.
         """
-        await asyncio.to_thread(ensure_node, self.folder, self.port, self.start)
-        try:
-            await super().initialize()
-        except StoreError as exc:
-            if exc.code != "store_auth_failed":
-                raise
-            raise StoreError(
-                f"the node at bolt://127.0.0.1:{self.port} rejected this project's token, so another project's "
-                f"HydraDB node or another Bolt service holds port {self.port}; stop it (a node SelfGraph started "
-                f"with docker is the container selfgraph-hydradb-{self.port}), then start this project's node "
-                f"with: {start_line(self.folder, self.port)}",
-                code="store_not_started",
-                field="store",
-            ) from exc
+        uri, log = f"bolt://127.0.0.1:{self.port}", os.path.join(self.folder, "node.log")
+        started = await asyncio.to_thread(ensure_node, self.folder, self.port, self.start)
+        deadline = time.monotonic() + _START_SECONDS
+        wait_for_writes = started or self.start
+        initialized = False
+        while True:
+            try:
+                if not initialized:
+                    await super().initialize()
+                    initialized = True
+                if not wait_for_writes:
+                    return
+                await self._probe_write()
+                return
+            except StoreError as exc:
+                if exc.code == "store_auth_failed":
+                    raise StoreError(
+                        f"the node at {uri} rejected this project's token, so another project's HydraDB node or "
+                        f"another Bolt service holds port {self.port}; stop it (a node SelfGraph started with "
+                        f"docker is the container selfgraph-hydradb-{self.port}), then start this project's node "
+                        f"with: {start_line(self.folder, self.port)}",
+                        code="store_not_started",
+                        field="store",
+                    ) from exc
+                if not wait_for_writes or not _starting_up(exc):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise StoreError(
+                        f"the HydraDB node for this project at {uri} did not accept writes within "
+                        f"{_START_SECONDS} seconds; see {log!r}",
+                        code="store_not_started",
+                        field="store",
+                    ) from exc
+                await asyncio.sleep(_POLL_SECONDS)

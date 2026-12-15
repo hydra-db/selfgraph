@@ -291,6 +291,10 @@ TABLES = [
             {"name": "untyped"},
             {"name": "state", "type": "enum('created','updated')"},
             {"name": "shape", "type": "set('point','int')"},
+            {"name": "last_change", "type": "update_kind"},
+            {"name": "realm", "type": "realm_status"},
+            {"name": "balance", "type": "NUMBER(10,2)"},
+            {"name": "seen", "type": "TIMESTAMP_NTZ(9)"},
         ],
     },
     {"name": "sales.invoices", "columns": [{"name": "invoice_date", "type": "date"}, {"name": "id", "type": "uuid"}]},
@@ -1878,6 +1882,21 @@ CODE_PARSE_FILES = [
         "web/template-path.js",
         "app.get(`/static`, show);\napp.get(`/dynamic/${id}`, show);\n",
     ),
+    (
+        "web/express-routes.ts",
+        'import express, { Router } from "express";\n'
+        "const server = express();\n"
+        "const api = Router();\n"
+        "const v1 = Router();\n"
+        "const dynamic = Router();\n"
+        "server.route(`/books`).all(auth).get(list).post(create);\n"
+        'v1.get("/items/:id", show);\n'
+        'api.use("/v1", v1);\n'
+        'server.use("/api", auth, api);\n'
+        'server.use(["/a", "/b"], dynamic);\n'
+        'dynamic.get("/hidden", show);\n'
+        "server.use(`/v${n}`, dynamic);\n",
+    ),
     ("lib/bad.cpp", "void A\x01::f() {}\nclass EXPORT_API B { int x; };\nvoid g() {}\n"),
 ]
 
@@ -3422,6 +3441,12 @@ async def choice_errors(graph):
         "graph_unavailable": await error_of(_raise_later(graph_unavailable("it's", "is not registered"))),
         "postgres_write": await error_of(PgHydraDBStore(DEAD_PG, graph="work").upsert_node("n", "Entity", "x", {})),
         "postgres_scan": await error_of(PgHydraDBStore(DEAD_PG, graph="work").count_nodes_by_ns("Entity")),
+        "postgres_namespace_nodes": await error_of(
+            PgHydraDBStore(DEAD_PG, graph="work").count_nodes_in_ns("default", "Entity")
+        ),
+        "postgres_namespace_edges": await error_of(
+            PgHydraDBStore(DEAD_PG, graph="work").count_edge_versions_in_ns("default")
+        ),
         "postgres_uri": await error_of(_checked(GraphSettings(store="postgres", uri="bolt://u:p@h/db", database="g"))),
         "postgres_graph": await error_of(_checked(GraphSettings(store="postgres", uri=DEAD_PG))),
         "list_limit_zero": await error_of(graph.entities.list(limit=0)),
@@ -3865,6 +3890,9 @@ async def write(graph):
     except ValidationError as exc:
         out["facts_none"] = str(exc)
     out["mcp_arguments"] = await mcp_argument_errors()
+    utc_window = await graph.diff("2026-01-01T02:00:00+02:00", "2026-01-02T02:00:00+02:00")
+    utc_decay = await graph.maintenance.decay(now="2026-01-01T02:00:00+02:00", dry_run=True)
+    out["utc_echo"] = [to_jsonable(utc_window)[k] for k in ("since", "until")] + [to_jsonable(utc_decay)["now"]]
     out["mcp_insert_reply"] = mcp_insert_reply()
     out["synced_folder"] = await synced_folder(graph)
     out["failed_sync"] = await failed_sync(graph)
@@ -4623,6 +4651,7 @@ async def write(graph):
     out["rows_folded"] = await rows_folded(graph)
     out["placeholders"] = await placeholders(graph)
     out["markdown_chunking"] = await markdown_chunking(graph)
+    out["tied_move"] = await tied_move(graph)
     out["passage_seeds"] = await passage_seeds(graph)
     out["namespaces"] = await namespace_list(graph)
     return out
@@ -4671,6 +4700,36 @@ MARKDOWN_DOC = (
 
 
 ARABIC_LIST = "مقدمة قصيرة هنا\n١. البند الأول في القائمة\nسطر آخر بعد القائمة\n٢. البند الثاني\n"
+
+
+async def tied_move(graph):
+    """Move a retired relation to the date of others at a max_count endpoint under supersede.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated case.
+    @return (dict): the warning codes of the second insert, then the companies valid now and in 2019 and 2021.
+    """
+    schema = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]}
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_tied_move", schema=schema, contradiction="supersede")
+
+    def jobs(*pairs):
+        return {
+            "entities": [{"type": "Person", "name": "Ann"}, *({"type": "Company", "name": name} for name, _ in pairs)],
+            "relations": [
+                {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": f"company:{name}", "event_time": day}
+                for name, day in pairs
+            ],
+        }
+
+    await g.insert.facts(jobs(("initech", "2019-01-01"), ("globex", "2020-01-01")))
+    moved = await g.insert.facts(jobs(("initech", "2020-01-01"), ("acme", "2020-01-01")))
+    return {
+        "warnings": [w.code for w in moved.warnings],
+        "current": [r.to_entity for r in (await g.relations.list()).items],
+        "as_of": [
+            [r.to_entity for r in (await g.neighbors("person:ann", as_of=day)).relations]
+            for day in ("2019-06-01", "2021-01-01")
+        ],
+    }
 
 
 async def markdown_chunking(graph):

@@ -472,7 +472,8 @@ before.
 Implement every `GraphStore` method and pass your store to `SelfGraph`:
 `initialize`, `transaction`, `run_cypher`, `get_node`, `node_exists`, `lock_node`,
 `upsert_node`, `upsert_nodes`, `remove_node_label`, `match_nodes`,
-`count_nodes_by_ns`, `delete_node`, `delete_nodes`, `delete_nodes_by`,
+`count_nodes_in_ns`, `count_edge_versions_in_ns`, `count_nodes_by_ns`,
+`delete_node`, `delete_nodes`, `delete_nodes_by`,
 `create_edge`, `create_edges`, `get_current_edge`, `list_edge_versions`,
 `update_current_edge`, `delete_edges`, `match_edges`, `count_edges_by_ns`,
 `child_nodes`, and `delete_edges_touching_by_type` (camelCase in TypeScript).
@@ -488,6 +489,12 @@ engine can instead extend `CypherPrimitives` and implement `_run`. A custom
 `run_cypher` takes keyword arguments `timeout` (seconds) and `max_rows`
 (a third `{ timeout, max_rows }` argument in TypeScript); apply the timeout when
 the engine has one.
+
+Namespace drops use `count_nodes_in_ns(ns, label)` for dry runs and
+`count_edge_versions_in_ns(ns)` for both previews and deletion. Filter by
+namespace before grouping. Return edge counts keyed by
+`(from_label, to_label, is_current)` in Python and rows of
+`[fromLabel, toLabel, isCurrent, count]` in TypeScript. Omit empty groups.
 
 Property keys and `order_by` columns reach the primitives as plain identifiers
 (letters, digits, and underscores); the built-in stores reject anything else with

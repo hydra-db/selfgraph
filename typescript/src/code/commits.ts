@@ -113,10 +113,11 @@ export function readCommits(
   try {
     printed = gitOutput([...args, revisions, "--", "."], "revisions", root, config);
   } catch (exc) {
-    if (exc instanceof ValidationError && !inWorkTree(root, config)) {
+    if (!(exc instanceof ValidationError)) throw exc;
+    if (!inWorkTree(root, config)) {
       throw new ValidationError(`code root ${pyRepr(maskUri(name))} is not in a git working tree`);
     }
-    throw exc;
+    throw new ValidationError(exc.message.replaceAll(marker, "<marker>"), { field: exc.field });
   }
   const prefixed = <T>(table: Map<string, T>) => new Map([...table].map(([p, v]) => [prefix + p, v]));
   return printed

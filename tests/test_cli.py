@@ -1,6 +1,7 @@
 import argparse
 import errno
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -31,7 +32,7 @@ import selfgraph
 import selfgraph.cli as cli_module
 from selfgraph._serde import from_iso
 from selfgraph.cli import _USAGE_CODES, _metadata, build_parser, main
-from selfgraph.errors import WARNING_HINTS, SelfGraphError, ValidationError
+from selfgraph.errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command
 from selfgraph.runtime import parse_time, read_json
 
 
@@ -338,6 +339,31 @@ def test_misspelt_env_warns_and_drop_namespace_refuses(capsys, monkeypatch, tmp_
     )
 
 
+def test_the_migration_message_names_the_kuzu_install_for_a_uv_tool_install_first(capsys, monkeypatch, tmp_path):
+    import importlib.util
+
+    pytest.importorskip("kuzu")
+    app, tool = tmp_path / "app", tmp_path / "tool"
+    (app / ".git").mkdir(parents=True)
+    tool.mkdir()
+    (tool / "uv-receipt.toml").write_text('[tool]\nrequirements = [{ name = "selfgraph", extras = ["mcp"] }]\n')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    for key in ("SELFGRAPH_STORE", "SELFGRAPH_URI"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(app)
+    assert main(["--store", "kuzu", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    capsys.readouterr()
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "kuzu" else real(name, *a))
+    monkeypatch.setattr(sys, "prefix", str(tool))
+    assert main(["entity", "get", "person:ann"]) == 2
+    assert (
+        '; to copy it into HydraDB run uv tool install "selfgraph[mcp,kuzu]" --force, then selfgraph migrate, then '
+        "selfgraph install again for the agents you set up, such as selfgraph install claude; or pass --store kuzu"
+    ) in capsys.readouterr().err
+
+
 def test_no_store_refuses_while_only_the_project_kuzu_file_exists_and_keeps_its_sqlite_file(
     capsys, monkeypatch, tmp_path
 ):
@@ -359,8 +385,8 @@ def test_no_store_refuses_while_only_the_project_kuzu_file_exists_and_keeps_its_
     err = capsys.readouterr().err
     assert err.startswith(
         f"error[store_migration_required]: no store is set, so SelfGraph now uses HydraDB, but this project's graph "
-        f"is in the Kuzu file {kuzu!r}; run selfgraph migrate to copy it into HydraDB, or pass --store kuzu (or "
-        "SELFGRAPH_STORE=kuzu)\n"
+        f"is in the Kuzu file {kuzu!r}; to copy it into HydraDB run selfgraph migrate, then selfgraph install again for "
+        "the agents you set up, such as selfgraph install claude; or pass --store kuzu (or SELFGRAPH_STORE=kuzu)\n"
     )
     assert "field: store" in err and not os.path.exists(sqlite)
     assert main(["migrate", "--to", sqlite]) == 0
@@ -400,7 +426,7 @@ def test_no_store_finds_the_shared_kuzu_file_from_any_project(capsys, monkeypatc
     assert main(["entity", "get", "person:ann"]) == 2
     assert capsys.readouterr().err.startswith(
         f"error[store_migration_required]: no store is set, so SelfGraph now uses HydraDB, but this project's graph "
-        f"is in the Kuzu file {shared!r}; run selfgraph migrate"
+        f"is in the Kuzu file {shared!r}; to copy it into HydraDB run selfgraph migrate"
     )
     assert not os.path.exists(runtime._default_store_path("hydradb"))
     assert main(["--store", "kuzu", "entity", "get", "person:ann"]) == 0
@@ -440,12 +466,14 @@ def test_a_project_started_with_store_hydradb_opens_its_node_beside_the_shared_k
         (tmp_path / name / ".git").mkdir(parents=True)
     monkeypatch.chdir(tmp_path / "app")
     capsys.readouterr()
+    kuzu = "" if importlib.util.find_spec("kuzu") else f"{install_command('kuzu')}, then "
     assert main(["entity", "get", "person:ann"]) == 2
     assert capsys.readouterr().err.startswith(
         f"error[store_migration_required]: no store is set, so SelfGraph now uses HydraDB, but this project's graph "
-        f"is in the Kuzu file {str(shared)!r}; run selfgraph migrate to copy it into HydraDB, or pass --store kuzu "
-        "(or SELFGRAPH_STORE=kuzu); it is the file every project shared in earlier releases, so pass --store hydradb "
-        "(or SELFGRAPH_STORE=hydradb) to start this project empty\n"
+        f"is in the Kuzu file {str(shared)!r}; to copy it into HydraDB run {kuzu}selfgraph migrate, then selfgraph install "
+        "again for the agents you set up, such as selfgraph install claude; or pass --store kuzu (or "
+        "SELFGRAPH_STORE=kuzu); it is the file every project shared in earlier releases, so migrate copies all of it "
+        "into this project, or pass --store hydradb (or SELFGRAPH_STORE=hydradb) to start this project empty\n"
     )
     assert main(["--store", "hydradb", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
     capsys.readouterr()

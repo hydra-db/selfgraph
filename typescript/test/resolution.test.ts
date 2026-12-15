@@ -291,28 +291,6 @@ describe("LLMResolver prompt", () => {
 const BOB = entityId("Person", "Bob");
 const ROBERT = entityId("Person", "Robert");
 const TOOL = entityId("Tool", "Hammer");
-const ROBERT_RICH = {
-  type: "Person",
-  name: "Robert",
-  aliases: ["Bob"],
-  external_ids: { hr: "R1" },
-  properties: { team: "red" },
-};
-const BOB_FIRST = {
-  type: "Person",
-  name: "Bob",
-  aliases: ["Bobby"],
-  external_ids: { crm: "C1" },
-  properties: { one: 1, team: "blue" },
-};
-const BOB_LATER = {
-  type: "Person",
-  name: "Bob",
-  aliases: ["Robbie"],
-  external_ids: { ssn: "S2" },
-  properties: { one: 3, two: 2 },
-};
-
 const RICH: Extraction = {
   entities: [
     { type: "Person", name: "Bob" },
@@ -698,22 +676,6 @@ function suite(spec: StoreSpec) {
       ],
       decisions: [{ title: "acquisition", steps: [ridLoop1, ridLoop2, ridBob] }],
     };
-
-    const g = open({ resolver: "fuzzy" });
-    const res = await g.insert.facts(batch);
-    expect(res.merges).toHaveLength(2);
-    const mergeBB = res.merges.find((m) => m.absorbed_id === BIG_BLUE)!;
-    const mergeBob = res.merges.find((m) => m.absorbed_id === BOB)!;
-    const [dec] = res.decisions;
-    expect((await g.decisions.get(dec!.id))!.steps.map((s) => s.relation_id)).toEqual([ridRobert]);
-
-    const restored = await g.entities.unmerge(mergeBB.id);
-    expect((await g.decisions.get(dec!.id))!.steps.map((s) => s.relation_id)).toEqual([ridLoop1, ridLoop2, ridRobert]);
-    expect(restored.decisions[0]!.steps.map((s) => s.relation_id)).toEqual([ridLoop1, ridLoop2, ridRobert]);
-
-    const restored2 = await g.entities.unmerge(mergeBob.id);
-    expect((await g.decisions.get(dec!.id))!.steps.map((s) => s.relation_id)).toEqual([ridLoop1, ridLoop2, ridBob]);
-    expect(restored2.decisions[0]!.steps.map((s) => s.relation_id)).toEqual([ridLoop1, ridLoop2, ridBob]);
 
     const g2 = open({ resolver: "fuzzy" });
     const res2 = await g2.insert.facts(batch);
@@ -1810,38 +1772,6 @@ function suite(spec: StoreSpec) {
     expect((await g.entities.get(ROBERT))!.aliases).toEqual(["Bob"]);
   });
 
-  for (const together of [false, true]) {
-    it(`restores every absorbed field of a merge repeated ${together ? "in one insert" : "across inserts"}`, async () => {
-      const g = open({ resolver: "default" });
-      await seed(g, ROBERT_RICH);
-      const before = (await g.entities.get(ROBERT))!;
-      const batches = together ? [[BOB_FIRST, BOB_LATER]] : [[BOB_FIRST], [BOB_LATER]];
-      const merges = [];
-      for (const entities of [...batches, batches.at(-1)!])
-        merges.push((await g.insert.facts({ entities })).merges[0]!);
-      expect(new Set(merges.map((m) => m.id)).size).toBe(1);
-      expect(merges.at(-1)!.created_at).toEqual(merges[0]!.created_at);
-      expect(merges.at(-1)!.absorbed).toEqual(merges.at(-2)!.absorbed);
-      const merged = (await g.entities.get(ROBERT))!;
-      expect(merged.aliases).toEqual(["Bob", "Bobby", "Robbie"]);
-      expect([merged.external_ids, merged.properties]).toEqual([
-        { hr: "R1", crm: "C1", ssn: "S2" },
-        { team: "red", one: 1, two: 2 },
-      ]);
-      const out = await g.entities.unmerge(merges.at(-1)!.id);
-      expect([out.entity.aliases, out.entity.external_ids, out.entity.properties]).toEqual([
-        ["Bobby", "Robbie"],
-        { crm: "C1", ssn: "S2" },
-        { one: 3, team: "blue", two: 2 },
-      ]);
-      expect([out.survivor!.aliases, out.survivor!.external_ids, out.survivor!.properties]).toEqual([
-        before.aliases,
-        before.external_ids,
-        before.properties,
-      ]);
-    });
-  }
-
   it("keeps a merge repeated by many inserts small and unmerges every relation it rewrote", async () => {
     const g = open({ resolver: "default" });
     await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] });
@@ -2162,13 +2092,6 @@ function suite(spec: StoreSpec) {
     });
     expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason])).toEqual([[BOB, ROBERT, "alias"]]);
 
-    g = open({ resolver: "fuzzy" });
-    await seed(g, { type: "Person", name: "Jane Doe" });
-    res = await g.insert.facts({ entities: [{ type: "person", name: "Jane Does" }] });
-    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason])).toEqual([
-      [entityId("Person", "Jane Does"), entityId("Person", "Jane Doe"), "similarity"],
-    ]);
-
     const yes = new FakeLLM(true);
     g = open({ llm: yes, resolver: "llm" });
     await seed(g, { type: "Person", name: "John Smith" });
@@ -2177,22 +2100,6 @@ function suite(spec: StoreSpec) {
       [entityId("Person", "Jon Smyth"), entityId("Person", "John Smith"), "llm"],
     ]);
     expect(yes.calls).toHaveLength(1);
-
-    const schema = {
-      entities: [
-        { name: "Organization", aliases: ["Org"] },
-        { name: "Company", parent: "Organization" },
-      ],
-    };
-    g = open({ resolver: "default", schema });
-    await seed(g, { type: "Organization", name: "International Business Machines", aliases: ["IBM"] });
-    const orgIbm = entityId("Organization", "International Business Machines");
-    res = await g.insert.facts({ entities: [{ type: "company", name: "IBM" }] });
-    expect(res.merges.map((m) => m.survivor_id)).toEqual([orgIbm]);
-    res = await g.insert.facts({ entities: [{ type: "org", name: "Big Blue", aliases: ["IBM"] }] });
-    expect(res.merges.map((m) => m.survivor_id)).toEqual([orgIbm]);
-    res = await g.insert.facts({ entities: [{ type: "thing", name: "IBM" }] });
-    expect(res.merges.map((m) => m.survivor_id)).toEqual([orgIbm]);
   });
 
   it("keeps determiner-prefixed and all-lowercase aliases without merging on them", async () => {

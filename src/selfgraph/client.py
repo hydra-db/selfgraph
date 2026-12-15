@@ -6,7 +6,7 @@ import random
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from functools import cache, partial
 from typing import Any, Literal, TypedDict, overload
 
@@ -1202,10 +1202,14 @@ class SelfGraph:
         end = _ops.parse_time(until, "until", at)
         if start is None:
             raise ValidationError("since is required")
-        start = aware(start)
+        start = aware(start).astimezone(timezone.utc)
         eid = None if entity is None else canonical_entity_id(entity)
         size = None if limit is None else page_limit(limit)
-        end = None if end is None or (cursor is not None and _ops.is_relative_time(until)) else aware(end)
+        end = (
+            None
+            if end is None or (cursor is not None and _ops.is_relative_time(until))
+            else aware(end).astimezone(timezone.utc)
+        )
         after = decode_diff_cursor(cursor, None if _ops.is_relative_time(since) else start, end, eid)
         start, end = (start, at if end is None else end) if after is None else after[:2]
         if end < start:

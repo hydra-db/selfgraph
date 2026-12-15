@@ -103,6 +103,7 @@ export function uniqueLabels(rows: Record<string, unknown>[]): Set<string> {
 }
 
 export interface CypherStoreOptions extends BoltStoreOptions {
+  read_only?: boolean;
   read_timeout?: number | null;
 }
 
@@ -191,17 +192,18 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
   protected readonly driver: Driver;
   protected readonly uri: SecretStr;
   protected readonly database: string | null;
+  private readonly readOnly: boolean;
   private memgraph = false;
 
   /**
    * A store for the Bolt and openCypher family (Neo4j, Memgraph, and compatible engines).
    *
    * @param uri (string): the Bolt URI, e.g. bolt://localhost:7687.
-   * @param options (CypherStoreOptions): auth as [user, password] or a driver token, an optional database, read_timeout in seconds a call waits for a reply past its own query timeout (30 by default, null waits for ever), and any neo4j-driver config.
+   * @param options (CypherStoreOptions): auth as [user, password] or a driver token, an optional database, read_only to skip schema setup and backfill in initialize, read_timeout in seconds a call waits for a reply past its own query timeout (30 by default, null waits for ever), and any neo4j-driver config.
    */
   constructor(uri: string, options: CypherStoreOptions = {}) {
     super();
-    const { auth, database, read_timeout = READ_TIMEOUT, ...config } = options;
+    const { auth, database, read_only = false, read_timeout = READ_TIMEOUT, ...config } = options;
     this.readTimeout = checkReadTimeout(read_timeout);
     const withQuietNotifications: BoltDriverConfig = {
       notificationFilter: { minimumSeverityLevel: "OFF" },
@@ -210,6 +212,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
     this.driver = hiddenDriver(this, uri, auth, withQuietNotifications);
     this.uri = new SecretStr(uri);
     this.database = database ?? null;
+    this.readOnly = read_only;
   }
 
   protected session(): Session {
@@ -308,10 +311,14 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
     return null;
   }
 
-  /** Create the uniqueness constraints unless they exist, retrying lost races, then backfill edge keys; a busy store skips both. */
+  /** Create constraints, indexes, and missing edge keys; a read-only store checks only that the server answers. */
   async initialize(): Promise<void> {
     this.requireOpen();
     this.memgraph = false;
+    if (this.readOnly) {
+      await this._run("RETURN 1");
+      return;
+    }
     const constraintsExist = await this.constraintsExist();
     if (constraintsExist === null) return;
     for (const label of constraintsExist ? [] : LABELS) {

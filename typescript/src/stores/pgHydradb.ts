@@ -986,6 +986,14 @@ export class PgHydraDBStore implements GraphStore {
     return [];
   }
 
+  async countNodesInNs(_ns: string, _label: string): Promise<number> {
+    throw unsupportedRead("count every row");
+  }
+
+  async countEdgeVersionsInNs(_ns: string): Promise<[string, string, boolean, number][]> {
+    throw unsupportedRead("count every row");
+  }
+
   async countNodesByNs(): Promise<Map<string, number>> {
     throw unsupportedRead("count every row");
   }

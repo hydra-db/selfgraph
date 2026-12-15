@@ -230,9 +230,19 @@ function suite(spec: StoreSpec) {
       tombstones: held[L_TOMBSTONE],
       has_schema: true,
     };
-    expect(await g.dropNamespace({ dry_run: true, confirm: g.namespace })).toEqual({ ...counts, dry_run: true });
+    const other = new SelfGraph(g.store, { namespace: `${g.namespace}_other` });
+    await other.insert.facts({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme")] });
+    const nodes = vi.spyOn(g.store, "countNodesByNs");
+    const edges = vi.spyOn(g.store, "countEdgesByNs");
+    const preview = await g.dropNamespace({ dry_run: true, confirm: g.namespace });
+    expect(nodes).not.toHaveBeenCalled();
+    expect(edges).not.toHaveBeenCalled();
+    nodes.mockRestore();
+    edges.mockRestore();
+    expect(preview).toEqual({ ...counts, dry_run: true });
     expect(await stored(g)).toEqual(held);
-    expect(await g.dropNamespace()).toEqual({ ...counts, dry_run: false });
+    expect(await g.dropNamespace()).toEqual({ ...preview, dry_run: false });
+    expect((await other.dropNamespace()).relations).toBe(1);
     expect(await stored(g)).toEqual({});
   });
 

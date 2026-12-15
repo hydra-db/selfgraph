@@ -61,6 +61,7 @@ const LEASE_READ = "MATCH (n:_SgWriteLock {id: $id}) RETURN n.fence AS fence, n.
 const LEASE_WRITE =
   "UNWIND $rows AS row MERGE (n {id: row.id}) SET n:_SgWriteLock, n.fence = row.fence, n.holder = row.holder, " +
   "n.__hydradb_update_if_newer_by = row.fence";
+const INIT_WRITE = "UNWIND $rows AS row MERGE (n {id: row.id}) SET n:_SgInit";
 const WRITES = /\b(?:CREATE|MERGE|SET|DELETE|REMOVE)\b/;
 const SERVER_VERSION =
   /(?:^| )SlateDBGraph\/(([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$/;
@@ -414,6 +415,7 @@ interface QueuedWrite {
 const overlap = (a: ReadonlySet<bigint>, b: ReadonlySet<bigint>): boolean => [...a].some((x) => b.has(x));
 
 const LEASE_ID = surrogateKey("", "selfgraph:write-lock");
+const INIT_ID = surrogateKey("", "selfgraph:init");
 
 interface Lease {
   fence: number;
@@ -609,6 +611,15 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     await this.exec(LEASE_WRITE, { rows: [{ id: LEASE_ID, fence, holder }] });
     const lease = await this.lease();
     return lease !== null && lease.fence === fence && lease.holder === holder;
+  }
+
+  /**
+   * Run one idempotent internal write to check that the node accepts writes.
+   *
+   * @return (Promise<void>): resolves once the write lands; throws StoreError when the node refuses writes.
+   */
+  protected async probeWrite(): Promise<void> {
+    await this.exec(INIT_WRITE, { rows: [{ id: INIT_ID }] });
   }
 
   /**
@@ -1175,6 +1186,21 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       { from_label: fromLabel, to_label: toLabel },
     );
     return perNamespace(res.rows);
+  }
+
+  /** Count nodes of one label in a namespace. */
+  async countNodesInNs(ns: string, label: string): Promise<number> {
+    const res = await this._run(`MATCH (n:${label}) WHERE n.ns = $ns RETURN count(*) AS c`, { ns }, [labelKey(label)]);
+    return Number(res.rows[0]?.c ?? 0);
+  }
+
+  /** Count edges in a namespace by endpoint labels and current status. */
+  async countEdgeVersionsInNs(ns: string): Promise<[string, string, boolean, number][]> {
+    const res = await this._run(
+      `MATCH ()-[r:${EDGE}]->() WHERE r.ns = $ns RETURN r.fl AS fl, r.tl AS tl, r.is_current AS active, count(*) AS n`,
+      { ns },
+    );
+    return res.rows.map((row) => [String(row.fl), String(row.tl), row.active === true, Number(row.n)]);
   }
 
   async deleteNode(ns: string, label: string, id: string): Promise<void> {

@@ -32,7 +32,7 @@ from .._diff import timeline_view
 from .._ops import parse_interval
 from ..citations import check_citations as _check_citations
 from ..client import SelfGraph, release_store
-from ..errors import WARNING_HINTS, SelfGraphError, ValidationError, internal_error, surface_hint
+from ..errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command, internal_error, surface_hint
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
 from ..llm.base import summarize_error
@@ -1987,7 +1987,7 @@ def _server_class():
         return FastMCP
     except ImportError as exc:  # pragma: no cover - optional dep
         raise SelfGraphError(
-            "the 'mcp' package is required to run the MCP server; pip install \"selfgraph[mcp]\"",
+            f"the 'mcp' package is required to run the MCP server; {install_command('mcp')}",
             code="missing_package",
         ) from exc
 

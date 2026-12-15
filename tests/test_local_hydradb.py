@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import re
@@ -5,7 +6,9 @@ import socket
 import stat
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 from helpers import run
@@ -223,3 +226,161 @@ def test_a_missing_node_drops_the_write_leases_a_killed_node_left_and_keeps_its_
     with pytest.raises(StoreError):
         ensure_node(folder, node_port(folder))
     assert (os.path.exists(lease), os.path.exists(data)) == (False, True)
+
+
+def _handshake_server():
+    """A TCP server that answers every Bolt handshake until it is closed.
+
+    @return (socket.socket): the listening server socket.
+    """
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                conn.recv(20)
+                conn.sendall(bytes(4))
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server
+
+
+def _probe_store(project, port):
+    """A start_local store whose node port is the handshake server's.
+
+    @param project (Path): the test's empty PATH folder fixture.
+    @param port (int): the port to point the store at.
+    @return (LocalHydraDBStore): the store.
+    """
+    store = runtime._build_store(check_settings(GraphSettings(store="hydradb", start_local="1")))
+    store.port = port
+    return store
+
+
+def test_a_started_node_is_polled_until_it_accepts_writes(project, monkeypatch):
+    async def healthy(self):
+        return None
+
+    calls = []
+
+    async def probe(self, query, params=None):
+        calls.append(query)
+        if len(calls) == 1:
+            raise StoreError(
+                "could not connect to bolt://127.0.0.1:1: No write service available for pool 0",
+                code="store_unreachable",
+            )
+        if len(calls) == 2:
+            cause = OSError("write rejected")
+            cause.code = "Neo.ClientError.Cluster.NotALeader"
+            raise StoreError("HydraDB query failed: write rejected", code="query_failed") from cause
+
+    monkeypatch.setattr(HydraDBStore, "initialize", healthy)
+    monkeypatch.setattr(HydraDBStore, "_exec", probe)
+    server = _handshake_server()
+    store = _probe_store(project, server.getsockname()[1])
+    run(store.initialize())
+    server.close()
+    assert len(calls) == 3 and all("MERGE" in query and "_SgInit" in query for query in calls)
+    run(store.close())
+
+
+def test_a_started_node_that_never_accepts_writes_fails_with_store_not_started(project, monkeypatch):
+    async def healthy(self):
+        return None
+
+    async def probe(self, query, params=None):
+        raise StoreError(
+            "could not connect to bolt://127.0.0.1:1: No write service available for pool 0",
+            code="store_unreachable",
+        )
+
+    ticks = itertools.chain((0.0, 30.0), itertools.repeat(61.0))
+    monkeypatch.setattr(HydraDBStore, "initialize", healthy)
+    monkeypatch.setattr(HydraDBStore, "_exec", probe)
+    monkeypatch.setattr(
+        "selfgraph.stores._local.time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=time.sleep)
+    )
+    server = _handshake_server()
+    store = _probe_store(project, server.getsockname()[1])
+    with pytest.raises(StoreError) as raised:
+        run(store.initialize())
+    server.close()
+    log = os.path.join(store.folder, "node.log")
+    assert (raised.value.code, raised.value.field) == ("store_not_started", "store")
+    assert str(raised.value) == (
+        f"the HydraDB node for this project at bolt://127.0.0.1:{store.port} did not accept writes within "
+        f"60 seconds; see {log!r}"
+    )
+    run(store.close())
+
+
+def test_a_started_node_fails_at_once_on_a_real_error_or_a_rejected_token(project, monkeypatch):
+    async def healthy(self):
+        return None
+
+    calls = []
+
+    async def failing(self, query, params=None):
+        calls.append(query)
+        raise StoreError("HydraDB query failed: syntax error", code="query_failed")
+
+    monkeypatch.setattr(HydraDBStore, "initialize", healthy)
+    monkeypatch.setattr(HydraDBStore, "_exec", failing)
+    server = _handshake_server()
+    store = _probe_store(project, server.getsockname()[1])
+    with pytest.raises(StoreError) as raised:
+        run(store.initialize())
+    assert (raised.value.code, len(calls)) == ("query_failed", 1)
+    run(store.close())
+
+    async def rejected(self):
+        raise StoreError("authentication failed", code="store_auth_failed")
+
+    monkeypatch.setattr(HydraDBStore, "initialize", rejected)
+    calls.clear()
+    store = _probe_store(project, server.getsockname()[1])
+    with pytest.raises(StoreError) as raised:
+        run(store.initialize())
+    server.close()
+    assert (raised.value.code, raised.value.field, len(calls)) == ("store_not_started", "store", 0)
+    assert "rejected this project's token" in str(raised.value)
+    run(store.close())
+
+
+def test_a_slow_launch_does_not_eat_the_listen_or_write_budget(project, monkeypatch):
+    async def healthy(self):
+        return None
+
+    launched = [False]
+    calls = []
+
+    def launch(folder, port, log):
+        time.sleep(0.6)
+        launched[0] = True
+        return True
+
+    async def probe(self, query, params=None):
+        calls.append(query)
+        if len(calls) == 1:
+            raise StoreError(
+                "could not connect to bolt://127.0.0.1:1: No write service available for pool 0",
+                code="store_unreachable",
+            )
+
+    monkeypatch.setattr("selfgraph.stores._local._START_SECONDS", 0.5)
+    monkeypatch.setattr("selfgraph.stores._local._POLL_SECONDS", 0.02)
+    monkeypatch.setattr("selfgraph.stores._local._listening", lambda port: launched[0])
+    monkeypatch.setattr("selfgraph.stores._local._launch", launch)
+    monkeypatch.setattr(HydraDBStore, "initialize", healthy)
+    monkeypatch.setattr(HydraDBStore, "_exec", probe)
+    store = runtime._build_store(check_settings(GraphSettings(store="hydradb", start_local="1")))
+    try:
+        run(store.initialize())
+    finally:
+        run(store.close())
+    assert len(calls) == 2 and all("MERGE" in query and "_SgInit" in query for query in calls)

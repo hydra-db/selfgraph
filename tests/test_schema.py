@@ -319,12 +319,11 @@ def test_invalid_schema_and_mode_raise_validation_error():
     ],
 )
 def test_inconsistent_schemas_are_rejected_with_a_path(spec, message):
-    with pytest.raises(ValidationError) as err:
-        as_schema(spec)
-    assert str(err.value) == f"invalid schema: {message}"
-    with pytest.raises(ValidationError) as direct:
-        Schema(**spec)
-    assert str(direct.value) == f"invalid schema: {message}"
+    for build in (as_schema, Schema.model_validate, lambda data: Schema(**data)):
+        with pytest.raises(ValidationError) as err:
+            build(spec)
+        assert str(err.value) == f"invalid schema: {message}"
+        assert (err.value.code, err.value.field) == ("invalid_argument", message.split(": ")[0])
 
 
 def test_schema_rejects_duplicate_and_retyped_properties_and_blank_aliases():
@@ -373,42 +372,6 @@ def test_schema_rejects_duplicate_and_retyped_properties_and_blank_aliases():
         assert err.value.field == message.split(":")[0]
     child = {"name": "Employee", "parent": "Person", "properties": [{"name": "age", "required": True}]}
     assert as_schema({"entities": [person, child]}).entities[1].properties[0].required is True
-
-
-@pytest.mark.parametrize(
-    ("spec", "field"),
-    [
-        ({"entities": [{"name": "Person"}, {"name": "Person"}]}, "entities[1].name"),
-        ({"entities": [{"name": "Person"}, {"name": "Company", "aliases": ["Person"]}]}, "entities[1].aliases[0]"),
-        ({"entities": [{"name": "Person", "parent": "Unknown"}]}, "entities[0].parent"),
-        ({"entities": [{"name": "Person", "parent": "Person"}]}, "entities[0].parent"),
-        ({"relations": [{"type": "KNOWS"}, {"type": "knows"}]}, "relations[1].type"),
-        ({"relations": [{"type": "KNOWS"}, {"type": "OWNS", "aliases": ["knows"]}]}, "relations[1].aliases[0]"),
-        *(
-            (
-                {"entities": [{"name": "Person"}], "relations": [{"type": "R", side: {"types": ["Unknown"]}}]},
-                f"relations[0].{side}.types[0]",
-            )
-            for side in ("from", "to")
-        ),
-        *(
-            ({"relations": [{"type": "R", side: counts}]}, f"relations[0].{side}.{key}")
-            for side in ("from", "to")
-            for counts, key in (
-                ({"max_count": 0}, "max_count"),
-                ({"min_count": -1}, "min_count"),
-                ({"min_count": 2, "max_count": 1}, "min_count"),
-            )
-        ),
-    ],
-)
-def test_schema_consistency_errors_identify_the_field(spec, field):
-    for build in (as_schema, Schema.model_validate, lambda data: Schema(**data)):
-        with pytest.raises(ValidationError) as err:
-            build(spec)
-        assert err.value.code == "invalid_argument"
-        assert err.value.field == field
-        assert str(err.value).startswith(f"invalid schema: {field}: ")
 
 
 def test_symbol_only_relation_alias_is_rejected():

@@ -121,7 +121,23 @@ const REQUESTED = [
   "function:py/client.py:search endpoint:post-/api/accounts/search [10]",
   "method:java/accountclient.java:accountclient.load endpoint:get-/api/accounts/{id} [8]",
   "method:java/accountclient.java:accountclient.create endpoint:post-/api/accounts [12]",
+  "function:ts/quoted.ts:quoted endpoint:patch-/users/{id} [2]",
+  "function:ts/quoted.ts:quoted endpoint:delete-/items/{item_id} [3]",
 ];
+const EXPRESS_HEAD =
+  'import express, { Router } from "express";\nconst app = express();\nconst api = Router();\nfunction h(req, res) {}\n';
+
+/**
+ * Parse a TypeScript file that binds an Express app, a router, and a handler, and list its routes.
+ *
+ * @param body (string): the file text after the app, router, and handler.
+ * @return (Promise<string[][]>): the method and path of each route, in document order.
+ */
+async function expressRoutes(body: string): Promise<string[][]> {
+  const text = EXPRESS_HEAD + body;
+  const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
+  return model.routes.map((r) => [r.method, r.path]);
+}
 
 describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l)))("code endpoints", () => {
   const open = freshGraphs(KUZU_SPEC, "code_endpoints");
@@ -160,6 +176,98 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
       ["PATCH", "/d"],
       ["PUT", "/e"],
     ]);
+  });
+
+  it("registers one Express endpoint per verb chained off route(path)", async () => {
+    expect(
+      await expressRoutes('app.route("/books").get(h).post(h);\napi.route("/shelves").all(h).put(h).delete(h);\n'),
+    ).toEqual([
+      ["GET", "/books"],
+      ["POST", "/books"],
+      ["PUT", "/shelves"],
+      ["DELETE", "/shelves"],
+    ]);
+  });
+
+  it("registers Express route chains on app or router without a binding, like direct routes", async () => {
+    const text = 'import app from "./app";\nfunction h(req, res) {}\napp.route("/x").get(h);\napp.get("/y", h);\n';
+    const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
+    expect(model.routes.map((r) => [r.method, r.path])).toEqual([
+      ["GET", "/x"],
+      ["GET", "/y"],
+    ]);
+  });
+
+  it("serves an Express sub-router at each literal prefix it is mounted at", async () => {
+    expect(await expressRoutes('api.get("/items", h);\napp.use("/api", api);\n')).toEqual([["GET", "/api/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use("/api", auth, api);\n')).toEqual([
+      ["GET", "/api/items"],
+    ]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(["/a", "/b"], api);\n')).toEqual([
+      ["GET", "/a/items"],
+      ["GET", "/b/items"],
+    ]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use("/v1", api);\napp.use("/v2", api);\n')).toEqual([
+      ["GET", "/v1/items"],
+      ["GET", "/v2/items"],
+    ]);
+  });
+
+  it("keeps an Express sub-router's own paths when it is mounted at the root", async () => {
+    expect(await expressRoutes('api.get("/items", h);\napp.use(api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(api);\napp.use("/api", api);\n')).toEqual([
+      ["GET", "/items"],
+      ["GET", "/api/items"],
+    ]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use((req, res, next) => next(), api);\n')).toEqual([
+      ["GET", "/items"],
+    ]);
+  });
+
+  it("reads a first argument that is not a path as middleware, so the Express sub-router is mounted at the root", async () => {
+    expect(await expressRoutes('api.get("/items", h);\napp.use(express.json(), api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(cors(), helmet(), api);\n')).toEqual([
+      ["GET", "/items"],
+    ]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use([cors(), helmet()], api);\n')).toEqual([
+      ["GET", "/items"],
+    ]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(auth, api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(passport.session, api);\n')).toEqual([
+      ["GET", "/items"],
+    ]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(new Limiter(), api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(await mw(), api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(auth || noop, api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use("/api", express.json(), api);\n')).toEqual([
+      ["GET", "/api/items"],
+    ]);
+  });
+
+  it("joins every prefix of nested Express mounts up to the app and stops at a cycle", async () => {
+    expect(
+      await expressRoutes('const v1 = Router();\nv1.get("/x", h);\napi.use("/v1", v1);\napp.use("/api", api);\n'),
+    ).toEqual([["GET", "/api/v1/x"]]);
+    expect(await expressRoutes('api.get("/items", h);\napi.use("/x", app);\napp.use("/api", api);\n')).toEqual([
+      ["GET", "/api/items"],
+    ]);
+  });
+
+  it("serves no Express endpoint under a dynamic prefix and mounts nothing on other objects", async () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the source under test holds a template literal
+    expect(await expressRoutes('api.get("/items", h);\napp.use(`/v${version}`, api);\n')).toEqual([]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(base + "/v1", api);\n')).toEqual([]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(/\\/v[12]/, api);\n')).toEqual([]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(flag ? "/a" : "/b", api);\n')).toEqual([]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(process.env.BASE || "/api", api);\n')).toEqual([]);
+    expect(await expressRoutes('const i18n = makeI18n();\napi.get("/items", h);\ni18n.use("/z", api);\n')).toEqual([
+      ["GET", "/items"],
+    ]);
+  });
+
+  it("accepts a template literal path without substitutions on an Express route chain", async () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the source under test holds a template literal
+    expect(await expressRoutes("app.route(`/c`).get(h);\napp.route(`/d/${id}`).get(h);\n")).toEqual([["GET", "/c"]]);
   });
 
   it("requests the one endpoint a client call with a literal path matches", async () => {
@@ -211,6 +319,43 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
       ["POST", "/items/{id}", "save"],
       ["GET", "/plain", "show"],
     ]);
+  });
+
+  it("reads a quoted fetch method key and leaves computed or shorthand keys unknown", async () => {
+    for (const language of ["typescript", "javascript"]) {
+      const options: [string, string | null, string | null][] = [
+        ["unquoted", '{ method: "POST" }', "endpoint:post-/orders"],
+        ["double", '{ "method": "POST" }', "endpoint:post-/orders"],
+        ["single", "{ 'method': 'POST' }", "endpoint:post-/orders"],
+        ["later", '{ headers: {}, "method": "POST" }', "endpoint:post-/orders"],
+        ["template", "{ method: `POST` }", "endpoint:post-/orders"],
+        ["computed", '{ ["method"]: "POST" }', null],
+        ["computedtemplate", '{ [`method`]: "POST" }', null],
+        ["computedname", '{ [key]: "POST" }', null],
+        ["escaped", '{ "m\\u0065thod": "POST" }', null],
+        ["shorthand", "{ method }", null],
+        ["none", null, "endpoint:get-/orders"],
+      ];
+      const calls = options
+        .map(
+          ([name, opts]) => `function ${name}(key, method) { fetch("/orders"${opts === null ? "" : `, ${opts}`}); }\n`,
+        )
+        .join("");
+      const text =
+        `app.get("/orders", list);\napp.post("/orders", create);\n${calls}` +
+        'function remove() { fetch("/orders/7", { "method": "DELETE" }); }\napp.delete("/orders/:id", drop);\n';
+      const path = language === "typescript" ? "a.ts" : "a.js";
+      const model = await parseFile({ root: 0, path, source_id: path, language, text });
+      const project: ProjectModel = { roots: ["/r"], names: ["r"], files: [model] };
+      assignIds(project);
+      const requested = Object.fromEntries(
+        fileFacts(model, resolve(project))
+          .relations.filter((r) => r.type === "REQUESTS")
+          .map((r) => [r.from_entity.split(":").at(-1), r.to_entity]),
+      );
+      const expected = Object.fromEntries(options.filter(([, , to]) => to !== null).map(([name, , to]) => [name, to]));
+      expect(requested).toEqual({ ...expected, remove: "endpoint:delete-/orders/{id}" });
+    }
   });
 
   it("quotes the registration line as route evidence that slices back out of the text", async () => {

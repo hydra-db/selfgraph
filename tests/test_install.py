@@ -12,7 +12,7 @@ from helpers import mcp_session, run
 
 from selfgraph import SelfGraph, _install
 from selfgraph.cli import check_server_store, main
-from selfgraph.errors import ExtractionError, StoreError, ValidationError, setting_hint
+from selfgraph.errors import ExtractionError, StoreError, ValidationError, install_command, setting_hint
 from selfgraph.runtime import SETTING_KEYS
 from selfgraph.runtime import _default_store_path as default_store_path
 
@@ -781,7 +781,7 @@ def test_llm_enable_warns_when_its_store_package_is_missing(capsys, dirs, monkey
     err = capsys.readouterr().err.splitlines()
     assert [line for line in err if "package" in line] == [
         "warning: The falkordb store needs the falkordb package, and the Python that runs the server does not have "
-        f'it. Run {_install._pip_command()[0]} -m pip install "selfgraph[falkordb]".'
+        f'it. Run {sys.executable} -m pip install "selfgraph[falkordb]".'
     ]
 
 
@@ -791,15 +791,14 @@ def test_a_bare_folder_in_the_working_directory_does_not_count_as_a_package(monk
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", [""])
-    pip = _install._pip_text()
 
     assert _install.missing_store_package("kuzu") == (
         "The kuzu store needs the kuzu package, and the Python that runs the server does not have it. "
-        f'Run {pip} "selfgraph[kuzu]".'
+        f"Run {install_command('kuzu')}."
     )
     assert _install.missing_server_packages(["kuzu"]) == (
         "the Python that runs the MCP server does not have the mcp and kuzu packages; "
-        f'run {pip} "selfgraph[mcp,kuzu]", then run install again'
+        f"run {install_command('mcp', 'kuzu')}, then run install again"
     )
 
 

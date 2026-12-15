@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import logging
 import math
@@ -52,6 +53,7 @@ from .errors import (
     StoreError,
     ValidationError,
     escape_controls,
+    install_command,
     mask_uri,
     missing_store,
     needs_llm,
@@ -812,7 +814,7 @@ def _build_store(settings: GraphSettings) -> GraphStore:
         from .stores.cypher import CypherStore, Neo4jStore
 
         store_cls = Neo4jStore if kind == "neo4j" else CypherStore
-        return store_cls(settings.uri, auth=settings.auth, database=settings.database)
+        return store_cls(settings.uri, auth=settings.auth, database=settings.database, read_only=read_only)
     if kind == "falkordb":
         return _falkor_store(settings.uri, settings)
     if kind == "postgres":
@@ -847,14 +849,19 @@ def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
     if legacy == "kuzu":
         kuzu = _kuzu_file()
         shared = (
-            f"; it is the file every project shared in earlier releases, so {STORE_HYDRADB_HINT} to start this "
-            "project empty"
+            f"; it is the file every project shared in earlier releases, so migrate copies all of it into this "
+            f"project, or {STORE_HYDRADB_HINT} to start this project empty"
             if kuzu != _default_store_path()
             else ""
         )
+        steps = [] if importlib.util.find_spec("kuzu") else [install_command("kuzu")]
+        steps += [
+            "selfgraph migrate",
+            "selfgraph install again for the agents you set up, such as selfgraph install claude",
+        ]
         raise StoreError(
             f"no store is set, so SelfGraph now uses HydraDB, but this project's graph is in the Kuzu file "
-            f"{kuzu!r}; run selfgraph migrate to copy it into HydraDB, or {STORE_KUZU_HINT}{shared}",
+            f"{kuzu!r}; to copy it into HydraDB run {', then '.join(steps)}; or {STORE_KUZU_HINT}{shared}",
             code="store_migration_required",
             field="store",
         )

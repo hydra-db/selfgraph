@@ -316,6 +316,10 @@ const TABLES = [
       { name: "untyped" },
       { name: "state", type: "enum('created','updated')" },
       { name: "shape", type: "set('point','int')" },
+      { name: "last_change", type: "update_kind" },
+      { name: "realm", type: "realm_status" },
+      { name: "balance", type: "NUMBER(10,2)" },
+      { name: "seen", type: "TIMESTAMP_NTZ(9)" },
     ],
   },
   {
@@ -2133,6 +2137,21 @@ const CODE_PARSE_FILES: [string, string][] = [
     'app.get("/a/:id", show);\nfetch("//h.io/a/1?x#y", { method: "PUT" });\nfetch(`/b`, { method: m });\n',
   ],
   ["web/template-path.js", `app.get(\`/static\`, show);\napp.get(\`/dynamic/\${id}\`, show);\n`],
+  [
+    "web/express-routes.ts",
+    'import express, { Router } from "express";\n' +
+      "const server = express();\n" +
+      "const api = Router();\n" +
+      "const v1 = Router();\n" +
+      "const dynamic = Router();\n" +
+      "server.route(`/books`).all(auth).get(list).post(create);\n" +
+      'v1.get("/items/:id", show);\n' +
+      'api.use("/v1", v1);\n' +
+      'server.use("/api", auth, api);\n' +
+      'server.use(["/a", "/b"], dynamic);\n' +
+      'dynamic.get("/hidden", show);\n' +
+      `server.use(\`/v\${n}\`, dynamic);\n`,
+  ],
   ["lib/bad.cpp", "void A\x01::f() {}\nclass EXPORT_API B { int x; };\nvoid g() {}\n"],
 ];
 
@@ -4100,6 +4119,12 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
       new PgHydraDBStore(DEAD_PG, { graph: "work" }).upsertNode("n", "Entity", "x", {}),
     ),
     postgres_scan: await errorOf(() => new PgHydraDBStore(DEAD_PG, { graph: "work" }).countNodesByNs()),
+    postgres_namespace_nodes: await errorOf(() =>
+      new PgHydraDBStore(DEAD_PG, { graph: "work" }).countNodesInNs("default", "Entity"),
+    ),
+    postgres_namespace_edges: await errorOf(() =>
+      new PgHydraDBStore(DEAD_PG, { graph: "work" }).countEdgeVersionsInNs("default"),
+    ),
     postgres_uri: await errorOf(async () =>
       checkSettings(settingsFromEnv({ store: "postgres", uri: "bolt://u:p@h/db", database: "g" }, {})),
     ),
@@ -4589,6 +4614,10 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     out.facts_none = exc.message;
   }
   out.mcp_arguments = await mcpArgumentErrors();
+  const utcWindow = await graph.diff("2026-01-01T02:00:00+02:00", "2026-01-02T02:00:00+02:00");
+  const utcDecay = await graph.maintenance.decay({ now: "2026-01-01T02:00:00+02:00", dry_run: true });
+  const echoed = [toJsonable(utcWindow), toJsonable(utcDecay)] as Array<Record<string, unknown>>;
+  out.utc_echo = [echoed[0]?.since, echoed[0]?.until, echoed[1]?.now];
   out.mcp_insert_reply = mcpInsertReply();
   out.synced_folder = await syncedFolder(graph);
   out.failed_sync = await failedSync(graph);
@@ -5440,6 +5469,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.rows_folded = await rowsFolded(graph);
   out.placeholders = await placeholders(graph);
   out.markdown_chunking = await markdownChunking(graph);
+  out.tied_move = await tiedMove(graph);
   out.passage_seeds = await passageSeeds(graph);
   out.namespaces = await namespaceList(graph);
   return out;
@@ -5476,6 +5506,40 @@ const ARABIC_LIST = "مقدمة قصيرة هنا\n١. البند الأول ف�
 const MARKDOWN_DOC =
   "Intro about Acme.\n\n# Guide #\nAnn works at Acme.\n\n```sh\n# not a heading\n```\n## Install\r\n" +
   "Ann installs the Widget with a long install command.\n### \n#### Deep\nrocket \u{1f680} text\n# Other\nlast";
+
+/**
+ * Move a retired relation to the date of others at a max_count endpoint under supersede.
+ *
+ * @param graph (SelfGraph): the graph whose store holds the isolated case.
+ * @return (Promise<unknown>): the warning codes of the second insert, then the companies valid now and in 2019 and 2021.
+ */
+async function tiedMove(graph: SelfGraph): Promise<unknown> {
+  const schema = { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] };
+  const g = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_tied_move`,
+    schema,
+    contradiction: "supersede",
+  });
+  const jobs = (...pairs: Array<[string, string]>) => ({
+    entities: [{ type: "Person", name: "Ann" }, ...pairs.map(([name]) => ({ type: "Company", name }))],
+    relations: pairs.map(([name, day]) => ({
+      from_entity: "person:ann",
+      type: "WORKS_AT",
+      to_entity: `company:${name}`,
+      event_time: day,
+    })),
+  });
+  await g.insert.facts(jobs(["initech", "2019-01-01"], ["globex", "2020-01-01"]));
+  const moved = await g.insert.facts(jobs(["initech", "2020-01-01"], ["acme", "2020-01-01"]));
+  const asOf: string[][] = [];
+  for (const day of ["2019-06-01", "2021-01-01"])
+    asOf.push((await g.neighbors("person:ann", { as_of: day })).relations.map((r) => r.to_entity));
+  return {
+    warnings: moved.warnings.map((w) => w.code),
+    current: (await g.relations.list()).items.map((r) => r.to_entity),
+    as_of: asOf,
+  };
+}
 
 /**
  * Chunk markdown by heading, store each chunk's section, and show it above the retrieved passages.

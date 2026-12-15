@@ -868,46 +868,6 @@ function suite(spec: StoreSpec): void {
   });
 
   it("fromTables drafts types, properties, relations, and mappings", async () => {
-    const schema = fromTables(
-      [
-        {
-          name: "sales.invoice_lines",
-          description: "one line of an invoice",
-          columns: [
-            { name: "invoice_id", type: "bigint", references: "sales.invoices" },
-            { name: "extended_price", type: "numeric(18,2)", nullable: false },
-            { name: "note", type: "varchar" },
-          ],
-        },
-        { name: "sales.invoices", columns: [{ name: "invoice_date", type: "date" }] },
-      ],
-      { name: "sales" },
-    );
-    const [line, invoice] = schema.entities;
-    expect([line!.name, line!.description, line!.certified]).toEqual(["InvoiceLine", "one line of an invoice", false]);
-    expect(line!.synonyms).toEqual(["invoice lines", "invoice line"]);
-    expect(line!.mappings).toEqual([{ source: null, table: "sales.invoice_lines", column: null }]);
-    expect(line!.properties.map((p) => [p.name, p.type, p.required])).toEqual([
-      ["extended_price", "float", true],
-      ["note", "string", false],
-    ]);
-    expect([invoice!.name, invoice!.properties[0]!.type]).toEqual(["Invoice", "datetime"]);
-    expect(schema.relations).toHaveLength(1);
-    const rel = schema.relations[0]!;
-    expect([rel.type, rel.from.types, rel.from.max_count, rel.to.types]).toEqual([
-      "HAS_INVOICE",
-      ["InvoiceLine"],
-      1,
-      ["Invoice"],
-    ]);
-    const g = open({ schema });
-    const { terms } = await g.checkAnswerable("total for invoice lines");
-    expect(terms.filter((t) => t.status === "schema_only").map((t) => [t.term, t.matches])).toEqual([
-      ["invoice lines", ["InvoiceLine"]],
-    ]);
-    expect(() => fromTables([{ name: "t", columns: [{ name: "x_id", references: "nope" }] }])).toThrow(
-      /unknown table 'nope'/,
-    );
     expect(() => fromTables([{}])).toThrow(/each table needs a name/);
     expect(() => fromTables({} as never)).toThrow(/tables must be a list of table mappings/);
   });

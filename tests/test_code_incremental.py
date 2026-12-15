@@ -8,6 +8,7 @@ from helpers import fresh_graph, mcp_session, run
 
 from selfgraph import ValidationError
 from selfgraph.cli import _code_watch, build_parser, dispatch
+from selfgraph.errors import install_command
 
 pytest.importorskip("tree_sitter_python")
 
@@ -168,8 +169,9 @@ def test_only_a_language_or_grammar_skip_keeps_its_index_and_a_run_without_gramm
     assert [(w.code, w.message) for w in bare.warnings] == [
         (
             "grammar_missing",
-            'no file was parsed because no grammar is installed for Python; install them with pip install "selfgraph'
-            '[code]" in Python, or npm install web-tree-sitter and the grammar packages of your languages in TypeScript',
+            "no file was parsed because no grammar is installed for Python; install them with "
+            f"{install_command('code')} in Python, or npm install web-tree-sitter and the grammar packages of your "
+            "languages in TypeScript",
         )
     ]
     monkeypatch.undo()

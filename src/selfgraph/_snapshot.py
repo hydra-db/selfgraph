@@ -31,6 +31,7 @@ from ._serde import (
 from .errors import StoreError, ValidationError
 from .ids import type_name
 from .models import SnapshotEdge, SnapshotEnd, SnapshotHeader, SnapshotImport, SnapshotNode, SnapshotRow
+from .protocols import GraphPrimitives
 
 SNAPSHOT_VERSION = 1
 _SNAPSHOT_LABELS = tuple(label for label in LABELS if label not in (L_EDGE_KEY, L_WRITE_GENERATION))
@@ -254,25 +255,25 @@ async def restore_rows(runner: Any, ns: str, rows: list[dict[str, Any]]) -> Snap
     return SnapshotImport(nodes=sum(map(len, nodes.values())), edges=sum(map(len, edges.values())))
 
 
-async def drop_rows(runner: Any, ns: str, *, dry_run: bool = False) -> dict[str, Any]:
+async def drop_rows(runner: GraphPrimitives, ns: str, *, dry_run: bool = False) -> dict[str, Any]:
     """Delete every stored node of a namespace with its edges, history, tombstones, and stored schema included.
 
-    @param runner (Any): graph runner, inside a transaction unless dry_run.
+    @param runner (GraphPrimitives): graph runner, inside a transaction unless dry_run.
     @param ns (str): the namespace to drop.
     @param dry_run (bool): count what a drop would delete and write nothing.
     @return (dict[str, Any]): the nodes deleted, the counts by kind, and whether a stored schema was deleted.
     """
     counts: dict[str, Any] = {"dry_run": dry_run}
+    versions = await runner.count_edge_versions_in_ns(ns)
     for name, from_label in (("relation", L_ENTITY), ("preference", L_PROFILE)):
-        current = (await runner.count_edges_by_ns(from_label, L_ENTITY, current_only=True)).get(ns, 0)
-        counts[f"{name}s"] = current
-        counts[f"{name}_history"] = (await runner.count_edges_by_ns(from_label, L_ENTITY)).get(ns, 0) - current
+        counts[f"{name}s"] = versions.get((from_label, L_ENTITY, True), 0)
+        counts[f"{name}_history"] = versions.get((from_label, L_ENTITY, False), 0)
     if not dry_run:
         await runner.delete_nodes_by(ns, L_WRITE_GENERATION, equals={})
     held = {}
     for label in _SNAPSHOT_LABELS:
         if dry_run:
-            held[label] = (await runner.count_nodes_by_ns(label)).get(ns, 0)
+            held[label] = await runner.count_nodes_in_ns(ns, label)
         else:
             held[label] = await runner.delete_nodes_by(ns, label, equals={})
     counts["nodes"] = sum(held.values())

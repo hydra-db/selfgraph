@@ -190,8 +190,8 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect(await main(["entity", "get", "person:ann"])).toBe(2);
       expect(chunks.err.join("").split("\n")[0]).toBe(
         "error[store_migration_required]: no store is set, so SelfGraph now uses HydraDB, but this project's graph " +
-          `is in the Kuzu file '${kuzu}'; run selfgraph migrate to copy it into HydraDB, or pass --store kuzu (or ` +
-          "SELFGRAPH_STORE=kuzu)",
+          `is in the Kuzu file '${kuzu}'; to copy it into HydraDB run selfgraph migrate, then selfgraph install again ` +
+          "for the agents you set up, such as selfgraph install claude; or pass --store kuzu (or SELFGRAPH_STORE=kuzu)",
       );
       expect([chunks.err.join("").includes("field: store"), existsSync(path)]).toEqual([true, false]);
       expect(await main(["migrate", "--to", path])).toBe(0);
@@ -250,7 +250,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect(await main(["entity", "get", "person:ann"])).toBe(2);
       expect(chunks.err.join("")).toContain(
         "error[store_migration_required]: no store is set, so SelfGraph now uses HydraDB, but this project's graph " +
-          `is in the Kuzu file '${shared}'; run selfgraph migrate`,
+          `is in the Kuzu file '${shared}'; to copy it into HydraDB run selfgraph migrate`,
       );
       expect(existsSync(defaultStorePath("hydradb"))).toBe(false);
       reset();
@@ -363,9 +363,10 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect(await fresh.main(["entity", "get", "person:ann"])).toBe(2);
       expect(chunks.err.join("")).toContain(
         "error[store_migration_required]: no store is set, so SelfGraph now uses HydraDB, but this project's graph " +
-          `is in the Kuzu file '${shared}'; run selfgraph migrate to copy it into HydraDB, or pass --store kuzu ` +
-          "(or SELFGRAPH_STORE=kuzu); it is the file every project shared in earlier releases, so pass --store hydradb " +
-          "(or SELFGRAPH_STORE=hydradb) to start this project empty\n",
+          `is in the Kuzu file '${shared}'; to copy it into HydraDB run selfgraph migrate, then selfgraph install ` +
+          "again for the agents you set up, such as selfgraph install claude; or pass --store kuzu (or " +
+          "SELFGRAPH_STORE=kuzu); it is the file every project shared in earlier releases, so migrate copies all of " +
+          "it into this project, or pass --store hydradb (or SELFGRAPH_STORE=hydradb) to start this project empty\n",
       );
       expect(await fresh.main(["--store", "hydradb", "entity", "create", "--name", "Ann", "--type", "Person"])).toBe(0);
       reset();

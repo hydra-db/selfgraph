@@ -208,6 +208,22 @@ function suite(spec: StoreSpec): void {
     await expect(g.code.commits(join(root, "missing"))).rejects.toThrow("does not exist");
   });
 
+  it("gives the same message for a bad revision on every call", async () => {
+    const [root] = repo();
+    const g = await indexed(open());
+    const messages: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const error = await g.code.commits(root, { revisions: "nope" }).catch((exc: unknown) => exc);
+      messages.push((error as ValidationError).message);
+    }
+    expect(messages[0]).toBe(messages[1]);
+    expect(
+      messages[0]!.startsWith(
+        "git log --format=%x1e<marker>%x00%H%x00%P%x00%an%x00%cI%x00%B%x00<marker>%x00 --max-count=",
+      ),
+    ).toBe(true);
+  });
+
   it("gives a code root error for a root outside git", async () => {
     const outside = join(tempDir("sg-commits-nogit-"), "outside");
     mkdirSync(outside);

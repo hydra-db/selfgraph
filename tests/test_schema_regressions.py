@@ -48,6 +48,51 @@ def test_1531_from_tables_ignores_type_words_inside_quoted_values():
     assert [prop.type for prop in schema.entities[0].properties] == list(types.values())
 
 
+def test_1606_from_tables_reads_type_names_as_whole_words():
+    types = {
+        "update_kind": "string",
+        "candidate_state": "string",
+        "realm_status": "string",
+        "app.lifetime_tier": "string",
+        "boolean_like": "string",
+        "jsonpath": "string",
+        "serialized_form": "string",
+        "NUMBER(10,2)": "float",
+        "smallmoney": "float",
+        "double precision": "float",
+        "BINARY_DOUBLE": "float",
+        "BIGNUMERIC": "float",
+        "float8": "float",
+        "bigserial": "integer",
+        "pls_integer": "integer",
+        "Nullable(Int32)": "integer",
+        "timestamp with time zone": "datetime",
+        "TIMESTAMP_NTZ(9)": "datetime",
+        "timestamptz": "datetime",
+        "datetime2(7)": "datetime",
+        "datetimeoffset": "datetime",
+        "smalldatetime": "datetime",
+        "DateTime64(3)": "datetime",
+        "jsonb": "json",
+        "bool": "boolean",
+        "DECFLOAT(16)": "float",
+        "SMALLFLOAT": "float",
+        "half_float": "float",
+        "BFLOAT16": "float",
+        "DOUBLE_PRECISION": "float",
+        "DECIMALV3(9,2)": "float",
+        "SMALLDECIMAL": "float",
+        "SIMPLE_INTEGER": "integer",
+        "TIMESTAMP_MICROS": "datetime",
+        "DATETIMEV2(3)": "datetime",
+        "SECONDDATE": "datetime",
+        "bool8": "boolean",
+    }
+    columns = [{"name": f"c{i}", "type": sql_type} for i, sql_type in enumerate(types)]
+    schema = Schema.from_tables([{"name": "orders", "columns": columns}])
+    assert {sql_type: prop.type for sql_type, prop in zip(types, schema.entities[0].properties, strict=True)} == types
+
+
 def test_309_from_tables_distinguishes_schema_qualified_names():
     async def check():
         schema = Schema.from_tables(
