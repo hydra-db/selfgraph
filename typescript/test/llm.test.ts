@@ -6,7 +6,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { loadTokenizer } from "../src/chunking.js";
-import { maskUri } from "../src/errors.js";
+import { maskUri, redactUrls } from "../src/errors.js";
 import {
   assembleExtraction,
   EntitiesOut,
@@ -1252,6 +1252,13 @@ describe("LLM extraction through the AI SDK", () => {
     expect(quoted).toBe("Error: POST https://***@host.example/v1 failed, 'https://host.example/v1?key=***'");
     expect(maskUri("https://host/?%6Bey%=x")).toBe("https://host/?%6Bey%=***");
     expect(maskUri("https://host/?key=abc;secret?more")).toBe("https://host/?key=***");
+    for (const separator of [",", ";"]) {
+      const input = `https://a/x${separator}https://u:pw@h/v1`;
+      expect(summarizeError(new Error(input))).toBe(`Error: https://a/x${separator}https://***@h/v1`);
+    }
+    const lettersStarted = performance.now();
+    expect(redactUrls("a".repeat(100000))).toBe("a".repeat(100000));
+    expect(performance.now() - lettersStarted).toBeLessThan(2000);
     const adjacent = summarizeError(new Error("'https://one/v1','https://u:secret@two/v1'"));
     expect(adjacent).toBe("Error: 'https://one/v1','https://***@two/v1'");
     for (const separator of ["", ")(", "]", "+"]) {

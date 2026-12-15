@@ -14,7 +14,7 @@ from helpers import empty_reply, fresh_graph, run
 
 from selfgraph import ExtractionError, LLMConfig, SelfGraph, ValidationError
 from selfgraph._ops import _require_text
-from selfgraph.errors import error_reason, mask_uri, surface_hint
+from selfgraph.errors import error_reason, mask_uri, redact_urls, surface_hint
 from selfgraph.extraction import chunking
 from selfgraph.extraction.chunking import _chunk_by_chars, chunk_text, count_tokens
 from selfgraph.extraction.extractor import LLMExtractor, _EntitiesOut, _EntityOut, _RelationsOut
@@ -146,6 +146,12 @@ def test_1571_summarize_error_masks_credentials_without_a_configured_base_url_or
     assert quoted == "RuntimeError: POST https://***@host.example/v1 failed, 'https://host.example/v1?key=***'"
     assert mask_uri("https://host/?%6Bey%=x") == "https://host/?%6Bey%=***"
     assert mask_uri("https://host/?key=abc;secret?more") == "https://host/?key=***"
+    for separator in (",", ";"):
+        text = f"https://a/x{separator}https://u:pw@h/v1"
+        assert summarize_error(RuntimeError(text)) == f"RuntimeError: https://a/x{separator}https://***@h/v1"
+    started = time.perf_counter()
+    assert redact_urls("a" * 100000) == "a" * 100000
+    assert time.perf_counter() - started < 2
     adjacent = summarize_error(RuntimeError("'https://one/v1','https://u:secret@two/v1'"))
     assert adjacent == "RuntimeError: 'https://one/v1','https://***@two/v1'"
     for separator in ("", ")(", "]", "+"):

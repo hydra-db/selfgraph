@@ -920,7 +920,9 @@ def _uri_userinfo(uri: str) -> tuple[int, str]:
 
 
 _URL = re.compile(
-    r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s\"'<>]|'(?![^A-Za-z0-9\s\"'<>]*'[A-Za-z][A-Za-z0-9+.-]*://)(?=[^\s\"<>]))+"
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://"
+    r"(?:(?!(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://)"
+    r"(?:[^\s\"'<>]|'(?![^A-Za-z0-9\s\"'<>]*'[A-Za-z][A-Za-z0-9+.-]*://)(?=[^\s\"<>])))+"
 )
 _PARAM = re.compile(r"[?&#;]([^?&#;=\s'\"]*)=")
 _PARAM_VALUE = re.compile(r"(?:[^&#\s\"']|'(?=[^&#\s\"]))+")

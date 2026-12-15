@@ -571,7 +571,7 @@ function uriUserinfo(uri: string): [number, string] {
 }
 
 const URL_TEXT =
-  /[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^\s"'<>]|'(?![^A-Za-z0-9\s"'<>]*'[A-Za-z][A-Za-z0-9+.-]*:\/\/)(?=[^\s"<>]))+/g;
+  /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:(?!(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/)(?:[^\s"'<>]|'(?![^A-Za-z0-9\s"'<>]*'[A-Za-z][A-Za-z0-9+.-]*:\/\/)(?=[^\s"<>])))+/g;
 const SECRET_NAME = /(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?$/;
 
 /**
