@@ -4071,6 +4071,49 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
     external_id_control_key: await errorOf(() =>
       graph.insert.facts({ entities: [{ type: "Person", name: "Proto", external_ids: { "\x01": 1 } as never }] }),
     ),
+    facts_entity_control_name: await errorOf(() =>
+      graph.insert.facts({
+        entities: [
+          { type: "Person", name: "Ann" },
+          { type: "Person", name: "B\x07d" },
+        ],
+      }),
+    ),
+    facts_entity_reserved_type: await errorOf(() =>
+      graph.insert.facts({
+        entities: [
+          { type: "Person", name: "Ann" },
+          { type: "Source", name: "Bob" },
+        ],
+      }),
+    ),
+    facts_entity_id_mismatch: await errorOf(() =>
+      graph.insert.facts({ entities: [{ id: "company:ann", type: "Person", name: "Ann" }] }),
+    ),
+    facts_entity_empty_name: await errorOf(() =>
+      graph.insert.facts({
+        entities: [
+          { type: "Person", name: "Ann" },
+          { type: "Person", name: "" },
+        ],
+      }),
+    ),
+    facts_entity_alias_control: await errorOf(() =>
+      graph.insert.facts({
+        entities: [
+          { type: "Person", name: "Ann" },
+          { type: "Person", name: "Bob", aliases: ["B\x07"] },
+        ],
+      }),
+    ),
+    facts_entity_long_name: await errorOf(() =>
+      graph.insert.facts({
+        entities: [
+          { type: "Person", name: "Ann" },
+          { type: "Person", name: "x".repeat(5000) },
+        ],
+      }),
+    ),
     proto_entity: await errorOf(() =>
       graph.entities.create("Proto", "Person", { properties: JSON.parse('{"nested":[{"__proto__":"x"}]}') }),
     ),

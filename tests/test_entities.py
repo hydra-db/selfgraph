@@ -452,8 +452,12 @@ def test_proto_keys_are_rejected_before_writes(properties):
     for field, value in [("properties", properties), ("external_ids", {"__proto__": "x"})]:
         with pytest.raises(ValidationError, match="^property and external id keys cannot be '__proto__'$"):
             run(g.entities.create("Ann", "Person", **{field: value}))
-        with pytest.raises(ValidationError, match="^property and external id keys cannot be '__proto__'$"):
+        with pytest.raises(
+            ValidationError,
+            match=r"^property and external id keys cannot be '__proto__' \(entities\[0\], type='Person', name='Ann'\)$",
+        ) as caught:
             run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", field: value}]}))
+        assert caught.value.field == "entities[0]"
     assert run(g.entities.list()).items == []
     good = {"constructor": "x", "prototype": "y", "value": "__proto__"}
     assert run(g.entities.create("Ann", "Person", properties=good)).properties == good

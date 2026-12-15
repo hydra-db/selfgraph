@@ -385,6 +385,66 @@ def as_input(model: type[M], value: Any, what: str) -> M | None:
         return model.model_validate(value)
     except PydanticValidationError as exc:
         raise validation_error(f"invalid {what}", exc) from None
+    except ValidationError as err:
+        if err.field is None and issubclass(model, Extraction):
+            found = _locate_entity_error(value, err)
+            if found is not None:
+                raise found from err
+        raise
+
+
+_SHOWN_CHARS = 60
+
+
+def _shown(text: str) -> str:
+    """Quote text for an error message, cut to a short length so a long value does not flood it.
+
+    @param text (str): the value.
+    @return (str): its repr, with "..." inside the quotes after the first characters when it is long.
+    """
+    return repr(text if len(text) <= _SHOWN_CHARS else text[:_SHOWN_CHARS] + "...")
+
+
+def located_entity_error(err: ValidationError, at: int, type: Any, name: Any) -> ValidationError:
+    """Name the entity at a batch index in an error about it, keeping the code and the original text first.
+
+    @param err (ValidationError): the error about one entity.
+    @param at (int): the entity's index in the batch.
+    @param type (Any): the entity's type as given.
+    @param name (Any): the entity's name as given.
+    @return (ValidationError): the same code, with field "entities[at]" and "(entities[at], type=..., name=...)" added.
+    """
+    where = f"entities[{at}]"
+    given = "".join(
+        f", {key}={_shown(val) if isinstance(val, str) else '?'}" for key, val in (("type", type), ("name", name))
+    )
+    return ValidationError(f"{err} ({where}{given})", code=err.code, field=where)
+
+
+def _locate_entity_error(value: Any, err: ValidationError) -> ValidationError | None:
+    """Find which entity of a raw facts mapping raised a content error that carries no location.
+
+    Pydantic's validators raise these (empty name or type, a control character in an alias or an external id key)
+    with no path, so each entity is validated alone and the first that raises the same error is named.
+
+    @param value (Any): the facts the caller gave.
+    @param err (ValidationError): the error with no field.
+    @return (ValidationError | None): the located error, or None when no single entity reproduces it.
+    """
+    entities = value.get("entities") if isinstance(value, Mapping) else None
+    if not isinstance(entities, list | tuple):
+        return None
+    for at, raw in enumerate(entities):
+        if not isinstance(raw, Mapping):
+            continue
+        try:
+            EntityInput.model_validate(raw)
+        except ValidationError as one:
+            if str(one) == str(err):
+                return located_entity_error(err, at, raw.get("type"), raw.get("name"))
+        except PydanticValidationError:
+            continue
+    return None
 
 
 def _issue_message(err: Mapping[str, Any]) -> str:
