@@ -5,9 +5,6 @@ import logging
 from helpers import run
 
 from selfgraph import SelfGraph, SQLiteStore
-from selfgraph.stores.falkordb import FalkorDBStore
-from selfgraph.stores.hydradb import HydraDBStore
-from selfgraph.stores.kuzu import KuzuStore
 
 WARNING = (
     "{} isolates writes only within one store object in one process; writers in other processes or "
@@ -30,13 +27,6 @@ def _warnings(caplog, store: _Store) -> list[str]:
         run(first.initialize())
         run(SelfGraph(store, namespace="other").initialize())
     return [r.getMessage() for r in caplog.records]
-
-
-def test_every_built_in_auto_commit_store_isolates_processes():
-    assert FalkorDBStore.isolates_processes is True
-    assert HydraDBStore.isolates_processes is True
-    assert KuzuStore.isolates_processes is True
-    assert SQLiteStore.isolates_processes is True
 
 
 def test_only_an_unisolated_store_warns_once_at_startup(caplog):

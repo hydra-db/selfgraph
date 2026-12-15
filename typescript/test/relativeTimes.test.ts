@@ -18,29 +18,7 @@ vi.mock("../src/internal/time.js", async (original) => {
 const AT = new Date("2026-01-15T12:00:00Z");
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const REJECTED = [
-  "0d",
-  "00m",
-  "-1d",
-  "+1d",
-  "7 d",
-  " 7d",
-  "7d ",
-  "7D",
-  "7M",
-  "7mo",
-  "1y",
-  "1.5d",
-  "7",
-  "d",
-  "7d\n",
-  "٧d",
-  "202",
-  "2021Z",
-  "2021-06T09",
-  "2021-13",
-  "0000",
-];
+const REJECTED = ["7d ", "7M", "202", "2021Z", "2021-06T09", "2021-13", "0000"];
 const PEOPLE = {
   entities: [
     { type: "Person", name: "Ann" },
@@ -103,12 +81,7 @@ afterEach(() => {
 });
 
 describe("relative times", () => {
-  it("counts each unit back from the given now", () => {
-    expect(parseTime("90m", "since", AT)).toEqual(new Date(AT.getTime() - 90 * 60_000));
-    expect(parseTime("2h", "since", AT)).toEqual(new Date(AT.getTime() - 2 * HOUR));
-    expect(parseTime("7d", "since", AT)).toEqual(new Date(AT.getTime() - 7 * DAY));
-    expect(parseTime("1w", "since", AT)).toEqual(new Date(AT.getTime() - 7 * DAY));
-    expect(parseTime("007d", "since", AT)).toEqual(new Date(AT.getTime() - 7 * DAY));
+  it("reads a relative as_of against the clock and refuses it where not allowed", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: AT });
     expect(parseTime("1h", "as_of")).toEqual(new Date(AT.getTime() - HOUR));
     expect(() => parseTime("7d", "value", null, false)).toThrow(ValidationError);

@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta, timezone
 
-from helpers import WORKS_AT_SPEC, employment_graph, fresh_graph, run, works_at
+import pytest
+from helpers import SQLITE, WORKS_AT_SPEC, employment_graph, fresh_graph, run, works_at
 
-from selfgraph import _ops
+from selfgraph import SelfGraph, _ops
+from selfgraph._cypher_guard import cypher_writes
 from selfgraph.runtime import to_jsonable
 
 AHEAD = datetime.now(timezone.utc) + timedelta(days=30)
@@ -38,6 +40,41 @@ def test_default_reads_match_as_of_now_before_and_after_a_scheduled_relation_tak
     listed, near, found = reads(g)
     assert listed == near == ["company:globex"]
     assert found == reads(g, later)[2]
+
+
+def test_a_repeated_default_read_reads_no_scheduled_versions_and_returns_copies_of_the_kept_ones(monkeypatch):
+    g = fresh_graph("schedfact")
+    people = [
+        {"id": "person:ann", "type": "Person", "name": "Ann"},
+        {"id": "company:acme", "type": "Company", "name": "Acme"},
+    ]
+    run(g.insert.facts({"entities": people, "relations": [works_at("acme", 2020)]}))
+    real = g.store.edge_versions
+    for n in (5, 40):
+        ids = [f"{n}x{i}" for i in range(n)]
+        laws = [{"id": f"law:l{i}", "type": "Law", "name": f"L{i}"} for i in ids]
+        rates = [{"id": f"rate:r{i}", "type": "Rate", "name": f"R{i}"} for i in ids]
+        sets = [
+            {"type": "SETS", "from_entity": f"law:l{i}", "to_entity": f"rate:r{i}", "event_time": AHEAD} for i in ids
+        ]
+        run(g.insert.facts({"entities": laws + rates, "relations": sets}))
+        assert [r.to_entity for r in run(g.relations.list(from_entity="person:ann")).items] == ["company:acme"]
+        read = []
+
+        async def counting(ns, from_label, to_label, rids, read=read):
+            read.extend(rids)
+            return await real(ns, from_label, to_label, rids)
+
+        monkeypatch.setattr(g.store, "edge_versions", counting)
+        listed = [r.to_entity for r in run(g.relations.list(from_entity="person:ann")).items]
+        monkeypatch.setattr(g.store, "edge_versions", real)
+        assert (listed, read) == (["company:acme"], [])
+    g = scheduled()
+    first = run(g.relations.list(from_entity="person:ann")).items[0]
+    first.properties["note"] = "edited"
+    first.to_entity = "company:edited"
+    again = run(g.relations.list(from_entity="person:ann")).items[0]
+    assert (again.to_entity, again.properties.get("note")) == ("company:acme", None)
 
 
 def stances():
@@ -193,3 +230,47 @@ def test_facts_scheduled_on_many_days_take_effect_on_their_day_and_passed_months
     monkeypatch.setattr(_ops, "now", lambda: later)
     run(g.relations.create("thing:t100", "DUE", "thing:t101", event_time=later + timedelta(days=1)))
     assert [n["id"] for n in run(g.store.match_nodes(g.namespace, "GraphSchedule", limit=500))] == ["GraphSchedule"]
+
+
+@pytest.mark.skipif(SQLITE, reason="SQLite runs no raw Cypher")
+def test_a_raw_cypher_write_drops_the_schedule_another_graph_kept():
+    g1 = scheduled()
+    g2 = SelfGraph(g1.store, namespace=g1.namespace)
+    assert [r.to_entity for r in run(g1.relations.list(from_entity="person:ann")).items] == ["company:acme"]
+    token = run(_ops.write_generation(g1.store, g1.namespace))
+    run(g2.run_cypher("MATCH (a)-[r]->(b) WHERE r.ns = $ns RETURN count(*) AS n", {"ns": g1.namespace}))
+    assert run(_ops.write_generation(g1.store, g1.namespace)) == token
+    run(g2.run_cypher("MATCH (a)-[r]->(b) WHERE r.ns = $ns DELETE r", {"ns": g1.namespace}))
+    for g in (g2, g1):
+        assert run(g.relations.list(from_entity="person:ann")).items == []
+
+
+def test_cypher_writes_reads_clauses_not_names():
+    for query in (
+        "CREATE (n)",
+        "match (n) set n.a = 1",
+        "MATCH (n)DETACH DELETE n",
+        "MERGE (n) RETURN n",
+        "MATCH (set) SET set.a = 1",
+        "MATCH (n) WITH * CREATE (m)",
+        "UNWIND [1] AS x CREATE(:T {id: x})",
+        "MATCH (n) FOREACH (x IN [1] | SET n.a = x)",
+        "MATCH (n) SET `n`.a = 1",
+        "MATCH (create) DELETE create",
+        "CALL { CREATE (n) } RETURN 1",
+        "DROP TABLE T",
+    ):
+        assert cypher_writes(query), query
+    for query in (
+        "MATCH (n:Set) RETURN n.delete, $create",
+        "MATCH (n {set: 1}) RETURN 'DELETE' // DROP",
+        "RETURN 1 AS `merge`",
+        "MATCH (n) RETURN n.created",
+        "MATCH (set) RETURN set",
+        "MATCH (set) RETURN count(set) AS c",
+        "MATCH (n) RETURN n.name AS create ORDER BY create LIMIT 5",
+        "MATCH (n), (set) WHERE set IS NOT NULL AND n.a = set.a RETURN DISTINCT set ORDER BY n.a",
+        "UNWIND [1] AS delete RETURN delete + 1 AS remove",
+        "MATCH (a)-[set:R]->(b) WITH set MATCH (c) RETURN c",
+    ):
+        assert not cypher_writes(query), query

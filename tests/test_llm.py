@@ -10,7 +10,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from helpers import empty_reply, run
+from helpers import empty_reply, fresh_graph, run
 
 from selfgraph import ExtractionError, LLMConfig, SelfGraph, ValidationError
 from selfgraph._ops import _require_text
@@ -782,19 +782,26 @@ def test_853_client_side_timeout_is_not_retried(provider):
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
-            hits.append(1)
             time.sleep(1)
 
         def log_message(self, *args: object) -> None:
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class CountingServer(ThreadingHTTPServer):
+        def verify_request(self, request, client_address) -> bool:
+            hits.append(1)
+            return True
+
+    server = CountingServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
     config = LLMConfig(provider=provider, model="m", api_key="fake", base_url=base, max_retries=3, timeout=0.2)
     try:
         with pytest.raises(Exception, match="Timeout"):
             run(resolve_llm(config).generate(system="s", user="u", output=_EntityOut))
+        deadline = time.monotonic() + 10
+        while not hits and time.monotonic() < deadline:
+            time.sleep(0.01)
     finally:
         server.shutdown()
         server.server_close()
@@ -893,3 +900,56 @@ def test_a_reply_without_the_pass_list_is_retried_and_fails_extraction(monkeypat
         "extraction failed for the whole input (4 of 4 LLM calls failed); first: entities extraction failed on chunk 0:"
     )
     assert sorted(calls) == sorted(["EntitiesOut", "RelationsOut", "PreferencesOut", "DecisionsOut"] * 2)
+
+
+def test_promoted_preference_keeps_endpoint_type_disambiguation():
+    class LLM:
+        async def generate(self, *, system, user, output):
+            kind = next(iter(output.model_fields))
+            if kind == "entities":
+                return {
+                    kind: [
+                        {"type": "Person", "name": "Sam"},
+                        {"type": "Company", "name": "Sam"},
+                        {"type": "Language", "name": "Python"},
+                        {"type": "Animal", "name": "Python"},
+                        {"type": "Language", "name": "Java"},
+                        {"type": "Coffee", "name": "Java"},
+                    ]
+                }
+            if kind == "relations":
+                return {
+                    kind: [
+                        {"from_name": "Sam", "type": "PREFERS", "to_name": "Python"},
+                        {"from_name": "Sam", "type": "AVOIDS", "to_name": "Java"},
+                    ]
+                }
+            return {kind: []}
+
+    schema = {
+        "entities": [
+            {"name": "Person"},
+            {"name": "Company"},
+            {"name": "Language"},
+            {"name": "Animal"},
+            {"name": "Coffee"},
+        ],
+        "relations": [
+            {"type": "PREFERS", "from": {"types": ["Person"]}, "to": {"types": ["Language"]}},
+            {"type": "AVOIDS", "from": {"types": ["Person"]}, "to": {"types": ["Language"]}},
+        ],
+    }
+    typed = fresh_graph("promoted-pref-types", llm=LLM(), resolver="exact", schema=schema)
+    typed_result = run(typed.insert.text("Sam prefers Python and avoids Java."))
+    assert typed_result.relations == []
+    assert [(p.subject_entity, p.stance, p.key, p.value_entity) for p in typed_result.preferences] == [
+        ("person:sam", "preference", "language", "language:python"),
+        ("person:sam", "disinterest", "language", "language:java"),
+    ]
+    assert typed_result.warnings == []
+
+    untyped = fresh_graph("promoted-pref-untyped", llm=LLM(), resolver="exact")
+    untyped_result = run(untyped.insert.text("Sam prefers Python and avoids Java."))
+    assert untyped_result.relations == []
+    assert untyped_result.preferences == []
+    assert [w.code for w in untyped_result.warnings] == ["extraction_partial_failure"] * 4

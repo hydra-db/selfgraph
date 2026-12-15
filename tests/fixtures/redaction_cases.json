@@ -1,7 +1,7 @@
 {
   "patterns": [
     ["", "<private>[\\s\\S]*?(?:</private>|(?![\\s\\S]))", "[private]"],
-    ["", "-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY-----[\\s\\S]*?(?:-----END[A-Z0-9 ]{0,40}PRIVATE KEY-----|(?![\\s\\S]))", "[redacted]"],
+    ["", "-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|(?![\\s\\S]))", "[redacted]"],
     ["\\b[a-z][a-z0-9+.-]{0,30}://[^ \\t\\r\\n:/?#@]{0,128}:", "[^ \\t\\r\\n/?#\\[\\]]+(?=@)", "[redacted]"],
     ["\\bBearer[ \\t]+", "(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{16,}", "[redacted]"],
     ["\\bAuthorization:[ \\t]*Basic[ \\t]+", "[A-Za-z0-9+/]{8,}={0,2}", "[redacted]"],
@@ -42,6 +42,9 @@
     {"name": "slack tokens", "text": "xoxb-0000-fake-token and xoxp-1111-fake-token", "redacted": "[redacted] and [redacted]", "secrets": 2, "private": 0},
     {"name": "aws access key id", "text": "AKIAFAKEFAKEFAKE0000 in the config", "redacted": "[redacted] in the config", "secrets": 1, "private": 0},
     {"name": "pem private key", "text": "before\n-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAfake\n-----END OPENSSH PRIVATE KEY-----\nafter", "redacted": "before\n[redacted]\nafter", "secrets": 1, "private": 0},
+    {"name": "pgp private key block", "text": "before\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBFAKEfake\n=FAKE\n-----END PGP PRIVATE KEY BLOCK-----\nafter", "redacted": "before\n[redacted]\nafter", "secrets": 1, "private": 0},
+    {"name": "unterminated pgp private key block runs to the end", "text": "key:\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBFAKEfake", "redacted": "key:\n[redacted]", "secrets": 1, "private": 0},
+    {"name": "pgp public key block is kept", "text": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBFAKE\n-----END PGP PUBLIC KEY BLOCK-----", "redacted": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBFAKE\n-----END PGP PUBLIC KEY BLOCK-----", "secrets": 0, "private": 0},
     {"name": "public key block is kept", "text": "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----", "redacted": "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----", "secrets": 0, "private": 0},
     {"name": "bearer token", "text": "curl -H 'Authorization: Bearer fake.TOKEN.0000abcd' https://api.example.com", "redacted": "curl -H 'Authorization: Bearer [redacted]' https://api.example.com", "secrets": 1, "private": 0},
     {"name": "bearer as a word is kept", "text": "The bearer of bad news. Bearer instrumentation", "redacted": "The bearer of bad news. Bearer instrumentation", "secrets": 0, "private": 0},

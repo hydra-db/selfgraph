@@ -645,6 +645,14 @@ class MergeRewrite(BaseModel):
         default_factory=list,
         description="For each evidence row, the merges that carried it; empty when all were direct.",
     )
+    retired: bool = Field(
+        default=False,
+        description="True when the relation had no current version and moved with every version and its evidence.",
+    )
+    carried: list[dict[str, JsonValue]] = Field(
+        default_factory=list,
+        description="For a retired record, each version the merge moved: its revision, creation time and ends.",
+    )
 
 
 class MergeRecord(BaseModel):
@@ -935,6 +943,7 @@ class PruneResult(_PlanResult):
     entity_ids: list[str] = Field(default_factory=list)
     relation_ids: list[str] = Field(default_factory=list)
     certified: list[str] = Field(default_factory=list)
+    decision_steps: list[str] = Field(default_factory=list)
     merge_ids: list[str] = Field(default_factory=list)
     retired_versions: dict[str, int] = Field(default_factory=dict)
     deleted: DeleteResult | None = None

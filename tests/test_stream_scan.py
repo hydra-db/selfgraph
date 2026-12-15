@@ -33,6 +33,8 @@ def _counted(store):
 async def _reads(graph):
     store, ns = graph.store, graph.namespace
     calls = _counted(store)
+    graph._seed_index.clear()
+    graph._answer_index.clear()
     out = {}
     for name, read in (
         ("entities", lambda: scan_entities(store, ns)),

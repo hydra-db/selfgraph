@@ -21,14 +21,36 @@ const SINGULARS = new Map([
   ["tomatoes", "tomato"],
   ["vetoes", "veto"],
   ["buses", "bus"],
-  ["statuses", "status"],
-  ["status", "status"],
-  ["analysis", "analysis"],
+  ["crises", "crisis"],
   ["news", "news"],
   ["series", "series"],
   ["species", "species"],
 ]);
+const KEEP_S = new Set(["alias", "atlas", "bias", "canvas", "gas", "iris"]);
+const NOT_US_ENDINGS = ["menus", "fuses"];
+const NOT_US = new Set([
+  "gurus",
+  "bemuses",
+  "hypotenuses",
+  "recuses",
+  "sudokus",
+  "haikus",
+  "menus",
+  "accuses",
+  "confuses",
+  "diffuses",
+  "disuses",
+  "enthuses",
+  "excuses",
+  "infuses",
+  "misuses",
+  "overuses",
+  "peruses",
+  "recluses",
+  "refuses",
+]);
 const ES_AFTER = ["ss", "sh", "x", "zz", "tz"];
+const SIS_PLURALS = ["yses", "theses", "gnoses"];
 const VOWELS = "aeiou";
 
 /**
@@ -44,7 +66,31 @@ function takesEs(base: string): boolean {
 }
 
 /**
+ * Report whether a token is a singular whose final s belongs to the word, such as "class", "analysis", or "virus".
+ *
+ * @param token (string): a casefolded token.
+ * @return (boolean): true for -ss and -sis, for -us in a word of five or more letters with a vowel before the -us and
+ *   no "a" right before it, so not "cpus" or "bureaus", and for the -as and -is words in KEEP_S. NOT_US holds the -u
+ *   plurals, such as "menus", and the -use plurals, such as "excuses", that the -us rule would misread.
+ */
+function keepsS(token: string): boolean {
+  if (KEEP_S.has(token) || token.endsWith("ss") || token.endsWith("sis")) return true;
+  return (
+    token.endsWith("us") &&
+    !token.endsWith("aus") &&
+    cpLen(token) > 4 &&
+    Array.from(token.slice(0, -2)).some((c) => VOWELS.includes(c)) &&
+    !NOT_US.has(token) &&
+    !NOT_US_ENDINGS.some((end) => token.endsWith(end))
+  );
+}
+
+/**
  * Strip a plural ending so "customers" and "customer", or "addresses" and "address", compare equal.
+ *
+ * A singular whose final s belongs to the word, as keepsS finds, keeps it, and its -es plural loses the es, so
+ * "viruses" and "virus" or "aliases" and "alias" compare equal, but not -ouses and -euses, which are plurals of -use
+ * words such as "houses". The -yses, -theses, and -gnoses plurals of -sis words, such as "analyses", end in -sis.
  *
  * @param token (string): a casefolded token.
  * @return (string): the token in its singular form.
@@ -52,6 +98,18 @@ function takesEs(base: string): boolean {
 export function stem(token: string): string {
   const known = SINGULARS.get(token);
   if (known !== undefined) return known;
+  if (keepsS(token)) return token;
+  if (SIS_PLURALS.some((end) => token.endsWith(end))) return `${token.slice(0, -2)}is`;
+  if (
+    token.endsWith("es") &&
+    keepsS(token.slice(0, -2)) &&
+    !NOT_US.has(token) &&
+    !token.endsWith("ouses") &&
+    !token.endsWith("euses") &&
+    !token.endsWith("fuses")
+  ) {
+    return token.slice(0, -2);
+  }
   if (token.endsWith("ies") && cpLen(token) > 4) return `${token.slice(0, -3)}y`;
   if (token.endsWith("es") && cpLen(token) > 4 && takesEs(token.slice(0, -2))) return token.slice(0, -2);
   if (token.endsWith("s") && !token.endsWith("ss") && cpLen(token) > 3) return token.slice(0, -1);

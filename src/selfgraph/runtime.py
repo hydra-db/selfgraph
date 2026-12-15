@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import logging
 import math
@@ -52,6 +53,7 @@ from .errors import (
     StoreError,
     ValidationError,
     escape_controls,
+    install_command,
     mask_uri,
     missing_store,
     needs_llm,
@@ -812,7 +814,7 @@ def _build_store(settings: GraphSettings) -> GraphStore:
         from .stores.cypher import CypherStore, Neo4jStore
 
         store_cls = Neo4jStore if kind == "neo4j" else CypherStore
-        return store_cls(settings.uri, auth=settings.auth, database=settings.database)
+        return store_cls(settings.uri, auth=settings.auth, database=settings.database, read_only=read_only)
     if kind == "falkordb":
         return _falkor_store(settings.uri, settings)
     if kind == "postgres":
@@ -847,20 +849,25 @@ def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
     if legacy == "kuzu":
         kuzu = _kuzu_file()
         shared = (
-            f"; it is the file every project shared in earlier releases, so {STORE_HYDRADB_HINT} to start this "
-            "project empty"
+            f"; it is the file every project shared in earlier releases, so migrate copies all of it into this "
+            f"project, or {STORE_HYDRADB_HINT} to start this project empty"
             if kuzu != _default_store_path()
             else ""
         )
+        steps = [] if importlib.util.find_spec("kuzu") else [install_command("kuzu")]
+        steps += [
+            "selfgraph migrate",
+            "selfgraph install again for the agents you set up, such as selfgraph install claude",
+        ]
         raise StoreError(
             f"no store is set, so SelfGraph now uses HydraDB, but this project's graph is in the Kuzu file "
-            f"{kuzu!r}; run selfgraph migrate to copy it into HydraDB, or {STORE_KUZU_HINT}{shared}",
+            f"{kuzu!r}; to copy it into HydraDB run {', then '.join(steps)}; or {STORE_KUZU_HINT}{shared}",
             code="store_migration_required",
             field="store",
         )
     folder = _default_store_path("hydradb")
     _require_store_file(folder, read_only)
-    local = LocalHydraDBStore(folder, database=settings.database, start=_switch(settings.start_local, "start_local"))
+    local = LocalHydraDBStore(folder, database=settings.database, start=_start_local(settings.start_local))
     if not settings.store and not read_only:
         opened = local.initialize
 
@@ -1060,7 +1067,7 @@ async def migrate_graph(
         ~/.selfgraph/default.kuzu.
     @param target (str | None): a new or empty SQLite file to copy into instead of this project's HydraDB node, or
         the LadybugDB file with to_store ladybug (default this project's).
-    @param start (bool | str | None): the start_local setting: start the project's node when none runs.
+    @param start (bool | str | None): the start_local setting, on by default: start the project's node when none runs.
     @param to_store (str | None): ladybug to copy into a LadybugDB file, else None.
     @param into (GraphSettings | None): the store settings to copy into instead, its namespaces kept apart from the
         target's others; no migrated marker is written.
@@ -1115,7 +1122,7 @@ async def migrate_graph(
         reader = SQLiteStore(source) if sqlite else KuzuStore(source)
         open_target, sidecars = SQLiteStore, ("", "-wal", "-shm")
     if target is None:
-        local = LocalHydraDBStore(_default_store_path("hydradb"), start=_switch(start, "start_local"))
+        local = LocalHydraDBStore(_default_store_path("hydradb"), start=_start_local(start))
         to = f"bolt://127.0.0.1:{local.port}"
         copied = await _copy_graph(
             reader,
@@ -1253,6 +1260,15 @@ def _switch(value: bool | str | None, field: str = "read_only") -> bool:
             field=field,
         )
     return _READ_ONLY_WORDS[text]
+
+
+def _start_local(value: bool | str | None) -> bool:
+    """Parse start_local, which is on unless set off.
+
+    @param value (bool | str | None): the setting, or None for the default.
+    @return (bool): whether SelfGraph may start this project's local node.
+    """
+    return True if value is None else _switch(value, "start_local")
 
 
 def _pinned_namespace(settings: GraphSettings) -> bool:
@@ -1394,7 +1410,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     read_only = _switch(settings.read_only)
     pin_namespace = _pinned_namespace(settings)
     allow_remote_code = _switch(settings.allow_remote_code, "allow_remote_code")
-    start_local = _switch(settings.start_local, "start_local")
+    start_local = _start_local(settings.start_local)
     tools = _tool_profile(settings.tools)
     redact = _redact_setting(settings.redact)
     tasks = check_llm_tasks(_json_setting(settings.llm_tasks, "llm_tasks"))

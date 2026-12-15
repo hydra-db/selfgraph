@@ -291,7 +291,8 @@ report = await graph.check_citations(answer, result)  # or check_citations(answe
 | `unsupported` | Sentences citing a record in the evidence with a term that none of their cited records hold, as `{sentence, cited, missing}`. A sentence whose cited numbers are all unknown is left out. |
 
 - Evidence with no numbered records, such as the result of a retrieve without
-  `numbered`, raises a `ValidationError` on `evidence`.
+  `numbered`, raises a `ValidationError` on `evidence`, and so does evidence
+  with two records under one number.
 - Sentences end at a line break, or after `.`, `!`, or `?` and any markers
   that follow it and then a space. A line of only markers is no sentence.
 - The terms checked are every word other than common ones such as `the`,
@@ -300,6 +301,9 @@ report = await graph.check_citations(answer, result)  # or check_citations(answe
   `stored in mysql [1]` fails against a record that says Postgres, and so
   does a paraphrase: `Ann leads Acme [1]` fails against `Ann -[CEO_OF]-> Acme`,
   while `Ann is the CEO of Acme [1]` and `Ann is Acme's CEO [1]` pass.
+- A number with `.` or `,` between digits is one term, such as `3.5`, `1,250`,
+  or `250,1`, and must appear whole, so `5.3%` fails against a record that says
+  `3.5%`, and so does a lone `3`. A minus sign is not checked.
 - An entity record holds only a name and type. When every cited record is an
   entity record, only the cited one holding the most checked words supports
   the sentence, whatever the citation order, so `Ann is in Acme [1, 2]` citing

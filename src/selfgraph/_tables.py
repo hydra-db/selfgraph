@@ -15,11 +15,27 @@ _WORD = re.compile(f"[{ALNUM_CLASS}]+")
 _QUOTED = re.compile(r"'[^']*'?")
 _TYPES = (
     (re.compile(r"^_|\[|array|range"), "string"),
-    (re.compile(r"bool"), "boolean"),
-    (re.compile(r"json"), "json"),
-    (re.compile(r"date|time"), "datetime"),
-    (re.compile(r"(?<![a-z])u?(?:tiny|small|medium|big|huge|byte|var)?int(?:eger|\d*)(?![a-z])|serial"), "integer"),
-    (re.compile(r"float|double|real|numeric|decimal|money"), "float"),
+    *(
+        (re.compile(rf"(?<![a-z0-9_])(?:{names})(?![a-z0-9_])"), mapped)
+        for names, mapped in (
+            (r"bool(?:ean|8)?", "boolean"),
+            (r"jsonb?", "json"),
+            (
+                r"(?:small|second)?date(?:time)?(?:offset|v?\d+)?"
+                r"|time(?:stamp)?(?:_?(?:[ln]?tz|[mnu]?s|sec|millis|micros|nanos)|\d+)?",
+                "datetime",
+            ),
+            (
+                r"(?:binary_|pls_|simple_)?u?(?:tiny|small|medium|big|huge|byte|var)?int(?:eger|\d*)|(?:big|small)?serial\d*",
+                "integer",
+            ),
+            (
+                r"(?:binary_|simple_|half_|scaled_|small|dec|b)?float\d*|(?:binary_|simple_)?double(?:_precision|\d*)"
+                r"|real|(?:big|small)?(?:numeric|decimal)(?:v?\d+)?|(?:small)?money|number",
+                "float",
+            ),
+        )
+    ),
 )
 
 
@@ -46,7 +62,7 @@ def _type_name(table: str) -> str:
 
 
 def _property_type(sql_type: Any) -> str:
-    """Map a SQL column type to the nearest SelfGraph property type, ignoring quoted values such as those of an enum.
+    """Map a SQL column type to the nearest SelfGraph property type by whole words, ignoring quoted values.
 
     @param sql_type (Any): the column type text, or None.
     @return (str): the property type, string when nothing closer fits.

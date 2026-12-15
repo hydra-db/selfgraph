@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -624,6 +625,55 @@ def test_bolt_initialize_skips_existing_constraints():
     assert cypher._unique_labels(neo4j_rows) == set(LABELS)
     assert cypher._unique_labels(neo4j_rows[1:]) == set(LABELS[1:])
     run(store.close())
+
+
+def test_bolt_initialize_with_read_only_only_checks_server_and_writes_nothing():
+    queries: list[str] = []
+    seen_databases: list[str | None] = []
+
+    class FakeResult:
+        def keys(self):
+            return ["ok"]
+
+        def __aiter__(self):
+            async def rows():
+                yield {"ok": 1}
+
+            return rows()
+
+        async def consume(self):
+            return SimpleNamespace(counters=SimpleNamespace())
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return None
+
+        async def run(self, query, parameters=None, **kwargs):
+            queries.append(str(query))
+            return FakeResult()
+
+    def make_session(**kwargs):
+        seen_databases.append(kwargs.get("database"))
+        return FakeSession()
+
+    for store in (
+        CypherStore("bolt://127.0.0.1:1", database="ro_db", read_only=True),
+        Neo4jStore("bolt://127.0.0.1:1", database="ro_db", read_only=True),
+        build_graph(GraphSettings(store="neo4j", uri="bolt://127.0.0.1:1", database="ro_db", read_only=True)).store,
+        build_graph(GraphSettings(store="cypher", uri="bolt://127.0.0.1:1", database="ro_db", read_only=True)).store,
+        build_graph(GraphSettings(store="memgraph", uri="bolt://127.0.0.1:1", database="ro_db", read_only="1")).store,
+    ):
+        queries.clear()
+        seen_databases.clear()
+        run(store._driver.close())
+        store._driver = SimpleNamespace(session=make_session, close=lambda: asyncio.sleep(0))
+        run(store.initialize())
+        assert queries == ["RETURN 1"]
+        assert seen_databases == ["ro_db"]
+        run(store.close())
 
 
 def test_kuzu_paths_settings_and_errors(caplog, monkeypatch, tmp_path):

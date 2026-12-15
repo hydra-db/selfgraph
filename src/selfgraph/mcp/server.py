@@ -32,7 +32,7 @@ from .._diff import timeline_view
 from .._ops import parse_interval
 from ..citations import check_citations as _check_citations
 from ..client import SelfGraph, release_store
-from ..errors import WARNING_HINTS, SelfGraphError, ValidationError, internal_error, surface_hint
+from ..errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command, internal_error, surface_hint
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
 from ..llm.base import summarize_error
@@ -1600,10 +1600,10 @@ async def maintenance_prune(
     effect or is retired later than now is never removed and keeps its entities. Needs min_relevance,
     older_than, orphaned, or retired_before. Certified relations and the entities they
     connect are kept (listed in certified) unless include_certified is true; merge_ids lists merge records whose unmerge
-    a removal would lose. Dry run by default: returns the plan; pass dry_run false to delete, which cascades like
-    delete_entity. With max_delete, an apply whose plan lists more entities and relations than that fails with
-    delete_limit and removes nothing; it does not count cascaded preference versions, decisions, or evidence. Ask the
-    user before raising it."""
+    a removal would lose. A relation a decision uses as a step is kept (listed in decision_steps). Dry run by
+    default: returns the plan; pass dry_run false to delete, which cascades like delete_entity. With max_delete, an
+    apply whose plan lists more entities and relations than that fails with delete_limit and removes nothing; it does
+    not count cascaded preference versions, decisions, or evidence. Ask the user before raising it."""
     g = await _graph_handle()
     cutoff = parse_time(older_than, "older_than")
     result = await g.maintenance.prune(
@@ -1987,7 +1987,7 @@ def _server_class():
         return FastMCP
     except ImportError as exc:  # pragma: no cover - optional dep
         raise SelfGraphError(
-            "the 'mcp' package is required to run the MCP server; pip install \"selfgraph[mcp]\"",
+            f"the 'mcp' package is required to run the MCP server; {install_command('mcp')}",
             code="missing_package",
         ) from exc
 

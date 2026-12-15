@@ -1482,7 +1482,7 @@ export const TOOLS: Tool[] = [
       "is retired later than now is never removed and keeps its entities. Needs min_relevance, " +
       "older_than, orphaned, or retired_before. Certified relations and the entities they connect are " +
       "kept (listed in certified) unless include_certified is true; merge_ids lists merge records whose unmerge a " +
-      "removal would lose. Dry run by default: returns the plan; pass dry_run false to delete, which cascades like " +
+      "removal would lose. A relation a decision uses as a step is kept (listed in decision_steps). Dry run by default: returns the plan; pass dry_run false to delete, which cascades like " +
       "delete_entity. With max_delete, an apply whose plan lists more entities and relations than that fails with " +
       "delete_limit and removes nothing; it does not count cascaded preference versions, decisions, or evidence. Ask the " +
       "user before raising it.",

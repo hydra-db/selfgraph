@@ -74,6 +74,11 @@ def test_passes_flags_roots_and_folder_and_replaces_on_reinstall(capsys, repo):
     text = (repo / ".git/hooks/post-merge").read_text()
     assert text.count("selfgraph code hook >>>") == 1
     assert "(cd app && selfgraph --store sqlite --namespace other --start-local code index .)" in text
+    hook(capsys, "--store", "sqlite", "--no-start-local")
+    assert (
+        "(cd app && selfgraph --store sqlite --no-start-local code index .)"
+        in (repo / ".git/hooks/post-merge").read_text()
+    )
 
 
 def test_keeps_other_hook_lines_and_removes_only_its_own(capsys, repo):

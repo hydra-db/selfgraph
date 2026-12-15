@@ -107,6 +107,10 @@ describe("code hook install", () => {
     const text = readFileSync(join(root, ".git/hooks/post-merge"), "utf8");
     expect(text.split("selfgraph code hook >>>")).toHaveLength(2);
     expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other --start-local code index .)`);
+    hook(app, ["--store", "sqlite", "--no-start-local"]);
+    expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8")).toContain(
+      `(cd app && ${RUN} --store sqlite --no-start-local code index .)`,
+    );
   });
 
   it("refuses a hook whose block lost its end marker and leaves every hook alone", () => {

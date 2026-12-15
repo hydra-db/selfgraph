@@ -349,12 +349,17 @@ def _is_mark(ch: str) -> bool:
 def _word_runs(text: str) -> list[str]:
     """Split text into its runs of letters and digits, each with the combining marks written on them.
 
+    Invisible format characters, such as a soft hyphen or a word joiner, are dropped first, so a word they sit inside
+    stays one run. A zero-width space separates runs, as it does words in Thai, Lao, Khmer, and Burmese.
+
     @param text (str): the text to split.
     @return (list[str]): the runs, in order; underscore, whitespace, punctuation, and symbols separate them.
     """
     runs: list[str] = []
     for part in _ASCII_GAP.split(text):
-        runs.extend([part] if part.isascii() else _NON_IDENT.sub("_", part).split("_"))
+        runs.extend(
+            [part] if part.isascii() else _NON_IDENT.sub("_", _FORMAT.sub("", part.replace("\u200b", " "))).split("_")
+        )
     return [run for run in runs if run]
 
 

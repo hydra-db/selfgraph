@@ -272,7 +272,8 @@ absorbed id would fold them, so unmerging restores them too.
   Decision steps follow relations the unmerge deletes. A moved decision keeps a step list
   edited after the merge instead of replaying its original steps. A moved relation that a
   [replaced source](inserting.md#replacing-a-source) retired is written back
-  retired, so an unmerge never brings back a withdrawn fact. A relation that
+  retired, so an unmerge never brings back a withdrawn fact. One stated by hand
+  after its source withdrew it stays current. A relation that
   existed before the merge goes back to the revision it had when only the merge
   wrote after it, nothing certified it, and no other live merge or statement
   backs it, so one the merge made current again goes back retired. A survivor
@@ -281,10 +282,17 @@ absorbed id would fold them, so unmerging restores them too.
   is one the judge retired for a relation whose merge revision is undone.
   One a contradiction retired comes back current, since the conflict came from
   the merged identity. Likewise a survivor preference that a moved opposite
-  stance superseded is current again.
+  stance superseded is current again, and one that was retired before
+  `entities.merge` made it current goes back retired unless it was
+  stated again after the merge.
+- Moves back a retired relation with the versions and evidence the
+  merge carried. What was stated on the survivor since the merge stays there, as
+  a history of its own numbered from revision 1.
 - Refuses, with `ValidationError` and before writing anything, when a relation
   it would move is [certified](trust.md#certification). The mark verified the
   merged endpoints, so uncertify the relation first.
+- Refuses, with `ConflictError` and before writing anything, when a fact written
+  since the merge holds the id a moved retired relation would take back.
 - Refuses, with `ValidationError` code `merge_order` and before writing
   anything, while a later live merge absorbed this merge's survivor or moved a
   relation, preference, or decision this merge wrote. The message names the

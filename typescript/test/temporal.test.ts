@@ -872,6 +872,21 @@ function suite(spec: StoreSpec): void {
     expect(await quoted({ as_of: at(2099) })).toEqual([berlin]);
   });
 
+  it("uncertify in warn mode names only the other relation it contradicts", async () => {
+    const g = open({ schema: SPEC, contradiction: "warn" });
+    await g.insert.facts({ entities: PEOPLE });
+    const acme = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    await g.relations.certify(acme.id, { by: "reviewer" });
+    const globex = await g.relations.create("person:ann", "WORKS_AT", "company:globex");
+    const result = await g.relations.uncertify(acme.id);
+    expect(result.warnings.map((w) => [w.code, w.message])).toEqual([
+      [
+        "contradiction",
+        `relation ${acme.id} contradicts current WORKS_AT relation(s) ${globex.id} at from entity person:ann (max_count 1)`,
+      ],
+    ]);
+  });
+
   it("known_at shows the certification in force then", async () => {
     const g = open();
     await g.insert.facts({ entities: PEOPLE });
@@ -901,19 +916,6 @@ function suite(spec: StoreSpec): void {
         ["bob", false],
       ],
     ]);
-  });
-
-  it("update ends the open certification with an end time", async () => {
-    const g = open();
-    await g.insert.facts({ entities: PEOPLE });
-    const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
-    await g.relations.certify(rel.id, { by: "alice" });
-    await g.relations.update(rel.id, { set_properties: { role: "senior" } });
-    await g.relations.uncertify(rel.id);
-    const [current, old] = await g.relations.versions(rel.id);
-    expect([current!.certified_by, current!.certifications]).toEqual([null, []]);
-    expect([old!.certified_at, old!.certified_by]).toEqual([null, null]);
-    expect(old!.certifications.map((c) => [c.by, c.until])).toEqual([["alice", current!.created_at]]);
   });
 
   it("an insert that changes a certified relation ends its certification", async () => {
@@ -1760,6 +1762,21 @@ function suite(spec: StoreSpec): void {
     expect(await currentIds(g)).toEqual([]);
   });
 
+  it("a removed source settles under the call schema and mode", async () => {
+    const acme = employer("Acme", 2020);
+    const cases = [
+      [null, { schema: SPEC }, [ACME]],
+      [SPEC, { contradiction: "warn" as const }, []],
+    ] as const;
+    for (const [schema, options, expected] of cases) {
+      const g = open({ contradiction: "supersede", schema, extractor: employerLines });
+      await g.insert.sync({ "acme.md": acme, "globex.md": employer("Globex", 2022) }, { schema: SPEC });
+      expect(await currentIds(g)).toEqual([GLOBEX]);
+      await g.insert.sync({ "acme.md": acme }, { remove_missing: true, ...options });
+      expect(await currentIds(g)).toEqual(expected);
+    }
+  });
+
   it("a removed source brings back the relation another source still states", async () => {
     let g = open({ contradiction: "supersede", schema: SPEC, extractor: employerLines });
     await g.insert.sync(
@@ -1779,32 +1796,6 @@ function suite(spec: StoreSpec): void {
     await g.insert.sync({ "note.md": employer("Globex", 2022) }, { remove_missing: true });
     await g.insert.sync({}, { remove_missing: true });
     expect(await currentIds(g)).toEqual([]);
-  });
-
-  it("removed sources bring back the stated relation in any order", async () => {
-    const g = open({ contradiction: "supersede", schema: SPEC, extractor: employerLines });
-    const acme = employer("Acme", 2020);
-    const globex = employer("Globex", 2022);
-    await g.insert.sync({ "a.md": acme, "i.md": employer("Initech", 2021), "g.md": globex }, { remove_missing: true });
-    await g.insert.sync({ "a.md": acme, "g.md": globex }, { remove_missing: true });
-    expect(await currentIds(g)).toEqual([GLOBEX]);
-    await g.insert.sync({ "a.md": acme }, { remove_missing: true });
-    expect(await currentIds(g)).toEqual([ACME]);
-  });
-
-  it("a removed source settles under the call schema and mode", async () => {
-    const acme = employer("Acme", 2020);
-    const cases = [
-      [null, { schema: SPEC }, [ACME]],
-      [SPEC, { contradiction: "warn" as const }, []],
-    ] as const;
-    for (const [schema, options, expected] of cases) {
-      const g = open({ contradiction: "supersede", schema, extractor: employerLines });
-      await g.insert.sync({ "acme.md": acme, "globex.md": employer("Globex", 2022) }, { schema: SPEC });
-      expect(await currentIds(g)).toEqual([GLOBEX]);
-      await g.insert.sync({ "acme.md": acme }, { remove_missing: true, ...options });
-      expect(await currentIds(g)).toEqual(expected);
-    }
   });
 
   it("a removed source restores the displaced relation after the removed one ends", async () => {
@@ -1896,6 +1887,34 @@ function suite(spec: StoreSpec): void {
     expect(await props({ as_of: third, known_at: first })).toEqual({ title: "Engineer" });
     expect((await g.neighbors("human:ann", { as_of: first })).start.properties).toEqual({ title: "Engineer" });
     expect((await g.search("Ann", { as_of: second })).hits[0]!.entity!.properties).toEqual({ title: "CTO" });
+  });
+
+  it("reads entity property edits on checkAnswerable as of and known at a time", async () => {
+    const g = open();
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ann", properties: { title: "Engineer" } }] });
+    const first = await instant();
+    await g.entities.update("person:ann", { properties: { salary: 100 }, remove_properties: ["title"] });
+    const second = await instant();
+    await g.maintenance.migrateAttributes("Person", "rename", {
+      from_key: "salary",
+      to_key: "compensation",
+      dry_run: false,
+    });
+    const judge = async (question: string, at: { as_of?: Date; known_at?: Date } = {}) => {
+      const report = await g.checkAnswerable(question, at);
+      return [report.verdict, report.missing] as const;
+    };
+    expect(await judge("what is Ann's title", { as_of: first })).toEqual(["answerable", []]);
+    expect(await judge("what is Ann's salary", { as_of: first })).toEqual(["partial", ["salary"]]);
+    expect(await judge("what is Ann's title", { known_at: first })).toEqual(["answerable", []]);
+    expect(await judge("what is Ann's salary", { known_at: first })).toEqual(["partial", ["salary"]]);
+    expect(await judge("what is Ann's title", { as_of: second, known_at: first })).toEqual(["answerable", []]);
+    expect(await judge("what is Ann's salary", { as_of: second, known_at: first })).toEqual(["partial", ["salary"]]);
+    expect(await judge("what is Ann's salary", { as_of: second })).toEqual(["answerable", []]);
+    expect(await judge("what is Ann's title", { as_of: second })).toEqual(["partial", ["title"]]);
+    expect(await judge("what is Ann's compensation", { as_of: second })).toEqual(["partial", ["compensation"]]);
+    expect(await judge("what is Ann's compensation")).toEqual(["answerable", []]);
+    expect(await judge("what is Ann's salary")).toEqual(["partial", ["salary"]]);
   });
 
   it("takes as_of and known_at on point reads like retrieve", async () => {

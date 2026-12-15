@@ -363,6 +363,10 @@ export interface MergeRewrite {
   evidence: Evidence[];
   /** For each evidence row, the merges that carried it; empty when all were direct. */
   evidence_via: string[][];
+  /** True when the relation had no current version and moved with every version and its evidence. */
+  retired: boolean;
+  /** For a retired record, each version the merge moved: its revision, creation time and ends. */
+  carried: JsonObject[];
 }
 
 export interface MergeRecord {
@@ -648,6 +652,8 @@ export interface PruneResult {
   relation_ids: string[];
   /** The certified relations kept, with the entities they connect, unless include_certified was set. */
   certified: string[];
+  /** The relations kept because a decision uses them as a step. */
+  decision_steps: string[];
   /** The live merge records a removed entity takes with it, whose unmerge is then lost. */
   merge_ids: string[];
   /** Each relation that keeps its newest version with how many older versions retired_before removes. */

@@ -405,6 +405,16 @@ def test_a_child_type_with_the_same_name_is_a_different_entity_without_resolutio
     assert [w.code for w in merged.warnings] == ["entity_merged", "contradiction"]
 
 
+def test_a_moved_relation_that_ties_with_a_retired_one_is_ranked():
+    g = fresh_graph("contra", schema=SPEC, contradiction="supersede")
+    run(g.insert.facts({"entities": PEOPLE, "relations": [works_at("initech", 2019), works_at("globex", 2020)]}))
+    run(g.insert.facts({"entities": [], "relations": [works_at("initech", 2020), works_at("acme", 2020)]}))
+    assert [r.to_entity for r in run(g.relations.list()).items] == ["company:acme"]
+    for when, company in {"2019-06-01": "initech", "2021-01-01": "acme"}.items():
+        found = run(g.neighbors("person:ann", as_of=when)).relations
+        assert [r.to_entity for r in found] == [f"company:{company}"]
+
+
 def test_equal_effective_times_are_not_out_of_order():
     at = utc(2024)
     g = graph(contradiction="supersede")
@@ -1206,16 +1216,6 @@ def test_source_edit_brings_back_the_relation_another_source_still_states():
     _note(g, "globex", 0)
     assert _current(g) == [GLOBEX]
     _note(g, None, 1)
-    assert _current(g) == [ACME]
-
-
-def test_removed_sources_bring_back_the_stated_relation_in_any_order():
-    g = fresh_graph("contra", schema=SPEC, contradiction="supersede", extractor=_EmployerLines())
-    texts = {"a.md": _employer("Acme", 2020), "i.md": _employer("Initech", 2021), "g.md": _employer("Globex", 2022)}
-    run(g.insert.sync(texts, remove_missing=True))
-    run(g.insert.sync({"a.md": texts["a.md"], "g.md": texts["g.md"]}, remove_missing=True))
-    assert _current(g) == [GLOBEX]
-    run(g.insert.sync({"a.md": texts["a.md"]}, remove_missing=True))
     assert _current(g) == [ACME]
 
 

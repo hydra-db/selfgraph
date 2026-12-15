@@ -170,8 +170,8 @@ same ids and records as every other store.
   could match instead of every entity. Opening a file made before the table
   existed fills it once; a read-only file without it reads every entity. An
   entity another writer changed is re-keyed by the same notes as
-  `entity_terms_v2` below before the next lookup.
-- An `entity_terms_v2` table holds the folded names, word stems, and multi-word
+  `entity_terms_v3` below before the next lookup.
+- An `entity_terms_v3` table holds the folded names, word stems, and multi-word
   phrases of each entity's name and aliases, and the first two characters of a
   name in Chinese, Japanese, Thai, Lao, Khmer, or Burmese, so a question word
   that runs a name into other words still finds it. `check_answerable` without
@@ -218,11 +218,13 @@ node:
   the store unreachable with the same message. The message holds the
   `docker run` command that starts the node with this project's folder and port.
   SelfGraph never falls back to SQLite.
-- With `start_local` set (`start_local=True`, `--start-local`, or
-  `SELFGRAPH_START_LOCAL=1`), it starts a missing node in the background
+- With `start_local` on, the default (turn it off with `start_local=False`,
+  `--no-start-local`, or `SELFGRAPH_START_LOCAL=0`), it starts a missing node in the background
   instead: HydraDB's `graph-node` when it is on `PATH`, else the
   `ghcr.io/hydra-db/hydradb:0.5.0` image with Docker, as a container named
-  `selfgraph-hydradb-<port>`. It waits up to 60 seconds for the node and raises
+  `selfgraph-hydradb-<port>`. It prints one line on stderr when it starts the
+  node, and pulls a missing image first with a note on stderr and a 10-minute
+  limit. It waits up to 60 seconds for the node and raises
   `store_not_started` when neither is on `PATH`, `docker run` fails, the node
   does not answer, or another node on the port rejects the token. The node keeps
   running after the process exits; stop it like any other process or container.
@@ -415,7 +417,7 @@ SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:passwo
 | `uri` | HydraDB: the Bolt URI; unset means the project's local node, which ignores `auth`. Kuzu and SQLite: the file path. A path-like URI with a server store fails with a hint: `store="kuzu"` for a `.kuzu` path such as `graph.kuzu`, else `store="sqlite"` (a `.sqlite` or `.db` file, `:memory:`, or any path with a separator). FalkorDB: see below. An empty URI is a `ValidationError`. |
 | `auth` | FalkorDB: `user:password`, or a bare password for the default user. FalkorDB takes no tokens. It wins over credentials in the URI. |
 | `database` | FalkorDB: the graph name, default `selfgraph` (the `graph=` argument of `FalkorDBStore`). The graph is created on first use. Postgres: the pg_hydradb graph name, required. |
-| `start_local` | HydraDB with no URI: start the project's [local node](#the-local-hydradb-node) with `graph-node` or Docker when none answers. Off by default. Takes a boolean, or `1`, `true`, `yes`, `on`, `0`, `false`, `no`, `off`. |
+| `start_local` | HydraDB with no URI: start the project's [local node](#the-local-hydradb-node) with `graph-node` or Docker when none answers. On by default. Takes a boolean, or `1`, `true`, `yes`, `on`, `0`, `false`, `no`, `off`. |
 | `namespace` | Unset means `default`. An empty or blank one is a `ValidationError`, as for `SelfGraph(namespace="")`. |
 
 The default file belongs to the project: the working directory, or the
@@ -472,7 +474,8 @@ before.
 Implement every `GraphStore` method and pass your store to `SelfGraph`:
 `initialize`, `transaction`, `run_cypher`, `get_node`, `node_exists`, `lock_node`,
 `upsert_node`, `upsert_nodes`, `remove_node_label`, `match_nodes`,
-`count_nodes_by_ns`, `delete_node`, `delete_nodes`, `delete_nodes_by`,
+`count_nodes_in_ns`, `count_edge_versions_in_ns`, `count_nodes_by_ns`,
+`delete_node`, `delete_nodes`, `delete_nodes_by`,
 `create_edge`, `create_edges`, `get_current_edge`, `list_edge_versions`,
 `update_current_edge`, `delete_edges`, `match_edges`, `count_edges_by_ns`,
 `child_nodes`, and `delete_edges_touching_by_type` (camelCase in TypeScript).
@@ -488,6 +491,12 @@ engine can instead extend `CypherPrimitives` and implement `_run`. A custom
 `run_cypher` takes keyword arguments `timeout` (seconds) and `max_rows`
 (a third `{ timeout, max_rows }` argument in TypeScript); apply the timeout when
 the engine has one.
+
+Namespace drops use `count_nodes_in_ns(ns, label)` for dry runs and
+`count_edge_versions_in_ns(ns)` for both previews and deletion. Filter by
+namespace before grouping. Return edge counts keyed by
+`(from_label, to_label, is_current)` in Python and rows of
+`[fromLabel, toLabel, isCurrent, count]` in TypeScript. Omit empty groups.
 
 Property keys and `order_by` columns reach the primitives as plain identifiers
 (letters, digits, and underscores); the built-in stores reject anything else with

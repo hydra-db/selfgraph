@@ -126,7 +126,9 @@ export class Preferences extends Resource {
     checkOptions("preferences.get", options, GET_KEYS);
     ops.validateOwnId("preference", id);
     const asOf = ops.parseAsOf(options.as_of, options.known_at);
-    return this.graph.read(async (store, ns) => ops.getPreference(store, ns, id, await ops.readAt(store, ns, asOf)));
+    return this.graph.read(async (store, ns) =>
+      ops.getPreference(store, ns, id, await ops.readAtHeld(store, ns, asOf, this.graph.heldSchedule())),
+    );
   }
 
   /**
@@ -155,7 +157,7 @@ export class Preferences extends Resource {
           subject_entity: subject,
           key: opts.key,
           stance: opts.stance ?? null,
-          at: await ops.readAt(store, ns),
+          at: await ops.readAtHeld(store, ns, null, this.graph.heldSchedule()),
           ...window,
         }),
     );

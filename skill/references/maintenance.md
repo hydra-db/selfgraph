@@ -13,7 +13,8 @@ groups = await graph.maintenance.duplicate_entities(type="Company")
 retrieval uses it only to break seed ties. `prune` needs `min_relevance` or `older_than` and deletes through
 the normal cascades; with `older_than` a newer relation, current or retired, keeps both its endpoints (newer
 preferences and decisions do not), and `max_delete=N` fails an apply with `delete_limit`, deleting nothing, when
-the plan lists more than N entities and relations.
+the plan lists more than N entities and relations. A relation a decision uses as a step is kept and listed in `decision_steps`, so
+prune deletes a decision only with an entity it removes.
 `dedupe_relations` merges parallel relations with the same endpoints and type into the
 lowest id, moving decision steps to the survivor; it never deletes a decision. All three are dry runs unless
 `dry_run=False` (CLI `--apply`). `duplicate_entities(type=None, threshold=0.92, limit=100)` is read only: it

@@ -4,9 +4,9 @@ SelfGraph needs Python 3.10 or newer. The core gives you the library and the
 `selfgraph` command, and depends only on `pydantic` and the `neo4j` Bolt driver.
 It includes the HydraDB store, which is the default, and the embedded SQLite,
 Neo4j, and Memgraph stores. Other stores need an extra. The default store runs a
-[local HydraDB node per project](backends.md#the-local-hydradb-node). Start it
-with the command `readiness` prints, or set `SELFGRAPH_START_LOCAL=1` and put
-HydraDB's `graph-node` or Docker on `PATH` so SelfGraph starts it.
+[local HydraDB node per project](backends.md#the-local-hydradb-node). SelfGraph
+starts it with HydraDB's `graph-node` or Docker from `PATH`; with neither, run
+`selfgraph --store sqlite install` for embedded SQLite.
 
 ```bash
 pip install selfgraph
@@ -22,6 +22,10 @@ pipx install "selfgraph[llm,mcp]"
 
 To add the MCP server to an agent such as Claude Code or Cursor, run
 `selfgraph install` ([quick setup](mcp.md#quick-setup)).
+
+Upgrading from 0.3 with a graph in `~/.selfgraph/default.kuzu`? Add the `kuzu`
+extra, run `selfgraph migrate` in each project, then run `selfgraph install`
+again for your agents ([upgrading from 0.3](../README.md#upgrading-from-03)).
 
 ## Extras
 

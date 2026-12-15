@@ -102,6 +102,9 @@ function addRelation(
 /**
  * Add the entity and relation changes in the window, the versions a relation tombstone keeps included.
  *
+ * A tombstone whose target is still stored and was first written before it belongs to a delete that was cut off, so
+ * the diff leaves it out until the delete is retried.
+ *
  * @param runner (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace.
  * @param within ((stamp: Date | null) => boolean): whether a known time falls in the window.
@@ -115,19 +118,25 @@ async function relations(
   result: GraphDiff,
 ): Promise<void> {
   const retired = new Map<string, Relation>();
+  const written = new Map<string, number>();
   for await (const page of nodes(runner, ns, L_ENTITY)) {
     for (const row of page) {
       const entity = decodeEntity(row);
+      written.set(entity.id, epochMicros(entity.created_at));
       if (within(entity.created_at)) result.entities_created.push(entity);
     }
     const from = page.map((row) => row.id as string);
     for (const row of await edgesAt(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY }, "from_in", from)) {
-      addRelation(relationOf(row), within, result, retired);
+      const relation = relationOf(row);
+      written.set(relation.id, Math.min(written.get(relation.id) ?? Infinity, epochMicros(relation.created_at)));
+      addRelation(relation, within, result, retired);
     }
   }
   for await (const page of nodes(runner, ns, L_TOMBSTONE)) {
     for (const row of page) {
       const tombstone = decodeTombstone(row);
+      const last = written.get(tombstone.id);
+      if (last !== undefined && epochMicros(tombstone.deleted_at) >= last) continue;
       if (within(tombstone.deleted_at)) {
         (tombstone.kind === "entity" ? result.entities_deleted : result.relations_deleted).push(tombstone);
       }

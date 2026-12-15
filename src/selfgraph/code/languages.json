@@ -22,6 +22,7 @@
       "fetch": "GET", "getForObject": "GET", "getForEntity": "GET", "postForObject": "POST", "postForEntity": "POST",
       "postForLocation": "POST", "patchForObject": "PATCH"
     },
+    "constants": ["RequestMethod.", "http.Method"],
     "slash": ["java"],
     "prefixes": {"APIRouter": "prefix", "Blueprint": "url_prefix"}
   },

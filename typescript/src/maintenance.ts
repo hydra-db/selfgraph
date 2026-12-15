@@ -22,6 +22,7 @@ import {
   L_PROFILE,
   L_SOURCE,
   L_SOURCE_VERSION,
+  L_STEP,
   L_TRACE,
   preferenceStanceOf,
   R_CONSIDERED,
@@ -330,12 +331,13 @@ export async function mergeRelations(
     evidence,
   });
   const gone = found.map((rel) => ({
-    props: { id: rel.id },
+    props: { id: rel.id, created_at: toIso(rel.created_at) },
     type: rel.type,
     from_id: rel.from_entity,
     to_id: rel.to_entity,
   }));
   const rids = found.map((rel) => rel.id);
+  await ops.bury(runner, ns, "dedupe", [], gone);
   const tids = await ops.tracesTouchingRelations(runner, ns, rids);
   await ops.repointSteps(runner, ns, tids.keys(), new Map(rids.map((rid) => [rid, survivor])));
   const versionsLost: Record<string, number> = {};
@@ -345,7 +347,6 @@ export async function mergeRelations(
     await ops.deleteEvidence(runner, ns, rid);
   }
   await ops.repointRetired(runner, ns, gone, new Map(rids.map((rid) => [rid, survivor])));
-  await ops.bury(runner, ns, "dedupe", [], gone);
   const group: DedupeGroup = {
     from_entity: ends[0],
     type: ends[1],
@@ -364,6 +365,7 @@ export interface PruneBatch {
   relation_ids: string[];
   certified: string[];
   merge_ids: string[];
+  decision_steps: string[];
 }
 
 /**
@@ -494,6 +496,7 @@ export async function pruneEntities(
     relation_ids: taken,
     certified: certified.map((r) => r.id).sort(comparePy),
     merge_ids: [...merges].sort(comparePy),
+    decision_steps: [],
   };
 }
 
@@ -588,6 +591,24 @@ export function planHistory(
 }
 
 /**
+ * Find which of some relations a decision uses as a step, so a prune keeps them and deletes no decision.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rids (readonly string[]): relation ids.
+ * @return (Set<string>): the ids among them that some decision step points at.
+ */
+export async function steppedRelations(
+  runner: GraphPrimitives,
+  ns: string,
+  rids: readonly string[],
+): Promise<Set<string>> {
+  return new Set(
+    (await ops.nodesWhere(runner, ns, L_STEP, "relation_id", rids)).map((step) => step.relation_id as string),
+  );
+}
+
+/**
  * Read every version of every relation in the namespace, a page at a time.
  *
  * @param runner (GraphPrimitives): the graph runner.
@@ -607,7 +628,7 @@ export async function scanHistory(runner: GraphPrimitives, ns: string): Promise<
 /**
  * Remove the versions of some relations retired before a time, rereading them under their source entities' locks.
  *
- * A relation deleted whole goes through the normal delete. A trimmed relation loses only the versions it drops, so a run cut off part way never touches a version it keeps, and running it again finishes the rest.
+ * A relation deleted whole goes through the normal delete, unless a decision now uses it as a step. A trimmed relation loses only the versions it drops, so a run cut off part way never touches a version it keeps, and running it again finishes the rest.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -615,7 +636,7 @@ export async function scanHistory(runner: GraphPrimitives, ns: string): Promise<
  * @param before (Date): the cutoff.
  * @param includeCertified (boolean): also delete a retired relation that is certified.
  * @param caps (ReadonlyMap<string, ops.RelationCap>): the schema's max_count limits, to settle endpoints after deletes.
- * @return ([PruneBatch, Map<string, number>]): the delete counts, the relations deleted whole, and the certified ones kept, then each trimmed relation with how many versions it lost.
+ * @return ([PruneBatch, Map<string, number>]): the delete counts, the relations deleted whole, the certified ones kept, and the ones kept as decision steps, then each trimmed relation with how many versions it lost.
  */
 export async function compactHistory(
   runner: GraphPrimitives,
@@ -629,7 +650,9 @@ export async function compactHistory(
   const sources = new Set([...found.values()].flatMap((edges) => edges.map((e) => e.from_id)));
   await ops.lockNodes(runner, ns, L_ENTITY, [...sources].sort(comparePy));
   const versions = await ops.relationVersions(runner, ns, rids);
-  const [whole, certified, keep] = planHistory(versions, before, includeCertified);
+  const [planned, certified, keep] = planHistory(versions, before, includeCertified);
+  const steps = await steppedRelations(runner, ns, planned);
+  const whole = planned.filter((rid) => !steps.has(rid));
   const counts = await ops.deleteRelations(runner, ns, whole, caps);
   const trimmed = new Map<string, number>();
   for (const [rid, edges] of keep) {
@@ -640,13 +663,23 @@ export async function compactHistory(
     trimmed.set(rid, await runner.deleteEdges(ns, rid, doomed));
     counts.deleted_relation_versions += trimmed.get(rid)!;
   }
-  return [{ counts, entity_ids: [], relation_ids: whole, certified, merge_ids: [] }, trimmed];
+  return [
+    {
+      counts,
+      entity_ids: [],
+      relation_ids: whole,
+      certified,
+      merge_ids: [],
+      decision_steps: [...steps].sort(comparePy),
+    },
+    trimmed,
+  ];
 }
 
 /**
  * Delete the relations a prune planned, after reading each again under its source entity's lock.
  *
- * A relation that is gone, no longer current, no longer matches, or is now certified (unless includeCertified) is kept.
+ * A relation that is gone, no longer current, no longer matches, is now certified (unless includeCertified), or that a decision now uses as a step is kept.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -654,7 +687,7 @@ export async function compactHistory(
  * @param stillMatches ((r: Relation) => boolean): the prune criteria, applied to the relation as stored now.
  * @param includeCertified (boolean): also delete certified relations.
  * @param caps (ReadonlyMap<string, ops.RelationCap>): the schema's max_count limits, to settle endpoints after deletes.
- * @return (PruneBatch): the delete counts, the relations deleted, and the certified relations kept.
+ * @return (PruneBatch): the delete counts, the relations deleted, the certified relations kept, and the ones kept as decision steps.
  */
 export async function pruneRelations(
   runner: GraphPrimitives,
@@ -664,7 +697,7 @@ export async function pruneRelations(
   includeCertified: boolean,
   caps: ReadonlyMap<string, ops.RelationCap>,
 ): Promise<PruneBatch> {
-  const doomed: string[] = [];
+  const matched: string[] = [];
   const certified: string[] = [];
   for (const rid of rids) {
     const before = await ops.getRelationCurrent(runner, ns, rid);
@@ -673,10 +706,31 @@ export async function pruneRelations(
     const rel = await ops.getRelationCurrent(runner, ns, rid);
     if (rel === null || !stillMatches(rel)) continue;
     if (rel.certified_at !== null && !includeCertified) certified.push(rid);
-    else doomed.push(rid);
+    else matched.push(rid);
   }
+  const steps = await steppedRelations(runner, ns, matched);
+  const doomed = matched.filter((rid) => !steps.has(rid));
   const counts = await ops.deleteRelations(runner, ns, doomed, caps, "prune");
-  return { counts, entity_ids: [], relation_ids: doomed, certified, merge_ids: [] };
+  return {
+    counts,
+    entity_ids: [],
+    relation_ids: doomed,
+    certified,
+    merge_ids: [],
+    decision_steps: [...steps].sort(comparePy),
+  };
+}
+
+/**
+ * A stored evidence row as it reads on another target, under the id derived there.
+ *
+ * @param row (Props): the stored row.
+ * @param target (string): the target it moves to.
+ * @return (NodeRow): the new id and the row to write.
+ */
+export function evidenceAt(row: Props, target: string): NodeRow {
+  const evid = evidenceId(target, decodeEvidence(row));
+  return [evid, { ...row, id: evid, target_id: target }];
 }
 
 /**
@@ -693,11 +747,7 @@ export async function moveEvidence(
 ): Promise<void> {
   const changed = [...moved].filter(([k, v]) => k !== v).map(([k]) => k);
   const rows = await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", changed);
-  const fresh: NodeRow[] = rows.map((row) => {
-    const target = moved.get(row.target_id as string)!;
-    const evid = evidenceId(target, decodeEvidence(row));
-    return [evid, { ...row, id: evid, target_id: target }];
-  });
+  const fresh = rows.map((row) => evidenceAt(row, moved.get(row.target_id as string)!));
   await runner.upsertNodes(ns, L_EVIDENCE, fresh);
   const old = rows.map((row) => row.id as string);
   await runner.deleteNodes(ns, L_EVIDENCE, old);
@@ -711,7 +761,7 @@ export async function moveEvidence(
  * @param rtype (string | null): the new relation type, or null to keep each one's type.
  * @return (Map<string, string>): each relation id to its new id.
  */
-function relationIds(edges: readonly EdgeRow[], ends: ReadonlyMap<string, string>, rtype: string | null) {
+export function relationIds(edges: readonly EdgeRow[], ends: ReadonlyMap<string, string>, rtype: string | null) {
   const moved = new Map<string, string>();
   for (const e of edges) {
     const [rid, f, t] = [e.props.id as string, e.from_id, e.to_id];
@@ -757,16 +807,18 @@ function movedRows(
  * @param edges (readonly EdgeRow[]): every version of the relations that move.
  * @param ends (ReadonlyMap<string, string>): each entity id that changes to its new id.
  * @param rtype (string | null): the new relation type, or null to keep each one's type.
+ * @param ids (ReadonlyMap<string, string> | null): each relation id to the id it takes, or null to derive them as relationIds.
  * @return (Map<string, string>): each moved relation id to its new id.
  */
-async function moveRelations(
+export async function moveRelations(
   runner: GraphPrimitives,
   ns: string,
   edges: readonly EdgeRow[],
   ends: ReadonlyMap<string, string>,
   rtype: string | null = null,
+  ids: ReadonlyMap<string, string> | null = null,
 ): Promise<Map<string, string>> {
-  const moved = relationIds(edges, ends, rtype);
+  const moved = ids !== null ? new Map(ids) : relationIds(edges, ends, rtype);
   const rows = movedRows(edges, ends, rtype, moved);
   ops.precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
   await ops.schedule(
@@ -966,6 +1018,18 @@ async function retype(
   for (const did of [...tids].sort(comparePy)) {
     if (dids.get(did) !== did) await ops.deleteMovedTrace(runner, ns, did, touching.get(did));
   }
+  await ops.clearPendingTombstones(
+    runner,
+    ns,
+    "entity",
+    new Map(entities.filter((e) => moved.has(e.id)).map((e) => [e.id, e.created_at])),
+  );
+  await ops.clearPendingTombstones(
+    runner,
+    ns,
+    "relation",
+    new Map([...ops.firstCreated(edges)].filter(([rid]) => rids.get(rid) !== rid)),
+  );
   const types = [...new Set(edges.map((e) => e.type))].sort(comparePy);
   for (const eid of eids) for (const rtype of types) await runner.deleteEdgesTouchingByType(ns, L_ENTITY, eid, rtype);
   await moveTraces(runner, ns, (await ops.tracesTouchingEntities(runner, ns, eids)).keys(), swap, rids);
@@ -1115,6 +1179,13 @@ export async function renameRelationType(
   if (!apply) return result;
   if (result.conflicts.length) throw new ConflictError("Relation", result.conflicts[0]!);
   await ops.repointSteps(runner, ns, tids.keys(), await moveRelations(runner, ns, edges, new Map(), type));
+  const dropped = new Set(changed);
+  await ops.clearPendingTombstones(
+    runner,
+    ns,
+    "relation",
+    new Map([...ops.firstCreated(edges)].filter(([rid]) => dropped.has(rid))),
+  );
   for (const source of sources) await runner.deleteEdgesTouchingByType(ns, L_ENTITY, source, rtype);
   return result;
 }

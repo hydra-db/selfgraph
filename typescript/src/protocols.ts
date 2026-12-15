@@ -160,6 +160,8 @@ export interface GraphPrimitives {
   upsertNewNodes?(ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions): Promise<void>;
   removeNodeLabel(ns: string, label: string, id: string, dropLabel: string): Promise<void>;
   matchNodes(ns: string, label: string, options?: MatchNodesOptions): Promise<Props[]>;
+  countNodesInNs(ns: string, label: string): Promise<number>;
+  countEdgeVersionsInNs(ns: string): Promise<[string, string, boolean, number][]>;
   /**
    * Count the nodes of a label in each namespace.
    *
@@ -368,6 +370,8 @@ export const STORE_METHODS = Object.keys({
   upsertNodes: true,
   removeNodeLabel: true,
   matchNodes: true,
+  countNodesInNs: true,
+  countEdgeVersionsInNs: true,
   countNodesByNs: true,
   deleteNode: true,
   deleteNodes: true,

@@ -478,19 +478,38 @@ relation from its handler, whose evidence quotes the line that registers it:
 | Language | Routes | Method |
 |----------|--------|--------|
 | Python | `@<router>.get`, `.post`, `.put`, `.patch`, `.delete`, or `.route` on a function, such as `@app.get("/items/{id}")` | the decorator name; `route` reads `methods=[...]` and is `GET` without it |
-| JavaScript, TypeScript | `app.get("/p", handler)` and `router.get(...)`, and `post`, `put`, `patch`, `delete`, on `app`, `router`, or any name the file binds to a call of `express`, `express.Router`, or `Router` as imported from `"express"`, such as `const api = express.Router()` | the method name |
+| JavaScript, TypeScript | `app.get("/p", handler)` and `router.get(...)`, and `post`, `put`, `patch`, `delete`, on `app`, `router`, or any name the file binds to a call of `express`, `express.Router`, or `Router` as imported from `"express"`, such as `const api = express.Router()`; also each of those verbs chained off `.route("/p")` on such a name, as in `app.route("/p").get(h).post(h)` | the method name |
 | Java | `@GetMapping`, `@PostMapping`, `@PutMapping`, `@PatchMapping`, `@DeleteMapping`, `@RequestMapping` on a method, after the class's `@RequestMapping` path | the annotation; `@RequestMapping` reads `method = RequestMethod.X` |
-| Go | `http.HandleFunc("/p", h)`, `mux.HandleFunc`, and `Handle` on any receiver | a `"GET /p"` pattern, or `.Methods("GET")` chained on the call |
+| Go | `http.HandleFunc("/p", h)`, `mux.HandleFunc`, and `Handle` on any receiver | a `"GET /p"` pattern, or `.Methods("GET")` or `.Methods(http.MethodGet)` chained on the call |
 
-The path comes from the first string literal, or `value =` or `path =` in a Java
-annotation. Parameters written `:name`, `<name>`, or `<int:name>` become `{name}`,
-so `/users/:id` and `/users/<int:id>` both give `/users/{id}`. A route that takes
-every method, such as `http.HandleFunc` without a method or `@RequestMapping`
-without `method`, has the method `ANY`. Nothing is guessed: a route whose path,
-methods, or prefix is not a plain literal, such as an f-string, a template
-with `${...}`, or `methods=METHODS`, gives no endpoint. A Java path without a
-leading `/` gets one, as the mapping annotations add it; in other languages such
-a path is not a route.
+The path comes from the first string literal, a JavaScript template literal
+without `${...}`, or `value =` or `path =` in a Java annotation. A Java mapping
+that lists its paths, such as `@GetMapping({"/", "/home"})`, gives a route for
+each, and so does each path a class `@RequestMapping` lists. Parameters written
+`:name`, `<name>`, `<int:name>`, or with a pattern as `{name:[0-9]+}` or
+`{name:path}` become `{name}`, so `/users/:id`, `/users/<int:id>`, and
+`/users/{id:[0-9]+}` all give `/users/{id}`. An Express router the same file
+mounts with `app.use("/api", api)` serves its routes under that prefix, so
+`api.get("/items", h)` gives `/api/items`. Middleware before the router, as in
+`app.use("/api", auth, api)`, is skipped, a list of paths mounts it at each, a
+router mounted on a router joins both prefixes, and a router mounted twice
+serves each path. `app.use(api)` mounts it at the root. A first argument that
+can only be a path, or a list of them, is read as the path: a string, a
+template, a regular expression, a sum such as `base + "/v1"`, or a choice that
+can give one, such as `flag ? "/a" : "/b"` or `BASE || "/api"`. Anything else
+first, such as a name, a call, `new`, or `await`, as in `app.use(auth, api)`,
+`app.use(express.json(), api)`, or `app.use([cors()], api)`, is read as
+middleware, so the router is mounted at the root, even when the name holds a
+path. A route that takes every method, such as `http.HandleFunc` without a
+method or `@RequestMapping` without `method`, has the method `ANY`. Nothing is
+guessed: a route whose path, methods, or prefix is not a plain literal, such as
+an f-string, a template with `${...}`, or `methods=METHODS`, gives no endpoint.
+A Java path without a leading `/` gets one, as the mapping annotations add it;
+in other languages such a path is not a route. A Java mapping that sets no path,
+such as `@PostMapping()` or `@GetMapping(produces = "application/json")`, serves
+the class path, and a class `@RequestMapping` with no path, such as
+`@RequestMapping(produces = "application/json")`, adds nothing to the paths of
+its routes.
 
 A literal `prefix` on the FastAPI `APIRouter` or `url_prefix` on the Flask
 `Blueprint` a route is registered on starts its path, when the file that
@@ -498,8 +517,8 @@ registers the route creates the router: `@router.get("/{id}")` after
 `router = APIRouter(prefix="/users")` is `GET /users/{id}`. A router created with
 `**options` or `*args` and no `prefix` of its own may hold one, so its routes give no
 endpoint. A prefix given where
-a router is mounted, such as `include_router(router, prefix="/api")` or
-`app.use("/api", router)`, is not read.
+a router is mounted, such as `include_router(router, prefix="/api")`, is not
+read.
 
 The handler is the decorated or annotated function. A handler passed by name,
 such as `getUser` or `s.getItem`, resolves the way a call to that name would, and
@@ -513,7 +532,7 @@ A client call whose URL is a string literal links its caller to an endpoint with
 
 | Language | Client calls | Method |
 |----------|--------------|--------|
-| JavaScript, TypeScript | `fetch("/p")`, `fetch("/p", { method: "POST" })`, `axios.get("/p")` and `post`, `put`, `patch`, `delete` | `GET` for `fetch` without a `method`; unknown when the options are not an object literal or `method` is not a literal |
+| JavaScript, TypeScript | `fetch("/p")`, `fetch("/p", { method: "POST" })`, `axios.get("/p")` and `post`, `put`, `patch`, `delete` | the `method` key, plain or quoted as in `{ "method": "POST" }`, and `GET` for `fetch` without one; unknown when the options are not an object literal, spread another object, have a computed key, or give `method` as shorthand or a non-literal |
 | Python | `requests.get("/p")` and `httpx.get`, and `post`, `put`, `patch`, `delete` | the function name |
 | Java | `RestTemplate` `getForObject`, `getForEntity`, `postForObject`, `postForEntity`, `postForLocation`, `patchForObject`, and `WebClient` `.get().uri("/p")` and the other methods | the method name |
 

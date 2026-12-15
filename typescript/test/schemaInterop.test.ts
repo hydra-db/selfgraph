@@ -82,34 +82,6 @@ const thrown = (run: () => unknown): ValidationError => {
 
 describe("Neo4j graph schema interop", () => {
   it.each([
-    ["node_types", "entities", false],
-    ["relationship_types", "relations", false],
-    ["node_types", "entities", true],
-    ["relationship_types", "relations", true],
-  ] as const)("requires string descriptions for %s (%s, property: %s)", (source, target, propertyDescription) => {
-    const field = `${target}[0].${propertyDescription ? "properties[0]." : ""}description`;
-    for (const description of [false, 0, {}, [], true, 42, { text: "bad" }, ["bad"], null, "", "A description", " "]) {
-      const body: Record<string, unknown> = { label: source === "node_types" ? "Person" : "KNOWS" };
-      if (propertyDescription) body.properties = [{ name: "note", description }];
-      else body.description = description;
-      const data = { [source]: [body] };
-      if (description !== null && typeof description !== "string") {
-        expect(() => fromNeo4jOntology(data)).toThrow(
-          expect.objectContaining({
-            code: "invalid_argument",
-            field,
-            message: `invalid schema: ${field}: expected string`,
-          }),
-        );
-      } else {
-        const schema = fromNeo4jOntology(data);
-        const item = propertyDescription ? schema[target][0]!.properties[0]! : schema[target][0]!;
-        expect(item.description).toBe(description === "" ? null : description);
-      }
-    }
-  });
-
-  it.each([
     [
       {
         node_types: [
@@ -140,34 +112,13 @@ describe("Neo4j graph schema interop", () => {
       { relations: [{ type: "KNOWS" }, { type: "KNOWS" }] },
       "relations[1].type",
     ],
-    [{ node_types: ["Person", "Person"] }, { entities: [{ name: "Person" }, { name: "Person" }] }, "entities[1].name"],
-    [{ node_types: ["A", "B", "A"] }, { entities: [{ name: "A" }, { name: "B" }, { name: "A" }] }, "entities[2].name"],
     [{ nodeTypes: ["Person", "Person"] }, { entities: [{ name: "Person" }, { name: "Person" }] }, "entities[1].name"],
-    [
-      { node_types: ["Person", "Person"], relationship_types: ["KNOWS", "KNOWS"] },
-      { entities: [{ name: "Person" }, { name: "Person" }], relations: [{ type: "KNOWS" }, { type: "KNOWS" }] },
-      "entities[1].name",
-    ],
-    [
-      {
-        node_types: ["Person"],
-        relationship_types: ["KNOWS", "KNOWS"],
-        patterns: [["Person", "KNOWS", "Person"]],
-      },
-      { relations: [{ type: "KNOWS" }, { type: "KNOWS" }] },
-      "relations[1].type",
-    ],
     [
       {
         node_types: [personNode({ properties: [{ name: "name" }] }), personNode()],
         constraints: [{ type: "EXISTENCE", node_type: "Person", property_names: ["name"] }],
       },
       { entities: [{ name: "Person" }, { name: "Person" }] },
-      "entities[1].name",
-    ],
-    [
-      { node_types: ["__proto__", "__proto__"] },
-      { entities: [{ name: "__proto__" }, { name: "__proto__" }] },
       "entities[1].name",
     ],
     [

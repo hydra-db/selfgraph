@@ -12,7 +12,7 @@ import { loads } from "./internal/json.js";
 import { MARK_CLASS } from "./internal/marks.js";
 import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso } from "./internal/time.js";
-import { WORD_CLASS } from "./internal/unicode.js";
+import { DECIMAL_CLASS, WORD_CLASS } from "./internal/unicode.js";
 import {
   L_CHUNK,
   L_ENTITY,
@@ -49,8 +49,9 @@ import type {
   TermCoverage,
 } from "./models.js";
 import * as ops from "./ops.js";
-import type { EdgeRow, Embedder, GraphPrimitives, Props } from "./protocols.js";
+import type { AnswerVocabulary, EdgeRow, Embedder, GraphPrimitives, Props } from "./protocols.js";
 import { canonicalEntityType, type ParsedSchema, relationTypeForms } from "./schema.js";
+import { lookupSeeds, typeKeep } from "./seedScan.js";
 import { decodeEntity } from "./serde.js";
 import { definitionIndex, expandTokens, groundedTerms, relationPhrases, schemaForms, spells, stem } from "./terms.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
@@ -123,6 +124,12 @@ const UNSPACED = new RegExp(
     `\\u{ff66}-\\u{ff9f}\\u{20000}-\\u{323af}${SEA}]`,
   "u",
 );
+const FIGURE = new RegExp(
+  `(?:(?<![${WORD_CLASS}${MARK_CLASS}])|(?<=${UNSPACED.source}))` +
+    `[${DECIMAL_CLASS}]+(?:[.,][${DECIMAL_CLASS}]+)+` +
+    `(?:(?![${WORD_CLASS}${MARK_CLASS}])|(?=${UNSPACED.source}))`,
+  "gu",
+);
 const HIRAGANA = /[\u{3041}-\u{309f}]+/u;
 const ALL_HIRAGANA = /^[\u{3041}-\u{309f}]+$/u;
 const HAN = "\\u{3005}\\u{3400}-\\u{4dbf}\\u{4e00}-\\u{9fff}\\u{f900}-\\u{faff}\\u{20000}-\\u{323af}";
@@ -176,6 +183,11 @@ const EMBED_BATCH = 64;
 const PASSAGE_CACHE = 20_000;
 type CountedDoc = [length: number, counts: Map<string, number>];
 export type SeedDoc = [entity: Entity, folded: string, length: number, counts: Map<string, number>, name: string];
+export type AnswerIndex = [owners: Map<string, Map<string, Entity>>, vocabulary: AnswerVocabulary];
+type AnswerReads = [
+  candidates: (keys: string[], every: boolean) => Promise<Entity[]>,
+  vocabulary: () => Promise<AnswerVocabulary>,
+];
 export const passageDocs = new Map<string, CountedDoc>();
 const passageStems = new Map<string, Set<string>>();
 const RRF_K = 60;
@@ -229,6 +241,35 @@ function runs(folded: string): string[] {
 function plainRuns(folded: string): string[] {
   return runs(folded).map((t) => (NON_ASCII.test(t) ? plain(t) : t));
 }
+
+/**
+ * Split text into its runs of letters and digits like wordRuns, but keep a number with . or , between digits whole.
+ *
+ * @param text (string): the text to split.
+ * @return (string[]): the runs, in order.
+ */
+export function figureRuns(text: string): string[] {
+  const runs: string[] = [];
+  let last = 0;
+  for (const m of text.matchAll(FIGURE)) {
+    runs.push(...wordRuns(text.slice(last, m.index)));
+    runs.push(m[0]);
+    last = m.index + m[0].length;
+  }
+  return runs.concat(wordRuns(text.slice(last)));
+}
+
+/**
+ * The numbers of a text that have . or , between digits, each as written.
+ *
+ * @param text (string): the text to read.
+ * @return (Set<string>): the distinct numbers.
+ */
+function figures(text: string): Set<string> {
+  return new Set(text.match(FIGURE) ?? []);
+}
+
+const NO_FIGURES: ReadonlySet<string> = new Set();
 
 /**
  * Split a run so each stretch of CJK, Thai, Lao, Khmer, or Burmese becomes its overlapping character pairs.
@@ -645,8 +686,13 @@ function bestSeeds(scored: Array<[Entity, number]>, k: number): Array<[Entity, n
  */
 export function grepScore(terms: Set<string>, text: string): number {
   let n = 0;
-  for (const t of terms) if ((cpLen(t) >= GREP_MIN_ASCII || NON_ASCII.test(t)) && text.includes(t)) n++;
+  for (const t of terms) if (grepTerm(t) && text.includes(t)) n++;
   return n;
+}
+
+/** Check whether a term can score a substring match. @param term (string): query token. @return (boolean): eligible. */
+function grepTerm(term: string): boolean {
+  return cpLen(term) >= GREP_MIN_ASCII || NON_ASCII.test(term);
 }
 
 /**
@@ -756,15 +802,7 @@ async function seedIndex(
   if (held !== undefined && held[0] === token) return held[1];
   let entries: SeedDoc[] | null = [];
   for await (const page of decodedPages(ops.scanNodes(store, ns, L_ENTITY, SEED_PAGE))) {
-    for (const entity of page) {
-      const [folded, words] = entityDoc(entity);
-      const counts = new Map<string, number>();
-      for (const word of words) {
-        const token = stem(word);
-        counts.set(token, (counts.get(token) ?? 0) + 1);
-      }
-      entries.push([entity, folded, words.length, counts, plain(entity.name)]);
-    }
+    for (const entity of page) entries.push(seedDocument(entity));
     if (entries.length > SEED_INDEX_MAX) {
       entries = null;
       break;
@@ -772,6 +810,22 @@ async function seedIndex(
   }
   index.set(ns, [token, entries]);
   return entries;
+}
+
+/**
+ * Count an entity's stems in first-occurrence order.
+ *
+ * @param entity (Entity): stored entity.
+ * @return (SeedDoc): its indexed seeding document.
+ */
+export function seedDocument(entity: Entity): SeedDoc {
+  const [folded, words] = entityDoc(entity);
+  const counts = new Map<string, number>();
+  for (const word of words) {
+    const token = stem(word);
+    counts.set(token, (counts.get(token) ?? 0) + 1);
+  }
+  return [entity, folded, words.length, counts, plain(entity.name)];
 }
 
 /**
@@ -783,13 +837,43 @@ async function seedIndex(
  * @param keep (((e: Entity) => boolean) | null): score only the entities it accepts, or null for all.
  * @return (Array<[Entity, number]>): the entities with a positive score, with it.
  */
-function indexScores(
+export function indexScores(
   entries: SeedDoc[],
   queryTokens: Set<string>,
   exact: Set<string>,
   keep: ((e: Entity) => boolean) | null,
 ): Array<[Entity, number]> {
   const terms = stemSet(queryTokens);
+  const { stats, hits } =
+    lookupSeeds(entries, terms, exact, [...queryTokens].filter(grepTerm), keep) ??
+    scanEntries(entries, terms, exact, queryTokens, keep);
+  const [idf, avgdl] = weights(stats);
+  const scored: Array<[Entity, number]> = [];
+  for (const [entity, folded, length, counts, name] of hits) {
+    const lexical = terms.size ? bm25Counts(terms, idf, [length, counts], avgdl) : 0;
+    const score = lexical + GREP_WEIGHT * (grepScore(queryTokens, folded) + (exact.has(name) ? 1 : 0));
+    if (score > 0) scored.push([entity, score / naturalLog(Math.E + entity.source_count)]);
+  }
+  return scored;
+}
+
+/**
+ * Collect seed candidates directly when folded texts cannot share a string.
+ *
+ * @param entries (SeedDoc[]): the namespace's seeding documents.
+ * @param terms (Set<string>): query stems.
+ * @param exact (Set<string>): query tokens matching whole names.
+ * @param queryTokens (Set<string>): query tokens for substring matches.
+ * @param keep (function | null): optional entity filter.
+ * @return (object): corpus statistics and candidate documents in index order.
+ */
+function scanEntries(
+  entries: SeedDoc[],
+  terms: Set<string>,
+  exact: Set<string>,
+  queryTokens: Set<string>,
+  keep: ((e: Entity) => boolean) | null,
+): { stats: CorpusStats; hits: SeedDoc[] } {
   const stats: CorpusStats = { n: 0, total: 0, df: new Map([...terms].map((t) => [t, 0])) };
   const hits: SeedDoc[] = [];
   for (const entry of entries) {
@@ -806,15 +890,7 @@ function indexScores(
     }
     if (held || exact.has(name) || grepScore(queryTokens, folded) > 0) hits.push(entry);
   }
-  const [idf, avgdl] = weights(stats);
-  const scored: Array<[Entity, number]> = [];
-  for (const [entity, folded, length, counts, name] of hits) {
-    const tf = new Map([...counts].filter(([t]) => terms.has(t)));
-    const lexical = terms.size ? bm25Counts(terms, idf, [length, tf], avgdl) : 0;
-    const score = lexical + GREP_WEIGHT * (grepScore(queryTokens, folded) + (exact.has(name) ? 1 : 0));
-    if (score > 0) scored.push([entity, score / naturalLog(Math.E + entity.source_count)]);
-  }
-  return scored;
+  return { stats, hits };
 }
 
 /**
@@ -2453,7 +2529,11 @@ export async function retrieve(
   validateContextFormat(format);
   return flagsPartial(() =>
     graph.read(async (store, ns) =>
-      run(graph, store, ns, query, { ...opts, asOf: await readAtCommit(store, ns, asOf, options), format }),
+      run(graph, store, ns, query, {
+        ...opts,
+        asOf: await readAtCommit(store, ns, asOf, options, graph.heldSchedule()),
+        format,
+      }),
     ),
   );
 }
@@ -2779,7 +2859,7 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
   );
   const wanted = kinds ?? KINDS;
   return graph.read(async (store, ns) => {
-    const asOf = await ops.readAt(store, ns, given);
+    const asOf = await ops.readAtHeld(store, ns, given, graph.heldSchedule());
     let hits: SearchHit[] = [];
     let tier = "bm25";
     if (wanted.includes("entity")) {
@@ -2787,7 +2867,7 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
       const valid = asked === null ? null : await ops.preferencesAsOf(store, ns, asked);
       const key = (etype: string): string => ops.entityTypeKey(etype, (t) => canonicalEntityType(t, graph.schema));
       const keys = types === null ? null : new Set(types.map(key));
-      const keep = keys === null ? null : (e: Entity): boolean => keys.has(key(e.type));
+      const keep = keys === null ? null : typeKeep(key, keys);
       const [scored, ran, found] = await seed(graph, store, ns, query, k, seeds, asked, valid, keep, true);
       tier = ran;
       for (const [entity, score] of scored) {
@@ -3087,7 +3167,7 @@ export async function listNeighbors(
   );
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
-      const asOf = await readAtCommit(store, ns, given, options);
+      const asOf = await readAtCommit(store, ns, given, options, graph.heldSchedule());
       const start = await endpoint(store, ns, eid);
       const { entities, dist, walked, truncated } = await walk(
         store,
@@ -3152,7 +3232,7 @@ export async function codeImpact(
   const walkOptions = await impactWalk(graph, options);
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
-      const asOf = await readAtCommit(store, ns, walkOptions.given, options);
+      const asOf = await readAtCommit(store, ns, walkOptions.given, options, graph.heldSchedule());
       const start = await endpoint(store, ns, eid);
       const { entities, dist, via, truncated } = await impactFrom(store, ns, [start], walkOptions, asOf);
       const [first, ...rest] = entities;
@@ -3183,7 +3263,7 @@ export async function codeChangeImpact(
   const walkOptions = await impactWalk(graph, options);
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
-      const asOf = await readAtCommit(store, ns, walkOptions.given, options);
+      const asOf = await readAtCommit(store, ns, walkOptions.given, options, graph.heldSchedule());
       const adjacency = (nodes: string[]) => neighbors(store, ns, nodes, asOf);
       const { changed, deleted, notices } = await locate(store, ns, parsed, asOf, adjacency);
       const { entities, dist, via, truncated } = await impactFrom(store, ns, changed, walkOptions, asOf);
@@ -3390,7 +3470,7 @@ export async function findPath(
   const given = ops.parseAsOf(options.as_of, options.known_at);
   return flagsPartial<PathResult>(() =>
     graph.read(async (store, ns) => {
-      const asOf = await ops.readAt(store, ns, given);
+      const asOf = await ops.readAtHeld(store, ns, given, graph.heldSchedule());
       const start = await endpoint(store, ns, source);
       const end = await endpoint(store, ns, target);
       const path = await shortest(store, ns, start.id, end.id, maxDepth, direction, types, asOf);
@@ -3424,6 +3504,23 @@ export async function findPath(
  * @param text (string): the question, name, or synonym.
  * @return (string[]): the content tokens, repeats kept.
  */
+/**
+ * Split text into content runs like termWords, but keep a number with . or , between digits whole.
+ *
+ * @param text (string): the question, name, or synonym.
+ * @return (string[]): the content tokens, repeats kept.
+ */
+function figureWords(text: string): string[] {
+  const words: string[] = [];
+  let last = 0;
+  for (const m of text.matchAll(FIGURE)) {
+    words.push(...termWords(text.slice(last, m.index)));
+    words.push(plain(fold(m[0])));
+    last = m.index + m[0].length;
+  }
+  return words.concat(termWords(text.slice(last)));
+}
+
 function termWords(text: string): string[] {
   const folded = fold(text);
   const words: string[] = [];
@@ -3543,13 +3640,14 @@ function holds(need: Iterable<string>, said: ReadonlySet<string> | ReadonlyMap<s
  *
  * @param question (string): the question.
  * @param names (Iterable<string>): the entity names, aliases, and schema term forms to split unspaced words at.
+ * @param figures (boolean): keep a number with . or , between digits as one word.
  * @return (string[]): the words, in question order.
  */
-function questionWords(question: string, names: Iterable<string>): string[] {
+function questionWords(question: string, names: Iterable<string>, figures = false): string[] {
   const inside = new Set([...names].map((n) => termWords(n).join("")).filter((joined) => UNSPACED.test(joined)));
   let reach = FILLER_LONGEST;
   for (const n of inside) reach = Math.max(reach, cpLen(n));
-  return termWords(question)
+  return (figures ? figureWords : termWords)(question)
     .flatMap((w) => segments(w, inside, reach))
     .filter((w) => !FILLER.has(w));
 }
@@ -3575,12 +3673,12 @@ function heads(word: string): string[] {
  */
 function questionTerms(question: string, names: Iterable<string>): string[] {
   const listed = [...names];
-  const words = questionWords(question, listed);
+  const words = questionWords(question, listed, true);
   const stems = words.map(stem);
   const spelled = new Set<string>();
   let longest = 1;
   for (const name of listed) {
-    const phrase = termWords(name).map(stem);
+    const phrase = figureWords(name).map(stem);
     if (phrase.length > 1) {
       spelled.add(JSON.stringify(phrase));
       longest = Math.max(longest, phrase.length);
@@ -3609,7 +3707,8 @@ function graphTerms(
   entities: Iterable<Entity>,
   forms: Record<string, Map<string, unknown>>,
 ): string[] {
-  return questionTerms(question, graphNames(entities, forms));
+  const terms = questionTerms(question, graphNames(entities, forms));
+  return [...terms, ...new Set(digitGroups(fold(question)).filter((g) => !terms.includes(g)))];
 }
 
 /**
@@ -3650,7 +3749,9 @@ function termParts(term: string, explicit: boolean): [string[], boolean, string]
 function namesMatch(entity: Entity, words: string[], exact: boolean, folded: string): boolean {
   const names = [entity.name, ...entity.aliases];
   if (exact) return names.some((n) => pyStrip(plain(n)) === folded);
-  return words.length > 0 && names.some((n) => covers(words, n, false));
+  const figs = figures(folded);
+  const groups = digitGroups(folded);
+  return words.length > 0 && names.some((n) => covers(words, n, false, figs, groups));
 }
 
 /**
@@ -3730,18 +3831,73 @@ function dateWords(question: string): Set<string> {
   return new Set(words.filter((_, i) => dated[i]));
 }
 
+export const DASHES = /[\u2010-\u2015\u2212]/gu;
+const DIGIT_GROUP = new RegExp(`(?<![${DECIMAL_CLASS}])[${DECIMAL_CLASS}]+(?:[-/:][${DECIMAL_CLASS}]+)+`, "gu");
+const GROUP_SEARCHES = new Map<string, RegExp>();
+
+/**
+ * Find the digit groups joined by -, / or : in folded text, such as a date, a time, or a phone number.
+ *
+ * @param text (string): the folded text.
+ * @return (string[]): the groups as written, in order.
+ */
+export function digitGroups(text: string): string[] {
+  return [...text.replace(DASHES, "-").matchAll(DIGIT_GROUP)].map((m) => m[0]);
+}
+
+/**
+ * Build the search for a digit group that starts and ends on a piece boundary, so 10:30 is in 10:30-11:30.
+ *
+ * @param group (string): the digit group.
+ * @return (RegExp): the compiled search.
+ */
+export function groupSearch(group: string): RegExp {
+  let found = GROUP_SEARCHES.get(group);
+  if (!found) {
+    found = new RegExp(`(?<![${DECIMAL_CLASS}])${group}(?![${DECIMAL_CLASS}])`, "u");
+    if (GROUP_SEARCHES.size >= 256) GROUP_SEARCHES.clear();
+    GROUP_SEARCHES.set(group, found);
+  }
+  return found;
+}
+
+/**
+ * Tell whether folded text holds every digit group as written, on piece boundaries.
+ *
+ * @param text (string): the folded text.
+ * @param groups (string[]): the digit groups.
+ * @return (boolean): true when each one occurs.
+ */
+function holdsGroups(text: string, groups: string[]): boolean {
+  const dashed = text.replace(DASHES, "-");
+  return groups.every((g) => groupSearch(g).test(dashed));
+}
+
 /**
  * Report whether every term token appears in a text as a token, ignoring a plain plural ending, or, when long enough and substring is set, as a substring.
  *
  * @param words (string[]): the term's content tokens.
  * @param text (string): the name, type, or key to match.
  * @param substring (boolean): also accept a token found inside a longer word.
+ * @param figs (ReadonlySet<string>): the term's numbers with . or , between digits.
+ * @param groups (string[]): the term's digit groups, each of which the text must also hold as written.
  * @return (boolean): true when the text covers the term.
  */
-function covers(words: string[], text: string, substring = true): boolean {
+function covers(
+  words: string[],
+  text: string,
+  substring = true,
+  figs: ReadonlySet<string> = NO_FIGURES,
+  groups: string[] = [],
+): boolean {
   const folded = plain(text);
   const stems = new Set(plainRuns(fold(text)).map(stem));
-  return words.every((t) => stems.has(stem(t)) || (substring && grepScore(new Set([t]), folded) > 0));
+  const written = figures(folded);
+  return (
+    [...figs].every((f) => written.has(f)) &&
+    holdsGroups(folded, groups) &&
+    words.every((t) => stems.has(stem(t)) || (substring && grepScore(new Set([t]), folded) > 0))
+  );
 }
 
 /** Split text into its accent-free words in order, each without a plain plural ending, stopwords kept. */
@@ -3894,20 +4050,24 @@ export function answerability(
   const quoted: Array<Set<string>> = [];
   for (const term of asked) {
     const [words, exact, entityIds] = matches.get(term)!;
+    const groups = digitGroups(plain(term));
     let matched = entityIds;
     let status: TermCoverage["status"] = matched.length ? "entity" : "missing";
     let certified = false;
     if (!matched.length && !exact) {
       let declared: Array<readonly [string, boolean]> = [];
+      const figs = figures(plain(term));
       const stems = stemSet([...tokens(question), ...tokens(term)]);
       const need = stemSet(words.flatMap(grams));
       const heard = [spoken, phrase(term)];
       const names = (kind: TermCoverage["status"], form: string): boolean =>
         kind === "passage"
-          ? holds(need, said.get(form)!, form)
+          ? holds(need, said.get(form)!, form) &&
+            [...figs].every((f) => figures(plain(form)).has(f)) &&
+            holdsGroups(plain(form), groups)
           : kind !== "type" || typeNames.has(form)
-            ? covers(words, form) && (kind !== "relation" || says(form, phrases, heard))
-            : covers(words, form, false) && spells(form, stems, tokens);
+            ? covers(words, form, true, figs, groups) && (kind !== "relation" || says(form, phrases, heard))
+            : covers(words, form, false, figs, groups) && spells(form, stems, tokens);
       for (const [kind, named] of kinds) {
         const covered = words.length ? [...named.keys()].filter((form) => names(kind, form)) : [];
         const hits = covered.flatMap((form) => named.get(form)!);
@@ -3957,14 +4117,15 @@ export function answerability(
 }
 
 /**
- * Read only what answerability needs from a store with an answerKeys index, for the same report as a full scan.
+ * Read only what answerability needs through an answerKeys index, for the same report as a full scan.
  *
  * @param graph (GraphAccess): the graph, for its schema.
- * @param store (GraphPrimitives): the graph reader, with answerCandidates and answerVocabulary.
+ * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace.
  * @param question (string): the question.
  * @param terms (string[] | null): the terms to check, or null to take them from the question.
  * @param depth (number): the most hops between matched entities.
+ * @param index (AnswerReads): the entities holding any, or every, of some keys, and the namespace's vocabulary.
  * @return ([Entity[], Relation[], [Set<string>, Set<string>], string[]]): the entities a term can match, the current relations within depth - 1 hops of the matched ones, the stored entity and relation types, and the property keys.
  */
 async function answerReads(
@@ -3974,10 +4135,12 @@ async function answerReads(
   question: string,
   terms: string[] | null,
   depth: number,
+  index: AnswerReads,
 ): Promise<[Entity[], Relation[], [Set<string>, Set<string>], string[]]> {
+  const [candidates, readVocabulary] = index;
   const found = new Map<string, Entity>();
   const fetch = async (keys: string[], every: boolean): Promise<void> => {
-    for (const e of (await store.answerCandidates!(ns, keys, every)).map(decodeEntity)) found.set(e.id, e);
+    for (const e of await candidates(keys, every)) found.set(e.id, e);
   };
   const explicit = terms !== null;
   let asked = terms;
@@ -4013,14 +4176,84 @@ async function answerReads(
     level = [...next].sort(comparePy);
     for (const eid of level) seen.add(eid);
   }
-  const vocabulary = await store.answerVocabulary!(ns);
+  const vocabulary = await readVocabulary();
   const types = new Set(vocabulary.types.filter(([, placeholder]) => !placeholder).map(([type]) => type));
   const relations = [...walked.keys()].sort(comparePy).map((rid) => walked.get(rid)!);
   return [entities, relations, [types, new Set(vocabulary.relation_types)], vocabulary.keys];
 }
 
 /**
- * Read the namespace and judge whether it holds what a question asks about; see answerability. A store with a seedCandidates read is judged, when asOf is null, over the entities the question names and those within depth hops of them, and the report has truncated set to true. A store with an answerCandidates read is judged, when asOf is null, from what answerReads reads, for the same report as a full read. A term no graph record covers is then looked for in the quotable source passages, as retrieve quotes them.
+ * The answer-key reads of a namespace: the store's own, or an in-process index kept until its write token changes.
+ *
+ * The in-process index is built from the seed index's entities and one read of the current relations.
+ *
+ * @param graph (GraphAccess): the graph, for its seed and answer index caches.
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @return (AnswerReads | null): the candidate and vocabulary reads, or null when neither the store nor the seed index has them.
+ */
+async function answerIndex(graph: GraphAccess, store: GraphPrimitives, ns: string): Promise<AnswerReads | null> {
+  if (store.answerCandidates != null) {
+    const candidates = store.answerCandidates.bind(store);
+    const vocabulary = store.answerVocabulary!.bind(store);
+    return [async (keys, every) => (await candidates(ns, keys, every)).map(decodeEntity), () => vocabulary(ns)];
+  }
+  const entries = await seedIndex(store, ns, graph.seedIndex);
+  if (entries === null) return null;
+  const token = graph.seedIndex.get(ns)![0];
+  let held = graph.answerIndex.get(ns);
+  if (held === undefined || held[0] !== token) {
+    held = [
+      token,
+      await answerKeysOf(
+        store,
+        ns,
+        entries.map(([entity]) => entity),
+      ),
+    ];
+    graph.answerIndex.set(ns, held);
+  }
+  const [owners, vocabulary] = held[1];
+  const candidates = async (keys: string[], every: boolean): Promise<Entity[]> => {
+    const found = [...new Set(keys)].map((key) => owners.get(key) ?? new Map<string, Entity>());
+    if (!found.length) return [];
+    const merged = new Map<string, Entity>();
+    for (const owned of found) for (const [eid, e] of owned) merged.set(eid, e);
+    const ids = [...merged.keys()].filter((eid) => !every || found.every((owned) => owned.has(eid)));
+    return ids.sort(comparePy).map((eid) => merged.get(eid)!);
+  };
+  return [candidates, async () => vocabulary];
+}
+
+/**
+ * Index some entities by their answer keys, and read the vocabulary answerVocabulary gives, with the relations.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param entities (Entity[]): every entity in the namespace.
+ * @return (AnswerIndex): the entities holding each key by id, and the entity types with their placeholder flag, the current relation types, and the property keys.
+ */
+async function answerKeysOf(store: GraphPrimitives, ns: string, entities: Entity[]): Promise<AnswerIndex> {
+  const owners = new Map<string, Map<string, Entity>>();
+  for (const e of entities) {
+    for (const key of answerKeys([e.name, ...e.aliases])) {
+      if (!owners.has(key)) owners.set(key, new Map());
+      owners.get(key)!.set(e.id, e);
+    }
+  }
+  const relations = await scanRelations(store, ns);
+  const types = new Map<string, [string, boolean]>();
+  for (const e of entities) types.set(`${e.type}\0${e.placeholder}`, [e.type, e.placeholder]);
+  const vocabulary: AnswerVocabulary = {
+    types: [...types.values()],
+    relation_types: [...new Set(relations.map((r) => r.type))],
+    keys: [...new Set([...entities, ...relations].flatMap((item) => Object.keys(item.properties)))],
+  };
+  return [owners, vocabulary];
+}
+
+/**
+ * Read the namespace and judge whether it holds what a question asks about; see answerability. A store with a seedCandidates read is judged, when asOf is null, over the entities the question names and those within depth hops of them, and the report has truncated set to true. Any other store is judged, when asOf is null, from what answerReads reads through answerIndex, for the same report as a full read. A term no graph record covers is then looked for in the quotable source passages, as retrieve quotes them.
  *
  * @param graph (GraphAccess): the graph, for its schema.
  * @param store (GraphPrimitives): the graph reader.
@@ -4042,7 +4275,8 @@ export async function checkAnswerable(
 ): Promise<AnswerabilityReport> {
   const asked = ops.explicit(asOf);
   const seeded = asked === null && store.seedCandidates !== undefined;
-  const indexed = asOf === null && !seeded && store.answerCandidates != null;
+  const index = asOf === null && !seeded ? await answerIndex(graph, store, ns) : null;
+  const indexed = index !== null;
   let entities: Entity[];
   let relations: Relation[] = [];
   let keys: string[] = [];
@@ -4055,8 +4289,8 @@ export async function checkAnswerable(
     const known = new Map(found.map(([e]) => [e.id, e]));
     await load(store, ns, known, dist.keys());
     entities = [...dist.keys()].flatMap((eid) => known.get(eid) ?? []);
-  } else if (indexed) {
-    [entities, relations, types, keys] = await answerReads(graph, store, ns, question, terms, depth);
+  } else if (index !== null) {
+    [entities, relations, types, keys] = await answerReads(graph, store, ns, question, terms, depth, index);
   } else {
     entities = await scanEntities(store, ns);
   }
@@ -4066,7 +4300,12 @@ export async function checkAnswerable(
   } else {
     relations = await ops.relationsAsOf(store, ns, asked, {});
     const visible = await visibleAt(store, ns, entities, asked, preferences);
-    entities = entities.filter((e) => visible.has(e.id));
+    entities = await ops.entitiesAsOf(
+      store,
+      ns,
+      entities.filter((e) => visible.has(e.id)),
+      asked,
+    );
   }
   if (!indexed) keys = [...entities, ...relations].flatMap((item) => Object.keys(item.properties));
   keys = [...keys, ...preferences.map((p) => p.key)];

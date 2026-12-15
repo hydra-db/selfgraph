@@ -6,6 +6,7 @@ import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PgHydraDBStore, SelfGraph, StoreError, type ValidationError } from "../src/index.js";
+import { loadOptional } from "../src/internal/optional.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildStore, checkSettings, settingsFromEnv } from "../src/runtime.js";
 
@@ -105,6 +106,7 @@ it("a host that accepts the connection but never answers fails initialize at the
   const silent = createServer(() => {});
   await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
   const port = (silent.address() as { port: number }).port;
+  await loadOptional("pg", "pg is a dev dependency", StoreError);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const store = new PgHydraDBStore(`postgresql://reader:pw@127.0.0.1:${port}/db`, { graph: "work" });
@@ -301,6 +303,8 @@ describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
     expect(await codeOf(() => g.insert.facts({ entities: [{ type: "Person", name: "Eve" }] }))).toBe("read_only_store");
     expect(await codeOf(() => g.store.upsertNode("default", "Entity", "person:9", {}))).toBe("read_only_store");
     expect(await codeOf(() => g.dropNamespace())).toBe("read_only_store");
+    expect(await codeOf(() => g.store.countNodesInNs("default", "Entity"))).toBe("unsupported_read");
+    expect(await codeOf(() => g.store.countEdgeVersionsInNs("default"))).toBe("unsupported_read");
     expect(await codeOf(() => g.entities.list())).toBe("unsupported_read");
     expect(await codeOf(() => g.runCypher("MATCH (n) RETURN n"))).toBe("unsupported_read");
     const grants = await owner(

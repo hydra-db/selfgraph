@@ -6,7 +6,7 @@ import random
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from functools import cache, partial
 from typing import Any, Literal, TypedDict, overload
 
@@ -20,6 +20,7 @@ from ._cypher_guard import (
     check_cypher_limits,
     check_run_limits,
     cypher_rows_error,
+    cypher_writes,
 )
 from ._diff import about_entity, decode_diff_cursor, graph_diff, page
 from ._embedding_cache import EmbeddingCache
@@ -101,6 +102,7 @@ from .resolution import (
     merge_warnings,
     plan_resolution,
     require_resolver,
+    revise_restated,
     save_merges,
     trim_resolution,
 )
@@ -163,6 +165,14 @@ async def release_store(store: Any, every: bool = False) -> None:
     close = getattr(store, "close", None)
     if close is not None and (held > 0 or not every):
         await close()
+
+
+async def _wrote_raw(_tx: Any) -> None:
+    """Write nothing: the transaction around a raw Cypher write stores only the namespace's new write token.
+
+    @param _tx (Any): the transaction.
+    @return (None): nothing.
+    """
 
 
 @cache
@@ -414,6 +424,8 @@ class SelfGraph:
         )
         self._embeddings = EmbeddingCache()
         self._seed_index: dict[str, tuple[str | None, list | None]] = {}
+        self._answer_index: dict[str, tuple[str | None, tuple]] = {}
+        self._schedule: dict[str, tuple[tuple[str, str], dict | None]] = {}
         preset = tiers.PRESETS[level]
         if extraction is not None:
             tiers.require_tier("extraction", extraction)
@@ -715,7 +727,8 @@ class SelfGraph:
         if at_commit is not None:
             known = await commit_known_at(reader, self.namespace, at_commit, known_at)
             at = _ops.parse_as_of(as_of, known, valid_from, valid_to, valid_mode)
-        return await _ops.read_at(reader, self.namespace, at)
+        held = self._schedule if getattr(self.store, "seed_candidates", None) is None else None
+        return await _ops.read_at(reader, self.namespace, at, held)
 
     async def close(self) -> None:
         """Wait for running writes, close the store if no other open SelfGraph holds it; later calls fail."""
@@ -759,7 +772,8 @@ class SelfGraph:
         writes. The MCP run_cypher tool, by contrast, rejects write clauses. The query sees each
         backend's physical storage, including internal fields, and what it accepts differs per
         backend; see docs/backends.md. A query that runs past `timeout` or returns more than
-        `max_rows` rows raises StoreError with code cypher_run_limit.
+        `max_rows` rows raises StoreError with code cypher_run_limit. A query that writes stores a new
+        write token for this graph's namespace, so other graphs on the store drop what they cached.
 
         Args:
             query: the Cypher statement.
@@ -782,10 +796,16 @@ class SelfGraph:
         check_run_limits(timeout, max_rows)
         max_rows = int(max_rows)
         await self._ensure_ready()
+        writes = cypher_writes(query)
         try:
             result = await self.store.run_cypher(query, params, timeout=timeout, max_rows=max_rows)
+            writes = writes or bool(result.counters)
         finally:
             self._seed_index.clear()
+            self._answer_index.clear()
+            self._schedule.clear()
+            if writes:
+                await self._in_tx(_wrote_raw)
         if len(result.rows) > max_rows:
             raise cypher_rows_error(max_rows)
         return result
@@ -1202,10 +1222,14 @@ class SelfGraph:
         end = _ops.parse_time(until, "until", at)
         if start is None:
             raise ValidationError("since is required")
-        start = aware(start)
+        start = aware(start).astimezone(timezone.utc)
         eid = None if entity is None else canonical_entity_id(entity)
         size = None if limit is None else page_limit(limit)
-        end = None if end is None or (cursor is not None and _ops.is_relative_time(until)) else aware(end)
+        end = (
+            None
+            if end is None or (cursor is not None and _ops.is_relative_time(until))
+            else aware(end).astimezone(timezone.utc)
+        )
         after = decode_diff_cursor(cursor, None if _ops.is_relative_time(since) else start, end, eid)
         start, end = (start, at if end is None else end) if after is None else after[:2]
         if end < start:
@@ -1443,6 +1467,8 @@ class SelfGraph:
                 await asyncio.sleep(random.uniform(0, backoff))
             finally:
                 self._seed_index.clear()
+                self._answer_index.clear()
+                self._schedule.clear()
 
     async def _write(self, op: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any) -> Any:
         """Run an _ops write inside a transaction with the namespace injected.
@@ -1674,6 +1700,9 @@ class SelfGraph:
                 await _ops.require_max_count(tx, ns, caps, resolved.relations, default_event_time, created_at)
             await _ops.require_relation_identities(tx, ns, resolved.relations)
             await _ops.require_preference_identities(tx, ns, resolved.preferences)
+            replaced = source_id if replace_source else None
+            prior = await _ops.source_targets(tx, ns, replaced) if replaced else set()
+            returned = await _ops.returned_targets(tx, ns, replaced, prior, resolved)
             judgment = None
             if judged and self._judge_llm is not None:
                 planned = await _ops.upsert_relations(
@@ -1684,6 +1713,7 @@ class SelfGraph:
                     created_at=created_at,
                     contradiction=conflicts,
                     caps=caps,
+                    returned=returned,
                     dry_run=True,
                 )
                 judgment = await judge_contradictions(
@@ -1697,7 +1727,6 @@ class SelfGraph:
                 )
             source_version: str | None = None
             base_evidence = []
-            prior = await _ops.source_targets(tx, ns, source_id) if replace_source and source_id else set()
             had = await _ops.current_versions(tx, ns, source_id) if source_id is not None else []
             restates = False
             if restated and source_id is not None:
@@ -1766,6 +1795,7 @@ class SelfGraph:
                 caps=caps,
                 warnings=found,
                 via=None if resolution is None else [[resolution.statements(rel)] * len(ev) for rel, ev in items],
+                returned=returned,
             )
             if judgment is not None:
                 found.extend(await judgment(created_at))
@@ -1777,7 +1807,9 @@ class SelfGraph:
                 default_event_time=default_event_time,
                 created_at=created_at,
                 warnings=found,
+                returned=returned,
             )
+            preferences = await revise_restated(tx, ns, source_id, preferences, created_at)
 
             decisions = []
             for dec in resolved.decisions:

@@ -290,7 +290,7 @@ def test_aliases_are_trimmed_and_an_alias_equal_to_the_name_is_dropped():
     e = run(g.entities.create("Jane Doe", "Person", aliases=["jane doe", " JANE DOE ", "JD"]))
     assert e.aliases == ["JD"]
     assert run(g.entities.update(e.id, aliases=["Jane Doe", "Janie"])).aliases == ["JD", "Janie"]
-    assert run(g.entities.update(e.id, name="JD")).aliases == ["Janie"]
+    assert run(g.entities.update(e.id, name="JD")).aliases == ["Janie", "Jane Doe"]
     ent = run(g.entities.create("Ann", "Person", aliases=[" Other", "Other ", "\u0041nnie\u0301 ", "  ", " ann "]))
     assert ent.aliases == ["Other", "Annié"]
     assert run(g.entities.update(ent.id, aliases=[" More "], remove_aliases=[" Other "])).aliases == ["Annié", "More"]
@@ -586,3 +586,84 @@ def test_a_missing_entity_still_raises_not_found_when_the_merge_read_beside_it_f
     with pytest.raises(StoreError, match="merge read failed"):
         run(g.entities.update("person:ann", name="Anna"))
     assert run(g.entities.get("person:ann")).name == "Ann"
+
+
+def test_1437_a_rename_keeps_the_old_name_as_an_alias_and_warns_on_a_taken_name():
+    g = fresh_graph("ent")
+    run(
+        g.insert.facts(
+            {
+                "entities": [
+                    {"type": "Company", "name": "Twitter"},
+                    {"type": "Person", "name": "Jack"},
+                    {"type": "Person", "name": "Ann"},
+                    {"type": "Person", "name": "Bob"},
+                ],
+                "relations": [{"from_entity": "person:jack", "type": "FOUNDED", "to_entity": "company:twitter"}],
+            }
+        )
+    )
+    x = run(g.entities.update("company:twitter", name="X"))
+    assert (x.name, x.aliases, x.warnings) == ("X", ["Twitter"], [])
+    assert run(g.retrieve("who founded Twitter")).reason is None
+    assert [h.id for h in run(g.search("Twitter")).hits] == ["company:twitter"]
+    assert run(g.entities.update("company:twitter", name="Twitter", remove_aliases=["X"])).aliases == []
+    ann = run(g.entities.update("person:ann", name="Bob"))
+    assert ann.aliases == ["Ann"]
+    assert [(w.code, w.message) for w in ann.warnings] == [
+        (
+            "duplicate_name",
+            "entity 'person:ann' was renamed to 'Bob', the name of 'person:bob' of the same type; a lookup by that "
+            "name finds both",
+        )
+    ]
+    assert run(g.entities.update("person:ann", properties={"age": 30})).warnings == []
+    [jack] = run(g.entities.update_many([{"id": "person:jack", "name": "Ann"}]))
+    assert (jack.aliases, jack.warnings) == (["Jack"], [])
+    holder = run(
+        g.insert.facts(
+            {"relations": [{"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:zoe"}]},
+            placeholders=True,
+        )
+    )
+    assert [w.code for w in holder.warnings] == ["placeholder_created"]
+    assert run(g.entities.update("person:zoe", name="Zoe Lee")).aliases == []
+
+
+def test_1479_swapping_names_does_not_warn_and_the_callers_alias_spelling_wins():
+    g = fresh_graph("ent")
+    run(
+        g.insert.facts(
+            {
+                "entities": [
+                    {"type": "Person", "name": "Ann"},
+                    {"type": "Person", "name": "Bob"},
+                    {"type": "Company", "name": "Twitter"},
+                ]
+            }
+        )
+    )
+    swapped = run(g.entities.update_many([{"id": "person:ann", "name": "Bob"}, {"id": "person:bob", "name": "Ann"}]))
+    assert [(e.name, e.aliases, e.warnings) for e in swapped] == [("Bob", ["Ann"], []), ("Ann", ["Bob"], [])]
+    assert run(g.entities.update("company:twitter", name="X", aliases=["twitter"])).aliases == ["twitter"]
+    with pytest.raises(ValidationError, match="unknown option 'renamed'"):
+        run(g.entities.update("person:ann", name="Zed", renamed={}))
+
+
+def test_1479_a_name_clash_warns_when_alias_holders_sort_first():
+    g = fresh_graph("ent", resolver="exact")
+    people = [
+        {"type": "Person", "name": "Ann"},
+        {"type": "Person", "name": "Bob"},
+        {"type": "Person", "name": "Abe", "aliases": ["Bob"]},
+        {"type": "Person", "name": "Abby", "aliases": ["Bob"]},
+    ]
+    run(g.insert.facts({"entities": people}))
+    ann = run(g.entities.update("person:ann", name="Bob"))
+    assert [(w.code, w.message) for w in ann.warnings] == [
+        (
+            "duplicate_name",
+            "entity 'person:ann' was renamed to 'Bob', the name of 'person:bob' of the same type;"
+            " a lookup by that name finds both",
+        )
+    ]

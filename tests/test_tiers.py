@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from helpers import (
@@ -24,6 +25,7 @@ from selfgraph.runtime import build_graph
 from selfgraph.terms import schema_forms, stem
 
 ACME = ids.relation_id("person:ann", "WORKS_AT", "company:acme")
+STEM_PAIRS = json.loads((Path(__file__).parent / "fixtures" / "stem_cases.json").read_text(encoding="utf-8"))
 GLOBEX = ids.relation_id("person:ann", "WORKS_AT", "company:globex")
 ROBERT = {"type": "Person", "name": "Robert Johnson", "aliases": ["Bob Johnson"]}
 BOB = {"type": "Person", "name": "Bob Johnson"}
@@ -645,6 +647,37 @@ def test_check_answerable_keeps_wont_and_cant_whole():
     run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}]}))
     assert [t.term for t in run(g.check_answerable("Why can't Ann stay?")).terms] == ["can't", "ann", "stay"]
     assert [t.term for t in run(g.check_answerable("Won’t Ann stay?")).terms] == ["won't", "ann", "stay"]
+
+
+def test_stem_keeps_the_s_of_singulars_in_us_is_and_as_and_matches_their_es_plurals():
+    assert [[word, stem(word)] for word, _ in STEM_PAIRS] == STEM_PAIRS
+    assert [singular for _, singular in STEM_PAIRS if stem(singular) != singular] == []
+    tables = [
+        "diagnosis",
+        "campus",
+        "virus",
+        "alias",
+        "canvas",
+        "bonuses",
+        "analyses",
+        "order_statuses",
+        "menus",
+        "excuses",
+        "warehouses",
+    ]
+    assert [e.name for e in Schema.from_tables([{"name": t} for t in tables]).entities] == [
+        "Diagnosis",
+        "Campus",
+        "Virus",
+        "Alias",
+        "Canvas",
+        "Bonus",
+        "Analysis",
+        "OrderStatus",
+        "Menu",
+        "Excuse",
+        "Warehouse",
+    ]
 
 
 def test_stem_singularizes_es_plurals_and_keeps_status_and_analysis():

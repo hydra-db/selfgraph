@@ -137,7 +137,13 @@ export interface LanguageData {
   types: Record<string, string>;
   method_owners: string[];
   excerpts: { declaration: number; call: number; import: number; signature: number; callee: number };
-  http: { methods: string[]; verbs: Record<string, string>; slash: string[]; prefixes: Record<string, string> };
+  http: {
+    methods: string[];
+    verbs: Record<string, string>;
+    constants: string[];
+    slash: string[];
+    prefixes: Record<string, string>;
+  };
   languages: LanguageSpec[];
 }
 

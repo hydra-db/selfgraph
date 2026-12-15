@@ -513,3 +513,27 @@ def test_sqlite_store_reads_the_edges_of_one_entity_through_the_endpoint_indexes
         plan = " ".join(row[3] for row in store._conn.execute(f"EXPLAIN QUERY PLAN {sql}", params))
         assert re.search(r"INDEX edges_(from|to) ", plan), (sql, plan)
     run(g.close())
+
+
+def test_sqlite_label_scans_read_the_label_index():
+    store = SQLiteStore(":memory:")
+    g = SelfGraph(store=store, namespace="sq", llm=extracting_llm([("Company", "Acme"), ("Person", "Ann")]))
+    run(g.initialize())
+    run(g.insert.sync({"a": "Ann works at Acme.", "b": "Ann joined Acme."}))
+    with _recorded(store) as seen:
+        run(g.search("Ann", k=3))
+        run(g.entities.list())
+    scans = [
+        (sql, params)
+        for sql, params in seen
+        if "FROM nodes n" in sql
+        and "n.label = ?" in sql
+        and "n.id IN" not in sql
+        and "nodes_target_id" not in sql
+        and "nodes_source_id" not in sql
+    ]
+    assert scans
+    for sql, params in scans:
+        plan = " ".join(row[3] for row in store._conn.execute(f"EXPLAIN QUERY PLAN {sql}", params))
+        assert "INDEX nodes_label" in plan, (sql, plan)
+    run(g.close())

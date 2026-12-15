@@ -78,3 +78,67 @@ def test_a_restated_source_keeps_what_other_support_keeps_current():
     assert sorted(w.code for w in result.warnings) == ["certified_kept", "fact_retired_by_source"]
     assert [run(g.relations.get(rid)).is_current for rid in (cy, dan, eve)] == [True, True, True]
     assert run(g.relations.versions(fay))[0].invalidated_by == result.source_version
+
+
+def test_1605_a_fact_a_source_states_again_comes_back_over_another_sources_rival():
+    schema = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]}
+    g = fresh_graph("restated-return", schema=schema, contradiction="supersede")
+    entities = [{"type": "Person", "name": "Ann"}, *({"type": "Company", "name": n} for n in ("Globex", "Initech"))]
+
+    def facts(company, stance, weight):
+        return {
+            "entities": entities,
+            "relations": [
+                {
+                    "from_entity": "person:ann",
+                    "type": "WORKS_AT",
+                    "to_entity": f"company:{company}",
+                    "properties": {} if weight is None else {"weight": weight},
+                }
+            ],
+            "preferences": [
+                {
+                    "subject_entity": "person:ann",
+                    "stance": stance,
+                    "key": "vendor",
+                    "value_entity": "company:globex",
+                    "strength": weight,
+                }
+            ],
+        }
+
+    seen = []
+    for source, text, stated in (
+        ("hr", "list", facts("globex", "disinterest", 0.5)),
+        ("note", "v1", facts("initech", "preference", None)),
+        ("note", "v2", facts("globex", "disinterest", 0.9)),
+        ("note", "v3", facts("initech", "preference", None)),
+        ("log", "entry", facts("globex", "disinterest", None)),
+    ):
+        run(g.insert.text(text, source_id=source, facts=stated, replace_source=True))
+        [relation] = run(g.relations.list()).items
+        [preference] = run(g.preferences.list()).items
+        seen.append((relation.to_entity, preference.stance))
+    globex, initech = ("company:globex", "disinterest"), ("company:initech", "preference")
+    assert seen == [globex, initech, globex, initech, initech]
+
+
+def test_1605_a_returned_fact_starts_again_when_its_stored_start_is_too_early():
+    schema = {"relations": [{"type": "CALLS", "from": {"max_count": 1}}]}
+    cases = {
+        "other:bob note:cy note: note:bob note:cy third:cy note:bob": ["thing:bob"],
+        "note:bob@2020 note:cy third:cy note:bob": ["thing:bob"],
+        "note:bob@2020 note:cy note:bob": ["thing:bob"],
+        "note:bob note:cy late:bob": ["thing:cy"],
+    }
+    seen = {}
+    for steps in cases:
+        g = fresh_graph("restated-start", schema=schema, contradiction="supersede")
+        for i, step in enumerate(steps.split()):
+            source, _, rest = step.partition(":")
+            name, _, year = rest.partition("@")
+            facts = _facts(*([("ann", "CALLS", name)] if name else []))
+            when = utc(int(year)) if year else None
+            run(g.insert.text(f"text {i}", source_id=source, facts=facts, event_time=when, replace_source=True))
+        seen[steps] = [r.to_entity for r in run(g.relations.list()).items]
+    assert seen == cases

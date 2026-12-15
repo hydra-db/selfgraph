@@ -550,6 +550,21 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     return res.rows.map((r) => (this.nodePageMaps ? graphProperties(r.n as Props) : (r.n as Props)));
   }
 
+  async countNodesInNs(ns: string, label: string): Promise<number> {
+    const res = await this._run(`MATCH (n:${label}) WHERE n.ns = $ns RETURN count(n) AS n`, { ns });
+    return Number(res.rows[0]?.n ?? 0);
+  }
+
+  async countEdgeVersionsInNs(ns: string): Promise<[string, string, boolean, number][]> {
+    const res = await this._run(
+      "MATCH (a)-[r]->(b) WHERE r.ns = $ns UNWIND labels(a) AS fl UNWIND labels(b) AS tl " +
+        "WITH fl, tl, r WHERE fl IN $labels AND tl IN $labels RETURN fl, tl, " +
+        "coalesce(r.is_current, false) AS active, count(*) AS n",
+      { ns, labels: [...LABELS] },
+    );
+    return res.rows.map((row) => [String(row.fl), String(row.tl), row.active === true, Number(row.n)]);
+  }
+
   async countNodesByNs(label: string): Promise<Map<string, number>> {
     const res = await this._run(`MATCH (n:${label}) WHERE n.ns IS NOT NULL RETURN n.ns AS ns, count(n) AS n`);
     return countsByNs(res.rows);

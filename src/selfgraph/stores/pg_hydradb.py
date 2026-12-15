@@ -25,6 +25,7 @@ from ..errors import (
     error_reason,
     escape_controls,
     graph_unavailable,
+    install_command,
     mask_uri,
     read_only_store,
     redact_uri,
@@ -258,7 +259,7 @@ class PgHydraDBStore:
             try:
                 import asyncpg
             except ImportError as exc:
-                raise SetupError('the postgres store needs asyncpg: pip install "selfgraph[postgres]"') from exc
+                raise SetupError(f"the postgres store needs asyncpg: {install_command('postgres')}") from exc
             settings = {"default_transaction_read_only": "on", "statement_timeout": self._timeout_ms}
             try:
                 pool = self._pool = await asyncpg.create_pool(
@@ -791,6 +792,12 @@ class PgHydraDBStore:
 
     async def child_nodes(self, ns: str, *args: Any, **kwargs: Any) -> list[dict]:
         return []
+
+    async def count_nodes_in_ns(self, ns: str, label: str) -> int:
+        raise unsupported_read("count every row")
+
+    async def count_edge_versions_in_ns(self, ns: str) -> dict[tuple[str, str, bool], int]:
+        raise unsupported_read("count every row")
 
     async def count_nodes_by_ns(self, label: str) -> dict[str, int]:
         raise unsupported_read("count every row")

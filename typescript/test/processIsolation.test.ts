@@ -29,6 +29,10 @@ class FakeStore {
   async matchEdges(): Promise<never[]> {
     return [];
   }
+
+  async matchNodes(): Promise<never[]> {
+    return [];
+  }
 }
 
 async function warnings(store: FakeStore | GraphStore): Promise<string[]> {

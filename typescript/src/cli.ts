@@ -126,6 +126,7 @@ import {
   scanFolder,
   scheduledPrune,
   settingsFromEnv,
+  startLocalSetting,
   storeKind,
   surfaced,
   switchSetting,
@@ -178,6 +179,7 @@ const USAGE_CODES: ReadonlySet<string> = new Set([
 ]);
 const NEO4J_KEYS = ["node_types", "relationship_types", "patterns", "constraints", "nodeTypes", "relationshipTypes"];
 const LOGGED_WARNINGS = ["basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure"];
+let holdLogged = false;
 const QUERY_EXAMPLES = `
 examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
@@ -521,7 +523,10 @@ function givenSettings(
   settings = connectSettings(cmd),
 ): Record<string, string> {
   const given: Record<string, unknown> = cmd.optsWithGlobals();
-  const value = (key: string) => (given[flag(key)] === true ? "1" : given[flag(key)]);
+  const value = (key: string) => {
+    const raw = given[flag(key)];
+    return typeof raw === "boolean" ? (raw ? "1" : "0") : raw;
+  };
   const keys = SETTING_KEYS.filter(
     (key) => typeof value(key) === "string" && settings[key as keyof GraphSettings] !== null,
   );
@@ -1029,7 +1034,8 @@ function checkWatch(o: { watch?: true; watchInterval?: number }): void {
 }
 
 /**
- * Sync the changed files of a folder, leaving the others as they are, and print each warning on stderr.
+ * Sync the changed files of a folder, leaving the others as they are, and print each distinct warning on stderr
+ * once, with the number of files that gave it when more than one did.
  *
  * @param graph (SelfGraph): the open graph.
  * @param folder (string): the synced folder.
@@ -1045,14 +1051,31 @@ async function syncCliFiles(
   scan: FolderScan,
   changed: ReadonlySet<string>,
 ): Promise<SyncResult> {
-  const result = await syncFiles(graph, folder, scan, changed, {
-    remove_missing: o.removeMissing === true,
-    resolver: (o.resolver as ResolverMode | undefined) ?? null,
-    contradiction: o.contradiction as ContradictionMode | undefined,
-    chunking: o.chunking,
-    force: o.force === true,
-  });
-  return inserted(result);
+  holdLogged = true;
+  let result: SyncResult;
+  try {
+    result = await syncFiles(graph, folder, scan, changed, {
+      remove_missing: o.removeMissing === true,
+      resolver: (o.resolver as ResolverMode | undefined) ?? null,
+      contradiction: o.contradiction as ContradictionMode | undefined,
+      chunking: o.chunking,
+      force: o.force === true,
+    });
+  } finally {
+    holdLogged = false;
+  }
+  const seen = new Map<string, { code: string; message: string; sources: Set<string | null> }>();
+  for (const w of surfaced(result).warnings) {
+    const key = `${w.code}\0${w.message}`;
+    const entry = seen.get(key) ?? { code: w.code, message: w.message, sources: new Set<string | null>() };
+    entry.sources.add(w.source_id ?? null);
+    seen.set(key, entry);
+  }
+  for (const { code, message, sources } of seen.values()) {
+    const files = [...sources].filter((source) => source !== null).length;
+    log(`${code}: ${files > 1 ? `${files} files: ${message}` : message}`);
+  }
+  return result;
 }
 
 /**
@@ -1891,7 +1914,11 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--redact <value>",
       "mask private blocks and secrets in inserted text before it is stored or sent to the LLM: true (default), false, or a JSON list of extra regular expressions",
     )
-    .option("--start-local", "start this project's local HydraDB node when none runs (default $SELFGRAPH_START_LOCAL)")
+    .option(
+      "--start-local",
+      "start this project's local HydraDB node when none runs (default $SELFGRAPH_START_LOCAL, else on)",
+    )
+    .option("--no-start-local", "never start this project's local HydraDB node")
     .addOption(
       new Option("--output <mode>", "auto: text on a terminal, else JSON (default $SELFGRAPH_OUTPUT, else auto)")
         .choices(OUTPUTS)
@@ -2228,7 +2255,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .action(async (o, cmd) => {
       const started = performance.now();
       const settings = settingsOf(cmd);
-      const start = switchSetting(settings.start_local, "start_local");
+      const start = startLocalSetting(settings.start_local);
       const only = cmd.optsWithGlobals().namespace || process.env.SELFGRAPH_NAMESPACE;
       const into = settings.store ? settings : undefined;
       await printResult(cmd, await migrateGraph(o.from, o.to, start, o.toStore, into, only), started);
@@ -2791,7 +2818,8 @@ function errorText(exc: SelfGraphError, command: string, color = false): string 
 }
 
 /**
- * Print a library diagnostic on stderr, with a warning code's hint the first time the code appears.
+ * Print a library diagnostic on stderr, with a warning code's hint the first time the code appears, holding back the
+ * warnings the library logs per file while a sync runs, since the sync prints them once.
  *
  * @return ((message: string) => void): the logger.
  */
@@ -2799,6 +2827,7 @@ function stderrLogger(): (message: string) => void {
   const hinted = new Set<string>();
   return (message) => {
     const code = message.split(": ")[0]!;
+    if (holdLogged && LOGGED_WARNINGS.includes(code)) return;
     const hint = hinted.has(code) || WARNING_HINTS[code] === undefined ? "" : `\nhint: ${WARNING_HINTS[code]}`;
     hinted.add(code);
     process.stderr.write(`selfgraph: ${surfaceHint(message)}${hint}\n`);

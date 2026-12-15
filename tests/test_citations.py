@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 
 import pytest
 from helpers import cli, fresh_graph, mcp_session, run, unique_ns
@@ -117,6 +118,33 @@ def test_concurrent_mcp_retrieves_in_one_session_never_share_a_number():
         assert (report["unknown"], [u["missing"] for u in report["unsupported"]]) == ([], [["runs"]])
 
 
+def test_check_citations_rejects_two_evidence_records_with_one_number_in_either_order():
+    good = {"n": 1, "kind": "passage", "id": "p1", "text": "The fee is 25 dollars."}
+    other = {"n": 1, "kind": "passage", "id": "p2", "text": "Unrelated text about reporting."}
+    for evidence in ([good, other], [other, good], {"evidence": [good, {**good, "n": 2}, other]}):
+        with pytest.raises(ValidationError) as caught:
+            check_citations("The fee is 25 dollars [1].", evidence)
+        assert (str(caught.value), caught.value.field) == (
+            "evidence has more than one record numbered 1; give each record its own number, as a numbered retrieve does",
+            "evidence",
+        )
+
+
+def test_check_citations_reads_a_whole_float_number_as_that_integer():
+    record = {"kind": "passage", "id": "p1", "text": "The fee is 25 dollars."}
+    for n in (1.0, 1e0):
+        assert check_citations("The fee is 25 dollars [1].", [{**record, "n": n}]).ok
+    with pytest.raises(ValidationError) as caught:
+        check_citations("The fee is 25 dollars [1].", [{**record, "n": 1}, {**record, "n": 1.0}])
+    assert str(caught.value) == (
+        "evidence has more than one record numbered 1; give each record its own number, as a numbered retrieve does"
+    )
+    for bad in (1.5, float("nan"), float("inf"), "1", True):
+        with pytest.raises(ValidationError) as caught:
+            check_citations("The fee is 25 dollars [1].", [{**record, "n": bad}])
+        assert str(caught.value).startswith("evidence must be a retrieve result")
+
+
 def test_check_citations_exits_1_when_not_ok_and_an_empty_answer_is_not_ok(capsys, tmp_path):
     from selfgraph.cli import main
 
@@ -208,3 +236,104 @@ def test_check_citations_keeps_abbreviations_inside_cited_sentences():
     assert (split_q.ok, split_q.uncited, split_q.unsupported) == (False, ["Did it operate in the U.S.?"], [])
     uncited = check_citations("Duke Energy Corp. operates in the U.S.", evidence)
     assert (uncited.ok, uncited.uncited) == (False, ["Duke Energy Corp. operates in the U.S."])
+
+
+def test_check_citations_ignores_romance_and_german_function_words_and_elisions():
+    """A French answer that restates its record passes; elided articles and function words are not terms."""
+    evidence = [
+        {
+            "n": 1,
+            "kind": "passage",
+            "id": "p1",
+            "text": "Le plafond est fixé à 32 600 € et la majoration à 100 € par enfant.",
+        }
+    ]
+    assert check_citations("Le plafond de la majoration est de 100 € par enfant [1].", evidence).ok
+    report = check_citations("Le plafond du quotient familial s'élève à 32 600 € [1].", evidence)
+    assert [u.missing for u in report.unsupported] == [["quotient", "familial", "élève"]]
+    english = [{"n": 1, "kind": "passage", "id": "p1", "text": "Cells need oxygen."}]
+    assert [u.missing for u in check_citations("Cells die without oxygen [1].", english).unsupported] == [
+        ["die", "without"]
+    ]
+    assert [u.missing for u in check_citations("Cells need l'2 oxygen [1].", english).unsupported] == [["l", "2"]]
+    two = [{"n": 1, "kind": "passage", "id": "p1", "text": "Cells need 2 oxygen."}]
+    assert [u.missing for u in check_citations("Cells need l'_2 oxygen [1].", two).unsupported] == [["l"]]
+    modifier = [{"n": 1, "kind": "passage", "id": "p1", "text": "L\u02bcenfant dort."}]
+    assert check_citations("L\u02bcenfant dort [1].", modifier).ok
+
+
+def test_check_citations_skips_function_words_but_not_acronyms_and_names():
+    for answer, text, missing in (
+        (
+            "Le plafond est fixé à 32 600 € par enfant pour les familles [1].",
+            "Plafond fixé 32 600 € enfant.",
+            ["familles"],
+        ),
+        ("Für einen Antrag mit einem Formular [1].", "Antrag Formular", []),
+        ("Les familles ont un plafond [1].", "Familles plafond", []),
+        ("À Paris, une famille per ora [1].", "Paris famille ora", []),
+        ("The UN sanctioned Iran [1].", "The EU sanctioned Iran.", ["UN"]),
+        ("UN sanctioned Iran [1].", "The EU sanctioned Iran.", ["UN"]),
+        ("Ed met Al about Y, OS and NAS [1].", "Met.", ["Ed", "Al", "Y", "OS", "NAS"]),
+    ):
+        report = check_citations(answer, [{"n": 1, "kind": "passage", "id": "p1", "text": text}])
+        assert [w for u in report.unsupported for w in u.missing] == missing
+
+
+@pytest.mark.parametrize("hidden", ["\u00ad", "\u2060"], ids=["soft hyphen", "word joiner"])
+def test_a_word_split_by_an_invisible_format_character_is_still_found_and_cited(hidden):
+    text = f"The sur{hidden}charge on high in{hidden}comes is due."
+    g = fresh_graph("cite_format")
+    run(g.insert.text(text, source_id="doc", facts={"entities": [], "relations": []}))
+    assert len(run(g.search("surcharge incomes")).hits) == 1
+    passage = [{"n": 1, "kind": "passage", "id": "p", "text": text}]
+    assert check_citations("The surcharge on high incomes is due [1].", passage).ok
+    plain = [{"n": 1, "kind": "passage", "id": "p", "text": text.replace(hidden, "")}]
+    assert check_citations(f"{text[:-1]} [1].", plain).ok
+    bought = "บริษัทแอคมี\u200bซื้อ\u200bบริษัทโกลเบ็กซ์"
+    thai = [{"n": 1, "kind": "passage", "id": "p", "text": f"{bought}\u200bในปี 2021"}]
+    assert check_citations(f"{bought} [1].", thai).ok
+
+
+def test_check_citations_keeps_a_number_with_a_decimal_or_group_separator_whole():
+    text = "Acme's revenue rose 3.5% to $1.2 billion in 2021, with 1,250 employees. Profit fell -0.4% to 12,000,000."
+    evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": text}]
+    good = (
+        "Acme's revenue rose 3.5% to $1.2 billion in 2021 [1].",
+        "Acme had 1,250 employees [1].",
+        "Profit fell -0.4% to 12,000,000 [1].",
+        "Acme's revenue rose 3.5. [1]",
+        "Acme's revenue rose 3.5.[1] Acme had 1,250 employees [1].",
+    )
+    for answer in good:
+        assert check_citations(answer, evidence).ok, answer
+    wrong = {
+        "Acme's revenue rose 5.3% to $2.1 billion in 2021 [1].": ["5.3", "2.1"],
+        "Acme had 250,1 employees in 2021 [1].": ["250,1"],
+        "Acme had 1,205 employees [1].": ["1,205"],
+        "Acme's revenue rose 35% in 2021 [1].": ["35"],
+        "Acme's revenue rose 3 [1].": ["3"],
+        "Profit fell -4.0% [1].": ["4.0"],
+        "Profit fell 12,000,00 [1].": ["12,000,00"],
+        "Acme's revenue rose 5.3. [1]": ["5.3"],
+    }
+    for answer, missing in wrong.items():
+        report = check_citations(answer, evidence)
+        assert not report.ok and [u.missing for u in report.unsupported] == [missing], answer
+    glued = [{"n": 1, "kind": "passage", "id": "p2", "text": "收入增长3.5%，v3.5"}]
+    assert check_citations("收入增长3.5%[1]", glued).ok
+    assert [u.missing for u in check_citations("收入增长5.3%[1]", glued).unsupported] == [["5.3"]]
+    assert [u.missing for u in check_citations("v5.3 [1]", glued).unsupported] == [["v5", "3"]]
+
+
+def test_check_citations_splits_a_long_run_of_sentence_stops_in_linear_time():
+    evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": "Acme hired 40 engineers."}]
+    for stop in ".!?":
+        start = time.perf_counter()
+        report = check_citations(stop * 20_000 + "Z", evidence)
+        assert time.perf_counter() - start < 2 and not report.ok
+    for unit in ("Dr. a ", "U.S. a "):
+        start = time.perf_counter()
+        report = check_citations(unit * 4_000, evidence)
+        assert time.perf_counter() - start < 2 and not report.ok
+    assert check_citations("Acme hired 40 engineers... [1] Acme hired 40 engineers?! [1]", evidence).ok

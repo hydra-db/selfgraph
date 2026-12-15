@@ -1,8 +1,16 @@
 import { StoreError, ValidationError } from "../errors.js";
-import { pyFloatRepr, pyRepr } from "./py.js";
+import { PY_WORD_CLASS, PY_WS_CLASS, pyFloatRepr, pyRepr } from "./py.js";
 
 const LINE_TERMINATORS = new Set(["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]);
 export const BLANK = "\x00";
+const KEYWORD = `(?:CREATE|INSERT|MERGE|DELETE|SET|REMOVE|DROP|COPY|IMPORT)(?![${PY_WORD_CLASS}])`;
+const EXPECTS_VALUE =
+  `(?:[=<>+\\-/%^(,\\[:]|(?<![${PY_WORD_CLASS}.$])(?:AS|RETURN|WITH|WHERE|AND|OR|XOR|NOT|IN|BY|DISTINCT|UNWIND|YIELD|CASE|WHEN|THEN` +
+  `|ELSE|LIMIT|SKIP|CONTAINS)(?![${PY_WORD_CLASS}]))`;
+const WRITE = new RegExp(
+  `${EXPECTS_VALUE}[${PY_WS_CLASS}]*${KEYWORD}|(?<![${PY_WORD_CLASS}.$])(?<write>${KEYWORD})(?=[${PY_WS_CLASS}${BLANK}]*[${PY_WORD_CLASS}(${BLANK}])`,
+  "giu",
+);
 const MAX_QUERY_BYTES = 65_536;
 const MAX_QUERY_DEPTH = 32;
 export const CYPHER_TIMEOUT = 30;
@@ -83,6 +91,18 @@ export function blankLexicalTokens(query: string): string {
   }
   if (i < n) out.push(query.slice(i));
   return out.join("");
+}
+
+/**
+ * Tell whether a query names a clause that writes, for backends that report no write counters.
+ *
+ * A write keyword counts only where it starts a clause: not where a value is expected, as a variable or alias of that name is, and only when its target follows.
+ *
+ * @param query (string): the raw Cypher statement.
+ * @return (boolean): true when a write clause stands outside strings and comments.
+ */
+export function cypherWrites(query: string): boolean {
+  return [...blankLexicalTokens(query).matchAll(WRITE)].some((m) => m.groups?.write !== undefined);
 }
 
 /**

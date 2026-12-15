@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import re
@@ -5,13 +6,16 @@ import socket
 import stat
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from helpers import run
 
 from selfgraph import runtime
-from selfgraph.errors import StoreError
+from selfgraph.errors import StoreError, pip_command
 from selfgraph.runtime import GraphSettings, build_graph, check_settings, store_kind
 from selfgraph.stores._local import LocalHydraDBStore, ensure_node, node_port, node_token
 from selfgraph.stores.hydradb import HydraDBStore
@@ -55,7 +59,9 @@ def test_no_store_opens_this_projects_local_hydradb_node(project):
     folder = runtime._default_store_path("hydradb")
     assert store_kind(GraphSettings()) == "hydradb" and folder.endswith(".hydradb")
     store = runtime._build_store(check_settings(GraphSettings(store="hydradb")))
-    assert store.start is False
+    assert store.start is True
+    off = runtime._build_store(check_settings(GraphSettings(store="hydradb", start_local="0")))
+    assert isinstance(off, LocalHydraDBStore) and off.start is False
     assert isinstance(store, LocalHydraDBStore) and store.folder == folder
     assert 21000 <= store.port < 30000 and store.port == node_port(folder)
     assert [node_port(f"/home/u/.selfgraph/projects/{name}-0123456789ab.hydradb") for name in ("app", "ünï")] == [
@@ -91,22 +97,23 @@ def _start_command(folder, port):
 def test_readiness_reports_a_missing_local_node_with_the_command_that_starts_it(project):
     folder = runtime._default_store_path("hydradb")
     port = node_port(folder)
-    graph = build_graph(GraphSettings(store="hydradb"))
+    graph = build_graph(GraphSettings(store="hydradb", start_local="0"))
     report = run(graph.readiness())
     assert (report.ready, report.reachable, report.store) == (False, False, "LocalHydraDBStore")
     assert report.error == (
-        f"no HydraDB node is running for this project at bolt://127.0.0.1:{port}; start it with: "
-        f"{_start_command(folder, port)}, or pass the start_local option (or SELFGRAPH_START_LOCAL) to let SelfGraph "
-        "start it with graph-node or docker"
+        f"no HydraDB node is running for this project at bolt://127.0.0.1:{port} and start_local is off; start it "
+        f"with: {_start_command(folder, port)}, or turn on the start_local option (or SELFGRAPH_START_LOCAL) to let "
+        "SelfGraph start it with graph-node or docker"
     )
     with pytest.raises(StoreError) as raised:
         run(graph.initialize())
     assert (raised.value.code, raised.value.field) == ("store_not_started", "store")
     run(graph.close())
-    starting = build_graph(GraphSettings(store="hydradb", start_local="1"))
+    starting = build_graph(GraphSettings(store="hydradb"))
     assert run(starting.readiness()).error == (
         f"no HydraDB node is running for this project at bolt://127.0.0.1:{port}, and neither graph-node nor docker "
-        f"is on PATH to start one; start it with: {_start_command(folder, port)}"
+        "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite file "
+        'instead: pass store="sqlite" (or SELFGRAPH_STORE=sqlite)'
     )
     run(starting.close())
 
@@ -206,6 +213,64 @@ def test_a_failed_docker_run_fails_at_once_with_dockers_error(project):
         assert "Cannot connect to the Docker daemon." in log.read()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fakes are shell scripts")
+def test_an_empty_path_entry_never_runs_a_docker_or_graph_node_from_the_working_folder(project, monkeypatch, capfd):
+    from selfgraph import _install
+    from selfgraph.stores import _local
+
+    calls = project / "calls"
+    for name in ("docker", "graph-node", "uv"):
+        fake = Path.cwd() / name
+        fake.write_text(f'#!/bin/sh\necho "{name} $1" >> {calls}\nexit 1\n')
+        fake.chmod(0o755)
+    monkeypatch.setattr(_local, "_START_SECONDS", 1)
+    folder = runtime._default_store_path("hydradb")
+    port = node_port(folder)
+    node_token(folder)
+    for path in (f"{project}:", f":{project}", f"{project}::{project}", ""):
+        monkeypatch.setenv("PATH", path)
+        with pytest.raises(StoreError) as raised:
+            ensure_node(folder, port, start=True)
+        assert "neither graph-node nor docker is on PATH" in str(raised.value)
+        assert (_install._can_start_node(), pip_command()[0]) == (False, sys.executable)
+        assert [_local.on_path(name) for name in ("docker", "graph-node", "uv")] == [None, None, None]
+    assert not calls.exists() and capfd.readouterr() == ("", "")
+    monkeypatch.setenv("PATH", f"{Path.cwd()}:")
+    assert _local.on_path("docker") == str(Path.cwd() / "docker")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake docker is a shell script")
+def test_docker_pulls_a_missing_image_first_with_a_note_on_stderr_and_a_time_limit(project, monkeypatch, capfd):
+    from selfgraph.stores import _local
+
+    calls = project / "calls"
+    fake = project / "docker"
+    fake.write_text(
+        f'#!/bin/sh\necho "$1" >> {calls}\n[ "$1" = image ] && exit "${{IMAGE_STATUS:-1}}"\n'
+        f'[ "$1" = pull ] && exec {sys.executable} -c "import time; time.sleep(5)"\nexit 0\n'
+    )
+    fake.chmod(0o755)
+    monkeypatch.setattr(_local, "_PULL_SECONDS", 1)
+    folder = runtime._default_store_path("hydradb")
+    port = node_port(folder)
+    node_token(folder)
+    with pytest.raises(StoreError) as raised:
+        ensure_node(folder, port, start=True)
+    assert (raised.value.code, str(raised.value)) == (
+        "store_not_started",
+        f"`docker pull` did not finish within 1 seconds, so the HydraDB node for this project at "
+        f"bolt://127.0.0.1:{port} did not start; check that Docker runs and can reach ghcr.io, then retry",
+    )
+    started = f"selfgraph: starting this project's HydraDB node with docker at bolt://127.0.0.1:{port}\n"
+    out, err = capfd.readouterr()
+    assert out == "" and err == f"{started}selfgraph: pulling HydraDB image (~180 MB), first run only\n"
+    assert calls.read_text().split() == ["image", "pull"]
+    calls.unlink()
+    monkeypatch.setenv("IMAGE_STATUS", "0")
+    assert _local._launch(folder, port, os.path.join(folder, "node.log"))
+    assert calls.read_text().split() == ["image", "run"] and capfd.readouterr() == ("", started)
+
+
 def test_a_missing_node_drops_the_write_leases_a_killed_node_left_and_keeps_its_data(project):
     folder = runtime._default_store_path("hydradb")
     node_token(folder)
@@ -223,3 +288,161 @@ def test_a_missing_node_drops_the_write_leases_a_killed_node_left_and_keeps_its_
     with pytest.raises(StoreError):
         ensure_node(folder, node_port(folder))
     assert (os.path.exists(lease), os.path.exists(data)) == (False, True)
+
+
+def _handshake_server():
+    """A TCP server that answers every Bolt handshake until it is closed.
+
+    @return (socket.socket): the listening server socket.
+    """
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                conn.recv(20)
+                conn.sendall(bytes(4))
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server
+
+
+def _probe_store(project, port):
+    """A start_local store whose node port is the handshake server's.
+
+    @param project (Path): the test's empty PATH folder fixture.
+    @param port (int): the port to point the store at.
+    @return (LocalHydraDBStore): the store.
+    """
+    store = runtime._build_store(check_settings(GraphSettings(store="hydradb", start_local="1")))
+    store.port = port
+    return store
+
+
+def test_a_started_node_is_polled_until_it_accepts_writes(project, monkeypatch):
+    async def healthy(self):
+        return None
+
+    calls = []
+
+    async def probe(self, query, params=None):
+        calls.append(query)
+        if len(calls) == 1:
+            raise StoreError(
+                "could not connect to bolt://127.0.0.1:1: No write service available for pool 0",
+                code="store_unreachable",
+            )
+        if len(calls) == 2:
+            cause = OSError("write rejected")
+            cause.code = "Neo.ClientError.Cluster.NotALeader"
+            raise StoreError("HydraDB query failed: write rejected", code="query_failed") from cause
+
+    monkeypatch.setattr(HydraDBStore, "initialize", healthy)
+    monkeypatch.setattr(HydraDBStore, "_exec", probe)
+    server = _handshake_server()
+    store = _probe_store(project, server.getsockname()[1])
+    run(store.initialize())
+    server.close()
+    assert len(calls) == 3 and all("MERGE" in query and "_SgInit" in query for query in calls)
+    run(store.close())
+
+
+def test_a_started_node_that_never_accepts_writes_fails_with_store_not_started(project, monkeypatch):
+    async def healthy(self):
+        return None
+
+    async def probe(self, query, params=None):
+        raise StoreError(
+            "could not connect to bolt://127.0.0.1:1: No write service available for pool 0",
+            code="store_unreachable",
+        )
+
+    ticks = itertools.chain((0.0, 30.0), itertools.repeat(61.0))
+    monkeypatch.setattr(HydraDBStore, "initialize", healthy)
+    monkeypatch.setattr(HydraDBStore, "_exec", probe)
+    monkeypatch.setattr(
+        "selfgraph.stores._local.time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=time.sleep)
+    )
+    server = _handshake_server()
+    store = _probe_store(project, server.getsockname()[1])
+    with pytest.raises(StoreError) as raised:
+        run(store.initialize())
+    server.close()
+    log = os.path.join(store.folder, "node.log")
+    assert (raised.value.code, raised.value.field) == ("store_not_started", "store")
+    assert str(raised.value) == (
+        f"the HydraDB node for this project at bolt://127.0.0.1:{store.port} did not accept writes within "
+        f"60 seconds; see {log!r}"
+    )
+    run(store.close())
+
+
+def test_a_started_node_fails_at_once_on_a_real_error_or_a_rejected_token(project, monkeypatch):
+    async def healthy(self):
+        return None
+
+    calls = []
+
+    async def failing(self, query, params=None):
+        calls.append(query)
+        raise StoreError("HydraDB query failed: syntax error", code="query_failed")
+
+    monkeypatch.setattr(HydraDBStore, "initialize", healthy)
+    monkeypatch.setattr(HydraDBStore, "_exec", failing)
+    server = _handshake_server()
+    store = _probe_store(project, server.getsockname()[1])
+    with pytest.raises(StoreError) as raised:
+        run(store.initialize())
+    assert (raised.value.code, len(calls)) == ("query_failed", 1)
+    run(store.close())
+
+    async def rejected(self):
+        raise StoreError("authentication failed", code="store_auth_failed")
+
+    monkeypatch.setattr(HydraDBStore, "initialize", rejected)
+    calls.clear()
+    store = _probe_store(project, server.getsockname()[1])
+    with pytest.raises(StoreError) as raised:
+        run(store.initialize())
+    server.close()
+    assert (raised.value.code, raised.value.field, len(calls)) == ("store_not_started", "store", 0)
+    assert "rejected this project's token" in str(raised.value)
+    run(store.close())
+
+
+def test_a_slow_launch_does_not_eat_the_listen_or_write_budget(project, monkeypatch):
+    async def healthy(self):
+        return None
+
+    launched = [False]
+    calls = []
+
+    def launch(folder, port, log):
+        time.sleep(0.6)
+        launched[0] = True
+        return True
+
+    async def probe(self, query, params=None):
+        calls.append(query)
+        if len(calls) == 1:
+            raise StoreError(
+                "could not connect to bolt://127.0.0.1:1: No write service available for pool 0",
+                code="store_unreachable",
+            )
+
+    monkeypatch.setattr("selfgraph.stores._local._START_SECONDS", 0.5)
+    monkeypatch.setattr("selfgraph.stores._local._POLL_SECONDS", 0.02)
+    monkeypatch.setattr("selfgraph.stores._local._listening", lambda port: launched[0])
+    monkeypatch.setattr("selfgraph.stores._local._launch", launch)
+    monkeypatch.setattr(HydraDBStore, "initialize", healthy)
+    monkeypatch.setattr(HydraDBStore, "_exec", probe)
+    store = runtime._build_store(check_settings(GraphSettings(store="hydradb", start_local="1")))
+    try:
+        run(store.initialize())
+    finally:
+        run(store.close())
+    assert len(calls) == 2 and all("MERGE" in query and "_SgInit" in query for query in calls)

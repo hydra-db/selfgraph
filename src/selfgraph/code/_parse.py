@@ -32,8 +32,9 @@ _NAME = re.compile(r"(?a)^[$@]?[A-Za-z_][A-Za-z0-9_$]*$")
 _PATH = re.compile(r"(?a)^[$@]?[A-Za-z_][A-Za-z0-9_$]*(?:(?:\.|->|::|\?\.)[A-Za-z_$#][A-Za-z0-9_$]*)*$")
 _BASES = ("reference.class", "reference.implementation", "reference.interface")
 _HTTP = DATA["http"]
-_PARAM = re.compile(r"(?a):(\w+)|<(?:\w+:)?(\w+)>")
+_PARAM = re.compile(r"(?a):(\w+)|<(?:\w+:)?(\w+)>|\{(\w+):[^/]+\}")
 _VERB_PATH = re.compile(r"([A-Z]+) +(/.*)", re.S)
+_CHAIN_VERBS = ("get", "post", "put", "patch", "delete")
 _ORIGIN = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?#]*")
 _UNTIL_QUERY = re.compile(r"[^?#]*")
 _DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)(?![A-Za-z0-9_])")
@@ -598,9 +599,10 @@ def _literal(raw: str) -> str | None:
 
 
 def _methods(raw: str) -> list[str] | None:
-    """Read the HTTP methods a route lists, as string literals or RequestMethod names, in a bracketed list or alone.
+    """Read the HTTP methods a route lists, as string literals or method constants, in a bracketed list or alone.
 
-    @param raw (str): the methods argument as written, such as '["GET", "POST"]' or "RequestMethod.PUT".
+    @param raw (str): the methods argument as written, such as '["GET", "POST"]', "RequestMethod.PUT", or
+        "http.MethodPut".
     @return (list[str] | None): the methods in upper case, or None when one of them is not a literal method.
     """
     inner = raw.strip()
@@ -609,8 +611,8 @@ def _methods(raw: str) -> list[str] | None:
     out: list[str] = []
     for item in (part.strip() for part in inner.split(",")):
         value = _literal(item) if item else ""
-        if value is None and item.startswith("RequestMethod."):
-            value = item[len("RequestMethod.") :]
+        if value is None:
+            value = next((item[len(name) :] for name in _HTTP["constants"] if item.startswith(name)), None)
         if value is None or (value and value.upper() not in _HTTP["methods"]):
             return None
         if value and value.upper() not in out:
@@ -619,13 +621,14 @@ def _methods(raw: str) -> list[str] | None:
 
 
 def _template(path: str) -> str:
-    """Write a route path's parameters as "{name}": ":name" and "<name>" or "<converter:name>" segments.
+    """Write a route path's parameters, ":name", "<name>", "<converter:name>", and "{name:pattern}", as "{name}".
 
     @param path (str): the route path.
     @return (str): the path template.
     """
     return "/".join(
-        "{" + (found[1] or found[2]) + "}" if (found := _PARAM.fullmatch(seg)) else seg for seg in path.split("/")
+        "{" + (found[1] or found[2] or found[3]) + "}" if (found := _PARAM.fullmatch(seg)) else seg
+        for seg in path.split("/")
     )
 
 
@@ -694,6 +697,33 @@ def _mounted(
     return None if spread else ""
 
 
+def _mapped(text: _Text, caps: dict[str, Any], name: str) -> list[str | None]:
+    """Read the paths of a route or of the class that holds it: the string literal captured under a name, or each
+    literal of a Java array once, [""] when its Java mapping sets no path, or [None] when a path is not a literal.
+
+    @param text (_Text): the file text.
+    @param caps (dict[str, Any]): the captures of the route or class.
+    @param name (str): the capture of the literal path, "route.path" or "route.prefix".
+    @return (list[str | None]): the paths, [""] for no path or an empty array, or [None] when one is not a literal.
+    """
+    comments = ("line_comment", "block_comment")
+    node = caps.get(name)
+    if node is not None and node.type == "element_value_array_initializer":
+        items = [_literal(text.node(c)) for c in node.named_children if c.type not in comments]
+        return [None] if None in items else list(dict.fromkeys(items)) or [""]
+    if node is not None:
+        return [_literal(text.node(node))]
+    for child in caps["route.mapping"].named_children if "route.mapping" in caps else []:
+        if child.type in comments:
+            continue
+        if child.type == "element_value_pair":
+            if text.node(child.child_by_field_name("key")) in ("value", "path"):
+                return [None]
+            continue
+        return _mapped(text, {"route.path": child}, "route.path")
+    return [""]
+
+
 def _routes(
     language: str,
     found: dict[int, dict[str, Any]],
@@ -702,6 +732,7 @@ def _routes(
     decls: dict[tuple[int, int], int],
     receivers: set[str],
     mounted: Callable[[Any], str | None],
+    uses: dict[str, list[tuple[str, str | None]]],
 ) -> list[Route]:
     """Turn the route captures of a file into routes, one per method, skipping any whose path or methods are not
     literal or whose receiver is not a known app or router.
@@ -713,6 +744,7 @@ def _routes(
     @param decls (dict[tuple[int, int], int]): the declarations, by span.
     @param receivers (set[str]): the names the file binds to an app or router.
     @param mounted (Callable[[Any], str | None]): reads the prefix of the router a route is registered on.
+    @param uses (dict[str, list[tuple[str, str | None]]]): what each Express router is mounted on, and at which prefix.
     @return (list[Route]): the routes, in document order.
     """
     out: list[Route] = []
@@ -723,32 +755,173 @@ def _routes(
             continue
         if "route.named" not in caps and receiver is not None and text.node(receiver) not in receivers:
             continue
-        path = _literal(text.node(caps["route.path"])) if "route.path" in caps else ""
+        paths = _mapped(text, caps, "route.path")
         verb = _HTTP["verbs"][text.node(caps["route.verb"])]
-        methods = _methods(text.node(caps["route.methods"])) if "route.methods" in caps else [verb]
-        explicit = _VERB_PATH.fullmatch(path or "")
-        if explicit and explicit[1] in _HTTP["methods"] and verb == "ANY":
-            methods, path = [explicit[1]], explicit[2]
+        listed = _methods(text.node(caps["route.methods"])) if "route.methods" in caps else [verb]
         held = [o for o in owners if o["route.owner"].start_byte <= handler.start_byte < o["route.owner"].end_byte]
-        prefix: str | None = mounted(caps["route.router"]) if "route.router" in caps else ""
+        prefixes: list[str | None] = [mounted(caps["route.router"]) if "route.router" in caps else ""]
         if held:
-            prefix = _literal(text.node(held[-1]["route.prefix"])) if "route.prefix" in held[-1] else None
-        if held or prefix != "":
-            if prefix is None or path is None:
-                continue
-            path = prefix.rstrip("/") + "/" + path.lstrip("/") if path else prefix
-        if path is None or methods is None:
-            continue
-        if language in _HTTP["slash"] and not path.startswith("/"):
-            path = "/" + path
-        if not path.startswith("/"):
-            continue
+            prefixes = _mapped(text, held[-1], "route.prefix")
         span = text.span(handler)
         target = text.node(handler)
         handled = "" if (span.start, span.end) in decls or not _PATH.match(target) else target
         line, quote = _line(text, caps["route.verb"])
-        out.extend(Route(method, _template(path), handled, span.start, line, quote) for method in methods)
+        seen: set[tuple[str, str]] = set()
+        for prefix in prefixes:
+            for path in paths:
+                methods = listed
+                explicit = _VERB_PATH.fullmatch(path or "")
+                if explicit and explicit[1] in _HTTP["methods"] and verb == "ANY":
+                    methods, path = [explicit[1]], explicit[2]
+                if held or prefix != "":
+                    if prefix is None or path is None:
+                        continue
+                    path = prefix.rstrip("/") + "/" + path.lstrip("/") if path else prefix
+                if path is None or methods is None:
+                    continue
+                if language in _HTTP["slash"] and not path.startswith("/"):
+                    path = "/" + path
+                if not path.startswith("/"):
+                    continue
+                if held or ("route.named" not in caps and receiver is None):
+                    full_paths = [path]
+                else:
+                    full_paths = _served(text.node(caps.get("route.named", receiver)), path, uses, receivers)
+                for full in full_paths:
+                    for method in methods:
+                        if (method, _template(full)) not in seen:
+                            seen.add((method, _template(full)))
+                            out.append(Route(method, _template(full), handled, span.start, line, quote))
     return out
+
+
+def _served(name: str, path: str, uses: dict[str, list[tuple[str, str | None]]], receivers: set[str]) -> list[str]:
+    """Find the paths a route on an app or router is served at, through every chain of mounts in its file.
+
+    @param name (str): the app or router the route is registered on.
+    @param path (str): the route path, starting with "/".
+    @param uses (dict[str, list[tuple[str, str | None]]]): what each Express router is mounted on, and at which prefix.
+    @param receivers (set[str]): the names the file binds to an app or router.
+    @return (list[str]): the paths, without repeats; empty when every chain has a prefix that is not literal.
+    """
+    out: list[str] = []
+    pending = [(name, path, frozenset({name}))]
+    while pending:
+        current, served, seen = pending.pop(0)
+        parents = [
+            (parent, prefix)
+            for parent, prefix in uses.get(current, [])
+            if parent not in seen and (parent in receivers or parent in ("app", "router"))
+        ]
+        if not parents and served not in out:
+            out.append(served)
+        for parent, prefix in parents:
+            if prefix is not None:
+                pending.append((parent, _prefixed(prefix, served), seen | {parent}))
+    return out
+
+
+def _path_like(node: Any) -> bool:
+    """Tell whether an expression can only be a path, so Express could not read it as middleware.
+
+    A string, a template, a regular expression, or a sum such as `base + "/v1"` is one. A choice, as in
+    `flag ? "/a" : "/b"` or `BASE || "/api"`, is one when a side it can give is, so `auth || noop` is not.
+
+    @param node (Any): the expression.
+    @return (bool): True when the expression is a path.
+    """
+    if node.type == "binary_expression":
+        operator = node.child_by_field_name("operator")
+        if operator is None or operator.type not in ("&&", "||", "??"):
+            return True
+        sides = [node.child_by_field_name("left"), node.child_by_field_name("right")]
+    elif node.type == "ternary_expression":
+        sides = [node.child_by_field_name("consequence"), node.child_by_field_name("alternative")]
+    elif node.type == "parenthesized_expression":
+        sides = node.named_children
+    else:
+        return node.type in ("string", "template_string", "regex")
+    return any(side is not None and _path_like(side) for side in sides)
+
+
+def _mount_prefixes(args: list[Any], text: _Text) -> list[str | None]:
+    """Read the prefixes a use call mounts its last argument at, the way Express reads its first argument.
+
+    A first argument that can only be a path, or a list that starts with one, is read as the path, and only a plain
+    string or template literal gives a prefix. Anything else first, such as a name, a call, `new`, or `await`, is
+    middleware, and the router is mounted at the root.
+
+    @param args (list[Any]): the call's arguments, with the mounted router last.
+    @param text (_Text): the file text.
+    @return (list[str | None]): "" for the root, each literal path, and None for a path that is not literal.
+    """
+    first = head = args[0]
+    while head.type == "array" and (items := [c for c in head.named_children if c.type != "comment"]):
+        head = items[0]
+    if len(args) == 1 or not _path_like(head):
+        return [""]
+    items = [c for c in first.named_children if c.type != "comment"] if first.type == "array" else [first]
+    return [_literal(text.node(c)) if c.type in ("string", "template_string") else None for c in items]
+
+
+def _add_use(uses: dict[str, list[tuple[str, str | None]]], receiver: str, use: Any, text: _Text) -> None:
+    """Record what a use call mounts: its last argument, when that is a name, on the receiver at each prefix it reads.
+
+    @param uses (dict[str, list[tuple[str, str | None]]]): what each Express router is mounted on, and at which prefix.
+    @param receiver (str): the app or router the use call is on.
+    @param use (Any): the call's arguments.
+    @param text (_Text): the file text.
+    """
+    args = [c for c in use.named_children if c.type != "comment"]
+    if args and args[-1].type == "identifier":
+        for prefix in _mount_prefixes(args, text):
+            uses.setdefault(text.node(args[-1]), []).append((receiver, prefix))
+
+
+def _prefixed(base: str, path: str) -> str:
+    """Join the prefix a router is mounted at to a route path, as Express serves them.
+
+    @param base (str): the mount prefix, "" for a router mounted at the root.
+    @param path (str): the route path, starting with "/".
+    @return (str): the path the router serves the route at.
+    """
+    if not base:
+        return path
+    return ("" if base == "/" else base if base.startswith("/") else "/" + base).rstrip("/") + path
+
+
+def _chained(call: Any) -> list[tuple[Any, Any]]:
+    """Find the verb calls chained onto a call, such as the get and post in app.route(path).get(h).post(h).
+
+    @param call (Any): the call the chain starts from.
+    @return (list[tuple[Any, Any]]): each verb name and the last argument of its call, in order.
+    """
+    out: list[tuple[Any, Any]] = []
+    node = call
+    while node.parent is not None and node.parent.type == "member_expression":
+        member = node.parent
+        if not _same(member.child_by_field_name("object"), node):
+            break
+        verb_call = member.parent
+        if verb_call is None or verb_call.type != "call_expression":
+            break
+        if not _same(verb_call.child_by_field_name("function"), member):
+            break
+        args = [c for c in verb_call.child_by_field_name("arguments").named_children if c.type != "comment"]
+        if args:
+            out.append((member.child_by_field_name("property"), args[-1]))
+        node = verb_call
+    return out
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Tell whether two syntax nodes cover the same text with the same type.
+
+    @param a (Any): a syntax node, or None.
+    @param b (Any): a syntax node.
+    @return (bool): true when both are present and match.
+    """
+    return a is not None and a.type == b.type and a.start_byte == b.start_byte and a.end_byte == b.end_byte
 
 
 def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
@@ -906,6 +1079,7 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
     apps: list[tuple[str, str]] = []
     mounts: dict[int, tuple[str, Any]] = {}
     classes: set[tuple[int, int]] = set()
+    uses: dict[str, list[tuple[str, str | None]]] = {}
     for _, caps in tree_sitter.QueryCursor(query).matches(root):
 
         def one(name: str, caps: dict[str, list[Any]] = caps) -> Any:
@@ -936,6 +1110,25 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         if mount is not None:
             keyword = _HTTP["prefixes"][text.node(one("route.factory"))]
             mounts[text.span(mount).start] = (keyword, one("route.arguments"))
+            continue
+        chain = one("route.chain")
+        if chain is not None:
+            chained_on = one("route.receiver")
+            for verb, handler in _chained(chain):
+                if text.node(verb) in _CHAIN_VERBS:
+                    entry = {
+                        "route.receiver": chained_on,
+                        "route.path": one("route.path"),
+                        "route.verb": verb,
+                        "route.handler": handler,
+                    }
+                    if text.node(chained_on) in ("app", "router"):
+                        entry["route.named"] = chained_on
+                    routes.setdefault(verb.start_byte, {}).update(entry)
+            continue
+        use = one("mount.args")
+        if use is not None:
+            _add_use(uses, text.node(one("mount.receiver")), use, text)
             continue
         anchor = one("route.owner") or one("route.verb")
         if anchor is not None:
@@ -1063,7 +1256,7 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
     }
     receivers = {name for name, factory in apps if factory in express}
     mounted = partial(_mounted, mounts=mounts, bindings=out, scopes=scopes, classes=classes, text=text)
-    model.routes = _routes(language, routes, [owners[k] for k in sorted(owners)], text, decls, receivers, mounted)
+    model.routes = _routes(language, routes, [owners[k] for k in sorted(owners)], text, decls, receivers, mounted, uses)
     model.requests = _requests(requests, text)
     model.bindings = sorted([*model.bindings, *out], key=lambda b: (b.span.start, b.span.end, b.kind, b.name, b.value))
 

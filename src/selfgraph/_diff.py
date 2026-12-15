@@ -105,6 +105,9 @@ def _relation(
 async def _relations(runner: Any, ns: str, within: Callable[[datetime | None], bool], result: GraphDiff) -> None:
     """Add the entity and relation changes in the window, the versions a relation tombstone keeps included.
 
+    A tombstone whose target is still stored and was first written before it belongs to a delete that was cut off, so
+    the diff leaves it out until the delete is retried.
+
     @param runner (Any): the graph runner.
     @param ns (str): the namespace.
     @param within (Callable[[datetime | None], bool]): whether a known time falls in the window.
@@ -112,16 +115,22 @@ async def _relations(runner: Any, ns: str, within: Callable[[datetime | None], b
     @return (None): nothing.
     """
     retired: dict[tuple[str, datetime], Relation] = {}
+    written: dict[str, datetime] = {}
     async for page in _nodes(runner, ns, L_ENTITY):
         for row in page:
             entity = decode_entity(row)
+            written[entity.id] = aware(entity.created_at)
             if within(entity.created_at):
                 result.entities_created.append(entity)
         for row in await _ops._edges_into(runner, ns, L_ENTITY, L_ENTITY, "from_in", [row["id"] for row in page]):
-            _relation(_ops._relation_of(row), within, result, retired)
+            relation = _ops._relation_of(row)
+            written[relation.id] = min(written.get(relation.id, aware(relation.created_at)), aware(relation.created_at))
+            _relation(relation, within, result, retired)
     async for page in _nodes(runner, ns, L_TOMBSTONE):
         for row in page:
             tombstone = decode_tombstone(row)
+            if tombstone.id in written and aware(tombstone.deleted_at) >= written[tombstone.id]:
+                continue
             if within(tombstone.deleted_at):
                 target = result.entities_deleted if tombstone.kind == "entity" else result.relations_deleted
                 target.append(tombstone)

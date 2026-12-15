@@ -518,6 +518,7 @@ export function assembleExtraction(
   };
 
   const promoted: RawPreference[] = [];
+  const promotedEnds: Array<[string, string]> = [];
   for (const rel of tagged(rawRelations)) {
     const fromId = resolve(rel.from_name, endpointTypes(rel.type, "from"));
     const toId = resolve(rel.to_name, endpointTypes(rel.type, "to"));
@@ -536,6 +537,7 @@ export function assembleExtraction(
               value_name: rel.to_name,
               evidence: rel.evidence ?? null,
             });
+            promotedEnds.push([fromId, toId]);
           } else {
             addRelation(fromId, rel.type, toId, rel.properties, lenientTime(rel.event_time), rel.evidence);
           }
@@ -557,8 +559,10 @@ export function assembleExtraction(
   for (const pref of tagged([...rawPreferences, ...promoted])) {
     index++;
     const mark = journal.length;
-    const subjectId = resolve(pref.subject_name);
-    const valueId = resolve(pref.value_name);
+    const isPromoted = index >= rawPreferences.length;
+    const [subjectId, valueId]: [string | null, string | null] = isPromoted
+      ? promotedEnds[index - rawPreferences.length]!
+      : [resolve(pref.subject_name), resolve(pref.value_name)];
     if (!(subjectId && valueId)) {
       rollback(mark);
       hold([
@@ -568,7 +572,7 @@ export function assembleExtraction(
       continue;
     }
     const triple = JSON.stringify([subjectId, pref.stance, valueId]);
-    if (index >= rawPreferences.length && stated.has(triple)) continue;
+    if (isPromoted && stated.has(triple)) continue;
     let pid = "";
     const valid = admitted(warnings, "preference", () => {
       validateStrength(pref.strength);

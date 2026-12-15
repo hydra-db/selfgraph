@@ -10,9 +10,9 @@ library.
 | TypeScript | the `@modelcontextprotocol/sdk` peer package |
 
 The default store is a [local HydraDB node per project](backends.md#the-local-hydradb-node).
-`selfgraph install` writes `SELFGRAPH_START_LOCAL=1` into the entry's `env` for it, so the server starts the node
-on the first tool call with HydraDB's `graph-node` or Docker from `PATH`. An entry you write by hand needs the same
-(or `--start-local` before `mcp`); without it the first tool call fails with
+The server starts the node on the first tool call with HydraDB's `graph-node` or Docker from `PATH`. The first Docker start pulls the HydraDB
+image (about 180 MB) and prints a note on stderr; the pull stops with `store_not_started` after 10 minutes. With `SELFGRAPH_START_LOCAL=0` (or `--no-start-local`
+before `mcp`) the first tool call fails with
 [`store_not_started`](errors.md#store_not_started) until you start the node with the command `check_readiness`
 reports. For a store that needs nothing running, use embedded SQLite with `selfgraph --store sqlite install`
 (on Node 22.13 or later for TypeScript).
@@ -91,6 +91,10 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
   `hydradb` with no URI), install also writes `SELFGRAPH_START_LOCAL=1` into its
   `env`, unless the entry already sets `SELFGRAPH_START_LOCAL`, so a value such
   as `0` you wrote is kept. Moving the entry to another store drops it again.
+  When you name no store and neither `graph-node` nor `docker` is on `PATH`,
+  install writes `SELFGRAPH_STORE=sqlite` instead and prints one note that says
+  so. To move to the node later, install Docker, then run
+  `selfgraph migrate --start-local` and `selfgraph install --store hydradb`.
 - A credential (`--auth`, `--llm-api-key`, or a URI with a user or password) is
   never written to a project file, since those are often committed. Pass
   `--global` to write it to your user config instead.
@@ -215,15 +219,14 @@ The `env` block also keeps secrets out of `args`.
 shell points at. Each project gets its own node, folder, and token, named from
 the server's working directory as [Backends](backends.md#from-settings)
 describes, so agents in separate projects never share a graph.
-`check_readiness` reports a missing node with the command that starts it; with
-`"SELFGRAPH_START_LOCAL": "1"` in `env` (or `--start-local`) the first tool call
-starts it with `graph-node` or Docker. An old default SQLite graph keeps opening, and an old Kuzu one needs
+The first tool call starts a missing node with `graph-node` or Docker; with
+`"SELFGRAPH_START_LOCAL": "0"` in `env`, `check_readiness` reports the command that starts it instead. An old default SQLite graph keeps opening, and an old Kuzu one needs
 [switching](backends.md#switching-from-kuzu-or-sqlite).
 
 **Startup.** The server [validates every setting](cli.md#validation) before it
 serves, as the CLI does. The backend need not be reachable until the first tool
-runs. A SQLite or Kuzu file needs nothing running, and with `start_local` the local
-HydraDB node starts on the first tool call.
+runs. A SQLite or Kuzu file needs nothing running, and the local
+HydraDB node starts on the first tool call unless `start_local` is off.
 
 The server reports the installed SelfGraph version in its server info. The Python
 server logs only warnings and errors from the MCP SDK on stderr. `build_server()` leaves

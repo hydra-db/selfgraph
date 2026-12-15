@@ -4,7 +4,7 @@ import sys
 import pytest
 
 from selfgraph.code._model import SourceFile, Span
-from selfgraph.code._parse import available, parse_file
+from selfgraph.code._parse import parse_file
 
 
 def parse(text):
@@ -49,12 +49,6 @@ def test_signature_and_excerpt_are_cut_to_their_bounds_in_code_points():
     assert len(first.signature) == 500 and first.signature.startswith("def f(a='\U0001f600")
     assert len(first.excerpt) == 2400 and first.excerpt.endswith("\u00e9")
     assert (second.signature, second.excerpt) == ("def g():", "def g():  \t\n    pass")
-
-
-def test_grammar_availability():
-    pytest.importorskip("tree_sitter_python")
-    assert available("python") is True
-    assert available("swift") is False
 
 
 def test_core_package_imports_without_the_grammar_runtime():

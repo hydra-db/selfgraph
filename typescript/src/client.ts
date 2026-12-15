@@ -14,6 +14,7 @@ import {
   checkCypherLimits,
   checkRunLimits,
   cypherRowsError,
+  cypherWrites,
 } from "./internal/cypherGuard.js";
 import { EmbeddingCache } from "./internal/embeddingCache.js";
 import { isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
@@ -463,7 +464,7 @@ export class SelfGraph {
   }
 
   /**
-   * Run one raw Cypher statement subject to size, nesting, time, and row limits, without restricting writes or namespaces; a query that runs past timeout or returns more than max_rows rows throws StoreError with code cypher_run_limit.
+   * Run one raw Cypher statement subject to size, nesting, time, and row limits, without restricting writes or namespaces; a query that runs past timeout or returns more than max_rows rows throws StoreError with code cypher_run_limit. A query that writes stores a new write token for this graph's namespace, so other graphs on the store drop what they cached.
    *
    * @param query (string): the Cypher statement.
    * @param params (Record<string, JsonValue> | null): the query parameters.
@@ -484,10 +485,15 @@ export class SelfGraph {
     const max_rows = options.max_rows ?? this.cypherLimits[1];
     checkRunLimits(timeout, max_rows);
     let result: CypherResult;
+    let writes = cypherWrites(query);
     try {
       result = await this.graph.read((store) => store.runCypher(query, params, { timeout, max_rows }));
+      writes ||= Object.keys(result.counters).length > 0;
     } finally {
       this.graph.seedIndex.clear();
+      this.graph.answerIndex.clear();
+      this.graph.schedule.clear();
+      if (writes) await this.graph.write(async () => undefined);
     }
     if (result.rows.length > max_rows) throw cypherRowsError(max_rows);
     return result;
@@ -574,7 +580,15 @@ export class SelfGraph {
     if (depth < 1) throw new ValidationError(`depth must be >= 1, got ${depth}`, { field: "depth" });
     const asOf = ops.parseAsOf(options.as_of, options.known_at);
     const report = await this.graph.read(async (store, ns) =>
-      checkAnswerable(this.graph, store, ns, question, terms, await ops.readAt(store, ns, asOf), depth),
+      checkAnswerable(
+        this.graph,
+        store,
+        ns,
+        question,
+        terms,
+        await ops.readAtHeld(store, ns, asOf, this.graph.heldSchedule()),
+        depth,
+      ),
     );
     if (report.missing.length && this.graph.tiers.seeds === "embeddings") report.note = LEXICAL_NOTE;
     return report;
@@ -692,7 +706,7 @@ export class SelfGraph {
     return this.graph.read(async (store, ns) =>
       suggestFromGraph(
         await scanEntities(store, ns),
-        await scanRelations(store, ns, await ops.readAt(store, ns)),
+        await scanRelations(store, ns, await ops.readAtHeld(store, ns, null, this.graph.heldSchedule())),
         this.schema,
         extend,
         minCount,

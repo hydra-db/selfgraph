@@ -33,9 +33,24 @@ uv tool install "selfgraph[mcp]"   # or: pipx install "selfgraph[mcp]"
 selfgraph install                  # or name agents: selfgraph install claude cursor codex
 ```
 
-The graph lives in a local HydraDB node per project; set `SELFGRAPH_START_LOCAL=1` and SelfGraph starts it with HydraDB's `graph-node` or Docker. Upgrading from a release that stored it in SQLite or Kuzu? Run `selfgraph migrate` once ([switching from Kuzu or SQLite](https://github.com/hydra-db/selfgraph/blob/main/docs/backends.md#switching-from-kuzu-or-sqlite)).
+The graph lives in a local HydraDB node per project, which SelfGraph starts with HydraDB's `graph-node` or Docker (without either, install picks embedded SQLite). Upgrading from 0.3? See [Upgrading from 0.3](#upgrading-from-03).
 
 When it ends with `Restart or reload the agent to pick up the change.`, restart the agent. Install adds the MCP server and a short block that tells the agent when to recall and what to save. See [MCP quick setup](https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md#quick-setup).
+
+## Upgrading from 0.3
+
+SelfGraph 0.3 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`. Now each project has its own HydraDB node, and a project refuses to open with `store_migration_required` until you copy the graph into it. In each project where your agent uses SelfGraph, run:
+
+```bash
+uv tool install "selfgraph[mcp,kuzu]" --force   # or: pipx install --force "selfgraph[mcp,kuzu]"
+cd path/to/your/project
+selfgraph migrate                               # copy the 0.3 graph into this project's node
+selfgraph install claude                        # name the agents you set up before
+```
+
+Then restart the agent. In a virtual environment, use `pip install -U "selfgraph[mcp,kuzu]"` for the first line. The `kuzu` extra is needed only to read the old file. `selfgraph install` again is needed because the agent's MCP entry from 0.3 does not start this release's node.
+
+`selfgraph migrate` copies all of `~/.selfgraph/default.kuzu`, every namespace, into the project where you run it. Each project you migrate gets its own copy. To start a project empty instead, run `selfgraph --store hydradb init` there once. Keep `~/.selfgraph/default.kuzu` until every project is migrated. [Switching from Kuzu or SQLite](https://github.com/hydra-db/selfgraph/blob/main/docs/backends.md#switching-from-kuzu-or-sqlite) has the details.
 
 ## Why SelfGraph
 

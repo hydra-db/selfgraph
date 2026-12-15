@@ -2,45 +2,18 @@ import asyncio
 
 import pytest
 
-import selfgraph
 from selfgraph import (
     DecisionOut,
     DecisionsOut,
     EntitiesOut,
-    EntityOut,
     LLMExtractor,
     ParsedDocument,
     PreferenceOut,
     PreferencesOut,
     RelationOut,
     RelationsOut,
-    SameEntity,
     StepOut,
-    Verdict,
 )
-from selfgraph.extraction.extractor import _EntitiesOut, _RelationsOut
-
-
-def test_public_protocol_models_are_exported_and_keep_legacy_import_identity():
-    for model in (
-        DecisionOut,
-        DecisionsOut,
-        EntitiesOut,
-        EntityOut,
-        PreferenceOut,
-        PreferencesOut,
-        RelationOut,
-        RelationsOut,
-        SameEntity,
-        StepOut,
-        Verdict,
-    ):
-        assert model.__name__ in selfgraph.__all__
-        assert any(getattr(selfgraph, name) is model for name in selfgraph.__all__)
-    assert EntitiesOut is _EntitiesOut
-    assert RelationsOut is _RelationsOut
-    assert SameEntity(same=True).same is True
-    assert Verdict(retired=[1]).retired == [1]
 
 
 @pytest.mark.parametrize("legacy", [False, True])

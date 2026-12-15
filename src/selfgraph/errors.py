@@ -3,8 +3,10 @@ from __future__ import annotations
 import errno
 import functools
 import json
+import os
 import re
 import socket
+import sys
 import unicodedata
 from pathlib import Path
 from typing import Any, Literal
@@ -259,14 +261,16 @@ HINTS: dict[ErrorCode, str] = {
     ),
     "store_migration_required": (
         "An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now HydraDB. Run "
-        "`selfgraph migrate` to copy the graph into HydraDB with its history, or set the store to `kuzu` to keep "
-        "using that file. Do not delete the Kuzu file."
+        "the commands in the message in order: install the `kuzu` package if the message names it, run `selfgraph "
+        "migrate` to copy the graph into HydraDB with its history, then run `selfgraph install` again for each agent "
+        "so its MCP entry runs this release. Or set the store to `kuzu` to keep using that file. Do not delete the "
+        "Kuzu file."
     ),
     "store_not_started": (
         "No HydraDB node is running for this project, or another project's node holds its port. Stop the node the "
-        "message names, if any, then run the start command in the message, or set `start_local` (`--start-local`, "
-        "`SELFGRAPH_START_LOCAL=1`) so SelfGraph starts the node with HydraDB's `graph-node` or Docker from PATH, "
-        "then reconnect. Do not switch the store to `sqlite` unless the user asks."
+        "message names, if any. Then install Docker or HydraDB's `graph-node` on PATH so SelfGraph starts the node "
+        "(`start_local` is on unless `--no-start-local` or `SELFGRAPH_START_LOCAL=0` turns it off), or run the start "
+        "command in the message, then reconnect. Do not switch the store to `sqlite` unless the user asks."
     ),
     "store_auth_failed": (
         "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, "
@@ -391,6 +395,10 @@ WARNING_HINTS: dict[str, str] = {
     "placeholder_created": (
         "With `placeholders`, a reference named an entity the graph did not hold, so a placeholder was stored under "
         "that id. Insert or create the entity with that id to fill it in."
+    ),
+    "duplicate_name": (
+        "An entity was renamed to a name another entity of the same type already has, so a lookup by that name "
+        "finds both. Merge them with `entities.merge` if they are one entity, or give one of them another name."
     ),
     "rows_folded": (
         "Differing entity or relation rows in one insert share an id, so they were stored as one and later "
@@ -639,6 +647,71 @@ OTHER_ENGINE_HINT = 'pass store="neo4j" (or store="memgraph")'
 DECAY_HINT = "run maintenance.decay(dry_run=False) first"
 RETYPE_HINT = "use entities.retype to change its type"
 KEY_SOURCES = "api_key in the llm config (or SELFGRAPH_LLM_API_KEY)"
+
+
+def on_path(name: str) -> str | None:
+    """Find an executable in the non-empty PATH entries only.
+
+    shutil.which reads an empty entry, such as a trailing colon, as the working folder, so a cloned repo's own
+    `./docker` would run; this lookup skips those entries, as the TypeScript SDK does.
+
+    @param name (str): the command, such as docker.
+    @return (str | None): the path of the first executable file with that name, or None when no entry holds one.
+    """
+    suffixes = os.environ.get("PATHEXT", ".EXE").split(";") if sys.platform == "win32" else [""]
+    for folder in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        for suffix in suffixes if folder else ():
+            path = os.path.join(folder, name + suffix)
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+    return None
+
+
+def pip_command() -> list[str]:
+    """The command that installs packages into this interpreter, through uv when it is on the path.
+
+    @return (list[str]): the command, before the package specs.
+    """
+    uv = on_path("uv")
+    return [uv, "pip", "install", "--python", sys.executable] if uv else [sys.executable, "-m", "pip", "install"]
+
+
+def install_command(*extras: str) -> str:
+    """The shell command that adds selfgraph extras the way this selfgraph was installed: uv tool, pipx, or pip.
+
+    A uv tool or pipx environment keeps a receipt in its folder, and a plain pip install there is lost on the next
+    tool upgrade, so the command goes through the tool instead. Any other environment gets a pip command bound to
+    this interpreter, because agents run <venv>/bin/selfgraph without activating the venv, and a bare pip there
+    can belong to another environment.
+
+    @param extras (str): the extras to add, such as kuzu.
+    @return (str): the command, such as `uv tool install "selfgraph[mcp,kuzu]" --force`.
+    """
+    prefix = Path(sys.prefix)
+    try:
+        receipt = (prefix / "uv-receipt.toml").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        receipt = None
+    if receipt is not None:
+        entry = re.search(r'\{\s*name\s*=\s*"selfgraph"[^}]*\}', receipt)
+        kept = re.search(r"extras\s*=\s*\[([^\]]*)\]", entry.group(0)) if entry else None
+        names = dict.fromkeys([*re.findall(r'"([^"]+)"', kept.group(1) if kept else ""), *extras])
+        return f'uv tool install "selfgraph[{",".join(names)}]" --force'
+    if (prefix / "pipx_metadata.json").is_file():
+        from importlib.metadata import PackageNotFoundError, requires
+
+        try:
+            requirements = requires("selfgraph") or []
+        except PackageNotFoundError:
+            requirements = []
+        wanted = [
+            requirement.split(";")[0].strip()
+            for requirement in requirements
+            if any(re.search(rf"extra\s*==\s*['\"]{re.escape(extra)}['\"]", requirement) for extra in extras)
+        ]
+        return "pipx inject selfgraph " + " ".join(f'"{name}"' for name in wanted or extras)
+    pip = " ".join(f'"{part}"' if " " in part else part for part in pip_command())
+    return f'{pip} "selfgraph[{",".join(extras)}]"'
 
 
 def needs_llm(what: str) -> ValidationError:

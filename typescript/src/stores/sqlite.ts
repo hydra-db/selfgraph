@@ -50,30 +50,30 @@ const KEY_SCHEMA = [
     "BEGIN DELETE FROM entity_keys WHERE ns = old.ns AND id = old.id; END",
 ];
 const dirty = (row: string): string =>
-  `INSERT INTO entity_terms_v2_dirty(ns, id) SELECT ${row}.ns, ${row}.id WHERE NOT EXISTS ` +
-  `(SELECT 1 FROM entity_terms_v2_dirty WHERE ns = ${row}.ns AND id = ${row}.id);`;
+  `INSERT INTO entity_terms_v3_dirty(ns, id) SELECT ${row}.ns, ${row}.id WHERE NOT EXISTS ` +
+  `(SELECT 1 FROM entity_terms_v3_dirty WHERE ns = ${row}.ns AND id = ${row}.id);`;
 const TERMS = [
-  ...["entity_terms", "entity_terms_v2"].flatMap((name) => [
+  ...["entity_terms", "entity_terms_v2", "entity_terms_v3"].flatMap((name) => [
     ...["", "_dirty"].map((part) => `DROP TABLE IF EXISTS ${name}${part}`),
     ...["insert", "update", "delete"].map((event) => `DROP TRIGGER IF EXISTS ${name}_${event}`),
   ]),
-  "CREATE TABLE entity_terms_v2(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) " +
+  "CREATE TABLE entity_terms_v3(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) " +
     "WITHOUT ROWID",
-  "CREATE INDEX entity_terms_v2_id ON entity_terms_v2(ns, id)",
-  "CREATE TABLE entity_terms_v2_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
-  `CREATE TRIGGER entity_terms_v2_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_ENTITY}' ` +
+  "CREATE INDEX entity_terms_v3_id ON entity_terms_v3(ns, id)",
+  "CREATE TABLE entity_terms_v3_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
+  `CREATE TRIGGER entity_terms_v3_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_ENTITY}' ` +
     `BEGIN ${dirty("NEW")} END`,
-  `CREATE TRIGGER entity_terms_v2_update AFTER UPDATE ON nodes WHEN OLD.label = '${L_ENTITY}' OR NEW.label = ` +
+  `CREATE TRIGGER entity_terms_v3_update AFTER UPDATE ON nodes WHEN OLD.label = '${L_ENTITY}' OR NEW.label = ` +
     `'${L_ENTITY}' BEGIN ${dirty("OLD")} ${dirty("NEW")} END`,
-  `CREATE TRIGGER entity_terms_v2_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_ENTITY}' ` +
+  `CREATE TRIGGER entity_terms_v3_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_ENTITY}' ` +
     `BEGIN ${dirty("OLD")} END`,
 ];
 const TERM_NAMES = [
-  "entity_terms_v2",
-  "entity_terms_v2_dirty",
-  "entity_terms_v2_insert",
-  "entity_terms_v2_update",
-  "entity_terms_v2_delete",
+  "entity_terms_v3",
+  "entity_terms_v3_dirty",
+  "entity_terms_v3_insert",
+  "entity_terms_v3_update",
+  "entity_terms_v3_delete",
 ];
 const keysOf = (columns: string, from: string): string =>
   `SELECT DISTINCT ${columns} j.key AS key FROM (${from}) s LEFT JOIN json_each(CASE WHEN s.p <> '{}' AND json_valid(s.p) ` +
@@ -147,7 +147,7 @@ function whereEquals(alias: string, equals: Props | null | undefined, where: str
 }
 
 /**
- * The FROM clause of a node read, pinned to the property index of the first indexed key it filters on.
+ * Prefer a matching property index, then the label index unless the read filters on ids.
  *
  * @param indexed (ReadonlySet<string>): the keys whose property index exists in the file.
  * @param equals (Props | null | undefined): property name to required value.
@@ -166,7 +166,8 @@ function nodesFrom(
   );
   for (const [key, values] of Object.entries(anyOf ?? {})) if (values.length) filtered.add(key);
   const key = INDEXED.find((k) => filtered.has(k) && indexed.has(k));
-  return key === undefined ? "nodes n" : `nodes n INDEXED BY nodes_${key}`;
+  if (key !== undefined) return `nodes n INDEXED BY nodes_${key}`;
+  return filtered.has("id") ? "nodes n" : "nodes n INDEXED BY nodes_label";
 }
 
 /**
@@ -465,7 +466,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     this.dropTerms(ns, [id]);
     const names = [props.name, ...((props.aliases as unknown[] | undefined) ?? [])];
     for (const key of [...answerKeys(names.filter((n) => typeof n === "string"))].sort(comparePy)) {
-      this.write("INSERT INTO entity_terms_v2(ns, key, id) VALUES (?, ?, ?)", [ns, key, id]);
+      this.write("INSERT INTO entity_terms_v3(ns, key, id) VALUES (?, ?, ?)", [ns, key, id]);
     }
   }
 
@@ -476,7 +477,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @param ids (string[]): entity ids, at most one batch.
    */
   private dropTerms(ns: string, ids: string[]): void {
-    for (const table of ["entity_terms_v2", "entity_terms_v2_dirty"]) {
+    for (const table of ["entity_terms_v3", "entity_terms_v3_dirty"]) {
       this.write(`DELETE FROM ${table} WHERE ns = ? AND id IN (${marks(ids)})`, [ns, ...ids]);
     }
   }
@@ -488,11 +489,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @return (Promise<boolean>): false when changed entities remain because the file is read-only or locked.
    */
   private async refreshTerms(ns: string): Promise<boolean> {
-    if (!(await this.read("SELECT 1 AS x FROM entity_terms_v2_dirty WHERE ns = ? LIMIT 1", [ns])).length) return true;
+    if (!(await this.read("SELECT 1 AS x FROM entity_terms_v3_dirty WHERE ns = ? LIMIT 1", [ns])).length) return true;
     try {
       await this.atomic(() => {
         for (const row of this.rows(
-          "SELECT d.id AS id, n.doc AS doc FROM entity_terms_v2_dirty d LEFT JOIN nodes n " +
+          "SELECT d.id AS id, n.doc AS doc FROM entity_terms_v3_dirty d LEFT JOIN nodes n " +
             "ON n.ns = d.ns AND n.id = d.id AND n.label = ? WHERE d.ns = ?",
           [L_ENTITY, ns],
         )) {
@@ -669,7 +670,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       const held = every ? ` GROUP BY t.id HAVING count(DISTINCT t.key) = ${new Set(batch).size}` : "";
       const sql =
         `${NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND n.id IN ` +
-        `(SELECT t.id FROM entity_terms_v2 t WHERE t.ns = ? AND t.key IN (${marks(batch)})${held})`;
+        `(SELECT t.id FROM entity_terms_v3 t WHERE t.ns = ? AND t.key IN (${marks(batch)})${held})`;
       found.push(...docs(await this.read(sql, [ns, L_ENTITY, ns, ...batch])));
     }
     return found;
@@ -703,6 +704,20 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       relation_types: [...new Set(edges.map((r) => r.type as string))],
       keys: [...new Set([...nodes, ...edges].flatMap((r) => (r.key == null ? [] : [r.key as string])))],
     };
+  }
+
+  async countNodesInNs(ns: string, label: string): Promise<number> {
+    const rows = await this.read("SELECT count(*) AS n FROM nodes WHERE ns = ? AND label = ?", [ns, label]);
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  async countEdgeVersionsInNs(ns: string): Promise<[string, string, boolean, number][]> {
+    const rows = await this.read(
+      `SELECT a.label AS fl, b.label AS tl, r.is_current IS 1 AS active, count(*) AS n FROM ${JOIN} ` +
+        "WHERE r.ns = ? GROUP BY a.label, b.label, active",
+      [ns],
+    );
+    return rows.map((row) => [String(row.fl), String(row.tl), Number(row.active) === 1, Number(row.n)]);
   }
 
   async countNodesByNs(label: string): Promise<Map<string, number>> {

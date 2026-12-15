@@ -174,7 +174,7 @@ export class Relations extends Resource {
     ops.validateOwnId("relation", id);
     const asOf = ops.parseAsOf(options.as_of, options.known_at);
     return this.graph.read(async (store, ns) =>
-      ops.getRelationCurrent(store, ns, id, await ops.readAt(store, ns, asOf)),
+      ops.getRelationCurrent(store, ns, id, await ops.readAtHeld(store, ns, asOf, this.graph.heldSchedule())),
     );
   }
 
@@ -207,7 +207,7 @@ export class Relations extends Resource {
         aliases: forms,
         to_entity: options.to_entity,
         include_invalidated: options.include_invalidated,
-        at: await ops.readAt(store, ns, given),
+        at: await ops.readAtHeld(store, ns, given, this.graph.heldSchedule()),
         ...window,
       }),
     );

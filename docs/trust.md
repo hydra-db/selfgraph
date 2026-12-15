@@ -122,7 +122,11 @@ that type, so "Where does Smith live?" stays `partial` when only Tim has a `LIVE
 A term that no entity, type, definition, relation type, or key covers is then
 looked for in the source passages `retrieve` can quote (the current version of
 each source, or the one in effect at `as_of`). A passage covers the term when it
-holds every word of it as a whole word, ignoring a plain plural ending, so after
+holds every word of it as a whole word, ignoring a plain plural ending, and every
+number in it with `.` or `,` between digits whole (`$2.1 billion` is not covered by
+`$1.2 billion`). A term split from the question keeps such a number as one word
+too, so "Did Acme have 250,1 employees?" is not covered by "1,250 employees" when
+`terms` is left out. So after
 inserting "Backups run nightly at 02:00 UTC." the question "When do backups
 run?" is `answerable` with both terms covered by that passage. When some term
 matches an entity, only a passage that names a matched entity in the words of
@@ -153,8 +157,13 @@ missing terms carries a `note` that the check is lexical, since `retrieve` may
 still find them by meaning. `as_of` judges the graph as it stood then, with the
 [as_of rules](retrieval.md#as-of-a-point-in-time), and `known_at` judges only what
 it held at that time ([As the graph knew it](retrieval.md#as-the-graph-knew-it)).
-The check reads every entity
-and relation in the namespace, and every quotable passage when a term is still missing. A store that cannot list every row, such as the
+Without `as_of` or `known_at`, the check reads every entity
+and current relation in the namespace once per write to it, and keeps in memory, per graph, each entity's folded
+names, word stems, and phrases with the namespace's entity types, relation types, and property keys. A later check
+then reads only the relations within `depth - 1` hops of the entities the question names, for the same report as a
+full read. The [SQLite store](backends.md#sqlite) reads these from its own table instead. With `as_of` or
+`known_at`, or past 200,000 entities, the check reads every entity and relation. It reads every quotable passage
+when a term is still missing. A store that cannot list every row, such as the
 [Postgres store](backends.md#postgres-tables-read-only), is judged over the
 entities whose names hold a word of the question or of `terms`, found as
 `retrieve` seeds, and the entities within `depth` hops of them. That report has

@@ -100,10 +100,10 @@ def read_commits(root: str, name: str, prefix: str, revisions: str, limit: int, 
     args += ["--no-renames", "--relative", "--diff-merges=first-parent", "--no-color", "--no-ext-diff", "--no-textconv"]
     try:
         printed = git_output([*args, revisions, "--", "."], "revisions", root, config)
-    except ValidationError:
+    except ValidationError as exc:
         if not _in_work_tree(root, config):
             raise ValidationError(f"code root {mask_uri(name)!r} is not in a git working tree") from None
-        raise
+        raise ValidationError(str(exc).replace(marker, "<marker>"), field=exc.field) from None
     commits: list[GitCommit] = []
     for record in printed.split(f"\x1e{marker}\x00")[1:]:
         sha, parents, author, time, rest = record.split("\x00", 4)

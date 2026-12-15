@@ -18,3 +18,10 @@ else
       return next(specifier, context);
     }`,
   );
+
+// Before Node 24 the resolve hooks above do not reach require.resolve, so CommonJS resolution refuses the package too.
+const resolveFilename = module.Module._resolveFilename;
+module.Module._resolveFilename = function (request, ...rest) {
+  if (request === name) throw Object.assign(new Error(`Cannot find module '${name}'`), { code: "MODULE_NOT_FOUND" });
+  return resolveFilename.call(this, request, ...rest);
+};

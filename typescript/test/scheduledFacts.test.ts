@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import type { SelfGraph } from "../src/index.js";
+import { SelfGraph } from "../src/index.js";
+import { cypherWrites } from "../src/internal/cypherGuard.js";
 import { now } from "../src/internal/time.js";
 import * as ops from "../src/ops.js";
 import { ANN_AT_ACME, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, worksAt } from "./helpers.js";
@@ -40,6 +41,89 @@ function suite(spec: StoreSpec) {
     const [, avoid] = await stances(g, ahead());
     expect((await g.preferences.list("person:ann")).items.map((p) => p.stance)).toEqual(["preference"]);
     expect(await g.preferences.get(avoid)).toBeNull();
+  });
+
+  it("reads no scheduled versions on a repeated default read and returns copies of the kept ones", async () => {
+    const g = open();
+    await g.insert.facts(ANN_AT_ACME);
+    for (const n of [5, 40]) {
+      const ids = Array.from({ length: n }, (_, i) => `${n}x${i}`);
+      await g.insert.facts({
+        entities: ids.flatMap((i) => [
+          { id: `law:l${i}`, type: "Law", name: `L${i}` },
+          { id: `rate:r${i}`, type: "Rate", name: `R${i}` },
+        ]),
+        relations: ids.map((i) => ({
+          type: "SETS",
+          from_entity: `law:l${i}`,
+          to_entity: `rate:r${i}`,
+          event_time: ahead(),
+        })),
+      });
+      expect((await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.to_entity)).toEqual([
+        "company:acme",
+      ]);
+      const spy = vi.spyOn(g.store, "edgeVersions");
+      const listed = await g.relations.list({ from_entity: "person:ann" });
+      const read = spy.mock.calls.reduce((sum, call) => sum + (call[3] as string[]).length, 0);
+      spy.mockRestore();
+      expect([listed.items.map((r) => r.to_entity), read]).toEqual([["company:acme"], 0]);
+    }
+    const g2 = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    await scheduled(g2, ahead());
+    const first = (await g2.relations.list({ from_entity: "person:ann" })).items[0]!;
+    first.properties.note = "edited";
+    first.to_entity = "company:edited";
+    const again = (await g2.relations.list({ from_entity: "person:ann" })).items[0]!;
+    expect([again.to_entity, again.properties.note]).toEqual(["company:acme", undefined]);
+  });
+
+  it.skipIf(spec.name === "sqlite")("drops the schedule another graph kept after a raw Cypher write", async () => {
+    for (const query of [
+      "CREATE (n)",
+      "match (n) set n.a = 1",
+      "MATCH (n)DETACH DELETE n",
+      "MERGE (n) RETURN n",
+      "MATCH (set) SET set.a = 1",
+      "MATCH (n) WITH * CREATE (m)",
+      "UNWIND [1] AS x CREATE(:T {id: x})",
+      "MATCH (n) FOREACH (x IN [1] | SET n.a = x)",
+      "MATCH (n) SET `n`.a = 1",
+      "MATCH (create) DELETE create",
+      "CALL { CREATE (n) } RETURN 1",
+      "DROP TABLE T",
+    ]) {
+      expect([query, cypherWrites(query)]).toEqual([query, true]);
+    }
+    for (const query of [
+      "MATCH (n:Set) RETURN n.delete, $create",
+      "MATCH (n {set: 1}) RETURN 'DELETE' // DROP",
+      "RETURN 1 AS `merge`",
+      "MATCH (n) RETURN n.created",
+      "MATCH (set) RETURN set",
+      "MATCH (set) RETURN count(set) AS c",
+      "MATCH (n) RETURN n.name AS create ORDER BY create LIMIT 5",
+      "MATCH (n), (set) WHERE set IS NOT NULL AND n.a = set.a RETURN DISTINCT set ORDER BY n.a",
+      "UNWIND [1] AS delete RETURN delete + 1 AS remove",
+      "MATCH (a)-[set:R]->(b) WITH set MATCH (c) RETURN c",
+    ]) {
+      expect([query, cypherWrites(query)]).toEqual([query, false]);
+    }
+    const g1 = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    await scheduled(g1, ahead());
+    const ns = g1.namespace;
+    const g2 = new SelfGraph(g1.store, { namespace: ns });
+    const listed = async (g: SelfGraph) =>
+      (await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.to_entity);
+    expect(await listed(g1)).toEqual(["company:acme"]);
+    const count = "MATCH (a)-[r]->(b) WHERE r.ns = $ns RETURN count(*) AS n";
+    const drop = "MATCH (a)-[r]->(b) WHERE r.ns = $ns DELETE r";
+    expect([cypherWrites(count), cypherWrites(drop)]).toEqual([false, true]);
+    const token = await ops.writeGeneration(g1.store, ns);
+    await g2.runCypher(count, { ns });
+    expect(await ops.writeGeneration(g1.store, ns)).toBe(token);
+    await g2.runCypher(drop, { ns });
+    expect([await listed(g2), await listed(g1)]).toEqual([[], []]);
   });
 
   it("exports the stored timeline, so an insert schedules it again", async () => {

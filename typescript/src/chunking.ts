@@ -525,7 +525,7 @@ function lowerBound(values: number[], target: number): number {
 }
 
 /** Find the first boundary strictly beyond an offset. @param values (number[]): boundaries. @param target (number): offset. @return (number): index. */
-function upperBound(values: number[], target: number): number {
+export function upperBound(values: number[], target: number): number {
   let low = 0;
   let high = values.length;
   while (low < high) {

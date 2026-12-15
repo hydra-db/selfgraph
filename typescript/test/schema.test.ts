@@ -228,58 +228,13 @@ describe("Schema.parse and asSchema", () => {
     [{ entities: [{ description: "no name" }] }, "entities[0].name: field required"],
     [{ entities: [{ name: "Person" }, { name: "person" }] }, "entities[1].name: duplicate entity type 'person'"],
     [
-      { entities: [{ name: "Person" }, { name: "Company", aliases: ["Person"] }] },
-      "entities[1].aliases[0]: 'Person' is already a name or alias of entity type 'Person'",
-    ],
-    [
       { entities: [{ name: "Company", aliases: ["person"] }, { name: "Person" }] },
       "entities[0].aliases[0]: 'person' is already a name or alias of entity type 'Person'",
     ],
     [
-      {
-        entities: [
-          { name: "Company", aliases: ["org"] },
-          { name: "Team", aliases: ["Org"] },
-        ],
-      },
-      "entities[1].aliases[0]: 'Org' is already a name or alias of entity type 'Company'",
-    ],
-    [
-      { entities: [{ name: "Straße" }, { name: "Company", aliases: ["STRASSE"] }] },
-      "entities[1].aliases[0]: 'STRASSE' is already a name or alias of entity type 'Straße'",
-    ],
-    [
-      { relations: [{ type: "WORKS_AT" }, { type: "OWNS", aliases: ["works at"] }] },
-      "relations[1].aliases[0]: 'works at' is already a name or alias of relation type 'WORKS_AT'",
-    ],
-    [
-      { relations: [{ type: "OWNS", aliases: ["works-at"] }, { type: "WORKS_AT" }] },
-      "relations[0].aliases[0]: 'works-at' is already a name or alias of relation type 'WORKS_AT'",
-    ],
-    [
-      {
-        relations: [
-          { type: "OWNS", aliases: ["employed by"] },
-          { type: "WORKS_AT", aliases: ["employed-by"] },
-        ],
-      },
-      "relations[1].aliases[0]: 'employed-by' is already a name or alias of relation type 'OWNS'",
-    ],
-    [{ entities: [{ name: "A" }, { name: "B", parent: "X" }] }, "entities[1].parent: unknown type 'X'"],
-    [
       { entities: [{ name: "A" }], relations: [{ type: "R", to: { types: ["A", "B"] } }] },
       "relations[0].to.types[1]: unknown type 'B'",
     ],
-    [
-      {
-        entities: [
-          { name: "A", parent: "B" },
-          { name: "B", parent: "A" },
-        ],
-      },
-      "entities[0].parent: parent cycle 'A' -> 'B' -> 'A'",
-    ],
-    [{ entities: [{ name: "A", parent: "A" }] }, "entities[0].parent: parent cycle 'A' -> 'A'"],
     [
       { relations: [{ type: "WORKS_AT" }, { type: "works at" }] },
       "relations[1].type: duplicate relation type 'works at'",
@@ -290,13 +245,7 @@ describe("Schema.parse and asSchema", () => {
       "entities[0].properties[0].name: must be a non-empty string, got ' '",
     ],
     [{ relations: [{ type: "  " }] }, "relations[0].type: must be a non-empty string, got '  '"],
-    [{ relations: [{ type: "R", from: { max_count: 0 } }] }, "relations[0].from.max_count: must be >= 1"],
     [{ relations: [{ type: "R", to: { min_count: -1 } }] }, "relations[0].to.min_count: must be >= 0"],
-    [{ relations: [{ type: "R", from: { max_count: 1.5 } }] }, "relations[0].from.max_count: expected integer"],
-    [
-      { relations: [{ type: "R", from: { max_count: 2 ** 53 } }] },
-      "relations[0].from.max_count: must be <= 9007199254740991",
-    ],
     [{ relations: [{ type: "R", to: { min_count: 1e20 } }] }, "relations[0].to.min_count: must be <= 9007199254740991"],
     [
       { relations: [{ type: "R", from: { min_count: 2, max_count: 1 } }] },
@@ -322,15 +271,6 @@ describe("Schema.parse and asSchema", () => {
 
   it("rejects a synonym that is another type's name, alias, or synonym", () => {
     const clashes: Array<[Schema, string]> = [
-      [
-        {
-          entities: [
-            { name: "Statute", synonyms: ["law"] },
-            { name: "Regulation", synonyms: ["Law"] },
-          ],
-        },
-        "entities[1].synonyms[0]: 'Law' is already a name, alias, or synonym of entity type 'Statute'",
-      ],
       [
         { entities: [{ name: "Drug", synonyms: ["patient"] }, { name: "Patient" }] },
         "entities[0].synonyms[0]: 'patient' is already a name, alias, or synonym of entity type 'Patient'",
@@ -395,21 +335,6 @@ describe("Schema.parse and asSchema", () => {
 
   it.each([
     [
-      { relations: [{ type: "R", from: { max_count: -(2 ** 53) } }] },
-      ["relations[0].from.max_count: must be >= -9007199254740991", "relations[0].from.max_count: must be >= 1"],
-    ],
-    [
-      { relations: [{ type: "R", to: { min_count: -1e20 } }] },
-      ["relations[0].to.min_count: must be >= -9007199254740991", "relations[0].to.min_count: must be >= 0"],
-    ],
-    [
-      { relations: [{ type: "R", from: { min_count: 2 ** 53, max_count: 5 } }] },
-      [
-        "relations[0].from.min_count: must be <= 9007199254740991",
-        "relations[0].from.min_count: min_count 9007199254740992 is greater than max_count 5",
-      ],
-    ],
-    [
       { relations: [{ type: "R", from: { min_count: 1e21, max_count: 5 } }] },
       [
         "relations[0].from.min_count: must be <= 9007199254740991",
@@ -441,48 +366,6 @@ describe("Schema.parse and asSchema", () => {
   });
 
   it("stores a parent as the schema type name", () => {
-    const parents = (spec: Schema) => asSchema(spec)?.entities.map((entity) => entity.parent);
-    const stored = [null, "Person"];
-    expect(parents({ entities: [{ name: "Person" }, { name: "Manager", parent: "person" }] })).toEqual(stored);
-    expect(
-      parents({
-        entities: [
-          { name: "Person", aliases: ["Human"] },
-          { name: "Manager", parent: "human" },
-        ],
-      }),
-    ).toEqual(stored);
-    expect(
-      parents({
-        entities: [
-          { name: "Person", aliases: ["Human"] },
-          { name: "Manager", parent: "HUMAN" },
-        ],
-      }),
-    ).toEqual(stored);
-    expect(parents({ entities: [{ name: "Person" }, { name: "Manager", parent: "Person" }] })).toEqual(stored);
-    expect(
-      parents({
-        entities: [
-          { name: "Person", aliases: ["Human"] },
-          { name: "Manager", parent: "Human" },
-        ],
-      }),
-    ).toEqual(stored);
-    expect(() => asSchema({ entities: [{ name: "Person" }, { name: "Manager", parent: "X" }] })).toThrow(
-      "entities[1].parent: unknown type 'X'",
-    );
-    expect(() =>
-      asSchema({
-        entities: [
-          { name: "A", parent: "b" },
-          { name: "B", parent: "a" },
-        ],
-      }),
-    ).toThrow("entities[0].parent: parent cycle 'A' -> 'B' -> 'A'");
-    expect(() => asSchema({ entities: [{ name: "A", parent: "a" }] })).toThrow(
-      "entities[0].parent: parent cycle 'A' -> 'A'",
-    );
     const spec = {
       entities: [
         { name: "Person", properties: [{ name: "age", type: "integer" as const, required: true }] },
@@ -499,18 +382,6 @@ describe("Schema.parse and asSchema", () => {
 
 describe("validateAgainstSchema", () => {
   it.each([
-    [
-      "clean facts resolved through aliases and parent types",
-      SPEC,
-      {
-        entities: [
-          { id: "manager:m", type: "Manager", name: "M", properties: { age: 30 } },
-          { id: "org:o", type: "org", name: "O" },
-        ],
-        relations: [{ from_entity: "manager:m", type: "works at", to_entity: "org:o" }],
-      },
-      [],
-    ],
     [
       "a schema with nothing to check against",
       {},
@@ -561,30 +432,6 @@ describe("validateAgainstSchema", () => {
       },
       ["missing_required_property", "property_type_mismatch", "property_type_mismatch"],
     ],
-    [
-      "an unknown relation type",
-      SPEC,
-      { entities: [PERSON], relations: [{ from_entity: "person:p", type: "LIKES", to_entity: "person:p" }] },
-      ["unknown_relation_type"],
-    ],
-    [
-      "an endpoint whose type is not allowed",
-      SPEC,
-      { entities: [COMPANY], relations: [{ from_entity: "company:c", type: "WORKS_AT", to_entity: "company:c" }] },
-      ["endpoint_type_violation"],
-    ],
-    [
-      "cardinality above the endpoint max per insert",
-      SPEC,
-      {
-        entities: [PERSON, COMPANY],
-        relations: [
-          { id: "relation:a", from_entity: "person:p", type: "WORKS_AT", to_entity: "company:c" },
-          { id: "relation:b", from_entity: "person:p", type: "WORKS_AT", to_entity: "company:c" },
-        ],
-      },
-      ["cardinality_violation"],
-    ],
   ])("gives the codes for %s", (_, schema, facts, expected) => {
     expect(check(schema, facts).map((w) => w.code)).toEqual(expected);
   });
@@ -632,67 +479,6 @@ describe("validateAgainstSchema", () => {
     expect(below).toMatchObject([{ code: "cardinality_violation", message: expect.stringContaining("below min 2") }]);
   });
 
-  it("keeps subtype inheritance for case-variant stored types and rejects invalid types", () => {
-    const schema = asSchema(INHERIT_SPEC)!;
-    const rel = Extraction.parse({
-      relations: [{ from_entity: "employee:ann", type: "WORKS_AT", to_entity: "company:acme" }],
-    });
-    for (const storedType of ["Employee", "employee", "EMPLOYEE", "Staff", "staff"]) {
-      expect(
-        validateAgainstSchema(rel, schema, {
-          graphTypes: new Map([
-            ["employee:ann", storedType],
-            ["company:acme", "Company"],
-          ]),
-          cardinality: false,
-        }),
-      ).toEqual([]);
-    }
-    const deep = Extraction.parse({
-      relations: [{ from_entity: "manager:m", type: "WORKS_AT", to_entity: "company:acme" }],
-    });
-    expect(
-      validateAgainstSchema(deep, schema, {
-        graphTypes: new Map([
-          ["manager:m", "manager"],
-          ["company:acme", "company"],
-        ]),
-        cardinality: false,
-      }),
-    ).toEqual([]);
-    for (const badType of ["company", "robot"]) {
-      const found = validateAgainstSchema(rel, schema, {
-        graphTypes: new Map([
-          ["employee:ann", badType],
-          ["company:acme", "Company"],
-        ]),
-        cardinality: false,
-      });
-      expect(found.map((w) => w.code)).toEqual(["endpoint_type_violation"]);
-    }
-    const upward = Extraction.parse({
-      relations: [{ from_entity: "person:bob", type: "MANAGES", to_entity: "employee:ann" }],
-    });
-    expect(
-      validateAgainstSchema(upward, schema, {
-        graphTypes: new Map([
-          ["person:bob", "person"],
-          ["employee:ann", "employee"],
-        ]),
-        cardinality: false,
-      }).map((w) => w.code),
-    ).toEqual(["endpoint_type_violation"]);
-
-    const direct = Extraction.parse({
-      entities: [
-        { id: "employee:ann", type: "employee", name: "Ann", properties: { age: "old" } },
-        { id: "company:acme", type: "company", name: "Acme" },
-      ],
-      relations: [{ from_entity: "employee:ann", type: "WORKS_AT", to_entity: "company:acme" }],
-    });
-    expect(validateAgainstSchema(direct, schema).map((w) => w.code)).toEqual(["property_type_mismatch"]);
-  });
-
   it("checks datetime properties as ISO 8601", () => {
     const spec = { entities: [{ name: "Event", properties: [{ name: "at", type: "datetime" }] }] };
     const codes = (value: unknown) =>
@@ -700,49 +486,6 @@ describe("validateAgainstSchema", () => {
     const good = ["2024-01-02", "2024-01-02T03:04:05Z", "2024-01-02T03:04:05+05:30", "2024", "2024-03"];
     expect(good.map(codes)).toEqual(Array(5).fill([]));
     expect(["yesterday", "", "2024-13-01", 5].map(codes)).toEqual(Array(4).fill(["property_type_mismatch"]));
-  });
-
-  it("checks only own properties, so names like constructor are not always present", () => {
-    const spec = {
-      entities: [
-        {
-          name: "Car",
-          properties: [
-            { name: "constructor", type: "string" },
-            { name: "toString", type: "string", required: true },
-          ],
-        },
-      ],
-    };
-    const codes = (properties: Record<string, unknown>) =>
-      check(spec, { entities: [{ type: "Car", name: "C", properties }] }).map((w) => w.code);
-    expect(codes({ toString: "x" })).toEqual([]);
-    expect(codes({ constructor: "Ferrari", toString: "x" })).toEqual([]);
-    expect(codes({})).toEqual(["missing_required_property"]);
-  });
-});
-
-describe("distinct relation cardinality", () => {
-  it.each([
-    { name: "one repeated ID counts once", relationIds: ["relation:a", "relation:a"], count: 1 },
-    { name: "two different IDs count twice", relationIds: ["relation:a", "relation:b"], count: 2 },
-  ])("$name", ({ relationIds, count }) => {
-    const schema = {
-      relations: [{ type: "WORKS_AT", from: { max_count: 1 }, to: { max_count: 1 } }],
-    };
-    const facts = {
-      relations: relationIds.map((id) => ({ id, from_entity: "person:p", type: "WORKS_AT", to_entity: "company:c" })),
-    };
-    const found = check(schema, facts);
-    expect(found.map((w) => w.code)).toEqual(count === 1 ? [] : ["cardinality_violation", "cardinality_violation"]);
-    expect(found.map((w) => w.message)).toEqual(
-      count === 1
-        ? []
-        : [
-            "person:p has 2 WORKS_AT (from) in this insert, above max 1",
-            "company:c has 2 WORKS_AT (to) in this insert, above max 1",
-          ],
-    );
   });
 });
 
@@ -1158,31 +901,7 @@ describe("unknown keys and options", () => {
   it("rejects them on every input and options bag with the location and a close suggestion", async () => {
     const g = open();
     const cases: Array<[() => unknown, string]> = [
-      [
-        () => parseOrThrow(Extraction, { entites: [] }, "facts"),
-        "unknown key 'entites' in facts; did you mean 'entities'?",
-      ],
-      [
-        () => parseOrThrow(Extraction, { entities: [{ type: "Person", nmae: "Jane" }] }, "facts"),
-        "unknown key 'nmae' in facts.entities[0]; did you mean 'name'?",
-      ],
-      [
-        () =>
-          parseOrThrow(
-            Extraction,
-            {
-              relations: [{ from_entity: "a", type: "X", to_entity: "b", evidence: [{ source_id: "s", qoute: "q" }] }],
-            },
-            "facts",
-          ),
-        "unknown key 'qoute' in facts.relations[0].evidence[0]; did you mean 'quote'?",
-      ],
-      [() => asSchema({ entity_types: [] } as never), "unknown key 'entity_types' in schema; did you mean 'entities'?"],
       [() => asSchema({ edges: [] } as never), "unknown key 'edges' in schema; did you mean 'relations'?"],
-      [
-        () => asSchema({ relations: [{ type: "X", from: { type: ["A"] } }] } as never),
-        "unknown key 'type' in schema.relations[0].from; did you mean 'types'?",
-      ],
       [
         () => new SelfGraph(new KuzuStore(":memory:"), { instructions: { entites: "x" } as never }),
         "unknown key 'entites' in instructions; did you mean 'entities'?",

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import Any, Literal
 
@@ -81,7 +81,7 @@ class Maintenance(Resource):
         _m.require_number("half_life_days", half_life_days, positive=True)
         now = _ops.parse_time(now, "now")
         _ops._require_bool("dry_run", dry_run)
-        at = aware(now) if now is not None else _now()
+        at = aware(now).astimezone(timezone.utc) if now is not None else _now()
         _require_not_future("now", at, "decay scores items as of")
         ns = self._c.namespace
         reader = await self._c._reader()
@@ -158,7 +158,9 @@ class Maintenance(Resource):
         with delete_limit before it deletes anything; it counts the planned entities and relations, not cascaded
         preference versions, decisions, or evidence. A relation version that takes effect or is retired later than now
         is never removed and keeps both its endpoints, so a scheduled relation and the one it displaces stay; such a
-        preference version keeps its subject, value, and about entities.
+        preference version keeps its subject, value, and about entities. A relation a decision uses as a step is never
+        removed directly or by retired_before and is listed in decision_steps, so a prune deletes a decision only with
+        an entity it removes.
 
         @param min_relevance (float | None): remove items whose relevance is below this.
         @param older_than (date | str | None): remove items whose latest timestamp is before this; at most one
@@ -174,8 +176,9 @@ class Maintenance(Resource):
             None for no bound.
         @param dry_run (bool): list what would be removed without removing it; True by default.
         @return (PruneResult): the entity and relation ids removed, or that would be, the certified relations kept,
-            how many versions each trimmed relation loses, the merge records lost, and delete counts (no deleted block
-            on a dry run); with min_relevance and nothing scored yet, a note says to run decay first.
+            the relations kept as decision steps, how many versions each trimmed relation loses, the merge records
+            lost, and delete counts (no deleted block on a dry run); with min_relevance and nothing scored yet, a note
+            says to run decay first.
         """
         check_options(
             "maintenance.prune",
@@ -272,13 +275,17 @@ class Maintenance(Resource):
         doomed = sorted(hit - held - {eid for r in holding for eid in (r.from_entity, r.to_entity)})
         gone = set(doomed)
         cascaded = _m.taken_by(touching, doomed)
-        direct = sorted(r.id for r in relations if r.id in hit_rels and r.id not in cascaded and r.id not in kept)
+        candidates = hit_rels - cascaded - kept
+        stepped = await _m.stepped_relations(reader, ns, list(candidates))
+        candidates -= stepped
+        direct = sorted(r.id for r in relations if r.id in candidates)
         merges = await _m.scan_live_merges(reader, ns)
         result = PruneResult(
             dry_run=dry_run,
             entity_ids=doomed,
             relation_ids=sorted(cascaded | set(direct)),
             certified=sorted(r.id for r in certified if r.id in hit_rels or r.from_entity in hit or r.to_entity in hit),
+            decision_steps=sorted(stepped),
             merge_ids=[m["id"] for m in merges if gone & {m["survivor_id"], m["absorbed_id"]}],
         )
         history: dict[str, list[dict]] = {}
@@ -292,8 +299,11 @@ class Maintenance(Resource):
                 and (rel_types is None or edges[0]["type"] in rel_types)
             }
             whole, kept_history, trimmed = _m.plan_history(history, before, include_certified)
+            steps = await _m.stepped_relations(reader, ns, whole)
+            whole = [rid for rid in whole if rid not in steps]
             result.relation_ids = sorted({*result.relation_ids, *whole})
             result.certified = sorted({*result.certified, *kept_history})
+            result.decision_steps = sorted({*result.decision_steps, *steps})
             result.retired_versions = {rid: len(history[rid]) - len(edges) for rid, edges in trimmed.items()}
             history = {rid: history[rid] for rid in sorted({*whole, *kept_history, *trimmed})}
         if min_relevance is not None and all(item.relevance is None for item in (*entities, *relations)):
@@ -313,6 +323,7 @@ class Maintenance(Resource):
         taken: set[str] = set()
         merged: set[str] = set()
         kept_now = set(result.certified)
+        stepped_now = set(result.decision_steps)
         retired: dict[str, int] = {}
         for op, ids, still in (
             (partial(_m.prune_entities, orphaned=orphaned, holds=holds), doomed, entity_matches),
@@ -325,15 +336,18 @@ class Maintenance(Resource):
                 taken.update(done.relation_ids)
                 merged.update(done.merge_ids)
                 kept_now.update(done.certified)
+                stepped_now.update(done.decision_steps)
         for batch in _ops._batches(list(history)):
             done, lost = await self._c._write(_m.compact_history, batch, before, include_certified, self._c._caps())
             _m.add_counts(counts, done.counts)
             taken.update(done.relation_ids)
             kept_now.update(done.certified)
+            stepped_now.update(done.decision_steps)
             retired.update(lost)
         result.entity_ids = sorted(removed)
         result.relation_ids = sorted(taken)
         result.certified = sorted(kept_now)
+        result.decision_steps = sorted(stepped_now)
         result.merge_ids = sorted(merged)
         result.retired_versions = dict(sorted(retired.items()))
         result.deleted = DeleteResult(**counts)

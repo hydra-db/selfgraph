@@ -638,6 +638,31 @@ def test_entity_property_edits_read_as_of_and_known_at():
     assert run(g.search("Ann", as_of=second)).hits[0].entity.properties == {"title": "CTO"}
 
 
+def test_check_answerable_reads_entity_properties_as_of_and_known_at():
+    g = fresh_graph("asof")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "Engineer"}}]}))
+    first = instant()
+    run(g.entities.update("person:ann", properties={"salary": 100}, remove_properties=["title"]))
+    second = instant()
+    run(g.maintenance.migrate_attributes("Person", "rename", from_key="salary", to_key="compensation", dry_run=False))
+
+    def judge(question: str, **at):
+        report = run(g.check_answerable(question, **at))
+        return report.verdict, report.missing
+
+    assert judge("what is Ann's title", as_of=first) == ("answerable", [])
+    assert judge("what is Ann's salary", as_of=first) == ("partial", ["salary"])
+    assert judge("what is Ann's title", known_at=first) == ("answerable", [])
+    assert judge("what is Ann's salary", known_at=first) == ("partial", ["salary"])
+    assert judge("what is Ann's title", as_of=second, known_at=first) == ("answerable", [])
+    assert judge("what is Ann's salary", as_of=second, known_at=first) == ("partial", ["salary"])
+    assert judge("what is Ann's salary", as_of=second) == ("answerable", [])
+    assert judge("what is Ann's title", as_of=second) == ("partial", ["title"])
+    assert judge("what is Ann's compensation", as_of=second) == ("partial", ["compensation"])
+    assert judge("what is Ann's compensation") == ("answerable", [])
+    assert judge("what is Ann's salary") == ("partial", ["salary"])
+
+
 def test_point_reads_take_as_of_and_known_at_like_retrieve(capsys):
     g = fresh_graph("asof")
     run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "Engineer"}}]}))

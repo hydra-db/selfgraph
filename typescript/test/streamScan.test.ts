@@ -22,6 +22,10 @@ const FACTS = {
 async function reads(graph: SelfGraph, store: KuzuStore): Promise<Record<string, [unknown, number]>> {
   const internal = store as unknown as { exec: (query: string, params?: Props) => Promise<unknown> };
   const execute = vi.spyOn(internal, "exec");
+  const caches = (graph as unknown as { graph: { seedIndex: Map<string, unknown>; answerIndex: Map<string, unknown> } })
+    .graph;
+  caches.seedIndex.clear();
+  caches.answerIndex.clear();
   const out: Record<string, [unknown, number]> = {};
   const steps: Array<[string, () => Promise<unknown>]> = [
     ["entities", () => scanEntities(store, graph.namespace)],

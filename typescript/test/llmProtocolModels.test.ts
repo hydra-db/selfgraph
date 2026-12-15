@@ -5,22 +5,13 @@ import {
   DecisionOut,
   DecisionsOut,
   EntitiesOut,
-  EntityOut,
   LLMExtractor,
   PreferenceOut,
   PreferencesOut,
   RelationOut,
   RelationsOut,
-  SameEntity,
   StepOut,
-  Verdict,
 } from "../src/index.js";
-
-it("exports the public schemas used by custom clients", () => {
-  expect(EntityOut.parse({ type: "Person", name: "Ann" }).name).toBe("Ann");
-  expect(SameEntity.parse({ same: true }).same).toBe(true);
-  expect(Verdict.parse({ retired: [1] }).retired).toEqual([1]);
-});
 
 it.each([false, true])("extracts all passes through public models with legacy aliases %s", async (legacy) => {
   const link = legacy

@@ -275,7 +275,7 @@ def test_drop_namespace_deletes_a_populated_graph_and_leaves_other_namespaces(ca
     assert err.value.field == "yes"
 
 
-def test_drop_namespace_dry_run_counts_each_kind_and_writes_nothing(capsys):
+def test_drop_namespace_dry_run_counts_each_kind_and_writes_nothing(capsys, monkeypatch):
     g, _ = _filled()
     run(g.entities.delete("company:globex"))
     pref = run(g.preferences.create("person:ann", "employer", "company:acme"))
@@ -297,10 +297,17 @@ def test_drop_namespace_dry_run_counts_each_kind_and_writes_nothing(capsys):
         "tombstones": held[L_TOMBSTONE],
         "has_schema": True,
     }
-    assert run(g.drop_namespace(dry_run=True, confirm=g.namespace)).model_dump() == {**counts, "dry_run": True}
+    other = SelfGraph(g.store, namespace=g.namespace + "_other")
+    run(other.insert.facts({"entities": ENTITIES, "relations": [works_at("acme")]}))
+    with monkeypatch.context() as patch:
+        patch.setattr(g.store, "count_nodes_by_ns", lambda *a, **kw: pytest.fail("global node count"))
+        patch.setattr(g.store, "count_edges_by_ns", lambda *a, **kw: pytest.fail("global edge count"))
+        preview = run(g.drop_namespace(dry_run=True, confirm=g.namespace))
+    assert preview.model_dump() == {**counts, "dry_run": True}
     assert cli(g, ["drop-namespace", "--dry-run"], capsys) == {**counts, "dry_run": True}
     assert run(_stored(g.store, g.namespace)) == held
-    assert run(g.drop_namespace()).model_dump() == {**counts, "dry_run": False}
+    assert run(g.drop_namespace()).model_dump() == {**preview.model_dump(), "dry_run": False}
+    assert run(other.drop_namespace()).relations == 1
     assert run(_stored(g.store, g.namespace)) == {}
 
 

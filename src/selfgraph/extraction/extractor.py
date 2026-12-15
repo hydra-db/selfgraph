@@ -705,6 +705,7 @@ class LLMExtractor(_WarningSink):
             return rid
 
         promoted: list[PreferenceOut] = []
+        promoted_ends: list[tuple[str, str]] = []
         for rel in tagged(raw_relations):
             from_id = resolve(rel.from_name, endpoint_types(rel.type, "from"))
             to_id = resolve(rel.to_name, endpoint_types(rel.type, "to"))
@@ -717,6 +718,7 @@ class LLMExtractor(_WarningSink):
                         pref = PreferenceOut(subject_name=rel.from_name, stance=stance, key=key, value_name=rel.to_name)
                         pref._evidence = rel._evidence
                         promoted.append(pref)
+                        promoted_ends.append((from_id, to_id))
                         continue
                     add_relation(
                         from_id, rel.type, to_id, rel.properties, _lenient_event_time(rel.event_time), rel._evidence
@@ -731,13 +733,17 @@ class LLMExtractor(_WarningSink):
         stated: set[tuple[str, str, str]] = set()
         for index, pref in enumerate(tagged([*raw_preferences, *promoted])):
             mark = len(journal)
-            subject_id = resolve(pref.subject_name)
-            value_id = resolve(pref.value_name)
-            if not (subject_id and value_id):
-                rollback(mark)
-                hold([(pref.subject_name, subject_id), (pref.value_name, value_id)])
-                continue
-            if index >= len(raw_preferences) and (subject_id, pref.stance, value_id) in stated:
+            is_promoted = index >= len(raw_preferences)
+            if is_promoted:
+                subject_id, value_id = promoted_ends[index - len(raw_preferences)]
+            else:
+                subject_id = resolve(pref.subject_name)
+                value_id = resolve(pref.value_name)
+                if not (subject_id and value_id):
+                    rollback(mark)
+                    hold([(pref.subject_name, subject_id), (pref.value_name, value_id)])
+                    continue
+            if is_promoted and (subject_id, pref.stance, value_id) in stated:
                 continue
             try:
                 _validate_strength(pref.strength)

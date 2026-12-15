@@ -139,11 +139,15 @@ export function isMark(ch: string): boolean {
 /**
  * Split text into its runs of letters and digits, each with the combining marks written on them.
  *
+ * Invisible format characters, such as a soft hyphen or a word joiner, are dropped first, so a word they sit inside stays one run. A zero-width space separates runs, as it does words in Thai, Lao, Khmer, and Burmese.
+ *
  * @param text (string): the text to split.
  * @return (string[]): the runs, in order; underscore, whitespace, punctuation, and symbols separate them.
  */
 export function wordRuns(text: string): string[] {
   return text
+    .replaceAll("\u200b", " ")
+    .replace(FORMAT, "")
     .replace(NON_IDENT, "_")
     .split("_")
     .filter((run) => run.length > 0);

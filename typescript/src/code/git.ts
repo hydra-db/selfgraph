@@ -210,6 +210,7 @@ interface CommitReadOptions {
  * @param ns (string): the namespace.
  * @param given (ops.AsOf | null): as_of, known_at, and any valid_from to valid_to range as parsed.
  * @param options (CommitReadOptions): the read's time options.
+ * @param held (ops.ScheduleHeld | null): the graph's kept schedules by namespace, or null.
  * @return (Promise<ops.AsOf | null>): the time to read at, as readAt returns it.
  */
 export async function readAtCommit(
@@ -217,9 +218,10 @@ export async function readAtCommit(
   ns: string,
   given: ops.AsOf | null,
   options: CommitReadOptions,
+  held: ops.ScheduleHeld | null = null,
 ): Promise<ops.AsOf | null> {
-  if (options.at_commit == null) return ops.readAt(store, ns, given);
+  if (options.at_commit == null) return ops.readAtHeld(store, ns, given, held);
   const known = await commitKnownAt(store, ns, options.at_commit, options.known_at);
   const { as_of, valid_from, valid_to, valid_mode } = options;
-  return ops.readAt(store, ns, ops.parseAsOf(as_of, known, valid_from, valid_to, valid_mode));
+  return ops.readAtHeld(store, ns, ops.parseAsOf(as_of, known, valid_from, valid_to, valid_mode), held);
 }
