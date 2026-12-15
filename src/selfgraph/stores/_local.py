@@ -11,9 +11,13 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
+from typing import Any
 
 from ..errors import STORE_SQLITE_HINT, StoreError, TransientError, on_path, setting_hint
-from .hydradb import HydraDBStore
+from ..models import CypherResult
+from ._cypher import bolt_driver
+from .hydradb import _INIT_WRITE, _WRITES, HydraDBStore
 
 __all__ = ["LocalHydraDBStore", "node_port", "node_token", "on_path"]
 
@@ -27,6 +31,10 @@ _NOT_WRITABLE_MARKERS = (
     "forbiddenonreadonlydatabase",
     "no write service available",
     "databaseunavailable",
+)
+_STALE_LEASE_MARKERS = (
+    "putmode::update",
+    "internal query execution error",
 )
 _HANDSHAKE = bytes.fromhex("6060b01700000405000000040000000000000000")
 _NODE_ENV = {
@@ -198,6 +206,22 @@ def _launch(folder: str, port: int, log: str) -> bool:
     return True
 
 
+def _error_texts(exc: BaseException) -> list[str]:
+    """The lowercased message, cause message, and cause code of a store error for marker matching.
+
+    @param exc (BaseException): the error to inspect.
+    @return (list[str]): the lowercased text fragments.
+    """
+    texts = [str(exc).lower()]
+    cause = exc.__cause__
+    if cause is not None:
+        texts.append(str(cause).lower())
+        code = getattr(cause, "code", None)
+        if code is not None:
+            texts.append(str(code).lower())
+    return texts
+
+
 def _starting_up(exc: StoreError) -> bool:
     """Whether a write probe failure looks like a node still coming up rather than a real error.
 
@@ -206,14 +230,27 @@ def _starting_up(exc: StoreError) -> bool:
     """
     if isinstance(exc, TransientError) or exc.code == "store_unreachable":
         return True
-    texts = [str(exc).lower()]
-    cause = exc.__cause__
-    if cause is not None:
-        texts.append(str(cause).lower())
-        code = getattr(cause, "code", None)
-        if code is not None:
-            texts.append(str(code).lower())
+    texts = _error_texts(exc)
     return any(marker in text for marker in _NOT_WRITABLE_MARKERS for text in texts)
+
+
+def _stale_lease_error(exc: StoreError) -> bool:
+    """Whether a write error matches the signature of a node stuck on a leftover write lease.
+
+    @param exc (StoreError): the failure the write raised.
+    @return (bool): True when the error indicates a stale writer lease.
+    """
+    texts = _error_texts(exc)
+    return any(marker in text for marker in _STALE_LEASE_MARKERS for text in texts)
+
+
+def _write_failure_needs_probe(exc: StoreError) -> bool:
+    """Whether a failed write should be probed and, if stuck, trigger local node recovery.
+
+    @param exc (StoreError): the failure the write raised.
+    @return (bool): True when the failure may mean the local node refuses all writes.
+    """
+    return exc.code != "write_conflict" and (_starting_up(exc) or _stale_lease_error(exc))
 
 
 def ensure_node(folder: str, port: int, start: bool = False) -> bool:
@@ -267,19 +304,78 @@ class LocalHydraDBStore(HydraDBStore):
         @param start (bool): start a missing node with graph-node or Docker.
         """
         self.folder, self.port, self.start = folder, node_port(folder), start
+        self._recovering = asyncio.Lock()
+        self._recovery_epoch = 0
         super().__init__(f"bolt://127.0.0.1:{self.port}", auth=node_token(folder), database=database)
 
-    async def initialize(self) -> None:
-        """Find or start the project's node, check it as HydraDBStore does, and wait until it accepts writes.
+    def _stuck_node_error(self, exc: StoreError) -> StoreError:
+        """Build a store_not_started error naming the container to stop when automatic recovery cannot run.
 
-        @return (None): nothing; raises StoreError when no node is found or started, another node holds the port,
-            or the node does not accept writes within _START_SECONDS.
+        @param exc (StoreError): the underlying write failure.
+        @return (StoreError): the coded error with the exact docker stop and start commands.
+        """
+        uri = f"bolt://127.0.0.1:{self.port}"
+        container = f"selfgraph-hydradb-{self.port}"
+        return StoreError(
+            f"the HydraDB node at {uri} is listening but refuses writes (a leftover write lease after an unclean "
+            f"stop can cause this): {exc}; stop it (a node SelfGraph started with docker is `docker stop "
+            f"{container}`), then retry so SelfGraph can clear the lease and start it again, or start it with: "
+            f"{start_line(self.folder, self.port)}",
+            code="store_not_started",
+            field="store",
+        )
+
+    async def _close_driver(self) -> None:
+        """Close the current Bolt driver, ignoring errors from an already broken pool."""
+        with contextlib.suppress(Exception):
+            await self._driver.close()
+
+    def _reopen_driver(self) -> None:
+        """Replace the Bolt driver with a fresh pool pointing at this project's node port."""
+        self._uri = f"bolt://127.0.0.1:{self.port}"
+        self._driver = bolt_driver(self._uri, node_token(self.folder), store=type(self).__name__)
+
+    async def _restart_container(self, exc: StoreError) -> None:
+        """Stop SelfGraph's Docker container, clear leftover write leases, and start it again.
+
+        @param exc (StoreError): the write failure that triggered recovery.
+        @return (None): nothing; raises StoreError with code store_not_started if recovery is disallowed or fails.
+        """
+        if not self.start:
+            raise self._stuck_node_error(exc) from exc
+        docker = on_path("docker")
+        if docker is None:
+            raise self._stuck_node_error(exc) from exc
+        container = f"selfgraph-hydradb-{self.port}"
+        address = f"127.0.0.1:{self.port}"
+        log = os.path.join(self.folder, "node.log")
+        await self._close_driver()
+        try:
+            with open(log, "ab") as out:
+                returncode = await asyncio.to_thread(
+                    _docker, [docker, "stop", container], out, _DOCKER_SECONDS, address, False
+                )
+        except StoreError:
+            self._reopen_driver()
+            raise
+        if returncode:
+            self._reopen_driver()
+            raise self._stuck_node_error(exc) from exc
+        _clear_leases(self.folder)
+        await asyncio.to_thread(ensure_node, self.folder, self.port, True)
+        self._reopen_driver()
+
+    async def _wait_ready(self, *, wait_for_writes: bool, allow_restart: bool) -> None:
+        """Check connectivity and wait until the node accepts writes, restarting a stuck container once if allowed.
+
+        @param wait_for_writes (bool): whether to probe writes after initializing the connection.
+        @param allow_restart (bool): whether to stop, clear leases, and restart the container if writes are stuck.
+        @return (None): nothing; raises StoreError on auth failure, real query errors, or timeout.
         """
         uri, log = f"bolt://127.0.0.1:{self.port}", os.path.join(self.folder, "node.log")
-        started = await asyncio.to_thread(ensure_node, self.folder, self.port, self.start)
         deadline = time.monotonic() + _START_SECONDS
-        wait_for_writes = started or self.start
         initialized = False
+        restarted = False
         while True:
             try:
                 if not initialized:
@@ -299,9 +395,25 @@ class LocalHydraDBStore(HydraDBStore):
                         code="store_not_started",
                         field="store",
                     ) from exc
-                if not wait_for_writes or not _starting_up(exc):
+                if not wait_for_writes:
+                    raise
+                if _stale_lease_error(exc):
+                    if allow_restart and not restarted:
+                        restarted = True
+                        await self._restart_container(exc)
+                        initialized = False
+                        deadline = time.monotonic() + _START_SECONDS
+                        continue
+                    raise self._stuck_node_error(exc) from exc
+                if not _starting_up(exc):
                     raise
                 if time.monotonic() >= deadline:
+                    if allow_restart and not restarted and on_path("docker") is not None:
+                        restarted = True
+                        await self._restart_container(exc)
+                        initialized = False
+                        deadline = time.monotonic() + _START_SECONDS
+                        continue
                     raise StoreError(
                         f"the HydraDB node for this project at {uri} did not accept writes within "
                         f"{_START_SECONDS} seconds; see {log!r}",
@@ -309,3 +421,48 @@ class LocalHydraDBStore(HydraDBStore):
                         field="store",
                     ) from exc
                 await asyncio.sleep(_POLL_SECONDS)
+
+    async def _recover_from_write_failure(self, exc: StoreError) -> None:
+        """Probe writes under a lock and restart a stuck local container once before retrying the write.
+
+        @param exc (StoreError): the write failure that triggered the check.
+        @return (None): nothing; re-raises exc if the node is actually writable, or raises store_not_started.
+        """
+        epoch = self._recovery_epoch
+        async with self._recovering:
+            if self._recovery_epoch != epoch:
+                return
+            try:
+                await self._probe_write()
+            except StoreError as probe_exc:
+                if not _write_failure_needs_probe(probe_exc):
+                    raise exc from None
+            else:
+                raise exc from None
+            await self._restart_container(exc)
+            await self._wait_ready(wait_for_writes=True, allow_restart=False)
+            self._recovery_epoch += 1
+
+    async def initialize(self) -> None:
+        """Find or start the project's node, check it as HydraDBStore does, and wait until it accepts writes.
+
+        @return (None): nothing; raises StoreError when no node is found or started, another node holds the port,
+            or the node does not accept writes within _START_SECONDS.
+        """
+        started = await asyncio.to_thread(ensure_node, self.folder, self.port, self.start)
+        await self._wait_ready(wait_for_writes=started or self.start, allow_restart=self.start)
+
+    async def _exec(self, query: str, params: Mapping[str, Any] | None = None) -> CypherResult:
+        """Run one statement, recovering and retrying once if a write fails due to a stuck local node.
+
+        @param query (str): the Cypher statement.
+        @param params (Mapping[str, Any] | None): its parameters.
+        @return (CypherResult): the rows.
+        """
+        try:
+            return await super()._exec(query, params)
+        except StoreError as exc:
+            if query is _INIT_WRITE or not _WRITES.search(query) or not _write_failure_needs_probe(exc):
+                raise
+            await self._recover_from_write_failure(exc)
+            return await super()._exec(query, params)
