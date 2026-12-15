@@ -919,6 +919,7 @@ def _uri_userinfo(uri: str) -> tuple[int, str]:
     return len(uri) - len(rest), authority[: max(end, 0)]
 
 
+_URL_WITH_PARAMS = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s\"<>]+")
 _URL = re.compile(
     r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://"
     r"(?:(?!(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://)"
@@ -989,6 +990,7 @@ def redact_urls(text: str) -> str:
     @return (str): the message with the userinfo and the credential query values of each scheme://... URI replaced
         by *** (see mask_uri).
     """
+    text = _URL_WITH_PARAMS.sub(lambda m: _mask_params(m[0]), text)
     return _URL.sub(lambda m: mask_uri(m[0]), text)
 
 

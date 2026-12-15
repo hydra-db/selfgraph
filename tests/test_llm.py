@@ -146,6 +146,9 @@ def test_1571_summarize_error_masks_credentials_without_a_configured_base_url_or
     assert quoted == "RuntimeError: POST https://***@host.example/v1 failed, 'https://host.example/v1?key=***'"
     assert mask_uri("https://host/?%6Bey%=x") == "https://host/?%6Bey%=***"
     assert mask_uri("https://host/?key=abc;secret?more") == "https://host/?key=***"
+    for separator in ("?", "#"):
+        text = f"https://host/{separator}key=abc://secret"
+        assert summarize_error(RuntimeError(text)) == f"RuntimeError: https://host/{separator}key=***"
     for separator in (",", ";"):
         text = f"https://a/x{separator}https://u:pw@h/v1"
         assert summarize_error(RuntimeError(text)) == f"RuntimeError: https://a/x{separator}https://***@h/v1"

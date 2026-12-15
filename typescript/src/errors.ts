@@ -570,6 +570,7 @@ function uriUserinfo(uri: string): [number, string] {
   return [uri.length - rest.length, authority.slice(0, Math.max(end, 0))];
 }
 
+const URL_WITH_PARAMS = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"<>]+/g;
 const URL_TEXT =
   /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:(?!(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/)(?:[^\s"'<>]|'(?![^A-Za-z0-9\s"'<>]*'[A-Za-z][A-Za-z0-9+.-]*:\/\/)(?=[^\s"<>])))+/g;
 const SECRET_NAME = /(?:key|token|secret|password|passwd|pwd|signature|sig|auth|credential)s?$/;
@@ -643,7 +644,7 @@ export function redactUri(text: string, uri: string | null | undefined): string 
  *   by *** (see maskUri).
  */
 export function redactUrls(text: string): string {
-  return text.replace(URL_TEXT, (found) => maskUri(found));
+  return text.replace(URL_WITH_PARAMS, (found) => maskParams(found)).replace(URL_TEXT, (found) => maskUri(found));
 }
 
 /**
