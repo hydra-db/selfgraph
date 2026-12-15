@@ -25,7 +25,7 @@ import { CHUNKINGS, type Chunking } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { SelfGraph } from "./client.js";
 import { gitDiff } from "./code/changes.js";
-import { ignoreRules, SKIPPED_RULES } from "./code/files.js";
+import { ignoreRules, outerRules, SKIPPED_RULES } from "./code/files.js";
 import { ignored, parseRules, type Rule } from "./code/ignore.js";
 import { inside, remoteName } from "./code/remote.js";
 import { CONTEXT_FORMATS, type ContextFormat } from "./context.js";
@@ -1200,20 +1200,31 @@ function codeOptions(o: CodeFlags) {
  */
 export function codeStamps(roots: string[], patterns: string[]): Map<string, string> {
   const found = new Map<string, string>();
-  const extra = parseRules(patterns.join("\n"), "");
-  const pending: [string, string, Rule[]][] = roots.map((root) => [root, "", [...SKIPPED_RULES]]);
+  const pending: [string, string, Rule[], string, Rule[]][] = [];
+  for (const root of roots) {
+    let lead = "";
+    let outer: Rule[] = [];
+    let excluded = false;
+    try {
+      [lead, outer, excluded] = outerRules(root);
+    } catch {}
+    if (!excluded) {
+      const extra = parseRules(patterns.join("\n"), lead);
+      pending.push([root, "", [...SKIPPED_RULES, ...outer], lead ? `${lead}/` : "", extra]);
+    }
+  }
   while (pending.length) {
-    const [directory, rel, rules] = pending.pop()!;
+    const [directory, rel, rules, at, extra] = pending.pop()!;
     try {
       const entries = readdirSync(directory, { withFileTypes: true });
       const names = entries.map((entry) => entry.name);
-      const local = [...rules, ...ignoreRules(directory, rel, names)[0]];
+      const local = [...rules, ...ignoreRules(directory, (at + rel).replace(/\/$/, ""), names)[0]];
       for (const entry of entries) {
         const path = join(directory, entry.name);
         const child = rel ? `${rel}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
-          if (!entry.name.startsWith(".") && !ignored([...local, ...extra], child, true)) {
-            pending.push([path, child, local]);
+          if (!entry.name.startsWith(".") && !ignored([...local, ...extra], at + child, true)) {
+            pending.push([path, child, local, at, extra]);
           }
         } else if (entry.isFile()) {
           const info = statSync(path, { bigint: true });

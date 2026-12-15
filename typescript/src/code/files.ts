@@ -303,10 +303,16 @@ export interface WalkOptions {
 export async function walk(roots: string[], prefixes: string[], options: WalkOptions): Promise<Walk> {
   const { languages, limits, available } = options;
   const out: Walk = { files: [], skipped: [], notices: [], ignored: 0, entries: 0, bytes: 0 };
-  const extra = parseRules(options.patterns.join("\n"), "");
   const skip = (path: string, reason: string, message: string) => out.skipped.push({ path, reason, message });
   const notice = (path: string, code: string, message: string) => out.notices.push({ path, line: null, code, message });
-  const visit = async (index: number, directory: string, rel: string, rules: Rule[]): Promise<void> => {
+  const visit = async (
+    index: number,
+    directory: string,
+    rel: string,
+    rules: Rule[],
+    at: string,
+    extra: Rule[],
+  ): Promise<void> => {
     const prefix = prefixes[index]!;
     let names: string[];
     try {
@@ -315,7 +321,7 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
       notice(prefix + rel, "unreadable_directory", "the directory cannot be read");
       return;
     }
-    const [found, failed] = ignoreRules(directory, rel, names);
+    const [found, failed] = ignoreRules(directory, (at + rel).replace(/\/$/, ""), names);
     const local = [...rules.slice(0, rules.length - extra.length), ...found, ...extra];
     for (const name of failed) {
       const path = prefix + (rel ? `${rel}/` : "") + name;
@@ -339,12 +345,12 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
         continue;
       }
       const isDir = info.isDirectory();
-      if (info.isSymbolicLink() || name.startsWith(".") || ignored(local, child, isDir)) {
+      if (info.isSymbolicLink() || name.startsWith(".") || ignored(local, at + child, isDir)) {
         out.ignored++;
         continue;
       }
       if (isDir) {
-        await visit(index, path, child, local);
+        await visit(index, path, child, local, at, extra);
         continue;
       }
       if (!info.isFile()) continue;
@@ -421,8 +427,30 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
       out.files.push({ root: index, path: child, source_id: sourceId, language: lang.id, text });
     }
   };
-  for (let index = 0; index < roots.length; index++)
-    await visit(index, roots[index]!, "", [...SKIPPED_RULES, ...extra]);
+  for (let index = 0; index < roots.length; index++) {
+    const [lead, outer, excluded, unread] = outerRules(roots[index]!);
+    const prefix = prefixes[index]!;
+    for (const name of unread) {
+      notice(
+        name === "a git exclude or config file" ? prefix.replace(/\/$/, "") : prefix + name,
+        "unreadable_ignore_file",
+        name === "a git exclude or config file"
+          ? `${name} above this root cannot be read; its rules are not applied`
+          : "the ignore file above this root cannot be read; its rules are not applied",
+      );
+    }
+    if (excluded) {
+      out.ignored++;
+      notice(
+        prefix.replace(/\/$/, ""),
+        "ignored_root",
+        "an ignore rule above this root excludes it; nothing under it is indexed",
+      );
+      continue;
+    }
+    const extra = parseRules(options.patterns.join("\n"), lead);
+    await visit(index, roots[index]!, "", [...SKIPPED_RULES, ...outer, ...extra], lead ? `${lead}/` : "", extra);
+  }
   headers(out.files, available);
   return out;
 }

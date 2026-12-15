@@ -1746,6 +1746,20 @@ CODE_WALK_TREE = {
     "blob.py": "x = 1\u0000\n",
 }
 CODE_WALK_LIMITS = [{"files": 0}, {"files": "9"}, {"file": 9}, [1], {"files": 2}, {"entries": 3}, {"total_bytes": 9}]
+CODE_WALK_REPO = {
+    ".git/info/exclude": "local_only.py\n",
+    ".gitignore": "*.gen.py\ngenerated/\napps/web/anchored.py\n",
+    ".selfgraphignore": "secret.py\n",
+    "apps/.gitignore": "mid.py\n",
+    "apps/web/main.py": "m = 1\n",
+    "apps/web/app.gen.py": "a = 1\n",
+    "apps/web/generated/g.py": "g = 1\n",
+    "apps/web/local_only.py": "l = 1\n",
+    "apps/web/secret.py": "s = 1\n",
+    "apps/web/mid.py": "d = 1\n",
+    "apps/web/anchored.py": "n = 1\n",
+    "apps/web/x.draft.py": "x = 1\n",
+}
 
 
 def code_walk():
@@ -1786,6 +1800,30 @@ def code_walk():
         os.symlink(os.path.join(root, "a.py"), os.path.join(root, "link.py"))
         os.symlink(os.path.join(root, "pkg"), os.path.join(root, "linkdir"))
         out = run({"file_bytes": 100}, ["python", "typescript", "go", "swift"], ["deep/"])
+        home = os.path.join(base, "home")
+        os.makedirs(os.path.join(home, "xdg"), exist_ok=True)
+        with open(os.path.join(home, ".gitconfig"), "w", encoding="utf-8", newline="") as handle:
+            handle.write("[core]\n\texcludesFile = ~/global-ignore\n")
+        with open(os.path.join(home, "global-ignore"), "w", encoding="utf-8", newline="") as handle:
+            handle.write("*.draft.py\n")
+        repo = os.path.join(base, "repo")
+        for path, text in CODE_WALK_REPO.items():
+            os.makedirs(os.path.dirname(os.path.join(repo, path)), exist_ok=True)
+            with open(os.path.join(repo, path), "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+        saved = {name: os.environ.get(name) for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME")}
+        os.environ.update({"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": os.path.join(home, "xdg")})
+        try:
+            real, prefixes = check_roots([os.path.join(repo, "apps", "web")])
+            nested = walk_code(
+                real, prefixes, languages=None, patterns=[], limits=check_limits(None), available=lambda language: True
+            )
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
         return {
             "source_boundary": boundary,
             "remote_names": [
@@ -1803,6 +1841,11 @@ def code_walk():
             "notices": [notice.model_dump() for notice in out.notices],
             "counts": [out.ignored, out.entries, out.bytes],
             "errors": [error(limits) for limits in CODE_WALK_LIMITS],
+            "nested": {
+                "files": [f.path for f in nested.files],
+                "ignored": nested.ignored,
+                "notices": [notice.model_dump() for notice in nested.notices],
+            },
         }
     finally:
         shutil.rmtree(base, ignore_errors=True)

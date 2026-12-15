@@ -138,3 +138,65 @@ def test_the_watch_poll_sees_edits_in_a_folder_a_not_rule_keeps(tmp_path):
 def test_a_file_is_read_with_lf_line_endings_and_no_bom(tmp_path):
     out = scan(tmp_path, {"a.py": b"\xef\xbb\xbfx = 1\r\ny = 2\rz = 3\n"})
     assert [f.text for f in out.files] == ["x = 1\ny = 2\nz = 3\n"]
+
+
+def _repo(tmp_path, monkeypatch):
+    """Build a repository whose ignore rules above apps/web exclude most of its files.
+
+    @param tmp_path (Path): the test folder.
+    @param monkeypatch: the pytest monkeypatch fixture, for HOME and XDG_CONFIG_HOME.
+    @return (tuple[Path, Path]): the repository root and the apps/web subfolder.
+    """
+    home = tmp_path / "home"
+    (home / "xdg").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
+    (home / ".gitconfig").write_text("[core]\n\texcludesFile = ~/global-ignore\n", encoding="utf-8")
+    (home / "global-ignore").write_text("*.draft.py\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / ".git" / "info").mkdir(parents=True)
+    (repo / ".git" / "info" / "exclude").write_text("local_only.py\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("*.gen.py\ngenerated/\napps/web/anchored.py\n", encoding="utf-8")
+    (repo / ".selfgraphignore").write_text("secret.py\n", encoding="utf-8")
+    sub = repo / "apps" / "web"
+    (repo / "apps" / ".gitignore").parent.mkdir(parents=True, exist_ok=True)
+    (repo / "apps" / ".gitignore").write_text("mid.py\n", encoding="utf-8")
+    scan(
+        sub,
+        {
+            "main.py": "",
+            "keep.py": "",
+            "app.gen.py": "",
+            "generated/g.py": "",
+            "local_only.py": "",
+            "secret.py": "",
+            "mid.py": "",
+            "anchored.py": "",
+            "x.draft.py": "",
+        },
+    )
+    return repo, sub
+
+
+def test_a_subfolder_root_applies_the_ignore_rules_above_it(tmp_path, monkeypatch):
+    repo, sub = _repo(tmp_path, monkeypatch)
+    out = scan(sub, {})
+    assert [f.path for f in out.files] == ["keep.py", "main.py"]
+    assert out.ignored == 7 and out.notices == []
+    out = scan(repo, {})
+    assert [f.path for f in out.files] == ["apps/web/keep.py", "apps/web/main.py"]
+    out = scan(sub, {}, patterns=["/keep.py"])
+    assert [f.path for f in out.files] == ["main.py"]
+    stamps = _code_stamps([str(sub)], [])
+    stamped = sorted(Path(p).relative_to(sub).as_posix() for p in stamps)
+    assert "generated/g.py" not in stamped and "main.py" in stamped
+
+
+def test_a_root_an_ignore_rule_above_it_excludes_indexes_nothing(tmp_path, monkeypatch):
+    repo, sub = _repo(tmp_path, monkeypatch)
+    (repo / ".gitignore").write_text("/apps/\n", encoding="utf-8")
+    out = scan(sub, {})
+    assert out.files == [] and out.ignored == 1
+    assert [(n.path, n.code) for n in out.notices] == [("", "ignored_root")]
+    assert _code_stamps([str(sub)], []) == {}

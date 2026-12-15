@@ -287,15 +287,16 @@ def walk(
     @return (Walk): the files in path order, the skipped files with reasons, the notices, and the ignored count.
     """
     out = Walk()
-    extra = parse_rules("\n".join(patterns), "")
 
-    def visit(index: int, directory: str, rel: str, rules: list[Rule]) -> None:
+    def visit(index: int, directory: str, rel: str, rules: list[Rule], at: str, extra: list[Rule]) -> None:
         """Walk one directory of a root, applying its ignore files before the extra patterns.
 
         @param index (int): the root's position.
         @param directory (str): the directory path.
         @param rel (str): the directory's path relative to the root.
         @param rules (list[Rule]): the ignore rules in force, the extra patterns last.
+        @param at (str): the root's path relative to its repository root, with a trailing slash, or "" outside one.
+        @param extra (list[Rule]): the extra patterns, based at the root.
         @return (None): nothing; adds to the walk.
         """
         prefix = prefixes[index]
@@ -306,7 +307,7 @@ def walk(
                 CodeNotice(path=prefix + rel, code="unreadable_directory", message="the directory cannot be read")
             )
             return
-        found, failed = ignore_rules(directory, rel, names)
+        found, failed = ignore_rules(directory, (at + rel).rstrip("/"), names)
         local = [*rules[: len(rules) - len(extra)], *found, *extra]
         for name in failed:
             out.notices.append(
@@ -331,11 +332,11 @@ def walk(
                 _skip(out, prefix + child, "unreadable", "the entry cannot be inspected")
                 continue
             is_dir = stat.S_ISDIR(info.st_mode)
-            if stat.S_ISLNK(info.st_mode) or name.startswith(".") or ignored(local, child, is_dir):
+            if stat.S_ISLNK(info.st_mode) or name.startswith(".") or ignored(local, at + child, is_dir):
                 out.ignored += 1
                 continue
             if is_dir:
-                visit(index, path, child, local)
+                visit(index, path, child, local, at, extra)
                 continue
             if not stat.S_ISREG(info.st_mode):
                 continue
@@ -402,7 +403,30 @@ def walk(
             out.files.append(SourceFile(root=index, path=child, source_id=source_id, language=lang["id"], text=text))
 
     for index, root in enumerate(roots):
-        visit(index, root, "", [*SKIPPED_RULES, *extra])
+        lead, outer, excluded, unread = outer_rules(root)
+        prefix = prefixes[index]
+        for name in unread:
+            out.notices.append(
+                CodeNotice(
+                    path=prefix.rstrip("/") if name == "a git exclude or config file" else prefix + name,
+                    code="unreadable_ignore_file",
+                    message=f"{name} above this root cannot be read; its rules are not applied"
+                    if name == "a git exclude or config file"
+                    else "the ignore file above this root cannot be read; its rules are not applied",
+                )
+            )
+        if excluded:
+            out.ignored += 1
+            out.notices.append(
+                CodeNotice(
+                    path=prefix.rstrip("/"),
+                    code="ignored_root",
+                    message="an ignore rule above this root excludes it; nothing under it is indexed",
+                )
+            )
+            continue
+        extra = parse_rules("\n".join(patterns), lead)
+        visit(index, root, "", [*SKIPPED_RULES, *outer, *extra], lead + "/" if lead else "", extra)
     _headers(out.files, available)
     return out
 

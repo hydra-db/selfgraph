@@ -22,7 +22,7 @@ import { z } from "zod";
 import { type Chunking, chunkMarkdown, loadTokenizer } from "../../src/chunking.js";
 import { main as cliMain, exitCodeFor, kv } from "../../src/cli.js";
 import { assignIds, type FileFacts, fileFacts } from "../../src/code/facts.js";
-import { checkRoots, limitsOf, walk } from "../../src/code/files.js";
+import { checkRoots, limitsOf, type Walk, walk } from "../../src/code/files.js";
 import { ignored, parseRules } from "../../src/code/ignore.js";
 import { LANGUAGES, languageFor, tables } from "../../src/code/languages.js";
 import { available, parseFile } from "../../src/code/parse.js";
@@ -2006,6 +2006,20 @@ const CODE_WALK_LIMITS: unknown[] = [
   { entries: 3 },
   { total_bytes: 9 },
 ];
+const CODE_WALK_REPO: Record<string, string> = {
+  ".git/info/exclude": "local_only.py\n",
+  ".gitignore": "*.gen.py\ngenerated/\napps/web/anchored.py\n",
+  ".selfgraphignore": "secret.py\n",
+  "apps/.gitignore": "mid.py\n",
+  "apps/web/main.py": "m = 1\n",
+  "apps/web/app.gen.py": "a = 1\n",
+  "apps/web/generated/g.py": "g = 1\n",
+  "apps/web/local_only.py": "l = 1\n",
+  "apps/web/secret.py": "s = 1\n",
+  "apps/web/mid.py": "d = 1\n",
+  "apps/web/anchored.py": "n = 1\n",
+  "apps/web/x.draft.py": "x = 1\n",
+};
 
 /**
  * Build the same tree as the Python side, walk it, and report the files, skips, notices and limit errors.
@@ -2046,6 +2060,34 @@ export async function codeWalk(): Promise<Record<string, unknown>> {
     const out = await run({ file_bytes: 100 }, ["python", "typescript", "go", "swift"], ["deep/"]);
     const errors = [];
     for (const limits of CODE_WALK_LIMITS) errors.push(await error(limits));
+    const home = join(base, "home");
+    mkdirSync(join(home, "xdg"), { recursive: true });
+    writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/global-ignore\n");
+    writeFileSync(join(home, "global-ignore"), "*.draft.py\n");
+    const repo = join(base, "repo");
+    for (const [path, text] of Object.entries(CODE_WALK_REPO)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+    const saved = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"].map((name) => [name, process.env[name]] as const);
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    process.env.XDG_CONFIG_HOME = join(home, "xdg");
+    let nested: Walk;
+    try {
+      const [real, prefixes] = await checkRoots([join(repo, "apps", "web")]);
+      nested = await walk(real, prefixes, {
+        languages: null,
+        patterns: [],
+        limits: limitsOf(null),
+        available: () => true,
+      });
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
     return {
       source_boundary: boundary,
       remote_names: [
@@ -2060,6 +2102,11 @@ export async function codeWalk(): Promise<Record<string, unknown>> {
       notices: out.notices,
       counts: [out.ignored, out.entries, out.bytes],
       errors,
+      nested: {
+        files: nested.files.map((f) => f.path),
+        ignored: nested.ignored,
+        notices: nested.notices,
+      },
     };
   } finally {
     rmSync(base, { recursive: true, force: true });
