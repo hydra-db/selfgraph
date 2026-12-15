@@ -8,6 +8,7 @@ import {
   LETTER_CLASS,
   lower,
   UPPERCASE_CLASS,
+  upper,
   WORD_CLASS,
 } from "../internal/unicode.js";
 import { type InsertWarning, insertWarning, type ParsedDocument, type ParsedExtraction } from "../models.js";
@@ -30,10 +31,32 @@ const NAME = `(?:${DOT_START})?${UPPER}${WORD}*(?:[+#]+(?![${LETTER_CLASS}+#])${
 const NUMBER = `[${DECIMAL_CLASS}]${WORD}*`;
 const CAP = new RegExp(`(${NAME}(?:[${PY_WS_CLASS}]+${NAME})*)(?:[${PY_WS_CLASS}]+${NUMBER})*`, "gu");
 const CASELESS = new RegExp(CASELESS_LETTER, "u");
+const WORD_CHAR = new RegExp(`[${WORD_CLASS}]`, "u");
+const LOWER_WORD = new RegExp(`[${LETTER_CLASS}]+`, "gu");
 const NON_ASCII = /\P{ASCII}/u;
 const SENT = new RegExp(`(?<=[.!?])[${PY_WS_CLASS}]+`, "u");
 const STOPNAMES = new Set(
-  "the a an he she it they we you i this that these those there here his her their our your its".split(" "),
+  (
+    "the a an he she it they we you i this that these those there here his her their our your its my " +
+    "in on at by for from with without within into onto upon after before during since until till while when whenever " +
+    "where wherever whether although though because unless whereas if as than and but or nor yet so between among " +
+    "through throughout across around about against along behind beside beyond over under above below near toward " +
+    "towards via despite except what which who whom whose why how " +
+    "however also then next later finally meanwhile overall therefore thus hence indeed instead moreover furthermore " +
+    "additionally besides otherwise nevertheless nonetheless accordingly consequently similarly likewise specifically " +
+    "notably importantly fortunately unfortunately surprisingly interestingly basically essentially generally " +
+    "typically usually normally recently currently presently previously formerly initially originally eventually " +
+    "ultimately immediately already perhaps maybe actually really clearly obviously apparently evidently presumably " +
+    "thankfully hopefully honestly frankly anyway anyhow today yesterday tomorrow tonight nowadays now soon always " +
+    "never sometimes often rarely seldom"
+  ).split(" "),
+);
+const STANDALONE = new Set(
+  (
+    "monday tuesday wednesday thursday friday saturday sunday " +
+    "january february march april may june july august september october november december " +
+    "note summary update question answer example first second third last once twice please thanks sorry yes no"
+  ).split(" "),
 );
 
 /**
@@ -50,6 +73,28 @@ function clean(name: string): string {
 }
 
 /**
+ * Strip leading sentence openers from a regex match and drop standalone non-names.
+ *
+ * @param m (RegExpExecArray): a match of `CAP`.
+ * @param isStart (boolean): whether the match starts a sentence.
+ * @param lowercaseWords (Set<string>): all-lowercase words appearing in the text.
+ * @return (string): the cleaned entity name, or `""` if dropped.
+ */
+function keepName(m: RegExpExecArray, isStart: boolean, lowercaseWords: Set<string>): string {
+  const rawCap = m[1]!;
+  const suffix = m[0].slice(rawCap.length);
+  const words = pySplit(clean(rawCap));
+  while (words.length > 0 && STOPNAMES.has(lower(words[0]!))) {
+    words.shift();
+  }
+  if (words.length === 0) return "";
+  const head = lower(words[0]!);
+  if (words.length === 1 && STANDALONE.has(head)) return "";
+  if (isStart && words.length === 1 && !suffix && lowercaseWords.has(head)) return "";
+  return clean(`${words.join(" ")}${suffix}`);
+}
+
+/**
  * Heuristic, LLM-free extraction: capitalised runs, with the numbers after them, become entities and neighbours in a sentence are related.
  *
  * @param text (string): the text to extract from.
@@ -58,10 +103,24 @@ function clean(name: string): string {
 function regexExtract(text: string): { entities: RawEntity[]; relations: RawRelation[] } {
   const entities: RawEntity[] = [];
   const relations: RawRelation[] = [];
+  const lowercaseWords = new Set<string>();
+  for (const m of text.matchAll(LOWER_WORD)) {
+    const w = m[0];
+    if (w === lower(w) && w !== upper(w)) lowercaseWords.add(w);
+  }
   for (const sentence of text.split(SENT)) {
-    const found = pySplitLines(sentence).flatMap((line) => Array.from(line.matchAll(CAP)));
-    const kept = found.filter((m) => !STOPNAMES.has(lower(clean(m[1]!)))).map((m) => clean(m[0]));
-    const names = [...new Set(kept.filter((n) => n))];
+    const kept: string[] = [];
+    let atSentenceStart = true;
+    for (const line of pySplitLines(sentence)) {
+      for (const m of line.matchAll(CAP)) {
+        const isStart = atSentenceStart && !WORD_CHAR.test(line.slice(0, m.index));
+        atSentenceStart = false;
+        const name = keepName(m, isStart, lowercaseWords);
+        if (name) kept.push(name);
+      }
+      if (WORD_CHAR.test(line)) atSentenceStart = false;
+    }
+    const names = [...new Set(kept)];
     entities.push(...names.map((name) => ({ type: FALLBACK_TYPE, name })));
     for (let i = 0; i + 1 < names.length; i++) {
       relations.push({ from_name: names[i]!, type: "RELATED_TO", to_name: names[i + 1]! });

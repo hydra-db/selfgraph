@@ -547,9 +547,12 @@ pass. `result.warnings` says which ran (`ner_extraction` or `basic_extraction`).
 - The regex pass types every entity `Thing` and links neighbouring names in a
   sentence with `RELATED_TO`. A name is a run of words that start with a capital
   letter, then the numbers after it, so `Apollo 13` and `Apollo 17`, and `C++`,
-  `C#`, and `C`, stay separate entities. It finds no names in scripts without
-  capital letters (Chinese, Japanese, Arabic, Hindi, and others) and adds a
-  `caseless_script` warning when the text holds one.
+  `C#`, and `C`, stay separate entities. It drops common sentence openers,
+  standalone days and months, and sentence-initial capitalized words that also
+  appear in lowercase, though other capitalized non-names (such as headings or
+  uncommon sentence starters) still become entities. It finds no names in scripts
+  without capital letters (Chinese, Japanese, Arabic, Hindi, and others) and adds
+  a `caseless_script` warning when the text holds one.
 
 Both can link the wrong pair. Use an LLM when the graph matters, or extract the
 facts yourself and pass them with the text, as [facts with their text](#facts-with-their-text)

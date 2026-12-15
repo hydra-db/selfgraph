@@ -4827,6 +4827,8 @@
  ],
  "seed_entities": [
   {
+   "warnings": [],
+   "outcome": null,
    "id": "t:acme",
    "type": "Thing",
    "name": "Acme",
@@ -4837,9 +4839,12 @@
    "created_at": "2026-01-01T00:00:00Z",
    "updated_at": "2026-01-01T00:00:00Z",
    "relevance": null,
-   "relevance_at": null
+   "relevance_at": null,
+   "placeholder": false
   },
   {
+   "warnings": [],
+   "outcome": null,
    "id": "t:acme-labs",
    "type": "Thing",
    "name": "Acme Labs",
@@ -4850,9 +4855,12 @@
    "created_at": "2026-01-01T00:00:00Z",
    "updated_at": "2026-01-01T00:00:00Z",
    "relevance": null,
-   "relevance_at": null
+   "relevance_at": null,
+   "placeholder": false
   },
   {
+   "warnings": [],
+   "outcome": null,
    "id": "t:tokyo",
    "type": "Thing",
    "name": "\u6771\u4eac\u30bf\u30ef\u30fc",
@@ -4863,9 +4871,12 @@
    "created_at": "2026-01-01T00:00:00Z",
    "updated_at": "2026-01-01T00:00:00Z",
    "relevance": null,
-   "relevance_at": null
+   "relevance_at": null,
+   "placeholder": false
   },
   {
+   "warnings": [],
+   "outcome": null,
    "id": "t:cafe",
    "type": "Thing",
    "name": "Caf\u00e9 Ol\u00e9",
@@ -4878,9 +4889,12 @@
    "created_at": "2026-01-01T00:00:00Z",
    "updated_at": "2026-01-01T00:00:00Z",
    "relevance": null,
-   "relevance_at": null
+   "relevance_at": null,
+   "placeholder": false
   },
   {
+   "warnings": [],
+   "outcome": null,
    "id": "t:n",
    "type": "Thing",
    "name": "N",
@@ -4891,9 +4905,12 @@
    "created_at": "2026-01-01T00:00:00Z",
    "updated_at": "2026-01-01T00:00:00Z",
    "relevance": null,
-   "relevance_at": null
+   "relevance_at": null,
+   "placeholder": false
   },
   {
+   "warnings": [],
+   "outcome": null,
    "id": "t:strasse",
    "type": "Thing",
    "name": "Hauptstra\u00dfe",
@@ -4906,7 +4923,8 @@
    "created_at": "2026-01-01T00:00:00Z",
    "updated_at": "2026-01-01T00:00:00Z",
    "relevance": null,
-   "relevance_at": null
+   "relevance_at": null,
+   "placeholder": false
   }
  ],
  "seeds": {
@@ -4973,6 +4991,8 @@
    ],
    "relations": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:a>b",
      "revision": 1,
      "from_entity": "a",
@@ -4990,9 +5010,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:b>c",
      "revision": 1,
      "from_entity": "b",
@@ -5010,9 +5033,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:c>d",
      "revision": 1,
      "from_entity": "c",
@@ -5030,7 +5056,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "ranks": {
@@ -5056,6 +5083,8 @@
    ],
    "relations": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:hub>x",
      "revision": 1,
      "from_entity": "hub",
@@ -5073,9 +5102,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:hub>y",
      "revision": 1,
      "from_entity": "hub",
@@ -5093,9 +5125,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:hub>z",
      "revision": 1,
      "from_entity": "hub",
@@ -5113,9 +5148,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:w>hub",
      "revision": 1,
      "from_entity": "w",
@@ -5133,7 +5171,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "ranks": {
@@ -5164,6 +5203,8 @@
    ],
    "relations": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:a>b",
      "revision": 1,
      "from_entity": "a",
@@ -5181,9 +5222,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:a>c",
      "revision": 1,
      "from_entity": "a",
@@ -5201,9 +5245,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:b>d",
      "revision": 1,
      "from_entity": "b",
@@ -5221,9 +5268,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:c>d",
      "revision": 1,
      "from_entity": "c",
@@ -5241,9 +5291,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:d>e",
      "revision": 1,
      "from_entity": "d",
@@ -5261,7 +5314,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "ranks": {
@@ -5291,6 +5345,8 @@
    ],
    "relations": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:a>b",
      "revision": 1,
      "from_entity": "a",
@@ -5308,7 +5364,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "ranks": {
@@ -5331,6 +5388,8 @@
    ],
    "relations": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:a>a",
      "revision": 1,
      "from_entity": "a",
@@ -5348,9 +5407,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:a>b",
      "revision": 1,
      "from_entity": "a",
@@ -5368,7 +5430,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "ranks": {
@@ -5390,6 +5453,8 @@
    ],
    "relations": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:a>b",
      "revision": 1,
      "from_entity": "a",
@@ -5407,7 +5472,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "ranks": {
@@ -5435,6 +5501,8 @@
    ],
    "relations": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:a>m",
      "revision": 1,
      "from_entity": "a",
@@ -5452,9 +5520,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:b>m",
      "revision": 1,
      "from_entity": "b",
@@ -5472,9 +5543,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:a>n2",
      "revision": 1,
      "from_entity": "a",
@@ -5492,9 +5566,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:b>n2",
      "revision": 1,
      "from_entity": "b",
@@ -5512,7 +5589,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "ranks": {
@@ -5542,6 +5620,8 @@
    ],
    "relations": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:s>lb",
      "revision": 1,
      "from_entity": "s",
@@ -5559,9 +5639,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:lb>lx1",
      "revision": 1,
      "from_entity": "lb",
@@ -5579,9 +5662,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:lb>lx2",
      "revision": 1,
      "from_entity": "lb",
@@ -5599,9 +5685,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:lx1>lx2",
      "revision": 1,
      "from_entity": "lx1",
@@ -5619,9 +5708,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:lx2>lx3",
      "revision": 1,
      "from_entity": "lx2",
@@ -5639,9 +5731,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:lx1>lx3",
      "revision": 1,
      "from_entity": "lx1",
@@ -5659,9 +5754,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:s>lx3",
      "revision": 1,
      "from_entity": "s",
@@ -5679,9 +5777,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:s>rb",
      "revision": 1,
      "from_entity": "s",
@@ -5699,9 +5800,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:rb>rx1",
      "revision": 1,
      "from_entity": "rb",
@@ -5719,9 +5823,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:rb>rx2",
      "revision": 1,
      "from_entity": "rb",
@@ -5739,9 +5846,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:rx1>rx2",
      "revision": 1,
      "from_entity": "rx1",
@@ -5759,9 +5869,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:rx2>rx3",
      "revision": 1,
      "from_entity": "rx2",
@@ -5779,9 +5892,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:rx1>rx3",
      "revision": 1,
      "from_entity": "rx1",
@@ -5799,9 +5915,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "r:s>rx3",
      "revision": 1,
      "from_entity": "s",
@@ -5819,7 +5938,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "ranks": {
@@ -5943,658 +6063,449 @@
     "index": 0,
     "text": "Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha",
     "start_offset": 0,
-    "end_offset": 197
+    "end_offset": 197,
+    "section": null
    },
    {
     "index": 1,
     "text": "delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta.",
     "start_offset": 161,
-    "end_offset": 359
+    "end_offset": 359,
+    "section": null
    },
    {
     "index": 2,
     "text": "gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma",
     "start_offset": 323,
-    "end_offset": 520
+    "end_offset": 520,
+    "section": null
    },
    {
     "index": 3,
     "text": "Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha",
     "start_offset": 480,
-    "end_offset": 677
+    "end_offset": 677,
+    "section": null
    },
    {
     "index": 4,
     "text": "delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta.",
     "start_offset": 641,
-    "end_offset": 839
+    "end_offset": 839,
+    "section": null
    },
    {
     "index": 5,
     "text": "gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80",
     "start_offset": 803,
-    "end_offset": 1001
+    "end_offset": 1001,
+    "section": null
    },
    {
     "index": 6,
     "text": "\ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait.",
     "start_offset": 966,
-    "end_offset": 1163
+    "end_offset": 1163,
+    "section": null
    },
    {
     "index": 7,
     "text": "lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9",
     "start_offset": 1124,
-    "end_offset": 1324
+    "end_offset": 1324,
+    "section": null
    },
    {
     "index": 8,
     "text": "caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets",
     "start_offset": 1286,
-    "end_offset": 1485
+    "end_offset": 1485,
+    "section": null
    },
    {
     "index": 9,
     "text": "and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80",
     "start_offset": 1452,
-    "end_offset": 1647
+    "end_offset": 1647,
+    "section": null
    },
    {
     "index": 10,
     "text": "\ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait.",
     "start_offset": 1612,
-    "end_offset": 1809
+    "end_offset": 1809,
+    "section": null
    },
    {
     "index": 11,
     "text": "lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9",
     "start_offset": 1770,
-    "end_offset": 1970
+    "end_offset": 1970,
+    "section": null
    },
    {
     "index": 12,
     "text": "caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
     "start_offset": 1932,
-    "end_offset": 2131
+    "end_offset": 2131,
+    "section": null
    },
    {
     "index": 13,
     "text": "more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph",
     "start_offset": 2091,
-    "end_offset": 2287
+    "end_offset": 2287,
+    "section": null
    },
    {
     "index": 14,
     "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9",
     "start_offset": 2248,
-    "end_offset": 2446
+    "end_offset": 2446,
+    "section": null
    },
    {
     "index": 15,
     "text": "whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more",
     "start_offset": 2406,
-    "end_offset": 2606
+    "end_offset": 2606,
+    "section": null
    },
    {
     "index": 16,
     "text": "New paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to",
     "start_offset": 2566,
-    "end_offset": 2761
+    "end_offset": 2761,
+    "section": null
    },
    {
     "index": 17,
     "text": "with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on",
     "start_offset": 2726,
-    "end_offset": 2916
+    "end_offset": 2916,
+    "section": null
    },
    {
     "index": 18,
     "text": "\u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n",
     "start_offset": 2877,
-    "end_offset": 3076
+    "end_offset": 3076,
+    "section": null
    },
    {
     "index": 19,
     "text": "and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph",
     "start_offset": 3036,
-    "end_offset": 3236
+    "end_offset": 3236,
+    "section": null
    },
    {
     "index": 20,
     "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9",
     "start_offset": 3197,
-    "end_offset": 3395
+    "end_offset": 3395,
+    "section": null
    },
    {
     "index": 21,
     "text": "whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more",
     "start_offset": 3355,
-    "end_offset": 3555
+    "end_offset": 3555,
+    "section": null
    },
    {
     "index": 22,
     "text": "New paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to",
     "start_offset": 3515,
-    "end_offset": 3710
+    "end_offset": 3710,
+    "section": null
    },
    {
     "index": 23,
     "text": "with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. ",
     "start_offset": 3675,
-    "end_offset": 3805
+    "end_offset": 3805,
+    "section": null
    }
   ],
   "by_tokens": [
    {
     "index": 0,
-    "text": "Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta",
+    "text": "Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma",
     "start_offset": 0,
-    "end_offset": 310
+    "end_offset": 256,
+    "section": null
    },
    {
     "index": 1,
-    "text": " beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta.",
-    "start_offset": 269,
-    "end_offset": 575
+    "text": "gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta.",
+    "start_offset": 227,
+    "end_offset": 479,
+    "section": null
    },
    {
     "index": 2,
-    "text": " gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha",
-    "start_offset": 538,
-    "end_offset": 845
+    "text": "delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha",
+    "start_offset": 449,
+    "end_offset": 701,
+    "section": null
    },
    {
     "index": 3,
-    "text": " delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait",
-    "start_offset": 808,
-    "end_offset": 1060
+    "text": "Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Alpha beta gamma",
+    "start_offset": 672,
+    "end_offset": 928,
+    "section": null
    },
    {
     "index": 4,
-    "text": "\ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait.",
-    "start_offset": 1034,
-    "end_offset": 1231
+    "text": "gamma delta. Alpha beta gamma delta. Alpha beta gamma delta. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9",
+    "start_offset": 899,
+    "end_offset": 1154,
+    "section": null
    },
    {
     "index": 5,
-    "text": "\ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji",
-    "start_offset": 1204,
-    "end_offset": 1407
+    "text": "lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80",
+    "start_offset": 1124,
+    "end_offset": 1375,
+    "section": null
    },
    {
     "index": 6,
-    "text": " rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji ",
-    "start_offset": 1375,
-    "end_offset": 1578
+    "text": "and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait.",
+    "start_offset": 1350,
+    "end_offset": 1605,
+    "section": null
    },
    {
     "index": 7,
-    "text": " and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji ",
-    "start_offset": 1553,
-    "end_offset": 1748
+    "text": "\ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9",
+    "start_offset": 1578,
+    "end_offset": 1834,
+    "section": null
    },
    {
     "index": 8,
-    "text": " caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80",
-    "start_offset": 1727,
-    "end_offset": 1919
+    "text": "lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
+    "start_offset": 1804,
+    "end_offset": 2058,
+    "section": null
    },
    {
     "index": 9,
-    "text": " au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. Emoji \ud83d\ude80 rockets and caf\u00e9 au lait. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on",
-    "start_offset": 1902,
-    "end_offset": 2113
+    "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
+    "start_offset": 2029,
+    "end_offset": 2277,
+    "section": null
    },
    {
     "index": 10,
-    "text": "\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more",
-    "start_offset": 2080,
-    "end_offset": 2314
+    "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
+    "start_offset": 2248,
+    "end_offset": 2496,
+    "section": null
    },
    {
     "index": 11,
-    "text": "\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d",
-    "start_offset": 2295,
-    "end_offset": 2518
+    "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
+    "start_offset": 2467,
+    "end_offset": 2715,
+    "section": null
    },
    {
     "index": 12,
-    "text": " paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn",
-    "start_offset": 2496,
-    "end_offset": 2733
+    "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
+    "start_offset": 2686,
+    "end_offset": 2934,
+    "section": null
    },
    {
     "index": 13,
-    "text": " whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
-    "start_offset": 2697,
-    "end_offset": 2934
+    "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
+    "start_offset": 2905,
+    "end_offset": 3153,
+    "section": null
    },
    {
     "index": 14,
-    "text": " words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on",
-    "start_offset": 2898,
-    "end_offset": 3135
+    "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
+    "start_offset": 3124,
+    "end_offset": 3372,
+    "section": null
    },
    {
     "index": 15,
-    "text": "\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more",
-    "start_offset": 3102,
-    "end_offset": 3336
+    "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew",
+    "start_offset": 3343,
+    "end_offset": 3591,
+    "section": null
    },
    {
     "index": 16,
-    "text": "\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d",
-    "start_offset": 3317,
-    "end_offset": 3540
-   },
-   {
-    "index": 17,
-    "text": " paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn",
-    "start_offset": 3518,
-    "end_offset": 3755
-   },
-   {
-    "index": 18,
-    "text": " whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. ",
-    "start_offset": 3719,
-    "end_offset": 3805
+    "text": "to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. \n\nNew paragraph with \u00dcn\u00efc\u00f6d\u00e9 text and more words to split on whitespace. ",
+    "start_offset": 3562,
+    "end_offset": 3805,
+    "section": null
    }
   ],
   "split_text": "\u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9.  \ufffd \ufffd \ufffd \ufffd \ufffd \ufffd \ufffd \ufffd",
   "split_by_tokens": [
    {
     "index": 0,
-    "text": "\u092d\u093e\u0930\u0924 \u090f",
+    "text": "\u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936 \u0939\u0948\u0964",
     "start_offset": 0,
-    "end_offset": 6
+    "end_offset": 21,
+    "section": null
    },
    {
     "index": 1,
-    "text": " \u090f\u0915 \u0935\u093f\u0936",
-    "start_offset": 4,
-    "end_offset": 11
+    "text": "\u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb",
+    "start_offset": 14,
+    "end_offset": 37,
+    "section": null
    },
    {
     "index": 2,
-    "text": "\u093f\u0936\u093e\u0932 \u0926\u0947",
-    "start_offset": 9,
-    "end_offset": 16
+    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9.",
+    "start_offset": 34,
+    "end_offset": 60,
+    "section": null
    },
    {
     "index": 3,
-    "text": "\u0926\u0947\u0936 \u0939\u0948",
-    "start_offset": 14,
-    "end_offset": 20
+    "text": "\ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936",
+    "start_offset": 52,
+    "end_offset": 78,
+    "section": null
    },
    {
     "index": 4,
-    "text": "\u0948\u0964 \u6771\u4eac\u306f",
-    "start_offset": 19,
-    "end_offset": 25
+    "text": "\u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb",
+    "start_offset": 75,
+    "end_offset": 98,
+    "section": null
    },
    {
     "index": 5,
-    "text": "\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd",
-    "start_offset": 23,
-    "end_offset": 30
+    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9.",
+    "start_offset": 95,
+    "end_offset": 121,
+    "section": null
    },
    {
     "index": 6,
-    "text": "\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69",
-    "start_offset": 28,
-    "end_offset": 35
+    "text": "\ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936",
+    "start_offset": 113,
+    "end_offset": 139,
+    "section": null
    },
    {
     "index": 7,
-    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endo",
-    "start_offset": 34,
-    "end_offset": 44
+    "text": "\u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb",
+    "start_offset": 136,
+    "end_offset": 159,
+    "section": null
    },
    {
     "index": 8,
-    "text": " <|endoftext|> ",
-    "start_offset": 37,
-    "end_offset": 52
+    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9.",
+    "start_offset": 156,
+    "end_offset": 182,
+    "section": null
    },
    {
     "index": 9,
-    "text": "> \ufffd\ufffd caf\u00e9. \u092d",
-    "start_offset": 50,
-    "end_offset": 62
+    "text": "\ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936",
+    "start_offset": 174,
+    "end_offset": 200,
+    "section": null
    },
    {
     "index": 10,
-    "text": " \u092d\u093e\u0930\u0924 \u090f",
-    "start_offset": 60,
-    "end_offset": 67
+    "text": "\u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb",
+    "start_offset": 197,
+    "end_offset": 220,
+    "section": null
    },
    {
     "index": 11,
-    "text": " \u090f\u0915 \u0935\u093f\u0936",
-    "start_offset": 65,
-    "end_offset": 72
+    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9.",
+    "start_offset": 217,
+    "end_offset": 243,
+    "section": null
    },
    {
     "index": 12,
-    "text": "\u093f\u0936\u093e\u0932 \u0926\u0947",
-    "start_offset": 70,
-    "end_offset": 77
+    "text": "\ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936",
+    "start_offset": 235,
+    "end_offset": 261,
+    "section": null
    },
    {
     "index": 13,
-    "text": "\u0926\u0947\u0936 \u0939\u0948",
-    "start_offset": 75,
-    "end_offset": 81
+    "text": "\u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb",
+    "start_offset": 258,
+    "end_offset": 281,
+    "section": null
    },
    {
     "index": 14,
-    "text": "\u0948\u0964 \u6771\u4eac\u306f",
-    "start_offset": 80,
-    "end_offset": 86
+    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9.",
+    "start_offset": 278,
+    "end_offset": 304,
+    "section": null
    },
    {
     "index": 15,
-    "text": "\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd",
-    "start_offset": 84,
-    "end_offset": 91
+    "text": "\ufffd\ufffd caf\u00e9. \u092d\u093e\u0930\u0924 \u090f\u0915 \u0935\u093f\u0936\u093e\u0932 \u0926\u0947\u0936",
+    "start_offset": 296,
+    "end_offset": 322,
+    "section": null
    },
    {
     "index": 16,
-    "text": "\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69",
-    "start_offset": 89,
-    "end_offset": 96
+    "text": "\u0926\u0947\u0936 \u0939\u0948\u0964 \u6771\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69\u200d\ud83d\udcbb",
+    "start_offset": 319,
+    "end_offset": 342,
+    "section": null
    },
    {
     "index": 17,
-    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endo",
-    "start_offset": 95,
-    "end_offset": 105
+    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endoftext|> \ufffd\ufffd caf\u00e9. ",
+    "start_offset": 339,
+    "end_offset": 366,
+    "section": null
    },
    {
     "index": 18,
-    "text": " <|endoftext|> ",
-    "start_offset": 98,
-    "end_offset": 113
-   },
-   {
-    "index": 19,
-    "text": "> \ufffd\ufffd caf\u00e9. \u092d",
-    "start_offset": 111,
-    "end_offset": 123
-   },
-   {
-    "index": 20,
-    "text": " \u092d\u093e\u0930\u0924 \u090f",
-    "start_offset": 121,
-    "end_offset": 128
-   },
-   {
-    "index": 21,
-    "text": " \u090f\u0915 \u0935\u093f\u0936",
-    "start_offset": 126,
-    "end_offset": 133
-   },
-   {
-    "index": 22,
-    "text": "\u093f\u0936\u093e\u0932 \u0926\u0947",
-    "start_offset": 131,
-    "end_offset": 138
-   },
-   {
-    "index": 23,
-    "text": "\u0926\u0947\u0936 \u0939\u0948",
-    "start_offset": 136,
-    "end_offset": 142
-   },
-   {
-    "index": 24,
-    "text": "\u0948\u0964 \u6771\u4eac\u306f",
-    "start_offset": 141,
-    "end_offset": 147
-   },
-   {
-    "index": 25,
-    "text": "\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd",
-    "start_offset": 145,
-    "end_offset": 152
-   },
-   {
-    "index": 26,
-    "text": "\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69",
-    "start_offset": 150,
-    "end_offset": 157
-   },
-   {
-    "index": 27,
-    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endo",
-    "start_offset": 156,
-    "end_offset": 166
-   },
-   {
-    "index": 28,
-    "text": " <|endoftext|> ",
-    "start_offset": 159,
-    "end_offset": 174
-   },
-   {
-    "index": 29,
-    "text": "> \ufffd\ufffd caf\u00e9. \u092d",
-    "start_offset": 172,
-    "end_offset": 184
-   },
-   {
-    "index": 30,
-    "text": " \u092d\u093e\u0930\u0924 \u090f",
-    "start_offset": 182,
-    "end_offset": 189
-   },
-   {
-    "index": 31,
-    "text": " \u090f\u0915 \u0935\u093f\u0936",
-    "start_offset": 187,
-    "end_offset": 194
-   },
-   {
-    "index": 32,
-    "text": "\u093f\u0936\u093e\u0932 \u0926\u0947",
-    "start_offset": 192,
-    "end_offset": 199
-   },
-   {
-    "index": 33,
-    "text": "\u0926\u0947\u0936 \u0939\u0948",
-    "start_offset": 197,
-    "end_offset": 203
-   },
-   {
-    "index": 34,
-    "text": "\u0948\u0964 \u6771\u4eac\u306f",
-    "start_offset": 202,
-    "end_offset": 208
-   },
-   {
-    "index": 35,
-    "text": "\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd",
-    "start_offset": 206,
-    "end_offset": 213
-   },
-   {
-    "index": 36,
-    "text": "\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69",
-    "start_offset": 211,
-    "end_offset": 218
-   },
-   {
-    "index": 37,
-    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endo",
-    "start_offset": 217,
-    "end_offset": 227
-   },
-   {
-    "index": 38,
-    "text": " <|endoftext|> ",
-    "start_offset": 220,
-    "end_offset": 235
-   },
-   {
-    "index": 39,
-    "text": "> \ufffd\ufffd caf\u00e9. \u092d",
-    "start_offset": 233,
-    "end_offset": 245
-   },
-   {
-    "index": 40,
-    "text": " \u092d\u093e\u0930\u0924 \u090f",
-    "start_offset": 243,
-    "end_offset": 250
-   },
-   {
-    "index": 41,
-    "text": " \u090f\u0915 \u0935\u093f\u0936",
-    "start_offset": 248,
-    "end_offset": 255
-   },
-   {
-    "index": 42,
-    "text": "\u093f\u0936\u093e\u0932 \u0926\u0947",
-    "start_offset": 253,
-    "end_offset": 260
-   },
-   {
-    "index": 43,
-    "text": "\u0926\u0947\u0936 \u0939\u0948",
-    "start_offset": 258,
-    "end_offset": 264
-   },
-   {
-    "index": 44,
-    "text": "\u0948\u0964 \u6771\u4eac\u306f",
-    "start_offset": 263,
-    "end_offset": 269
-   },
-   {
-    "index": 45,
-    "text": "\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd",
-    "start_offset": 267,
-    "end_offset": 274
-   },
-   {
-    "index": 46,
-    "text": "\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69",
-    "start_offset": 272,
-    "end_offset": 279
-   },
-   {
-    "index": 47,
-    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endo",
-    "start_offset": 278,
-    "end_offset": 288
-   },
-   {
-    "index": 48,
-    "text": " <|endoftext|> ",
-    "start_offset": 281,
-    "end_offset": 296
-   },
-   {
-    "index": 49,
-    "text": "> \ufffd\ufffd caf\u00e9. \u092d",
-    "start_offset": 294,
-    "end_offset": 306
-   },
-   {
-    "index": 50,
-    "text": " \u092d\u093e\u0930\u0924 \u090f",
-    "start_offset": 304,
-    "end_offset": 311
-   },
-   {
-    "index": 51,
-    "text": " \u090f\u0915 \u0935\u093f\u0936",
-    "start_offset": 309,
-    "end_offset": 316
-   },
-   {
-    "index": 52,
-    "text": "\u093f\u0936\u093e\u0932 \u0926\u0947",
-    "start_offset": 314,
-    "end_offset": 321
-   },
-   {
-    "index": 53,
-    "text": "\u0926\u0947\u0936 \u0939\u0948",
-    "start_offset": 319,
-    "end_offset": 325
-   },
-   {
-    "index": 54,
-    "text": "\u0948\u0964 \u6771\u4eac\u306f",
-    "start_offset": 324,
-    "end_offset": 330
-   },
-   {
-    "index": 55,
-    "text": "\u4eac\u306f\u65e5\u672c\u306e\u9996\u90fd",
-    "start_offset": 328,
-    "end_offset": 335
-   },
-   {
-    "index": 56,
-    "text": "\u9996\u90fd\u3067\u3059\u3002 \ud83d\udc69",
-    "start_offset": 333,
-    "end_offset": 340
-   },
-   {
-    "index": 57,
-    "text": "\ud83d\udc69\u200d\ud83d\udcbb <|endo",
-    "start_offset": 339,
-    "end_offset": 349
-   },
-   {
-    "index": 58,
-    "text": " <|endoftext|> ",
-    "start_offset": 342,
-    "end_offset": 357
-   },
-   {
-    "index": 59,
-    "text": "> \ufffd\ufffd caf\u00e9.  \ufffd",
-    "start_offset": 355,
-    "end_offset": 368
-   },
-   {
-    "index": 60,
-    "text": "  \ufffd \ufffd \ufffd \ufffd \ufffd \ufffd",
-    "start_offset": 365,
-    "end_offset": 378
-   },
-   {
-    "index": 61,
-    "text": " \ufffd \ufffd \ufffd \ufffd",
-    "start_offset": 374,
-    "end_offset": 382
+    "text": "caf\u00e9.  \ufffd \ufffd \ufffd \ufffd \ufffd \ufffd \ufffd \ufffd",
+    "start_offset": 360,
+    "end_offset": 382,
+    "section": null
    }
   ],
   "count_tokens": [
-   21,
-   18,
-   5,
-   23,
-   14,
-   29,
-   17,
-   32,
-   26,
-   10,
-   45,
+   19,
    13,
-   38,
-   18,
-   22,
-   25,
-   11,
+   5,
    21,
-   16
+   14,
+   19,
+   15,
+   15,
+   22,
+   7,
+   23,
+   10,
+   21,
+   16,
+   15,
+   15,
+   6,
+   14,
+   13,
+   70
   ]
  },
  "extract": [
@@ -6637,7 +6548,7 @@
      {
       "id": null,
       "type": "Thing",
-      "name": "Then Acme Corp",
+      "name": "Acme Corp",
       "aliases": [],
       "external_ids": {},
       "properties": {}
@@ -6672,7 +6583,7 @@
      },
      {
       "id": null,
-      "from_entity": "thing:then-acme-corp",
+      "from_entity": "thing:acme-corp",
       "type": "RELATED_TO",
       "to_entity": "thing:carol",
       "properties": {},
@@ -6768,14 +6679,6 @@
      {
       "id": null,
       "type": "Thing",
-      "name": "Yes",
-      "aliases": [],
-      "external_ids": {},
-      "properties": {}
-     },
-     {
-      "id": null,
-      "type": "Thing",
       "name": "NASA",
       "aliases": [],
       "external_ids": {},
@@ -6828,7 +6731,7 @@
      {
       "id": null,
       "type": "Thing",
-      "name": "The Team",
+      "name": "Team",
       "aliases": [],
       "external_ids": {},
       "properties": {}
@@ -6917,7 +6820,7 @@
      {
       "id": null,
       "type": "Thing",
-      "name": "A Storm",
+      "name": "Storm",
       "aliases": [],
       "external_ids": {},
       "properties": {}
@@ -6966,7 +6869,7 @@
     "relations": [
      {
       "id": null,
-      "from_entity": "thing:a-storm",
+      "from_entity": "thing:storm",
       "type": "RELATED_TO",
       "to_entity": "thing:paris",
       "properties": {},
@@ -7843,31 +7746,13 @@
      {
       "id": null,
       "type": "Thing",
-      "name": "In 2008",
-      "aliases": [],
-      "external_ids": {},
-      "properties": {}
-     },
-     {
-      "id": null,
-      "type": "Thing",
       "name": "Obama",
       "aliases": [],
       "external_ids": {},
       "properties": {}
      }
     ],
-    "relations": [
-     {
-      "id": null,
-      "from_entity": "thing:in-2008",
-      "type": "RELATED_TO",
-      "to_entity": "thing:obama",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     }
-    ],
+    "relations": [],
     "preferences": [],
     "decisions": []
    }
@@ -7933,6 +7818,192 @@
       "from_entity": "thing:builder",
       "type": "RELATED_TO",
       "to_entity": "thing:readme-md",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     }
+    ],
+    "preferences": [],
+    "decisions": []
+   }
+  },
+  {
+   "text": "However, Bob Stone left Globex. In March, Alice Brown joined Acme. After lunch, Dan Lee called Initech. Yesterday Evan Hall visited Berlin. When Ivy Patel arrived, Jon Sato left. Today, Grace Chen works at Hooli. Monday: Kim Novak met Leo Silva. Widget failed. This widget was new.",
+   "facts": {
+    "entities": [
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Bob Stone",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Globex",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Alice Brown",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Acme",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Dan Lee",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Initech",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Evan Hall",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Berlin",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Ivy Patel",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Jon Sato",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Grace Chen",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Hooli",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Kim Novak",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Leo Silva",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     }
+    ],
+    "relations": [
+     {
+      "id": null,
+      "from_entity": "thing:bob-stone",
+      "type": "RELATED_TO",
+      "to_entity": "thing:globex",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:alice-brown",
+      "type": "RELATED_TO",
+      "to_entity": "thing:acme",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:dan-lee",
+      "type": "RELATED_TO",
+      "to_entity": "thing:initech",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:evan-hall",
+      "type": "RELATED_TO",
+      "to_entity": "thing:berlin",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:ivy-patel",
+      "type": "RELATED_TO",
+      "to_entity": "thing:jon-sato",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:grace-chen",
+      "type": "RELATED_TO",
+      "to_entity": "thing:hooli",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:kim-novak",
+      "type": "RELATED_TO",
+      "to_entity": "thing:leo-silva",
       "properties": {},
       "event_time": null,
       "evidence": []
@@ -8022,6 +8093,8 @@
   "revisions": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8039,9 +8112,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 2,
      "from_entity": "person:ann",
@@ -8059,7 +8135,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "picked": {
@@ -8078,6 +8155,8 @@
   "invalidated": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8095,7 +8174,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "picked": {
@@ -8110,6 +8190,8 @@
   "reasserted": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8127,9 +8209,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 2,
      "from_entity": "person:ann",
@@ -8147,7 +8232,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "picked": {
@@ -8164,6 +8250,8 @@
   "backdated": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8181,9 +8269,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 2,
      "from_entity": "person:ann",
@@ -8201,7 +8292,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "picked": {
@@ -8220,6 +8312,8 @@
   "tie": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8237,9 +8331,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 2,
      "from_entity": "person:ann",
@@ -8257,7 +8354,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "picked": {
@@ -8268,6 +8366,8 @@
   "unsorted": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 2,
      "from_entity": "person:ann",
@@ -8285,9 +8385,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8305,7 +8408,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "picked": {
@@ -8318,6 +8422,8 @@
   "preference": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "preference:p",
      "revision": 1,
      "profile_id": "profile:x",
@@ -8330,7 +8436,11 @@
      "properties": {},
      "event_time": null,
      "created_at": "2024-01-01T00:00:00Z",
-     "is_current": true
+     "is_current": true,
+     "invalidated_at": null,
+     "invalidated_by": null,
+     "invalidated_known_at": null,
+     "corrections": []
     }
    ],
    "picked": {
@@ -8343,6 +8453,8 @@
   "backdated_correction": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8360,7 +8472,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "picked": [
@@ -8399,6 +8512,8 @@
   "later_revision": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8416,9 +8531,12 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     },
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 2,
      "from_entity": "person:ann",
@@ -8436,7 +8554,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "picked": [
@@ -8475,6 +8594,8 @@
   "certified_later": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8498,7 +8619,8 @@
        "at": "2024-01-07T00:00:00Z",
        "until": null
       }
-     ]
+     ],
+     "corrections": []
     }
    ],
    "picked": [
@@ -8537,6 +8659,8 @@
   "written_later": {
    "versions": [
     {
+     "warnings": [],
+     "outcome": null,
      "id": "relation:r",
      "revision": 1,
      "from_entity": "person:ann",
@@ -8554,7 +8678,8 @@
      "relevance_at": null,
      "certified_at": null,
      "certified_by": null,
-     "certifications": []
+     "certifications": [],
+     "corrections": []
     }
    ],
    "picked": [
@@ -8672,6 +8797,8 @@
     "mode": "warn",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:acme",
       "revision": 1,
       "from_entity": "person:ann",
@@ -8689,7 +8816,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -8717,6 +8845,8 @@
     "mode": "supersede",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:acme",
       "revision": 1,
       "from_entity": "person:ann",
@@ -8734,7 +8864,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -8767,6 +8898,8 @@
     "mode": "supersede",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:acme",
       "revision": 1,
       "from_entity": "person:ann",
@@ -8784,7 +8917,8 @@
       "relevance_at": null,
       "certified_at": "2024-01-02T00:00:00Z",
       "certified_by": "hr",
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -8837,6 +8971,8 @@
     "mode": "supersede",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:globex",
       "revision": 1,
       "from_entity": "person:ann",
@@ -8854,7 +8990,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -8887,6 +9024,8 @@
     "mode": "supersede",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:a",
       "revision": 1,
       "from_entity": "person:ann",
@@ -8904,9 +9043,12 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      },
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:b",
       "revision": 1,
       "from_entity": "person:ann",
@@ -8924,7 +9066,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -8978,6 +9121,8 @@
     "mode": "supersede",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:acme",
       "revision": 1,
       "from_entity": "person:ann",
@@ -8995,7 +9140,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -9028,6 +9174,8 @@
     "mode": "supersede",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:a",
       "revision": 1,
       "from_entity": "person:ann",
@@ -9045,9 +9193,12 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      },
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:b",
       "revision": 1,
       "from_entity": "person:ann",
@@ -9065,7 +9216,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -9130,6 +9282,8 @@
     "mode": "supersede",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:x",
       "revision": 1,
       "from_entity": "person:ann",
@@ -9147,9 +9301,12 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      },
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:w",
       "revision": 1,
       "from_entity": "person:ann",
@@ -9167,7 +9324,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -9208,6 +9366,8 @@
     "mode": "supersede",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:ceo",
       "revision": 1,
       "from_entity": "person:ann",
@@ -9225,7 +9385,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -9298,6 +9459,8 @@
     "mode": "warn",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:emp",
       "revision": 1,
       "from_entity": "person:ann",
@@ -9315,7 +9478,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -9365,6 +9529,8 @@
     "mode": "supersede",
     "existing": [
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:a",
       "revision": 1,
       "from_entity": "person:ann",
@@ -9382,9 +9548,12 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      },
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:b",
       "revision": 1,
       "from_entity": "person:ann",
@@ -9402,9 +9571,12 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      },
      {
+      "warnings": [],
+      "outcome": null,
       "id": "relation:c",
       "revision": 1,
       "from_entity": "person:ann",
@@ -9422,7 +9594,8 @@
       "relevance_at": null,
       "certified_at": null,
       "certified_by": null,
-      "certifications": []
+      "certifications": [],
+      "corrections": []
      }
     ],
     "admits": [
@@ -11907,6 +12080,8 @@
  "answerability": {
   "entities": [
    {
+    "warnings": [],
+    "outcome": null,
     "id": "person:ann-lee",
     "type": "Person",
     "name": "Ann Lee",
@@ -11919,9 +12094,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "company:acme",
     "type": "Company",
     "name": "Acme Corp",
@@ -11934,9 +12112,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "company:globex",
     "type": "Company",
     "name": "Globex",
@@ -11947,9 +12128,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:hub",
     "type": "Thing",
     "name": "Hub",
@@ -11960,9 +12144,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:ada",
     "type": "Thing",
     "name": "Ada",
@@ -11973,9 +12160,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:bo",
     "type": "Thing",
     "name": "Bo",
@@ -11986,9 +12176,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "city:new-york",
     "type": "City",
     "name": "New York",
@@ -11999,9 +12192,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "city:york",
     "type": "City",
     "name": "York",
@@ -12012,9 +12208,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:ann-s-bakery",
     "type": "Thing",
     "name": "Ann's Bakery",
@@ -12025,9 +12224,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "vitamin:a",
     "type": "Vitamin",
     "name": "A",
@@ -12038,9 +12240,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "department:it",
     "type": "Department",
     "name": "Information Technology",
@@ -12053,9 +12258,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "language:c",
     "type": "Language",
     "name": "C",
@@ -12066,11 +12274,14 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    }
   ],
   "relations": [
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:w",
     "revision": 1,
     "from_entity": "person:ann-lee",
@@ -12090,9 +12301,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h0",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12110,9 +12324,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h1",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12130,9 +12347,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h2",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12150,9 +12370,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h3",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12170,9 +12393,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h4",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12190,9 +12416,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h5",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12210,9 +12439,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h6",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12230,9 +12462,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h7",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12250,9 +12485,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h8",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12270,9 +12508,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h9",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12290,9 +12531,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h10",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12310,9 +12554,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h11",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12330,9 +12577,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h12",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12350,9 +12600,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h13",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12370,9 +12623,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h14",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12390,9 +12646,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h15",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12410,9 +12669,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h16",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12430,9 +12692,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h17",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12450,9 +12715,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h18",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12470,9 +12738,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h19",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12490,9 +12761,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h20",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12510,9 +12784,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h21",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12530,9 +12807,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h22",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12550,9 +12830,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h23",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12570,9 +12853,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h24",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12590,9 +12876,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h25",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12610,9 +12899,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h26",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12630,9 +12922,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h27",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12650,9 +12945,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h28",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12670,9 +12968,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h29",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12690,9 +12991,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h30",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12710,9 +13014,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h31",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12730,9 +13037,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h32",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12750,9 +13060,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h33",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12770,9 +13083,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h34",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12790,9 +13106,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h35",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12810,9 +13129,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h36",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12830,9 +13152,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h37",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12850,9 +13175,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h38",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12870,9 +13198,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h39",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12890,9 +13221,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h40",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12910,9 +13244,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h41",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12930,9 +13267,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h42",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12950,9 +13290,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h43",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12970,9 +13313,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h44",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -12990,9 +13336,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h45",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -13010,9 +13359,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h46",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -13030,9 +13382,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:h47",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -13050,9 +13405,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:ha",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -13070,9 +13428,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:hb",
     "revision": 1,
     "from_entity": "thing:hub",
@@ -13090,9 +13451,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:ny",
     "revision": 1,
     "from_entity": "company:acme",
@@ -13110,9 +13474,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:ac",
     "revision": 1,
     "from_entity": "vitamin:a",
@@ -13130,9 +13497,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:cit",
     "revision": 1,
     "from_entity": "language:c",
@@ -13150,7 +13520,8 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    }
   ],
   "keys": [
@@ -14060,6 +14431,8 @@
  "lint": {
   "entities": [
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:a",
     "type": "Thing",
     "name": "A",
@@ -14070,9 +14443,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:b",
     "type": "Thing",
     "name": "B",
@@ -14083,9 +14459,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "gadget:c",
     "type": "Gadget",
     "name": "C",
@@ -14096,9 +14475,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:d",
     "type": "Thing",
     "name": "D",
@@ -14109,11 +14491,14 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    }
   ],
   "relations": [
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:ab",
     "revision": 1,
     "from_entity": "thing:a",
@@ -14131,9 +14516,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:ad",
     "revision": 1,
     "from_entity": "thing:a",
@@ -14151,11 +14539,14 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    }
   ],
   "decisions": [
    {
+    "warnings": [],
+    "outcome": null,
     "id": "decision:x",
     "actor_entity": null,
     "title": "X",
@@ -14675,6 +15066,8 @@
  "obsidian": {
   "entities": [
    {
+    "warnings": [],
+    "outcome": null,
     "id": "person:ann",
     "type": "Person",
     "name": "Ann",
@@ -14694,9 +15087,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "company:acme",
     "type": "Company",
     "name": "Acme",
@@ -14707,9 +15103,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "product:acme",
     "type": "Product",
     "name": "Acme",
@@ -14720,9 +15119,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:acme",
     "type": "Thing",
     "name": "ACME",
@@ -14733,9 +15135,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:slash",
     "type": "Thing",
     "name": "A/B: c?",
@@ -14746,9 +15151,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:dots",
     "type": "Thing",
     "name": " ..",
@@ -14759,9 +15167,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:long-a",
     "type": "Thing",
     "name": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
@@ -14772,9 +15183,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:long-b",
     "type": "Thing",
     "name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
@@ -14785,9 +15199,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:long-c",
     "type": "Thing",
     "name": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\u00e9BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
@@ -14798,9 +15215,12 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "thing:long-d",
     "type": "Thing",
     "name": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
@@ -14811,11 +15231,14 @@
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z",
     "relevance": null,
-    "relevance_at": null
+    "relevance_at": null,
+    "placeholder": false
    }
   ],
   "relations": [
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:w",
     "revision": 1,
     "from_entity": "person:ann",
@@ -14836,9 +15259,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:x",
     "revision": 1,
     "from_entity": "person:ann",
@@ -14856,9 +15282,12 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "relation:a",
     "revision": 1,
     "from_entity": "person:ann",
@@ -14876,11 +15305,14 @@
     "relevance_at": null,
     "certified_at": null,
     "certified_by": null,
-    "certifications": []
+    "certifications": [],
+    "corrections": []
    }
   ],
   "preferences": [
    {
+    "warnings": [],
+    "outcome": null,
     "id": "preference:p",
     "revision": 1,
     "profile_id": "profile:ann",
@@ -14893,11 +15325,17 @@
     "properties": {},
     "event_time": null,
     "created_at": "2024-01-01T00:00:00Z",
-    "is_current": true
+    "is_current": true,
+    "invalidated_at": null,
+    "invalidated_by": null,
+    "invalidated_known_at": null,
+    "corrections": []
    }
   ],
   "decisions": [
    {
+    "warnings": [],
+    "outcome": null,
     "id": "decision:b",
     "actor_entity": "person:ann",
     "title": "Join",
@@ -14928,6 +15366,8 @@
     "updated_at": "2024-01-01T00:00:00Z"
    },
    {
+    "warnings": [],
+    "outcome": null,
     "id": "decision:a",
     "actor_entity": null,
     "title": "Join",

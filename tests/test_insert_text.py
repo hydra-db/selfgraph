@@ -464,6 +464,42 @@ def test_regex_extraction_keeps_names_that_start_with_a_non_ascii_capital():
     assert "Zola" not in names
 
 
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("However, Bob Stone left Globex.", ["Bob Stone", "Globex"]),
+        ("In March, Alice Brown joined Acme.", ["Alice Brown", "Acme"]),
+        ("After lunch, Dan Lee called Initech.", ["Dan Lee", "Initech"]),
+        ("Yesterday Evan Hall visited Berlin.", ["Evan Hall", "Berlin"]),
+        ("When Ivy Patel arrived, Jon Sato left.", ["Ivy Patel", "Jon Sato"]),
+        ("Today, Grace Chen works at Hooli.", ["Grace Chen", "Hooli"]),
+        ("Monday: Kim Novak met Leo Silva.", ["Kim Novak", "Leo Silva"]),
+        ("Since Monday, Grace Chen fixed Postgres.", ["Grace Chen", "Postgres"]),
+        ("Then Grace Chen and Yesterday Apollo 13.", ["Grace Chen", "Apollo 13"]),
+        ("In 2008 Obama won. The 2024 report named Acme.", ["Obama", "Acme"]),
+        ("Widget failed yesterday. This widget was new.", []),
+        ("Grace Chen left. Grace met Bob.", ["Grace Chen", "Grace", "Bob"]),
+    ],
+    ids=[
+        "however",
+        "in-month",
+        "after",
+        "yesterday-glued",
+        "when-glued",
+        "today",
+        "weekday",
+        "since-weekday",
+        "then-and-number",
+        "opener-before-year",
+        "lowercase-elsewhere",
+        "sentence-start-real-name",
+    ],
+)
+def test_regex_extraction_drops_sentence_openers_and_strips_leading_openers(text, names):
+    res = run(fresh_graph("openers", extraction="regex").insert.text(text))
+    assert sorted(e.name for e in res.entities) == sorted(names)
+
+
 def test_llm_entity_ids_are_ignored_and_relation_endpoints_use_the_derived_ids():
     entities = [{"id": "1", "type": "Person", "name": "Ann Lee"}, {"id": "2", "type": "Company", "name": "Acme Inc."}]
     relations = _RelationsOut(relations=[_RelOut(from_name="Ann Lee", type="WORKS_AT", to_name="Acme Inc.")])

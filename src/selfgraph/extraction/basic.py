@@ -37,9 +37,11 @@ _NAME = rf"(?:{_DOT_START})?[{UPPERCASE_CLASS}]{_WORD}*(?:[+#]+(?![{LETTER_CLASS
 _NUMBER = rf"[{DECIMAL_CLASS}]{_WORD}*"
 _CAP = LazyPattern(rf"({_NAME}(?:\s+{_NAME})*)(?:\s+{_NUMBER})*")
 _CASELESS = LazyPattern(CASELESS_LETTER)
+_WORD_CHAR = LazyPattern(rf"[{WORD_CLASS}]")
+_LOWER_WORD = LazyPattern(rf"[{LETTER_CLASS}]+")
 _SENT = re.compile(r"(?<=[.!?])\s+")
 _STOPNAMES = frozenset(
-    {
+    [
         "the",
         "a",
         "an",
@@ -62,7 +64,191 @@ _STOPNAMES = frozenset(
         "our",
         "your",
         "its",
-    }
+        "my",
+        "in",
+        "on",
+        "at",
+        "by",
+        "for",
+        "from",
+        "with",
+        "without",
+        "within",
+        "into",
+        "onto",
+        "upon",
+        "after",
+        "before",
+        "during",
+        "since",
+        "until",
+        "till",
+        "while",
+        "when",
+        "whenever",
+        "where",
+        "wherever",
+        "whether",
+        "although",
+        "though",
+        "because",
+        "unless",
+        "whereas",
+        "if",
+        "as",
+        "than",
+        "and",
+        "but",
+        "or",
+        "nor",
+        "yet",
+        "so",
+        "between",
+        "among",
+        "through",
+        "throughout",
+        "across",
+        "around",
+        "about",
+        "against",
+        "along",
+        "behind",
+        "beside",
+        "beyond",
+        "over",
+        "under",
+        "above",
+        "below",
+        "near",
+        "toward",
+        "towards",
+        "via",
+        "despite",
+        "except",
+        "what",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "why",
+        "how",
+        "however",
+        "also",
+        "then",
+        "next",
+        "later",
+        "finally",
+        "meanwhile",
+        "overall",
+        "therefore",
+        "thus",
+        "hence",
+        "indeed",
+        "instead",
+        "moreover",
+        "furthermore",
+        "additionally",
+        "besides",
+        "otherwise",
+        "nevertheless",
+        "nonetheless",
+        "accordingly",
+        "consequently",
+        "similarly",
+        "likewise",
+        "specifically",
+        "notably",
+        "importantly",
+        "fortunately",
+        "unfortunately",
+        "surprisingly",
+        "interestingly",
+        "basically",
+        "essentially",
+        "generally",
+        "typically",
+        "usually",
+        "normally",
+        "recently",
+        "currently",
+        "presently",
+        "previously",
+        "formerly",
+        "initially",
+        "originally",
+        "eventually",
+        "ultimately",
+        "immediately",
+        "already",
+        "perhaps",
+        "maybe",
+        "actually",
+        "really",
+        "clearly",
+        "obviously",
+        "apparently",
+        "evidently",
+        "presumably",
+        "thankfully",
+        "hopefully",
+        "honestly",
+        "frankly",
+        "anyway",
+        "anyhow",
+        "today",
+        "yesterday",
+        "tomorrow",
+        "tonight",
+        "nowadays",
+        "now",
+        "soon",
+        "always",
+        "never",
+        "sometimes",
+        "often",
+        "rarely",
+        "seldom",
+    ]
+)
+_STANDALONE = frozenset(
+    [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "note",
+        "summary",
+        "update",
+        "question",
+        "answer",
+        "example",
+        "first",
+        "second",
+        "third",
+        "last",
+        "once",
+        "twice",
+        "please",
+        "thanks",
+        "sorry",
+        "yes",
+        "no",
+    ]
 )
 
 
@@ -121,12 +307,45 @@ def _clean(name: str) -> str:
     return " ".join(name.split()).rstrip(".,;:!?")
 
 
+def _keep_name(m: re.Match[str], is_start: bool, lowercase_words: set[str]) -> str:
+    """Strip leading sentence openers from a regex match and drop standalone non-names.
+
+    @param m (re.Match[str]): a match of ``_CAP``.
+    @param is_start (bool): whether the match starts a sentence.
+    @param lowercase_words (set[str]): all-lowercase words appearing in the text.
+    @return (str): the cleaned entity name, or ``""`` if dropped.
+    """
+    raw_cap = m.group(1)
+    suffix = m.group(0)[len(raw_cap) :]
+    words = _clean(raw_cap).split()
+    while words and lower(words[0]) in _STOPNAMES:
+        words.pop(0)
+    if not words:
+        return ""
+    head = lower(words[0])
+    if len(words) == 1 and head in _STANDALONE:
+        return ""
+    if is_start and len(words) == 1 and not suffix and head in lowercase_words:
+        return ""
+    return _clean(" ".join(words) + suffix)
+
+
 def _regex_extract(text: str):
     entities, relations = [], []
+    lowercase_words = {w for w in _LOWER_WORD.findall(text) if w == lower(w) and w != upper(w)}
     for sentence in _SENT.split(text):
-        found = [m for line in sentence.splitlines() for m in _CAP.finditer(line)]
-        kept = (_clean(m.group(0)) for m in found if lower(_clean(m.group(1))) not in _STOPNAMES)
-        names = list(dict.fromkeys(n for n in kept if n))
+        kept = []
+        at_sentence_start = True
+        for line in sentence.splitlines():
+            for m in _CAP.finditer(line):
+                is_start = at_sentence_start and not _WORD_CHAR.search(line[: m.start()])
+                at_sentence_start = False
+                name = _keep_name(m, is_start, lowercase_words)
+                if name:
+                    kept.append(name)
+            if _WORD_CHAR.search(line):
+                at_sentence_start = False
+        names = list(dict.fromkeys(kept))
         entities.extend(EntityInput(type=_FALLBACK_TYPE, name=name) for name in names)
         relations.extend(
             _RelOut(from_name=a, type="RELATED_TO", to_name=b) for a, b in zip(names, names[1:], strict=False)
