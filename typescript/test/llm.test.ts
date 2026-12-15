@@ -1252,6 +1252,9 @@ describe("LLM extraction through the AI SDK", () => {
     expect(quoted).toBe("Error: POST https://***@host.example/v1 failed, 'https://host.example/v1?key=***'");
     expect(maskUri("https://host/?%6Bey%=x")).toBe("https://host/?%6Bey%=***");
     expect(maskUri("https://host/?key=abc;secret?more")).toBe("https://host/?key=***");
+    for (const input of ["https://alice:secret;key=x@host/v1", "https://u:prefix;key=suffix@host/v1"]) {
+      expect(summarizeError(new Error(input))).toBe("Error: https://***@host/v1");
+    }
     for (const separator of ["?", "#"]) {
       const input = `https://host/${separator}key=abc://secret`;
       expect(summarizeError(new Error(input))).toBe(`Error: https://host/${separator}key=***`);

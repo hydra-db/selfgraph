@@ -990,7 +990,7 @@ def redact_urls(text: str) -> str:
     @return (str): the message with the userinfo and the credential query values of each scheme://... URI replaced
         by *** (see mask_uri).
     """
-    text = _URL_WITH_PARAMS.sub(lambda m: _mask_params(m[0]), text)
+    text = _URL_WITH_PARAMS.sub(lambda m: mask_uri(m[0]), text)
     return _URL.sub(lambda m: mask_uri(m[0]), text)
 
 

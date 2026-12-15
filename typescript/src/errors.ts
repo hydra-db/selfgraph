@@ -644,7 +644,7 @@ export function redactUri(text: string, uri: string | null | undefined): string 
  *   by *** (see maskUri).
  */
 export function redactUrls(text: string): string {
-  return text.replace(URL_WITH_PARAMS, (found) => maskParams(found)).replace(URL_TEXT, (found) => maskUri(found));
+  return text.replace(URL_WITH_PARAMS, (found) => maskUri(found)).replace(URL_TEXT, (found) => maskUri(found));
 }
 
 /**
