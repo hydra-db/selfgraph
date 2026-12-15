@@ -142,6 +142,7 @@ const run = async ({
   action = "opened",
   sender = login,
   approved = true,
+  issueAuthor = login,
   createdAt = "2026-11-21T00:00:00Z",
 } = {}) => {
   const seen = { failures: [], comments: [], closed: [], labels: [] };
@@ -157,7 +158,7 @@ const run = async ({
       },
       issues: {
         get: async () => ({
-          data: { labels: approved ? [{ name: "approved-for-pr" }] : [], user: { login }, assignees: [] },
+          data: { labels: approved ? [{ name: "approved-for-pr" }] : [], user: { login: issueAuthor }, assignees: [] },
         }),
         createComment: async ({ body: text }) => seen.comments.push(text),
         addLabels: async ({ labels: added }) => seen.labels.push(...added),
@@ -293,4 +294,20 @@ test("the required job fails when contributor validation fails or is cancelled",
     const ran = spawnSync("sh", ["-c", command], { env: { ...process.env, RESULT: result } });
     assert.equal(ran.status === 0, result === "success");
   }
+});
+
+test("the gate tells a contributor who is not assigned to comment /take", async () => {
+  const seen = await run({ issueAuthor: "someone-else" });
+  assert.deepEqual(seen.closed, ["closed"]);
+  assert.match(seen.comments.join("\n"), /Comment `\/take` on the issue/);
+});
+
+test("/take runs the shared self-assign workflow, /assign stays maintainer-only", () => {
+  const read = (name) => readFileSync(join(__dirname, "../workflows", name), "utf8");
+  const contributors = read("contributors.yml");
+  assert.match(contributors, /issue_comment:\n\s+types: \[created\]/);
+  assert.match(contributors, /startsWith\(github\.event\.comment\.body, '\/take'\)\n\s+uses: hydra-db\/\.github\/\.github\/workflows\/self-assign\.yml@/);
+  const assign = read("assign.yml");
+  assert.doesNotMatch(assign, /'\/take'/);
+  assert.match(assign, /startsWith\(github\.event\.comment\.body, '\/assign'\)/);
 });

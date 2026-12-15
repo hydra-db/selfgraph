@@ -1,7 +1,7 @@
 name: Contributors
 
 # Calls the shared contribution workflows in hydra-db/.github for triage, the
-# first-issue welcome, stale labels and release credits. The PR gate, the
+# first-issue welcome, /take, stale labels and release credits. The PR gate, the
 # open-PR cap, /approved and /assign stay in this repository's own workflows.
 # Triage adds only the labels in allowed-labels, never a gate label that
 # precheck reads (tests-ok, size-ok, gate-override). Stale never closes a
@@ -13,6 +13,8 @@ on:
     types: [opened]
   issues:
     types: [opened]
+  issue_comment:
+    types: [created]
   release:
     types: [published]
   schedule:
@@ -46,6 +48,15 @@ jobs:
   issue-welcome:
     if: github.event_name == 'issues'
     uses: hydra-db/.github/.github/workflows/issue-welcome.yml@8aa26e3cf72193867960090dd734364c4ae9d951 # main
+    with:
+      tools-ref: 8aa26e3cf72193867960090dd734364c4ae9d951
+    permissions:
+      contents: read
+      issues: write
+
+  self-assign:
+    if: github.event_name == 'issue_comment' && !github.event.issue.pull_request && startsWith(github.event.comment.body, '/take')
+    uses: hydra-db/.github/.github/workflows/self-assign.yml@8aa26e3cf72193867960090dd734364c4ae9d951 # main
     with:
       tools-ref: 8aa26e3cf72193867960090dd734364c4ae9d951
     permissions:

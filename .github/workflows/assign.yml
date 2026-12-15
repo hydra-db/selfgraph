@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   assign:
-    if: ${{ !github.event.issue.pull_request && (startsWith(github.event.comment.body, '/assign') || startsWith(github.event.comment.body, '/take')) }}
+    if: ${{ !github.event.issue.pull_request && startsWith(github.event.comment.body, '/assign') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -33,7 +33,7 @@ jobs:
                 owner, repo, username: login }).then(r => r.data.permission, () => 'none'));
 
             if (!await isTeam(who))
-              return reply(`@${who} only maintainers can assign issues. Ask in this issue and a maintainer will \`/assign\` you.`);
+              return reply(`@${who} only maintainers can \`/assign\`. Comment \`/take\` to assign yourself.`);
             const line = context.payload.comment.body.trim().split(/\r?\n/)[0];
             const match = line.match(/^\/assign\s+@?([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\s*$/);
             if (!match) return reply(`@${who} use \`/assign @user\`.`);
