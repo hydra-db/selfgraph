@@ -103,7 +103,9 @@ _DUPLICATE_REASONS = ("external_id", "alias", "similarity")
 _DIGITS = LazyPattern(f"[{DECIMAL_CLASS}]+")
 _NUMBERS = LazyPattern(f"[{DECIMAL_CLASS}]+[{LETTER_CLASS}]*")
 _TRAILING_CAPITAL = LazyPattern(f"(?<=[{LETTER_CLASS}])(?<![{UPPERCASE_CLASS}])[{UPPERCASE_CLASS}](?![{LETTER_CLASS}])")
-_SYMBOL_WORDS = frozenset({*(word.strip() for _, word in _ids._SYMBOL_WORDS), _ids._DOT_WORD.strip()})
+_SYMBOL_WORDS = frozenset(
+    {*(word.strip() for _, word in _ids._SYMBOL_WORDS), _ids._DOT_WORD.strip(), _ids._MINUS_WORD.strip()}
+)
 _SCAN_SLOTS = threading.BoundedSemaphore(2)
 _SCAN_POLL_S = 0.05
 _Surface = tuple[str, Counter[str], frozenset[tuple[str, int]], frozenset[str]]

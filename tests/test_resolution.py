@@ -226,6 +226,17 @@ def test_484_fuzzy_keeps_plus_and_sharp_names_apart():
     assert _ids(g) == ["language:c", "language:c-plus-plus", "language:c-sharp"]
 
 
+def test_fuzzy_distinguishes_signed_numbers_percent_and_bang():
+    for a, b in (("-5°C", "5°C"), ("Churn 50%", "Churn 50"), ("!=", "=")):
+        assert distinct_names(a, b)
+    assert not distinct_names("-5", "−5")
+    g = fresh_graph("res", resolver="fuzzy")
+    for name in ("-5°C", "5°C", "Churn 50%", "Churn 50", "!=", "="):
+        result = run(g.insert.facts({"entities": [{"type": "Value", "name": name}]}))
+        assert result.merges == []
+    assert len(_ids(g)) == 6
+
+
 def test_fuzzy_keeps_regnal_numbers_apart():
     g = fresh_graph("res", resolver="fuzzy")
     names = ("Henry VII", "Henry VIII", "Louis XV", "Louis XVI", "Pope Pius XI", "Pope Pius XII")

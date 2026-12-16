@@ -3803,7 +3803,27 @@ async def symbol_entity_ids(graph):
     @return (dict): the derived ids, the stored entities, and the endpoint of each relation.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_symbol_entity_ids")
-    names = ["C++", "C#", "C", "F#", "Disney+", "Disney", "A+B", "#1", "+", "C plus plus", ".NET", "NET", "ASP.NET"]
+    names = [
+        "C++",
+        "C#",
+        "C",
+        "F#",
+        "Disney+",
+        "Disney",
+        "A+B",
+        "#1",
+        "+",
+        "C plus plus",
+        ".NET",
+        "NET",
+        "ASP.NET",
+        "-5°C",
+        "5°C",
+        "Churn 50%",
+        "Churn 50",
+        "!=",
+        "=",
+    ]
     await g.insert.facts(
         {
             "entities": [{"type": "Person", "name": "Ann"}, {"type": "Person", "name": "Bob"}]

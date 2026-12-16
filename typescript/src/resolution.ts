@@ -76,7 +76,11 @@ const SCORE_SLICE_MS = 10;
 const GENERATIONAL = new Set(["jr", "sr"]);
 const DETERMINERS = new Set(["the", "a", "an", "this", "that", "these", "those"]);
 const ROMAN = /^x{0,3}(?:ix|iv|v?i{0,3})$/;
-const SYMBOL_WORDS = new Set([...ids.SYMBOL_WORDS.map(([, word]) => word.trim()), ids.DOT_WORD.trim()]);
+const SYMBOL_WORDS = new Set([
+  ...ids.SYMBOL_WORDS.map(([, word]) => word.trim()),
+  ids.DOT_WORD.trim(),
+  ids.MINUS_WORD.trim(),
+]);
 const LLM_SYSTEM =
   "You decide whether two mentions name the same real-world entity. Answer same=true only when you are " +
   "confident they are the same entity; different entities with similar names are not the same.";

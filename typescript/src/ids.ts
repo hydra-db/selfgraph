@@ -66,7 +66,11 @@ const DOTTED = new RegExp(
 export const SYMBOL_WORDS: readonly (readonly [string, string])[] = [
   ["+", " plus "],
   ["#", " sharp "],
+  ["%", " percent "],
+  ["!", " bang "],
 ];
+const SIGNED_MINUS = /(?<!\S)[-−](?=[0-9])/gu;
+export const MINUS_WORD = " minus ";
 const LEADING_DOT = new RegExp(`(?<![${WORD_CLASS}${MARK_CLASS}.])\\.(?=[${ALNUM_CLASS}])`, "gu");
 export const DOT_WORD = " dot ";
 const CAMEL = /(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g;
@@ -232,7 +236,7 @@ export function isOrgType(type: string): boolean {
 export function spellSymbols(text: string): string {
   return SYMBOL_WORDS.reduce(
     (out, [symbol, word]) => out.replaceAll(symbol, word),
-    text.replace(TRADE_MARKS, "").normalize("NFKC").replace(LEADING_DOT, DOT_WORD),
+    text.replace(TRADE_MARKS, "").normalize("NFKC").replace(LEADING_DOT, DOT_WORD).replace(SIGNED_MINUS, MINUS_WORD),
   );
 }
 

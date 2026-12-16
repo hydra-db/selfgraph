@@ -269,7 +269,9 @@ _ASCII_GAP = re.compile(r"[^0-9A-Za-z\x80-\U0010ffff]+")
 _DOTTED = LazyPattern(
     rf"(?:(?<![{WORD_CLASS}{MARK_CLASS}])(?<![a-z]\.)|(?<=[{WORD_CLASS}{MARK_CLASS}][a-z]\.))(?:[a-z]\.)+[a-z]\.?$"
 )
-_SYMBOL_WORDS = (("+", " plus "), ("#", " sharp "))
+_SYMBOL_WORDS = (("+", " plus "), ("#", " sharp "), ("%", " percent "), ("!", " bang "))
+_SIGNED_MINUS = re.compile(r"(?<!\S)[-−](?=[0-9])")
+_MINUS_WORD = " minus "
 _LEADING_DOT = LazyPattern(rf"(?<![{WORD_CLASS}{MARK_CLASS}.])\.(?=[{ALNUM_CLASS}])")
 _DOT_WORD = " dot "
 _CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -435,6 +437,7 @@ def _spell_symbols(text: str) -> str:
         replaced by a word set apart by spaces, so the resolver sees the same dots and words as the id rule.
     """
     text = _LEADING_DOT.sub(_DOT_WORD, unicodedata.normalize("NFKC", _TRADE_MARKS.sub("", text)))
+    text = _SIGNED_MINUS.sub(_MINUS_WORD, text)
     for symbol, word in _SYMBOL_WORDS:
         text = text.replace(symbol, word)
     return text

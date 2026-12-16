@@ -133,7 +133,12 @@ gives `language:asp-net` and `Node.js` gives `language:node-js`. A dot after
 another dot, as in `..NET` or `...Then`, is dropped too. The dot rule runs after
 NFKC, so the full-width `．NET` also gives `language:dot-net`, and `…NET`, which
 NFKC turns into `...NET`, gives `language:net`. A name with nothing else left
-keeps its punctuation (`person:!!!`).
+keeps its punctuation when no spelling applies.
+
+Percent and exclamation signs are spelled `percent` and `bang`. A minus sign
+before a digit at the start of a name or after whitespace is spelled `minus`,
+including the Unicode minus sign. Thus `-5` and `−5` share `value:minus-5`,
+while `5` gives `value:5`. Hyphens in names such as `5-10` are unchanged.
 
 **Migration.** A graph written before names were NFKC-normalized and casefolded
 holds `Straße` under `person:straße` and `Bob 😀` under `person:bob`, and keeps
@@ -153,6 +158,10 @@ In the same way, a graph written before a word-leading dot was spelled out holds
 `entities.get(entity_id("Language", ".NET"))` now looks for `language:dot-net`
 and finds nothing, while an insert still lands on the old entity by name in every
 mode but `exact`.
+
+Existing graphs keep ids derived before percent, exclamation, and signed minus
+were spelled out. Calls deriving an id from such a name now use the new spelling;
+reinsert sources into a fresh namespace or rewrite stored ids if needed.
 
 Both SDKs take what counts as a letter, a digit, a symbol, or a combining mark,
 and the lowercase, uppercase, and case-folding mappings, from fixed tables of

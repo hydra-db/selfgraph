@@ -255,6 +255,15 @@ def test_symbol_runs_stay_words_of_a_derived_id():
     assert ids.canonical_entity_id("Person:Straße") == ids.entity_id("Person", "STRASSE") == "person:strasse"
 
 
+def test_signed_numbers_and_meaningful_punctuation_stay_distinct():
+    assert ids.entity_id("Value", "-5") == ids.entity_id("Value", "−5") == "value:minus-5"
+    assert ids.entity_id("Value", "5") == "value:5"
+    assert ids.entity_id("Value", "range -5") == "value:range-minus-5"
+    assert ids.entity_id("Value", "5-10") == "value:5-10"
+    assert ids.entity_id("Metric", "Churn 50%") == "metric:churn-50-percent"
+    assert ids.entity_id("Operator", "!=") != ids.entity_id("Operator", "=")
+
+
 def test_combining_marks_follow_one_pinned_table():
     assert [ids._is_mark(ch) for ch in "\u093e\u0301\u0e34\U0001e94a"] == [True] * 4
     assert [ids._is_mark(ch) for ch in "a \ufe0f\u20e3\U000e0100\u200d"] == [False] * 6

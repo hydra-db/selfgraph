@@ -576,6 +576,25 @@ function suite(spec: StoreSpec) {
     expect(await ids(g)).toEqual(["language:c", "language:c-plus-plus", "language:c-sharp"]);
   });
 
+  it("distinguishes signed numbers, percent and bang", async () => {
+    for (const [a, b] of [
+      ["-5°C", "5°C"],
+      ["Churn 50%", "Churn 50"],
+      ["!=", "="],
+    ] as const) {
+      expect(distinctNames(a, b)).toBe(true);
+    }
+    expect(distinctNames("-5", "−5")).toBe(false);
+    expect(entityId("Value", "-5")).toBe("value:minus-5");
+    expect(entityId("Value", "−5")).toBe("value:minus-5");
+    expect(entityId("Value", "5-10")).toBe("value:5-10");
+    const g = open({ resolver: "fuzzy" });
+    for (const name of ["-5°C", "5°C", "Churn 50%", "Churn 50", "!=", "="]) {
+      expect((await g.insert.facts({ entities: [{ type: "Value", name }] })).merges).toEqual([]);
+    }
+    expect(await ids(g)).toHaveLength(6);
+  });
+
   it("keeps regnal numbers apart when fuzzy", async () => {
     expect(distinctNames("Henry VII", "Henry VIII")).toBe(true);
     expect(distinctNames("Henry V", "Henry VI")).toBe(true);

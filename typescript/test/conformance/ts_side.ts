@@ -4655,6 +4655,12 @@ async function symbolEntityIds(graph: SelfGraph): Promise<Record<string, unknown
     ".NET",
     "NET",
     "ASP.NET",
+    "-5°C",
+    "5°C",
+    "Churn 50%",
+    "Churn 50",
+    "!=",
+    "=",
   ];
   await g.insert.facts({
     entities: [
