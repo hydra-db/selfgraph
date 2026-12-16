@@ -73,6 +73,12 @@ describe.skipIf(!specs.length)("cross-language conformance with the Python SDK",
             "language:dot-net",
             "language:net",
             "language:asp-net",
+            "language:minus-5-°-c",
+            "language:5-°-c",
+            "language:churn-50-percent",
+            "language:churn-50",
+            "language:bang-=",
+            "language:=",
           ]);
           expect(
             (snapshot as { canonical_fact_ids: { decision_context: string } }).canonical_fact_ids.decision_context,
