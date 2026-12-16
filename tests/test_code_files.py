@@ -189,7 +189,7 @@ def test_a_subfolder_root_applies_the_ignore_rules_above_it(tmp_path, monkeypatc
     out = scan(sub, {}, patterns=["/keep.py"])
     assert [f.path for f in out.files] == ["main.py"]
     stamps = _code_stamps([str(sub)], [])
-    stamped = sorted(Path(p).relative_to(sub).as_posix() for p in stamps)
+    stamped = sorted(Path(p).relative_to(sub).as_posix() for p in stamps if Path(p).is_relative_to(sub))
     assert "generated/g.py" not in stamped and "main.py" in stamped
 
 
@@ -199,4 +199,44 @@ def test_a_root_an_ignore_rule_above_it_excludes_indexes_nothing(tmp_path, monke
     out = scan(sub, {})
     assert out.files == [] and out.ignored == 1
     assert [(n.path, n.code) for n in out.notices] == [("", "ignored_root")]
-    assert _code_stamps([str(sub)], []) == {}
+    stamps = _code_stamps([str(sub)], [])
+    assert not [p for p in stamps if Path(p).is_relative_to(sub)]
+    assert os.path.realpath(repo / ".gitignore") in stamps
+
+
+def test_the_watch_poll_sees_ignore_rule_edits_above_the_root(tmp_path, monkeypatch):
+    repo, sub = _repo(tmp_path, monkeypatch)
+    home = tmp_path / "home"
+    seen = _code_stamps([str(sub)], [])
+    edits = [
+        lambda: (repo / ".gitignore").write_text("*.gen.py\ngenerated/\napps/web/main.py\n", encoding="utf-8"),
+        lambda: (repo / "apps" / ".selfgraphignore").write_text("keep.py\n", encoding="utf-8"),
+        lambda: (repo / "apps" / ".selfgraphignore").unlink(),
+        lambda: (repo / ".git" / "info" / "exclude").write_text("local_only.py\nmain.py\n", encoding="utf-8"),
+        lambda: (home / "global-ignore").write_text("*.draft.py\nkeep.py\n", encoding="utf-8"),
+        lambda: (repo / ".selfgraphignore").unlink(),
+        lambda: (home / ".gitconfig").write_text("[core]\n\texcludesFile = ~/other-ignore\n", encoding="utf-8"),
+    ]
+    for edit in edits:
+        edit()
+        found = _code_stamps([str(sub)], [])
+        assert found != seen
+        seen = found
+
+
+def test_a_readable_exclude_file_still_applies_when_the_other_cannot_be_read(tmp_path, monkeypatch):
+    repo, sub = _repo(tmp_path, monkeypatch)
+    home = tmp_path / "home"
+    (repo / ".git" / "info" / "exclude").write_text("#" * 70_000 + "\n", encoding="utf-8")
+    out = scan(sub, {})
+    assert [f.path for f in out.files] == ["keep.py", "local_only.py", "main.py"]
+    assert [(n.path, n.code, n.message) for n in out.notices] == [
+        ("", "unreadable_ignore_file", ".git/info/exclude cannot be read; its rules are not applied")
+    ]
+    (repo / ".git" / "info" / "exclude").write_text("local_only.py\n", encoding="utf-8")
+    (home / "global-ignore").write_text("#" * 70_000 + "\n", encoding="utf-8")
+    out = scan(sub, {})
+    assert [f.path for f in out.files] == ["keep.py", "main.py", "x.draft.py"]
+    assert [(n.path, n.code, n.message) for n in out.notices] == [
+        ("", "unreadable_ignore_file", "the global excludes file cannot be read; its rules are not applied")
+    ]

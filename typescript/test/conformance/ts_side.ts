@@ -2074,9 +2074,17 @@ export async function codeWalk(): Promise<Record<string, unknown>> {
     process.env.USERPROFILE = home;
     process.env.XDG_CONFIG_HOME = join(home, "xdg");
     let nested: Walk;
+    let unreadable: Walk;
     try {
       const [real, prefixes] = await checkRoots([join(repo, "apps", "web")]);
       nested = await walk(real, prefixes, {
+        languages: null,
+        patterns: [],
+        limits: limitsOf(null),
+        available: () => true,
+      });
+      writeFileSync(join(repo, ".git", "info", "exclude"), `${"#".repeat(70_000)}\n`);
+      unreadable = await walk(real, prefixes, {
         languages: null,
         patterns: [],
         limits: limitsOf(null),
@@ -2106,6 +2114,11 @@ export async function codeWalk(): Promise<Record<string, unknown>> {
         files: nested.files.map((f) => f.path),
         ignored: nested.ignored,
         notices: nested.notices,
+      },
+      nested_unreadable: {
+        files: unreadable.files.map((f) => f.path),
+        ignored: unreadable.ignored,
+        notices: unreadable.notices,
       },
     };
   } finally {

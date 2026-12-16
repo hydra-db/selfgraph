@@ -241,6 +241,20 @@ it("reads the default global excludes file and skips a folder under an ignored d
   }
 });
 
+it("stays strict when one exclude file cannot be read", () => {
+  const [home, repo] = outerRepo("outer-strict");
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/global-ignore\n");
+  writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
+  writeFileSync(join(repo, ".git", "info", "exclude"), `${"#".repeat(70_000)}\n`);
+  try {
+    const scan = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
+    expect(scan.found.size).toBe(0);
+    expect(scan.unreadable).toEqual([["", ".git/info/exclude above it is a link, over 64 KiB, or cannot be read"]]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("treats a dangling global excludes link as absent", () => {
   const [home, repo] = outerRepo("outer-dangling");
   symlinkSync(join(dir, "outer-dangling", "nowhere"), join(home, "xdg", "git", "ignore"));

@@ -1205,9 +1205,18 @@ export function codeStamps(roots: string[], patterns: string[]): Map<string, str
     let lead = "";
     let outer: Rule[] = [];
     let excluded = false;
+    let depends: string[] = [];
     try {
-      [lead, outer, excluded] = outerRules(root);
+      [lead, outer, excluded, , depends] = outerRules(root);
     } catch {}
+    for (const path of depends) {
+      try {
+        const info = statSync(path, { bigint: true });
+        found.set(resolve(path), `${info.mtimeNs}:${info.size}`);
+      } catch {
+        found.set(resolve(path), "-1:-1");
+      }
+    }
     if (!excluded) {
       const extra = parseRules(patterns.join("\n"), lead);
       pending.push([root, "", [...SKIPPED_RULES, ...outer], lead ? `${lead}/` : "", extra]);

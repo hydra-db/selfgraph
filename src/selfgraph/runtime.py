@@ -1648,7 +1648,7 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
         name is not valid UTF-8 or holds a control character.
     """
     scan = FolderScan()
-    lead, outer, excluded, unread = outer_rules(str(folder))
+    lead, outer, excluded, unread, _depends = outer_rules(str(folder))
     scan.unreadable += [("", f"{name} above it is a link, over 64 KiB, or cannot be read") for name in unread]
     if excluded and not unread:
         scan.unreadable.append(("", "an ignore rule above it excludes it"))

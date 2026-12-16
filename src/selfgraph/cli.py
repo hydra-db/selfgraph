@@ -981,9 +981,15 @@ def _code_stamps(roots: list[str], patterns: list[str]) -> dict[str, tuple[int, 
     pending = []
     for root in roots:
         try:
-            lead, outer, excluded, _unread = outer_rules(root)
+            lead, outer, excluded, _unread, depends = outer_rules(root)
         except OSError:
-            lead, outer, excluded = "", [], False
+            lead, outer, excluded, depends = "", [], False, []
+        for path in depends:
+            try:
+                info = os.stat(path)
+                found[os.path.abspath(path)] = (info.st_mtime_ns, info.st_size)
+            except OSError:
+                found[os.path.abspath(path)] = (-1, -1)
         if not excluded:
             extra = parse_rules("\n".join(patterns), lead)
             pending.append((root, "", [*SKIPPED_RULES, *outer], lead + "/" if lead else "", extra))

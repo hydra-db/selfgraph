@@ -207,30 +207,69 @@ function gitFile(path: string, limit: number = IGNORE_FILE_BYTES): string | null
   return LENIENT.decode(data);
 }
 
+const GIT_FAILED = new Set([
+  "the .git file",
+  "the .git/commondir file",
+  "the XDG git config file",
+  "the ~/.gitconfig file",
+  "the .git/config file",
+  "the global excludes file",
+  ".git/info/exclude",
+]);
+
 /**
  * Read a repository's global excludes file (core.excludesFile, else git's default) and info/exclude into rules.
  *
  * @param root (string): the repository root.
- * @return (Rule[]): the rules, the global ones first; throws when a file git reads cannot be read.
+ * @return ([Rule[], string[], string[]]): the rules that could be read, the global ones first; the name of each
+ * file git reads that could not be read, whose rules alone are dropped; and the path of each file the rules
+ * depend on, whether it exists or not.
  */
-function gitRules(root: string): Rule[] {
+function gitRules(root: string): [Rule[], string[], string[]] {
+  const failed: string[] = [];
+  const depends: string[] = [];
   let gitdir = join(root, ".git");
   if (!statSync(gitdir, { throwIfNoEntry: false })?.isDirectory()) {
-    gitdir = resolve(
-      root,
-      (gitFile(gitdir) ?? "")
-        .trim()
-        .replace(/^gitdir:/, "")
-        .trim(),
-    );
+    depends.push(gitdir);
+    try {
+      gitdir = resolve(
+        root,
+        (gitFile(gitdir) ?? "")
+          .trim()
+          .replace(/^gitdir:/, "")
+          .trim(),
+      );
+    } catch {
+      failed.push("the .git file");
+      gitdir = join(root, ".git");
+    }
   }
-  const common = resolve(gitdir, (gitFile(join(gitdir, "commondir")) ?? ".").trim());
+  depends.push(join(gitdir, "commondir"));
+  let common = gitdir;
+  try {
+    common = resolve(gitdir, (gitFile(join(gitdir, "commondir")) ?? ".").trim());
+  } catch {
+    failed.push("the .git/commondir file");
+  }
   const home = homedir();
   const xdg = process.env.XDG_CONFIG_HOME || join(home, ".config");
   let excludes = join(xdg, "git", "ignore");
-  for (const config of [join(xdg, "git", "config"), join(home, ".gitconfig"), join(common, "config")]) {
+  const configs: [string, string][] = [
+    [join(xdg, "git", "config"), "the XDG git config file"],
+    [join(home, ".gitconfig"), "the ~/.gitconfig file"],
+    [join(common, "config"), "the .git/config file"],
+  ];
+  for (const [config, name] of configs) {
+    depends.push(config);
+    let text: string;
+    try {
+      text = gitFile(config, GIT_CONFIG_BYTES) ?? "";
+    } catch {
+      failed.push(name);
+      continue;
+    }
     let section = "";
-    for (const raw of (gitFile(config, GIT_CONFIG_BYTES) ?? "").split("\n")) {
+    for (const raw of text.split("\n")) {
       const line = raw.trim();
       if (line.startsWith("[")) section = line.slice(1, line.indexOf("]")).trim().toLowerCase();
       const eq = line.indexOf("=");
@@ -241,36 +280,44 @@ function gitRules(root: string): Rule[] {
       excludes = value || excludes;
     }
   }
-  return [
-    ...parseRules(gitFile(excludes) ?? "", ""),
-    ...parseRules(gitFile(join(common, "info", "exclude")) ?? "", ""),
+  const rules: Rule[] = [];
+  const files: [string, string][] = [
+    [excludes, "the global excludes file"],
+    [join(common, "info", "exclude"), ".git/info/exclude"],
   ];
+  for (const [path, name] of files) {
+    depends.push(path);
+    try {
+      rules.push(...parseRules(gitFile(path) ?? "", ""));
+    } catch {
+      failed.push(name);
+    }
+  }
+  return [rules, failed, depends];
 }
 
 /**
  * Read the ignore rules git applies to a folder from above it, up to its repository root and git's own files.
  *
  * @param folder (string): the folder.
- * @return ([string, Rule[], boolean, string[]]): the folder's path relative to the repository root ("" outside a repository or at its root); the global excludes, info/exclude, and ancestor ignore file rules with bases relative to that root; whether the folder or a directory above it is ignored; and the ignore files that could not be read.
+ * @return ([string, Rule[], boolean, string[], string[]]): the folder's path relative to the repository root ("" outside a repository or at its root); the global excludes, info/exclude, and ancestor ignore file rules with bases relative to that root; whether the folder or a directory above it is ignored; the ignore files that could not be read; and the path of each file the rules depend on, whether it exists or not.
  */
-export function outerRules(folder: string): [string, Rule[], boolean, string[]] {
+export function outerRules(folder: string): [string, Rule[], boolean, string[], string[]] {
   const real = realpathSync(folder);
   let root = real;
   while (!lexists(join(root, ".git"))) {
-    if (dirname(root) === root) return ["", [], false, []];
+    if (dirname(root) === root) return ["", [], false, [], []];
     root = dirname(root);
   }
   const lead = real === root ? "" : relative(root, real).split(sep).join("/");
-  const failed: string[] = [];
-  let rules: Rule[];
-  try {
-    rules = gitRules(root);
-  } catch {
-    rules = [];
-    failed.push("a git exclude or config file");
+  const [rules, failed, depends] = gitRules(root);
+  const parts = lead ? lead.split("/") : [];
+  for (let depth = 0; depth < parts.length; depth++) {
+    const directory = join(root, ...parts.slice(0, depth));
+    for (const name of IGNORE_FILES) depends.push(join(directory, name));
   }
   let rel = "";
-  for (const part of lead ? lead.split("/") : []) {
+  for (const part of parts) {
     const directory = join(root, rel);
     const [found, bad] = ignoreRules(
       directory,
@@ -280,9 +327,9 @@ export function outerRules(folder: string): [string, Rule[], boolean, string[]] 
     rules.push(...found);
     failed.push(...bad.map((name) => (rel ? `${rel}/${name}` : name)));
     rel = rel ? `${rel}/${part}` : part;
-    if (ignored(rules, rel, true)) return [lead, rules, true, failed];
+    if (ignored(rules, rel, true)) return [lead, rules, true, failed, depends];
   }
-  return [lead, rules, false, failed];
+  return [lead, rules, false, failed, depends];
 }
 
 export interface WalkOptions {
@@ -432,10 +479,10 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
     const prefix = prefixes[index]!;
     for (const name of unread) {
       notice(
-        name === "a git exclude or config file" ? prefix.replace(/\/$/, "") : prefix + name,
+        GIT_FAILED.has(name) ? prefix.replace(/\/$/, "") : prefix + name,
         "unreadable_ignore_file",
-        name === "a git exclude or config file"
-          ? `${name} above this root cannot be read; its rules are not applied`
+        GIT_FAILED.has(name)
+          ? `${name} cannot be read; its rules are not applied`
           : "the ignore file above this root cannot be read; its rules are not applied",
       );
     }

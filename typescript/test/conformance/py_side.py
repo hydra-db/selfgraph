@@ -1818,6 +1818,11 @@ def code_walk():
             nested = walk_code(
                 real, prefixes, languages=None, patterns=[], limits=check_limits(None), available=lambda language: True
             )
+            with open(os.path.join(repo, ".git", "info", "exclude"), "w", encoding="utf-8", newline="") as handle:
+                handle.write("#" * 70_000 + "\n")
+            unreadable = walk_code(
+                real, prefixes, languages=None, patterns=[], limits=check_limits(None), available=lambda language: True
+            )
         finally:
             for name, value in saved.items():
                 if value is None:
@@ -1845,6 +1850,11 @@ def code_walk():
                 "files": [f.path for f in nested.files],
                 "ignored": nested.ignored,
                 "notices": [notice.model_dump() for notice in nested.notices],
+            },
+            "nested_unreadable": {
+                "files": [f.path for f in unreadable.files],
+                "ignored": unreadable.ignored,
+                "notices": [notice.model_dump() for notice in unreadable.notices],
             },
         }
     finally:

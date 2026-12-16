@@ -172,6 +172,16 @@ def test_scan_folder_reads_the_default_global_excludes_and_ignored_ancestors(tmp
     assert sorted(scan_folder(repo, [sync_glob("**/*.md")]).found) == []
 
 
+def test_scan_folder_stays_strict_when_one_exclude_file_cannot_be_read(tmp_path, monkeypatch):
+    home, repo = _repo(tmp_path, monkeypatch)
+    (home / ".gitconfig").write_text("[core]\n\texcludesFile = ~/global-ignore\n", encoding="utf-8")
+    (home / "global-ignore").write_text("*.draft.md\n", encoding="utf-8")
+    (repo / ".git" / "info" / "exclude").write_text("#" * 70_000 + "\n", encoding="utf-8")
+    scan = scan_folder(repo / "notes", [sync_glob("**/*.md")])
+    assert scan.found == {}
+    assert scan.unreadable == [("", ".git/info/exclude above it is a link, over 64 KiB, or cannot be read")]
+
+
 def test_scan_folder_treats_a_dangling_global_excludes_link_as_absent(tmp_path, monkeypatch):
     home, repo = _repo(tmp_path, monkeypatch)
     (home / "xdg" / "git" / "ignore").symlink_to(tmp_path / "nowhere")
