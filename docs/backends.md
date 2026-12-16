@@ -455,24 +455,20 @@ SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:passwo
 | `start_local` | HydraDB with no URI: start the project's [local node](#the-local-hydradb-node) with `graph-node` or Docker when none answers. On by default. Takes a boolean, or `1`, `true`, `yes`, `on`, `0`, `false`, `no`, `off`. |
 | `namespace` | Unset means `default`. An empty or blank one is a `ValidationError`, as for `SelfGraph(namespace="")`. |
 
-The default file belongs to the project: the working directory, or the
-nearest folder above it below the home folder, that holds `.git`, else the
-working directory. A `.git` in the home folder itself, as in a dotfiles repo,
-does not make home the project. It is
-`~/.selfgraph/projects/<folder name>-<first 12 hex digits of the SHA-256 of its
-real path>.sqlite` for SQLite, the same in both SDKs, so the CLI and an MCP
-server started in one project share a graph and separate projects never do,
-except that `store="kuzu"` with no project `.kuzu` file opens the shared
-`~/.selfgraph/default.kuzu` of earlier releases when it exists
-([switching from Kuzu or SQLite](#switching-from-kuzu-or-sqlite)). In
-the home folder or the filesystem root it is `~/.selfgraph/default.sqlite`. With
-`store="kuzu"` the file has a `.kuzu` extension, and the local HydraDB node's
-folder a `.hydradb` one. With `read_only` set (the
-MCP read-only mode), an existing Kuzu or SQLite file opens read-only, so its
-writes raise `read_only_store` and a Kuzu file never blocks other readers. Read-only mode never creates a store: a Kuzu or SQLite file or a
-local HydraDB folder that does not exist, or a FalkorDB graph that does not exist, fails with
-[`database_not_found`](errors.md#database_not_found) instead of being created
-empty.
+Each project has its own default file, the same for the CLI, the MCP server, and both SDKs:
+
+| Where you run it | File |
+|------------------|------|
+| In a project: the nearest folder that holds `.git`, else the working directory | `~/.selfgraph/projects/<folder name>-<first 12 hex digits of the SHA-256 of its real path>.sqlite` |
+| In the home folder or the filesystem root | `~/.selfgraph/default.sqlite` |
+
+- A `.git` in the home folder itself does not make home the project.
+- `store="kuzu"` uses `.kuzu`, and the local HydraDB node a `.hydradb` folder. With no
+  project `.kuzu` file, `store="kuzu"` opens `~/.selfgraph/default.kuzu` from earlier
+  releases when it exists ([switching](#switching-from-kuzu-or-sqlite)).
+- With `read_only`, an existing file opens read-only: writes raise `read_only_store`, and a
+  Kuzu file does not block other readers. A store that does not exist is not created and
+  fails with [`database_not_found`](errors.md#database_not_found).
 
 A FalkorDB `uri` is `host:port`, or a `redis://`, `rediss://`, `falkor://`, or
 `falkors://` URL such as `redis://user:password@host:port`. `rediss://` and
@@ -586,20 +582,25 @@ backends.
   later statement. It does not reopen between statements of a typed read or
   while a raw transaction is open.
 
-Every SelfGraph node carries a kind label: `Entity`, `Profile`, `DecisionTrace`,
-`DecisionStep`, `Source`, `SourceVersion`, `Chunk`, `Evidence`, `EntityMerge`,
-`EntityMergeEntry` (one source or rewrite of a merge record, so a record stays small when a merge repeats),
-`Tombstone` (the record of one entity or relation delete), or `EntityEmbedding` (an entity's stored embedding vector, written only by `seeds="embeddings"`).
-Neo4j, Memgraph, and FalkorDB also keep one `EdgeKey` node per relationship id, holding the
-label and id of its source node in `k.label` and `k.src`; Kuzu keeps the same in table `E`. A
-lookup by relationship id reads that key and expands only the source node, instead of
-scanning every relationship. A relationship written with raw Cypher has no key, so a lookup
-by its id does not find it. The first writable open of a graph stored before edge keys writes
-the missing keys once, then records a marker so later opens skip it. A Kuzu file opened
-`read_only` before that writes nothing, so its lookups by relationship id scan the relationships instead.
-The entity type is the `type` property. Neo4j, Memgraph, and FalkorDB also add it
-as a second label. HydraDB adds it only when HydraDB accepts it as a label, that is
-when it uses ASCII letters, digits, `_`, `.`, or `-`.
+Every SelfGraph node carries a kind label:
+
+| Label | Holds |
+|-------|-------|
+| `Entity`, `Profile`, `DecisionTrace`, `DecisionStep` | The graph's own records |
+| `Source`, `SourceVersion`, `Chunk`, `Evidence` | Sources and what they back |
+| `EntityMerge`, `EntityMergeEntry` | A merge, and each source or rewrite in it |
+| `Tombstone` | One entity or relation delete |
+| `EntityEmbedding` | An entity's vector, written only by `seeds="embeddings"` |
+
+The entity type is the `type` property. Neo4j, Memgraph, and FalkorDB also add it as a
+second label. HydraDB does so when the type uses only ASCII letters, digits, `_`, `.`, or
+`-`.
+
+**Edge keys.** Neo4j, Memgraph, and FalkorDB keep one `EdgeKey` node per relationship, with
+its source node in `k.label` and `k.src`. Kuzu keeps the same in table `E`. A lookup by
+relationship id uses that key, so it does not find a relationship written with raw Cypher.
+An older graph gets its keys on the first writable open. Until then, a Kuzu file opened
+`read_only` scans instead.
 
 | | Neo4j, Memgraph, FalkorDB | Kuzu | HydraDB |
 |---|---|---|---|
