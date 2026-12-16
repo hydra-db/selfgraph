@@ -605,6 +605,22 @@ def canonical_entity_type(etype: str, schema: Schema | None) -> str:
     return etype if matched is None else matched.name
 
 
+def entity_type_spellings(etype: str, schema: Schema | None) -> list[str]:
+    """Every type a stored entity can carry and still match a type filter: the type, and its schema type's names.
+
+    A stored type matches when it names the same schema type, through its name or an alias in any letter case, or
+    when no schema type claims it and it equals the filter ignoring case.
+
+    @param etype (str): the cleaned entity type.
+    @param schema (Schema | None): the active schema.
+    @return (list[str]): the type, then each schema type name and alias that canonicalizes alike.
+    """
+    if schema is None:
+        return [etype]
+    key = casefold(canonical_entity_type(etype, schema))
+    return [etype, *(name for name, entity in _entity_index(schema).items() if casefold(entity.name) == key)]
+
+
 def canonical_entity_ref(eid: Any, etype: str, schema: Schema | None) -> Any:
     """Rewrite an explicit entity id whose prefix is another name or alias of its own schema type to the canonical id.
 

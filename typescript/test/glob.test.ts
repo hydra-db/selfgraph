@@ -105,7 +105,7 @@ function oldIgnore(pattern: string, anchored: boolean): RegExp | null {
  * @return (void): nothing.
  */
 function expectLikeOld(pattern: string, paths: string[]): void {
-  const [old, glob] = [oldSync(pattern), globPattern(pattern)];
+  const [old, glob] = [oldSync(pattern.replaceAll("\\", "/").replace(/^(\.\/)+/, "")), globPattern(pattern)];
   expect(
     paths.map((p) => glob.test(p)),
     pattern,

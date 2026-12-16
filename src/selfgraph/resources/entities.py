@@ -28,7 +28,7 @@ from ..models import (
     check_options,
 )
 from ..retrieval import entity_at
-from ..schema import alias_refs, canonical_entity_ref, canonical_entity_type
+from ..schema import alias_refs, canonical_entity_ref, canonical_entity_type, entity_type_spellings
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Entities"]
@@ -153,6 +153,7 @@ class Entities(Resource):
                 placeholder,
             ],
             canonical=canonical,
+            spellings=partial(entity_type_spellings, schema=self._c.schema),
             placeholder=placeholder,
         )
 

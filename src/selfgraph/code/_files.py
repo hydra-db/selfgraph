@@ -24,6 +24,8 @@ __all__ = [
     "check_roots",
     "check_limits",
     "ignore_rules",
+    "is_directory",
+    "is_link",
     "outer_rules",
     "walk",
 ]
@@ -87,7 +89,7 @@ def check_roots(roots: list[str]) -> tuple[list[str], list[str]]:
             info = os.lstat(root)
         except OSError:
             raise ValidationError(f"code root {mask_uri(root)!r} does not exist") from None
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        if is_link(info) or not stat.S_ISDIR(info.st_mode):
             raise ValidationError(f"code root {mask_uri(root)!r} must be a directory, not a file or a symbolic link")
         real.append(os.path.realpath(root))
     for i, a in enumerate(real):
@@ -121,6 +123,28 @@ def check_limits(value: CodeLimits | Mapping[str, Any] | None) -> CodeLimits:
         if counts[key] < 1:
             raise ValidationError(f"limits.{key} must be at least 1, got {counts[key]}")
     return CodeLimits(**counts)
+
+
+def is_link(info: os.stat_result) -> bool:
+    """Tell whether an lstat result is a symbolic link or a Windows directory junction, which Node reports as a link.
+
+    @param info (os.stat_result): the entry's lstat result.
+    @return (bool): True for a symbolic link or a junction.
+    """
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return stat.S_ISLNK(info.st_mode) or (junction is not None and getattr(info, "st_reparse_tag", None) == junction)
+
+
+def is_directory(entry: os.DirEntry[str]) -> bool:
+    """Tell whether a directory entry is a directory itself, not a link or a junction to one.
+
+    @param entry (os.DirEntry[str]): the entry.
+    @return (bool): True for a directory that is neither a link nor a junction.
+    """
+    try:
+        return entry.is_dir(follow_symlinks=False) and not is_link(entry.stat(follow_symlinks=False))
+    except OSError:
+        return False
 
 
 def _read(path: str, limit: int) -> bytes | None:
@@ -375,7 +399,7 @@ def walk(
                 _skip(out, prefix + child, "unreadable", "the entry cannot be inspected")
                 continue
             is_dir = stat.S_ISDIR(info.st_mode)
-            if stat.S_ISLNK(info.st_mode) or name.startswith(".") or ignored(local, at + child, is_dir):
+            if is_link(info) or name.startswith(".") or ignored(local, at + child, is_dir):
                 out.ignored += 1
                 continue
             if is_dir:

@@ -33,6 +33,8 @@
   (export_clause (export_specifier name: (_) @import.name alias: (_)? @local.definition.import))
   source: (string (string_fragment) @import.module)) @import.reexport
 (export_statement "*" . source: (string (string_fragment) @import.module @import.star)) @import.reexport
+(export_statement (namespace_export (identifier) @local.definition.import)
+  source: (string (string_fragment) @import.module)) @import.reexport
 (export_statement "default" declaration: (_ name: (_) @export.default))
 (export_statement (export_clause (export_specifier name: (_) @export.local alias: (_) @export.alias)) !source)
 (export_statement "default" value: (identifier) @export.default)

@@ -1,6 +1,17 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { connect, createServer, type Server } from "node:net";
+import { delimiter, join } from "node:path";
+import { createServer as createTlsServer } from "node:tls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGraph } from "../src/client.js";
 import { StoreError } from "../src/index.js";
@@ -19,8 +30,10 @@ import {
   DOCKER_LIMITS,
   ensureNode,
   LocalHydraDBStore,
+  nodeCert,
   nodePort,
   nodeToken,
+  startLine,
 } from "../src/stores/localHydradb.js";
 import { SQLiteStore } from "../src/stores/sqlite.js";
 import { tempDir } from "./helpers.js";
@@ -33,7 +46,9 @@ const seen = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => ["GRAPH_", "LOCAL_", "CLOUD_", "RUST_MIN"].some((p) => k.startsWith(p))),
 );
 writeFileSync(join(dirname(process.env.LOCAL_PATH), "env.json"), JSON.stringify(seen));
-const server = require("node:net").createServer((socket) => {
+const { readFileSync } = require("node:fs");
+const tls = { key: readFileSync(process.env.GRAPH_TLS_PRIVATE_KEY), cert: readFileSync(process.env.GRAPH_TLS_CERTIFICATE) };
+const server = require("node:tls").createServer(tls, (socket) => {
   socket.once("data", () => socket.end(Buffer.alloc(4), () => server.close()));
 });
 server.listen(Number(port), host);
@@ -41,7 +56,53 @@ setTimeout(() => process.exit(0), 30000).unref();
 `;
 
 const sqlite = process.getBuiltinModule?.("node:sqlite");
+const openssl =
+  (process.env.PATH ?? "")
+    .split(delimiter)
+    .map((dir) => join(dir, process.platform === "win32" ? "openssl.exe" : "openssl"))
+    .find((path) => existsSync(path)) ?? null;
 let bin = "";
+
+/**
+ * Make the project's node certificate with openssl, as the node's container does.
+ *
+ * @param folder (string): the project's HydraDB folder.
+ * @return (string): the folder.
+ */
+function projectCert(folder: string): string {
+  nodeToken(folder);
+  mkdirSync(join(folder, "tls"), { recursive: true });
+  const subject = ["-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"];
+  const files = ["-keyout", join(folder, "tls", "node.key"), "-out", nodeCert(folder)];
+  spawnSync(openssl!, ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", ...subject, ...files]);
+  return folder;
+}
+
+/**
+ * A server on a free port that answers every Bolt handshake, over TLS with the project's key when folder is set,
+ * else in plain Bolt with a version and a SUCCESS.
+ *
+ * @param folder (string | null): the project's HydraDB folder whose certificate and key it presents, or null.
+ * @return (Promise<{ server: Server; port: number; seen: Buffer[] }>): the server, its port, and the first bytes
+ *   each client sent.
+ */
+async function boltServer(folder: string | null = null): Promise<{ server: Server; port: number; seen: Buffer[] }> {
+  const seen: Buffer[] = [];
+  const answer = (reply: Buffer) => (socket: import("node:net").Socket) =>
+    socket.once("data", (chunk: Buffer) => {
+      seen.push(chunk);
+      socket.write(reply);
+    });
+  const server =
+    folder === null
+      ? createServer(answer(Buffer.from("000004050003b170a00000", "hex")))
+      : createTlsServer(
+          { key: readFileSync(join(folder, "tls", "node.key")), cert: readFileSync(nodeCert(folder)) },
+          answer(Buffer.alloc(4)),
+        );
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  return { server, port: (server.address() as { port: number }).port, seen };
+}
 
 beforeEach(() => {
   const home = tempDir("selfgraph-local-");
@@ -61,6 +122,28 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/**
+ * The Docker command a store_not_started message names for a project's node.
+ *
+ * @param folder (string): the project's HydraDB folder.
+ * @param port (number): the node's port.
+ * @return (string): the command.
+ */
+function startCommand(folder: string, port: number): string {
+  const user = process.getuid && process.getgid ? `--user ${process.getuid()}:${process.getgid()} ` : "";
+  return (
+    `docker run -d --rm --name selfgraph-hydradb-${port} ${user}-p 127.0.0.1:${port}:7687 ` +
+    `--mount 'type=bind,"src=${folder}",dst=/data' ` +
+    "-e CLOUD_PROVIDER=local -e GRAPH_NODE_LOG=warn -e RUST_MIN_STACK=33554432 " +
+    "-e GRAPH_GRACEFUL_SHUTDOWN_MS=5000 -e GRAPH_WAL_FLUSH_INTERVAL_MS=1 -e LOCAL_PATH=/data/store -e GRAPH_DATA_CACHE_DIR=/data/cache -e GRAPH_AUTH_TOKEN_FILE=/data/auth-token " +
+    "-e GRAPH_TLS_CERTIFICATE=/data/tls/node.crt -e GRAPH_TLS_PRIVATE_KEY=/data/tls/node.key " +
+    "--entrypoint sh ghcr.io/hydra-db/hydradb:0.6.0 -c '[ -s /data/tls/node.crt ] || { t=$(mktemp -d " +
+    "/data/tls.XXXXXX) && openssl req -x509 -newkey rsa:2048 -nodes -days 36500 -subj /CN=127.0.0.1 -addext " +
+    "subjectAltName=IP:127.0.0.1 -keyout $t/node.key -out $t/node.crt 2>/dev/null && mv -T $t /data/tls || " +
+    "rm -rf $t; }; exec graph-node'"
+  );
+}
+
 it("opens this project's local HydraDB node when no store is set", async () => {
   const folder = defaultStorePath("hydradb");
   expect([storeKind(DEFAULT_SETTINGS), folder.endsWith(".hydradb")]).toEqual(["hydradb", true]);
@@ -79,23 +162,9 @@ it("opens this project's local HydraDB node when no store is set", async () => {
   await store.close();
 });
 
-/**
- * The Docker command a store_not_started message names for a project's node.
- *
- * @param folder (string): the project's HydraDB folder.
- * @param port (number): the node's port.
- * @return (string): the command.
- */
-function startCommand(folder: string, port: number): string {
-  const user = process.getuid && process.getgid ? `--user ${process.getuid()}:${process.getgid()} ` : "";
-  return (
-    `docker run -d --rm --name selfgraph-hydradb-${port} ${user}-p 127.0.0.1:${port}:7687 ` +
-    `--mount 'type=bind,"src=${folder}",dst=/data' ` +
-    "-e CLOUD_PROVIDER=local -e GRAPH_ALLOW_PLAINTEXT=true -e GRAPH_NODE_LOG=warn -e RUST_MIN_STACK=33554432 " +
-    "-e LOCAL_PATH=/data/store -e GRAPH_DATA_CACHE_DIR=/data/cache -e GRAPH_AUTH_TOKEN_FILE=/data/auth-token " +
-    "ghcr.io/hydra-db/hydradb:0.5.0"
-  );
-}
+it("stops the node cleanly before Docker's stop timeout even with a client connected", () => {
+  expect(startLine("/p.hydradb", 21000)).toContain(" -e GRAPH_GRACEFUL_SHUTDOWN_MS=5000 ");
+});
 
 it("reports a missing local node in readiness with the command that starts it", async () => {
   const folder = defaultStorePath("hydradb");
@@ -137,9 +206,10 @@ it.skipIf(sqlite === undefined)(
   },
 );
 
-it.skipIf(process.platform === "win32")(
+it.skipIf(process.platform === "win32" || !openssl)(
   "starts a missing local node with graph-node from PATH only when asked",
   async () => {
+    symlinkSync(openssl!, join(bin, "openssl"));
     writeFileSync(join(bin, "graph-node"), FAKE_NODE);
     chmodSync(join(bin, "graph-node"), 0o755);
     const folder = defaultStorePath("hydradb");
@@ -150,28 +220,31 @@ it.skipIf(process.platform === "win32")(
     await ensureNode(folder, port, true);
     expect(JSON.parse(readFileSync(join(folder, "env.json"), "utf8"))).toEqual({
       CLOUD_PROVIDER: "local",
-      GRAPH_ALLOW_PLAINTEXT: "true",
       GRAPH_NODE_LOG: "warn",
       RUST_MIN_STACK: "33554432",
+      GRAPH_GRACEFUL_SHUTDOWN_MS: "5000",
+      GRAPH_WAL_FLUSH_INTERVAL_MS: "1",
       LOCAL_PATH: join(folder, "store"),
       GRAPH_DATA_CACHE_DIR: join(folder, "cache"),
       GRAPH_AUTH_TOKEN_FILE: join(folder, "auth-token"),
+      GRAPH_TLS_CERTIFICATE: join(folder, "tls", "node.crt"),
+      GRAPH_TLS_PRIVATE_KEY: join(folder, "tls", "node.key"),
       GRAPH_BOLT_ADDR: `127.0.0.1:${port}`,
       GRAPH_ADVERTISED_BOLT_ADDR: `127.0.0.1:${port}`,
       GRAPH_HTTP_ADDR: "127.0.0.1:0",
       GRAPH_ADMIN_ADDR: "127.0.0.1:0",
     });
+    expect(readdirSync(join(folder, "tls")).sort()).toEqual(["node.crt", "node.key"]);
+    if (process.platform !== "win32") expect(statSync(join(folder, "tls", "node.key")).mode & 0o777).toBe(0o600);
   },
 );
 
-it("reports a node that rejects the project's token as store_not_started", async () => {
+it.skipIf(!openssl)("reports a node that rejects the project's token as store_not_started", async () => {
   vi.spyOn(HydraDBStore.prototype, "initialize").mockRejectedValue(
     new StoreError("authentication failed", { code: "store_auth_failed" }),
   );
-  const server = createServer((socket) => socket.once("data", () => socket.end(Buffer.alloc(4))));
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  const port = (server.address() as { port: number }).port;
   const store = buildStore(checkSettings({ ...DEFAULT_SETTINGS, store: "hydradb" })) as LocalHydraDBStore;
+  const { server, port } = await boltServer(projectCert(store.folder));
   (store as { port: number }).port = port;
   const raised = await store.initialize().catch((exc: unknown) => exc);
   server.close();
@@ -270,9 +343,8 @@ it.skipIf(process.platform === "win32")("pulls a missing image with a note and a
   }
 });
 
-it("drops the write leases a killed node left when no node answers, and keeps its data", async () => {
-  const folder = defaultStorePath("hydradb");
-  nodeToken(folder);
+it.skipIf(!openssl)("drops the write leases a killed node left when no node answers, and keeps its data", async () => {
+  const folder = projectCert(defaultStorePath("hydradb"));
   const graph = join(folder, "store", "graph", "data", "namespaces", "default", "graphs", "default");
   const lease = join(graph, "_writer_leases", "v2", "cell-0");
   const data = join(graph, "cell-0", "wal", "1.sst");
@@ -280,19 +352,17 @@ it("drops the write leases a killed node left when no node answers, and keeps it
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(path, "graph-node-0\nactive\n");
   }
-  const server = createServer((socket) => socket.once("data", () => socket.end(Buffer.alloc(4))));
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  await ensureNode(folder, (server.address() as { port: number }).port);
+  const { server, port } = await boltServer(folder);
+  await ensureNode(folder, port);
   server.close();
   expect(existsSync(lease)).toBe(true);
   await expect(ensureNode(folder, nodePort(folder))).rejects.toThrow(StoreError);
   expect([existsSync(lease), existsSync(data)]).toEqual([false, true]);
 });
-describe("a started node accepting writes", () => {
+describe.skipIf(!openssl)("a started node accepting writes", () => {
   const handshakeServer = async (): Promise<{ close: () => void; port: number }> => {
-    const server = createServer((socket) => socket.once("data", () => socket.end(Buffer.alloc(4))));
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    return { close: () => server.close(), port: (server.address() as { port: number }).port };
+    const { server, port } = await boltServer(projectCert(defaultStorePath("hydradb")));
+    return { close: () => server.close(), port };
   };
 
   const probeStore = (port: number): LocalHydraDBStore => {
@@ -389,6 +459,46 @@ describe("a started node accepting writes", () => {
     await store.close();
   });
 
+  it("names the leftover write lease when a node fails every write with an internal error", async () => {
+    const calls: string[] = [];
+    vi.spyOn(HydraDBStore.prototype, "initialize").mockResolvedValue(undefined);
+    spyExec().mockImplementation(async (query: string) => {
+      calls.push(query);
+      throw new StoreError(
+        "HydraDB query failed: {neo4j_code: Neo.DatabaseError.General.UnknownError} " +
+          "{message: internal query execution error}",
+        { code: "query_failed" },
+      );
+    });
+    const server = await handshakeServer();
+    const store = probeStore(server.port);
+    const raised = await store.initialize().catch((exc: unknown) => exc);
+    const port = server.port;
+    expect([(raised as StoreError).code, (raised as StoreError).field, calls.length]).toEqual([
+      "store_not_started",
+      "store",
+      1,
+    ]);
+    expect((raised as StoreError).message).toBe(
+      `the HydraDB node for this project at bolt://127.0.0.1:${port} answers but fails every write with an ` +
+        `internal error; ${pyRepr(join(store.folder, "node.log"))} names the cause, most often a write lease that ` +
+        "a node stopped without a clean shutdown left in " +
+        `${pyRepr(join(store.folder, "store"))}; for that, stop the node (a node SelfGraph started with docker ` +
+        `stops with: docker stop selfgraph-hydradb-${port}), and SelfGraph deletes the lease and starts it again ` +
+        "on the next call",
+    );
+    await store.close();
+
+    vi.spyOn(HydraDBStore.prototype, "initialize").mockRejectedValue(
+      new StoreError("HydraDB query failed: {message: internal query execution error}", { code: "query_failed" }),
+    );
+    const reading = probeStore(port);
+    const failed = await reading.initialize().catch((exc: unknown) => exc);
+    expect((failed as StoreError).code).toBe("query_failed");
+    await reading.close();
+    server.close();
+  });
+
   it.skipIf(process.platform === "win32")("gives a slow launch its own listen and write budget", async () => {
     let ready = false;
     let offset = 0;
@@ -399,9 +509,14 @@ describe("a started node accepting writes", () => {
       ready = true;
       socket.end();
     });
+    const folder = projectCert(defaultStorePath("hydradb"));
+    const node = createTlsServer(
+      { key: readFileSync(join(folder, "tls", "node.key")), cert: readFileSync(nodeCert(folder)) },
+      (socket) => socket.once("data", () => socket.end(Buffer.alloc(4))),
+    );
     const server = createServer((socket) => {
       if (!ready) socket.end();
-      else socket.once("data", () => socket.end(Buffer.alloc(4)));
+      else node.emit("connection", socket);
     });
     await Promise.all([
       new Promise<void>((done) => control.listen(0, "127.0.0.1", done)),
@@ -436,4 +551,100 @@ describe("a started node accepting writes", () => {
       await store.close();
     }
   });
+});
+
+/**
+ * The store_not_started message for a server on the project's port that does not prove its certificate.
+ *
+ * @param port (number): the port.
+ * @return (string): the message.
+ */
+function notThisNode(port: number): string {
+  return (
+    `a server on bolt://127.0.0.1:${port} did not prove with this project's TLS certificate that it is this ` +
+    "project's HydraDB node, so SelfGraph did not send it the project's token; another project's node or another " +
+    `service holds port ${port}: stop it (a node SelfGraph started with docker is the container ` +
+    `selfgraph-hydradb-${port}), then retry`
+  );
+}
+
+it.skipIf(!openssl)("never sends a Bolt message to a server without the project's certificate", async () => {
+  vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+  const folder = defaultStorePath("hydradb");
+  nodeToken(folder);
+  const other = projectCert(join(tempDir("selfgraph-other-"), "other.hydradb"));
+  for (const [makeCert, serverFolder] of [
+    [false, null],
+    [true, null],
+    [true, other],
+  ] as const) {
+    if (makeCert) projectCert(folder);
+    const { server, port, seen } = await boltServer(serverFolder);
+    const raised = await ensureNode(folder, port, true).catch((exc: unknown) => exc);
+    server.close();
+    expect([(raised as StoreError).code, (raised as StoreError).field, (raised as StoreError).message]).toEqual([
+      "store_not_started",
+      "store",
+      notThisNode(port),
+    ]);
+    expect(seen.some((first) => first.subarray(0, 4).toString("hex") === "6060b017")).toBe(false);
+  }
+});
+
+it.skipIf(process.platform === "win32" || !openssl)("counts graph-node as a launcher only with openssl", () => {
+  writeFileSync(join(bin, "graph-node"), "#!/bin/sh\nexit 1\n");
+  chmodSync(join(bin, "graph-node"), 0o755);
+  expect(canStartNode()).toBe(false);
+  symlinkSync(openssl!, join(bin, "openssl"));
+  expect(canStartNode()).toBe(true);
+});
+
+it.skipIf(!openssl)("speaks Bolt to the local node only over TLS with the project's certificate", async () => {
+  const { server, seen } = await boltServer();
+  server.close();
+  let store: LocalHydraDBStore | null = null;
+  for (let trial = 0; store === null; trial++) {
+    const folder = join(tempDir("selfgraph-tls-"), `p${trial}.hydradb`);
+    const listened = await new Promise<boolean>((done) =>
+      server.once("error", () => done(false)).listen(nodePort(folder), "127.0.0.1", () => done(true)),
+    );
+    if (listened) store = new LocalHydraDBStore(projectCert(folder));
+  }
+  const raised = await HydraDBStore.prototype.initialize.call(store).catch((exc: unknown) => exc);
+  await store.close();
+  server.close();
+  expect(raised).toBeInstanceOf(StoreError);
+  expect(seen.length > 0 && seen.every((first) => first[0] === 0x16)).toBe(true);
+});
+
+it.skipIf(!openssl)("relays the node's split handshake reply to the driver in one piece", async () => {
+  vi.spyOn(HydraDBStore.prototype, "initialize").mockResolvedValue(undefined);
+  const folder = projectCert(defaultStorePath("hydradb"));
+  const node = createTlsServer(
+    { key: readFileSync(join(folder, "tls", "node.key")), cert: readFileSync(nodeCert(folder)) },
+    (socket) => {
+      let first = true;
+      socket.on("data", () => {
+        if (!first) return;
+        first = false;
+        socket.write(Buffer.from("000001ff", "hex"));
+        setTimeout(() => socket.write(Buffer.from("01000805050000", "hex")), 50);
+      });
+    },
+  );
+  await new Promise<void>((done) => node.listen(0, "127.0.0.1", done));
+  const store = buildStore(
+    checkSettings({ ...DEFAULT_SETTINGS, store: "hydradb", start_local: "0" }),
+  ) as LocalHydraDBStore;
+  (store as { port: number }).port = (node.address() as { port: number }).port;
+  await store.initialize();
+  const relay = await (store as unknown as { relay: Promise<{ port: number }> }).relay;
+  const chunks: string[] = [];
+  const socket = connect(relay.port, "127.0.0.1", () => socket.write(Buffer.from("6060b017", "hex")));
+  socket.on("data", (chunk) => chunks.push(chunk.toString("hex")));
+  await new Promise((done) => setTimeout(done, 300));
+  const closed = new Promise<boolean>((done) => socket.once("close", () => done(true)));
+  await store.close();
+  node.close();
+  expect([chunks, await closed]).toEqual([["000001ff01000805050000"], true]);
 });

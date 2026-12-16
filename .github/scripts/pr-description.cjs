@@ -91,4 +91,17 @@ const validatePrDescription = (body) => {
   return [...summaryProblems(match[1]), ...sectionProblems(match[2])];
 };
 
+/** Read the Breaking changes section of a description.
+ * @param body (string): the PR description.
+ * @return (string | null): the section text up to the next heading or the end of the block, or null without the section.
+ */
+const breakingChanges = (body) => {
+  const text = visible(body);
+  const all = headings(text);
+  const at = all.findIndex(({ name }) => name === "breaking changes");
+  if (at < 0) return null;
+  return text.slice(all[at].end, all[at + 1]?.start).split("</details>")[0].trim();
+};
+
 module.exports = validatePrDescription;
+module.exports.breakingChanges = breakingChanges;

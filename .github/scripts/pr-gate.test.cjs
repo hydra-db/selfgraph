@@ -143,9 +143,11 @@ const run = async ({
   sender = login,
   approved = true,
   createdAt = "2026-11-21T00:00:00Z",
+  files = [],
 } = {}) => {
   const seen = { failures: [], comments: [], closed: [], labels: [] };
   const github = {
+    paginate: async (method, args) => (await method(args)).data,
     rest: {
       repos: {
         getContent: async () => ({
@@ -162,7 +164,10 @@ const run = async ({
         createComment: async ({ body: text }) => seen.comments.push(text),
         addLabels: async ({ labels: added }) => seen.labels.push(...added),
       },
-      pulls: { update: async ({ state }) => seen.closed.push(state) },
+      pulls: {
+        update: async ({ state }) => seen.closed.push(state),
+        listFiles: async () => ({ data: files.map((filename) => ({ filename })) }),
+      },
     },
   };
   const context = {
@@ -196,6 +201,28 @@ test("the gate still requires the AI assistance section", async () => {
   const seen = await run({ body: FILLED.replace("### AI Assistance", "### Models") });
   assert.deepEqual(seen.failures, ["PR template requirements not met."]);
   assert.match(seen.comments.join("\n"), /AI assistance/);
+});
+
+const BREAKING = FILLED.replace("### Breaking changes\n\nNone.", "### Breaking changes\n\nRenames the --nam flag.");
+
+test("reads the Breaking changes section", () => {
+  assert.equal(validate.breakingChanges(FILLED), "None.");
+  assert.equal(validate.breakingChanges(BREAKING), "Renames the --nam flag.");
+  assert.equal(validate.breakingChanges(LEGACY), "None.");
+  assert.equal(validate.breakingChanges("## Summary\n\nNo sections."), null);
+});
+
+test("the gate asks for a changelog line when a PR lists breaking changes", async () => {
+  for (const login of ["outsider", "rostered"]) {
+    const seen = await run({ login, body: BREAKING, files: ["src/selfgraph/cli.py"] });
+    assert.deepEqual(seen.failures, ["PR template requirements not met."]);
+    assert.match(seen.comments.join("\n"), /CHANGELOG\.md/);
+  }
+});
+
+test("the gate passes breaking changes that the changelog describes", async () => {
+  const seen = await run({ body: BREAKING, files: ["src/selfgraph/cli.py", "CHANGELOG.md"] });
+  assert.deepEqual(seen, { failures: [], comments: [], closed: [], labels: [] });
 });
 
 test("the gate still closes a PR without an approved issue", async () => {

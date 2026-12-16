@@ -149,6 +149,37 @@ function suite(spec: StoreSpec): void {
     expect((await named.checkAnswerable("x", { terms: ["Windows 1.3"] })).missing).toEqual(["Windows 1.3"]);
   });
 
+  it("checks the sign, currency and percent mark of a number", async () => {
+    const g = open();
+    await g.insert.text("Acme revenue was 1.2 million in 2021 at a rate of 5.", {
+      source_id: "d1",
+      facts: { entities: [{ name: "Acme", type: "Company" }] },
+    });
+    for (const [term, missing] of [
+      ["1.2 million", []],
+      ["-1.2 million", ["-1.2 million"]],
+      ["$1.2 million", ["$1.2 million"]],
+      ["5%", ["5%"]],
+    ] as const) {
+      expect((await g.checkAnswerable("What was Acme's revenue?", { terms: ["Acme", term] })).missing).toEqual(missing);
+    }
+    const marked = open();
+    const none = { entities: [], relations: [] };
+    await marked.insert.text("The low was -5C and revenue was $1.2 million at 5% growth.", {
+      source_id: "m",
+      facts: none,
+    });
+    for (const [question, missing] of [
+      ["Was the low -5C?", []],
+      ["Was revenue $1.2 million?", []],
+      ["Was revenue €1.2 million?", ["€1.2"]],
+      ["Was growth 5 percent?", []],
+      ["Was the low -$5?", ["-$5"]],
+    ] as const) {
+      expect((await marked.checkAnswerable(question)).missing, question).toEqual(missing);
+    }
+  });
+
   it("keeps a number whole in a question without terms", async () => {
     const g = open();
     const none = { entities: [], relations: [] };
@@ -160,8 +191,8 @@ function suite(spec: StoreSpec): void {
       ["Did Acme have 1,250 employees?", null],
       ["Acme revenue rose 3.5%?", null],
       ["Did Acme have 250,1 employees?", "250,1"],
-      ["Acme revenue rose 5.3%?", "5.3"],
-      ["Was Acme revenue $2.1 billion?", "2.1"],
+      ["Acme revenue rose 5.3%?", "5.3%"],
+      ["Was Acme revenue $2.1 billion?", "$2.1"],
     ] as const) {
       const result = await g.checkAnswerable(question);
       if (number === null) expect(result.verdict, question).toBe("answerable");

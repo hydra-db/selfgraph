@@ -39,6 +39,16 @@ describe.skipIf(!specs.length)("cross-language conformance with the Python SDK",
           ]);
           expect(nearMiss.warnings.map((w) => w.code)).toEqual(["basic_extraction", "caseless_script"]);
         }
+        for (const ops of [pyOps, tsOps]) {
+          const openers = (ops as { opener_text: { entities: { id: string }[] } }).opener_text;
+          expect(openers.entities.map((entity) => entity.id)).toEqual([
+            "thing:evan-hall",
+            "thing:berlin",
+            "thing:bob-stone",
+            "thing:ann",
+            "thing:june-carter",
+          ]);
+        }
 
         const pyReadsPy = py("dump", store, nsPy);
         const tsReadsPy = await ts(store, nsPy, (g) => dump(g, nsPy));

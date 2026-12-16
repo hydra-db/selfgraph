@@ -7,8 +7,8 @@ import type { Driver, Session } from "neo4j-driver";
 import { errorMessage, OTHER_ENGINE_HINT, SelfGraphError, StoreError, TOKEN_HINT, TransientError } from "../errors.js";
 import { comparePy, pyJsonDumps, pyRepr, pyStr, utf8 } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
-import { L_ENTITY, L_EVIDENCE, L_MERGE } from "../labels.js";
-import { type CypherResult, SecretStr } from "../models.js";
+import { L_ENTITY, L_EVIDENCE, L_MERGE, LABELS } from "../labels.js";
+import { type CypherResult, type CypherRow, SecretStr } from "../models.js";
 import { batches } from "../ops.js";
 import {
   type CountEdgesOptions,
@@ -53,10 +53,11 @@ const SEEK_BATCH = 256;
 const PROP_IN_KEYS = 512;
 const PROP_IN_BATCH = 170;
 const PARALLEL = 32;
+const SEEK_CHUNK = 8;
 const queuing = new AsyncLocalStorage<object>();
 const HANDSHAKE_RETRIES = 50;
 const HANDSHAKE_JITTER_MS = 25;
-const MIN_VERSION = [0, 5, 0] as const;
+const MIN_VERSION = [0, 6, 0] as const;
 const WRITE_LEASE_MS = 10_000;
 const WRITE_WAIT_MS = 5_000;
 const LEASE_READ = "MATCH (n:_SgWriteLock {id: $id}) RETURN n.fence AS fence, n.holder AS holder";
@@ -179,6 +180,51 @@ function sortKey(ns: string, label: string): string {
   return `k_${label}_${surrogateKey(ns, label)}`;
 }
 
+/**
+ * The string property holding an edge version's list order for one source label in one namespace.
+ *
+ * @param ns (string): the namespace.
+ * @param fromLabel (string): the source node label.
+ * @return (string): the property name.
+ */
+function edgeSortKey(ns: string, fromLabel: string): string {
+  return `k_${EDGE}_${fromLabel}_${surrogateKey(ns, EDGE + fromLabel)}`;
+}
+
+/**
+ * Encode an edge version's id, revision, endpoints and type as one string that sorts in the order lists return.
+ *
+ * @param sid (unknown): the stored relation id, or null, which sorts last.
+ * @param revision (unknown): the revision, or null, which sorts last among one id's versions.
+ * @param fromId (string): the source node id.
+ * @param toId (string): the destination node id.
+ * @param type (string): the edge type.
+ * @return (string): the sort key.
+ */
+function edgeOrder(sid: unknown, revision: unknown, fromId: string, toId: string, type: string): string {
+  const rev = typeof revision === "bigint" ? Number(revision) : revision;
+  const whole = typeof rev === "number" && Number.isInteger(rev) && rev >= 0 && rev < 1e12;
+  return [
+    sid == null ? "\u{10ffff}" : String(sid),
+    whole ? String(rev).padStart(12, "0") : "z",
+    fromId,
+    toId,
+    type,
+  ].join("\u0000");
+}
+
+/**
+ * Whether an edge read pages a namespace in id order with no endpoint or property filter, which the sort key serves.
+ *
+ * @param options (MatchEdgesOptions): the read's filters.
+ * @return (boolean): true when no endpoint is anchored and no equality filter is given.
+ */
+function walksSortKey(options: MatchEdgesOptions): boolean {
+  const { from_id, to_id, from_in, to_in, equals } = options;
+  const unanchored = from_id == null && to_id == null && from_in == null && to_in == null;
+  return unanchored && (equals == null || Object.keys(equals).length === 0);
+}
+
 function scalars(props: Props): Props {
   const out: Props = {};
   for (const [k, v] of Object.entries(props)) {
@@ -222,7 +268,8 @@ const same = (alias: string, key: string, param: string): string =>
  * @param fromLabel (string): the source node label.
  * @param type (string | null | undefined): the requested edge type.
  * @param equals (Props | null | undefined): the equality filters.
- * @return ([string, unknown] | undefined): the column and value to seek, preferring a scalar equals entry, then the
+ * @return ([string, unknown] | undefined): the column and value to seek, preferring a scalar equals entry (an
+ *   `*_entity` one first, since a value such as a preference key can match more edges than a seek keeps), then the
  *   edge type, then a non-Entity source label; undefined falls back to a namespace scan.
  */
 const edgeSeek = (
@@ -230,13 +277,17 @@ const edgeSeek = (
   type: string | null | undefined,
   equals: Props | null | undefined,
 ): [string, unknown] | undefined => {
-  for (const [key, value] of sortedEntries(equals)) {
+  const entries = sortedEntries(equals).sort(
+    ([a], [b]) => Number(!a.endsWith("_entity")) - Number(!b.endsWith("_entity")),
+  );
+  for (const [key, value] of entries) {
     if (key !== "ns" && ["string", "number", "boolean"].includes(typeof value)) return [key, value];
   }
   if (type != null) return ["etype", type];
   if (fromLabel !== "Entity") return ["fl", fromLabel];
   return undefined;
 };
+
 /**
  * The distinct values of a property list, in order.
  *
@@ -270,10 +321,42 @@ function propInCost(values: readonly unknown[]): number {
   return total;
 }
 
+/**
+ * Seek each surrogate id of a list parameter, which HydraDB plans as an id lookup where `id IN` scans every vertex.
+ *
+ * @param alias (string): the node variable.
+ * @param label (string | null): the node label, or null for any.
+ * @param param (string): the parameter holding the distinct ids.
+ * @return (string): the UNWIND and the start of its MATCH, open after the node pattern.
+ */
+const seek = (alias: string, label: string | null, param: string): string =>
+  `UNWIND $${param} AS __${alias} MATCH (${alias}${label === null ? "" : `:${label}`} {id: __${alias}})`;
+
+/**
+ * Sort rows as the engine's ascending ORDER BY on some columns does, with nulls last.
+ *
+ * @param rows (CypherRow[]): the rows.
+ * @param columns (readonly string[]): the columns to order by, in turn.
+ * @return (CypherRow[]): the rows in order.
+ */
+function inOrder(rows: CypherRow[], columns: readonly string[]): CypherRow[] {
+  const compare = (x: unknown, y: unknown): number => {
+    if (x == null || y == null) return Number(x == null) - Number(y == null);
+    if (typeof x === "string" && typeof y === "string") return comparePy(x, y);
+    return x < y ? -1 : x > y ? 1 : 0;
+  };
+  return [...rows].sort((a, b) => {
+    for (const column of columns) {
+      const order = compare(a[column], b[column]);
+      if (order) return order;
+    }
+    return 0;
+  });
+}
+
 const BY_SID = `MATCH ()-[r:${EDGE} {sid: $sid}]->() WHERE ${same("r", "ns", "ns")}`;
 const DELETE_BY_ID = "UNWIND $rows AS row MATCH (n {id: row.id}) DETACH DELETE n";
 const SET_BY_SID = `UNWIND $rows AS row MATCH ()-[r:${EDGE} {sid: row.sid}]->() WHERE ${same("r", "ns", "ns")}`;
-const SEEK_BY_SID = `MATCH (a)-[r:${EDGE} {sid: $sid}]->() WHERE a.id IN $sources AND ${same("r", "ns", "ns")}`;
 
 /**
  * A node pattern carrying the equality filters in its property map, so the engine seeks on them.
@@ -360,6 +443,7 @@ function edgeWriteRow(
     id: edgeId(ns, fromId, type, toId, sid, props.revision),
     ns,
     etype: type,
+    [edgeSortKey(ns, fromLabel)]: edgeOrder(sid, props.revision, fromId, toId, type),
     doc: docOf(props),
   };
   if (sid != null) row.sid = sid;
@@ -506,6 +590,54 @@ export type HydraDBStoreOptions = BoltStoreOptions;
 const emptyEdgeFilter = (from_in?: readonly string[] | null, to_in?: readonly string[] | null): boolean =>
   (from_in != null && from_in.length === 0) || (to_in != null && to_in.length === 0);
 
+/**
+ * The end patterns of an edge read, seeking its anchored ends by surrogate id.
+ *
+ * @param ns (string): namespace.
+ * @param options (MatchEdgesOptions): the read's filters.
+ * @param params (Props): the parameters to extend.
+ * @param where (string[]): the predicates to extend.
+ * @return ({ apat: string; bpat: string; unwind: string; split: string | null }): the source and target patterns, the
+ *   UNWIND that seeks one of them by a list of ids, and that list's parameter.
+ */
+function edgeEnds(
+  ns: string,
+  options: MatchEdgesOptions,
+  params: Props,
+  where: string[],
+): { apat: string; bpat: string; unwind: string; split: string | null } {
+  const { from_label, to_label, from_id, to_id, from_in, to_in } = options;
+  let apat = `a:${from_label}`;
+  let bpat = to_label ? `b:${to_label}` : "b";
+  let unwind = "";
+  let split: string | null = null;
+  if (from_id != null) {
+    apat += " {id: $fiid}";
+    params.fiid = surrogateKey(ns, from_id);
+  }
+  if (to_id != null) {
+    bpat += " {id: $tiid}";
+    params.tiid = surrogateKey(ns, to_id);
+  }
+  if (from_in != null) {
+    params.fiids_in = [...new Set(from_in.map((i) => surrogateKey(ns, i)))];
+    if (from_id == null) {
+      unwind = "UNWIND $fiids_in AS __a ";
+      apat += " {id: __a}";
+      split = "fiids_in";
+    } else where.push("a.id IN $fiids_in");
+  }
+  if (to_in != null) {
+    params.tiids_in = [...new Set(to_in.map((i) => surrogateKey(ns, i)))];
+    if (to_id == null && from_id == null && from_in == null) {
+      unwind = "UNWIND $tiids_in AS __b ";
+      bpat += " {id: __b}";
+      split = "tiids_in";
+    } else where.push("b.id IN $tiids_in");
+  }
+  return { apat, bpat, unwind, split };
+}
+
 export class HydraDBStore extends AutoCommitStore implements GraphStore {
   override readonly isolatesProcesses = true;
   readonly parallelReads = 4;
@@ -513,7 +645,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   readonly relationEdge = EDGE;
   readonly typeMatch = "match (n:Entity) and filter on n.type = '{}'";
   readonly typeLabel = LABEL_KEY;
-  private readonly driver: Driver;
+  protected driver: Driver;
   private readonly uri: SecretStr;
   private readonly database: string;
   private readonly hasAuth: boolean;
@@ -521,12 +653,14 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   private readonly dirty = new Set<bigint>();
   private readonly retiring = new Set<bigint>();
   private readonly pendingNodes = new Set<string>();
+  private readonly keyed = new Map<string, boolean>();
   private failure: unknown = null;
   private draining: Promise<void> | null = null;
   private readonly leaseMs = WRITE_LEASE_MS;
   private leaseSeen: { fence: number; holder: string; since: number } | null = null;
   private leaseLost = false;
   private leaseUntil: number | null = null;
+  private fence = 0;
 
   /**
    * A store for HydraDB over Bolt, using integer surrogate keys and auto-commit writes.
@@ -682,7 +816,18 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   private async setLease(fence: number, holder: string): Promise<boolean> {
     await this.exec(LEASE_WRITE, { rows: [{ id: LEASE_ID, fence, holder }] });
     const lease = await this.lease();
-    return lease !== null && lease.fence === fence && lease.holder === holder;
+    const won = lease !== null && lease.fence === fence && lease.holder === holder;
+    if (won) this.fence = fence;
+    return won;
+  }
+
+  /**
+   * Free the lease with one write past the last fence this store set, which lands only while nobody took it over.
+   *
+   * @return (Promise<void>): resolves once the write is sent.
+   */
+  private async freeLease(): Promise<void> {
+    await this.exec(LEASE_WRITE, { rows: [{ id: LEASE_ID, fence: this.fence + 1, holder: "" }] });
   }
 
   /**
@@ -766,7 +911,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     } finally {
       clearInterval(renew);
       await renewing;
-      await this.passLease(token, "").catch(() => undefined);
+      await this.freeLease().catch(() => undefined);
       this.leaseLost = false;
       this.leaseUntil = null;
     }
@@ -931,7 +1076,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     }
     const found = new Set<string>();
     for (const batch of batches(keys.sort(compareKeys), SEEK_BATCH)) {
-      const res = await this._run(`MATCH (n:${label}) WHERE n.id IN $iids RETURN n.id AS id`, { iids: batch }, batch);
+      const res = await this._run(`${seek("n", label, "iids")} RETURN n.id AS id`, { iids: batch }, batch);
       for (const row of res.rows) for (const id of byKey.get(String(row.id)) ?? []) found.add(id);
     }
     return found;
@@ -1029,19 +1174,17 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       }
       return row;
     });
-    const held: [string[], { iids: bigint[] }][] = [];
+    const held: [string[], { rows: { id: bigint }[] }][] = [];
     for (const [keys, iids] of cleared.values()) {
-      for (const batch of batches(iids, DELETE_BATCH)) {
-        const params = { iids: batch };
-        const have = keys.map((k) => `n.\`${requireIdentifier(k)}\` IS NOT NULL`).join(" OR ");
+      for (const batch of batches([...new Set(iids)], DELETE_BATCH)) {
         const found = await this._run(
-          `MATCH (n) WHERE n.id IN $iids AND ${same("n", "label", "label")} AND (${have}) RETURN n.sid AS sid`,
-          { ...params, label },
+          `${seek("n", label, "iids")} WHERE ${keys.map((k) => `n.\`${requireIdentifier(k)}\` IS NOT NULL`).join(" OR ")} RETURN n.sid AS sid`,
+          { iids: batch },
           batch,
         );
         const members = new Set(batch);
         if (found.rows.length || out.some((r) => members.has(r.id as bigint) && keys.some((k) => Object.hasOwn(r, k))))
-          held.push([keys, params]);
+          held.push([keys, { rows: batch.map((id) => ({ id })) }]);
       }
     }
     const indexRows = label === L_ENTITY ? keyRows(ns, rows) : [];
@@ -1054,7 +1197,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       probeLabels,
     );
     for (const [keys, params] of held) {
-      await this._run(`MATCH (n:${label}) WHERE n.id IN $iids REMOVE ${removes("n", keys)}`, params);
+      await this._run(`UNWIND $rows AS row MATCH (n:${label} {id: row.id}) REMOVE ${removes("n", keys)}`, params);
     }
   }
 
@@ -1085,7 +1228,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
         missingLabels = ids;
       } else if (extraLabel !== null) {
         const found = await this._run(
-          `MATCH (n:${quoteLabel(extraLabel)}) WHERE n.id IN $iids RETURN n.id AS id`,
+          `${seek("n", quoteLabel(extraLabel), "iids")} RETURN n.id AS id`,
           { iids: ids },
           ids,
         );
@@ -1142,7 +1285,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     const found = new Map<string, Props>();
     for (const batch of batches([...iids.values()].sort(compareKeys), SEEK_BATCH)) {
       const res = await this._run(
-        `MATCH (n:${L_ENTITY}) WHERE n.id IN $iids AND ${same("n", "ns", "ns")} RETURN n.id AS iid, n.doc AS doc, n.sid AS stored_id, n.ns AS stored_ns`,
+        `${seek("n", L_ENTITY, "iids")} WHERE ${same("n", "ns", "ns")} RETURN n.id AS iid, n.doc AS doc, n.sid AS stored_id, n.ns AS stored_ns`,
         { iids: batch, ns },
       );
       for (const r of res.rows) {
@@ -1155,7 +1298,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       .map(([id]) => id)
       .sort(compareKeys);
     for (const batch of batches(stale, SEEK_BATCH)) {
-      await this.write(`MATCH (k:${KEY}) WHERE k.id IN $ids DETACH DELETE k`, { ids: batch }, batch);
+      await this.write(DELETE_BY_ID, { rows: batch.map((id) => ({ id })) }, batch);
     }
     return [...found.values()];
   }
@@ -1200,81 +1343,95 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       );
       return docs(res.rows);
     }
-    const taken = new Set(sortedEntries(equals).map(([key]) => key));
-    const seekOn = any_of?.id == null ? anyOfEntries.find(([key]) => !taken.has(key)) : undefined;
-    if (!seekOn) {
-      const { query, params } = this.matchQuery(ns, label, { equals, any_of, skip, limit, id_gt });
-      return docs((await this._run(query, params, (params.iids as bigint[] | undefined) ?? [labelKey(label)])).rows);
-    }
-    const [key, values] = seekOn;
-    const rest = Object.fromEntries(anyOfEntries.filter(([other]) => other !== key)) as Record<
-      string,
-      readonly unknown[]
-    >;
-    const seeks = uniqueValues(values as readonly unknown[]).map((value) =>
-      this.matchQuery(ns, label, {
-        equals: { ...equals, [key]: value },
-        any_of: rest,
-        skip: 0,
-        limit: skip + limit,
-        id_gt,
-      }),
-    );
-    const rows = [...(await this._run(seeks[0]!.query, seeks[0]!.params, [labelKey(label)])).rows];
-    for (const wave of batches(seeks.slice(1), PARALLEL)) {
-      for (const found of await Promise.all(wave.map((seek) => this.exec(seek.query, seek.params))))
-        rows.push(...found.rows);
-    }
-    const nodes = new Map<string, (typeof rows)[number]>();
-    for (const row of rows) nodes.set(JSON.stringify([row.stored_ns, row.stored_id]), row);
-    const merged = [...nodes.values()].sort((a, b) => comparePy(a.__ob as string, b.__ob as string));
-    return docs(merged.slice(skip, skip + limit));
-  }
-
-  /**
-   * Build the statement that reads one page of filtered nodes, each row carrying its sort value as __ob.
-   *
-   * The engine seeks an equality in the property map, and scans the whole label for an IN list it expects many
-   * rows from, so matchNodes turns a list on a property other than the id into one equality seek per value.
-   *
-   * @param ns (string): namespace.
-   * @param label (string): the node label.
-   * @param options (MatchNodesOptions): the filters with skip and limit set.
-   * @return ({ query: string; params: Props }): the statement and its parameters.
-   */
-  private matchQuery(ns: string, label: string, options: MatchNodesOptions): { query: string; params: Props } {
-    const { equals, any_of, skip, limit, id_gt } = options;
-    const anyOfEntries = sortedEntries(any_of);
     const params: Props = { ns, label, skip, limit };
     const ids = any_of?.id;
-    let pattern: string;
+    let match: string;
     let where: string[];
     if (ids != null) {
-      pattern = "n";
-      where = ["n.id IN $iids", same("n", "label", "label"), same("n", "ns", "ns")];
+      match = seek("n", null, "iids");
+      where = [same("n", "label", "label"), same("n", "ns", "ns")];
       params.iids = [...new Set(ids.map((i) => surrogateKey(ns, i as string)))];
       sortedEntries(equals).forEach(([key, value], i) => {
         where.push(same("n", key, `eq${i}`));
         params[`eq${i}`] = value;
       });
     } else {
-      pattern = keyed("n", label, equals, params);
+      match = `MATCH (${keyed("n", label, equals, params)})`;
       where = [same("n", "ns", "ns")];
     }
+    let split: string | null = null;
     anyOfEntries.forEach(([key, values], i) => {
       if (key === "id") return;
       const unique = uniqueValues(values as Iterable<unknown>);
       const pred = `n.\`${requireIdentifier(key)}\` IN $in${i}`;
-      where.push(propInCost(unique) > PROP_IN_KEYS ? `NOT (NOT ${pred})` : pred);
+      const seeks = propInCost(unique) <= PROP_IN_KEYS;
+      where.push(seeks ? pred : `NOT (NOT ${pred})`);
       params[`in${i}`] = unique;
+      if (seeks && split === null) split = `in${i}`;
     });
     whereAfter("n.sid", id_gt, where, params);
-    return {
-      query:
-        `MATCH (${pattern}) WHERE ${where.join(" AND ")} ` +
-        "RETURN n.doc AS doc, n.sid AS stored_id, n.ns AS stored_ns, n.`sid` AS __ob ORDER BY __ob SKIP $skip LIMIT $limit",
-      params,
-    };
+    const query =
+      `${match} WHERE ${where.join(" AND ")} ` +
+      "RETURN n.doc AS doc, n.sid AS stored_id, n.ns AS stored_ns, n.`sid` AS __ob ORDER BY __ob SKIP $skip LIMIT $limit";
+    const reads = (params.iids as bigint[] | undefined) ?? [labelKey(label)];
+    return docs(await this.ordered(query, params, split, ["__ob"], reads));
+  }
+
+  /**
+   * Run an ordered, paged read, split into concurrent chunks of a long list parameter whose rows are merged back in order.
+   *
+   * A row two chunks both return, such as a node whose value equals both 1 and 1.0, is kept once.
+   *
+   * @param query (string): the read, ending in ORDER BY the columns, SKIP $skip and LIMIT $limit.
+   * @param params (Props): its parameters.
+   * @param split (string | null): the list parameter to split, or null to run it whole.
+   * @param columns (readonly string[]): the columns it orders by, which order its rows fully.
+   * @param reads (bigint[] | null): the only ids the read reads, or null for any.
+   * @return (CypherRow[]): the page's rows, in order.
+   */
+  private async ordered(
+    query: string,
+    params: Props,
+    split: string | null,
+    columns: readonly string[],
+    reads: bigint[] | null = null,
+  ): Promise<CypherRow[]> {
+    if (split === null || (params[split] as readonly unknown[]).length <= SEEK_CHUNK) {
+      return (await this._run(query, params, reads)).rows;
+    }
+    const skip = params.skip as number;
+    const limit = params.limit as number;
+    const rows = await this.chunked(query, { ...params, skip: 0, limit: skip + limit }, split, reads);
+    const unique = new Map(
+      rows.map((row) => [
+        JSON.stringify(columns.map((c) => (row[c] == null ? null : [typeof row[c], String(row[c])]))),
+        row,
+      ]),
+    );
+    return inOrder([...unique.values()], columns).slice(skip, skip + limit);
+  }
+
+  /**
+   * Run a read per chunk of a list parameter, concurrently, since HydraDB probes one list's values in turn.
+   *
+   * @param query (string): the read.
+   * @param params (Props): its parameters.
+   * @param key (string): the list parameter to split.
+   * @param reads (bigint[] | null): the only ids the read reads, or null for any.
+   * @return (CypherRow[]): the rows of every chunk, chunk by chunk.
+   */
+  private async chunked(
+    query: string,
+    params: Props,
+    key: string,
+    reads: bigint[] | null = null,
+  ): Promise<CypherRow[]> {
+    const chunks = batches(params[key] as readonly unknown[], SEEK_CHUNK).map((chunk) => ({ ...params, [key]: chunk }));
+    const rows: CypherRow[] = [];
+    for (const wave of batches(chunks, PARALLEL)) {
+      for (const res of await Promise.all(wave.map((chunk) => this._run(query, chunk, reads)))) rows.push(...res.rows);
+    }
+    return rows;
   }
 
   /**
@@ -1323,7 +1480,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   /** Count edges in a namespace by endpoint labels and current status. */
   async countEdgeVersionsInNs(ns: string): Promise<[string, string, boolean, number][]> {
     const res = await this._run(
-      `MATCH (a)-[r:${EDGE}]->() WHERE a.ns = $ns AND ${same("r", "ns", "ns")} RETURN r.fl AS fl, r.tl AS tl, r.is_current AS active, count(*) AS n`,
+      `MATCH (a)-[r:${EDGE} {ns: $ns}]->() WHERE a.ns = $ns RETURN r.fl AS fl, r.tl AS tl, r.is_current AS active, count(*) AS n`,
       { ns },
     );
     return res.rows.map((row) => [String(row.fl), String(row.tl), row.active === true, Number(row.n)]);
@@ -1391,10 +1548,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       }
       if (fullPage || ids.size >= DELETE_BATCH || !pending.length) {
         for (const batch of batches([...ids], DELETE_BATCH)) {
-          await this._run(`MATCH (n) WHERE n.id IN $ids AND ${same("n", "ns", "ns")} DETACH DELETE n`, {
-            ns,
-            ids: batch,
-          });
+          await this._run(DELETE_BY_ID, { rows: batch.map((id) => ({ id })) });
         }
         ids.clear();
       }
@@ -1411,7 +1565,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       const res = await this._run(`MATCH (${pattern}) WHERE ${where} RETURN n.id AS iid LIMIT $batch`, params);
       const ids = res.rows.map((r) => r.iid);
       if (ids.length) {
-        await this._run("MATCH (n) WHERE n.id IN $iids DETACH DELETE n", { iids: ids });
+        await this._run(DELETE_BY_ID, { rows: ids.map((id) => ({ id })) });
         await this.dropKeys(
           label,
           ids.map((id) => BigInt(id as bigint)),
@@ -1523,7 +1677,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       const sources = [...new Set(batch.map((row) => row.f as bigint))];
       const params: Props = { sources, ns };
       const reads: bigint[] = [...ids, ...sources];
-      let scoped = ` AND ${same("r", "ns", "ns")}`;
+      let scoped = same("r", "ns", "ns");
       if ("sid" in batch[0]!) {
         const sids = [...new Set(batch.map((row) => row.sid as string))];
         scoped += " AND NOT (NOT r.sid IN $sids)";
@@ -1536,7 +1690,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
         params.revs = revs;
       }
       const found = await this._run(
-        `MATCH (a:${fromLabel})-[r:${EDGE}]->() WHERE a.id IN $sources${scoped} ` +
+        `${seek("a", fromLabel, "sources")}-[r:${EDGE}]->() WHERE ${scoped} ` +
           `AND (${have}) RETURN r.fa AS fa, r.etype AS etype, r.tb AS tb, r.sid AS sid, r.revision AS revision`,
         params,
         reads,
@@ -1558,15 +1712,6 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     }
   }
 
-  private async sidSources(ns: string, id: string): Promise<Props> {
-    const result = await this._run(
-      `MATCH (a)-[r:${EDGE} {sid: $sid}]->() WHERE ${same("r", "ns", "ns")} RETURN a.id AS source`,
-      { ns, sid: id },
-      [sidKey(ns, id)],
-    );
-    return { ns, sid: id, sources: [...new Set(result.rows.map((row) => row.source))] };
-  }
-
   async getCurrentEdge(ns: string, id: string): Promise<EdgeRow | null> {
     const res = await this._run(
       `${BY_SID} AND NOT r.is_current <> true RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, r.fa AS fa, r.tb AS tb, r.etype AS et`,
@@ -1579,8 +1724,8 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
 
   async listEdgeVersions(ns: string, id: string): Promise<EdgeRow[]> {
     const res = await this._run(
-      `${SEEK_BY_SID} RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, r.fa AS fa, r.tb AS tb, r.etype AS et, r.revision AS rev ORDER BY rev`,
-      await this.sidSources(ns, id),
+      `${BY_SID} RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, r.fa AS fa, r.tb AS tb, r.etype AS et, r.revision AS rev ORDER BY rev`,
+      { ns, sid: id },
       [sidKey(ns, id)],
     );
     return res.rows.map(edgeRow);
@@ -1602,28 +1747,21 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   ): Promise<EdgeRow[] | null> {
     if (ids.length > SEEK_BATCH) return null;
     if (ids.length === 0) return [];
-    const seeds = await this._run(
-      `MATCH (a)-[r:${EDGE}]->() WHERE r.sid IN $sids AND ${same("r", "ns", "ns")} RETURN a.id AS source`,
-      { ns, sids: ids },
-      ids.map((sid) => sidKey(ns, sid)),
-    );
-    const sources = [...new Set(seeds.rows.map((row) => row.source))];
-    if (!sources.length) return [];
     const labels: Props = {};
     if (fromLabel !== null) labels.fl = fromLabel;
     if (toLabel !== null) labels.tl = toLabel;
     const where = Object.keys(labels)
       .map((k) => ` AND ${same("r", k, k)}`)
       .join("");
-    const res = await this._run(
-      `MATCH (a)-[r:${EDGE}]->() WHERE a.id IN $sources AND ${same("r", "ns", "ns")} ` +
-        `AND NOT (NOT r.sid IN $sids)${where} ` +
+    const rows = await this.chunked(
+      `MATCH ()-[r:${EDGE}]->() WHERE r.sid IN $sids AND ${same("r", "ns", "ns")}${where} ` +
         "RETURN r.sid AS sid, r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, r.fa AS fa, r.tb AS tb, r.etype AS et",
-      { ns, sids: ids, sources, ...labels },
+      { ns, sids: [...new Set(ids)], ...labels },
+      "sids",
       ids.map((sid) => sidKey(ns, sid)),
     );
     const byId = new Map<string, EdgeRow[]>();
-    for (const row of res.rows) {
+    for (const row of rows) {
       const sid = row.sid as string;
       const versions = byId.get(sid);
       if (versions) versions.push(edgeRow(row));
@@ -1652,10 +1790,11 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
 
   async deleteEdges(ns: string, id: string, revisions?: readonly number[]): Promise<number> {
     const only = revisions === undefined ? "" : " AND r.revision IN $revs";
-    const res = await this._run(
-      `MATCH (a)-[r:${EDGE} {sid: $sid}]->() WHERE a.id IN $sources AND ${same("r", "ns", "ns")}${only} DELETE r RETURN count(r) AS n`,
-      { ...(await this.sidSources(ns, id)), ...(revisions === undefined ? {} : { revs: revisions.map(Number) }) },
-    );
+    const res = await this._run(`${BY_SID}${only} DELETE r RETURN count(r) AS n`, {
+      ns,
+      sid: id,
+      ...(revisions === undefined ? {} : { revs: revisions.map(Number) }),
+    });
     return toCount(res.rows);
   }
 
@@ -1692,26 +1831,12 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       id_gt,
     } = options;
     if (emptyEdgeFilter(from_in, to_in)) return [];
+    if (walksSortKey(options) && (await this.allKeyed(ns, options.from_label))) {
+      return this.walkEdges(ns, options, skip, limit);
+    }
     const params: Props = { ns, skip, limit };
-    let apat = `a:${from_label}`;
-    let bpat = to_label ? `b:${to_label}` : "b";
     const where: string[] = [];
-    if (from_id != null) {
-      apat += " {id: $fiid}";
-      params.fiid = surrogateKey(ns, from_id);
-    }
-    if (to_id != null) {
-      bpat += " {id: $tiid}";
-      params.tiid = surrogateKey(ns, to_id);
-    }
-    if (from_in != null) {
-      where.push("a.id IN $fiids_in");
-      params.fiids_in = from_in.map((i) => surrogateKey(ns, i));
-    }
-    if (to_in != null) {
-      where.push("b.id IN $tiids_in");
-      params.tiids_in = to_in.map((i) => surrogateKey(ns, i));
-    }
+    let { apat, bpat, unwind, split } = edgeEnds(ns, options, params, where);
     const fromAnchored = from_id != null || from_in != null;
     const toAnchored = to_id != null || to_in != null;
     const filters: Array<[string, unknown]> = [
@@ -1748,16 +1873,76 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
         if (seeds.rows.length <= SEEK_BATCH) {
           const sources = [...new Set(seeds.rows.map((row) => row.source))];
           if (!sources.length) return [];
-          apat = `a:${from_label}`;
-          where.unshift("a.id IN $sources");
+          unwind = "UNWIND $sources AS __a ";
+          apat = `a:${from_label} {id: __a}`;
           params.sources = sources;
+          split = "sources";
         }
       }
     }
+    const edge = toAnchored && !fromAnchored ? `(${bpat})<-[r:${EDGE}]-(${apat})` : `(${apat})-[r:${EDGE}]->(${bpat})`;
+    const query =
+      `${unwind}MATCH ${edge} WHERE ${where.join(" AND ")} ` +
+      "RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, r.fa AS fa, r.tb AS tb, r.etype AS et, r.`sid` AS __ob, r.revision AS __rev " +
+      "ORDER BY __ob, __rev, fa, tb, et SKIP $skip LIMIT $limit";
+    return (await this.ordered(query, params, split, ["__ob", "__rev", "fa", "tb", "et"])).map(edgeRow);
+  }
+
+  /**
+   * Whether every edge from one source label in a namespace has its sort key, so a list may walk it. One read of the namespace's edges answers it for every known source label at once.
+   * @param ns (string): the namespace.
+   * @param fromLabel (string): the source node label.
+   * @return (boolean): false when an edge written before the key existed is stored there.
+   */
+  private async allKeyed(ns: string, fromLabel: string): Promise<boolean> {
+    const slot = (label: string): string => JSON.stringify([ns, label]);
+    if (!this.keyed.has(slot(fromLabel))) {
+      const labels = [...new Set([...LABELS, fromLabel])].sort(comparePy);
+      const params: Props = { ns };
+      const lacking = labels.map((label, i) => {
+        params[`l${i}`] = label;
+        return `(r.fl = $l${i} AND r.\`${edgeSortKey(ns, label)}\` IS NULL)`;
+      });
+      const res = await this._run(
+        `MATCH ()-[r:${EDGE} {ns: $ns}]->() WHERE ${lacking.join(" OR ")} RETURN DISTINCT r.fl AS fl`,
+        params,
+      );
+      const legacy = new Set(res.rows.map((row) => row.fl));
+      for (const label of labels) this.keyed.set(slot(label), !legacy.has(label));
+    }
+    return this.keyed.get(slot(fromLabel))!;
+  }
+
+  /**
+   * Page a namespace's edges from one source label in id order by walking their sort key's index.
+   *
+   * @param ns (string): the namespace.
+   * @param options (MatchEdgesOptions): the source and destination labels, type, current_only and id_gt filters.
+   * @param skip (number): rows to skip.
+   * @param limit (number): most rows to return.
+   * @return (EdgeRow[]): the edge rows.
+   */
+  private async walkEdges(ns: string, options: MatchEdgesOptions, skip: number, limit: number): Promise<EdgeRow[]> {
+    const key = edgeSortKey(ns, options.from_label);
+    const params: Props = { skip, limit };
+    let where = [`r.\`${key}\` STARTS WITH ''`];
+    if (options.id_gt != null) {
+      where = [`r.\`${key}\` > $id_gt`, "NOT r.sid <= $id_gt"];
+      params.id_gt = options.id_gt;
+    }
+    for (const [name, value] of [
+      ["tl", options.to_label],
+      ["etype", options.type],
+    ] as const) {
+      if (value == null) continue;
+      where.push(same("r", name, name));
+      params[name] = value;
+    }
+    if (options.current_only) where.push("NOT r.is_current <> true");
     const res = await this._run(
-      `MATCH (${apat})-[r:${EDGE}]->(${bpat}) WHERE ${where.join(" AND ")} ` +
-        "RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, r.fa AS fa, r.tb AS tb, r.etype AS et, r.`sid` AS __ob, r.revision AS __rev " +
-        "ORDER BY __ob, __rev, fa, tb, et SKIP $skip LIMIT $limit",
+      `MATCH ()-[r:${EDGE}]->() WHERE ${where.join(" AND ")} ` +
+        "RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, r.fa AS fa, r.tb AS tb, r.etype AS et " +
+        `ORDER BY r.\`${key}\` SKIP $skip LIMIT $limit`,
       params,
     );
     return res.rows.map(edgeRow);
@@ -1798,9 +1983,9 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     const out = new Map<string, Props[]>();
     for (const batch of batches(parentIds, SEEK_BATCH)) {
       const res = await this._run(
-        `MATCH (p:${parentLabel})-[r:${EDGE}]->(c:${childLabel}) WHERE p.id IN $iids ` +
-          `AND ${same("r", "ns", "ns")} AND ${same("r", "etype", "et")} RETURN p.sid AS parent, c.doc AS doc, c.sid AS stored_id, c.ns AS stored_ns`,
-        { iids: batch.map((i) => surrogateKey(ns, i)), ns, et: edgeType },
+        `${seek("p", parentLabel, "iids")}-[r:${EDGE}]->(c:${childLabel}) ` +
+          `WHERE ${same("r", "ns", "ns")} AND ${same("r", "etype", "et")} RETURN p.sid AS parent, c.doc AS doc, c.sid AS stored_id, c.ns AS stored_ns`,
+        { iids: [...new Set(batch.map((i) => surrogateKey(ns, i)))], ns, et: edgeType },
       );
       for (const row of res.rows) {
         const [doc] = docs([row]);

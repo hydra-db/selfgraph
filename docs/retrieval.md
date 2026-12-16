@@ -324,7 +324,17 @@ report = await graph.check_citations(answer, result)  # or check_citations(answe
   still checked.
 - A number with `.` or `,` between digits is one term, such as `3.5`, `1,250`,
   or `250,1`, and must appear whole, so `5.3%` fails against a record that says
-  `3.5%`, and so does a lone `3`. A minus sign is not checked.
+  `3.5%`, and so does a lone `3`.
+- A number keeps its sign, currency mark, and percent mark. A `-` or `−` right
+  before a digit or currency mark, and not after a letter or digit, is a sign,
+  so `5-7C`, `2021-03-05`, and `COVID-19` have none. The sign must match the
+  record's, so `-5C` and `5C` fail against each other. A currency mark or `%`
+  in the answer must be in the record, but the answer may leave out the
+  record's mark, so `2.1M` passes against `$2.1M` while `$1.2M` fails against
+  `€1.2M` and `5%` against `5`. `%` matches `percent`, `$` and `US$` match
+  `USD`, `€` matches `EUR`, and `£` matches `GBP`, written right before or
+  after the number; other currency marks match only themselves. A sign written
+  only as a word is not read: `loss of $2.1M` fails against `-$2.1M`.
 - An entity record holds only a name and type. When every cited record is an
   entity record, only the cited one holding the most checked words supports
   the sentence, whatever the citation order, so `Ann is in Acme [1, 2]` citing

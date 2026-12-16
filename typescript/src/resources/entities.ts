@@ -19,7 +19,7 @@ import { insertWarning } from "../models.js";
 import * as ops from "../ops.js";
 import { findEntities, listMerges, mergeEntities, unmerge } from "../resolution.js";
 import { entityAt } from "../retrieval.js";
-import { aliasRefs, canonicalEntityRef, canonicalEntityType } from "../schema.js";
+import { aliasRefs, canonicalEntityRef, canonicalEntityType, entityTypeSpellings } from "../schema.js";
 import {
   checkOptions,
   keysOf,
@@ -129,6 +129,7 @@ export class Entities extends Resource {
           name: options.name,
           ...window,
           canonical,
+          spellings: (type: string): string[] => entityTypeSpellings(type, schema),
           placeholder: options.placeholder,
         }),
     );

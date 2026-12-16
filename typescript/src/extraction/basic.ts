@@ -32,8 +32,28 @@ const CAP = new RegExp(`(${NAME}(?:[${PY_WS_CLASS}]+${NAME})*)(?:[${PY_WS_CLASS}
 const CASELESS = new RegExp(CASELESS_LETTER, "u");
 const NON_ASCII = /\P{ASCII}/u;
 const SENT = new RegExp(`(?<=[.!?])[${PY_WS_CLASS}]+`, "u");
-const STOPNAMES = new Set(
-  "the a an he she it they we you i this that these those there here his her their our your its".split(" "),
+const OPENERS = new Set(
+  [
+    "about across after afterwards again already also although always and anyway apparently as at",
+    "basically because before besides but by consequently currently despite during each earlier",
+    "eventually every finally for fortunately from furthermore hello hence hi honestly how however if in",
+    "initially instead into later luckily maybe meanwhile moreover never nevertheless next nonetheless",
+    "now often on once or otherwise overall perhaps please previously recently since so sometimes soon",
+    "still then therefore though through throughout thus today tomorrow tonight unfortunately unless",
+    "until upon usually via what when whenever where whereas which while why with within without yes",
+    "yesterday yet",
+  ]
+    .join(" ")
+    .split(" "),
+);
+const ALONE = new Set(
+  [
+    "the a an he she it they we you i this that these those there here his her their our your its monday",
+    "tuesday wednesday thursday friday saturday sunday january february march april may june july august",
+    "september october november december",
+  ]
+    .join(" ")
+    .split(" "),
 );
 
 /**
@@ -50,6 +70,25 @@ function clean(name: string): string {
 }
 
 /**
+ * Return the cleaned name in a capitalised run without its leading sentence openers, or "" when none is left.
+ *
+ * @param match (RegExpMatchArray): a match of the capitalised-run pattern.
+ * @return (string): the name, or "" when the run is only openers, a pronoun, a weekday, or a month.
+ */
+function nameOf(match: RegExpMatchArray): string {
+  const lead = pySplit(match[1]!).map(clean);
+  const opener = (word: string) => {
+    const tail = Array.from(word).slice(1).join("");
+    return OPENERS.has(lower(word)) && tail === lower(tail);
+  };
+  let skip = 0;
+  while (skip < lead.length && opener(lead[skip]!)) skip++;
+  const rest = lead.slice(skip);
+  if (rest.length === 0 || (rest.length === 1 && ALONE.has(lower(rest[0]!)))) return "";
+  return clean(pySplit(match[0]).slice(skip).join(" "));
+}
+
+/**
  * Heuristic, LLM-free extraction: capitalised runs, with the numbers after them, become entities and neighbours in a sentence are related.
  *
  * @param text (string): the text to extract from.
@@ -60,8 +99,7 @@ function regexExtract(text: string): { entities: RawEntity[]; relations: RawRela
   const relations: RawRelation[] = [];
   for (const sentence of text.split(SENT)) {
     const found = pySplitLines(sentence).flatMap((line) => Array.from(line.matchAll(CAP)));
-    const kept = found.filter((m) => !STOPNAMES.has(lower(clean(m[1]!)))).map((m) => clean(m[0]));
-    const names = [...new Set(kept.filter((n) => n))];
+    const names = [...new Set(found.map(nameOf).filter((n) => n))];
     entities.push(...names.map((name) => ({ type: FALLBACK_TYPE, name })));
     for (let i = 0; i + 1 < names.length; i++) {
       relations.push({ from_name: names[i]!, type: "RELATED_TO", to_name: names[i + 1]! });

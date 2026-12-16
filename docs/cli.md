@@ -70,6 +70,7 @@ When both forms come from the same place, `--llm-api-key-env` wins.
 | `--contradiction` | `warn`, `supersede`, `llm`, or `off`. Default: by level. See [contradictions](schema.md#contradictions). |
 | `--redact` | Mask secrets and `<private>` blocks in inserted and synced text before it is stored or sent to the LLM: `true` (default), `false`, or a JSON list of extra regular expressions ([redacting secrets](inserting.md#redacting-secrets)). `SELFGRAPH_REDACT` takes the same values; an empty one keeps the default. |
 | `--start-local`, `--no-start-local` | Start this project's [local HydraDB node](backends.md#the-local-hydradb-node) with `graph-node` or Docker when the store is HydraDB with no `--uri` and no node answers, with one line on stderr. On by default. `SELFGRAPH_START_LOCAL` takes the same words as `SELFGRAPH_READ_ONLY`. |
+| `--sqlite-busy-timeout` | Seconds a SQLite statement waits for another writer's lock before `write_conflict`, default 5. A non-negative decimal or exponent number in ASCII digits, such as `30`, `1.5`, or `1e1`; 0 waits not at all. Only the SQLite store reads it ([SQLite](backends.md#sqlite)). |
 | `--read-only` | After `mcp` only: serve only the read tools ([read-only mode](mcp.md#read-only-mode)). `SELFGRAPH_READ_ONLY` takes `1`, `true`, `yes`, or `on`, and `0`, `false`, `no`, or `off`, in any letter case. |
 | `--pin-namespace`, `--no-pin-namespace` | After `mcp` only: keep every session in `--namespace`, listing only it and serving neither `use_namespace` nor `run_cypher` ([pinning](mcp.md#pinning-the-namespace)). Default: `$SELFGRAPH_PIN_NAMESPACE`, else on with `--read-only`. The variable takes the same words as `SELFGRAPH_READ_ONLY`. |
 | `--allow-remote-code` | After `mcp` only: let `index_code` fetch remote git URLs as the server's user ([indexing code](mcp.md#indexing-code)). Off by default. `SELFGRAPH_ALLOW_REMOTE_CODE` takes the same words as `SELFGRAPH_READ_ONLY`. |
@@ -326,7 +327,7 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--glob PATTERN` | `**/*.md` and `**/*.txt` | Files to sync, repeatable. `**/` matches any number of directories, while `*` and `?` stay within one name, so `*.md` matches only the top level. Matching takes time linear in the path length, whatever the glob. |
+| `--glob PATTERN` | `**/*.md` and `**/*.txt` | Files to sync, repeatable. `**/` matches any number of directories, while `*` and `?` stay within one name, so `*.md` matches only the top level. A leading `./` is ignored and a backslash reads as a slash, so `.\notes\*.md` means `notes/*.md`. Matching takes time linear in the path length, whatever the glob. |
 | `--remove-missing` | | Retire the sources an earlier sync of `DIR` wrote for files now gone, such as a deleted file. A file still on disk keeps its source, even when `--glob` no longer matches it. |
 | `--force` | | Extract every file again, even when its text and extraction settings are unchanged. |
 | `--watch` | | Keep polling and sync what changed, until interrupted. |
@@ -336,7 +337,7 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 | `--resolver`, `--contradiction` | the global flag | Override the global flag for this sync. |
 
 - Hidden directories, whose names start with `.`, are skipped. A link to a file
-  is followed, a link to a directory is not.
+  is followed, a link or a Windows junction to a directory is not.
 - Files and directories that a `.gitignore` or `.selfgraphignore` file in `DIR`
   or below it excludes are skipped, as in [`code index`](code.md), so a
   gitignored `private/` or `*.local.md` is never read or sent to the LLM. With

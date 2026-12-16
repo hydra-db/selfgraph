@@ -6594,7 +6594,10 @@
    25,
    11,
    21,
-   16
+   16,
+   26,
+   26,
+   25
   ]
  },
  "extract": [
@@ -6637,7 +6640,7 @@
      {
       "id": null,
       "type": "Thing",
-      "name": "Then Acme Corp",
+      "name": "Acme Corp",
       "aliases": [],
       "external_ids": {},
       "properties": {}
@@ -6672,7 +6675,7 @@
      },
      {
       "id": null,
-      "from_entity": "thing:then-acme-corp",
+      "from_entity": "thing:acme-corp",
       "type": "RELATED_TO",
       "to_entity": "thing:carol",
       "properties": {},
@@ -6761,14 +6764,6 @@
       "id": null,
       "type": "Thing",
       "name": "M Company",
-      "aliases": [],
-      "external_ids": {},
-      "properties": {}
-     },
-     {
-      "id": null,
-      "type": "Thing",
-      "name": "Yes",
       "aliases": [],
       "external_ids": {},
       "properties": {}
@@ -7843,31 +7838,13 @@
      {
       "id": null,
       "type": "Thing",
-      "name": "In 2008",
-      "aliases": [],
-      "external_ids": {},
-      "properties": {}
-     },
-     {
-      "id": null,
-      "type": "Thing",
       "name": "Obama",
       "aliases": [],
       "external_ids": {},
       "properties": {}
      }
     ],
-    "relations": [
-     {
-      "id": null,
-      "from_entity": "thing:in-2008",
-      "type": "RELATED_TO",
-      "to_entity": "thing:obama",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     }
-    ],
+    "relations": [],
     "preferences": [],
     "decisions": []
    }
@@ -7933,6 +7910,264 @@
       "from_entity": "thing:builder",
       "type": "RELATED_TO",
       "to_entity": "thing:readme-md",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     }
+    ],
+    "preferences": [],
+    "decisions": []
+   }
+  },
+  {
+   "text": "However, Bob Stone left Globex. In March, Alice Brown joined Acme. After lunch, Dan Lee called Initech.",
+   "facts": {
+    "entities": [
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Bob Stone",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Globex",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Alice Brown",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Acme",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Dan Lee",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Initech",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     }
+    ],
+    "relations": [
+     {
+      "id": null,
+      "from_entity": "thing:bob-stone",
+      "type": "RELATED_TO",
+      "to_entity": "thing:globex",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:alice-brown",
+      "type": "RELATED_TO",
+      "to_entity": "thing:acme",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:dan-lee",
+      "type": "RELATED_TO",
+      "to_entity": "thing:initech",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     }
+    ],
+    "preferences": [],
+    "decisions": []
+   }
+  },
+  {
+   "text": "Yesterday Evan Hall visited Berlin. When Ivy Patel arrived, Jon Sato left. Today, Grace Chen works at Hooli.",
+   "facts": {
+    "entities": [
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Evan Hall",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Berlin",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Ivy Patel",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Jon Sato",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Grace Chen",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Hooli",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     }
+    ],
+    "relations": [
+     {
+      "id": null,
+      "from_entity": "thing:evan-hall",
+      "type": "RELATED_TO",
+      "to_entity": "thing:berlin",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:ivy-patel",
+      "type": "RELATED_TO",
+      "to_entity": "thing:jon-sato",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:grace-chen",
+      "type": "RELATED_TO",
+      "to_entity": "thing:hooli",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     }
+    ],
+    "preferences": [],
+    "decisions": []
+   }
+  },
+  {
+   "text": "Monday: Kim Novak met Leo Silva. Then June Carter joined NOW. Since Monday, Ann met May Lee in May.",
+   "facts": {
+    "entities": [
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Kim Novak",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Leo Silva",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "June Carter",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "NOW",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "Ann",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     },
+     {
+      "id": null,
+      "type": "Thing",
+      "name": "May Lee",
+      "aliases": [],
+      "external_ids": {},
+      "properties": {}
+     }
+    ],
+    "relations": [
+     {
+      "id": null,
+      "from_entity": "thing:kim-novak",
+      "type": "RELATED_TO",
+      "to_entity": "thing:leo-silva",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:june-carter",
+      "type": "RELATED_TO",
+      "to_entity": "thing:now",
+      "properties": {},
+      "event_time": null,
+      "evidence": []
+     },
+     {
+      "id": null,
+      "from_entity": "thing:ann",
+      "type": "RELATED_TO",
+      "to_entity": "thing:may-lee",
       "properties": {},
       "event_time": null,
       "evidence": []

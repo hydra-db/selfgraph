@@ -3810,6 +3810,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     orig_restored.update((rid, rid) for rid in returned.values())
 
     decisions = []
+    left_behind: list[tuple[str, set[str]]] = []
     decision_rws = [r for r in rec.rewrites if r.kind == "decision"]
     dropped_sibling_ids: set[str] = set()
     sibling_step_map: dict[str, str] = {}
@@ -3859,8 +3860,6 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
             )
             if _backed_elsewhere(rw, rec, siblings):
                 handed.add((rw.kind, rw.id))
-            else:
-                await _ops._delete_trace_quietly(runner, ns, rw.id)
         later = rewritten.alternative_entities
         alternatives = [
             await end(o, later[i] if i < len(later) else None) for i, o in enumerate(original.alternative_entities)
@@ -3887,7 +3886,9 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
                 "alternative_entities": [a for a in alternatives if a is not None and await exists(a)],
             }
         )
-        existed = await runner.node_exists(ns, L_TRACE, back.id or _ids.decision_id(back.actor_entity, back.title))
+        tid = back.id or _ids.decision_id(back.actor_entity, back.title)
+        replaced = not rw.existed and (rw.kind, rw.id) not in handed
+        existed = not (replaced and current is not None and tid == rw.id) and await runner.node_exists(ns, L_TRACE, tid)
         trace = await _ops.upsert_trace(
             runner,
             ns,
@@ -3905,9 +3906,15 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         )
         decisions.append(trace)
         moved.append((rw, _moved_to(rw, trace.id, _dump(back), existed)))
+        if replaced and tid != rw.id:
+            touched = await _ops._traces_touching_relations(runner, ns, back.steps)
+            if current is not None or touched.get(rw.id):
+                left_behind.append((rw.id, touched.get(rw.id, set())))
 
     left = [(rw, to) for rw, to in moved if rw.kind != "relation" and not rw.existed]
     await _move_evidence(runner, ns, {rw.id: to.id for rw, to in left if (rw.kind, rw.id) not in handed})
+    for tid, found in left_behind:
+        await _ops._delete_moved_trace(runner, ns, tid, found)
     gone = [e for e in gone if e is not None]
     judged = await _ops.retired_by(runner, ns, gone, {e["props"]["id"] for e in gone})
     judged += [

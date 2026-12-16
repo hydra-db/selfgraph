@@ -22,6 +22,7 @@ export function py(
     | "exit_codes"
     | "cli_usage_errors"
     | "hydradb_versions"
+    | "local_node"
     | "code_hooks"
     | "insert_with_facts"
     | "code_ignore"
@@ -51,6 +52,7 @@ export function py(
     | "kuzu_statements"
     | "kuzu_cut_update"
     | "kuzu_cut_delete"
+    | "kuzu_cut_source_restore"
     | "kuzu_values"
     | "kuzu_scheme_errors"
     | "kuzu_params"
@@ -60,7 +62,8 @@ export function py(
     | "kuzu_read_only"
     | "stored_schema"
     | "token_chunks"
-    | "sqlite_files",
+    | "sqlite_files"
+    | "sqlite_busy_timeout",
   store: string,
   ns: string,
 ): unknown {

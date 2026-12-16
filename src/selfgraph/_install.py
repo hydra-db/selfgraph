@@ -338,11 +338,12 @@ def _node_holds_data() -> bool:
 
 
 def _can_start_node() -> bool:
-    """Whether graph-node or docker is on PATH, so the MCP server can start the local node.
+    """Whether docker, or graph-node with openssl for its certificate, is on PATH to start the local node.
 
     @return (bool): True when either is found.
     """
-    return on_path("graph-node") is not None or on_path("docker") is not None
+    graph_node = on_path("graph-node") is not None and on_path("openssl") is not None
+    return graph_node or on_path("docker") is not None
 
 
 def entry_settings(text: str, key: str | None) -> dict[str, str]:

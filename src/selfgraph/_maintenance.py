@@ -881,9 +881,13 @@ async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: s
         pids[p["id"]] = _ids.preference_id(subject, stance, p["key"], value) if derived else p["id"]
         props = {**p, "id": pids[p["id"]], "subject_entity": subject, "about_entity": swap(p.get("about_entity"))}
         rows.append((e["type"], _ids.profile_id(subject), value, props))
+    for *_, props in rows:
+        if props.get("invalidated_by") in pids:
+            props["invalidated_by"] = pids[props["invalidated_by"]]
     await _ops.schedule(runner, ns, [props for *_, props in rows])
     await runner.create_edges(ns, L_PROFILE, L_ENTITY, rows)
     dids = await _move_traces(runner, ns, tids, swap, rids)
+    await _move_evidence(runner, ns, {**pids, **dids})
     merges = await _ops._nodes_where(runner, ns, L_MERGE, "survivor_id", eids)
     await runner.upsert_nodes(ns, L_MERGE, [(m["id"], {**m, "survivor_id": swap(m["survivor_id"])}) for m in merges])
     await _move_merge_rewrites(runner, ns, moved, {"relation": rids, "preference": pids, "decision": dids})

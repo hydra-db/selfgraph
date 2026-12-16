@@ -32,6 +32,15 @@ def test_sqlite_store_persists_a_graph_across_reopen(tmp_path):
     run(again.close())
 
 
+def test_sqlite_store_writes_a_file_with_synchronous_normal_in_wal_mode(tmp_path):
+    store = SQLiteStore(str(tmp_path / "graph.sqlite"))
+    g = SelfGraph(store=store, namespace="sq")
+    run(g.initialize())
+    assert store._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert store._conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+    run(g.close())
+
+
 def test_sqlite_store_rolls_back_a_failed_transaction_and_refuses_cypher():
     store = SQLiteStore(":memory:")
     run(store.initialize())
@@ -68,8 +77,9 @@ def test_sqlite_store_maps_a_locked_database_to_a_retryable_write_conflict(tmp_p
     with pytest.raises(TransientError) as exc:
         run(store.upsert_node("ns", "Entity", "x:y", {"id": "x:y", "ns": "ns"}))
     assert exc.value.code == "write_conflict"
-    assert path in str(exc.value)
+    assert repr(path) in str(exc.value)
     assert exc.value.hint.startswith("A concurrent write conflicted")
+    assert str(exc.value).endswith("wait longer with busy_timeout (currently 5 seconds)")
     holder.rollback()
     holder.close()
     run(store.close())
@@ -86,7 +96,7 @@ def test_sqlite_write_waits_for_another_writer_once_and_names_the_file(tmp_path)
     assert time.monotonic() - started < 1
     assert (exc.value.code, str(exc.value)) == (
         "write_conflict",
-        f"SQLite database {path!r} is locked by another writer",
+        f"SQLite database {path!r} is locked by another writer; wait longer with busy_timeout (currently 5 seconds)",
     )
     holder.rollback()
     holder.close()
@@ -98,6 +108,120 @@ def test_sqlite_write_waits_for_another_writer_once_and_names_the_file(tmp_path)
     holder.close()
     assert run(g.entities.get("t:a")).name == "A"
     run(g.close())
+
+
+def test_sqlite_relation_inserts_batch_their_endpoint_probes(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+    g = SelfGraph(store=SQLiteStore(path), namespace="sq")
+    n = 1000
+    run(
+        g.insert.facts(
+            {
+                "entities": (
+                    [{"type": "Person", "name": f"Person {i}"} for i in range(n)]
+                    + [{"type": "Company", "name": f"Company {i}"} for i in range(n)]
+                )
+            }
+        )
+    )
+    statements = []
+    g.store._conn.set_trace_callback(statements.append)
+    run(
+        g.insert.facts(
+            {
+                "relations": [
+                    {
+                        "from_entity": f"person:person-{i}",
+                        "type": "WORKS_AT",
+                        "to_entity": f"company:company-{i}",
+                    }
+                    for i in range(n)
+                ]
+            }
+        )
+    )
+    g.store._conn.set_trace_callback(None)
+    assert len(statements) < 2500
+    assert len(run(g.relations.list(limit=1000)).items) == n
+    run(g.close())
+
+
+def test_sqlite_busy_timeout_zero_fails_at_once_and_names_the_setting(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+    g = SelfGraph(store=SQLiteStore(path, busy_timeout=0), namespace="sq")
+    run(g.initialize())
+    holder = _lock(g.store)
+    started = time.monotonic()
+    with pytest.raises(TransientError) as exc:
+        run(g.entities.create("Bob", "Person"))
+    assert time.monotonic() - started < 1
+    assert (exc.value.code, str(exc.value)) == (
+        "write_conflict",
+        f"SQLite database {path!r} is locked by another writer; wait longer with busy_timeout (currently 0 seconds)",
+    )
+    holder.rollback()
+    holder.close()
+    run(g.close())
+
+
+def test_sqlite_busy_timeout_waits_for_a_writer_that_releases_the_file(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+    g = SelfGraph(store=SQLiteStore(path, busy_timeout=2), namespace="sq")
+    run(g.initialize())
+    holder = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.1, holder.rollback)
+    release.start()
+    run(g.insert.facts(AB_FACTS))
+    release.join()
+    holder.close()
+    assert run(g.entities.get("t:a")).name == "A"
+    run(g.close())
+
+
+def test_a_zero_busy_timeout_fails_fast_opening_a_locked_file(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+    store = SQLiteStore(path)
+    run(store.initialize())
+    run(store.close())
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("PRAGMA journal_mode = DELETE")
+    holder.execute("BEGIN IMMEDIATE")
+    started = time.monotonic()
+    with pytest.raises(StoreError) as exc:
+        SQLiteStore(path, busy_timeout=0)
+    assert time.monotonic() - started < 2
+    assert exc.value.code == "store_unreachable"
+    holder.rollback()
+    holder.close()
+
+
+def test_sqlite_busy_timeout_must_be_a_non_negative_number_of_seconds():
+    for given in (-1, -0.5, True, "30", float("inf"), float("nan"), 10**400):
+        with pytest.raises(StoreError) as exc:
+            SQLiteStore(":memory:", busy_timeout=given)
+        assert (exc.value.code, exc.value.field) == ("invalid_setting", "busy_timeout")
+        assert str(exc.value) == f"busy_timeout must be a non-negative number of seconds, got {given!r}"
+
+
+def test_a_large_busy_timeout_reads_back_clamped_to_the_sqlite_maximum(tmp_path):
+    store = SQLiteStore(str(tmp_path / "graph.sqlite"), busy_timeout=3000000)
+    run(store.initialize())
+    assert store._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 2147483647
+    run(store.close())
+
+
+def test_the_sqlite_busy_timeout_setting_reaches_the_store(tmp_path):
+    from selfgraph.errors import ValidationError
+    from selfgraph.runtime import GraphSettings, _build_store, check_settings
+
+    store = _build_store(GraphSettings(store="sqlite", uri=str(tmp_path / "graph.sqlite"), sqlite_busy_timeout="30"))
+    assert store.busy_timeout == 30.0
+    run(store.close())
+    with pytest.raises(ValidationError) as exc:
+        check_settings(GraphSettings(sqlite_busy_timeout="-1"))
+    assert (exc.value.code, exc.value.field) == ("invalid_setting", "sqlite_busy_timeout")
+    assert str(exc.value) == "sqlite_busy_timeout must be a non-negative number of seconds, got '-1'"
 
 
 def test_sqlite_store_serializes_writers_on_separate_store_objects_without_warning(tmp_path, caplog):

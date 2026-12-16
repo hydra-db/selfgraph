@@ -557,6 +557,28 @@ def test_a_default_import_follows_a_re_exported_default(tmp_path):
     }
 
 
+def test_calls_follow_a_namespace_re_export_and_impact_reaches_the_callers(tmp_path):
+    files = {
+        "mod.ts": "export function helper(): number {\n  return 1;\n}\n",
+        "barrel.ts": "export * as ns from './mod';\n",
+        "main.ts": "import * as bar from './barrel';\nexport function entry(): number {\n  return bar.ns.helper();\n}\n",
+        "named.js": "import { ns } from './barrel';\nexport function pick() {\n  return ns.helper();\n}\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, "utf-8")
+    g = fresh_graph("code-namespace-reexport")
+    run(g.code.index(str(tmp_path)))
+    assert {edge for edge in resolved(g) if edge.startswith(("C", "R"))} == {
+        "CALLS function:main.ts:entry function:mod.ts:helper import",
+        "CALLS function:named.js:pick function:mod.ts:helper import",
+        "REEXPORTS file:barrel.ts file:mod.ts path",
+    }
+    reached = run(g.code.impact("function:mod.ts:helper")).reached
+    assert sorted(hit.entity.id for hit in reached) == ["function:main.ts:entry", "function:named.js:pick"]
+    changed = run(g.code.change_impact({"mod.ts": [[1, 1]]})).reached
+    assert sorted(hit.entity.id for hit in changed) == ["function:main.ts:entry", "function:named.js:pick"]
+
+
 def test_super_calls_follow_class_bases_and_never_the_interfaces_a_class_implements(tmp_path):
     (tmp_path / "store.ts").write_text(HERITAGE, encoding="utf-8")
     g = fresh_graph("code-members-super")

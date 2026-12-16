@@ -3,7 +3,7 @@
 Choose a store for its deployment. HydraDB is the default: with no URI it is a local node per project that
 SelfGraph starts with `graph-node` or Docker (`--no-start-local` turns that off, and `readiness` then names the start command). SQLite is embedded,
 takes a local path, and needs no extra (TypeScript needs Node 22.13 or later). Kuzu is opt-in: install the `kuzu`
-extra and pass `--store kuzu`. A HydraDB server of your own takes a URI and credentials. Use HydraDB 0.5.0 or newer; an older release raises
+extra and pass `--store kuzu`. A HydraDB server of your own takes a URI and credentials. Use HydraDB 0.6.0 or newer; an older release raises
 `unsupported_store_version` at connect. For the local server address and token setup, see
 [Run HydraDB locally](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md#run-hydradb-locally).
 Store logic stays separate from SDK logic.

@@ -11,7 +11,7 @@ from selfgraph.stores.hydradb import _edge_id, _sk
 def test_hydradb_version_reads_filter_after_selecting_sources(monkeypatch):
     async def go():
         store = HydraDBStore("bolt://127.0.0.1:1", auth=("neo4j", "unused"))
-        execute = AsyncMock(side_effect=[CypherResult(rows=[{"source": 1}] * 257), *[CypherResult()] * 6])
+        execute = AsyncMock(return_value=CypherResult())
         monkeypatch.setattr(store, "_exec", execute)
         try:
             await store.match_edges("versions", from_label="Entity", to_label="Entity", type="KNOWS", current_only=True)
@@ -21,26 +21,25 @@ def test_hydradb_version_reads_filter_after_selecting_sources(monkeypatch):
             assert await store.edge_versions("versions", "Entity", "Entity", ["relation:b", "relation:a"]) == []
         finally:
             await store.close()
-        current_seed, current, history, by_id, version_seed, versions, batch = (
-            call.args[0] for call in execute.await_args_list
-        )
-        assert "{`etype`: $seek}" in current_seed
-        assert "(a:Entity {ns: $ns})" in current
-        assert "NOT r.`ns` <> $eq0" in current and "NOT r.`etype` <> $eq1" in current
+        keyless, current, history, by_id, versions, batch = (call.args[0] for call in execute.await_args_list)
+        assert "MATCH ()-[r:RELATES {ns: $ns}]->()" in keyless and "` IS NULL" in keyless
+        assert "RETURN DISTINCT r.fl AS fl" in keyless
+        assert "MATCH ()-[r:RELATES]->() WHERE r.`k_RELATES_Entity_" in current and "STARTS WITH ''" in current
+        assert "NOT r.`tl` <> $tl" in current and "NOT r.`etype` <> $etype" in current
         assert "NOT r.is_current <> true" in current
-        assert "a.id IN $fiids_in" in history and "NOT r.`ns` <> $eq0" in history
+        assert "UNWIND $fiids_in AS __a MATCH (a:Entity {id: __a})" in history and "NOT r.`ns` <> $eq0" in history
         assert "r.is_current" not in history
-        assert "{sid: $sid}" in by_id and "{sid: $sid}" in version_seed
+        assert "{sid: $sid}" in by_id
         assert "NOT r.is_current <> true" in by_id
-        assert "a.id IN $sources" in versions and "NOT r.`ns` <> $ns" in versions
-        assert "[r:RELATES {sid: $sid}]" in versions and "r.`sid`" not in versions
-        assert "r.sid IN $sids" in batch
-        assert "RETURN a.id AS source" in batch
+        assert "MATCH ()-[r:RELATES {sid: $sid}]->()" in versions and "NOT r.`ns` <> $ns" in versions
+        assert "ORDER BY rev" in versions and "r.`sid`" not in versions
+        assert "r.sid IN $sids" in batch and "NOT r.`fl` <> $fl" in batch
+        assert "RETURN r.sid AS sid" in batch
 
     asyncio.run(go())
 
 
-def test_bulk_version_reads_deduplicate_sources_and_preserve_requested_id_order(monkeypatch):
+def test_bulk_version_reads_deduplicate_ids_and_preserve_requested_id_order(monkeypatch):
     async def go():
         store = HydraDBStore("bolt://127.0.0.1:1")
         rows = [
@@ -55,22 +54,23 @@ def test_bulk_version_reads_deduplicate_sources_and_preserve_requested_id_order(
             }
             for sid, revision in (("relation:a", 1), ("relation:b", 1), ("relation:a", 2))
         ]
-        execute = AsyncMock(
-            side_effect=[CypherResult(rows=[{"source": 1}, {"source": 1}, {"source": 2}]), CypherResult(rows=rows)]
-        )
+        execute = AsyncMock(side_effect=[CypherResult(rows=rows)])
         monkeypatch.setattr(store, "_exec", execute)
         try:
-            result = await store.edge_versions("versions", "Entity", "Entity", ["relation:b", "relation:a"])
+            result = await store.edge_versions(
+                "versions", "Entity", "Entity", ["relation:b", "relation:a", "relation:b"]
+            )
             assert [(r["props"]["id"], r["props"]["revision"]) for r in result] == [
                 ("relation:b", 1),
                 ("relation:a", 1),
                 ("relation:a", 2),
+                ("relation:b", 1),
             ]
-            second = execute.await_args_list[1]
-            assert second.args[1]["sources"] == [1, 2]
-            assert "a.id IN $sources" in second.args[0]
-            assert "NOT r.`ns` <> $ns" in second.args[0]
-            assert "NOT r.`fl` <> $fl" in second.args[0] and "NOT r.`tl` <> $tl" in second.args[0]
+            read = execute.await_args_list[0]
+            assert read.args[1]["sids"] == ["relation:b", "relation:a"]
+            assert "MATCH ()-[r:RELATES]->() WHERE r.sid IN $sids" in read.args[0]
+            assert "NOT r.`ns` <> $ns" in read.args[0]
+            assert "NOT r.`fl` <> $fl" in read.args[0] and "NOT r.`tl` <> $tl" in read.args[0]
             execute.reset_mock()
             assert await store.edge_versions("versions", None, None, []) == []
             assert await store.edge_versions("versions", None, None, [str(i) for i in range(257)]) is None
@@ -112,7 +112,7 @@ def test_unanchored_scalar_filters_seek_sources_before_reading_histories(monkeyp
                 == []
             )
             second = execute.await_args_list[1]
-            assert "MATCH (a:Profile)" in second.args[0] and "a.id IN $sources" in second.args[0]
+            assert "UNWIND $sources AS __a MATCH (a:Profile {id: __a})" in second.args[0]
             assert second.args[1]["sources"] == [1, 2]
             assert second.args[1]["ns"] == "versions" and second.args[1]["skip"] == 2 and second.args[1]["limit"] == 3
             assert "NOT r.is_current <> true" in second.args[0] and "ORDER BY __ob, __rev" in second.args[0]
@@ -320,6 +320,7 @@ def test_unanchored_match_edges_seeks_the_edge_type_then_label_then_scan(monkeyp
         store = HydraDBStore("bolt://127.0.0.1:1", auth=("neo4j", "unused"))
         execute = AsyncMock(return_value=CypherResult())
         monkeypatch.setattr(store, "_exec", execute)
+        monkeypatch.setattr(store, "_all_keyed", AsyncMock(return_value=False))
         try:
             assert (
                 await store.match_edges(
@@ -343,7 +344,7 @@ def test_unanchored_match_edges_seeks_the_edge_type_then_label_then_scan(monkeyp
                 == []
             )
             seeded = execute.await_args_list[1].args
-            assert "MATCH (a:Entity)" in seeded[0] and "a.id IN $sources" in seeded[0]
+            assert "UNWIND $sources AS __a MATCH (a:Entity {id: __a})" in seeded[0]
             assert seeded[1]["sources"] == [1, 2]
             assert "NOT r.`etype` <> $eq1" in seeded[0] and "NOT r.is_current <> true" in seeded[0]
 
@@ -365,7 +366,7 @@ def test_unanchored_match_edges_seeks_the_edge_type_then_label_then_scan(monkeyp
                 assert await store.match_edges("versions", from_label="Profile", current_only=True, equals=equals) == []
                 probe, seeded = (call.args for call in execute.await_args_list)
                 assert "{`fl`: $seek}" in probe[0] and probe[1]["seek"] == "Profile" and probe[1]["seek_limit"] == 257
-                assert "MATCH (a:Profile)" in seeded[0] and "a.id IN $sources" in seeded[0]
+                assert "UNWIND $sources AS __a MATCH (a:Profile {id: __a})" in seeded[0]
                 assert seeded[1]["sources"] == [7]
 
             execute.reset_mock()
@@ -421,11 +422,11 @@ def test_property_in_lists_dedupe_and_batch_inside_the_index_alternative_limit(m
             await store.entities_matching("ns", [f"plain:item{i}" for i in range(256)])
             await store.delete_nodes("ns", "Entity", [f"e:{i}" for i in range(1024)] + ["e:0", "e:1"])
             await store.delete_nodes("ns", "Entity", [f"e:{i}" for i in range(5)])
-            await store.match_nodes("ns", "Entity", any_of={"a": ["a"], "type": ["T0"] * 512 + ["T1"]})
-            await store.match_nodes("ns", "Entity", any_of={"a": ["a"], "type": [f"T{i}" for i in range(513)]})
-            await store.match_nodes("ns", "Entity", any_of={"a": ["a"], "rank": list(range(170))})
-            await store.match_nodes("ns", "Entity", any_of={"a": ["a"], "rank": list(range(171))})
-            await store.match_nodes("ns", "Entity", any_of={"a": ["a"], "flag": [1, True, 1, True]})
+            await store.match_nodes("ns", "Entity", any_of={"type": ["T0"] * 512 + ["T1"]})
+            await store.match_nodes("ns", "Entity", any_of={"type": [f"T{i}" for i in range(513)]})
+            await store.match_nodes("ns", "Entity", any_of={"rank": list(range(170))})
+            await store.match_nodes("ns", "Entity", any_of={"rank": list(range(171))})
+            await store.match_nodes("ns", "Entity", any_of={"flag": [1, True, 1, True]})
         finally:
             await store.close()
         calls = [(call.args[0], call.args[1] or {}) for call in execute.await_args_list]
@@ -439,12 +440,14 @@ def test_property_in_lists_dedupe_and_batch_inside_the_index_alternative_limit(m
         assert len(probes) == 1 and len(probes[0]["iids"]) == 5
         assert any("UNWIND $rows" in query for query, _ in calls)
         matches = [(q, p) for q, p in calls if "RETURN n.doc" in q]
-        (dup_q, dup_p), (over_q, over_p), (rank_q, rank_p), (rank_over_q, _), (flag_q, flag_p) = matches
+        (dup_q, dup_p), (over_q, over_p), *rank, (rank_over_q, _), (flag_q, flag_p) = matches
         assert "n.`type` IN $in0" in dup_q and "NOT (NOT" not in dup_q
         assert dup_p["in0"] == ["T0", "T1"]
         assert "NOT (NOT n.`type` IN $in0)" in over_q and len(over_p["in0"]) == 513
-        assert "n.`rank` IN $in0" in rank_q and "NOT (NOT" not in rank_q
-        assert len(rank_p["in0"]) == 170
+        assert all("n.`rank` IN $in0" in q and "NOT (NOT" not in q for q, _ in rank)
+        assert [len(p["in0"]) for _, p in rank] == [8] * 21 + [2]
+        assert [v for _, p in rank for v in p["in0"]] == list(range(170))
+        assert all(p["skip"] == 0 and p["limit"] == 1000 for _, p in rank)
         assert "NOT (NOT n.`rank` IN $in0)" in rank_over_q
         assert flag_p["in0"] == [1, True] and [type(v) for v in flag_p["in0"]] == [int, bool]
 
@@ -486,8 +489,7 @@ def test_namespace_edge_counts_use_filter_predicates_and_labeled_endpoints(monke
         assert "MATCH (:Entity)-[r:RELATES]->(:Entity)" in current_q
         assert "NOT r.`is_current` <> $current" in current_q
         assert calls[1].args[1]["current"] is True
-        assert "MATCH (a)-[r:RELATES]->()" in versions_q
-        assert "a.ns = $ns" in versions_q and "NOT r.`ns` <> $ns" in versions_q
+        assert "MATCH (a)-[r:RELATES {ns: $ns}]->()" in versions_q and "a.ns = $ns" in versions_q
         assert calls[2].args[1] == {"ns": "work"}
 
     asyncio.run(go())

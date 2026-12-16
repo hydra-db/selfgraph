@@ -326,6 +326,38 @@ def test_check_citations_keeps_a_number_with_a_decimal_or_group_separator_whole(
     assert [u.missing for u in check_citations("v5.3 [1]", glued).unsupported] == [["v5", "3"]]
 
 
+def test_check_citations_checks_the_sign_currency_and_percent_mark_of_a_number():
+    text = "The temperature was 5C. The price was €1.2M. The rate was 5. The loss was $2.1M."
+    evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": text}]
+    assert check_citations("The temperature was 5C, the price was €1.2M, the rate was 5 [1].", evidence).ok
+    wrong = {
+        "The temperature was -5C [1].": ["-5"],
+        "The price was $1.2M [1].": ["$1.2"],
+        "The rate was 5% [1].": ["5%"],
+        "The loss was -$2.1M [1].": ["-$2.1"],
+        "The loss was −$2.1M [1].": ["−$2.1"],
+        "The rate was ¥5 [1].": ["¥5"],
+    }
+    for answer, missing in wrong.items():
+        assert [u.missing for u in check_citations(answer, evidence).unsupported] == [missing], answer
+    cases = {
+        ("Growth was 5 percent [1].", "Growth was 5%."): True,
+        ("Growth was 5% [1].", "Growth was 5 percent."): True,
+        ("Sales were USD 2.1M [1].", "Sales were $2.1M."): True,
+        ("Sales were €2.1M [1].", "Sales were EUR 2.1M."): True,
+        ("Sales were 2.1 EUR [1].", "Sales were €2.1."): True,
+        ("Sales were £2.1M [1].", "Sales were GBP 2.1M."): True,
+        ("Sales were 2.1M [1].", "Sales were $2.1M."): True,
+        ("It was 5C [1].", "It was -5C."): False,
+        ("It was -5C [1].", "It was −5C."): True,
+        ("It ranged 5-7C on 2021-03-05 [1].", "It ranged 5-7C on 2021-03-05."): True,
+        ("COVID-19 cases rose [1].", "COVID-19 cases rose."): True,
+        ("The loss of $2.1M was booked [1].", "The -$2.1M was booked."): False,
+    }
+    for (answer, record), ok in cases.items():
+        assert check_citations(answer, [{"n": 1, "kind": "passage", "id": "p1", "text": record}]).ok is ok, answer
+
+
 def test_check_citations_splits_a_long_run_of_sentence_stops_in_linear_time():
     evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": "Acme hired 40 engineers."}]
     for stop in ".!?":

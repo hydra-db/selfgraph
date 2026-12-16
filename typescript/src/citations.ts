@@ -11,8 +11,13 @@ import {
   figureRuns,
   fold,
   groupSearch,
+  holdsNumbers,
   IRREGULAR,
+  type NumberMarks,
+  numberSpans,
   STOPWORDS,
+  numbers as textNumbers,
+  unmarked,
 } from "./retrieval.js";
 import { stem } from "./terms.js";
 import { typeName } from "./validate.js";
@@ -147,20 +152,20 @@ function isCommon(word: string, first: boolean): boolean {
 }
 
 /**
- * The words of a sentence a citation must support: every word that is not a common word, and every number.
+ * The words of a sentence a citation must support: every word that is not a common word, and every number. A currency code or percent word that a number carries is checked with the number, not as a word.
  *
  * @param sentence (string): the sentence, markers included.
- * @return (string[]): the distinct terms as written, in order, then each digit group such as a date or a time.
+ * @return ([string[], Array<[string, NumberMarks]>]): the distinct terms as written, in order, then each digit group such as a date or a time; and each number as written with its sign and marks.
  */
-function terms(sentence: string): string[] {
+function terms(sentence: string): [string[], Array<[string, NumberMarks]>] {
   const found = new Set<string>();
   const text = normalizeText(sentence.replace(MARKERS, " "));
-  const runs = figureRuns(text.replace(SPLIT, " ").replace(ENDING, "").replace(ELISION, ""));
+  const runs = figureRuns(unmarked(text).replace(SPLIT, " ").replace(ENDING, "").replace(ELISION, ""));
   for (const [i, word] of runs.entries()) {
     if (DIGIT.test(word) || !isCommon(word, i === 0)) found.add(word);
   }
   for (const group of digitGroups(text)) found.add(group);
-  return [...found];
+  return [[...found], numberSpans(text).map(([start, end, number]) => [text.slice(start, end), number])];
 }
 
 /**
@@ -198,18 +203,33 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
               entity: record[0],
               words: new Set(figureRuns(fold(record[1]).replace(ELISION, "").replace(CLITIC, "")).map(stem)),
               text: fold(record[1]).replace(DASHES, "-"),
+              numbers: textNumbers(fold(record[1])),
             },
           ]
         : [];
     });
-    const keyed = terms(sentence).map((term) => ({ term, key: stem(fold(term)) }));
-    const has = (r: (typeof records)[number], term: string, key: string) =>
-      digitGroups(term)[0] === term ? groupSearch(term).test(r.text) : r.words.has(key);
+    const [words, marked] = terms(sentence);
+    const keyed: Array<{ term: string; key: string | NumberMarks }> = [
+      ...words.map((term) => ({ term, key: stem(fold(term)) })),
+      ...marked.map(([term, key]) => ({ term, key })),
+    ];
+    const has = (r: (typeof records)[number], term: string, key: string | NumberMarks) =>
+      typeof key !== "string"
+        ? holdsNumbers(r.numbers, [key])
+        : digitGroups(term)[0] === term
+          ? groupSearch(term).test(r.text)
+          : r.words.has(key);
     const hits = (r: (typeof records)[number]) => keyed.filter(({ term, key }) => has(r, term, key)).length;
     const pool = records.every((r) => r.entity)
       ? [records.reduce((best, r) => (hits(r) > hits(best) ? r : best))]
       : records;
-    const missing = keyed.filter(({ term, key }) => !pool.some((r) => has(r, term, key))).map(({ term }) => term);
+    const lacking = keyed.filter(({ term, key }) => !pool.some((r) => has(r, term, key)));
+    const wordsMissing = lacking.filter(({ key }) => typeof key === "string").map(({ term }) => term);
+    const missing = [
+      ...new Set(
+        lacking.filter(({ key }) => typeof key === "string" || !wordsMissing.includes(key[2])).map(({ term }) => term),
+      ),
+    ];
     if (missing.length) unsupported.push({ sentence, cited, missing });
   }
   return {

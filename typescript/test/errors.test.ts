@@ -116,9 +116,9 @@ function stubHydraDB(server: { agent: string }) {
 const HYDRA_SETTINGS = { store: "hydradb", uri: CLOSED_PORT, auth: "local-test-token" };
 
 it("surfaces an unsupported HydraDB version through the API, CLI, and MCP", async () => {
-  const driver = stubHydraDB({ agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.4.0" });
+  const driver = stubHydraDB({ agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.5.0" });
   const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-  const message = "HydraDB 0.4.0 is unsupported; SelfGraph requires HydraDB 0.5.0 or newer";
+  const message = "HydraDB 0.5.0 is unsupported; SelfGraph requires HydraDB 0.6.0 or newer";
   const code = "unsupported_store_version";
   try {
     const graph = SelfGraph.connect(HYDRA_SETTINGS);
@@ -160,13 +160,13 @@ it("runs the HydraDB quickstart TypeScript snippet", async () => {
   const driver = stubHydraDB(server);
   try {
     await run(SelfGraph);
-    for (const version of ["0.5.0", "0.10.0", "0.5.0+build", "unknown"]) {
+    for (const version of ["0.6.0", "0.10.0", "0.6.0+build", "unknown"]) {
       server.agent = `Neo4j/5.26.0 compatible - SlateDBGraph/${version}`;
       await run(SelfGraph);
     }
     expect(log).toHaveBeenCalledTimes(5);
     expect(log).toHaveBeenLastCalledWith("Connected to HydraDB");
-    server.agent = "Neo4j/5.26.0 compatible - SlateDBGraph/0.5.0-rc.1";
+    server.agent = "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.0-rc.1";
     await expect(run(SelfGraph)).rejects.toMatchObject({ code: "unsupported_store_version" });
   } finally {
     driver.mockRestore();
@@ -199,7 +199,7 @@ describe("error codes", () => {
   });
 
   it("raises every code from a real call", async () => {
-    const driver = stubHydraDB({ agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.4.0" });
+    const driver = stubHydraDB({ agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.5.0" });
     const hydra = SelfGraph.connect(HYDRA_SETTINGS);
     let unsupported: string | null;
     try {
@@ -318,7 +318,7 @@ describe("error codes", () => {
       },
       tool_not_served: () => raise(unknownTool("insert_text", true, "core", true)),
       cypher_query_limit: () => g.runCypher(`RETURN 1 // ${" ".repeat(65_536)}`),
-      cypher_run_limit: () => g.runCypher("UNWIND range(1, 2) AS i RETURN i", null, { max_rows: 1 }),
+      cypher_run_limit: () => g.runCypher("UNWIND [1, 2] AS i RETURN i", null, { max_rows: 1 }),
       scan_too_large: () => g.maintenance.duplicateEntities({ max_comparisons: 1 }),
       delete_limit: () => g.maintenance.prune({ older_than: new Date(), max_delete: 0, dry_run: false }),
       missing_package: () =>

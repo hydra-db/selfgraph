@@ -188,6 +188,20 @@ function lexists(path: string): boolean {
 }
 
 /**
+ * Tell whether a path is a directory, following a link, and false when it cannot be inspected.
+ *
+ * @param path (string): the path.
+ * @return (boolean): true for a directory or a link to one.
+ */
+function isDir(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Read a file git reads, following a link, or null when it or its link target does not exist.
  *
  * @param path (string): the file path.
@@ -229,7 +243,7 @@ function gitRules(root: string): [Rule[], string[], string[]] {
   const failed: string[] = [];
   const depends: string[] = [];
   let gitdir = join(root, ".git");
-  if (!statSync(gitdir, { throwIfNoEntry: false })?.isDirectory()) {
+  if (!isDir(gitdir)) {
     depends.push(gitdir);
     try {
       gitdir = resolve(

@@ -4180,6 +4180,7 @@ export async function unmerge(
   }
 
   const decisions: DecisionTrace[] = [];
+  const leftBehind: [string, Set<string>][] = [];
   const decisionRws = rec.rewrites.filter((r) => r.kind === "decision");
   const droppedSiblingIds = new Set<string>();
   const siblingStepMap = new Map<string, string>();
@@ -4216,10 +4217,7 @@ export async function unmerge(
     for (const s of currentSteps) stepsExist = stepsExist && (await ops.relationExists(runner, ns, s));
     if (!stepsExist) continue;
     const kept = current !== null && !rw.existed ? current : original;
-    if (kept === current) {
-      if (backedElsewhere(rw, rec, siblings)) handed.add(JSON.stringify([rw.kind, rw.id]));
-      else await ops.deleteTraceQuietly(runner, ns, rw.id);
-    }
+    if (kept === current && backedElsewhere(rw, rec, siblings)) handed.add(JSON.stringify([rw.kind, rw.id]));
     const alternatives: string[] = [];
     for (const [i, o] of original.alternative_entities.entries()) {
       const alternative = await end(o, rewritten.alternative_entities[i] ?? null);
@@ -4253,7 +4251,9 @@ export async function unmerge(
       outcome_entity: outcome,
       alternative_entities: alternatives,
     };
-    const existed = await runner.nodeExists(ns, L_TRACE, tidOf(back));
+    const tid = tidOf(back);
+    const replaced = !rw.existed && !handed.has(JSON.stringify([rw.kind, rw.id]));
+    const existed = !(replaced && current !== null && tid === rw.id) && (await runner.nodeExists(ns, L_TRACE, tid));
     const trace = await ops.upsertTrace(runner, ns, {
       tid: back.id,
       title: back.title,
@@ -4269,11 +4269,16 @@ export async function unmerge(
     });
     decisions.push(trace);
     moved.push([rw, { ...rw, id: trace.id, rewritten: dumpDecision(back), existed, dropped: false }]);
+    if (replaced && tid !== rw.id) {
+      const touched = (await ops.tracesTouchingRelations(runner, ns, back.steps)).get(rw.id);
+      if (current !== null || touched?.size) leftBehind.push([rw.id, touched ?? new Set()]);
+    }
   }
 
   const left = moved.filter(([rw]) => rw.kind !== "relation" && !rw.existed);
   const back = left.filter(([rw]) => !handed.has(JSON.stringify([rw.kind, rw.id])));
   await moveEvidence(runner, ns, new Map(back.map(([rw, to]) => [rw.id, to.id])));
+  for (const [tid, found] of leftBehind) await ops.deleteMovedTrace(runner, ns, tid, found);
   const judged = await ops.retiredBy(runner, ns, gone, new Set(gone.map((edge) => edge.props.id as string)));
   const undid = await ops.retiredBy(runner, ns, undone, new Set(undone.map((edge) => edge.props.id as string)));
   judged.push(...undid.filter((edge) => edge.props.invalidated_known_at === toIso(rec.created_at)));

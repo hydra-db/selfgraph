@@ -386,7 +386,8 @@ describe("built CLI against Kuzu", () => {
     const help = cli(["mcp", "--help"]);
     expect(help.out).toContain("--store");
     expect(help.out).toContain("--schema");
-    expect(help.out).toContain("default: server default");
+    expect(help.out).toContain("--sqlite-busy-timeout");
+    expect(String(help.out).replaceAll(/\s+/g, " ")).toContain("default: server default");
     expect(cli(["schema", "--help"]).out).toContain("null\nschema import");
     const init = cli([...kuzu, "--database", "x", "--auth", "u:p", "--resolver", "fuzzy", "init"]);
     expect(init.code).toBe(0);

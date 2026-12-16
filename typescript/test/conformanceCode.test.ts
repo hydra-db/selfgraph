@@ -57,7 +57,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       if (resolution) counts[`${type} ${resolution}`] = (counts[`${type} ${resolution}`] ?? 0) + 1;
     }
     expect(counts).toEqual({
-      "CALLS import": 12,
+      "CALLS import": 13,
       "CALLS member": 36,
       "CALLS scope": 5,
       "CONSTRUCTS import": 3,
@@ -65,8 +65,8 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       "EXTENDS import": 1,
       "EXTENDS scope": 2,
       "IMPLEMENTS scope": 3,
-      "IMPORTS path": 14,
-      "REEXPORTS path": 2,
+      "IMPORTS path": 15,
+      "REEXPORTS path": 3,
     });
   });
 

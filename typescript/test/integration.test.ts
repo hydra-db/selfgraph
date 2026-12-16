@@ -1410,6 +1410,28 @@ function suite(spec: StoreSpec) {
     },
   );
 
+  it("drops sentence openers without an LLM and keeps the name after them", async () => {
+    const cases: [string, string[]][] = [
+      ["However, Bob Stone left Globex.", ["thing:bob-stone", "thing:globex"]],
+      ["In March, Alice Brown joined Acme.", ["thing:alice-brown", "thing:acme"]],
+      ["After lunch, Dan Lee called Initech.", ["thing:dan-lee", "thing:initech"]],
+      ["Yesterday Evan Hall visited Berlin.", ["thing:evan-hall", "thing:berlin"]],
+      ["When Ivy Patel arrived, Jon Sato left.", ["thing:ivy-patel", "thing:jon-sato"]],
+      ["Today, Grace Chen works at Hooli.", ["thing:grace-chen", "thing:hooli"]],
+      ["Monday: Kim Novak met Leo Silva.", ["thing:kim-novak", "thing:leo-silva"]],
+      ["Then June Carter joined NOW. In 2008 Obama won.", ["thing:june-carter", "thing:now", "thing:obama"]],
+    ];
+    for (const [text, ids] of cases) {
+      const res = await fresh().insert.text(text);
+      expect(
+        res.entities.map((e) => e.id),
+        text,
+      ).toEqual(ids);
+    }
+    const res = await fresh().insert.text("Then Grace Chen used Postgres.");
+    expect(res.relations.map((r) => r.from_entity)).toEqual(["thing:grace-chen"]);
+  });
+
   it("extracts text without an LLM, with idempotent source provenance", async () => {
     const text = "Grace Hopper joined Remington Rand. Grace Hopper wrote COBOL.";
     const res = await graph.insert.text(text, { source_id: "notes", metadata: { author: "test" } });

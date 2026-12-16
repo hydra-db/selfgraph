@@ -1001,6 +1001,10 @@ async function retype(
     const props = { ...p, id: pids.get(p.id)!, subject_entity: subject, about_entity: swap(p.about_entity ?? null) };
     return [e.type, profileId(subject), value, props];
   });
+  for (const [, , , props] of links) {
+    const by = pids.get(props.invalidated_by as string);
+    if (by !== undefined) props.invalidated_by = by;
+  }
   await ops.schedule(
     runner,
     ns,
@@ -1008,6 +1012,7 @@ async function retype(
   );
   await runner.createEdges(ns, L_PROFILE, L_ENTITY, links);
   const dids = await moveTraces(runner, ns, tids, swap, rids);
+  await moveEvidence(runner, ns, new Map([...pids, ...dids]));
   const merges = await ops.nodesWhere(runner, ns, L_MERGE, "survivor_id", eids);
   await runner.upsertNodes(
     ns,

@@ -180,6 +180,19 @@ _FIGURE = LazyPattern(
     rf"[{DECIMAL_CLASS}]+(?:[.,][{DECIMAL_CLASS}]+)+"
     rf"(?:(?![{WORD_CLASS}{MARK_CLASS}])|(?={_UNSPACED._source}))"
 )
+_CURRENCY = (
+    r"$\u00a2-\u00a5\u058f\u060b\u07fe\u07ff\u09f2\u09f3\u09fb\u0af1\u0bf9\u0e3f\u17db\u20a0-\u20c0\ua838\ufdfc"
+    r"\ufe69\uff04\uffe0\uffe1\uffe5\uffe6"
+)
+_NUMBER = LazyPattern(
+    rf"(?:(?<![{WORD_CLASS}{MARK_CLASS}])|(?<={_UNSPACED._source}))(?<![{DECIMAL_CLASS}][.,/:])"
+    rf"(-?)((?:(?:us\$|usd|eur|gbp) ?|[{_CURRENCY}])?)"
+    rf"([{DECIMAL_CLASS}]+(?:[-/:][{DECIMAL_CLASS}]+)+|[{DECIMAL_CLASS}]+(?:[.,][{DECIMAL_CLASS}]+)*)"
+    rf"(?:( ?(?:%|percent|usd|eur|gbp)| ?[{_CURRENCY}])(?:(?![{WORD_CLASS}])|(?={_UNSPACED._source})))?"
+)
+_WORD_TAIL = LazyPattern(f"[{WORD_CLASS}{MARK_CLASS}]*")
+_MARK_FOLDS = {"$": "usd", "us$": "usd", "€": "eur", "£": "gbp", "percent": "%"}
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _HIRAGANA = LazyPattern("[\u3041-\u309f]+")
 _HAN_RUN = LazyPattern("[\u3005\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]+")
 _UNSPACED_FILLER = frozenset(
@@ -1438,11 +1451,12 @@ async def _probe_hubs_current(graph: SelfGraph, ns: str, nodes: list[str]) -> se
                 graph.store, ns, from_entity=chunk[0], type=None, to_entity=None, skip=0, limit=HUB_DEGREE
             )
             continue
+        page = HUB_DEGREE * len(chunk)
         rows = await _ops.list_relations(
-            graph.store, ns, from_entity=None, type=None, to_entity=None, skip=0, limit=HUB_DEGREE, from_in=chunk
+            graph.store, ns, from_entity=None, type=None, to_entity=None, skip=0, limit=page, from_in=chunk
         )
         grouped = {n: [rel for rel in rows if rel.from_entity == n] for n in chunk}
-        if len(rows) < HUB_DEGREE:
+        if len(rows) < page:
             out.update(grouped)
             continue
         uncertain = []
@@ -1509,15 +1523,16 @@ async def _probe_incoming_current(
             if len(out[n]) + extra(n, inc) >= HUB_DEGREE:
                 found.add(n)
             continue
+        page = HUB_DEGREE * len(chunk)
         rows = await _ops.list_relations(
-            graph.store, ns, from_entity=None, type=None, to_entity=None, skip=0, limit=HUB_DEGREE, to_in=chunk
+            graph.store, ns, from_entity=None, type=None, to_entity=None, skip=0, limit=page, to_in=chunk
         )
         grouped = {n: [rel for rel in rows if rel.to_entity == n] for n in chunk}
         uncertain = []
         for n in chunk:
             if len(out[n]) + extra(n, grouped[n]) >= HUB_DEGREE:
                 found.add(n)
-            elif len(rows) == HUB_DEGREE:
+            elif len(rows) == page:
                 uncertain.append(n)
         for wave in _waves(uncertain):
             probed = await asyncio.gather(
@@ -3222,6 +3237,23 @@ def _holds(need: Iterable[str], said: Collection[str], text: str) -> bool:
 
 
 def _figure_words(text: str) -> list[str]:
+    """Split text into content runs like _term_words, but keep a number with . or , between digits whole, and a number
+    with a sign, currency mark, or percent mark whole with the rest of the word it starts.
+
+    @param text (str): the question, name, or synonym.
+    @return (list[str]): the content tokens, repeats kept.
+    """
+    words: list[str] = []
+    last = 0
+    for start, end, (sign, mark, _, percent) in _number_spans(text):
+        if start >= last and (sign or mark or percent):
+            words += _unsigned_words(text[last:start])
+            last = _WORD_TAIL.match(text, end).end()
+            words.append(_plain(_fold(text[start:last])))
+    return words + _unsigned_words(text[last:])
+
+
+def _unsigned_words(text: str) -> list[str]:
     """Split text into content runs like _term_words, but keep a number with . or , between digits whole.
 
     @param text (str): the question, name, or synonym.
@@ -3316,7 +3348,7 @@ def _term_parts(term: str, explicit: bool) -> tuple[list[str], bool, str]:
     @return (tuple[list[str], bool, str]): the words, the exact flag, and the folded term.
     """
     folded = _plain(term).strip()
-    runs = _word_runs(_fold(term))
+    runs = _word_runs(_fold(_unmarked(term)))
     words = [_plain(t) for t in runs if not explicit or t not in _STOPWORDS]
     return words, explicit and (len(folded) == 1 or (bool(runs) and not words)), folded
 
@@ -3335,7 +3367,8 @@ def _names_match(entity: Entity, words: list[str], exact: bool, folded: str) -> 
         return any(_plain(n).strip() == folded for n in names)
     figures = _figures(folded)
     groups = _digit_groups(folded)
-    return bool(words) and any(_covers(words, n, False, figures, groups) for n in names)
+    numbers = _numbers(folded)
+    return bool(words) and any(_covers(words, n, False, figures, groups, numbers) for n in names)
 
 
 def _term_keys(words: list[str], exact: bool, folded: str) -> list[str]:
@@ -3406,6 +3439,72 @@ def _date_words(question: str) -> set[str]:
     return {w for w, d in zip(words, dated, strict=True) if d}
 
 
+def _number_spans(text: str) -> list[tuple[int, int, tuple[str, str, str, bool]]]:
+    """Find the numbers of a text with their sign, currency mark, and percent mark.
+
+    A - or minus sign counts only right before a digit or a currency mark and not after a letter or digit. A mark is
+    folded so $ and US$ read as usd, euro as eur, pound as gbp, and percent as %.
+
+    @param text (str): the text.
+    @return (list[tuple[int, int, tuple[str, str, str, bool]]]): each number's start, end, and its sign, currency
+        mark, digits as written, and whether a percent mark follows.
+    """
+    found = []
+    for m in _NUMBER.finditer(text.translate(_DASHES).translate(_ASCII_LOWER)):
+        before, after = m[2].strip(), (m[4] or "").strip()
+        after = _MARK_FOLDS.get(after, after)
+        mark = _MARK_FOLDS.get(before, before) or ("" if after == "%" else after)
+        found.append((m.start(), m.end(), (m[1], mark, m[3], after == "%")))
+    return found
+
+
+def _numbers(text: str) -> list[tuple[str, str, str, bool]]:
+    """List the numbers of a text with their sign and marks; see _number_spans.
+
+    @param text (str): the text.
+    @return (list[tuple[str, str, str, bool]]): each number's sign, currency mark, digits, and percent flag.
+    """
+    return [number for _, _, number in _number_spans(text)]
+
+
+def _unmarked(text: str) -> str:
+    """Blank the currency codes and percent words that numbers carry, so they are not checked as words.
+
+    @param text (str): the text.
+    @return (str): the text with those words replaced by spaces.
+    """
+    for start, end, _ in reversed(_number_spans(text)):
+        text = text[:start] + re.sub("[A-Za-z]", " ", text[start:end]) + text[end:]
+    return text
+
+
+@lru_cache(maxsize=256)
+def _digits_search(digits: str) -> re.Pattern[str]:
+    """Build the search for a number's digits on piece boundaries, not inside a number with . or , between digits.
+
+    @param digits (str): the digits as written.
+    @return (re.Pattern[str]): the compiled search.
+    """
+    d = DECIMAL_CLASS
+    return re.compile(f"(?<![{d}])(?<![{d}][.,]){re.escape(digits)}(?![{d}])(?![.,][{d}])")
+
+
+def _holds_numbers(held: Sequence[tuple[str, str, str, bool]], numbers: Iterable[tuple[str, str, str, bool]]) -> bool:
+    """Tell whether a text's numbers hold every number of a term with the same sign, and its marks when it has them.
+
+    @param held (Sequence[tuple[str, str, str, bool]]): the text's numbers, from _numbers.
+    @param numbers (Iterable[tuple[str, str, str, bool]]): the term's numbers.
+    @return (bool): True when each one is held.
+    """
+    return all(
+        any(
+            s == sign and (not mark or m == mark) and (p or not percent) and _digits_search(digits).search(d)
+            for s, m, d, p in held
+        )
+        for sign, mark, digits, percent in numbers
+    )
+
+
 def _digit_groups(text: str) -> list[str]:
     """Find the digit groups joined by -, / or : in folded text, such as a date, a time, or a phone number.
 
@@ -3442,15 +3541,18 @@ def _covers(
     substring: bool = True,
     figures: frozenset[str] = frozenset(),
     groups: Sequence[str] = (),
+    numbers: Sequence[tuple[str, str, str, bool]] = (),
 ) -> bool:
     """Report whether every term token appears in a text as a token, ignoring a plain plural ending, or, when long
-    enough and substring is set, as a substring, and every number with . or , between digits appears whole.
+    enough and substring is set, as a substring, every number with . or , between digits appears whole, and every
+    number has its sign and marks there.
 
     @param words (list[str]): the term's content tokens.
     @param text (str): the name, type, or key to match.
     @param substring (bool): also accept a token found inside a longer word.
     @param figures (frozenset[str]): the term's numbers with . or , between digits.
     @param groups (Sequence[str]): the term's digit groups, each of which the text must also hold as written.
+    @param numbers (Sequence[tuple[str, str, str, bool]]): the term's numbers with their sign and marks.
     @return (bool): True when the text covers the term.
     """
     folded = _plain(text)
@@ -3458,6 +3560,7 @@ def _covers(
     return (
         figures <= _figures(folded)
         and _holds_groups(folded, groups)
+        and _holds_numbers(_numbers(folded), numbers)
         and all(stem(t) in stems or (substring and _grep_score({t}, folded)) for t in words)
     )
 
@@ -3678,6 +3781,7 @@ def answerability(
         status, certified = "entity" if found else "missing", False
         if not found and not exact:
             figures = _figures(_plain(term))
+            numbers = _numbers(_plain(term))
             declared: list[tuple[str, bool]] = []
             stems = _stems(_tokens(question) | _tokens(term))
             need = _stems(g for w in words for g in _grams(w))
@@ -3691,11 +3795,12 @@ def answerability(
                         _holds(need, said[form], form)
                         and figures <= _figures(_plain(form))
                         and _holds_groups(_plain(form), groups)
+                        and _holds_numbers(_numbers(_plain(form)), numbers)
                         if kind == "passage"
-                        else _covers(words, form, True, figures, groups)
+                        else _covers(words, form, True, figures, groups, numbers)
                         and (kind != "relation" or _says(form, phrases, heard))
                         if kind != "type" or form in type_names
-                        else _covers(words, form, False, figures, groups) and spells(form, stems, _tokens)
+                        else _covers(words, form, False, figures, groups, numbers) and spells(form, stems, _tokens)
                     )
                 ]
                 hits = [hit for form in covered for hit in named[form]]

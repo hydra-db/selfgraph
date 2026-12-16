@@ -1,6 +1,42 @@
 import { expect, it } from "vitest";
 import { checkCitations } from "../src/index.js";
 
+it("checks the sign, currency and percent mark of a number", () => {
+  const text = "The temperature was 5C. The price was €1.2M. The rate was 5. The loss was $2.1M.";
+  const evidence = [{ n: 1, kind: "passage", id: "p1", text }];
+  expect(checkCitations("The temperature was 5C, the price was €1.2M, the rate was 5 [1].", evidence).ok).toBe(true);
+  const wrong: Record<string, string[]> = {
+    "The temperature was -5C [1].": ["-5"],
+    "The price was $1.2M [1].": ["$1.2"],
+    "The rate was 5% [1].": ["5%"],
+    "The loss was -$2.1M [1].": ["-$2.1"],
+    "The loss was −$2.1M [1].": ["−$2.1"],
+    "The rate was ¥5 [1].": ["¥5"],
+  };
+  for (const [answer, missing] of Object.entries(wrong)) {
+    expect(
+      checkCitations(answer, evidence).unsupported.map((u) => u.missing),
+      answer,
+    ).toEqual([missing]);
+  }
+  for (const [answer, record, ok] of [
+    ["Growth was 5 percent [1].", "Growth was 5%.", true],
+    ["Growth was 5% [1].", "Growth was 5 percent.", true],
+    ["Sales were USD 2.1M [1].", "Sales were $2.1M.", true],
+    ["Sales were €2.1M [1].", "Sales were EUR 2.1M.", true],
+    ["Sales were 2.1 EUR [1].", "Sales were €2.1.", true],
+    ["Sales were £2.1M [1].", "Sales were GBP 2.1M.", true],
+    ["Sales were 2.1M [1].", "Sales were $2.1M.", true],
+    ["It was 5C [1].", "It was -5C.", false],
+    ["It was -5C [1].", "It was −5C.", true],
+    ["It ranged 5-7C on 2021-03-05 [1].", "It ranged 5-7C on 2021-03-05.", true],
+    ["COVID-19 cases rose [1].", "COVID-19 cases rose.", true],
+    ["The loss of $2.1M was booked [1].", "The -$2.1M was booked.", false],
+  ] as const) {
+    expect(checkCitations(answer, [{ n: 1, kind: "passage", id: "p1", text: record }]).ok, answer).toBe(ok);
+  }
+});
+
 it("keeps a number with a decimal or group separator whole", () => {
   const text =
     "Acme's revenue rose 3.5% to $1.2 billion in 2021, with 1,250 employees. Profit fell -0.4% to 12,000,000.";

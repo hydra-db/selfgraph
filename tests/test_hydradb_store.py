@@ -6,7 +6,7 @@ import pytest
 from helpers import ANN_ACME_GLOBEX, HYDRADB, WORKS_AT_SPEC, fresh_graph, make_store, run, unique_ns, works_at
 
 from selfgraph import SelfGraph, StoreError, TransientError, _serde
-from selfgraph.stores.hydradb import _sk
+from selfgraph.stores.hydradb import _edge_sort_key, _sk
 
 pytestmark = pytest.mark.skipif(not HYDRADB, reason="the write queue is HydraDB's")
 
@@ -161,13 +161,13 @@ def test_upsert_nodes_applies_extra_label():
     assert run(go()) == (["x:a", "x:b"], ["x:a", "x:b"])
 
 
-def test_match_nodes_reads_a_value_list_with_one_seek_per_value():
+def test_match_nodes_reads_a_value_list_with_one_in_list_per_chunk():
     store, ns = make_store(), unique_ns("seek")
     real, lists = store._exec, []
     names = [f"n{i}" for i in range(8)]
 
     async def recording(query, params=None):
-        lists.extend(key for key in params or {} if key.startswith("in"))
+        lists.extend(len(value) for key, value in (params or {}).items() if key.startswith("in"))
         return await real(query, params)
 
     async def go():
@@ -185,7 +185,7 @@ def test_match_nodes_reads_a_value_list_with_one_seek_per_value():
 
     ids = [f"x:{i:02d}" for i in range(16)]
     assert run(go()) == [ids, ids[5:9], ids[12:], ["x:00", "x:02", "x:08", "x:10"]]
-    assert lists == []
+    assert lists == [8, 8, 8, 3]
 
 
 def test_a_value_list_of_one_and_true_reads_the_nodes_of_each_once():
@@ -219,7 +219,7 @@ def test_clearing_a_column_finds_the_stored_rows_by_an_id_seek():
         return [(row["id"], row.get("note")) for row in found]
 
     assert run(go()) == [("x:a", None), ("x:new", None)]
-    assert probes and all(query.startswith("MATCH (n) WHERE n.id IN $iids") for query in probes)
+    assert probes and all(query.startswith("UNWIND $iids AS __n MATCH (n:Source {id: __n})") for query in probes)
 
 
 def test_entity_types_that_are_not_hydradb_labels_still_write():
@@ -686,7 +686,7 @@ def test_create_edges_scopes_unset_probe_and_handles_over_1024_relations():
     assert rev1_time is None
 
 
-def test_unanchored_match_edges_seeks_etype_and_label_against_hydradb():
+def test_unanchored_match_edges_walk_the_sort_key_against_hydradb():
     store, ns = make_store(), unique_ns("edge_seek")
 
     async def go():
@@ -769,14 +769,18 @@ def test_unanchored_match_edges_seeks_etype_and_label_against_hydradb():
     owns, owns_queries, missing, missing_queries, pref, pref_queries, trace, trace_queries, all_e, all_queries = run(
         go()
     )
+    walk = {
+        label: f"r.`{_edge_sort_key(ns, label)}` STARTS WITH ''" for label in ("Entity", "Profile", "DecisionTrace")
+    }
     assert [r["props"]["id"] for r in owns] == ["r:3"]
-    assert any("{`etype`: $seek}" in q for q in owns_queries)
-    assert missing == [] and len(missing_queries) == 1 and "{`etype`: $seek}" in missing_queries[0]
+    assert len(owns_queries) == 2 and "IS NULL" in owns_queries[0] and walk["Entity"] in owns_queries[1]
+    assert missing == [] and len(missing_queries) == 1 and walk["Entity"] in missing_queries[0]
     assert [r["props"]["id"] for r in pref] == ["r:4"]
-    assert any("{`fl`: $seek}" in q for q in pref_queries)
-    assert trace == [] and len(trace_queries) == 1 and "{`fl`: $seek}" in trace_queries[0]
+    assert len(pref_queries) == 1 and walk["Profile"] in pref_queries[0]
+    assert trace == [] and len(trace_queries) == 1 and walk["DecisionTrace"] in trace_queries[0]
     assert sorted(r["props"]["id"] for r in all_e) == ["r:1", "r:2", "r:3"]
-    assert len(all_queries) == 1 and "seek_limit" not in all_queries[0]
+    assert len(all_queries) == 1 and walk["Entity"] in all_queries[0]
+    assert not any("seek_limit" in q for q in (*owns_queries, *missing_queries, *pref_queries, *trace_queries))
 
 
 def test_drop_counts_only_the_requested_namespace_in_one_edge_read(monkeypatch):
@@ -826,8 +830,8 @@ def test_drop_batches_labels_and_preserves_foreign_nodes(monkeypatch):
     deletes = []
 
     async def record(query, params=None):
-        if "DETACH DELETE" in query and "n.id IN $ids" in query:
-            deletes.append(list(params["ids"]))
+        if "DETACH DELETE" in query and "UNWIND $rows" in query:
+            deletes.append([row["id"] for row in params["rows"]])
         if "_SgWriteLock" not in query and "RELATES" not in query:
             calls.append(query)
         return await execute(query, params)
@@ -982,3 +986,68 @@ def test_drop_namespace_survives_a_thousand_parallel_edge_versions():
     nodes, kept = run(go())
     assert nodes > 0
     assert kept == (2, 1, 0)
+
+
+def test_unfiltered_edge_pages_walk_the_sort_key_in_the_same_order_as_the_filtered_read():
+    store, ns = make_store(), unique_ns("walk")
+
+    async def go():
+        async with SelfGraph(store, namespace=ns) as g:
+            names = [f"w{i}" for i in range(30)]
+            relations = [
+                {
+                    "from_entity": f"person:{names[i % 30]}",
+                    "type": ("KNOWS", "LIKES")[i % 2],
+                    "to_entity": f"person:{names[(i * 7 + 3) % 30]}",
+                }
+                for i in range(60)
+            ]
+            await g.insert.facts({"entities": [{"type": "Person", "name": n} for n in names], "relations": relations})
+            first = (await g.relations.list(limit=10)).items
+            for relation in first[:4]:
+                await g.relations.update(relation.id, set_properties={"note": "x"})
+            cases = [
+                {},
+                {"skip": 25},
+                {"current_only": True},
+                {"type": "KNOWS"},
+                {"to_label": "Entity", "current_only": True, "skip": 5},
+                {"id_gt": first[2].id},
+                {"id_gt": first[1].id, "current_only": True, "limit": 7},
+            ]
+            out = []
+            for case in cases:
+                args = {"from_label": "Entity", "limit": 40, **case}
+                walked = await store.match_edges(ns, **args)
+                filtered = await store.match_edges(ns, equals={"ns": ns}, **args)
+                out.append((len(walked) > 0, walked == filtered))
+            await g.drop_namespace()
+        return out
+
+    assert run(go()) == [(True, True)] * 7
+
+
+def test_edges_stored_without_the_sort_key_still_list_and_export():
+    ns = unique_ns("keyless")
+    entities = [{"type": "Person", "name": n} for n in ("Ann", "Bob", "Cy")]
+    relations = [
+        {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"},
+        {"from_entity": "person:bob", "type": "KNOWS", "to_entity": "person:cy"},
+    ]
+
+    async def go():
+        async with SelfGraph(make_store(), namespace=ns) as g:
+            await g.insert.facts({"entities": entities, "relations": relations})
+            await g.store._run(
+                f"MATCH ()-[r:RELATES]->() WHERE NOT r.ns <> $ns REMOVE r.`{_edge_sort_key(ns, 'Entity')}`", {"ns": ns}
+            )
+        store = make_store()
+        async with SelfGraph(store, namespace=ns) as g:
+            listed = len((await g.relations.list()).items)
+            exported = sum(1 for row in await g.export_snapshot() if row.kind == "edge")
+            walked = await store.match_edges(ns, from_label="Entity")
+            same = walked == await store.match_edges(ns, from_label="Entity", equals={"ns": ns})
+            await g.drop_namespace()
+        return listed, exported, len(walked), same
+
+    assert run(go()) == (2, 2, 2, True)

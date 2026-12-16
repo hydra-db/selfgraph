@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import pathlib
 import random
@@ -157,13 +158,14 @@ def _nodes_from(indexed: frozenset[str], equals: dict | None, any_of: dict | Non
     return "nodes n INDEXED BY nodes_label"
 
 
-def _while_locked(call: Callable[[], Any]) -> Any:
+def _while_locked(call: Callable[[], Any], timeout_ms: int = _BUSY_MS) -> Any:
     """Run a call, retrying it after a short random pause while the file is locked, until the busy timeout runs out.
 
     @param call (Callable[[], Any]): the work, which may raise a locked error at once instead of waiting.
+    @param timeout_ms (int): how long to keep retrying, in milliseconds.
     @return (Any): its result.
     """
-    deadline = time.monotonic() + _BUSY_MS / 1000
+    deadline = time.monotonic() + timeout_ms / 1000
     while True:
         try:
             return call()
@@ -174,18 +176,39 @@ def _while_locked(call: Callable[[], Any]) -> Any:
         time.sleep(random.uniform(0.001, 0.02))
 
 
-def _connect(path: str, read_only: bool = False) -> sqlite3.Connection:
+def _seconds_text(seconds: float) -> str:
+    """Render a seconds value for error messages: Python's float text without a trailing .0.
+
+    @param seconds (float): the value in seconds.
+    @return (str): its text.
+    """
+    text = repr(seconds)
+    return text[:-2] if text.endswith(".0") else text
+
+
+def _busy_ms(busy_timeout: float) -> int:
+    """Convert the busy_timeout setting in seconds to the milliseconds SQLite takes.
+
+    @param busy_timeout (float): seconds a writer waits for the file lock; 0 waits not at all.
+    @return (int): the timeout in milliseconds.
+    """
+    return 2_147_483_647 if busy_timeout > 2_147_483.647 else int(round(busy_timeout * 1000))
+
+
+def _connect(path: str, read_only: bool = False, busy_ms: int = 5000) -> sqlite3.Connection:
     """Open the store's one connection, on the worker thread that runs all its statements.
 
     @param path (str): the database file, or ":memory:".
     @param read_only (bool): open an existing file read-only, so SQLite refuses every write.
-    @return (sqlite3.Connection): the connection, in WAL mode for a file opened to write.
+    @param busy_ms (int): how long a writer waits for the file lock, in milliseconds.
+    @return (sqlite3.Connection): the connection, in WAL mode with synchronous NORMAL for a file opened to write.
     """
     target = pathlib.Path(path).as_uri() + "?mode=ro" if read_only else path
     conn = sqlite3.connect(target, isolation_level=None, check_same_thread=False, uri=read_only)
-    conn.execute(f"PRAGMA busy_timeout = {_BUSY_MS}")
+    conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
     if path != ":memory:" and not read_only:
-        _while_locked(lambda: conn.execute("PRAGMA journal_mode = WAL"))
+        _while_locked(lambda: conn.execute("PRAGMA journal_mode = WAL"), busy_ms)
+        conn.execute("PRAGMA synchronous = NORMAL")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -211,13 +234,37 @@ class SQLiteStore(AutoCommitStore):
     _worker: ThreadPoolExecutor | None = None
     _conn: Any = None
 
-    def __init__(self, path: str = "selfgraph.sqlite", *, read_only: bool = False) -> None:
+    def __init__(self, path: str = "selfgraph.sqlite", *, read_only: bool = False, busy_timeout: float = 5.0) -> None:
         """Open a SQLite store on a file path, or ":memory:" for a database that lives only in this store.
 
         @param path (str): the database file, created with its folder when missing unless read_only is set.
         @param read_only (bool): open an existing file read-only, so every write raises read_only_store.
+        @param busy_timeout (float): seconds a statement waits for another writer's lock before write_conflict;
+            0 waits not at all.
         @return (None): nothing.
         """
+        given = busy_timeout
+        if isinstance(busy_timeout, bool) or not isinstance(busy_timeout, int | float):
+            raise StoreError(
+                f"busy_timeout must be a non-negative number of seconds, got {given!r}",
+                code="invalid_setting",
+                field="busy_timeout",
+            )
+        try:
+            busy_timeout = float(busy_timeout)
+        except OverflowError:
+            raise StoreError(
+                f"busy_timeout must be a non-negative number of seconds, got {given!r}",
+                code="invalid_setting",
+                field="busy_timeout",
+            ) from None
+        if not math.isfinite(busy_timeout) or busy_timeout < 0:
+            raise StoreError(
+                f"busy_timeout must be a non-negative number of seconds, got {given!r}",
+                code="invalid_setting",
+                field="busy_timeout",
+            )
+        self.busy_timeout = busy_timeout
         if split_scheme(path)[0]:
             raise StoreError(
                 f"SQLiteStore takes a local path, not the server URI {mask_uri(path)!r}; pass a file path for SQLite",
@@ -245,7 +292,9 @@ class SQLiteStore(AutoCommitStore):
                 if self._conn is None:
                     if self.path != ":memory:" and not self._read_only:
                         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-                    self._conn = worker.submit(_connect, self.path, self._read_only).result()
+                    self._conn = worker.submit(
+                        _connect, self.path, self._read_only, _busy_ms(self.busy_timeout)
+                    ).result()
             except (OSError, sqlite3.Error) as exc:
                 worker.shutdown(wait=False)
                 raise StoreError(f"could not open SQLite database {self.path!r}", code="store_unreachable") from exc
@@ -308,7 +357,9 @@ class SQLiteStore(AutoCommitStore):
         except sqlite3.Error as exc:
             if "database is locked" in str(exc):
                 raise TransientError(
-                    f"SQLite database {self.path!r} is locked by another writer", code="write_conflict"
+                    f"SQLite database {self.path!r} is locked by another writer; wait longer with busy_timeout "
+                    f"(currently {_seconds_text(self.busy_timeout)} seconds)",
+                    code="write_conflict",
                 ) from None
             if _READONLY in str(exc):
                 raise StoreError(
@@ -437,9 +488,9 @@ class SQLiteStore(AutoCommitStore):
         """Set up the schema, rechecking it between lock attempts so processes opening a new file at once pass."""
         self._execute("PRAGMA busy_timeout = 0")
         try:
-            names = _while_locked(self._ensure_schema)
+            names = _while_locked(self._ensure_schema, _busy_ms(self.busy_timeout))
         finally:
-            self._execute(f"PRAGMA busy_timeout = {_BUSY_MS}")
+            self._execute(f"PRAGMA busy_timeout = {_busy_ms(self.busy_timeout)}")
         self._indexed = frozenset(key for key in _INDEXED if f"nodes_{key}" in names)
         self._keyed = "nodes_drop_keys" in names
         self._termed = names >= _TERM_NAMES
@@ -595,26 +646,87 @@ class SQLiteStore(AutoCommitStore):
             require_keys(props)
         await self._off(self._write_edges, ns, from_label, to_label, rows)
 
+    def _existing_nodes(self, ns: str, label: str, ids: list[str]) -> set[str]:
+        """Return which of the given ids exist as nodes with this label, in batches of one query each.
+
+        @param ns (str): namespace.
+        @param label (str): node label.
+        @param ids (list[str]): candidate node ids.
+        @return (set[str]): the ids that exist.
+        """
+        found: set[str] = set()
+        unique = list(dict.fromkeys(ids))
+        for i in range(0, len(unique), _BATCH):
+            batch = unique[i : i + _BATCH]
+            found.update(
+                r["id"]
+                for r in self._fetch(
+                    f"SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN ({_marks(batch)})",
+                    [ns, label, *batch],
+                )
+            )
+        return found
+
     def _write_edges(self, ns: str, from_label: str, to_label: str, rows: list[tuple[str, str, str, dict]]) -> None:
         with self._atomic():
+            from_ok = self._existing_nodes(ns, from_label, [from_id for _, from_id, _, _ in rows])
+            to_ok = self._existing_nodes(ns, to_label, [to_id for _, _, to_id, _ in rows])
+
+            def version_key(sid: Any, rev: Any, from_id: str, to_id: str) -> tuple[Any, Any, str, str]:
+                """Key one edge version as the edges table stores it, so a text revision matches its integer row."""
+                if isinstance(rev, str) and rev.lstrip("-").isdigit():
+                    rev = int(rev)
+                return (sid, rev, from_id, to_id)
+
+            versioned = {
+                version_key(props.get("id"), props.get("revision"), from_id, to_id)
+                for _, from_id, to_id, props in rows
+                if props.get("id") is not None
+                and props.get("revision") is not None
+                and from_id in from_ok
+                and to_id in to_ok
+            }
+            held: set[tuple[Any, Any, str, str]] = set()
+            pairs = list(versioned)
+            for i in range(0, len(pairs), 200):
+                batch = pairs[i : i + 200]
+                marks = ", ".join("(?, ?, ?, ?)" for _ in batch)
+                held.update(
+                    (r["sid"], r["revision"], r["from_id"], r["to_id"])
+                    for r in self._fetch(
+                        "SELECT sid, revision, from_id, to_id FROM edges "
+                        f"WHERE ns = ? AND (sid, revision, from_id, to_id) IN (VALUES {marks})",
+                        [ns, *(value for pair in batch for value in pair)],
+                    )
+                )
+            updates: list[tuple] = []
+            inserts: list[tuple] = []
+            seen: set[tuple[Any, Any, str, str]] = set()
             for type, from_id, to_id, props in rows:
-                if not self._has(ns, from_label, from_id) or not self._has(ns, to_label, to_id):
+                if from_id not in from_ok or to_id not in to_ok:
                     continue
-                sid, rev, isc, doc = props.get("id"), props.get("revision"), _flag(props.get("is_current")), _jv(props)
-                if (
-                    sid is not None
-                    and rev is not None
-                    and self._execute(
-                        "UPDATE edges SET etype = ?, is_current = ?, doc = ? "
-                        "WHERE ns = ? AND sid = ? AND revision = ? AND from_id = ? AND to_id = ?",
-                        (type, isc, doc, ns, sid, rev, from_id, to_id),
-                    ).rowcount
-                ):
-                    continue
-                self._execute(
+                sid, rev = props.get("id"), props.get("revision")
+                isc, doc = _flag(props.get("is_current")), _jv(props)
+                key = version_key(sid, rev, from_id, to_id)
+                if sid is not None and rev is not None and (key in held or key in seen):
+                    updates.append((type, isc, doc, ns, sid, rev, from_id, to_id))
+                else:
+                    inserts.append((ns, sid, type, from_id, to_id, isc, rev, doc))
+                    if sid is not None and rev is not None:
+                        seen.add(key)
+            if inserts:
+                self._sqlite(
+                    self._conn.executemany,
                     "INSERT INTO edges(ns, sid, etype, from_id, to_id, is_current, revision, doc) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (ns, sid, type, from_id, to_id, isc, rev, doc),
+                    inserts,
+                )
+            if updates:
+                self._sqlite(
+                    self._conn.executemany,
+                    "UPDATE edges SET etype = ?, is_current = ?, doc = ? "
+                    "WHERE ns = ? AND sid = ? AND revision = ? AND from_id = ? AND to_id = ?",
+                    updates,
                 )
 
     async def remove_node_label(self, ns: str, label: str, id: str, drop_label: str) -> None:

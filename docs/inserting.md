@@ -549,7 +549,11 @@ pass. `result.warnings` says which ran (`ner_extraction` or `basic_extraction`).
   letter, then the numbers after it, so `Apollo 13` and `Apollo 17`, and `C++`,
   `C#`, and `C`, stay separate entities. It finds no names in scripts without
   capital letters (Chinese, Japanese, Arabic, Hindi, and others) and adds a
-  `caseless_script` warning when the text holds one.
+  `caseless_script` warning when the text holds one. A capitalised opener such
+  as `However`, `Today`, `In`, or `Then` is dropped from the start of a run, so
+  `Yesterday Evan Hall` stores `Evan Hall`, and a weekday, a month, or a
+  pronoun on its own is not a name (`June Carter` still is). Any other
+  capitalised word that starts a sentence is still stored as a name.
 
 Both can link the wrong pair. Use an LLM when the graph matters, or extract the
 facts yourself and pass them with the text, as [facts with their text](#facts-with-their-text)

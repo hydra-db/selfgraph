@@ -1,4 +1,5 @@
 const validatePrDescription = require("./pr-description.cjs");
+const { breakingChanges } = validatePrDescription;
 
 const OVERRIDE = "gate-override";
 const GATE_START = new Date("2026-10-08T11:57:53Z");
@@ -95,6 +96,15 @@ module.exports = async ({ github, context, core }) => {
   }
   if (!isMaintainer) {
     problems.push(...validatePrDescription(body));
+  }
+  const breaking = breakingChanges(body);
+  if (breaking && !/^none\.?$/i.test(breaking)) {
+    const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
+    if (!files.some((file) => file.filename === "CHANGELOG.md")) {
+      problems.push(
+        "This PR lists breaking changes. Describe them in CHANGELOG.md under Unreleased, in the Changed or Removed section.",
+      );
+    }
   }
   if (!/##\s*AI assistance/i.test(body)) {
     problems.push(

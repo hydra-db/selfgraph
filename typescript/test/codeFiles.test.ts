@@ -1,4 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { expect, it, vi } from "vitest";
 import { codeStamps } from "../src/cli.js";
@@ -133,6 +142,30 @@ it("sees ignore rule edits above the root when polling for watch", async () => {
     vi.unstubAllEnvs();
   }
 });
+
+it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+  "reports a .git link into an unreadable folder instead of throwing",
+  async () => {
+    const dir = fresh();
+    const [root, sub] = await repo(dir);
+    mkdirSync(join(dir, "shut"));
+    renameSync(join(root, ".git"), join(dir, "shut", "git"));
+    symlinkSync(join(dir, "shut", "git"), join(root, ".git"));
+    chmodSync(join(dir, "shut"), 0);
+    let out: Walk;
+    try {
+      out = await scan(sub, {});
+    } finally {
+      chmodSync(join(dir, "shut"), 0o755);
+      vi.unstubAllEnvs();
+    }
+    expect(out.files.map((f) => f.path)).toEqual(["keep.py", "local_only.py", "main.py"]);
+    const unread = ["the .git file", "the .git/commondir file", "the .git/config file", ".git/info/exclude"];
+    expect(out.notices.map((n) => [n.path, n.code, n.message])).toEqual(
+      unread.map((name) => ["", "unreadable_ignore_file", `${name} cannot be read; its rules are not applied`]),
+    );
+  },
+);
 
 it("keeps a readable exclude file when the other cannot be read", async () => {
   const dir = fresh();

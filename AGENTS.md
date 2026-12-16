@@ -11,7 +11,7 @@ invariants below.
 ## Setup and commands
 
 - Python 3.10+. The core depends on `pydantic` and the `neo4j` Bolt driver.
-- Install for development: `pip install -e ".[dev]"`. Add `[llm]` to run extraction, `[tokenizer]` for token-aware chunking and budgets. BM25 seeding is built in, no extra needed.
+- Install for development: `make dev` (both SDKs), or `pip install -e ".[dev,kuzu]"` for Python alone. `make test` runs both suites on SQLite, `make test-store STORE=<name>` on one store, and `make ci` what CI runs. Add `[llm]` to run extraction, `[tokenizer]` for token-aware chunking and budgets. BM25 seeding is built in, no extra needed.
 - Build the package: `python -m build`.
 - `typescript/` is a pure TypeScript port that derives the same ids, stores the same encoding, and versions, validates, and retrieves the same way (it has no spaCy path and no sync client). When you change ids, encoding, validation, retrieval, tiers, schema fields, or term matching in Python, port the change there and run `npm test` in `typescript/` with `SELFGRAPH_PY` set to a Python that has this checkout installed; the conformance test compares both sides byte for byte.
 - Wire formats match across the two SDKs: result and schema keys, CLI flags, `SELFGRAPH_*` variables, MCP tool names and arguments, warning codes, error codes and text, and LLM prompts. The conformance pair (`typescript/test/conformance/py_side.py` and `ts_side.ts`) covers the deterministic paths, including `from_tables`, schema term forms, `check_answerable`, synonym seeding, and `graph.tiers`. Extend both sides when you add a deterministic behaviour. LLM tiers are covered by mirrored tests with a fake client, not by conformance.
@@ -108,7 +108,8 @@ registry from the tag. A `vX.Y.Z` tag publishes the Python package to PyPI; bump
 `__version__` in `src/selfgraph/__init__.py` first. A `ts-vX.Y.Z` tag publishes
 `typescript/` to npm; bump `version` in `typescript/package.json` and
 `typescript/package-lock.json` first. Both jobs fail when the tag and the version
-differ. Never publish by hand.
+differ. Before tagging, move the Unreleased entries in `CHANGELOG.md` under the
+new version. Never publish by hand.
 
 ## Do not
 

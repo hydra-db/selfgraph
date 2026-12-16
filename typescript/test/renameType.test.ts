@@ -219,6 +219,36 @@ await forEachStore("maintenance.renameType", (spec) => {
     const strict = open({ schema: { entities: [{ name: "Person" }] }, schema_mode: "strict" });
     await expect(strict.maintenance.renameType("person", "Human")).rejects.toMatchObject({ code: "schema_violation" });
   });
+
+  it.each(["retype", "renameType"])(
+    "lets sources.retire reach the preferences and decisions a type change moved (%s)",
+    async (how) => {
+      const g = open();
+      const preference = { subject_entity: "organization:acme", key: "editor", value_entity: "tool:vim" };
+      await g.insert.facts(
+        {
+          entities: [
+            { type: "Organization", name: "Acme" },
+            { type: "Tool", name: "Vim" },
+          ],
+          relations: [{ from_entity: "organization:acme", type: "USES", to_entity: "tool:vim" }],
+          preferences: [preference],
+          decisions: [{ title: "Pick editor", actor_entity: "organization:acme", outcome_entity: "tool:vim" }],
+        },
+        { source_id: "s1" },
+      );
+      await g.insert.facts({ preferences: [{ ...preference, stance: "disinterest" }] }, { source_id: "s2" });
+      if (how === "retype") await g.entities.retype("organization:acme", "Company");
+      else await g.maintenance.renameType("Organization", "Company", { dry_run: false });
+      await g.sources.retire("s2");
+      expect((await g.preferences.list({ stance: "preference" })).items.map((p) => p.id)).toEqual([
+        preferenceId("company:acme", "preference", "editor", "tool:vim"),
+      ]);
+      await g.sources.retire("s1");
+      expect((await g.preferences.list({ stance: "preference" })).items).toEqual([]);
+      expect((await g.decisions.list()).items[0]!.status).toBe("reversed");
+    },
+  );
 });
 
 it("renames a type on the CLI", async () => {

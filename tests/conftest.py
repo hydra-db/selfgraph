@@ -13,3 +13,16 @@ def close_stores():
     yield
     while OPEN_STORES:
         run(OPEN_STORES.pop().close())
+
+
+@pytest.fixture(autouse=True)
+def throwaway_home(tmp_path_factory, monkeypatch):
+    """Point HOME and USERPROFILE at an empty folder, so no test touches the real home on any OS.
+
+    @param tmp_path_factory (TempPathFactory): pytest's temporary directory factory.
+    @param monkeypatch (MonkeyPatch): pytest's monkeypatch.
+    @return (None): nothing.
+    """
+    home = str(tmp_path_factory.mktemp("home"))
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)

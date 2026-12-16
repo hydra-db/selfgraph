@@ -30,6 +30,22 @@ def test_globs_span_directories_only_with_double_star():
     assert _glob("notes/?.txt").fullmatch("notes/a.txt") and not _glob("notes/?.txt").fullmatch("notes/ab.txt")
 
 
+def test_a_leading_dot_slash_and_backslashes_name_the_same_files_as_plain_slashes(capsys, tmp_path):
+    (tmp_path / "docs" / "deep").mkdir(parents=True)
+    (tmp_path / "docs" / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    (tmp_path / "docs" / "deep" / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
+    (tmp_path / "other.md").write_text("Dan met Erin.", encoding="utf-8")
+    plain = _glob("docs/*.md")
+    assert not _glob("docs\\*.md").fullmatch("docs\\a.md")
+    assert [bool(g.fullmatch("docs/a.md")) for g in (plain, _glob("./docs/*.md"), _glob("././docs/*.md"))] == [True] * 3
+    assert [bool(_glob(p).fullmatch("docs/deep/b.md")) for p in ("docs/**/*.md", ".\\docs\\**\\*.md")] == [True] * 2
+    assert not _glob("./docs/*.md").fullmatch("./docs/a.md")
+    for pattern in ("./docs/*.md", "docs\\*.md", ".\\docs\\*.md"):
+        g = fresh_graph("sync-glob-prefix", extraction="regex")
+        out = cli(g, ["sync", str(tmp_path), "--glob", pattern], capsys)
+        assert [s["source_id"] for s in out["sources"]] == ["vault/docs/a.md"], pattern
+
+
 def test_cli_sync_reads_text_files_and_skips_what_is_not_utf8(capsys, caplog, tmp_path):
     (tmp_path / "notes").mkdir()
     (tmp_path / ".hidden").mkdir()

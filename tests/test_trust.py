@@ -1266,6 +1266,35 @@ def test_check_answerable_keeps_a_number_with_a_decimal_or_group_separator_whole
     assert run(named.check_answerable("x", terms=["Windows 1.3"])).missing == ["Windows 1.3"]
 
 
+def test_check_answerable_checks_the_sign_currency_and_percent_mark_of_a_number():
+    g = fresh_graph("trust")
+    run(
+        g.insert.text(
+            "Acme revenue was 1.2 million in 2021 at a rate of 5.",
+            source_id="d1",
+            facts={"entities": [{"name": "Acme", "type": "Company"}]},
+        )
+    )
+    for term, missing in (
+        ("1.2 million", []),
+        ("-1.2 million", ["-1.2 million"]),
+        ("$1.2 million", ["$1.2 million"]),
+        ("5%", ["5%"]),
+    ):
+        assert run(g.check_answerable("What was Acme's revenue?", terms=["Acme", term])).missing == missing, term
+    marked = fresh_graph("trust")
+    none = {"entities": [], "relations": []}
+    run(marked.insert.text("The low was -5C and revenue was $1.2 million at 5% growth.", source_id="m", facts=none))
+    for question, missing in (
+        ("Was the low -5C?", []),
+        ("Was revenue $1.2 million?", []),
+        ("Was revenue €1.2 million?", ["€1.2"]),
+        ("Was growth 5 percent?", []),
+        ("Was the low -$5?", ["-$5"]),
+    ):
+        assert run(marked.check_answerable(question)).missing == missing, question
+
+
 def test_check_answerable_keeps_a_number_whole_in_a_question_without_terms():
     g = fresh_graph("trust")
     none = {"entities": [], "relations": []}
@@ -1274,8 +1303,8 @@ def test_check_answerable_keeps_a_number_whole_in_a_question_without_terms():
         ("Did Acme have 1,250 employees?", None),
         ("Acme revenue rose 3.5%?", None),
         ("Did Acme have 250,1 employees?", "250,1"),
-        ("Acme revenue rose 5.3%?", "5.3"),
-        ("Was Acme revenue $2.1 billion?", "2.1"),
+        ("Acme revenue rose 5.3%?", "5.3%"),
+        ("Was Acme revenue $2.1 billion?", "$2.1"),
     ):
         result = run(g.check_answerable(question))
         if number is None:

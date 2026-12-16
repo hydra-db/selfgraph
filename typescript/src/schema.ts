@@ -552,6 +552,25 @@ export function canonicalEntityType(etype: string, schema: ParsedSchema | null):
 }
 
 /**
+ * Every type a stored entity can carry and still match a type filter: the type, and its schema type's names.
+ *
+ * A stored type matches when it names the same schema type, through its name or an alias in any letter case, or when
+ * no schema type claims it and it equals the filter ignoring case.
+ *
+ * @param etype (string): the cleaned entity type.
+ * @param schema (ParsedSchema | null): the active schema.
+ * @return (string[]): the type, then each schema type name and alias that canonicalizes alike.
+ */
+export function entityTypeSpellings(etype: string, schema: ParsedSchema | null): string[] {
+  if (schema === null) return [etype];
+  const key = casefold(canonicalEntityType(etype, schema));
+  return [
+    etype,
+    ...[...entityIndex(schema)].filter(([, entity]) => casefold(entity.name) === key).map(([name]) => name),
+  ];
+}
+
+/**
  * Rewrite an explicit entity id whose prefix is another name or alias of its own schema type to the canonical id. For an entity typed Company or org, where org is an alias of Company, the id org:acme becomes company:acme. A prefix that names a different type is left as is, so the id check rejects it.
  *
  * @param eid (T): the explicit entity id as given.

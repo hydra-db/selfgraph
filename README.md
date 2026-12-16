@@ -226,7 +226,7 @@ await graph.retrieve("which employers")  # seeds Company entities through the sy
 
 ## Backends
 
-HydraDB requires version 0.5.0 or later. See [Run HydraDB locally](docs/quickstart.md#run-hydradb-locally).
+HydraDB requires version 0.6.0 or later. See [Run HydraDB locally](docs/quickstart.md#run-hydradb-locally).
 
 ```python
 from selfgraph import CypherStore, FalkorDBStore, HydraDBStore, KuzuStore, Neo4jStore, SQLiteStore

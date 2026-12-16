@@ -423,6 +423,28 @@ def test_regex_extraction_keeps_names_that_differ_by_a_number_or_symbol_apart():
         assert [e.id for e in run(g.insert.text(text)).entities] == ids, text
 
 
+_OPENER_CASES = [
+    ("However, Bob Stone left Globex.", ["Bob Stone", "Globex"]),
+    ("In March, Alice Brown joined Acme.", ["Alice Brown", "Acme"]),
+    ("After lunch, Dan Lee called Initech.", ["Dan Lee", "Initech"]),
+    ("Yesterday Evan Hall visited Berlin.", ["Evan Hall", "Berlin"]),
+    ("When Ivy Patel arrived, Jon Sato left.", ["Ivy Patel", "Jon Sato"]),
+    ("Today, Grace Chen works at Hooli.", ["Grace Chen", "Hooli"]),
+    ("Monday: Kim Novak met Leo Silva.", ["Kim Novak", "Leo Silva"]),
+    ("Then June Carter joined NOW. In 2008 Obama won.", ["June Carter", "NOW", "Obama"]),
+]
+
+
+def test_regex_extraction_drops_sentence_openers_and_keeps_the_name_after_them():
+    g = fresh_graph("openers", extraction="regex")
+    for text, names in _OPENER_CASES:
+        res = run(g.insert.text(text))
+        assert [e.name for e in res.entities] == names, text
+    assert [r.from_entity for r in run(g.insert.text("Then Grace Chen used Postgres.")).relations] == [
+        "thing:grace-chen"
+    ]
+
+
 @pytest.mark.parametrize(
     ("text", "names"),
     [

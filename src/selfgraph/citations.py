@@ -21,6 +21,10 @@ from .retrieval import (
     _figure_runs,
     _fold,
     _group_search,
+    _holds_numbers,
+    _number_spans,
+    _numbers,
+    _unmarked,
 )
 from .terms import stem
 
@@ -318,20 +322,23 @@ def _is_common(word: str, first: bool) -> bool:
     return word == word.lower() or (first and word[1:] == word[1:].lower() and folded not in _NAMES)
 
 
-def _terms(sentence: str) -> list[str]:
+def _terms(sentence: str) -> tuple[list[str], list[tuple[str, tuple[str, str, str, bool]]]]:
     """The words of a sentence a citation must support: every word that is not a common word, and every number.
 
+    A currency code or percent word that a number carries is checked with the number, not as a word.
+
     @param sentence (str): the sentence, markers included.
-    @return (list[str]): the distinct terms as written, in order, then each digit group such as a date or a time.
+    @return (tuple[list[str], list[tuple[str, tuple[str, str, str, bool]]]]): the distinct terms as written, in
+        order, then each digit group such as a date or a time; and each number as written with its sign and marks.
     """
     found: dict[str, None] = {}
     text = normalize_text(_MARKERS.sub(" ", sentence))
-    for i, word in enumerate(_figure_runs(_ELISION.sub("", _ENDING.sub("", _SPLIT.sub(" ", text))))):
+    for i, word in enumerate(_figure_runs(_ELISION.sub("", _ENDING.sub("", _SPLIT.sub(" ", _unmarked(text)))))):
         if _DIGIT.search(word) or not _is_common(word, i == 0):
             found.setdefault(word, None)
     for group in _digit_groups(text):
         found.setdefault(group, None)
-    return list(found)
+    return list(found), [(text[start:end], number) for start, end, number in _number_spans(text)]
 
 
 def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
@@ -370,20 +377,38 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
                 texts[n][0],
                 {stem(word) for word in _figure_runs(_CLITIC.sub("", _ELISION.sub("", _fold(texts[n][1]))))},
                 _fold(texts[n][1]).translate(_DASHES),
+                _numbers(_fold(texts[n][1])),
             )
             for n in cited
             if n in texts
         ]
-        terms = [(term, stem(_fold(term))) for term in _terms(sentence)]
+        words, numbers = _terms(sentence)
+        terms: list[tuple[str, str | tuple[str, str, str, bool]]] = [
+            *((term, stem(_fold(term))) for term in words),
+            *numbers,
+        ]
 
-        def has(record: tuple[bool, set[str], str], term: str, key: str) -> bool:
+        def has(record: tuple[bool, set[str], str, list], term: str, key: str | tuple[str, str, str, bool]) -> bool:
+            """Tell whether a cited record holds a term.
+
+            @param record (tuple[bool, set[str], str, list]): the record's entity flag, stems, folded text, and numbers.
+            @param term (str): the term as written.
+            @param key (str | tuple[str, str, str, bool]): the term's stem, or its number with sign and marks.
+            @return (bool): True when the record holds it.
+            """
+            if isinstance(key, tuple):
+                return _holds_numbers(record[3], [key])
             return bool(_group_search(term).search(record[2])) if _digit_groups(term) == [term] else key in record[1]
 
         if all(record[0] for record in records):
             best = max(records, key=lambda r: sum(has(r, term, key) for term, key in terms))
-            missing = [term for term, key in terms if not has(best, term, key)]
+            lacking = [(term, key) for term, key in terms if not has(best, term, key)]
         else:
-            missing = [term for term, key in terms if not any(has(r, term, key) for r in records)]
+            lacking = [(term, key) for term, key in terms if not any(has(r, term, key) for r in records)]
+        words_missing = [term for term, key in lacking if isinstance(key, str)]
+        missing = list(
+            dict.fromkeys(term for term, key in lacking if isinstance(key, str) or key[2] not in words_missing)
+        )
         if missing:
             unsupported.append(UnsupportedSentence(sentence=sentence, cited=cited, missing=missing))
     return CitationReport(

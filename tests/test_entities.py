@@ -18,7 +18,7 @@ from helpers import (
 
 from selfgraph import ConflictError, NotFoundError, StoreError, SyncSelfGraph, ValidationError, _ops, entity_id
 from selfgraph._serde import L_MERGE
-from selfgraph.resources._common import encode_cursor
+from selfgraph.resources._common import DEFAULT_PAGE_LIMIT, encode_cursor
 
 
 def test_create_get_update_delete():
@@ -278,6 +278,54 @@ def test_a_filtered_list_pages_by_keyset_not_offset(monkeypatch):
     monkeypatch.setattr(g.store, "match_nodes", counting)
     assert [e.id for e in run(g.entities.list(type="Rare")).items] == ["rare:rare-0", "rare:rare-1", "rare:rare-2"]
     assert skips == []
+
+
+def _page_ids(graph, type):
+    seen, cursor = [], None
+    while True:
+        page = run(graph.entities.list(type=type, cursor=cursor, limit=1))
+        seen += [e.id for e in page.items]
+        if page.next_cursor is None:
+            return seen
+        cursor = page.next_cursor
+
+
+def test_a_type_filter_reads_only_the_entities_near_its_type(monkeypatch):
+    g = fresh_graph("entseek")
+    spelled = (
+        ("Org", "A"),
+        ("Org Team", "B"),
+        ("Org", "C"),
+        ("Straße", "Ann"),
+        ("STRASSE", "Bob"),
+        ("Strasse X", "Cy"),
+    )
+    facts = {
+        "entities": [{"type": "Company", "name": f"C {i}"} for i in range(1200)]
+        + [{"type": t, "name": n} for t, n in spelled],
+        "relations": [{"from_entity": "company:c-0", "type": "OWNS", "to_entity": "company:zz-ghost"}],
+    }
+    run(g.insert.facts(facts, placeholders=True))
+    read, calls = [], []
+    real = g.store.match_nodes
+
+    async def counting(ns, label, **kwargs):
+        rows = await real(ns, label, **kwargs)
+        read.extend(rows)
+        calls.append(label)
+        return rows
+
+    monkeypatch.setattr(g.store, "match_nodes", counting)
+    first = run(anext(aiter(g.entities.iterate(type="org"))))
+    assert first.id == "org:a"
+    assert len(read) <= DEFAULT_PAGE_LIMIT + 1
+    calls.clear()
+    page = run(g.entities.list(type="company", placeholder=True, limit=2))
+    assert [e.id for e in page.items] == ["company:zz-ghost"]
+    assert len(calls) <= 20
+    assert _page_ids(g, "strasse") == ["strasse:bob", "straße:ann"]
+    s = new_graph(namespace=g.namespace, schema={"entities": [{"name": "Org", "aliases": ["Org Team"]}]})
+    assert _page_ids(s, "org") == ["org-team:b", "org:a", "org:c"]
 
 
 def test_an_explicit_id_must_carry_the_entity_type():

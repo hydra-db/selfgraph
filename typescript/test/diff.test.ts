@@ -680,12 +680,12 @@ it("orders document-backed edge pages by id and revision", async () => {
     capture.mockResolvedValue({ columns: [], rows: [], counters: {}, warnings: [] });
     try {
       await store.matchEdges("test", { from_label: "Entity", skip: 500, limit: 500 });
-      const query = capture.mock.calls[0]![0];
+      const query = capture.mock.calls.at(-1)![0];
       if (store instanceof KuzuStore) {
         expect(query).toContain("ORDER BY r.sid, r.revision, a.id, b.id, r.etype SKIP 500 LIMIT 500");
       } else {
-        expect(query).toContain("r.revision AS __rev");
-        expect(query).toContain("ORDER BY __ob, __rev, fa, tb, et SKIP $skip LIMIT $limit");
+        expect(query).toContain("ORDER BY r.`k_RELATES_Entity_");
+        expect(query).toContain("SKIP $skip LIMIT $limit");
       }
     } finally {
       capture.mockRestore();

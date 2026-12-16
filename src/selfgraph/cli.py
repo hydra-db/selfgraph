@@ -40,7 +40,7 @@ from ._install import (
 )
 from .citations import check_citations
 from .code._changes import git_diff
-from .code._files import SKIPPED_RULES, ignore_rules, outer_rules
+from .code._files import SKIPPED_RULES, ignore_rules, is_directory, outer_rules
 from .code._ignore import ignored, parse_rules
 from .code._remote import _inside, remote_name
 from .errors import (
@@ -1001,7 +1001,7 @@ def _code_stamps(roots: list[str], patterns: list[str]) -> dict[str, tuple[int, 
             local = [*rules, *ignore_rules(directory, (at + rel).rstrip("/"), [entry.name for entry in entries])[0]]
             for entry in entries:
                 child = f"{rel}/{entry.name}" if rel else entry.name
-                if entry.is_dir(follow_symlinks=False):
+                if is_directory(entry):
                     if not entry.name.startswith(".") and not ignored([*local, *extra], at + child, True):
                         pending.append((entry.path, child, local, at, extra))
                 elif entry.is_file(follow_symlinks=False):
@@ -1320,6 +1320,13 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ),
         ("--quiet", {"action": "store_true", "help": "print only ids, or nothing, on success; keep errors"}),
         ("--verbose", {"action": "count", "help": "add warnings, tiers, and timings to text; -vv adds debug logs"}),
+        (
+            "--sqlite-busy-timeout",
+            {
+                "help": "seconds a SQLite statement waits for another writer's lock before write_conflict "
+                "(default 5; 0 waits not at all)"
+            },
+        ),
     ]
     for flag, options in flags:
         names = (_SHORT_FLAGS[flag], flag) if flag in _SHORT_FLAGS else (flag,)

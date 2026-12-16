@@ -33,13 +33,14 @@ import {
   type ParsedDocument,
   type ParsedExtraction,
   parseOrThrow,
+  type Relation,
   type SourceDiff,
   type Status,
   type SyncedSource,
   type SyncResult,
 } from "./models.js";
 import * as ops from "./ops.js";
-import type { Extractor, LLMClient, Props } from "./protocols.js";
+import type { Extractor, GraphPrimitives, LLMClient, Props } from "./protocols.js";
 import { linkVersion, recordSource, versionFields } from "./provenance.js";
 import { type Redact, type Redactor, redactedWarning, redactor } from "./redact.js";
 import {
@@ -340,6 +341,67 @@ export interface Provenance {
   held?: Set<string> | null;
 }
 
+/**
+ * Retire stale source facts, restore displaced max_count relations, and mark replaced source versions.
+ *
+ * @param tx (GraphPrimitives): the active write runner.
+ * @param ns (string): the namespace.
+ * @param args (object): source, version, prior targets, relations, stated ids, flags, caps, and timestamps.
+ * @return (Promise<[Relation[], SourceDiff, InsertWarning[]]>): the updated relations, source diff, and warnings.
+ */
+async function finishSourceReplacement(
+  tx: GraphPrimitives,
+  ns: string,
+  args: {
+    source_id: string;
+    source_version: string;
+    prior: ReadonlySet<string>;
+    relations: Relation[];
+    stated: ReadonlySet<string>;
+    base_evidence: readonly Evidence[];
+    default_event_time: Date | null | undefined;
+    created_at: Date;
+    incomplete: boolean;
+    held: ReadonlySet<string> | null;
+    restates: boolean;
+    was_current: boolean;
+    conflicts: string;
+    caps: Parameters<typeof ops.restoreStated>[5];
+  },
+): Promise<[Relation[], SourceDiff, InsertWarning[]]> {
+  const produced = new Set(args.relations.map((r) => r.id));
+  const at = args.default_event_time ?? args.created_at;
+  const stale = [...args.prior].filter((id) => !produced.has(id) && !args.stated.has(id));
+  const kept =
+    args.incomplete && args.held !== null ? await ops.heldTargets(tx, ns, stale, args.held) : new Set<string>();
+  if (kept.size) await ops.recordEvidence(tx, ns, kept, args.base_evidence, args.created_at);
+  const [retired, notes, marks] =
+    args.incomplete && args.held === null
+      ? [[], [], []]
+      : await ops.replaceSource(
+          tx,
+          ns,
+          args.source_id,
+          args.source_version,
+          stale.filter((id) => !kept.has(id)),
+          at,
+          args.created_at,
+          args.restates,
+          args.was_current,
+        );
+  const relations =
+    args.conflicts === "supersede" && args.caps?.size
+      ? await ops.restoreStated(tx, ns, args.source_id, retired, args.relations, args.caps, args.created_at)
+      : args.relations;
+  if (marks.length) await tx.upsertNodes(ns, L_SOURCE_VERSION, marks);
+  const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
+  return [
+    relations,
+    { kept: sorted((id) => args.prior.has(id)), added: sorted((id) => !args.prior.has(id)), retired },
+    notes,
+  ];
+}
+
 export class Insert {
   readonly upsert_text = this.text.bind(this);
   readonly upsert_facts = this.facts.bind(this);
@@ -595,31 +657,24 @@ export class Insert {
           : await saveMerges(tx, ns, resolution, source.source_id, sourceVersion, baseEvidence, createdAt);
       let diff: SourceDiff | null = null;
       if (source.replace_source && source.source_id !== null && sourceVersion !== null) {
-        const produced = new Set(relations.map((r) => r.id));
-        const at = source.default_event_time ?? createdAt;
-        const stale = [...prior].filter((id) => !produced.has(id) && !stated.has(id));
-        const held = source.held ?? null;
-        const kept = incomplete && held !== null ? await ops.heldTargets(tx, ns, stale, held) : new Set<string>();
-        if (kept.size) await ops.recordEvidence(tx, ns, kept, baseEvidence, createdAt);
-        const [retired, notes] =
-          incomplete && held === null
-            ? [[], []]
-            : await ops.replaceSource(
-                tx,
-                ns,
-                source.source_id,
-                sourceVersion,
-                stale.filter((id) => !kept.has(id)),
-                at,
-                createdAt,
-                restates,
-                had.includes(sourceVersion),
-              );
+        let notes: InsertWarning[];
+        [relations, diff, notes] = await finishSourceReplacement(tx, ns, {
+          source_id: source.source_id,
+          source_version: sourceVersion,
+          prior,
+          relations,
+          stated,
+          base_evidence: baseEvidence,
+          default_event_time: source.default_event_time,
+          created_at: createdAt,
+          incomplete,
+          held: source.held ?? null,
+          restates,
+          was_current: had.includes(sourceVersion),
+          conflicts,
+          caps,
+        });
         found.push(...notes);
-        if (conflicts === "supersede" && caps.size)
-          relations = await ops.restoreStated(tx, ns, source.source_id, retired, relations, caps, createdAt);
-        const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
-        diff = { kept: sorted((id) => prior.has(id)), added: sorted((id) => !prior.has(id)), retired };
       }
       if (source.source_id !== null && sourceVersion !== null) {
         await linkVersion(tx, ns, source.source_id, sourceVersion, source.fingerprint ?? null, incomplete);

@@ -80,12 +80,12 @@ With no store and no URI, SelfGraph already uses a local HydraDB node per
 project, and starts it with `graph-node` from `PATH` or with Docker ([the local HydraDB node](backends.md#the-local-hydradb-node)). Run one yourself
 when you want a node shared by several projects or a build from source.
 
-Use HydraDB 0.5.0 or newer. The fastest way is the published Docker image: one
+Use HydraDB 0.6.0 or newer. The fastest way is the published Docker image: one
 `docker run` command, with no Rust toolchain. Follow
 [Run with Docker](https://github.com/hydra-db/hydradb/blob/main/README.md#run-with-docker)
 in the HydraDB repository. On Linux, do its `chown` step too, or the node exits
 with `Permission denied`. To build from source instead, follow
-[Run a local node](https://github.com/hydra-db/hydradb/blob/v0.5.0/README.md#run-a-local-node)
+[Run a local node](https://github.com/hydra-db/hydradb/blob/v0.6.0/README.md#run-a-local-node)
 to configure local storage and the token file, then start
 `cargo run --locked --features server-runtime --bin graph-node`.
 Both listen on Bolt at `127.0.0.1:7687` and keep the token in `.hydradb/auth-token`.

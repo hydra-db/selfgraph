@@ -39,9 +39,23 @@ to this repository.
 
 ## Build and test
 
-Install with `pip install -e ".[dev]"`. [`AGENTS.md`](AGENTS.md) covers the
-lint and test commands, the graph backend the test suite needs, the TypeScript
-port, the architecture, and the conventions every change must follow.
+| Command | What it does |
+|---------|--------------|
+| `make dev` | Installs the Python package in editable mode with the dev and store extras, and runs `npm ci` in `typescript/`. |
+| `make test` | Runs the Python suite and the TypeScript suite on embedded SQLite. The fast local default. |
+| `make test-store STORE=kuzu` | Runs both suites on one store: `kuzu`, `ladybug`, `sqlite`, `neo4j`, `memgraph`, `falkordb`, or `hydradb`. A server store reads its address from the variables in [`AGENTS.md`](AGENTS.md). |
+| `make ci` | Runs what CI runs: ruff, pyright, Biome, `tsc`, the build, both suites and the conformance test on Kuzu, and the probes. |
+
+Set `PYTHON=` to pick an interpreter, such as `make test PYTHON=.venv/bin/python`.
+[`AGENTS.md`](AGENTS.md) covers the architecture and the conventions every change
+must follow. To add a backend or a code index language, read
+[Adding a store](docs/contributing/adding-a-store.md) or
+[Adding a language](docs/contributing/adding-a-language.md).
+
+A change a user must act on, such as a renamed option or a changed default, gets
+a line in [`CHANGELOG.md`](CHANGELOG.md) under Unreleased, and a before and after
+in [Upgrading](docs/upgrading.md). The PR gate asks for the changelog line when
+"Breaking changes" in the description is not `None.`.
 
 ## Before you push
 

@@ -93,7 +93,7 @@ Close the graph when you are done: an open server connection keeps Node running.
 
 ## Backends
 
-HydraDB requires version 0.5.0 or later. See [Run HydraDB locally](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md#run-hydradb-locally).
+HydraDB requires version 0.6.0 or later. See [Run HydraDB locally](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md#run-hydradb-locally).
 
 ```ts
 import { CypherStore, FalkorDBStore, HydraDBStore, KuzuStore, Neo4jStore, SQLiteStore } from "@hydradb/selfgraph";
