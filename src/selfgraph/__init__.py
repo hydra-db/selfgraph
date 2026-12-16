@@ -146,6 +146,7 @@ if TYPE_CHECKING:
     from .stores.cypher import CypherStore, Neo4jStore
     from .stores.falkordb import FalkorDBStore
     from .stores.hydradb import HydraDBStore
+    from .stores.hydradb_cloud import HydraDBCloudStore
     from .stores.kuzu import KuzuStore
     from .stores.ladybug import LadybugStore
     from .stores.sqlite import SQLiteStore
@@ -156,6 +157,7 @@ _LAZY = {
     "Neo4jStore": ("selfgraph.stores.cypher", "Neo4jStore"),
     "FalkorDBStore": ("selfgraph.stores.falkordb", "FalkorDBStore"),
     "HydraDBStore": ("selfgraph.stores.hydradb", "HydraDBStore"),
+    "HydraDBCloudStore": ("selfgraph.stores.hydradb_cloud", "HydraDBCloudStore"),
     "KuzuStore": ("selfgraph.stores.kuzu", "KuzuStore"),
     "LadybugStore": ("selfgraph.stores.ladybug", "LadybugStore"),
     "SQLiteStore": ("selfgraph.stores.sqlite", "SQLiteStore"),
@@ -183,6 +185,7 @@ __all__ = [
     "CypherStore",
     "Neo4jStore",
     "FalkorDBStore",
+    "HydraDBCloudStore",
     "HydraDBStore",
     "KuzuStore",
     "LadybugStore",

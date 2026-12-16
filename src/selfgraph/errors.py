@@ -75,6 +75,7 @@ ErrorCode = Literal[
     "store_migration_required",
     "store_not_started",
     "store_auth_failed",
+    "plan_limit",
     "unsupported_store_version",
     "database_not_found",
     "wrong_engine",
@@ -277,6 +278,10 @@ HINTS: dict[ErrorCode, str] = {
         "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, "
         "`--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error "
         "reports."
+    ),
+    "plan_limit": (
+        "The HydraDB account reached a plan or daily limit, so a retry fails too. Tell the user: wait for the limit to "
+        "reset, or change the plan."
     ),
     "unsupported_store_version": ("Upgrade HydraDB to at least the version named in the error, then reconnect."),
     "database_not_found": (

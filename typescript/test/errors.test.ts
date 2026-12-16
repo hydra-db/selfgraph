@@ -24,6 +24,7 @@ import {
 import {
   Extraction,
   FalkorDBStore,
+  HydraDBCloudStore,
   HydraDBStore,
   KuzuStore,
   Neo4jStore,
@@ -382,6 +383,10 @@ describe("error codes", () => {
       },
       store_auth_failed: () => mapError(noToken, "Neo.ClientError.Security.Unauthorized", ""),
       database_not_found: () => mapError(hydradb, "", "database does not exist"),
+      plan_limit: () => {
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("{}", { status: 402 }));
+        return new HydraDBCloudStore("acme", { api_key: "key" }).runCypher("RETURN 1");
+      },
       wrong_engine: () => mapError(hydradb, "", "unsupported protocol version"),
       read_only_store: () => raise(readOnlyStore("upsertNode")),
       unsupported_read: () => raise(unsupportedRead("count every row")),
