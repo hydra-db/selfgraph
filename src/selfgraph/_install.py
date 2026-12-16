@@ -366,6 +366,29 @@ def entry_settings(text: str, key: str | None) -> dict[str, str]:
     return found
 
 
+def agent_entries(project: Path, home: Path) -> dict[str, dict[str, str] | None]:
+    """Find which agents start the selfgraph server in a project, from their project config, else their user config.
+
+    @param project (Path): the project folder.
+    @param home (Path): the user's home folder.
+    @return (dict[str, dict[str, str] | None]): each agent and its entry's settings, or None when it has no entry.
+    """
+    found: dict[str, dict[str, str] | None] = {}
+    for name, agent in _AGENTS.items():
+        found[name] = None
+        for scope, root in (("project", project), ("user", home)):
+            file = agent.files.get(scope)
+            if file is None or found[name] is not None:
+                continue
+            try:
+                text = _read(root / file, file)
+                if text is not None and entry_value(text, agent.key, "command"):
+                    found[name] = _absolute_uri(entry_settings(text, agent.key), project)
+            except ValueError:
+                continue
+    return found
+
+
 def entry_value(text: str, key: str | None, name: str) -> Any:
     """Read one top-level key of the selfgraph entry, such as cwd or enabled.
 
