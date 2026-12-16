@@ -832,34 +832,45 @@ describe("LLM extraction through the AI SDK", () => {
       },
     }) as unknown as LLMClient;
 
-  it.each([
-    [[{ properties: { role: null } }], { team: "Platform" }],
-    [
-      [{ properties: { role: "a", office: "London" } }, { properties: { role: null } }],
-      { team: "Platform", office: "London" },
-    ],
-    [[{ properties: { role: null } }, { properties: { role: "b" } }], { team: "Platform", role: "b" }],
-  ])("lets an extracted null property clear the stored key: %j", async (rows, expected) => {
-    const g = open({ llm: relationsLlm(rows), resolver: "exact" });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Jane" },
-        { type: "Company", name: "Acme" },
+  it("1556 lets an extracted null property clear the stored key and warns when it replaces a value", async () => {
+    const rid = idsModule.relationId("person:jane", "WORKS_AT", "company:acme");
+    const folded = [
+      [
+        "rows_folded",
+        `2 relation rows share id '${rid}' and were stored as one; give each row its own id to keep them apart`,
       ],
-      relations: [
-        {
-          from_entity: "person:jane",
-          type: "WORKS_AT",
-          to_entity: "company:acme",
-          properties: { role: "x", team: "Platform" },
-        },
+    ];
+    const cases: [Array<Record<string, unknown>>, Record<string, unknown>, string[][]][] = [
+      [[{ properties: { role: null } }], { team: "Platform" }, []],
+      [
+        [{ properties: { role: "a", office: "London" } }, { properties: { role: null } }],
+        { team: "Platform", office: "London" },
+        folded,
       ],
-    });
-    const res = await g.insert.text("Jane works at Acme.", { source_id: "null-props" });
-    expect(res.warnings).toEqual([]);
-    const [rel] = (await g.relations.list()).items;
-    expect(rel!.properties).toEqual(expected);
-    expect(rel!.revision).toBe(2);
+      [[{ properties: { role: null } }, { properties: { role: "b" } }], { team: "Platform", role: "b" }, folded],
+    ];
+    for (const [rows, expected, warnings] of cases) {
+      const g = open({ llm: relationsLlm(rows), resolver: "exact" });
+      await g.insert.facts({
+        entities: [
+          { type: "Person", name: "Jane" },
+          { type: "Company", name: "Acme" },
+        ],
+        relations: [
+          {
+            from_entity: "person:jane",
+            type: "WORKS_AT",
+            to_entity: "company:acme",
+            properties: { role: "x", team: "Platform" },
+          },
+        ],
+      });
+      const res = await g.insert.text("Jane works at Acme.", { source_id: "null-props" });
+      expect(res.warnings.map((w) => [w.code, w.message])).toEqual(warnings);
+      const [rel] = (await g.relations.list()).items;
+      expect(rel!.properties).toEqual(expected);
+      expect(rel!.revision).toBe(2);
+    }
   });
 
   it("drops an extracted relation with a proto or control property key or a non-JSON value with a warning", async () => {

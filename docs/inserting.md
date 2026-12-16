@@ -366,6 +366,7 @@ without, and read-only commands never load it. In TypeScript,
 | An extracted item cannot be stored, such as a preference strength above 1 | The item is dropped with an `extraction_partial_failure` warning carrying the `source_id` and the `chunk_id` it came from. A dropped decision or preference stores nothing it named: no steps, and no entities made only for it. |
 | An extracted name has more than six words, or is given two entity types in one document | An entity with a long name is dropped, and so is every relation, preference, or decision that names it or the twice-typed name, with an `extraction_partial_failure` warning. A name without a letter, such as `42`, is dropped without one. |
 | A relation or decision step uses a reserved type | The item is dropped with one `dropped_reserved_relation` warning. |
+| Extracted rows for one relation (same endpoints and type) give it two different `event_time` values or two values for one property | It is stored as one relation that keeps the last of each, with a [`rows_folded`](errors.md#rows_folded) warning naming its id. Rows that repeat a relation or only add to it fold without one. |
 
 The reserved types are SelfGraph's own edges: `AVOIDS`, `CONSIDERED`, `FROM`,
 `HAS_CHUNK`, `HAS_PROFILE`, `HAS_STEP`, `HAS_VERSION`, `MADE_DECISION`,

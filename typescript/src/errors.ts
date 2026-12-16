@@ -187,6 +187,57 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   redacted:
     "Text that looked like a secret, or a `<private>` block, was masked before it was stored or sent to the LLM. The message counts the masks; the values are not kept anywhere. If a masked span was not secret, ask the user whether to insert that text with `redact` off.",
 };
+const MCP_WARNING_HINTS: Readonly<Record<string, string>> = {
+  basic_extraction:
+    "Text was extracted with the built-in regex extractor, without an LLM. Pass the entities and relations you see in the text as `facts` to `insert_text`; nothing is extracted then.",
+  ner_extraction:
+    "Text was extracted with spaCy NER, without an LLM (Python only). Pass the entities and relations you see in the text as `facts` to `insert_text`; nothing is extracted then.",
+  caseless_script:
+    "The built-in regex extractor finds names by their capital letters, so it skipped text in a script without them, such as Chinese, Japanese, Arabic, or Hindi. Pass the entities and relations you see in the text as `facts` to `insert_text`; nothing is extracted then.",
+  prompts_ignored:
+    "`instructions` and `prompts` were ignored, because extraction ran without an LLM. They apply only when the server has an LLM; ask the user to configure one, or pass the entities and relations you see in the text as `facts` to `insert_text`.",
+  redacted:
+    "Text that looked like a secret, or a `<private>` block, was masked before it was stored or sent to the LLM. The message counts the masks; the values are not kept anywhere. The tools cannot turn redaction off; if a masked span was not secret, ask the user to restart the server with `--redact false`.",
+  relation_reasserted:
+    "A write recreated a relation a contradiction retired, as its next revision. Nothing to fix if the fact holds again.",
+  dropped_off_schema:
+    "In strict mode, an insert dropped an extracted item that breaks the schema or references a dropped one. The item was not stored; insert it as facts that match the schema if it matters.",
+  merge_self_loop:
+    "A merge would have joined both ends of a relation, so the relation was dropped. Unmerge it with `unmerge_entity` to restore the relation.",
+  duplicate_name:
+    "An entity was renamed to a name another entity of the same type already has, so a lookup by that name finds both. Merge them with `merge_entities` if they are one entity, or give one of them another name.",
+  source_skipped:
+    "A sync skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `globs` to leave a file out.",
+  source_failed:
+    "A source could not be synced, so it was left as it is and `remove_missing` retired nothing in that call. The message names the source and the failure. Sync again once the cause is fixed.",
+  extraction_settings_changed:
+    "Sync extracted sources whose text had not changed again, because they were last extracted with other extraction settings, and what the new extraction no longer yields was retired. Sync a graph with the same settings everywhere: pin `extraction` on every host, to `regex` when Python and TypeScript share it, since spaCy runs only in Python. After a change you made on purpose, this shows once.",
+  source_unchanged:
+    "The insert made no extraction and no writes, because a current, complete version of its `source_id` already holds this exact text, with the same `event_time` and metadata, extracted with the same extraction settings. Pass `force` to extract it again.",
+};
+const CORE_WARNING_HINTS: Readonly<Record<string, string>> = {
+  contradiction:
+    "A relation breaks `max_count` against the graph, and both relations stay current. Decide which fact holds; the older fact stays current, and the user can restart the server with `--tools write` to retire it.",
+  preference_value_changed:
+    "A preference gave a subject's key a new value, and the preferences with other values stay current. Decide which holds; the older preference stays current, and the user can restart the server with `--tools write` to delete it.",
+  entity_merged:
+    "Entity resolution folded an entity into another. Use the survivor's id. Unmerging needs the write tool profile: the user can restart the server with `--tools write` if the two are different things.",
+  duplicate_name:
+    "An entity was renamed to a name another entity of the same type already has, so a lookup by that name finds both. Merging needs the write tool profile: the user can restart the server with `--tools write` if they are one entity, or give one of them another name.",
+  merge_self_loop:
+    "A merge would have joined both ends of a relation, so the relation was dropped. Restoring the relation needs the write tool profile: the user can restart the server with `--tools write`.",
+};
+
+/**
+ * The warning hints an MCP server sends, worded for the tools and arguments its profile serves.
+ *
+ * @param tools (string): the tool profile: core, write, admin, or all.
+ * @return (Record<string, string>): the hint by warning code.
+ */
+export function mcpWarningHints(tools: string): Record<string, string> {
+  return { ...WARNING_HINTS, ...MCP_WARNING_HINTS, ...(tools === "core" ? CORE_WARNING_HINTS : {}) };
+}
+
 /** Only a dev build is unreleased; a release candidate links to its own tag, as in Python. */
 const DOCS_REF = version.includes("-dev") ? "main" : `ts-v${version}`;
 const DOCS_URL = `https://github.com/hydra-db/selfgraph/blob/${DOCS_REF}/docs/errors.md`;

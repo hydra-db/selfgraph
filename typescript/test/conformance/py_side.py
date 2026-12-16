@@ -68,6 +68,7 @@ from selfgraph.errors import (
     graph_unavailable,
     internal_error,
     mask_uri,
+    mcp_warning_hints,
     read_only_store,
     redact_uri,
     redact_uris,
@@ -1080,7 +1081,7 @@ def generated_property_outcome(properties):
 def schema_warnings():
     """Validate each schema case and return its warnings as code and message pairs, plus unknown-key errors.
 
-    @return (dict): one list of {code, message} per case, one message per unknown-key case, the schema drafted from tables, the errors for invalid table references, the schema term forms, the expanded tokens per question, the forms and expansion of a definition shared by two entities, the fields the Neo4j export drops, the Ossie export document and warnings, and how NaN and Infinity parse.
+    @return (dict): one list of {code, message} per case, one message per unknown-key case, the schema drafted from tables, the errors for invalid table references, the schema term forms, the expanded tokens per question, the forms and expansion of a definition shared by two entities, the fields the Neo4j export drops, the Ossie export document and warnings, the MCP warning hints per profile, and how NaN and Infinity parse.
     """
     schema = Schema.model_validate(SCHEMA_SPEC)
     cases = [Extraction.model_validate(case) for case in SCHEMA_CASES]
@@ -1309,6 +1310,7 @@ def schema_warnings():
         "mcp_read_only": mcp_read_only(),
         "mcp_tool_bounds": mcp_tool_bounds(),
         "mcp_facts_schema": mcp_server.FACTS_SCHEMA,
+        "mcp_warning_hints": {profile: mcp_warning_hints(profile) for profile in TOOL_PROFILES},
         "iso_times": iso_times(),
         "relative_times": relative_times(),
         "intervals": intervals(),
@@ -5919,7 +5921,6 @@ async def navigation(graph):
                 path(await g.find_path("thing:e", "thing:a", direction="out")),
                 path(await g.find_path("thing:e", "thing:a", direction="in")),
                 path(await g.find_path("thing:a", "thing:g")),
-                path(await g.find_path("thing:a", "thing:g", as_of="2025-01-01")),
                 path(await g.find_path("thing:a", "thing:e", max_depth=2)),
                 path(await g.find_path("thing:f", "thing:b", types=["OWNS"])),
                 path(await g.find_path("thing:a", "thing:a")),
@@ -5934,6 +5935,7 @@ async def navigation(graph):
                 await error_of(g.neighbors("thing:a", types=[])),
                 await error_of(g.neighbors("thing:a", limit=0)),
                 await error_of(g.neighbors("nocolon")),
+                await error_of(g.find_path("thing:a", "thing:g", as_of="2025-01-01")),
             ],
         }
     )

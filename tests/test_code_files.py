@@ -186,6 +186,15 @@ def test_a_windows_junction_is_skipped_like_a_symbolic_link(tmp_path, monkeypatc
     assert (sorted(folder.found), sorted(folder.kept)) == (["app.py"], ["junc"])
 
 
+def test_watch_rejects_a_junction_root_before_scanning_it(tmp_path, monkeypatch):
+    root = tmp_path / "junction"
+    root.mkdir()
+    junction(monkeypatch, root)
+    monkeypatch.setattr(os, "scandir", lambda path: pytest.fail(f"unexpected scan of {path}"))
+    with pytest.raises(ValidationError, match="must be a directory, not a file or a symbolic link"):
+        _code_stamps([str(root)], [])
+
+
 def test_a_file_is_read_with_lf_line_endings_and_no_bom(tmp_path):
     out = scan(tmp_path, {"a.py": b"\xef\xbb\xbfx = 1\r\ny = 2\rz = 3\n"})
     assert [f.text for f in out.files] == ["x = 1\ny = 2\nz = 3\n"]

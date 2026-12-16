@@ -32,7 +32,7 @@ from .._diff import timeline_view
 from .._ops import parse_interval
 from ..citations import check_citations as _check_citations
 from ..client import SelfGraph, release_store
-from ..errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command, internal_error, surface_hint
+from ..errors import SelfGraphError, ValidationError, install_command, internal_error, mcp_warning_hints, surface_hint
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
 from ..llm.base import summarize_error
@@ -193,25 +193,31 @@ def _error_result(exc: SelfGraphError, tool: str, hinted: set[str]) -> Any:
     return _json_result(fields, error=True)
 
 
-def _with_warning_hints(result: dict[str, Any], hinted: set[str]) -> dict[str, Any]:
+def _with_warning_hints(result: dict[str, Any], hinted: set[str], tools: str) -> dict[str, Any]:
     """Add the hint of each warning code in a result that the session has not seen yet, as warning_hints.
 
     @param result (dict[str, Any]): the tool result.
     @param hinted (set[str]): the codes the session has seen.
+    @param tools (str): the tool profile, whose hints name only what it serves.
     @return (dict[str, Any]): the result, with warning_hints when a warning code is new.
     """
     hinted = _session_hints.get(hinted)
-    codes = {w.get("code") for w in result.get("warnings") or [] if isinstance(w, dict)} & WARNING_HINTS.keys()
-    hints = {code: WARNING_HINTS[code] for code in sorted(codes - hinted)}
+    warnings = result.get("warnings") or []
+    if not warnings:
+        return result
+    hints_by_code = mcp_warning_hints(tools)
+    codes = {w.get("code") for w in warnings if isinstance(w, dict)} & hints_by_code.keys()
+    hints = {code: hints_by_code[code] for code in sorted(codes - hinted)}
     hinted.update(codes)
     return {**result, "warning_hints": hints} if hints else result
 
 
-def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str]) -> Callable[..., Awaitable[Any]]:
+def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str], tools: str) -> Callable[..., Awaitable[Any]]:
     """Wrap a tool so an error fails the call with a structured error result and every result is sent as compact JSON.
 
     @param fn (Callable[..., Awaitable[Any]]): the tool coroutine to wrap.
     @param hinted (set[str]): the codes the server's session has seen.
+    @param tools (str): the tool profile, whose hints name only what it serves.
     @return (Callable[..., Awaitable[Any]]): the wrapped tool.
     """
     wrap = get_type_hints(fn).get("return", dict[str, Any]) != dict[str, Any]
@@ -226,7 +232,7 @@ def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str]) -> Callable[..., 
             uri = _settings.uri if _settings is not None else None
             base_url = _settings.llm_base_url if _settings is not None else None
             return _error_result(internal_error(exc, uri, base_url), fn.__name__, hinted)
-        hinted_result = _with_warning_hints(result, hinted) if isinstance(result, dict) else result
+        hinted_result = _with_warning_hints(result, hinted, tools) if isinstance(result, dict) else result
         return _json_result(hinted_result, wrap=wrap, keep=_VERBATIM_FIELDS.get(fn.__name__, ()))
 
     return wrapper
@@ -2094,7 +2100,7 @@ def build_server(name: str = "selfgraph"):
             from mcp.types import ToolAnnotations
 
             kwargs["annotations"] = ToolAnnotations(**_annotations(fn.__name__, profile))
-        server.tool(**kwargs)(_tool(fn, hinted))
+        server.tool(**kwargs)(_tool(fn, hinted, profile))
         _check_arguments(server, fn.__name__, hinted)
     _check_tool_name(server, hinted, lambda name: _unknown_tool(name, read_only, profile, pinned))
     return server

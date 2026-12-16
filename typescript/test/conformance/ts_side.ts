@@ -35,6 +35,7 @@ import {
   HINTS,
   internalError,
   maskUri,
+  mcpWarningHints,
   readOnlyStore,
   redactUri,
   redactUris,
@@ -1171,7 +1172,7 @@ function droppedExtractedItems(): { extraction: unknown; warnings: unknown } {
 /**
  * Validate each schema case and return its warnings as code and message pairs, plus unknown-key errors.
  *
- * @return ({ warnings: Array<Array<{ code: string; message: string }>>; unknown_keys: string[]; tables: unknown; tables_errors: string[]; term_forms: unknown; terms: unknown[]; shared_term_forms: unknown; shared_terms: string[][]; neo4j_dropped: string; ossie: { doc: unknown; warnings: string } }): one list per case, one message per unknown-key case, the schema drafted from tables, the errors for invalid table references, the schema term forms, the expanded tokens per question, the forms and expansion of a definition shared by two entities, the fields the Neo4j export drops, the Ossie export document and warnings, and how NaN and Infinity parse.
+ * @return ({ warnings: Array<Array<{ code: string; message: string }>>; unknown_keys: string[]; tables: unknown; tables_errors: string[]; term_forms: unknown; terms: unknown[]; shared_term_forms: unknown; shared_terms: string[][]; neo4j_dropped: string; ossie: { doc: unknown; warnings: string }; mcp_warning_hints: Record<string, Record<string, string>> }): one list per case, one message per unknown-key case, the schema drafted from tables, the errors for invalid table references, the schema term forms, the expanded tokens per question, the forms and expansion of a definition shared by two entities, the fields the Neo4j export drops, the Ossie export document and warnings, the MCP warning hints per profile, and how NaN and Infinity parse.
  */
 export function schemaWarnings(): {
   warnings: Array<Array<{ code: string; message: string }>>;
@@ -1220,6 +1221,7 @@ export function schemaWarnings(): {
   };
   mcp_tool_bounds: Record<string, Record<string, Record<string, unknown>>>;
   mcp_facts_schema: Record<string, unknown>;
+  mcp_warning_hints: Record<string, Record<string, string>>;
   iso_times: string[];
   relative_times: string[];
   intervals: Array<number | string>;
@@ -1496,6 +1498,7 @@ export function schemaWarnings(): {
     mcp_read_only: mcpReadOnly(),
     mcp_tool_bounds: mcpToolBounds(),
     mcp_facts_schema: FACTS_SCHEMA,
+    mcp_warning_hints: Object.fromEntries(TOOL_PROFILES.map((profile) => [profile, mcpWarningHints(profile)])),
     error_hints: HINTS,
     extraction_prompts: DEFAULT_PROMPTS,
     extraction_renders: [
@@ -6586,7 +6589,6 @@ async function navigation(graph: SelfGraph): Promise<unknown> {
       path(await g.findPath("thing:e", "thing:a", { direction: "out" })),
       path(await g.findPath("thing:e", "thing:a", { direction: "in" })),
       path(await g.findPath("thing:a", "thing:g")),
-      path(await g.findPath("thing:a", "thing:g", { as_of: "2025-01-01" })),
       path(await g.findPath("thing:a", "thing:e", { max_depth: 2 })),
       path(await g.findPath("thing:f", "thing:b", { types: ["OWNS"] })),
       path(await g.findPath("thing:a", "thing:a")),
@@ -6601,6 +6603,7 @@ async function navigation(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.neighbors("thing:a", { types: [] })),
       await errorOf(() => g.neighbors("thing:a", { limit: 0 })),
       await errorOf(() => g.neighbors("nocolon")),
+      await errorOf(() => g.findPath("thing:a", "thing:g", { as_of: "2025-01-01" })),
     ],
   });
 }

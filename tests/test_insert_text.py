@@ -217,39 +217,45 @@ def _relations_llm(rows):
     )
 
 
-@pytest.mark.parametrize(
-    ("rows", "expected"),
-    [
-        ([{"properties": {"role": None}}], {"team": "Platform"}),
+def test_1556_extracted_null_property_clears_the_stored_key_and_warns_when_it_replaces_a_value():
+    rid = _ids.relation_id("person:jane", "WORKS_AT", "company:acme")
+    folded = [
+        (
+            "rows_folded",
+            f"2 relation rows share id {rid!r} and were stored as one; give each row its own id to keep them apart",
+        )
+    ]
+    cases = [
+        ([{"properties": {"role": None}}], {"team": "Platform"}, []),
         (
             [{"properties": {"role": "a", "office": "London"}}, {"properties": {"role": None}}],
             {"team": "Platform", "office": "London"},
+            folded,
         ),
-        ([{"properties": {"role": None}}, {"properties": {"role": "b"}}], {"team": "Platform", "role": "b"}),
-    ],
-)
-def test_extracted_null_property_clears_the_stored_key(rows, expected):
-    g = fresh_graph("null-props", llm=_relations_llm(rows), resolver="exact")
-    run(
-        g.insert.facts(
-            {
-                "entities": [{"type": "Person", "name": "Jane"}, {"type": "Company", "name": "Acme"}],
-                "relations": [
-                    {
-                        "from_entity": "person:jane",
-                        "type": "WORKS_AT",
-                        "to_entity": "company:acme",
-                        "properties": {"role": "x", "team": "Platform"},
-                    }
-                ],
-            }
+        ([{"properties": {"role": None}}, {"properties": {"role": "b"}}], {"team": "Platform", "role": "b"}, folded),
+    ]
+    for rows, expected, warnings in cases:
+        g = fresh_graph("null-props", llm=_relations_llm(rows), resolver="exact")
+        run(
+            g.insert.facts(
+                {
+                    "entities": [{"type": "Person", "name": "Jane"}, {"type": "Company", "name": "Acme"}],
+                    "relations": [
+                        {
+                            "from_entity": "person:jane",
+                            "type": "WORKS_AT",
+                            "to_entity": "company:acme",
+                            "properties": {"role": "x", "team": "Platform"},
+                        }
+                    ],
+                }
+            )
         )
-    )
-    res = run(g.insert.text("Jane works at Acme.", source_id="null-props"))
-    assert res.warnings == []
-    [rel] = run(g.relations.list()).items
-    assert rel.properties == expected
-    assert rel.revision == 2
+        res = run(g.insert.text("Jane works at Acme.", source_id="null-props"))
+        assert [(w.code, w.message) for w in res.warnings] == warnings
+        [rel] = run(g.relations.list()).items
+        assert rel.properties == expected
+        assert rel.revision == 2
 
 
 def test_extracted_relation_with_a_proto_or_control_property_key_or_non_json_value_is_dropped_with_a_warning():

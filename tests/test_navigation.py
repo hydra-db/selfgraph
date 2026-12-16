@@ -283,3 +283,44 @@ def test_mcp_neighbors_and_find_path():
             run(srv.neighbors("thing:zed"))
         with pytest.raises(ValidationError, match="invalid known_at"):
             run(srv.find_path("thing:a", "thing:b", known_at="later"))
+
+
+def test_historical_navigation_rejects_endpoints_created_after_cutoff():
+    g = fresh_graph("nav")
+    alice = run(g.entities.create("Alice", "Person"))
+    bob = run(g.entities.create("Bob", "Person"))
+    carol = run(g.entities.create("Carol", "Person"))
+    run(g.relations.create(bob.id, "KNOWS", carol.id, event_time="1999-06-01T00:00:00Z"))
+    run(g.relations.create(alice.id, "KNOWS", bob.id))
+    before = "2000-01-01T00:00:00Z"
+    assert run(g.entities.get(alice.id, known_at=before)) is None
+    assert run(g.entities.get(bob.id, as_of=before)) is not None
+    for kw in ({"known_at": before}, {"as_of": before}):
+        with pytest.raises(NotFoundError, match=f"Entity '{alice.id}' does not exist"):
+            run(g.neighbors(alice.id, **kw))
+        with pytest.raises(NotFoundError, match=f"Entity '{alice.id}' does not exist"):
+            run(g.find_path(alice.id, alice.id, **kw))
+    window = {"known_at": before, "valid_from": "1990-01-01", "valid_to": "2100-01-01"}
+    with pytest.raises(NotFoundError, match=f"Entity '{alice.id}' does not exist"):
+        run(g.neighbors(alice.id, **window))
+    with pytest.raises(NotFoundError, match=f"Entity '{alice.id}' does not exist"):
+        run(g.find_path(alice.id, bob.id, as_of=before))
+    with pytest.raises(NotFoundError, match=f"Entity '{alice.id}' does not exist"):
+        run(g.find_path(bob.id, alice.id, as_of=before))
+    near = run(g.neighbors(bob.id, as_of=before))
+    assert near.start.id == bob.id
+    assert [n.entity.id for n in near.neighbors] == [carol.id]
+    same_at_cutoff = run(g.find_path(bob.id, bob.id, as_of=before))
+    assert same_at_cutoff.found is True
+    assert same_at_cutoff.steps == []
+    hist_path = run(g.find_path(bob.id, carol.id, as_of=before))
+    assert hist_path.found is True
+    assert [s.entity.id for s in hist_path.steps] == [carol.id]
+    assert run(g.neighbors(alice.id)).start.id == alice.id
+    zero_hop = run(g.find_path(alice.id, alice.id))
+    assert zero_hop.found is True
+    assert zero_hop.start.id == alice.id
+    assert zero_hop.end.id == alice.id
+    current_path = run(g.find_path(alice.id, bob.id))
+    assert current_path.found is True
+    assert [s.entity.id for s in current_path.steps] == [bob.id]

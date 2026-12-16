@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { HINTS } from "../src/errors.js";
-import { ExtractionError, type Extractor, type LLMClient } from "../src/index.js";
+import { ExtractionError, type Extractor, ids, type LLMClient } from "../src/index.js";
 import { setLogger } from "../src/internal/log.js";
+import { toIso } from "../src/internal/time.js";
 import { freshGraphs, KUZU_SPEC } from "./helpers.js";
 
 const graph = freshGraphs(KUZU_SPEC, "llm_regression");
@@ -276,6 +277,126 @@ it("1296 same text with a new event_time or metadata is extracted again", async 
   expect((await g.insert.text(text, { source_id: "doc1" })).relations).not.toEqual([]);
   expect(seen.length).toBe(4);
 });
+
+it("1556 reports extracted rows that clash on one relation id", async () => {
+  const rows: [string, string, string, Record<string, unknown>, string | null][] = [
+    ["A", "WORKS_AT", "B", {}, "2019"],
+    ["A", "WORKS_AT", "B", {}, "2021-06-01"],
+    ["A", "lives in", "C", { flag: true }, null],
+    ["A", "LIVES_IN", "C", { flag: 1 }, null],
+    ["A", "VISITED", "D", {}, "2020-01-01T00:00:00Z"],
+    ["A", "VISITED", "D", { x: 1 }, "2020-01-01T05:30:00+05:30"],
+    ["A", "VISITED", "D", { y: 2 }, "2020"],
+    ["A", "VISITED", "D", {}, null],
+    ["C", "KNOWS", "E", { since: 2020, constructor: "x" }, "2020"],
+    ["C", "KNOWS", "E", { since: 2020, constructor: "x" }, "2020"],
+    ["B", "PARTNERS_WITH", "E", { tier: "gold" }, null],
+    ["B", "PARTNERS_WITH", "E", { tier: "gold" }, null],
+    ["B", "PARTNERS_WITH", "E", { tier: "silver" }, null],
+  ];
+  const replies: Record<string, unknown> = {
+    entities: { entities: [..."ABCDE"].map((name) => ({ type: "T", name, aliases: [] })) },
+    relations: {
+      relations: rows.map(([from_name, type, to_name, properties, event_time]) => ({
+        from_name,
+        type,
+        to_name,
+        properties,
+        event_time,
+      })),
+    },
+    preferences: { preferences: [] },
+    decisions: {
+      decisions: [{ title: "Visit D", actor_name: "A", steps: [{ from_name: "A", type: "VISITED", to_name: "D" }] }],
+    },
+  };
+  const g = graph({ llm: scripted(replies), extraction: "llm" });
+  const result = await g.insert.text("A worked at B, lives in C, visited D; C knows E; B partners with E.");
+  const advice = "and were stored as one; give each row its own id to keep them apart";
+  const clashes: [number, string, string, string][] = [
+    [2, "t:a", "WORKS_AT", "t:b"],
+    [2, "t:a", "LIVES_IN", "t:c"],
+    [3, "t:b", "PARTNERS_WITH", "t:e"],
+  ];
+  expect(result.warnings.map((w) => [w.code, w.message])).toEqual(
+    clashes.map(([n, a, t, b]) => [
+      "rows_folded",
+      `${n} relation rows share id '${ids.relationId(a, t, b)}' ${advice}`,
+    ]),
+  );
+  const stored = new Map((await g.relations.list()).items.map((r) => [`${r.type} ${r.to_entity}`, r]));
+  expect(Object.fromEntries([...stored].map(([key, r]) => [key, r.properties]))).toEqual({
+    "WORKS_AT t:b": {},
+    "LIVES_IN t:c": { flag: 1 },
+    "VISITED t:d": { x: 1, y: 2 },
+    "KNOWS t:e": { since: 2020, constructor: "x" },
+    "PARTNERS_WITH t:e": { tier: "silver" },
+  });
+  expect(["WORKS_AT t:b", "VISITED t:d"].map((key) => stored.get(key)?.event_time?.toISOString())).toEqual([
+    "2021-06-01T00:00:00.000Z",
+    "2020-01-01T00:00:00.000Z",
+  ]);
+});
+
+it("1556 names the stored id when extracted rows clash through schema aliases", async () => {
+  const schema = {
+    entities: [{ name: "Person" }, { name: "Organization", aliases: ["Company"] }],
+    relations: [{ type: "WORKS_AT", aliases: ["EMPLOYED_BY"] }],
+  };
+  const rows: [string, string, Record<string, unknown>, string | null][] = [
+    ["Ann", "WORKS_AT", { role: "engineer" }, null],
+    ["Ann", "EMPLOYED_BY", { role: "cto" }, null],
+    ["Bob", "WORKS_AT", {}, "2024-01-01T00:00:00.000001Z"],
+    ["Bob", "WORKS_AT", {}, "2024-01-01T00:00:00.000002Z"],
+    ["Cy", "EMPLOYED_BY", { a: 1 }, null],
+    ["Cy", "WORKS_AT", { b: 2 }, null],
+  ];
+  const replies: Record<string, unknown> = {
+    entities: {
+      entities: [
+        ...["Ann", "Bob", "Cy"].map((name) => ({ type: "Person", name, aliases: [] })),
+        { type: "Company", name: "Acme", aliases: [] },
+      ],
+    },
+    relations: {
+      relations: rows.map(([from_name, type, properties, event_time]) => ({
+        from_name,
+        type,
+        to_name: "Acme",
+        properties,
+        event_time,
+      })),
+    },
+    preferences: { preferences: [] },
+    decisions: { decisions: [] },
+  };
+  const g = graph({ llm: scripted(replies), extraction: "llm", schema });
+  const result = await g.insert.text("Ann, Bob and Cy work at Acme.");
+  const advice = "and were stored as one; give each row its own id to keep them apart";
+  expect(result.warnings.map((w) => [w.code, w.message])).toEqual(
+    ["ann", "bob"].map((n) => [
+      "rows_folded",
+      `2 relation rows share id '${ids.relationId(`person:${n}`, "WORKS_AT", "organization:acme")}' ${advice}`,
+    ]),
+  );
+  const stored = new Map((await g.relations.list()).items.map((r) => [r.from_entity, r]));
+  expect(Object.fromEntries([...stored].map(([eid, r]) => [eid, [r.type, r.to_entity, r.properties]]))).toEqual({
+    "person:ann": ["WORKS_AT", "organization:acme", { role: "cto" }],
+    "person:bob": ["WORKS_AT", "organization:acme", {}],
+    "person:cy": ["WORKS_AT", "organization:acme", { a: 1, b: 2 }],
+  });
+  expect(toIso(stored.get("person:bob")?.event_time)).toBe("2024-01-01T00:00:00.000002+00:00");
+});
+
+function scripted(replies: Record<string, unknown>): LLMClient {
+  return {
+    async generate({ output }) {
+      const fields = (output as unknown as { shape: Record<string, unknown> }).shape;
+      const kind = Object.keys(replies).find((key) => key in fields)!;
+      return replies[kind] as never;
+    },
+  };
+}
 
 it("1284 a failed extraction call is logged", async () => {
   const base = client({});

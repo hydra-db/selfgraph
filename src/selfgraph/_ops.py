@@ -1673,6 +1673,23 @@ def placeholder_warning(entity: Entity) -> InsertWarning:
     )
 
 
+_FOLD_ADVICE = {"entity": "later properties win", "relation": "give each row its own id to keep them apart"}
+
+
+def fold_warning(kind: str, key: str, count: int) -> InsertWarning:
+    """The insert warning that reports rows of one call that share an id and were stored as one.
+
+    @param kind (str): "entity" or "relation".
+    @param key (str): the shared id.
+    @param count (int): how many rows share it.
+    @return (InsertWarning): a "rows_folded" warning naming the row count, the id, and how such rows are kept apart.
+    """
+    return InsertWarning(
+        code="rows_folded",
+        message=f"{count} {kind} rows share id {key!r} and were stored as one; {_FOLD_ADVICE[kind]}",
+    )
+
+
 def folded_warnings(facts: Extraction) -> list[InsertWarning]:
     """The insert warnings that report differing entity or relation rows of one call that share an id.
 
@@ -1681,25 +1698,18 @@ def folded_warnings(facts: Extraction) -> list[InsertWarning]:
         evidence, which is joined, with booleans distinct from numbers, entities first, in first-appearance order.
     """
     warnings = []
-    for kind, keyed, advice in (
-        (
-            "entity",
-            [(ent.id or _ids.entity_id(ent.type, ent.name), ent) for ent in facts.entities],
-            "later properties win",
-        ),
+    for kind, keyed in (
+        ("entity", [(ent.id or _ids.entity_id(ent.type, ent.name), ent) for ent in facts.entities]),
         (
             "relation",
             [(rel.id or _ids.relation_id(rel.from_entity, rel.type, rel.to_entity), rel) for rel in facts.relations],
-            "give each row its own id to keep them apart",
         ),
     ):
         groups: dict[str, list[Any]] = {}
         for key, row in keyed:
             groups.setdefault(key, []).append({**row.model_dump(exclude={"evidence"}), "id": key})
         warnings.extend(
-            InsertWarning(
-                code="rows_folded", message=f"{len(rows)} {kind} rows share id {key!r} and were stored as one; {advice}"
-            )
+            fold_warning(kind, key, len(rows))
             for key, rows in groups.items()
             if any(not _json_equal(row, rows[0]) for row in rows)
         )

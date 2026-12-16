@@ -3,6 +3,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import select
 import subprocess
 import sys
@@ -26,7 +27,7 @@ from helpers import (
 
 import selfgraph
 import selfgraph.mcp.server as srv
-from selfgraph.errors import HINTS, WARNING_HINTS, ValidationError
+from selfgraph.errors import HINTS, WARNING_HINTS, ValidationError, mcp_warning_hints
 from selfgraph.models import CypherResult, DecisionTraceInput, EntityInput, PreferenceInput, RelationInput
 from selfgraph.runtime import check_settings
 
@@ -706,6 +707,90 @@ def test_a_session_gets_each_code_hint_once_and_each_new_warning_code_hint(serve
     assert tool_failure(other, "list_entities", {"limit": "x"})["hint"] == HINTS["invalid_argument"]
 
 
+def test_mcp_warning_hints_name_only_what_the_served_profile_has():
+    core = mcp_warning_hints("core")
+    assert core.keys() == WARNING_HINTS.keys()
+    core_codes = ("contradiction", "preference_value_changed", "entity_merged", "duplicate_name", "merge_self_loop")
+    for code in core_codes:
+        assert core[code] != WARNING_HINTS[code] and "--tools write" in core[code]
+    assert "supersede" not in core["contradiction"]
+    assert "delete_preference" not in core["preference_value_changed"]
+    assert "unmerge_entity" not in core["entity_merged"]
+    assert "unmerge_entity" not in core["merge_self_loop"]
+    assert "merge_entities" not in core["duplicate_name"] and "entities.merge" not in core["duplicate_name"]
+    for code in ("basic_extraction", "ner_extraction", "caseless_script"):
+        assert "`facts`" in core[code] and "`insert_text`" in core[code] and "Configure an LLM" not in core[code]
+    assert "`facts`" in core["prompts_ignored"] and "`insert_text`" in core["prompts_ignored"]
+    assert "--redact false" in core["redacted"] and "`redact` off" not in core["redacted"]
+    mcp_overrides = (
+        "basic_extraction",
+        "ner_extraction",
+        "caseless_script",
+        "prompts_ignored",
+        "redacted",
+        "relation_reasserted",
+        "dropped_off_schema",
+        "source_skipped",
+        "source_failed",
+        "extraction_settings_changed",
+        "source_unchanged",
+    )
+    for tools in ("write", "admin", "all"):
+        hints = mcp_warning_hints(tools)
+        for code in ("contradiction", "preference_value_changed", "entity_merged"):
+            assert hints[code] == WARNING_HINTS[code]
+        assert hints["duplicate_name"] != WARNING_HINTS["duplicate_name"]
+        assert "`merge_entities`" in hints["duplicate_name"]
+        assert "`unmerge_entity`" in hints["merge_self_loop"]
+        assert hints["merge_self_loop"] != WARNING_HINTS["merge_self_loop"]
+        for code in mcp_overrides:
+            assert hints[code] == core[code] and hints[code] != WARNING_HINTS[code]
+    served = {fn.__name__ for fn in srv._served_tools(False, "core")}
+    named = {
+        name for hint in core.values() for name in TOOL_NAMES if re.search(rf"\b{re.escape(name)}\b", hint) is not None
+    }
+    assert named <= served
+
+
+@needs_mcp
+def test_core_profile_sends_the_warning_hints_it_can_follow():
+    schema = {
+        "entities": [{"name": "Person"}, {"name": "Company"}],
+        "relations": [{"type": "LIVES_IN", "from": {"types": ["Person"], "max_count": 1}}],
+    }
+    core = mcp_warning_hints("core")
+    with mcp_session("hints-core", tools="core", schema=schema):
+        server = srv.build_server()
+        run(
+            server.call_tool(
+                "insert_facts",
+                {
+                    "facts": {
+                        "entities": [
+                            {"name": "Ana", "type": "Person"},
+                            {"name": "Berlin", "type": "Company"},
+                            {"name": "Lisbon", "type": "Company"},
+                        ],
+                        "relations": [{"from_entity": "person:ana", "type": "LIVES_IN", "to_entity": "company:berlin"}],
+                    }
+                },
+            )
+        )
+        moved = run(
+            server.call_tool(
+                "insert_facts",
+                {
+                    "facts": {
+                        "relations": [{"from_entity": "person:ana", "type": "LIVES_IN", "to_entity": "company:lisbon"}]
+                    }
+                },
+            )
+        )
+        assert moved.structured_content["warning_hints"] == {"contradiction": core["contradiction"]}
+        text = run(server.call_tool("insert_text", {"text": "Ana moved to Porto.", "source_id": "note:move"}))
+        assert text.structured_content["warning_hints"]["basic_extraction"] == core["basic_extraction"]
+
+
 def test_whole_floats_pass_as_integers_and_integers_as_numbers(server):
     assert json.loads(run(server.call_tool("list_entities", {"limit": 5.0})).content[0].text) == {}
     decay = json.loads(run(server.call_tool("maintenance_decay", {"half_life_days": 7})).content[0].text)
@@ -991,7 +1076,7 @@ def test_unexpected_tool_errors_come_back_coded_and_mask_credentials(monkeypatch
     async def insert_facts(**kwargs):
         raise RuntimeError(f"driver blew up talking to {uri} and {base_url}")
 
-    error = run(srv._tool(insert_facts, set())()).structured_content
+    error = run(srv._tool(insert_facts, set(), "all")()).structured_content
     assert (error["error_type"], error["code"]) == ("InternalError", "internal_error")
     assert "store-secret" not in error["error"] and "llm-secret" not in error["error"]
     assert "bolt://***@db.example:7687" in error["error"]

@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Iterator, Mapping
 from datetime import datetime
+from itertools import combinations
 from typing import Any
 
 from pydantic import AliasChoices, BaseModel, Field, PrivateAttr
@@ -11,11 +12,13 @@ from pydantic import ValidationError as PydanticValidationError
 
 from .. import ids as _ids
 from .._ops import (
+    _json_equal,
     _reject_reserved_rel_type,
     _require_json_mapping,
     _require_optional_text,
     _validate_entity_identity,
     _validate_strength,
+    fold_warning,
     parse_time,
 )
 from .._serde import EDGE_TYPES, preference_stance_of
@@ -41,7 +44,7 @@ from ..models import (
     issue_line,
 )
 from ..protocols import LLMClient
-from ..schema import Schema, canonical_entity_type, render_schema_catalog
+from ..schema import Schema, canonical_entity_type, canonicalize_types, render_schema_catalog
 from .chunking import Chunking, chunk_by
 from .prompts import check_prompts, effective_instruction, effective_prompt, render
 
@@ -511,8 +514,10 @@ class LLMExtractor(_WarningSink):
         @param raw_relations (list[RelationOut]): the extracted relations, by name.
         @param raw_preferences (list[PreferenceOut]): the extracted preferences, by name.
         @param raw_decisions (list[DecisionOut]): the extracted decisions, by name.
-        @param warnings (list[InsertWarning] | None): receives one warning per dropped invalid item.
-        @param schema (Schema | None): endpoint types for resolving ambiguous names.
+        @param warnings (list[InsertWarning] | None): receives one warning per dropped invalid item, and a
+            rows_folded warning per relation id, with the schema's types, whose rows give it two event times or two
+            values for one property.
+        @param schema (Schema | None): endpoint types for resolving ambiguous names, and the types relation ids use.
         @param lost (list[list[str]] | None): receives, per relation, preference, or decision dropped with a warning,
             the names of it that did resolve.
         @return (Extraction): the assembled facts.
@@ -680,6 +685,22 @@ class LLMExtractor(_WarningSink):
             return []
 
         relations: dict[str, RelationInput] = {}
+        rows: dict[str, int] = {}
+        clashed: set[str] = set()
+
+        def overwrites(held: RelationInput, props: Mapping[str, Any], event_time: datetime | None) -> bool:
+            """Report whether a row gives a relation another event time or another value for one of its properties.
+
+            @param held (RelationInput): the relation as stored so far.
+            @param props (Mapping[str, Any]): the row's properties.
+            @param event_time (datetime | None): the row's event time.
+            @return (bool): True when storing the row replaces a value the relation holds.
+            """
+            if event_time is not None and held.event_time is not None and held.event_time != event_time:
+                return True
+            return any(
+                key in held.properties and not _json_equal(held.properties[key], value) for key, value in props.items()
+            )
 
         def add_relation(from_id: str, rtype: str, to_id: str, props=None, event_time=None, evidence=None) -> str:
             rid = _ids.relation_id(from_id, rtype, to_id)
@@ -697,7 +718,9 @@ class LLMExtractor(_WarningSink):
             if rid not in relations:
                 relations[rid] = RelationInput(from_entity=from_id, type=rtype, to_entity=to_id)
             relation = relations[rid]
-            relation.properties.update(props or {})
+            if overwrites(relation, props, event_time):
+                clashed.add(rid)
+            relation.properties.update(props)
             if event_time is not None:
                 relation.event_time = event_time
             if evidence is not None and evidence not in relation.evidence:
@@ -720,9 +743,10 @@ class LLMExtractor(_WarningSink):
                         promoted.append(pref)
                         promoted_ends.append((from_id, to_id))
                         continue
-                    add_relation(
+                    rid = add_relation(
                         from_id, rel.type, to_id, rel.properties, _lenient_event_time(rel.event_time), rel._evidence
                     )
+                    rows[rid] = rows.get(rid, 0) + 1
                 except ValidationError as exc:
                     _dropped(sink, "relation", exc, rel.type)
                     lost.append([rel.from_name, rel.to_name])
@@ -802,9 +826,21 @@ class LLMExtractor(_WarningSink):
                     status=dec.status,
                 )
 
-        return Extraction(
+        facts = Extraction(
             entities=list(registry.values()),
             relations=list(relations.values()),
             preferences=list(preferences.values()),
             decisions=list(decisions.values()),
         )
+        cited = {eid for rel in relations.values() for eid in (rel.from_entity, rel.to_entity)}
+        ends = Extraction(entities=[ent for eid, ent in registry.items() if eid in cited], relations=facts.relations)
+        groups: dict[str, list[str]] = {}
+        for rid, rel in zip(relations, canonicalize_types(ends, schema).relations, strict=True):
+            groups.setdefault(_ids.relation_id(rel.from_entity, rel.type, rel.to_entity), []).append(rid)
+        for key, members in groups.items():
+            if any(rid in clashed for rid in members) or any(
+                overwrites(relations[a], relations[b].properties, relations[b].event_time)
+                for a, b in combinations(members, 2)
+            ):
+                sink.append(fold_warning("relation", key, sum(rows.get(rid, 0) for rid in members)))
+        return facts

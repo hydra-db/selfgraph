@@ -1549,6 +1549,23 @@ export function placeholderWarning(entity: Entity): InsertWarning {
   );
 }
 
+const FOLD_ADVICE = { entity: "later properties win", relation: "give each row its own id to keep them apart" };
+
+/**
+ * The insert warning that reports rows of one call that share an id and were stored as one.
+ *
+ * @param kind ("entity" | "relation"): the kind of row.
+ * @param key (string): the shared id.
+ * @param count (number): how many rows share it.
+ * @return (InsertWarning): a "rows_folded" warning naming the row count, the id, and how such rows are kept apart.
+ */
+export function foldWarning(kind: keyof typeof FOLD_ADVICE, key: string, count: number): InsertWarning {
+  return insertWarning(
+    "rows_folded",
+    `${count} ${kind} rows share id ${pyRepr(key)} and were stored as one; ${FOLD_ADVICE[kind]}`,
+  );
+}
+
 /**
  * The insert warnings that report differing entity or relation rows of one call that share an id.
  *
@@ -1556,26 +1573,17 @@ export function placeholderWarning(entity: Entity): InsertWarning {
  * @return (InsertWarning[]): a "rows_folded" warning per shared id whose rows differ in more than their evidence, which is joined, with booleans distinct from numbers, entities first, in first-appearance order.
  */
 export function foldedWarnings(facts: ParsedExtraction): InsertWarning[] {
-  const kinds: [string, [string, object][], string][] = [
-    ["entity", facts.entities.map((e) => [e.id || ids.entityId(e.type, e.name), e]), "later properties win"],
-    [
-      "relation",
-      facts.relations.map((r) => [r.id || ids.relationId(r.from_entity, r.type, r.to_entity), r]),
-      "give each row its own id to keep them apart",
-    ],
+  const kinds: [keyof typeof FOLD_ADVICE, [string, object][]][] = [
+    ["entity", facts.entities.map((e) => [e.id || ids.entityId(e.type, e.name), e])],
+    ["relation", facts.relations.map((r) => [r.id || ids.relationId(r.from_entity, r.type, r.to_entity), r])],
   ];
-  return kinds.flatMap(([kind, keyed, advice]) => {
+  return kinds.flatMap(([kind, keyed]) => {
     const groups = new Map<string, unknown[]>();
     for (const [key, row] of keyed)
       groups.set(key, [...(groups.get(key) ?? []), { ...row, id: key, evidence: undefined }]);
     return [...groups]
       .filter(([, rows]) => rows.some((row) => !deepEqual(row, rows[0])))
-      .map(([key, rows]) =>
-        insertWarning(
-          "rows_folded",
-          `${rows.length} ${kind} rows share id ${pyRepr(key)} and were stored as one; ${advice}`,
-        ),
-      );
+      .map(([key, rows]) => foldWarning(kind, key, rows.length));
   });
 }
 

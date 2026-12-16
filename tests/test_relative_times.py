@@ -187,6 +187,7 @@ def test_mcp_time_arguments_take_relative_times():
         assert [
             r["id"] for r in run(srv.retrieve("Ann", as_of="1d", include_subgraph=True))["subgraph"]["relations"]
         ] == [rel["id"]]
-        assert run(srv.neighbors("person:ann", known_at="1d"))["relations"] == []
+        with pytest.raises(Exception, match="Entity 'person:ann' does not exist"):
+            run(srv.neighbors("person:ann", known_at="1d"))
         with pytest.raises(ValidationError, match="^invalid as_of: '7D' .* or a relative time \\(e.g. 7d\\)$"):
             run(srv.retrieve("Ann", as_of="7D"))

@@ -25,7 +25,7 @@ import { CHUNKINGS, type Chunking } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { SelfGraph } from "./client.js";
 import { gitDiff } from "./code/changes.js";
-import { ignoreRules, outerRules, SKIPPED_RULES } from "./code/files.js";
+import { checkRoots, ignoreRules, outerRules, SKIPPED_RULES } from "./code/files.js";
 import { ignored, parseRules, type Rule } from "./code/ignore.js";
 import { inside, remoteName } from "./code/remote.js";
 import { CONTEXT_FORMATS, type ContextFormat } from "./context.js";
@@ -1269,7 +1269,8 @@ export async function* watchCode(graph: SelfGraph, directories: string[], o: Cod
   const seconds = o.watchInterval ?? 2;
   let seen: Map<string, string> | null = null;
   for (;;) {
-    const found = codeStamps(directories, o.ignore);
+    const [real] = await checkRoots(directories);
+    const found = codeStamps(real, o.ignore);
     if (seen === null || seen.size !== found.size || [...found].some(([path, stamp]) => seen!.get(path) !== stamp)) {
       for (const entry of inserted(await graph.code.index(directories, codeOptions(o))).files) {
         if (entry.status !== "unchanged") yield changedLine(entry.status, entry.path, entry.source_diff);

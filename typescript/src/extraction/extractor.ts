@@ -3,8 +3,8 @@ import { type Chunking, chunkBy, loadTokenizer } from "../chunking.js";
 import { ExtractionError, ValidationError } from "../errors.js";
 import * as ids from "../ids.js";
 import { log } from "../internal/log.js";
-import { pyRepr, pySplit, pyStrip, utf8 } from "../internal/py.js";
-import { parseIso, toIso } from "../internal/time.js";
+import { deepEqual, pyRepr, pySplit, pyStrip, utf8 } from "../internal/py.js";
+import { epochMicros, parseIso, toIso } from "../internal/time.js";
 import { traced } from "../internal/tracing.js";
 import { LETTER_CLASS, lower } from "../internal/unicode.js";
 import { EDGE_TYPES, preferenceStanceOf } from "../labels.js";
@@ -25,9 +25,9 @@ import {
   Stance,
   Status,
 } from "../models.js";
-import { rejectReservedRelType, validateEntityIdentity, validateStrength } from "../ops.js";
+import { foldWarning, rejectReservedRelType, validateEntityIdentity, validateStrength } from "../ops.js";
 import type { Extractor, LLMClient } from "../protocols.js";
-import { canonicalEntityType, type ParsedSchema, renderSchemaCatalog } from "../schema.js";
+import { canonicalEntityType, canonicalizeTypes, type ParsedSchema, renderSchemaCatalog } from "../schema.js";
 import {
   checkOptions,
   keysOf,
@@ -293,8 +293,9 @@ export function logPartialFailures(warnings: InsertWarning[]): void {
  * @param rawRelations (RawRelation[]): the extracted relations, by name.
  * @param rawPreferences (RawPreference[]): the extracted preferences, by name.
  * @param rawDecisions (RawDecision[]): the extracted decisions, by name.
- * @param warnings (InsertWarning[]): receives one warning per dropped invalid item.
- * @param schema (ParsedSchema | null): endpoint types for resolving ambiguous names.
+ * @param warnings (InsertWarning[]): receives one warning per dropped invalid item, and a rows_folded warning per
+ *   relation id, with the schema's types, whose rows give it two event times or two values for one property.
+ * @param schema (ParsedSchema | null): endpoint types for resolving ambiguous names, and the types relation ids use.
  * @param lost (string[][]): receives, per relation, preference, or decision dropped with a warning, the names of it that
  *   did resolve.
  * @return (ParsedExtraction): the assembled facts.
@@ -478,6 +479,25 @@ export function assembleExtraction(
     string,
     Record<string, unknown> & { properties: JsonObject; event_time: Date | null; evidence: ChunkEvidence[] }
   >();
+  const rows = new Map<string, number>();
+  const clashed = new Set<string>();
+  /**
+   * Report whether a row gives a relation another event time or another value for one of its properties.
+   *
+   * @param held ({ properties: JsonObject; event_time: Date | null }): the relation as stored so far.
+   * @param props (Record<string, unknown>): the row's properties.
+   * @param eventTime (Date | null | undefined): the row's event time.
+   * @return (boolean): true when storing the row replaces a value the relation holds.
+   */
+  const overwrites = (
+    held: { properties: JsonObject; event_time: Date | null },
+    props: Record<string, unknown>,
+    eventTime?: Date | null,
+  ): boolean =>
+    (eventTime != null && held.event_time !== null && epochMicros(held.event_time) !== epochMicros(eventTime)) ||
+    Object.entries(props).some(
+      ([key, value]) => Object.hasOwn(held.properties, key) && !deepEqual(held.properties[key], value),
+    );
   const addRelation = (
     fromId: string,
     rtype: string,
@@ -508,6 +528,7 @@ export function assembleExtraction(
       });
     }
     const relation = relations.get(rid)!;
+    if (overwrites(relation, props, eventTime)) clashed.add(rid);
     Object.assign(relation.properties, props);
     if (eventTime != null) relation.event_time = eventTime;
     const cited = relation.evidence;
@@ -539,7 +560,8 @@ export function assembleExtraction(
             });
             promotedEnds.push([fromId, toId]);
           } else {
-            addRelation(fromId, rel.type, toId, rel.properties, lenientTime(rel.event_time), rel.evidence);
+            const rid = addRelation(fromId, rel.type, toId, rel.properties, lenientTime(rel.event_time), rel.evidence);
+            rows.set(rid, (rows.get(rid) ?? 0) + 1);
           }
         },
         rel.type,
@@ -647,12 +669,40 @@ export function assembleExtraction(
     }
   }
 
-  return Extraction.parse({
+  const facts = Extraction.parse({
     entities: [...registry.values()].map((e) => ({ type: e.type, name: e.name, aliases: e.aliases ?? [] })),
     relations: [...relations.values()],
     preferences: [...preferences.values()],
     decisions: [...decisions.values()],
   });
+  const groups = new Map<string, string[]>();
+  const cited = new Set([...relations.values()].flatMap((rel) => [rel.from_entity, rel.to_entity]));
+  const keys = [...registry.keys()];
+  const ends = facts.entities.filter((_, at) => cited.has(keys[at]!));
+  const named = canonicalizeTypes({ ...facts, entities: ends }, schema).relations;
+  [...relations.keys()].forEach((rid, at) => {
+    const rel = named[at]!;
+    const key = ids.relationId(rel.from_entity, rel.type, rel.to_entity);
+    groups.set(key, [...(groups.get(key) ?? []), rid]);
+  });
+  for (const [key, members] of groups) {
+    const folded =
+      members.some((rid) => clashed.has(rid)) ||
+      members.some((a, at) =>
+        members
+          .slice(at + 1)
+          .some((b) => overwrites(relations.get(a)!, relations.get(b)!.properties, relations.get(b)!.event_time)),
+      );
+    if (folded)
+      warnings.push(
+        foldWarning(
+          "relation",
+          key,
+          members.reduce((n, rid) => n + (rows.get(rid) ?? 0), 0),
+        ),
+      );
+  }
+  return facts;
 }
 
 export interface LLMExtractorOptions {

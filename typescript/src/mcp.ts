@@ -10,7 +10,7 @@ import { checkCitations } from "./citations.js";
 import { buildGraph, SelfGraph } from "./client.js";
 import { CONTEXT_FORMATS } from "./context.js";
 import { diffTimelineView } from "./diff.js";
-import { internalError, SelfGraphError, surfaceHint, ValidationError, WARNING_HINTS } from "./errors.js";
+import { internalError, mcpWarningHints, SelfGraphError, surfaceHint, ValidationError } from "./errors.js";
 import { toOssie } from "./export.js";
 import { BLANK, blankLexicalTokens, checkCypherLimits } from "./internal/cypherGuard.js";
 import { realPath } from "./internal/filePath.js";
@@ -1699,18 +1699,20 @@ function errorResult(exc: SelfGraphError, tool: string, hinted: Set<string>): Re
  *
  * @param result (unknown): the tool result.
  * @param hinted (Set<string>): the codes the session has seen.
+ * @param tools (string): the tool profile, whose hints name only what it serves.
  * @return (unknown): the result, with warning_hints when a warning code is new.
  */
-function withWarningHints(result: unknown, hinted: Set<string>): unknown {
+function withWarningHints(result: unknown, hinted: Set<string>, tools: string): unknown {
   const warnings = (result as { warnings?: unknown } | null)?.warnings;
-  if (!Array.isArray(warnings)) return result;
+  if (!Array.isArray(warnings) || warnings.length === 0) return result;
+  const hintsByCode = mcpWarningHints(tools);
   const codes = new Set(warnings.map((w) => (w as { code?: unknown })?.code).filter((c) => typeof c === "string"));
   const fresh: string[] = [];
-  for (const code of [...codes].filter((code) => WARNING_HINTS[code] !== undefined).sort()) {
+  for (const code of [...codes].filter((code) => hintsByCode[code] !== undefined).sort()) {
     if (!hinted.has(code)) fresh.push(code);
     hinted.add(code);
   }
-  const hints = Object.fromEntries(fresh.map((code) => [code, WARNING_HINTS[code]]));
+  const hints = Object.fromEntries(fresh.map((code) => [code, hintsByCode[code]]));
   return fresh.length ? { ...(result as object), warning_hints: hints } : result;
 }
 
@@ -1723,6 +1725,7 @@ function withWarningHints(result: unknown, hinted: Set<string>): unknown {
  * @param tools (readonly Tool[]): the tools a name may resolve to.
  * @param signal (AbortSignal | undefined): aborts when the client cancels the request.
  * @param refuse ((name: string) => ValidationError): the error for a tool name not in tools.
+ * @param profile (string): the tool profile, whose warning hints name only what it serves.
  * @return ({ result: unknown; isError: boolean }): the JSON-ready result, and whether it is an error.
  */
 export async function callTool(
@@ -1732,6 +1735,7 @@ export async function callTool(
   tools: readonly Tool[] = TOOLS,
   signal?: AbortSignal,
   refuse = (name: string) => new ValidationError(`unknown tool ${pyRepr(name)}`),
+  profile = "all",
 ): Promise<{ result: unknown; isError: boolean }> {
   const t = typeof target === "string" ? tools.find((tool) => tool.name === target) : target;
   try {
@@ -1750,6 +1754,7 @@ export async function callTool(
             : t.run(graphScope.getStore()?.graph ?? (await graph.get()), parsed.data, signal)),
         ),
         hinted,
+        profile,
       ),
       isError: false,
     };
@@ -1981,6 +1986,7 @@ export function compact(value: unknown, keep: readonly string[] = []): unknown {
  * @param tools (readonly Tool[]): the tools the server registered.
  * @param signal (AbortSignal | undefined): aborts when the client cancels the request.
  * @param refuse ((name: string) => ValidationError): the error for a tool name the server does not serve.
+ * @param profile (string): the tool profile, whose warning hints name only what it serves.
  * @return (Promise<object>): the content, structured content, and error flag.
  */
 async function respond(
@@ -1990,11 +1996,14 @@ async function respond(
   tools: readonly Tool[],
   signal?: AbortSignal,
   refuse?: (name: string) => ValidationError,
+  profile = "all",
 ) {
   if (!serverEvidence.has(hinted)) serverEvidence.set(hinted, []);
   if (!serverGraphs.has(hinted)) serverGraphs.set(hinted, { graph: null });
   const { result, isError } = await graphScope.run(serverGraphs.get(hinted)!, () =>
-    evidenceScope.run(serverEvidence.get(hinted)!, () => callTool(target, args, hinted, tools, signal, refuse)),
+    evidenceScope.run(serverEvidence.get(hinted)!, () =>
+      callTool(target, args, hinted, tools, signal, refuse, profile),
+    ),
   );
   const name = typeof target === "string" ? target : target.name;
   const sent = compact(result, isError ? [] : (VERBATIM_FIELDS[name] ?? []));
@@ -2042,11 +2051,11 @@ export async function buildServer(name = "selfgraph"): Promise<McpServerLike> {
         inputSchema: z.looseObject(t.input),
         annotations: toolAnnotations(t.name, profile),
       },
-      (args, extra) => respond(t, args, hinted, tools, extra.signal),
+      (args, extra) => respond(t, args, hinted, tools, extra.signal, undefined, profile),
     );
   }
   server.server.setRequestHandler(CallToolRequestSchema, (request: CallToolRequest, extra) =>
-    respond(request.params.name, request.params.arguments ?? {}, hinted, tools, extra.signal, refuse),
+    respond(request.params.name, request.params.arguments ?? {}, hinted, tools, extra.signal, refuse, profile),
   );
   return server;
 }

@@ -40,7 +40,7 @@ from ._install import (
 )
 from .citations import check_citations
 from .code._changes import git_diff
-from .code._files import SKIPPED_RULES, ignore_rules, is_directory, outer_rules
+from .code._files import SKIPPED_RULES, check_roots, ignore_rules, is_directory, outer_rules
 from .code._ignore import ignored, parse_rules
 from .code._remote import _inside, remote_name
 from .errors import (
@@ -979,7 +979,8 @@ def _code_stamps(roots: list[str], patterns: list[str]) -> dict[str, tuple[int, 
     """
     found: dict[str, tuple[int, int]] = {}
     pending = []
-    for root in roots:
+    real, _ = check_roots(roots)
+    for root in real:
         try:
             lead, outer, excluded, _unread, depends = outer_rules(root)
         except OSError:
