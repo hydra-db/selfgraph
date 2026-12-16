@@ -203,6 +203,9 @@ def _connect(path: str, read_only: bool = False, busy_ms: int = 5000) -> sqlite3
     @param busy_ms (int): how long a writer waits for the file lock, in milliseconds.
     @return (sqlite3.Connection): the connection, in WAL mode with synchronous NORMAL for a file opened to write.
     """
+    if path != ":memory:" and not read_only:
+        with suppress(FileExistsError):
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     target = pathlib.Path(path).as_uri() + "?mode=ro" if read_only else path
     conn = sqlite3.connect(target, isolation_level=None, check_same_thread=False, uri=read_only)
     conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
@@ -291,7 +294,7 @@ class SQLiteStore(AutoCommitStore):
             try:
                 if self._conn is None:
                     if self.path != ":memory:" and not self._read_only:
-                        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
                     self._conn = worker.submit(
                         _connect, self.path, self._read_only, _busy_ms(self.busy_timeout)
                     ).result()

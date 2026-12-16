@@ -783,3 +783,37 @@ def test_sqlite_retired_check_reads_each_evidence_record_once_and_stops_at_a_liv
     assert len(seen) == len(set(seen))
     assert 302 <= len(seen) < 302 + 300
     run(g.close())
+
+
+def test_sqlite_store_creates_private_directories_and_file_modes(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    db_path = tmp_path / ".selfgraph" / "projects" / "demo.sqlite"
+    makedirs_modes = []
+    open_modes = []
+    real_makedirs = os.makedirs
+    real_open = os.open
+
+    def spy_makedirs(name, mode=0o777, exist_ok=False):
+        makedirs_modes.append(mode)
+        return real_makedirs(name, mode=mode, exist_ok=exist_ok)
+
+    def spy_open(path, flags, mode=0o777, *args, **kwargs):
+        if os.path.abspath(str(path)) == str(db_path):
+            open_modes.append(mode)
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "makedirs", spy_makedirs)
+    monkeypatch.setattr(os, "open", spy_open)
+
+    store = SQLiteStore(str(db_path))
+    try:
+        assert 0o700 in makedirs_modes
+        assert open_modes == [0o600]
+        if os.name != "nt":
+            assert stat.S_IMODE(os.stat(tmp_path / ".selfgraph").st_mode) == 0o700
+            assert stat.S_IMODE(os.stat(tmp_path / ".selfgraph" / "projects").st_mode) == 0o700
+            assert stat.S_IMODE(os.stat(db_path).st_mode) == 0o600
+    finally:
+        run(store.close())
