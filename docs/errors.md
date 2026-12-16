@@ -448,6 +448,11 @@ No store is set (or the store is `hydradb` with no URI) and nothing answers on t
 
 The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.
 
+#### `plan_limit`
+
+The HydraDB account reached a plan or daily limit, so a retry fails too. Tell
+the user: wait for the limit to reset, or change the plan.
+
 #### `unsupported_store_version`
 
 Upgrade HydraDB to at least the version named in the error, then reconnect.

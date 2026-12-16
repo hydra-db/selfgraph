@@ -153,6 +153,7 @@ Python:
   `clientInfoTag`, and `retryWritesOnConnectionLoss`. Python passes any FalkorDB
   client keyword through.
 - `runCypher` returns an integer beyond `Number.MAX_SAFE_INTEGER` as a `bigint`.
+  `HydraDBCloudStore` rounds it instead, since the API replies in JSON.
   Pass rows through `toJsonable()` before `JSON.stringify`.
 - `callTool` runs an MCP tool without a server.
 
