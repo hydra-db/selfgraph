@@ -38,6 +38,7 @@ from ._install import (
     plan_install,
     server_command,
 )
+from ._telemetry import set_entrypoint
 from .citations import check_citations
 from .code._changes import git_diff
 from .code._files import SKIPPED_RULES, check_roots, ignore_rules, is_directory, outer_rules
@@ -1485,6 +1486,14 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--tenant", {"help": "HydraDB tenant that scopes the database; ignored by every other store"}),
         ("--sub-tenant", {"help": "HydraDB sub-tenant within --tenant; ignored by every other store"}),
         ("--namespace", {"help": "graph namespace (default 'default')"}),
+        (
+            "--telemetry",
+            {
+                "choices": ("true", "false"),
+                "help": "send anonymous usage counts (on by default; false turns them off); see docs/telemetry.md",
+            },
+        ),
+        ("--telemetry-url", {"help": "usage receiver URL; see docs/telemetry.md"}),
         ("--llm-provider", {"help": "any litellm provider, e.g. anthropic, openai, ollama"}),
         ("--llm-model", {"help": "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider"}),
         ("--llm-api-key", {}),
@@ -2921,6 +2930,7 @@ def _color_flag(argv: list[str]) -> str | None:
 
 def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
+    set_entrypoint("cli")
     parser = build_parser()
     try:
         args = parser.parse_args(argv)

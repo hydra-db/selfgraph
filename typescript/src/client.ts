@@ -18,6 +18,7 @@ import {
 } from "./internal/cypherGuard.js";
 import { EmbeddingCache } from "./internal/embeddingCache.js";
 import { cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
+import { countMethods, telemetryOwners, usageReporter } from "./internal/telemetry.js";
 import { epochMicros, now } from "./internal/time.js";
 import {
   neighborsAttributes,
@@ -174,6 +175,8 @@ export interface DropNamespaceOptions {
 const DROP_KEYS = keysOf<DropNamespaceOptions>({ dry_run: true, confirm: true });
 
 export interface SelfGraphOptions {
+  telemetry?: boolean | null;
+  telemetry_url?: string | null;
   llm?: LLMArg;
   llm_tasks?: LLMTasks | null;
   instructions?: ExtractionInstructions | null;
@@ -199,6 +202,8 @@ export interface SelfGraphOptions {
 }
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({
+  telemetry: true,
+  telemetry_url: true,
   llm: true,
   llm_tasks: true,
   instructions: true,
@@ -383,6 +388,8 @@ export class SelfGraph {
       rerank,
       reranker: reranker ?? (provider === null ? null : { score: provider.rerank.bind(provider) }),
     });
+    this.graph.telemetry = usageReporter(options.telemetry, options.telemetry_url);
+    telemetryOwners.set(this, this.graph);
     this.entities = new Entities(this.graph);
     this.relations = new Relations(this.graph, redact);
     this.preferences = new Preferences(this.graph);
@@ -894,9 +901,13 @@ export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null
       level: (settings.level || "balanced") as Level,
       max_tier: (settings.max_tier || "max") as Level,
       redact: redactSetting(settings.redact),
+      telemetry: settings.telemetry == null ? null : Boolean(settings.telemetry),
+      telemetry_url: settings.telemetry_url,
     });
   } catch (error) {
     if (reuse === null) store.close?.().catch(() => undefined);
     throw error;
   }
 }
+
+countMethods(SelfGraph, "");

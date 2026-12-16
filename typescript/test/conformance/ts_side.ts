@@ -99,6 +99,19 @@ import { casefold } from "../../src/internal/casefold.js";
 import { loadsStored } from "../../src/internal/json.js";
 import { setLogger } from "../../src/internal/log.js";
 import { comparePy } from "../../src/internal/py.js";
+import {
+  ENTRYPOINTS,
+  LLM_PROVIDERS,
+  LLM_TASKS,
+  MAX_ERRORS,
+  MAX_TOOLS,
+  NOTICE,
+  OPERATIONS,
+  RESULTS,
+  SCHEMA_VERSION,
+  STORES,
+  telemetryUrl,
+} from "../../src/internal/telemetry.js";
 import { jsonIso } from "../../src/internal/time.js";
 import {
   insertAttributes,
@@ -794,6 +807,30 @@ function llmSettingErrors(): unknown[] {
   );
 }
 
+/** Check opt-in and URL validation without network access. @return (unknown[]): destinations or errors. */
+function telemetrySettings(): unknown[] {
+  const cases: Array<[boolean, string | null]> = [
+    [false, null],
+    [false, "PRIVATE"],
+    [true, null],
+    [true, "https://example.com/v1/usage"],
+    [true, "http://example.com"],
+    [true, "https://user:PRIVATE@example.com"],
+    [true, "https://example.com/?PRIVATE"],
+    [true, "https://placeholder.invalid/v1/usage"],
+    [true, "http://127.0.0.1:1234/usage"],
+    [true, "https://example.com/\nPRIVATE"],
+  ];
+  return cases.map(([enabled, url]) => {
+    try {
+      return telemetryUrl(enabled, url);
+    } catch (exc) {
+      if (!(exc instanceof ValidationError)) throw exc;
+      return [exc.code, exc.field, exc.message];
+    }
+  });
+}
+
 /**
  * List the bounds and enums every MCP tool schema advertises, per tool and argument.
  *
@@ -1270,6 +1307,8 @@ export function schemaWarnings(): {
   mcp_tool_bounds: Record<string, Record<string, Record<string, unknown>>>;
   mcp_facts_schema: Record<string, unknown>;
   mcp_warning_hints: Record<string, Record<string, string>>;
+  telemetry_settings: unknown[];
+  telemetry_vocabulary: Record<string, unknown>;
   iso_times: string[];
   relative_times: string[];
   intervals: Array<number | string>;
@@ -1549,6 +1588,19 @@ export function schemaWarnings(): {
     mcp_tool_bounds: mcpToolBounds(),
     mcp_facts_schema: FACTS_SCHEMA,
     mcp_warning_hints: Object.fromEntries(TOOL_PROFILES.map((profile) => [profile, mcpWarningHints(profile)])),
+    telemetry_settings: telemetrySettings(),
+    telemetry_vocabulary: {
+      schema_version: SCHEMA_VERSION,
+      notice: NOTICE,
+      operations: [...OPERATIONS].sort(comparePy),
+      results: RESULTS,
+      stores: STORES,
+      llm_providers: [...LLM_PROVIDERS].sort(comparePy),
+      llm_tasks: [...LLM_TASKS].sort(comparePy),
+      entrypoints: [...ENTRYPOINTS].sort(comparePy),
+      max_errors: MAX_ERRORS,
+      max_tools: MAX_TOOLS,
+    },
     error_hints: HINTS,
     extraction_prompts: DEFAULT_PROMPTS,
     extraction_renders: [

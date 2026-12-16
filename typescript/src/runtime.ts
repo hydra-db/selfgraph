@@ -45,6 +45,7 @@ import { ANY, DIRS, Glob, literal, NAME_STAR, PATH_STAR, type Token } from "./in
 import { log } from "./internal/log.js";
 import { isMissing, packageRequire } from "./internal/optional.js";
 import { comparePy, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pySplit, pyStrip } from "./internal/py.js";
+import { telemetryEnabled, telemetryUrl } from "./internal/telemetry.js";
 import { EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES } from "./labels.js";
 import { checkLlmTasks, type LLMTasks } from "./llm/tasks.js";
 import { scanEntities, scanRelations } from "./maintenance.js";
@@ -132,6 +133,8 @@ export interface GraphSettings {
   start_local: boolean | string | null;
   redact?: boolean | string | readonly string[] | null;
   sqlite_busy_timeout: number | string | null;
+  telemetry: boolean | string | null;
+  telemetry_url: string | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
@@ -166,6 +169,8 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   start_local: null,
   redact: null,
   sqlite_busy_timeout: null,
+  telemetry: null,
+  telemetry_url: null,
 });
 
 type IgnorableSetting = "auth" | "database" | "sqlite_busy_timeout" | "tenant" | "sub_tenant";
@@ -1642,6 +1647,15 @@ const unknownStore = (settings: GraphSettings) =>
  * @param settings (GraphSettings): the resolved settings.
  * @return (GraphSettings): the settings with the schema, instructions, and prompts parsed.
  */
+export type Reporting = { telemetry?: boolean | null; telemetry_url?: string | null };
+
+/** The telemetry options of a graph built from these settings. @return (Reporting): telemetry and telemetry_url. */
+export function reporting(settings: GraphSettings): Reporting {
+  const telemetry =
+    settings.telemetry == null || settings.telemetry === "" ? null : switchSetting(settings.telemetry, "telemetry");
+  return { telemetry, telemetry_url: settings.telemetry_url };
+}
+
 export function checkSettings(settings: GraphSettings): GraphSettings {
   requireNamespace(settings.namespace ?? DEFAULT_SETTINGS.namespace);
   if (settings.uri != null && !pyStrip(settings.uri)) {
@@ -1670,6 +1684,8 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   const start_local = startLocalSetting(settings.start_local);
   const tools = toolsSetting(settings.tools);
   const redact = redactSetting(settings.redact ?? null);
+  const telemetry = reporting(settings).telemetry ?? null;
+  telemetryUrl(telemetryEnabled(telemetry), settings.telemetry_url);
   const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
   const llm = buildLlm(settings);
   if (llm === null && !Object.keys(tasks).length) {
@@ -1704,5 +1720,6 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
     tools,
     llm_tasks: tasks,
     redact,
+    telemetry,
   };
 }

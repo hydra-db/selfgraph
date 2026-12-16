@@ -1,6 +1,7 @@
 import { ValidationError } from "../errors.js";
 import { canonicalEntityId, entityId } from "../ids.js";
 import { pyRepr } from "../internal/py.js";
+import { countMethods } from "../internal/telemetry.js";
 import { upcoming } from "../internal/time.js";
 import { retypeEntity } from "../maintenance.js";
 import type {
@@ -416,3 +417,5 @@ export class Entities extends Resource {
     return this.graph.write((tx, ns) => ops.deleteEntities(tx, ns, eids, this.graph.caps()));
   }
 }
+
+countMethods(Entities, "entities");

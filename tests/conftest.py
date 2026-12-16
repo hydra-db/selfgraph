@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import os
+
 import pytest
 from helpers import OPEN_STORES, run
+
+os.environ["DO_NOT_TRACK"] = "1"
 
 
 @pytest.fixture(autouse=True)

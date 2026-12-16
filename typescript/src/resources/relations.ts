@@ -4,6 +4,7 @@ import { NotFoundError } from "../errors.js";
 import { canonicalId, normalizeRelType } from "../ids.js";
 import { warnSchema } from "../internal/execution.js";
 import { pyStrip } from "../internal/py.js";
+import { countMethods } from "../internal/telemetry.js";
 import { now, toIso } from "../internal/time.js";
 import type {
   CorrectedRelation,
@@ -446,3 +447,5 @@ function updateArgs(options: RelationUpdateOptions, redact: Redactor | null): op
 function maskedEvidence(evidence: Evidence[], redact: Redactor | null): Evidence[] {
   return redact === null ? evidence : redact.maskEvidence(evidence)[0];
 }
+
+countMethods(Relations, "relations");

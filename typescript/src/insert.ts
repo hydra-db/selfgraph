@@ -9,6 +9,7 @@ import { LLMExtractor } from "./extraction/extractor.js";
 import * as ids from "./ids.js";
 import { log } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "./internal/py.js";
+import { countMethods } from "./internal/telemetry.js";
 import { now } from "./internal/time.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
 import { L_SOURCE_VERSION, L_TRACE } from "./labels.js";
@@ -1356,3 +1357,5 @@ function inheritSource(facts: unknown, sourceId: string | null): unknown {
   );
   return { ...facts, relations };
 }
+
+countMethods(Insert, "insert");

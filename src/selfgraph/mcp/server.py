@@ -31,6 +31,7 @@ from .._cypher_guard import _BLANK, blank_lexical_tokens, check_cypher_limits
 from .._diagram import neighbors_mermaid, subgraph_mermaid
 from .._diff import timeline_view
 from .._ops import parse_interval, similar_namespaces
+from .._telemetry import set_entrypoint
 from ..citations import check_citations as _check_citations
 from ..client import SelfGraph, release_store
 from ..errors import SelfGraphError, ValidationError, install_command, internal_error, mcp_warning_hints, surface_hint
@@ -213,6 +214,19 @@ def _with_warning_hints(result: dict[str, Any], hinted: set[str], tools: str) ->
     return {**result, "warning_hints": hints} if hints else result
 
 
+def _count_tool(name: str) -> None:
+    """Count a tool call in the open graph's usage report, if a graph is open and reporting.
+
+    @param name (str): the tool's fixed name.
+    @return (None): nothing.
+    """
+    selected = _session_graph.get()
+    graph = selected[0] if selected is not None and selected[0] is not None else _graph
+    reporter = getattr(graph, "_telemetry", None)
+    if reporter is not None:
+        reporter.count_tool(name)
+
+
 def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str], tools: str) -> Callable[..., Awaitable[Any]]:
     """Wrap a tool so an error fails the call with a structured error result and every result is sent as compact JSON.
 
@@ -233,6 +247,8 @@ def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str], tools: str) -> Ca
             uri = _settings.uri if _settings is not None else None
             base_url = _settings.llm_base_url if _settings is not None else None
             return _error_result(internal_error(exc, uri, base_url), fn.__name__, hinted)
+        finally:
+            _count_tool(fn.__name__)
         hinted_result = _with_warning_hints(result, hinted, tools) if isinstance(result, dict) else result
         return _json_result(hinted_result, wrap=wrap, keep=_VERBATIM_FIELDS.get(fn.__name__, ()))
 
@@ -512,6 +528,7 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
     g = await _graph_handle()
     settings = replace(_settings or settings_from_env(), namespace=namespace)
     switched = build_graph(settings, store=g.store)
+    switched._telemetry = g._telemetry
     selected = _session_graph.get()
     if selected is None:
         _graph, _settings = switched, settings
@@ -2354,6 +2371,7 @@ def run_stdio(
     checked = check_settings(settings or settings_from_env())
     schedule = _schedule(checked, maintenance_every, maintenance_prune)
     asyncio.run(configure(checked))
+    set_entrypoint("mcp")
     serve = functools.partial(_serve_stdio, build_server())
     asyncio.run(_until_interrupted(functools.partial(_maintained, serve, schedule)))
 
@@ -2557,6 +2575,7 @@ async def _serve_http(
     token, line = _http_banner(host, port, token)
     await configure(settings)
     security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    set_entrypoint("mcp")
     app = _guarded(build_server().streamable_http_app(transport_security=security), _is_loopback(host), token, allowed)
     try:
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))

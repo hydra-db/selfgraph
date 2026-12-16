@@ -66,6 +66,7 @@ import {
 } from "./install.js";
 import { log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr } from "./internal/py.js";
+import { setEntrypoint } from "./internal/telemetry.js";
 import { sleep, toIso } from "./internal/time.js";
 import { flushSpans } from "./internal/tracing.js";
 import { L_TOMBSTONE } from "./labels.js";
@@ -131,8 +132,10 @@ import {
   namespaceListing,
   parseJson,
   privateDefault,
+  type Reporting,
   readJson,
   readText,
+  reporting,
   resolvedKind,
   SETTING_KEYS,
   STORES,
@@ -267,6 +270,8 @@ type GlobalOptions = {
   quiet?: true;
   verbose?: number | true;
   sqliteBusyTimeout?: string;
+  telemetry?: string;
+  telemetryUrl?: string;
 };
 
 const collect = (value: string, prev: string[] = []): string[] => [...prev, value];
@@ -870,8 +875,13 @@ export function isSqlite(path: string): boolean {
 }
 
 /** Run one call on a namespace of a store through a graph closed after it, leaving the store open. */
-async function inNamespace<T>(store: GraphStore, namespace: string, call: (g: SelfGraph) => Promise<T>): Promise<T> {
-  const g = new SelfGraph(store, { namespace });
+async function inNamespace<T>(
+  store: GraphStore,
+  namespace: string,
+  options: Reporting,
+  call: (g: SelfGraph) => Promise<T>,
+): Promise<T> {
+  const g = new SelfGraph(store, { ...options, namespace });
   try {
     return await call(g);
   } finally {
@@ -888,6 +898,7 @@ async function inNamespace<T>(store: GraphStore, namespace: string, call: (g: Se
  * @param hint (string): how to proceed when the target already holds data.
  * @param only (string | undefined): the one namespace to copy, else every one.
  * @param shared (boolean): refuse only the copied namespaces the target holds, not every one it holds.
+ * @param options (Reporting): the telemetry settings for the graphs that read and write.
  * @return (Promise<Record<string, unknown>[]>): the nodes and edges written per namespace.
  */
 export async function copyGraph(
@@ -897,9 +908,10 @@ export async function copyGraph(
   hint: string,
   only?: string,
   shared = false,
+  options: Reporting = {},
 ): Promise<Record<string, unknown>[]> {
-  const reader = new SelfGraph(source);
-  const writer = new SelfGraph(target);
+  const reader = new SelfGraph(source, options);
+  const writer = new SelfGraph(target, options);
   let signal: NodeJS.Signals | undefined;
   const stop = (got: NodeJS.Signals) => {
     signal = got;
@@ -946,11 +958,11 @@ export async function copyGraph(
     try {
       for (const ns of names) {
         if (signal) break;
-        const rows = await inNamespace(source, ns, (g) => g.exportSnapshot());
+        const rows = await inNamespace(source, ns, options, (g) => g.exportSnapshot());
         const receipt = new ImportReceipt();
         written.set(ns, receipt);
         const counts = await migrationReceipt.run(receipt, () =>
-          inNamespace(target, ns, (g) => g.importSnapshot(rows)),
+          inNamespace(target, ns, options, (g) => g.importSnapshot(rows)),
         );
         copied.push({ namespace: ns, ...counts });
       }
@@ -981,7 +993,7 @@ export async function copyGraph(
  * @param toStore (string | undefined): ladybug to copy into a LadybugDB file, else undefined.
  * @param into (GraphSettings | undefined): the store settings to copy into instead, its namespaces kept apart from the target's others; no migrated marker is written.
  * @param only (string | undefined): with into, the one namespace to copy, else every one.
- * @param scope (GraphSettings | undefined): the settings whose database, tenant, and sub_tenant scope this project's HydraDB node, so the copy lands where later commands read; undefined for the node's default database.
+ * @param scope (GraphSettings | undefined): the settings whose database, tenant, and sub_tenant scope this project's HydraDB node, so the copy lands where later commands read, and whose telemetry settings the copying graphs follow; undefined for the node's default database.
  * @return (Promise<Record<string, unknown>>): the source path, the target path or URI, and the nodes and edges written per namespace.
  */
 async function migrateGraph(
@@ -1019,6 +1031,7 @@ async function migrateGraph(
       { field: "uri" },
     );
   }
+  const options = scope ? reporting(scope) : {};
   const reader = isSqlite(source) ? new SQLiteStore(source) : new KuzuStore(source);
   if (settings) {
     const store = buildStore(settings);
@@ -1026,7 +1039,7 @@ async function migrateGraph(
       file || (settings.uri ? maskUri(settings.uri) : `bolt://127.0.0.1:${(store as LocalHydraDBStore).port}`);
     const hint =
       "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, or copy into another store";
-    return { from: source, to: uri, namespaces: await copyGraph(reader, store, uri, hint, only, true) };
+    return { from: source, to: uri, namespaces: await copyGraph(reader, store, uri, hint, only, true, options) };
   }
   const ladybug = toStore === "ladybug";
   const open = (path: string): GraphStore => (ladybug ? new LadybugStore(path) : new SQLiteStore(path));
@@ -1050,13 +1063,16 @@ async function migrateGraph(
       local,
       uri,
       "drop each with selfgraph --store hydradb --namespace NAME drop-namespace --yes, or pass --to with a new SQLite file",
+      undefined,
+      false,
+      options,
     );
     writeFileSync(join(local.folder, "migrated"), `${source}\n`);
     return { from: source, to: `bolt://127.0.0.1:${local.port}`, namespaces: copied };
   }
   const target = databasePath(to);
   if (existsSync(target)) {
-    const existing = new SelfGraph(open(target));
+    const existing = new SelfGraph(open(target), options);
     try {
       if ((await existing.namespaces()).length) {
         throw new ValidationError(
@@ -1072,7 +1088,7 @@ async function migrateGraph(
   removeFiles(work, sidecars);
   let copied: Record<string, unknown>[];
   try {
-    copied = await copyGraph(reader, open(work), work, "pass --to with a new file");
+    copied = await copyGraph(reader, open(work), work, "pass --to with a new file", undefined, false, options);
   } catch (exc) {
     removeFiles(work, sidecars);
     throw exc;
@@ -2068,6 +2084,11 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--tenant <tenant>", "HydraDB tenant that scopes the database; ignored by every other store")
     .option("--sub-tenant <subTenant>", "HydraDB sub-tenant within --tenant; ignored by every other store")
     .option("--namespace <ns>", `graph namespace (default '${DEFAULT_SETTINGS.namespace}')`)
+    .option(
+      "--telemetry <boolean>",
+      "send anonymous usage counts (on by default; false turns them off); see docs/telemetry.md",
+    )
+    .option("--telemetry-url <url>", "usage receiver URL; see docs/telemetry.md")
     .option("--llm-provider <provider>", "an AI SDK provider, e.g. anthropic, openai, google, ollama")
     .option("--llm-model <model>", "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider")
     .option("--llm-api-key <key>")
@@ -3389,6 +3410,7 @@ function interrupted(): Promise<NodeJS.Signals> {
  * @return (number): the process exit code.
  */
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
+  setEntrypoint("cli");
   const program = buildParser();
   const words = ["selfgraph"];
   prepare(program, words, argv);

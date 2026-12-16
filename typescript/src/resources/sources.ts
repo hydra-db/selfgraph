@@ -1,3 +1,4 @@
+import { countMethods } from "../internal/telemetry.js";
 import { now } from "../internal/time.js";
 import type { DateTimeInput, Page, SourceEraseResult, SourceInfo, SourceRetireResult } from "../models.js";
 import * as ops from "../ops.js";
@@ -86,3 +87,5 @@ export class Sources extends Resource {
     return { ...deleted, source_id: sourceId, dry_run: dryRun, erased, source_versions, passages, evidence };
   }
 }
+
+countMethods(Sources, "sources");

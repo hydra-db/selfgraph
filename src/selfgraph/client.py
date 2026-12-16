@@ -30,6 +30,8 @@ from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, sc
 from ._redact import Redact, redactor
 from ._serde import L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
+from ._telemetry import UsageReporter, counted, telemetry_enabled
+from ._telemetry import telemetry_url as check_telemetry_url
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
 from ._unicode import warm
 from .citations import CitationEvidence, check_citations
@@ -256,6 +258,8 @@ class _ConnectionOptions(TypedDict, total=False):
     start_local: bool | str | None
     redact: bool | str | Sequence[str] | None
     sqlite_busy_timeout: float | str | None
+    telemetry: bool | str | None
+    telemetry_url: str | None
 
 
 class _GraphOptions(TypedDict, total=False):
@@ -280,6 +284,8 @@ class _GraphOptions(TypedDict, total=False):
     cypher_timeout: float
     cypher_max_rows: int
     redact: Redact
+    telemetry: bool | None
+    telemetry_url: str | None
 
 
 class _RetrieveOptions(TypedDict, total=False):
@@ -335,6 +341,8 @@ class SelfGraph:
         cypher_timeout: float = CYPHER_TIMEOUT,
         cypher_max_rows: int = CYPHER_MAX_ROWS,
         redact: Redact = True,
+        telemetry: bool | None = None,
+        telemetry_url: str | None = None,
         **options: Unpack[_NoOptions],
     ) -> None:
         """Configure the graph and its defaults for inserts and queries.
@@ -365,6 +373,8 @@ class SelfGraph:
             cypher_max_rows: Default most rows a run_cypher query may return, 10000 unless set.
             redact: Mask private blocks and secrets in inserted text and evidence quotes before they are stored or
                 sent to the LLM: True for the shared patterns, False for none, or extra regular expressions.
+            telemetry: Send anonymous usage counts; on unless False, SELFGRAPH_TELEMETRY=false or DO_NOT_TRACK=1.
+            telemetry_url: Receiver URL for the usage counts; see docs/telemetry.md for the payload.
         """
         check_options(
             "SelfGraph",
@@ -391,6 +401,8 @@ class SelfGraph:
                 "cypher_timeout",
                 "cypher_max_rows",
                 "redact",
+                "telemetry",
+                "telemetry_url",
             ],
         )
         _require_namespace(namespace)
@@ -403,6 +415,8 @@ class SelfGraph:
         if missing is not None:
             raise ValidationError(f"store must have a {missing} method, got {type_name(store)}", field="store")
         self._redact = redactor(redact)
+        destination = check_telemetry_url(telemetry_enabled(telemetry), telemetry_url)
+        self._telemetry = UsageReporter(destination) if destination is not None else None
         self.store = store
         self.namespace = namespace
         if provider is not None:
@@ -743,7 +757,11 @@ class SelfGraph:
                 await asyncio.wait(set(self._writes), timeout=_CLOSE_WAIT)
         finally:
             self._abandoned = bool(self._writes)
-            await release_store(self.store)
+            try:
+                await release_store(self.store)
+            finally:
+                if self._telemetry is not None:
+                    await self._telemetry.close()
 
     async def __aenter__(self) -> SelfGraph:
         """Initialize the store and return the graph for use in an async with block, closing it when that fails."""
@@ -759,6 +777,7 @@ class SelfGraph:
         await self.close()
 
     @_store_call
+    @counted("run_cypher")
     async def run_cypher(
         self,
         query: str,
@@ -952,6 +971,7 @@ class SelfGraph:
             context_format=context_format,
         )
 
+    @counted("check_citations")
     async def check_citations(
         self, answer: str, evidence: CitationEvidence, **options: Unpack[_NoOptions]
     ) -> CitationReport:
@@ -1041,6 +1061,7 @@ class SelfGraph:
         )
 
     @_store_call
+    @counted("check_answerable")
     async def check_answerable(
         self,
         question: str,
@@ -1204,6 +1225,7 @@ class SelfGraph:
         return await _find_path(self, from_id, to_id, max_depth=max_depth, direction=direction, types=follow, as_of=at)
 
     @_store_call
+    @counted("diff")
     async def diff(
         self,
         since: date | str,
@@ -1251,6 +1273,7 @@ class SelfGraph:
         return page(result, eid, None if after is None else after[2], size)
 
     @_store_call
+    @counted("readiness")
     async def readiness(self) -> Readiness:
         """Report whether the graph can answer: the store is reachable and the namespace holds entities, with counts
         and lint (orphan entities, relations without evidence, decisions with a retired step, off-schema types,
@@ -1282,6 +1305,7 @@ class SelfGraph:
         return Readiness(ready=counts["entities"] > 0, reachable=True, counts=counts, lint=lint, **fields)
 
     @_store_call
+    @counted("suggest_schema")
     async def suggest_schema(
         self, *, extend: bool = False, min_count: int = 1, **options: Unpack[_NoOptions]
     ) -> Schema:
@@ -1309,6 +1333,7 @@ class SelfGraph:
         return suggest_from_graph(entities, relations, self._schema, extend=extend, min_count=int(min_count))
 
     @_store_call
+    @counted("namespaces")
     async def namespaces(self) -> list[NamespaceInfo]:
         """List every namespace in the store that holds entities, sources, or decisions, not only this graph's.
 
@@ -1320,6 +1345,7 @@ class SelfGraph:
         return await _ops.list_namespaces(await self._reader())
 
     @_store_call
+    @counted("export_obsidian")
     async def export_obsidian(self) -> dict[str, str]:
         """Render the namespace as an Obsidian vault: a note per entity with its links, and a note per decision.
 
@@ -1339,6 +1365,7 @@ class SelfGraph:
         return obsidian_vault(entities, relations, preferences, decisions)
 
     @_store_call
+    @counted("export_facts")
     async def export_facts(self) -> ExportFacts:
         """Export the namespace's current state as facts that insert.facts reads back, each list ordered by id.
 
@@ -1363,6 +1390,7 @@ class SelfGraph:
         )
 
     @_store_call
+    @counted("export_snapshot")
     async def export_snapshot(self) -> list[SnapshotRow]:
         """Export every stored row of the namespace, for a backup that import_snapshot restores in full.
 
@@ -1375,6 +1403,7 @@ class SelfGraph:
         return await snapshot_rows(await self._reader(), self.namespace)
 
     @_store_call
+    @counted("import_snapshot")
     async def import_snapshot(
         self, rows: Sequence[SnapshotRow | dict[str, Any]], **options: Unpack[_NoOptions]
     ) -> SnapshotImport:
@@ -1397,6 +1426,7 @@ class SelfGraph:
         return written
 
     @_store_call
+    @counted("drop_namespace")
     async def drop_namespace(
         self, *, dry_run: bool = False, confirm: str | None = None, **options: Unpack[_NoOptions]
     ) -> DropNamespaceResult:

@@ -1178,6 +1178,7 @@ def test_namespace_selection_is_scoped_to_each_client(monkeypatch):
         def __init__(self, namespace="default"):
             self.namespace = namespace
             self.store = object()
+            self._telemetry = SimpleNamespace(count_tool=lambda name: None)
 
         async def namespaces(self):
             return []
@@ -1200,6 +1201,8 @@ def test_namespace_selection_is_scoped_to_each_client(monkeypatch):
         for context, expected in ((first, "first"), (second, "second")):
             result = await server.call_tool("list_namespaces", {}, context=context)
             assert result.structured_content["active"] == expected
+            selected = srv._client_graphs[context._request_context.session][0]
+            assert selected._telemetry is srv._graph._telemetry
         assert srv._graph.namespace == "default"
 
     run(exercise())

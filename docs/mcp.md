@@ -935,3 +935,6 @@ See [diff semantics and limits](retrieval.md#changes-between-known-times).
 The MCP runtime resolves it at startup, so a committed server entry can reference a key
 without storing its value. An unset, empty or blank variable fails with `llm_auth_failed`, naming it. `selfgraph llm enable provider/model --api-key-env MY_KEY`
 adds this reference while keeping the existing store and URI.
+
+Anonymous usage reporting is separate and on by default. See [usage telemetry](telemetry.md)
+for turning it off (`SELFGRAPH_TELEMETRY=false` or `DO_NOT_TRACK=1`) and the exact payload.

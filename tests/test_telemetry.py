@@ -1,0 +1,507 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+
+from selfgraph import SelfGraph, SelfGraphError, SyncSelfGraph, ValidationError, _telemetry
+from selfgraph._telemetry import (
+    LLM_PROVIDERS,
+    NOTICE,
+    OPERATIONS,
+    STORES,
+    UsageReporter,
+    count_llm,
+    telemetry_url,
+)
+from selfgraph._tracing import traced
+from selfgraph.cli import build_parser
+from selfgraph.runtime import build_graph, settings_from_env
+from selfgraph.stores import SQLiteStore
+
+PRIVATE = "PRIVATE_NAME_QUERY_PROMPT_PATH_PASSWORD"
+KEYS = [
+    "schema_version",
+    "report_id",
+    "install_id",
+    "run_id",
+    "reason",
+    "sent_at_unix_ms",
+    "period_start_unix_ms",
+    "process_started_unix_ms",
+    "sdk",
+    "version",
+    "os",
+    "arch",
+    "runtime",
+    "entrypoint",
+    "ci",
+    "store",
+    "llm_provider",
+    "has_schema",
+    "entity_types",
+    "relation_types",
+    "namespaces",
+    "operations",
+    "results",
+    "errors",
+    "mcp_tools",
+    "llm",
+    "first_success_after_start_ms",
+    "first_failure_after_start_ms",
+]
+HEX32 = re.compile(r"[0-9a-f]{32}")
+
+
+@pytest.fixture
+def receiver():
+    reports, statuses = [], []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            reports.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(statuses.pop(0) if statuses else 202)
+            self.send_header("Content-Length", "0")
+            self.send_header("Location", "/redirected")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/usage", reports, statuses
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("SELFGRAPH_TELEMETRY", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setitem(_telemetry._state, "identity", None)
+    monkeypatch.setitem(_telemetry._state, "entrypoint", "api")
+    return tmp_path
+
+
+def fake_graph():
+    return SimpleNamespace(namespace="default", store=None, schema=None, _llm=None)
+
+
+async def use(graph):
+    await graph.insert.facts({"entities": [{"type": "Person", "name": "Ada"}]})
+    await graph.search("Ada")
+    with pytest.raises(ValidationError):
+        await graph.search("")
+    await graph.entities.get("person:ada")
+
+
+def test_telemetry_is_on_by_default_and_reports_every_v2_field(receiver, home, capsys):
+    url, reports, _ = receiver
+
+    async def check():
+        graph = SelfGraph(SQLiteStore(":memory:"), telemetry_url=url)
+        assert graph._telemetry is not None
+        await use(graph)
+        assert reports == []
+        await graph.close()
+
+    asyncio.run(check())
+    assert len(reports) == 1
+    report = reports[0]
+    assert list(report) == KEYS
+    assert report["schema_version"] == 2 and report["reason"] == "shutdown"
+    assert all(HEX32.fullmatch(report[key]) for key in ("report_id", "install_id", "run_id"))
+    assert report["sdk"] == "python" and report["entrypoint"] == "api" and report["ci"] is False
+    assert report["os"] in ("linux", "darwin", "win32", "other") and report["arch"] in ("x64", "arm64", "other")
+    assert re.fullmatch(r"\d+\.\d+", report["runtime"])
+    assert report["store"] == "sqlite" and report["llm_provider"] == "none"
+    assert report["has_schema"] is False and report["entity_types"] == 0 and report["relation_types"] == 0
+    assert report["namespaces"] == 1
+    assert set(report["operations"]) == {"insert.facts", "search", "entities.get"}
+    assert sum(report["operations"]["search"]) == 2
+    assert report["results"] == {"search": [0, 1, 0, 0]}
+    assert report["errors"] == {"search": {"invalid_argument": 1}}
+    assert report["mcp_tools"] == {} and report["llm"] == {}
+    assert isinstance(report["first_success_after_start_ms"], int)
+    assert isinstance(report["first_failure_after_start_ms"], int)
+    assert report["process_started_unix_ms"] <= report["period_start_unix_ms"] <= report["sent_at_unix_ms"]
+    out, err = capsys.readouterr()
+    assert out == "" and NOTICE in err
+
+
+@pytest.mark.parametrize("off", ["option", "env", "do_not_track"])
+def test_telemetry_turns_off_without_a_worker_or_a_request(receiver, home, monkeypatch, off):
+    url, reports, _ = receiver
+    if off == "env":
+        monkeypatch.setenv("SELFGRAPH_TELEMETRY", "false")
+    if off == "do_not_track":
+        monkeypatch.setenv("DO_NOT_TRACK", "1")
+
+    async def check():
+        before = asyncio.all_tasks()
+        options = {"telemetry": False} if off == "option" else {}
+        graph = SelfGraph(SQLiteStore(":memory:"), telemetry_url=url, **options)
+        await use(graph)
+        await graph.close()
+        assert graph._telemetry is None
+        assert asyncio.all_tasks() == before
+
+    asyncio.run(check())
+    assert reports == []
+    assert not (home / ".selfgraph" / "telemetry.json").exists()
+
+
+def test_do_not_track_overrides_an_explicit_true(home, monkeypatch):
+    monkeypatch.setenv("DO_NOT_TRACK", "true")
+    assert SelfGraph(SQLiteStore(":memory:"), telemetry=True)._telemetry is None
+
+
+def test_the_notice_prints_once_per_machine_on_stderr_and_the_install_id_persists(receiver, home, capsys, monkeypatch):
+    url, reports, _ = receiver
+
+    async def session():
+        graph = SelfGraph(SQLiteStore(":memory:"), telemetry_url=url)
+        await graph.search("Ada")
+        await graph.close()
+
+    asyncio.run(session())
+    first = capsys.readouterr()
+    stored = json.loads((home / ".selfgraph" / "telemetry.json").read_text())
+    monkeypatch.setitem(_telemetry._state, "identity", None)
+    asyncio.run(session())
+    second = capsys.readouterr()
+    assert first.err.count(NOTICE) == 1 and second.err == "" and first.out == second.out == ""
+    assert stored == {"install_id": reports[0]["install_id"], "notice_shown": True}
+    assert reports[0]["install_id"] == reports[1]["install_id"]
+
+
+def test_an_unwritable_home_falls_back_to_a_process_install_id(receiver, home, monkeypatch, capsys):
+    url, reports, _ = receiver
+    blocked = home / "file"
+    blocked.write_text("")
+    monkeypatch.setenv("HOME", str(blocked))
+
+    async def session():
+        graph = SelfGraph(SQLiteStore(":memory:"), telemetry_url=url)
+        await graph.search("Ada")
+        await graph.close()
+
+    asyncio.run(session())
+    monkeypatch.setitem(_telemetry._state, "identity", None)
+    asyncio.run(session())
+    assert len(reports) == 2 and all(HEX32.fullmatch(r["install_id"]) for r in reports)
+    assert reports[0]["install_id"] != reports[1]["install_id"]
+    assert capsys.readouterr().err.count(NOTICE) == 2
+
+
+def test_an_unresolvable_home_keeps_graph_calls_working(receiver, home, monkeypatch):
+    url, reports, _ = receiver
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(_telemetry.Path, "home", staticmethod(no_home))
+
+    async def session():
+        graph = SelfGraph(SQLiteStore(":memory:"), telemetry_url=url)
+        await graph.search("Ada")
+        await graph.close()
+
+    asyncio.run(session())
+    assert len(reports) == 1 and HEX32.fullmatch(reports[0]["install_id"])
+    assert not (home / ".selfgraph").exists()
+
+
+def test_the_report_carries_no_private_data(receiver, home):
+    url, reports, _ = receiver
+
+    async def check():
+        graph = SelfGraph(SQLiteStore(":memory:"), namespace=PRIVATE, telemetry_url=url)
+        await graph.insert.facts({"entities": [{"type": "Person", "name": PRIVATE}]})
+        await graph.search(PRIVATE)
+        with pytest.raises(SelfGraphError):
+            await graph.run_cypher(f"MATCH (n:{PRIVATE}) RETURN n")
+        await graph.close()
+
+    asyncio.run(check())
+    assert len(reports) == 1 and PRIVATE not in json.dumps(reports)
+    assert set(reports[0]["errors"]) == {"run_cypher"}
+
+
+@pytest.mark.parametrize("statuses,attempts", [([503, 202], 2), ([429, 202], 2), ([400], 1), ([302], 1)])
+def test_telemetry_delivery_retries_only_transient_failures_with_the_same_report_id(receiver, home, statuses, attempts):
+    url, reports, responses = receiver
+    responses.extend(statuses)
+
+    async def check():
+        reporter = UsageReporter(url)
+        assert await reporter.measure("retrieve", fake_graph(), asyncio.sleep(0, result=42)) == 42
+        await reporter.close()
+
+    asyncio.run(check())
+    assert len(reports) == attempts
+    assert all(report == reports[0] for report in reports)
+
+
+def test_telemetry_failed_receiver_does_not_fail_graph(receiver, home):
+    url, _, statuses = receiver
+    statuses.extend([503, 503])
+
+    async def check():
+        reporter = UsageReporter(url)
+        result = object()
+        assert await reporter.measure("retrieve", fake_graph(), asyncio.sleep(0, result=result)) is result
+        await reporter.close()
+        assert reporter.task.done()
+
+    asyncio.run(check())
+
+
+def test_telemetry_stalled_receiver_has_a_bounded_shutdown(home, monkeypatch):
+    async def check():
+        reporter = UsageReporter("https://example.com/usage")
+        calls = []
+
+        async def post(payload):
+            calls.append(payload)
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(reporter, "_post", post)
+        assert await reporter.measure("retrieve", fake_graph(), asyncio.sleep(0, result=42)) == 42
+        await asyncio.wait_for(reporter.close(), 4)
+        assert len(calls) == 1
+        assert reporter.task.done()
+
+    asyncio.run(check())
+
+
+def test_telemetry_periodic_batches_do_not_repeat_completed_counts(home, monkeypatch):
+    monkeypatch.setattr(_telemetry, "INTERVAL", 0.001)
+
+    async def check():
+        reporter = UsageReporter("https://example.com/usage")
+        delivered = asyncio.Event()
+        batches = []
+
+        async def send(payload):
+            batches.append(json.loads(payload))
+            delivered.set()
+
+        monkeypatch.setattr(reporter, "_send", send)
+        await reporter.measure("retrieve", fake_graph(), asyncio.sleep(0))
+        await asyncio.wait_for(delivered.wait(), 1)
+        delivered.clear()
+        await reporter.measure("search", fake_graph(), asyncio.sleep(0))
+        await asyncio.wait_for(delivered.wait(), 1)
+        await reporter.close()
+        assert [set(batch["operations"]) for batch in batches] == [{"retrieve"}, {"search"}]
+        assert [batch["reason"] for batch in batches] == ["interval", "interval"]
+        assert batches[1]["period_start_unix_ms"] == batches[0]["sent_at_unix_ms"]
+
+    asyncio.run(check())
+
+
+def test_nested_operations_count_once_and_llm_calls_count_by_task(home):
+    async def check():
+        reporter = UsageReporter("https://example.com/usage")
+
+        async def failing():
+            raise RuntimeError(PRIVATE)
+
+        async def inner():
+            await reporter.measure("entities.get", fake_graph(), asyncio.sleep(0))
+            await traced("selfgraph.llm", {"selfgraph.llm.task": "extraction"}, asyncio.sleep(0))
+            with pytest.raises(RuntimeError):
+                await traced("selfgraph.llm", {"selfgraph.llm.task": "resolution"}, failing())
+
+        await reporter.measure("insert.text", fake_graph(), inner())
+        await count_llm("extraction", asyncio.sleep(0))
+        report = json.loads(reporter._payload("shutdown"))
+        reporter.closed = True
+        reporter.task.cancel()
+        assert set(report["operations"]) == {"insert.text"}
+        assert report["llm"] == {"extraction": [1, 0], "resolution": [1, 1]}
+
+    asyncio.run(check())
+
+
+def test_an_llm_failure_counts_in_the_period_it_finishes(home):
+    async def check():
+        reporter = UsageReporter("https://example.com/usage")
+        gate = asyncio.get_running_loop().create_future()
+
+        async def llm():
+            await gate
+            raise RuntimeError(PRIVATE)
+
+        async def insert():
+            with pytest.raises(RuntimeError):
+                await count_llm("extraction", llm())
+
+        pending = asyncio.create_task(reporter.measure("insert.text", fake_graph(), insert()))
+        await reporter.measure("search", fake_graph(), asyncio.sleep(0))
+        before = json.loads(reporter._payload("interval"))
+        gate.set_result(None)
+        await pending
+        after = json.loads(reporter._payload("shutdown"))
+        reporter.closed = True
+        reporter.task.cancel()
+        assert before["llm"] == {} and after["llm"] == {"extraction": [1, 1]}
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("flags", [["--telemetry", "false"], ["--telemetry-url", "RECEIVER"]])
+def test_migrate_follows_the_telemetry_settings(receiver, home, monkeypatch, flags):
+    url, reports, _ = receiver
+    hosted = []
+    monkeypatch.setattr(_telemetry, "DEFAULT_URL", url if flags[0] == "--telemetry" else "http://127.0.0.1:9/usage")
+    source, target = str(home / "source.db"), str(home / "target.db")
+
+    async def seed():
+        async with SelfGraph(SQLiteStore(source), telemetry=False) as graph:
+            await graph.insert.facts({"entities": [{"type": "Person", "name": "Ada"}]})
+
+    asyncio.run(seed())
+    from selfgraph import cli
+
+    monkeypatch.setattr(cli, "_utf8_stdio", lambda: None)
+    args = [url if flag == "RECEIVER" else flag for flag in flags]
+    assert cli.main([*args, "migrate", "--from", source, "--to", target, "--output", "json"]) == 0
+    if flags[0] == "--telemetry":
+        assert reports == hosted
+    else:
+        assert reports and {r["entrypoint"] for r in reports} == {"cli"}
+        assert {"export_snapshot", "import_snapshot"} <= {op for r in reports for op in r["operations"]}
+
+
+def test_mcp_tools_and_errors_are_capped(home):
+    async def check():
+        reporter = UsageReporter("https://example.com/usage")
+        for i in range(_telemetry.MAX_TOOLS + 5):
+            reporter.count_tool(f"tool_{i}")
+
+        async def failing():
+            raise ValidationError("bad", code="invalid_argument")
+
+        for name in sorted(OPERATIONS):
+            with pytest.raises(ValidationError):
+                await reporter.measure(name, fake_graph(), failing())
+        report = json.loads(reporter._payload("shutdown"))
+        reporter.closed = True
+        reporter.task.cancel()
+        assert len(report["mcp_tools"]) == _telemetry.MAX_TOOLS
+        assert sum(map(len, report["errors"].values())) == _telemetry.MAX_ERRORS
+        assert len(json.dumps(report)) < 16 * 1024
+
+    asyncio.run(check())
+
+
+def test_every_public_graph_method_is_a_known_operation():
+    import inspect
+
+    from selfgraph.code import Code
+    from selfgraph.insert import Insert
+    from selfgraph.resources._common import Resource
+
+    names = {
+        f"{cls.__name__.lower()}.{name}"
+        for cls in Resource.__subclasses__()
+        for name, fn in vars(cls).items()
+        if not name.startswith("_") and inspect.iscoroutinefunction(fn)
+    }
+    inserts = {
+        f: n for n, f in reversed(vars(Insert).items()) if not n.startswith("_") and inspect.iscoroutinefunction(f)
+    }
+    names |= {f"insert.{n}" for n in inserts.values()}
+    names |= {f"code.{n}" for n, f in vars(Code).items() if not n.startswith("_") and inspect.iscoroutinefunction(f)}
+    skipped = {"initialize", "close"}
+    names |= {
+        n
+        for n, f in vars(SelfGraph).items()
+        if not n.startswith("_") and inspect.iscoroutinefunction(f) and n not in skipped
+    }
+    assert names == set(OPERATIONS)
+
+
+def test_setup_fields_use_fixed_vocabularies(home):
+    reporter = UsageReporter("https://example.com/usage")
+
+    class Custom(SQLiteStore):
+        pass
+
+    reporter.graph = SimpleNamespace(
+        store=Custom(":memory:"),
+        _llm=SimpleNamespace(_config=SimpleNamespace(provider="Anthropic", model=PRIVATE)),
+        schema=SimpleNamespace(entities=[1, 2], relations=[1]),
+    )
+    assert reporter._setup() == {
+        "store": "sqlite",
+        "llm_provider": "anthropic",
+        "has_schema": True,
+        "entity_types": 2,
+        "relation_types": 1,
+    }
+    reporter.graph = SimpleNamespace(store=object(), _llm=object(), schema=None)
+    assert reporter._setup()["store"] == "other" and reporter._setup()["llm_provider"] == "other"
+    assert "anthropic" in LLM_PROVIDERS and set(STORES.values()) >= {"sqlite", "kuzu", "neo4j", "pg_hydradb"}
+
+
+def test_telemetry_cli_env_mcp_and_sync_settings(receiver, home, monkeypatch, capsys):
+    url, reports, _ = receiver
+    monkeypatch.setenv("SELFGRAPH_TELEMETRY_URL", url)
+    parsed = build_parser().parse_args(["--telemetry", "false", "mcp"])
+    assert parsed.telemetry == "false"
+    graph = build_graph(settings_from_env(telemetry=parsed.telemetry), SQLiteStore(":memory:"))
+    assert graph._telemetry is None
+    asyncio.run(graph.close())
+    with pytest.raises(ValidationError, match="telemetry must be true or false"):
+        build_graph(settings_from_env(telemetry="maybe"), SQLiteStore(":memory:"))
+    sync = SyncSelfGraph(SQLiteStore(":memory:"), telemetry_url=url)
+    sync.search("Ada")
+    sync.close()
+    assert len(reports) == 1
+
+    async def check():
+        from selfgraph.mcp import server
+
+        store = SQLiteStore(":memory:")
+        mcp_graph = build_graph(settings_from_env(), store)
+        await server.configure(settings_from_env())
+        monkeypatch.setattr(server, "_graph", mcp_graph)
+        server._count_tool("search")
+        await server.search("Ada")
+        await server.use_namespace(PRIVATE)
+        await server.search("Ada")
+        await server.close()
+
+    asyncio.run(check())
+    assert len(reports) == 2
+    assert sum(reports[-1]["operations"]["search"]) == 2 and reports[-1]["mcp_tools"] == {"search": 1}
+    assert reports[-1]["namespaces"] == 2 and PRIVATE not in json.dumps(reports)
+    from selfgraph import cli
+
+    monkeypatch.setattr(cli, "build_graph", lambda settings: build_graph(settings, SQLiteStore(":memory:")))
+    monkeypatch.setattr(cli, "_utf8_stdio", lambda: None)
+    capsys.readouterr()
+    assert cli.main(["--telemetry-url", url, "search", "Ada", "--output", "json"]) == 0
+    assert NOTICE not in capsys.readouterr().out
+    assert len(reports) == 3 and reports[-1]["entrypoint"] == "cli"
+
+
+def test_telemetry_defaults_to_the_hosted_receiver():
+    assert telemetry_url(True, None) == "https://telemetry.hydradb.com/v1/selfgraph-usage"
+    assert telemetry_url(True, "https://example.com/r") == "https://example.com/r"
+    assert telemetry_url(False, None) is None

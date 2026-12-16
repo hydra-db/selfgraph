@@ -18,6 +18,7 @@ import { realPath } from "./internal/filePath.js";
 import { Lazy } from "./internal/lazy.js";
 import { loadOptional } from "./internal/optional.js";
 import { cpLen, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pyStrip } from "./internal/py.js";
+import { setEntrypoint, telemetryOwners } from "./internal/telemetry.js";
 import { summarizeError } from "./llm/index.js";
 import {
   type ContextEvidence,
@@ -585,6 +586,7 @@ export const TOOLS: Tool[] = [
       requireNamespace(a.namespace);
       const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace };
       const switched = buildGraph(next, g.store);
+      telemetryOwners.get(switched)!.telemetry = telemetryOwners.get(g)!.telemetry;
       const selected = graphScope.getStore();
       if (selected === undefined) {
         settings = next;
@@ -1812,18 +1814,19 @@ export async function callTool(
     }
     const parsed = z.object(t.input).safeParse(args);
     if (!parsed.success) throw validationError("invalid arguments", parsed.error, args);
-    return {
-      result: withWarningHints(
-        toJsonable(
-          await (t.standalone
-            ? t.standalone(parsed.data)
-            : t.run(graphScope.getStore()?.graph ?? (await graph.get()), parsed.data, signal)),
+    const scope = t.standalone ? null : (graphScope.getStore()?.graph ?? (await graph.get()));
+    try {
+      return {
+        result: withWarningHints(
+          toJsonable(await (scope === null ? t.standalone!(parsed.data) : t.run(scope, parsed.data, signal))),
+          hinted,
+          profile,
         ),
-        hinted,
-        profile,
-      ),
-      isError: false,
-    };
+        isError: false,
+      };
+    } finally {
+      if (scope !== null) telemetryOwners.get(scope)?.telemetry?.countTool(t.name);
+    }
   } catch (exc) {
     const tool = t?.name ?? String(target);
     if (exc instanceof SelfGraphError) {
@@ -2208,6 +2211,7 @@ export function startMaintenance(plan: Schedule | null): () => Promise<void> {
  * @param options (MaintenanceOptions): prune in the background now and then every maintenanceEvery, such as 6h, with the maintenance_prune arguments in maintenancePrune; with no criterion, orphans and history retired over 30d ago, planned only. A missing option reads SELFGRAPH_MAINTENANCE_EVERY or SELFGRAPH_MAINTENANCE_PRUNE.
  */
 export async function runStdio(value: GraphSettings | null = null, options: MaintenanceOptions = {}): Promise<void> {
+  setEntrypoint("mcp");
   const checked = checkSettings(value ?? settingsFromEnv());
   const plan = maintenanceSchedule(checked, options);
   await configure(checked);
@@ -2430,6 +2434,7 @@ export async function runHttp(
   options: HttpOptions = {},
   limits: SessionLimits = SESSION_LIMITS,
 ): Promise<{ url: string; close(): Promise<void> }> {
+  setEntrypoint("mcp");
   const checked = checkSettings(value ?? settingsFromEnv());
   const { host, port, token: given } = httpOptions(options);
   const allowed = allowedHosts(options.allowedHosts);

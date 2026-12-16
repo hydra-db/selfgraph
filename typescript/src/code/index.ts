@@ -5,6 +5,7 @@ import { ValidationError } from "../errors.js";
 import { canonicalEntityId, contentHash, sourceVersionId } from "../ids.js";
 import type { Insert } from "../insert.js";
 import { comparePy, pyRepr, utf8 } from "../internal/py.js";
+import { countMethods } from "../internal/telemetry.js";
 import { now } from "../internal/time.js";
 import { codeIndexAttributes, traced } from "../internal/tracing.js";
 import { L_ENTITY, L_SOURCE_VERSION } from "../labels.js";
@@ -673,3 +674,5 @@ export class Code {
     return [files, warnings];
   }
 }
+
+countMethods(Code, "code");

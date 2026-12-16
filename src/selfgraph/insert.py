@@ -14,6 +14,7 @@ from . import _ops
 from ._ops import _require_bool, _require_json_mapping, _require_optional_text, parse_time
 from ._redact import Redact, Redactor, redacted_warning, redactor
 from ._serde import L_SOURCE_VERSION, now
+from ._telemetry import counted
 from ._tracing import insert_attributes, sync_attributes, traced_method
 from .errors import ExtractionError, SelfGraphError, ValidationError
 from .extraction.chunking import Chunking, chunk_sizes, require_chunking
@@ -578,6 +579,7 @@ class Insert:
         synced.append(SyncedSource(source_id=source_id, status="removed", source_diff=SourceDiff(retired=retired)))
         warnings.extend(w.model_copy(update={"source_id": source_id}) for w in notes)
 
+    @counted("insert.extract")
     async def extract(
         self,
         text: str,
