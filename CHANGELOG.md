@@ -29,6 +29,7 @@ under Unreleased here.
 
 ### Changed
 
+- Code index now applies the ignore rules above the indexed folder, as sync already did: ancestor `.gitignore` and `.selfgraphignore` files, `.git/info/exclude`, and the global excludes file. Indexing a repository root now applies `.git/info/exclude` and global excludes too, a root excluded by a rule above it indexes nothing and raises the new `ignored_root` notice (previously indexed files under it are removed on a `remove_missing` reindex), and unreadable git exclude or config notices and sync reasons now name the specific failed file (#1627).
 - The HydraDB store requires HydraDB 0.6.0 and the local node runs 0.6.0. A 0.5.0 node is refused with `unsupported_store_version`; move a 0.5.0 graph with `export_snapshot` and `import_snapshot` (#1679).
 - The default store is a local HydraDB node per project. A project with a Kuzu graph from 0.3.0 refuses to start an empty graph beside it until you run `selfgraph migrate` or set the store (#1189, #1209).
 - Kuzu graphs are kept per project, and a locked graph opens read-only (#900).
