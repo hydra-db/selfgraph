@@ -3,6 +3,10 @@
 `graph.entities`, `graph.relations`, `graph.preferences`, and `graph.decisions`
 each offer `create`, `get`, `list`, `iterate`, `update`, and `delete`.
 
+Over MCP, with the [`write` tools](mcp.md#tool-profiles): `create_relation`,
+`update_entity`, and [the rest](mcp.md#tools). In a shell: `selfgraph entity`,
+`relation`, `preference`, `decision`.
+
 Rules shared by all four:
 
 | Call | Behaviour |
