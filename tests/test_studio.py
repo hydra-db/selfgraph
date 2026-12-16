@@ -1,0 +1,163 @@
+import asyncio
+import json
+import shlex
+
+import pytest
+
+pytest.importorskip("mcp")
+from starlette.testclient import TestClient
+
+from selfgraph import SQLiteStore, SyncSelfGraph
+from selfgraph.errors import ValidationError
+from selfgraph.mcp import server as srv
+from selfgraph.runtime import GraphSettings
+from selfgraph.studio import server as studio
+
+BASE = "http://127.0.0.1:4747"
+TEXT = "\n".join(f"Line {n}: Ann works at Acme." for n in range(400))
+
+
+@pytest.fixture
+def store(tmp_path):
+    """Seed a SQLite store with a sourced fact. @param tmp_path (Path): folder. @return (str): the store path."""
+    path = str(tmp_path / "graph.sqlite")
+    with SyncSelfGraph(store=SQLiteStore(path)) as graph:
+        facts = {
+            "entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}],
+            "relations": [{"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}],
+        }
+        graph.insert.text(TEXT, source_id="intro", facts=facts)
+    return path
+
+
+def client(store, **settings):
+    """Open a Studio test client. @param store (str): path. @param settings (Any): settings. @return (TestClient)."""
+    asyncio.run(srv.configure(GraphSettings(store="sqlite", uri=store, tools="all", **settings)))
+    return TestClient(studio.build_app("secret", 4747), base_url=BASE)
+
+
+def test_studio_serves_the_app_and_api_only_with_the_token(store):
+    with client(store) as http:
+        assert http.get("/").status_code == 401
+        assert http.get("/?token=wrong").status_code == 401
+        assert http.post("/api/meta").status_code == 401
+        assert "SelfGraph Studio" in http.get("/?token=secret").text
+        assert http.post("/api/meta").json()["namespace"] == "default"
+
+
+def test_studio_link_opens_when_clicked_on_another_site(store):
+    with client(store) as http:
+        cookie = http.get("/?token=secret", follow_redirects=False).headers["set-cookie"].lower()
+    assert "samesite=lax" in cookie
+    assert "httponly" in cookie
+
+
+@pytest.mark.parametrize("header", [{"host": "evil.example"}, {"origin": "https://evil.example"}])
+def test_studio_refuses_another_host_or_origin(store, header):
+    with client(store) as http:
+        http.get("/?token=secret")
+        assert http.post("/api/meta", headers=header).status_code == 403
+
+
+def test_studio_records_rejoin_overlapping_passages_and_link_evidence(store):
+    with client(store) as http:
+        http.get("/?token=secret")
+        records = http.post("/api/records").json()
+    [version] = records["versions"]
+    assert records["texts"][version["id"]].count("\n") > 300
+    assert records["texts"][version["id"]].strip() == TEXT.strip()
+    assert {e["source_version"] for e in records["evidence"]} == {version["id"]}
+
+
+def test_studio_read_only_refuses_writes(store):
+    call = {"name": "create_entity", "args": {"name": "Bo", "type": "Person"}}
+    with client(store, read_only=True) as http:
+        http.get("/?token=secret")
+        assert http.post("/api/meta").json()["read_only"] is True
+        assert "error" in http.post("/api/tool", json=call).json()
+        assert len(http.post("/api/tool", json={"name": "list_entities"}).json()["items"]) == 2
+
+
+def test_studio_names_the_agents_on_this_graph(store, tmp_path, monkeypatch):
+    home, project = tmp_path / "home", tmp_path / "project"
+    (home / ".codex").mkdir(parents=True)
+    project.mkdir()
+    entry = {"command": "selfgraph", "args": ["mcp"], "env": {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": store}}
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"selfgraph": entry}}))
+    (home / ".codex/config.toml").write_text('[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\n')
+    monkeypatch.setattr(studio.Path, "home", lambda: home)
+    monkeypatch.chdir(project)
+    with client(store) as http:
+        http.get("/?token=secret")
+        meta = http.post("/api/meta").json()
+    assert meta["agents"] == {
+        "claude": "same",
+        "cursor": "none",
+        "vscode": "none",
+        "gemini": "none",
+        "windsurf": "none",
+        "codex": "other",
+    }
+    assert meta["install"] == shlex.join(["selfgraph", "--store", "sqlite", "--uri", store, "install"])
+
+
+def test_studio_install_command_leaves_out_a_credential(tmp_path):
+    settings = GraphSettings(store="neo4j", uri="bolt://neo4j:hunter2@localhost:7687")
+    assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j install"
+
+
+def test_studio_answers_an_empty_result_with_an_object(store):
+    with client(store) as http:
+        http.get("/?token=secret")
+        assert http.post("/api/tool", json={"name": "list_decisions"}).json() == {}
+
+
+def test_studio_reports_a_taken_port():
+    bound = studio._listen(0)
+    bound.listen()
+    try:
+        with pytest.raises(ValidationError) as caught:
+            studio._listen(bound.getsockname()[1])
+        assert (caught.value.code, caught.value.field) == ("invalid_setting", "port")
+    finally:
+        bound.close()
+
+
+def test_studio_records_leave_call_sites_out_and_keep_retired_facts(store):
+    site = {"id": "callsite:app.py:run", "type": "CallSite", "name": "run"}
+    owns = {"from_entity": "person:ann", "to_entity": "company:acme", "type": "OWNS"}
+    with SyncSelfGraph(store=SQLiteStore(store)) as graph:
+        graph.insert.facts(
+            {"entities": [site], "relations": [{**owns, "to_entity": site["id"], "type": "CALL_SITE"}, owns]},
+            source_id="app.py",
+        )
+        graph.insert.text("Ann left.", source_id="app.py", facts={}, replace_source=True)
+    with client(store) as http:
+        http.get("/?token=secret")
+        records = http.post("/api/records").json()
+    assert {r["type"]: r["is_current"] for r in records["relations"]} == {"WORKS_AT": True, "OWNS": False}
+    assert [r["type"] for r in records["changes"]["relations_retired"]] == ["OWNS"]
+    assert {e["id"] for e in records["entities"]} == {"person:ann", "company:acme"}
+    assert not any("callsite" in e["target_id"] for e in records["evidence"])
+
+
+def test_studio_reads_the_relations_true_on_a_past_day(store):
+    with SyncSelfGraph(store=SQLiteStore(store)) as graph:
+        graph.relations.create("person:ann", "FOUNDED", "company:acme", event_time="2020-01-01")
+    with client(store) as http:
+        http.get("/?token=secret")
+        past = http.post("/api/records", json={"as_of": "2021-01-01"}).json()
+    assert [r["type"] for r in past["relations"]] == ["FOUNDED"]
+
+
+def test_studio_follows_a_switch_to_another_namespace(store):
+    with SyncSelfGraph(store=SQLiteStore(store), namespace="team") as graph:
+        graph.entities.create("Bo", "Person")
+    with client(store) as http:
+        http.get("/?token=secret")
+        assert (
+            http.post("/api/tool", json={"name": "use_namespace", "args": {"namespace": "team"}}).json()["entities"]
+            == 1
+        )
+        assert http.post("/api/meta").json()["namespace"] == "team"
+        assert [e["id"] for e in http.post("/api/records").json()["entities"]] == ["person:bo"]
