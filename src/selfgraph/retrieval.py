@@ -295,12 +295,12 @@ def _flags_partial(fn):
 
 
 def _fold(text: str) -> str:
-    """Normalize text to NFC and casefold it, so query and stored text compare in one form.
+    """Normalize text to NFKC and casefold it, so query and stored text compare in one form.
 
     @param text (str): the text to fold.
-    @return (str): the NFC-normalized, casefolded text.
+    @return (str): the NFKC-normalized, casefolded text.
     """
-    return normalize_text(casefold(normalize_text(text)))
+    return unicodedata.normalize("NFKC", casefold(unicodedata.normalize("NFKC", text)))
 
 
 def _plain(text: str) -> str:

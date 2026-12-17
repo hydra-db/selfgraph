@@ -380,3 +380,21 @@ def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     assert len(cached) == len(texts)
     assert all(retrieval._passage_docs[key] is doc for key, doc in cached.items())
     assert not [t for t in tokenized if any(text in t for text in texts)]
+
+
+def test_full_width_letters_fold_across_search_retrieve_and_check_answerable():
+    g = fresh_graph("search")
+    none = {"entities": [], "relations": []}
+    run(g.insert.facts({"entities": [{"id": "company:hydra-labs", "type": "Company", "name": "Ｈｙｄｒａ Ｌａｂｓ"}]}))
+    run(g.insert.text("Alice works at Ｈｙｄｒａ Ｌａｂｓ.", source_id="fw", facts=none))
+
+    search_res = run(g.search("Hydra Labs"))
+    assert any(h.kind == "entity" and h.id == "company:hydra-labs" for h in search_res.hits)
+    assert any(h.kind == "passage" for h in search_res.hits)
+
+    ret = run(g.retrieve("who works at Hydra Labs"))
+    assert ret.seeds
+    assert "Ｈｙｄｒａ Ｌａｂｓ" in ret.context
+
+    ans = run(g.check_answerable("Hydra Labs"))
+    assert ans.verdict != "not_answerable"
