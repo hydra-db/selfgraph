@@ -160,6 +160,7 @@ function suite(spec: StoreSpec): void {
       ["-1.2 million", ["-1.2 million"]],
       ["$1.2 million", ["$1.2 million"]],
       ["5%", ["5%"]],
+      ["$ 1.2 million", ["$ 1.2 million"]],
     ] as const) {
       expect((await g.checkAnswerable("What was Acme's revenue?", { terms: ["Acme", term] })).missing).toEqual(missing);
     }
@@ -173,6 +174,7 @@ function suite(spec: StoreSpec): void {
       ["Was the low -5C?", []],
       ["Was revenue $1.2 million?", []],
       ["Was revenue €1.2 million?", ["€1.2"]],
+      ["Was revenue € 1.2 million?", ["€ 1.2"]],
       ["Was growth 5 percent?", []],
       ["Was the low -$5?", ["-$5"]],
     ] as const) {

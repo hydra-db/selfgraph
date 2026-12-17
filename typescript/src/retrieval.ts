@@ -135,7 +135,7 @@ const CURRENCY =
   "\\u{fe69}\\u{ff04}\\u{ffe0}\\u{ffe1}\\u{ffe5}\\u{ffe6}";
 const NUMBER = new RegExp(
   `(?:(?<![${WORD_CLASS}${MARK_CLASS}])|(?<=${UNSPACED.source}))(?<![${DECIMAL_CLASS}][.,/:])` +
-    `(-?)((?:(?:us\\$|usd|eur|gbp) ?|[${CURRENCY}])?)` +
+    `(-?)((?:(?:us\\$|usd|eur|gbp|[${CURRENCY}]) ?)?)` +
     `([${DECIMAL_CLASS}]+(?:[-/:][${DECIMAL_CLASS}]+)+|[${DECIMAL_CLASS}]+(?:[.,][${DECIMAL_CLASS}]+)*)` +
     `(?:( ?(?:%|percent|usd|eur|gbp)| ?[${CURRENCY}])(?:(?![${WORD_CLASS}])|(?=${UNSPACED.source})))?`,
   "gu",

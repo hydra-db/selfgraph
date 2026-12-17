@@ -1377,6 +1377,7 @@ def test_check_answerable_checks_the_sign_currency_and_percent_mark_of_a_number(
         ("-1.2 million", ["-1.2 million"]),
         ("$1.2 million", ["$1.2 million"]),
         ("5%", ["5%"]),
+        ("$ 1.2 million", ["$ 1.2 million"]),
     ):
         assert run(g.check_answerable("What was Acme's revenue?", terms=["Acme", term])).missing == missing, term
     marked = fresh_graph("trust")
@@ -1386,6 +1387,7 @@ def test_check_answerable_checks_the_sign_currency_and_percent_mark_of_a_number(
         ("Was the low -5C?", []),
         ("Was revenue $1.2 million?", []),
         ("Was revenue €1.2 million?", ["€1.2"]),
+        ("Was revenue € 1.2 million?", ["€ 1.2"]),
         ("Was growth 5 percent?", []),
         ("Was the low -$5?", ["-$5"]),
     ):

@@ -188,7 +188,7 @@ _CURRENCY = (
 )
 _NUMBER = LazyPattern(
     rf"(?:(?<![{WORD_CLASS}{MARK_CLASS}])|(?<={_UNSPACED._source}))(?<![{DECIMAL_CLASS}][.,/:])"
-    rf"(-?)((?:(?:us\$|usd|eur|gbp) ?|[{_CURRENCY}])?)"
+    rf"(-?)((?:(?:us\$|usd|eur|gbp|[{_CURRENCY}]) ?)?)"
     rf"([{DECIMAL_CLASS}]+(?:[-/:][{DECIMAL_CLASS}]+)+|[{DECIMAL_CLASS}]+(?:[.,][{DECIMAL_CLASS}]+)*)"
     rf"(?:( ?(?:%|percent|usd|eur|gbp)| ?[{_CURRENCY}])(?:(?![{WORD_CLASS}])|(?={_UNSPACED._source})))?"
 )
