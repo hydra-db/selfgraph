@@ -8,6 +8,7 @@ rules:
     ignore:
       - approve-issue.yml
       - contributors.yml
+      - independent-review.yml
       - pr-gate.yml
       - pr-limit.yml
       - assign.yml

@@ -1,0 +1,36 @@
+name: Independent review
+
+# Runs only from the default branch, so a PR cannot change it. review-submitted.yml starts it after each review.
+# The schedule re-checks all open PRs, so a PR that changes review-submitted.yml cannot keep an old success.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [Review submitted]
+    types: [completed]
+  schedule:
+    - cron: "*/10 * * * *"
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+# One queue for all runs. A newer pending run replaces an older one, and each run checks all open PRs.
+concurrency:
+  group: independent-review
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/independent-review.cjs`)({ github, context, core });

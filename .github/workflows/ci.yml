@@ -215,7 +215,7 @@ jobs:
           name: typescript-dist
           path: typescript/dist
       - if: matrix.shard == 1
-        run: node --test ../.github/scripts/pr-gate.test.cjs
+        run: node --test ../.github/scripts/pr-gate.test.cjs ../.github/scripts/independent-review.test.cjs
       - if: matrix.shard == 1
         run: npm run lint
       - if: matrix.shard == 1

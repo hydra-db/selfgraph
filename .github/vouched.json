@@ -1,5 +1,5 @@
 {
-  "_comment": "Contribution roster. 'maintainers' can run /approved and override the PR gates. Anyone with write access to this repository is also a maintainer. See CONTRIBUTING.md.",
+  "_comment": "Contribution roster. 'maintainers' can run /approved and override the PR gates. Anyone with write access to this repository is also a maintainer. See CONTRIBUTING.md. 'people' groups the accounts of one person: an approval from another account of the PR author does not count (independent-review.yml).",
   "maintainers": [
     "arrry-hydraDB",
     "abhishekt-hydra",
@@ -9,5 +9,11 @@
     "saivenu-hydradb",
     "tushar-hydradb",
     "jaywyawhare"
-  ]
+  ],
+  "people": {
+    "arinjay": [
+      "arrry-hydraDB",
+      "jaywyawhare"
+    ]
+  }
 }

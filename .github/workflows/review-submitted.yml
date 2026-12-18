@@ -1,0 +1,16 @@
+name: Review submitted
+
+# Only starts independent-review.yml through workflow_run. It sets no status, so a PR that changes it cannot pass the check.
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "review on PR ${PR}"
+        env:
+          PR: ${{ github.event.pull_request.number }}
