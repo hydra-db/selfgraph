@@ -588,21 +588,29 @@ await graph.sources.erase("crm-export-2024")
   versions, and every entity whose evidence all comes from it and that no kept
   relation, preference, or decision references. A decision that uses a deleted
   relation as a step goes with it, as in `relations.delete`, and is listed in
-  `erased`. An entity made with `entities.create` is never deleted, even when
+  `erased`. A relation that a deleted one had superseded under `max_count`
+  comes back from its own start, as in `relations.delete`, and counts in
+  `restored_relations`. An entity made with `entities.create` is never deleted, even when
   this source was its only mention: erase removes only what the source wrote,
   so the entity stays with `source_count` 0. Merging a created entity into
   another keeps the survivor the same way. Every merge record that moved this
   source's evidence is deleted too, so a later `unmerge` of it raises
   `NotFoundError` instead of bringing back what the source wrote; the merge
-  stays in place. Then it deletes the source's evidence, passages, versions,
-  and the source itself, so `as_of` and `search` no longer see them. The
+  stays in place. An entity or relation that stays loses the property values
+  and aliases only this source stated, in every version and in the entity's
+  earlier property sets: a property goes back to the newest value another
+  source states for it, or is dropped when none does, and a value written
+  later by hand or by another source stays. Each evidence record keeps the
+  values its source stated, which is how erase tells them apart. Then it deletes
+  the source's evidence, passages, versions, and the source itself, so `as_of`
+  and `search` no longer see them. The
   `SourceEraseResult` carries the `DeleteResult` counts, `erased` (the ids of
   the facts deleted), `source_versions`, `passages`, and `evidence`. With
   `dry_run=True` it fills `erased` and those three counts and writes nothing.
   An unknown `source_id` raises `NotFoundError`. Tombstones of the deleted
-  entities and relations stay, as for any delete, with each relation's versions.
-  On SQLite the erased text also leaves the database file once the graph is
-  closed; see [backends](backends.md).
+  entities and relations stay, as for any delete, with each relation's versions
+  but without their properties. On SQLite the erased text also leaves the
+  database file once the graph is closed; see [backends](backends.md).
 - TypeScript takes the same calls: `graph.sources.list({ limit })`,
   `graph.sources.get(id)`, `graph.sources.retire(id, { at })`, and
   `graph.sources.erase(id, { dry_run })`.

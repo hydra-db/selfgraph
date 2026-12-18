@@ -16,6 +16,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
+from functools import partial
 
 from ..errors import STORE_SQLITE_HINT, StoreError, TransientError, ValidationError, on_path, setting_hint
 from .hydradb import HydraDBStore
@@ -26,6 +28,7 @@ IMAGE = "ghcr.io/hydra-db/hydradb:0.6.0"
 _START_SECONDS = 60
 _PULL_SECONDS = 600
 _DOCKER_SECONDS = 120
+_INSPECT_SECONDS = 5
 _POLL_SECONDS = 0.25
 _NOT_WRITABLE_MARKERS = (
     "notaleader",
@@ -565,14 +568,60 @@ def _docker(args: list[str], out, seconds: int, address: str, check: bool = True
     return done.returncode
 
 
-def _launch(folder: str, port: int, log: str) -> bool:
+def _process_exit(process: subprocess.Popen, port: int, log: str) -> str | None:
+    """Why the graph-node the launch started stopped before it listened, or None while it runs.
+
+    @param process (subprocess.Popen): the graph-node process.
+    @param port (int): the node's Bolt port.
+    @param log (str): the file that takes graph-node's output.
+    @return (str | None): the store_not_started message, or None while the process runs.
+    """
+    status = process.poll()
+    if status is None:
+        return None
+    return (
+        f"graph-node exited with status {status} before the HydraDB node for this project listened at "
+        f"bolt://127.0.0.1:{port}; see {log!r}"
+    )
+
+
+def _container_exit(docker: str, folder: str, port: int) -> str | None:
+    """Why the node's container stopped before it listened, or None while it runs; docker run --rm removes it on exit.
+
+    @param docker (str): the docker executable.
+    @param folder (str): the project's HydraDB folder.
+    @param port (int): the node's Bolt port.
+    @return (str | None): the store_not_started message, or None while the container runs or docker does not answer.
+    """
+    name = _container_name(port)
+    try:
+        done = subprocess.run(
+            [docker, "container", "inspect", "--format", "{{.State.Running}}", name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=_INSPECT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if done.stdout.strip() == b"true":
+        return None
+    foreground = " ".join(shlex.quote(part) for part in start_command(folder, port) if part != "-d")
+    return (
+        f"the docker container {name} exited before the HydraDB node for this project listened at "
+        f"bolt://127.0.0.1:{port}, and docker removed it with its output; run it in the foreground to see why: "
+        f"{foreground}"
+    )
+
+
+def _launch(folder: str, port: int, log: str) -> Callable[[], str | None] | None:
     """Start the project's node in the background with graph-node from PATH, else with Docker, and record it.
 
     @param folder (str): the project's HydraDB folder.
     @param port (int): the node's Bolt port.
     @param log (str): the file that takes the launcher's output.
-    @return (bool): False when neither graph-node nor docker is on PATH; raises StoreError when docker fails or times
-        out.
+    @return (Callable[[], str | None] | None): a check that returns why the started node stopped, or None while it
+        runs; None when neither graph-node nor docker is on PATH. Raises StoreError when docker fails or times out.
     """
     address = f"127.0.0.1:{port}"
     env = {
@@ -609,12 +658,13 @@ def _launch(folder: str, port: int, log: str) -> bool:
             )
         node = None
     if node is None and docker is None:
-        return False
+        return None
     print(
         f"selfgraph: starting this project's HydraDB node with {'graph-node' if node else 'docker'} at bolt://{address}",
         file=sys.stderr,
         flush=True,
     )
+    gone: Callable[[], str | None] | None = None
     with open(log, "ab") as out:
         if node is not None:
             if openssl is not None and not os.path.exists(node_cert(folder)):
@@ -628,6 +678,7 @@ def _launch(folder: str, port: int, log: str) -> bool:
                 start_new_session=True,
             )
             _write_node(folder, port, pid=started.pid)
+            gone = partial(_process_exit, started, port, log)
         elif docker is not None:
             if _docker([docker, "image", "inspect", IMAGE], subprocess.DEVNULL, _DOCKER_SECONDS, address, False):
                 print("selfgraph: pulling HydraDB image (~180 MB), first run only", file=sys.stderr, flush=True)
@@ -643,7 +694,8 @@ def _launch(folder: str, port: int, log: str) -> bool:
                 if _NAME_IN_USE not in str(exc):
                     raise
             _write_node(folder, port, container=_container_name(port))
-    return True
+            gone = partial(_container_exit, docker, folder, port)
+    return gone
 
 
 def _starting_up(exc: StoreError) -> bool:
@@ -737,7 +789,8 @@ def ensure_node(folder: str, port: int, start: bool = False) -> tuple[bool, int]
                 raise _not_this_node(port)
             port = moved
         _clear_leases(folder)
-        if not _launch(folder, port, log):
+        gone = _launch(folder, port, log)
+        if gone is None:
             raise StoreError(
                 f"no HydraDB node is running for this project at bolt://127.0.0.1:{port}, and neither graph-node nor "
                 f"docker is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or "
@@ -749,6 +802,9 @@ def ensure_node(folder: str, port: int, start: bool = False) -> tuple[bool, int]
         while time.monotonic() < deadline:
             if _listening(port, folder):
                 return True, port
+            stopped = gone()
+            if stopped is not None:
+                raise StoreError(stopped, code="store_not_started", field="store")
             time.sleep(_POLL_SECONDS)
     finally:
         kept.set()

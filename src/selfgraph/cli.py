@@ -786,7 +786,7 @@ async def _export_facts(graph, args):
     if args.file in (None, "-"):
         return facts
     _write_cli_file(args.file, f"{dumps(facts)}\n", "facts", "file")
-    return {"file": args.file, **{key: len(items) for key, items in facts}}
+    return {"file": args.file, **{key: len(items) for key, items in facts if isinstance(items, list)}}
 
 
 async def _diagram_export(graph, args):

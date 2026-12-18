@@ -1317,6 +1317,7 @@ class Extraction(TopInputModel):
     relations: list[RelationInput] = Field(default_factory=list)
     preferences: list[PreferenceInput] = Field(default_factory=list)
     decisions: list[DecisionTraceInput] = Field(default_factory=list)
+    extraction_fingerprint: str | None = None
 
 
 class ExportFacts(Extraction):

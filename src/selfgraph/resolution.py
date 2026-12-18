@@ -2273,6 +2273,7 @@ async def merge_entities(
         evidence=[decode_evidence(row) for row in own_rows],
         created_at=at,
         via={survivor_id: [_ops.moved_via(row, [records[0].id]) for row in own_rows]},
+        values={survivor_id: [_ops.evidence_values(row) for row in own_rows]},
     )
     if found[absorbed_id].get("manual"):
         kept = await runner.get_node(ns, L_ENTITY, survivor_id)
@@ -2301,6 +2302,7 @@ async def merge_entities(
             [_ops.moved_via(row, resolution.statements(rel)) for row in raw[rid]]
             for rid, (rel, _) in zip(raw, items, strict=True)
         ],
+        values=[[_ops.evidence_values(row) for row in raw[rid]] for rid in raw],
     )
     preferences = await _ops.upsert_preferences(
         runner,
@@ -2680,6 +2682,7 @@ async def _finish_moves(
             default_event_time=None,
             created_at=now(),
             via=[[_ops.moved_via(r, [via]) for r in rows]],
+            values=[[_ops.evidence_values(r) for r in rows]],
         )
     return kept, recorded
 
@@ -3079,7 +3082,7 @@ async def _evidence_rows(runner: Any, ns: str, relation_id: str) -> list[dict[st
 
 @dataclass
 class _Split:
-    carried: list[tuple[Evidence, list[str]]] = field(default_factory=list)
+    carried: list[tuple[Evidence, list[str], dict[str, Any]]] = field(default_factory=list)
     changed: list[tuple[dict[str, Any], list[str]]] = field(default_factory=list)
     emptied: list[str] = field(default_factory=list)
     sources: set[str] = field(default_factory=set)
@@ -3133,7 +3136,7 @@ def _split_evidence(rows: list[dict[str, Any]], statement: str, merge_id: str, e
         rest = [s for s in statements if s not in hit]
         if hit:
             back = _ops._dedup_list(_ops.via_of(m for m in s.split() if m != merge_id) for s in hit)
-            out.carried.append((decode_evidence(row), back))
+            out.carried.append((decode_evidence(row), back, _ops.evidence_values(row)))
             if rest:
                 out.changed.append((row, rest))
             else:
@@ -3679,9 +3682,10 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         runner,
         ns,
         [absorbed],
-        evidence=[ev for ev, _ in owned.carried],
+        evidence=[ev for ev, *_ in owned.carried],
         created_at=made_at,
-        via={absorbed_id: [statements for _, statements in owned.carried]},
+        via={absorbed_id: [statements for _, statements, _ in owned.carried]},
+        values={absorbed_id: [values for *_, values in owned.carried]},
     )
     await _leave_entity_evidence(runner, ns, rec.survivor_id, owned)
     refs = {
@@ -3751,10 +3755,12 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         rows = await _evidence_rows(runner, ns, rw.id)
         statement = _statement_of(rw, rec.id)
         split = _split_evidence(rows, statement, rec.id, earlier)
+        stated = _ops.stated_values(properties)
         if rw.dropped and rw.evidence_via:
-            split.carried = _evidence_with_via(rw)
+            split.carried = [(ev, via, stated) for ev, via in _evidence_with_via(rw)]
         elif rw.dropped:
-            split.carried = [(ev, [_ops.via_of(m for m in statement.split() if m != rec.id)]) for ev in rw.evidence]
+            back_via = [_ops.via_of(m for m in statement.split() if m != rec.id)]
+            split.carried = [(ev, back_via, stated) for ev in rw.evidence]
         back = RelationInput(
             id=original.id,
             from_entity=source,
@@ -3777,6 +3783,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
                         _ops.via_of(m for m in s.split() if m != rec.id) if _carries(s, statement, earlier) else s
                         for s in _ops.evidence_via(r)
                     ),
+                    _ops.evidence_values(r),
                 )
                 for r in rows
             ]
@@ -3793,11 +3800,12 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
         [rel] = await _ops.upsert_relations(
             runner,
             ns,
-            [(back, [ev for ev, _ in split.carried])],
+            [(back, [ev for ev, *_ in split.carried])],
             default_event_time=None,
             created_at=at,
             contradiction="off",
-            via=[[statements for _, statements in split.carried]],
+            via=[[statements for _, statements, _ in split.carried]],
+            values=[[values for *_, values in split.carried]],
         )
         if kept:
             if (

@@ -79,7 +79,7 @@ const SERVER_VERSION =
 
 const jitter = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, Math.random() * HANDSHAKE_JITTER_MS));
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
-const MAX_WRITE_BYTES = MAX_MESSAGE_BYTES - 64 * 1024;
+export const MAX_WRITE_BYTES = MAX_MESSAGE_BYTES - 64 * 1024;
 const WRITE_BATCH = 1000;
 const DELETE_BATCH = 1024;
 const COUNT_PAGE = 4096;

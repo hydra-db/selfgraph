@@ -28,6 +28,7 @@ import * as ops from "../src/ops.js";
 import { HUB_DEGREE } from "../src/retrieval.js";
 import { boltError, openDriver, parseAuth, queryError } from "../src/stores/bolt.js";
 import { uniqueLabels } from "../src/stores/cypher.js";
+import { MAX_WRITE_BYTES } from "../src/stores/hydradb.js";
 import { kuzuError } from "../src/stores/kuzu.js";
 import {
   ANN_AT_ACME,
@@ -2309,7 +2310,7 @@ function suite(spec: StoreSpec) {
     "rejects an update over HydraDB's message limit before retiring the current version",
     async () => {
       const g = fresh();
-      const blob = "x".repeat(1_100_000);
+      const blob = "x".repeat(MAX_WRITE_BYTES + 1);
       await g.entities.create("Ann", "Person");
       await g.entities.create("Beta", "Company");
       const rel = await g.relations.create("person:ann", "WORKS_AT", "company:beta");
@@ -2328,7 +2329,7 @@ function suite(spec: StoreSpec) {
       await g.entities.create("Ann", "Person");
       await g.entities.create("Beta", "Company");
       const rel = await g.relations.create("person:ann", `LINKS_${"X".repeat(20_000)}`, "company:beta");
-      const blob = "x".repeat(1_010_000);
+      const blob = "x".repeat(MAX_WRITE_BYTES - 10_000);
       await expect(g.relations.update(rel.id, { set_properties: { blob } })).rejects.toThrow(/Bolt message/);
       expect(await g.relations.get(rel.id)).toMatchObject({ revision: 1, properties: {} });
     },
@@ -2336,12 +2337,13 @@ function suite(spec: StoreSpec) {
 
   it.runIf(spec.name === "hydradb")("writes every entity of an insert larger than one HydraDB message", async () => {
     const g = fresh();
-    const blob = "x".repeat(700_000);
+    const size = Math.floor(MAX_WRITE_BYTES / 2) + 100_000;
+    const blob = "x".repeat(size);
     await g.insert.facts({ entities: [0, 1].map((i) => ({ type: "Doc", name: `Doc ${i}`, properties: { blob } })) });
     const docs = (await g.entities.list()).items.map((e) => [e.name, String(e.properties.blob).length]);
     expect(docs).toEqual([
-      ["Doc 0", 700_000],
-      ["Doc 1", 700_000],
+      ["Doc 0", size],
+      ["Doc 1", size],
     ]);
   });
 

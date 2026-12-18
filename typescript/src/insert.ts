@@ -108,7 +108,7 @@ export interface InsertTextOptions {
   chunk_size?: number | null;
   /** The tokens consecutive chunks share, null for min(64, chunk_size / 4) rounded down. */
   chunk_overlap?: number | null;
-  /** Entities, relations, preferences, and decisions to store with the text instead of extracting them; evidence without a source_id cites source_id. */
+  /** Entities, relations, preferences, and decisions to store with the text instead of extracting them; evidence without a source_id cites source_id. Facts whose extraction_fingerprint matches this call's extraction settings are stored as an extraction of the text, so a later insert.text or sync of the same text finds it unchanged. */
   facts?: FactsInput | null;
   /** Mask private blocks and secrets in the text and evidence quotes: true for the shared patterns, false for none, or extra regular expressions. Defaults to the graph's setting. */
   redact?: Redact | null;
@@ -816,7 +816,7 @@ export class Insert {
    *
    * @param text - Text to extract facts from.
    * @param options - The source id the text will be stored under, extraction and schema overrides, chunking, chunk sizes, and redaction.
-   * @returns The extracted entities, relations, preferences, and decisions.
+   * @returns The extracted entities, relations, preferences, and decisions, with the extraction_fingerprint insert.text stores, or null when a chunk failed.
    */
   async extract(text: string, options: InsertExtractOptions = {}): Promise<ParsedExtraction> {
     checkOptions("insert.extract", options, EXTRACT_KEYS);
@@ -843,8 +843,11 @@ export class Insert {
       sizes,
     );
     const facts = await this.runExtractor(extractor, { text: normalized, media_type: "text/plain", metadata: {} });
-    extractor.popWarnings?.();
-    return masked(facts, rules)[0];
+    const failed = (extractor.popWarnings?.() ?? []).some(
+      (w) => w.code === "extraction_partial_failure" && w.chunk_id !== null,
+    );
+    const settings = failed ? null : fingerprint(extractor, this.tierOf(extractor), chunking, sizes);
+    return { ...masked(facts, rules)[0], extraction_fingerprint: settings };
   }
 
   /**
@@ -1000,6 +1003,14 @@ export class Insert {
         rules,
       );
       const [facts, missed] = await checkQuotes(given, sourceId, text, chunking, sizes);
+      let tier: string | null = null;
+      let settings: string | null = null;
+      if (facts.extraction_fingerprint !== null) {
+        const extractor = this.extractorFor(null, null, activeSchema, sourceId, chunking, sizes);
+        tier = this.tierOf(extractor);
+        settings = fingerprint(extractor, tier, chunking, sizes);
+        if (facts.extraction_fingerprint !== settings) [tier, settings] = [null, null];
+      }
       return this.apply(
         facts,
         {
@@ -1012,14 +1023,15 @@ export class Insert {
           replace_source: replaceSource,
           restated: replaceSource && restate,
           chunking,
+          fingerprint: settings,
           sizes,
         },
         activeSchema,
         options.schema_mode ?? null,
         options.resolver ?? null,
         options.contradiction ?? null,
-        false,
-        null,
+        settings !== null,
+        tier,
       );
     }
     const extractor = this.extractorFor(callInstructions, callPrompts, activeSchema, sourceId, chunking, sizes);

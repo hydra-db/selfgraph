@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ids } from "../src/index.js";
 import { bySource, live, mask, py, roundFloats, specs, ts } from "./conformance/helpers.js";
 import { dump, write } from "./conformance/ts_side.js";
-import { uniqueNs } from "./helpers.js";
+import { storeTimeout, uniqueNs } from "./helpers.js";
 
 /**
  * Check the results both SDKs must return for the shared write operations.
@@ -197,7 +197,7 @@ describe.skipIf(!specs.length)("cross-language conformance with the Python SDK",
         for (const ops of [pyOps, tsOps]) expectSharedResults(ops, store);
         rmSync(evidence, { recursive: true, force: true });
       },
-      300_000,
+      storeTimeout(store, 300_000),
     );
   }
 });

@@ -291,6 +291,11 @@ node:
   that answers still fails every write with an internal error, the first call
   raises [`store_not_started`](errors.md#store_not_started) that names
   `node.log` and the `docker stop` command that clears a leftover lease.
+- When the node SelfGraph started exits before it answers, the first call
+  fails at once with [`store_not_started`](errors.md#store_not_started)
+  instead of waiting 60 seconds. Docker removes the exited container with its
+  output, so the message gives the start command without `-d`: run it to see
+  the node's output in your terminal.
 - A node SelfGraph started on 0.5.0 keeps running and fails `initialize` with
   [`unsupported_store_version`](errors.md#unsupported_store_version). A 0.6.0
   node started on a store that 0.5.0 wrote still reads it, but relations stored

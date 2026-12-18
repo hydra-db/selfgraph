@@ -1,7 +1,15 @@
 import { join } from "node:path";
 
 import { expect, it } from "vitest";
-import { type FactsInput, KuzuStore, SelfGraph, SQLiteStore, StoreError, ValidationError } from "../src/index.js";
+import {
+  type FactsInput,
+  HydraDBStore,
+  KuzuStore,
+  SelfGraph,
+  SQLiteStore,
+  StoreError,
+  ValidationError,
+} from "../src/index.js";
 import { checkedCypher } from "../src/runtime.js";
 import { decodeEntity } from "../src/serde.js";
 import { forEachStore, freshGraphs, tempDir } from "./helpers.js";
@@ -21,7 +29,13 @@ async function document(g: SelfGraph, label: string, id: string): Promise<Record
 async function corrupt(g: SelfGraph, label: string, id: string, key: string, text: string): Promise<void> {
   const props = await stored(g, label, id);
   expect(props).not.toBeNull();
-  await g.store.upsertNode(g.namespace, label, id, { ...props, [key]: text });
+  if (!(g.store instanceof HydraDBStore)) {
+    await g.store.upsertNode(g.namespace, label, id, { ...props, [key]: text });
+    return;
+  }
+  const query = `MATCH (n:${label}) WHERE n.ns = $ns AND n.sid = $id SET n.doc = $doc RETURN count(n) AS c`;
+  const doc = JSON.stringify({ ...props, [key]: text });
+  expect((await g.runCypher(query, { ns: g.namespace, id, doc })).rows).toEqual([{ c: 1 }]);
 }
 
 async function coded(run: () => Promise<unknown>, field: string, id: string, g: SelfGraph): Promise<void> {

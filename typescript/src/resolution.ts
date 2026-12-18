@@ -2796,6 +2796,7 @@ export async function mergeEntities(
         "decision",
       );
     }),
+    extraction_fingerprint: null,
   };
   const rowsOf = (target: string): Promise<Props[]> => ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [target]);
   const raw = new Map<string, Props[]>();
@@ -2859,6 +2860,7 @@ export async function mergeEntities(
     at,
     new Set(),
     new Map([[survivorId, own.map((row) => ops.movedVia(row, [merges[0]!.id]))]]),
+    new Map([[survivorId, own.map(ops.evidenceValues)]]),
   );
   if (found.get(absorbedId)!.manual) {
     const kept = (await runner.getNode(ns, L_ENTITY, survivorId))!;
@@ -2884,6 +2886,7 @@ export async function mergeEntities(
     via: [...raw.values()].map((rows, i) =>
       rows.map((row) => ops.movedVia(row, statementsOf(resolution, items[i]![0]))),
     ),
+    values: [...raw.values()].map((rows) => rows.map(ops.evidenceValues)),
   });
   const preferences = await ops.upsertPreferences(
     runner,
@@ -3002,6 +3005,7 @@ async function finishMoves(
     const rel = parseOrThrow(RelationInput, rw.rewritten, "relation");
     await ops.upsertRelations(runner, ns, [[rel, rows.map(decodeEvidence)]], null, now(), {
       via: [rows.map((r) => ops.movedVia(r, [via]))],
+      values: [rows.map(ops.evidenceValues)],
     });
   }
   return [kept, recorded];
@@ -3437,7 +3441,7 @@ export async function decodeMerges(runner: Runner, ns: string, rows: readonly Pr
 type Moved = Array<[MergeRewrite, MergeRewrite]>;
 
 interface Split {
-  carried: Array<[Evidence, string[]]>;
+  carried: Array<[Evidence, string[], ops.StatedValues]>;
   changed: Array<[Props, string[]]>;
   emptied: string[];
   sources: Set<string>;
@@ -3504,7 +3508,11 @@ function splitEvidence(rows: Props[], statement: string, mergeId: string, earlie
     const hit = statements.filter((s) => carries(s, statement, earlier));
     const rest = statements.filter((s) => !hit.includes(s));
     if (hit.length) {
-      out.carried.push([decodeEvidence(row), ops.dedupList(hit.map((s) => without(s, mergeId)))]);
+      out.carried.push([
+        decodeEvidence(row),
+        ops.dedupList(hit.map((s) => without(s, mergeId))),
+        ops.evidenceValues(row),
+      ]);
       if (rest.length) out.changed.push([row, rest]);
       else out.emptied.push(row.id as string);
     }
@@ -4109,6 +4117,7 @@ export async function unmerge(
     madeAt,
     new Set(),
     new Map([[absorbedId, owned.carried.map(([, statements]) => statements)]]),
+    new Map([[absorbedId, owned.carried.map(([, , values]) => values)]]),
   );
   await leaveEntityEvidence(runner, ns, rec.survivor_id, owned);
   const refs = originalIds(rec, "relation");
@@ -4179,10 +4188,12 @@ export async function unmerge(
     const rows = await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [rw.id]);
     const statement = statementOf(rw, rec.id);
     const split = splitEvidence(rows, statement, rec.id, earlier);
-    if (rw.dropped && rw.evidence_via.length) split.carried = evidenceWithVia(rw);
-    else if (rw.dropped) {
+    const stated = ops.statedValues(properties);
+    if (rw.dropped && rw.evidence_via.length) {
+      split.carried = evidenceWithVia(rw).map(([ev, via]) => [ev, via, stated]);
+    } else if (rw.dropped) {
       const left = ops.viaOf(statement.split(" ").filter((m) => m !== rec.id));
-      split.carried = rw.evidence.map((ev) => [ev, [left]]);
+      split.carried = rw.evidence.map((ev) => [ev, [left], stated]);
     }
     const back: ParsedRelationInput = {
       ...original,
@@ -4201,6 +4212,7 @@ export async function unmerge(
       split.carried = rows.map((r) => [
         decodeEvidence(r),
         ops.dedupList(ops.evidenceVia(r).map((s) => (carries(s, statement, earlier) ? without(s, rec.id) : s))),
+        ops.evidenceValues(r),
       ]);
       touching = await ops.tracesTouchingRelations(runner, ns, [rw.id]);
       gone.push(...(await ops.relationEdges(runner, ns, rw.id)).slice(-1));
@@ -4216,6 +4228,7 @@ export async function unmerge(
     let [rel] = await ops.upsertRelations(runner, ns, [[back, split.carried.map(([ev]) => ev)]], null, at, {
       contradiction: "off",
       via: [split.carried.map(([, statements]) => statements)],
+      values: [split.carried.map(([, , values]) => values)],
     });
     if (keep) {
       if (rw.existed && !rec.source_ids.some((id) => split.sources.has(id)) && !backedElsewhere(rw, rec, siblings)) {

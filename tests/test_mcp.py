@@ -1111,7 +1111,11 @@ def test_results_are_compact_json_without_null_or_empty_fields(server):
     assert json.loads(text)["id"] == "t:a" and "aliases" not in json.loads(text)
     assert run(server.call_tool("get_entity", {"id": "t:zz"})).structured_content == {"result": None}
     if not SQLITE:
-        cypher = run(server.call_tool("run_cypher", {"query": "RETURN null AS x"}))
+        query = {"query": "RETURN null AS x"}
+        if HYDRADB:
+            ns = srv._graph.namespace
+            query = {"query": "MATCH (n:Entity) WHERE n.ns = $ns RETURN n.absent AS x LIMIT 1", "params": {"ns": ns}}
+        cypher = run(server.call_tool("run_cypher", query))
         assert cypher.structured_content["rows"] == json.loads(cypher.content[0].text)["rows"] == [{"x": None}]
     value = {"a": None, "b": [], "c": {}, "d": {"e": None, "f": [{}]}, "g": [None, 0, False, ""], "h": {"i": {}}}
     assert srv.compact(value) == {"d": {"f": [{}]}, "g": [None, 0, False, ""]}

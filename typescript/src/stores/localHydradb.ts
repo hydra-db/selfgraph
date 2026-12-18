@@ -21,6 +21,7 @@ import {
   writeSync,
 } from "node:fs";
 import { createServer, type Socket } from "node:net";
+import { constants as osConstants } from "node:os";
 import { delimiter, join } from "node:path";
 import { connect as connectTls } from "node:tls";
 import { STORE_SQLITE_HINT, StoreError, settingHint, TransientError, ValidationError } from "../errors.js";
@@ -36,6 +37,7 @@ export const DOCKER_LIMITS = { pull: 600, other: 120 };
 /** The seconds after which an untouched node.lock is stale, and between a holder's touches; tests shorten them. */
 export const LOCK_LIMITS = { stale: START_SECONDS + 10, refresh: 10 };
 const POLL_MS = 250;
+const INSPECT_SECONDS = 5;
 const NOT_WRITABLE_MARKERS = [
   "notaleader",
   "forbiddenonreadonlydatabase",
@@ -777,15 +779,48 @@ async function runContainer(docker: string, folder: string, port: number, out: n
 }
 
 /**
+ * Why the node's container stopped before it listened, or null while it runs; docker run --rm removes it on exit.
+ *
+ * @param docker (string): the docker executable.
+ * @param folder (string): the project's HydraDB folder.
+ * @param port (number): the node's Bolt port.
+ * @return (Promise<string | null>): the store_not_started message, or null while the container runs or docker does not answer.
+ */
+async function containerExit(docker: string, folder: string, port: number): Promise<string | null> {
+  const name = containerName(port);
+  const args = ["container", "inspect", "--format", "{{.State.Running}}", name];
+  const child = spawn(docker, args, { stdio: ["ignore", "pipe", "ignore"] });
+  const output: Buffer[] = [];
+  child.stdout!.on("data", (chunk: Buffer) => output.push(chunk));
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    child.kill();
+  }, INSPECT_SECONDS * 1000);
+  await new Promise<void>((done) => child.once("close", () => done()).once("error", () => done()));
+  clearTimeout(timer);
+  if (late || pyStrip(Buffer.concat(output).toString("utf8")) === "true") return null;
+  const foreground = startCommand(folder, port)
+    .filter((part) => part !== "-d")
+    .map(shellQuote)
+    .join(" ");
+  return (
+    `the docker container ${name} exited before the HydraDB node for this project listened at ` +
+    `bolt://127.0.0.1:${port}, and docker removed it with its output; run it in the foreground to see why: ` +
+    foreground
+  );
+}
+
+/**
  * Start the project's node in the background with graph-node from PATH, else with Docker, and record it.
  *
  * @param folder (string): the project's HydraDB folder.
  * @param port (number): the node's Bolt port.
  * @param log (string): the file that takes the launcher's output.
- * @return (Promise<boolean>): false when neither graph-node nor docker is on PATH; throws StoreError when docker fails or
- * times out.
+ * @return (Promise<(() => Promise<string | null>) | null>): a check that returns why the started node stopped, or null
+ * while it runs; null when neither graph-node nor docker is on PATH. Throws StoreError when docker fails or times out.
  */
-async function launch(folder: string, port: number, log: string): Promise<boolean> {
+async function launch(folder: string, port: number, log: string): Promise<(() => Promise<string | null>) | null> {
   const address = `127.0.0.1:${port}`;
   const env = {
     ...NODE_ENV,
@@ -823,24 +858,35 @@ async function launch(folder: string, port: number, log: string): Promise<boolea
     }
     node = null;
   }
-  if (node === null && docker === null) return false;
+  if (node === null && docker === null) return null;
   process.stderr.write(
     `selfgraph: starting this project's HydraDB node with ${node !== null ? "graph-node" : "docker"} at bolt://${address}\n`,
   );
   const out = openSync(log, "a");
+  let gone: () => Promise<string | null>;
   try {
     if (node !== null) {
       if (openssl !== null && !existsSync(nodeCert(folder))) makeCert(folder, openssl);
       const started = spawn(node, [], { env: { ...process.env, ...env }, stdio: ["ignore", out, out], detached: true });
       started.unref();
       writeNode(folder, port, started.pid ?? null);
+      let status: number | null = null;
+      started.once("exit", (code, signal) => {
+        status = code ?? -(signal === null ? 1 : osConstants.signals[signal]);
+      });
+      gone = async () =>
+        status === null
+          ? null
+          : `graph-node exited with status ${status} before the HydraDB node for this project listened at ` +
+            `bolt://127.0.0.1:${port}; see ${pyRepr(log)}`;
     } else {
       await runContainer(docker!, folder, port, out);
+      gone = () => containerExit(docker!, folder, port);
     }
   } finally {
     closeSync(out);
   }
-  return true;
+  return gone;
 }
 
 /**
@@ -896,7 +942,8 @@ async function startHeld(folder: string, given: number): Promise<[boolean, numbe
     port = moved;
   }
   clearLeases(folder);
-  if (!(await launch(folder, port, log))) {
+  const gone = await launch(folder, port, log);
+  if (gone === null) {
     throw new StoreError(
       `no HydraDB node is running for this project at bolt://127.0.0.1:${port}, and neither graph-node nor docker ` +
         "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite " +
@@ -907,6 +954,8 @@ async function startHeld(folder: string, given: number): Promise<[boolean, numbe
   const deadline = Date.now() + START_SECONDS * 1000;
   while (Date.now() < deadline) {
     if (await listening(port, folder)) return [true, port];
+    const stopped = await gone();
+    if (stopped !== null) throw new StoreError(stopped, { code: "store_not_started", field: "store" });
     await pause();
   }
   throw notListening(port, log);

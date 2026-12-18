@@ -21,7 +21,12 @@ def _document(g, label, id):
 def _corrupt(g, label, id, key, text):
     props = _stored(g, label, id)
     assert props is not None
-    run(g.store.upsert_node(g.namespace, label, id, {**props, key: text}))
+    if not HYDRADB:
+        run(g.store.upsert_node(g.namespace, label, id, {**props, key: text}))
+        return
+    query = f"MATCH (n:{label}) WHERE n.ns = $ns AND n.sid = $id SET n.doc = $doc RETURN count(n) AS c"
+    params = {"ns": g.namespace, "id": id, "doc": json.dumps({**props, key: text})}
+    assert run(g.run_cypher(query, params)).rows == [{"c": 1}]
 
 
 def _assert_coded(raised, field, id, g):

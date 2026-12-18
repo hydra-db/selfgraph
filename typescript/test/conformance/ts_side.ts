@@ -3858,7 +3858,7 @@ export async function kuzuParamErrors(): Promise<Record<string, object | string>
 /**
  * Insert text with caller facts whose evidence partly names no source, and read them back.
  *
- * @return (Promise<object>): the inserted ids and types, the tiers, the relation's evidence, the context, and the guard error.
+ * @return (Promise<object>): the inserted ids and types, the tiers, the relation's evidence, the context, the guard error, and the extraction fingerprint of insert.extract.
  */
 export async function insertWithFacts(): Promise<object> {
   const text = "Ann Lee leads the Payments team at Acme.";
@@ -3890,6 +3890,7 @@ export async function insertWithFacts(): Promise<object> {
       if (!(exc instanceof ValidationError)) throw exc;
       guard = [exc.code, exc.field, exc.message];
     }
+    const extracted = await graph.insert.extract(text, { source_id: "doc1", chunk_size: 32 });
     return {
       entities: inserted.entities.map((entity) => [entity.id, entity.type]),
       relations: inserted.relations.map((relation) => [relation.id, relation.type]),
@@ -3897,6 +3898,7 @@ export async function insertWithFacts(): Promise<object> {
       evidence: page.items.map((ev) => [ev.source_id, ev.source_version, ev.quote ?? null]),
       context,
       guard,
+      fingerprint: extracted.extraction_fingerprint,
     };
   } finally {
     await graph.close();
@@ -4216,21 +4218,24 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
  * @return (Promise<object>): the dry run and erase counts, the sources left, the shared relation's count, the created
- * entity's count, and the errors.
+ * entity's count, the values the evidence keeps, what the shared facts keep, the errors, and the erase of a source
+ * that superseded a capped relation with that relation's versions after it.
  */
 async function sourcesErase(graph: SelfGraph): Promise<object> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase` });
-  const people = [
-    { type: "Person", name: "Ann" },
-    { type: "Company", name: "Acme" },
-    { type: "Company", name: "Bo" },
-  ];
+  const ann = { type: "Person", name: "Ann", aliases: ["Annie"], properties: { ssn: "1", team: "red" } };
+  const people = [ann, { type: "Company", name: "Acme" }, { type: "Company", name: "Bo" }];
   const works = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" };
   const knows = { from_entity: "person:ann", type: "KNOWS", to_entity: "company:bo" };
-  const facts = { entities: people, relations: [works, knows] };
+  const facts = { entities: people, relations: [{ ...works, properties: { note: "x", since: "2019" } }, knows] };
   await g.entities.create("Bo", "Company");
+  await g.insert.facts({ entities: [{ ...ann, aliases: [], properties: { team: "blue" } }] }, { source_id: "wiki" });
   await g.insert.text("Ann works at Acme and knows Bo.", { source_id: "crm", facts });
-  await g.insert.facts({ entities: people.slice(0, 2), relations: [works] }, { source_id: "wiki" });
+  const wiki = { entities: people.slice(1, 2), relations: [{ ...works, properties: { since: "2019" } }] };
+  await g.insert.facts(wiki, { source_id: "wiki" });
+  const values = (await g.store.matchNodes(g.namespace, "Evidence"))
+    .map((row) => (row.values_json as string | undefined) ?? "")
+    .sort(comparePy);
   const counts = (r: SourceEraseResult) => [
     r.dry_run,
     r.erased,
@@ -4250,13 +4255,37 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
       errors.push([exc.code, exc.field ?? null, exc.message.replace(g.namespace, "NS")]);
     }
   }
+  const capped = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_erase_cap`,
+    schema: SUPERSEDE_SCHEMA,
+    contradiction: "supersede",
+  });
+  const moved = { ...works, to_entity: "company:bo" };
+  await capped.insert.facts(
+    { entities: people.slice(0, 2), relations: [works] },
+    { source_id: "hr", event_time: "2020-01-01" },
+  );
+  await capped.insert.facts(
+    { entities: [ann, people[2]!], relations: [moved] },
+    { source_id: "bad", event_time: "2022-01-01" },
+  );
+  const undone = await capped.sources.erase("bad");
+  const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
   return {
     plan: counts(plan),
     done: [...counts(done), done.deleted_relation_versions],
     left: (await g.sources.list()).items.map((s) => s.source_id),
     shared: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.source_count,
     created: (await g.entities.get("company:bo"))!.source_count,
+    values,
+    kept: (({ aliases, properties }) => ({ aliases, properties }))((await g.entities.get("person:ann"))!),
+    works: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.properties,
     errors,
+    superseded: [
+      undone.erased,
+      undone.restored_relations,
+      history.map((v) => [v.revision, v.is_current, v.event_time ? jsonIso(v.event_time) : null]),
+    ],
   };
 }
 

@@ -349,7 +349,7 @@ def _serve(port, tries, stop, delay=1.0):
 
 
 def _fake_docker(project, monkeypatch, folder, port):
-    """Install a docker that records each run and exits 125 once the container name is taken.
+    """Install a docker that records each run, exits 125 once the container name is taken, and reports it running.
 
     @param project (Path): the folder PATH names.
     @param monkeypatch (pytest.MonkeyPatch): the test's monkeypatch.
@@ -368,6 +368,7 @@ def _fake_docker(project, monkeypatch, folder, port):
     fake.write_text(
         "#!/bin/sh\n"
         '[ "$1" = image ] && exit 0\n'
+        '[ "$1" = container ] && echo true && exit 0\n'
         'echo tried >> "$SG_TRIES"\n'
         'if [ -e "$SG_LAUNCHES" ]; then\n'
         f"  printf 'docker: {conflict}' >&2\n"
@@ -437,6 +438,48 @@ def test_two_threads_starting_one_projects_node_launch_it_once(project, monkeypa
     with open(launches) as out:
         assert out.read().split() == ["launched"]
     assert not os.path.exists(os.path.join(folder, "node.lock"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake docker is a shebang script")
+def test_a_container_that_exits_at_start_fails_at_once_with_the_command_that_shows_why(project, monkeypatch):
+    fake = project / "docker"
+    fake.write_text('#!/bin/sh\n[ "$1" = run ] && echo 3f2a9c1d0e7b\n[ "$1" = container ] && exit 1\nexit 0\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(_local, "_START_SECONDS", 5)
+    folder = runtime._default_store_path("hydradb")
+    port = node_port(folder)
+    node_token(folder)
+    with pytest.raises(StoreError) as raised:
+        ensure_node(folder, port, start=True)
+    assert (raised.value.code, raised.value.field, str(raised.value)) == (
+        "store_not_started",
+        "store",
+        f"the docker container selfgraph-hydradb-{port} exited before the HydraDB node for this project listened at "
+        f"bolt://127.0.0.1:{port}, and docker removed it with its output; run it in the foreground to see why: "
+        + _start_command(folder, port).replace(" -d ", " ", 1),
+    )
+
+
+@needs_openssl
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake graph-node is a shebang script")
+def test_a_graph_node_that_exits_at_start_fails_at_once_with_its_status(project, monkeypatch):
+    (project / "openssl").symlink_to(OPENSSL)
+    fake = project / "graph-node"
+    fake.write_text("#!/bin/sh\necho 'graph-node: cannot open the store' >&2\nexit 3\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(_local, "_START_SECONDS", 5)
+    folder = runtime._default_store_path("hydradb")
+    port, log = node_port(folder), os.path.join(folder, "node.log")
+    node_token(folder)
+    with pytest.raises(StoreError) as raised:
+        ensure_node(folder, port, start=True)
+    assert (raised.value.code, str(raised.value)) == (
+        "store_not_started",
+        f"graph-node exited with status 3 before the HydraDB node for this project listened at "
+        f"bolt://127.0.0.1:{port}; see {log!r}",
+    )
+    with open(log) as out:
+        assert "cannot open the store" in out.read()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fakes are shell scripts")
@@ -815,7 +858,7 @@ def test_a_slow_launch_does_not_eat_the_listen_or_write_budget(project, monkeypa
     def launch(folder, port, log):
         time.sleep(0.6)
         launched[0] = True
-        return True
+        return lambda: None
 
     async def probe(self, query, params=None):
         calls.append(query)
@@ -967,7 +1010,7 @@ def test_a_held_lock_stays_fresh_while_its_holder_starts_the_node(project, monke
     def launch(folder, port, log):
         time.sleep(2.5)
         taken.append(_local._take_lock(folder))
-        return False
+        return None
 
     monkeypatch.setattr(_local, "_launch", launch)
     with pytest.raises(StoreError) as raised:

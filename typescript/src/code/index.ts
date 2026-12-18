@@ -340,6 +340,7 @@ export class Code {
         [more, secrets, hidden] = [quoted[0], secrets + quoted[1], hidden + quoted[2]];
       }
       extraction = {
+        ...extraction,
         entities: [...extraction.entities, ...more.entities],
         relations: [...extraction.relations, ...more.relations],
         preferences: [...extraction.preferences, ...more.preferences],

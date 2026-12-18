@@ -842,7 +842,9 @@ def test_drop_batches_labels_and_preserves_foreign_nodes(monkeypatch):
     assert sum("DETACH DELETE" in q for q in calls) == 1
     assert write_generation
     assert deletes and set(deletes[0][: len(write_generation)]) == write_generation
-    assert len(calls) <= 5
+    scans = [q for q in calls if " AS kind " in q]
+    assert len(scans) == (sum(q.count(" AS kind ") for q in scans) + 3) // 4
+    assert len(calls) == len(scans) + 1
     assert run(store.count_nodes_in_ns(ns, "_SgEntityKey")) == 0
     assert run(store.count_nodes_in_ns(ns, "Archive")) == 1
     assert run(store.count_nodes_in_ns(other, "Source")) == 1

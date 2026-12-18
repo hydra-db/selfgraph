@@ -790,7 +790,7 @@ def test_checked_cypher_shows_how_to_match_an_entity_type_the_store_keeps_out_of
     kept_out = ["Person", "Big Co"] if KUZU else ["Big Co"] if HYDRADB else []
     for etype in ("Person", "Big Co"):
         try:
-            notes = run(checked_cypher(g, f"MATCH (n:`{etype}`) WHERE n.ns = 'none' RETURN count(*) AS c", None))
+            notes = run(checked_cypher(g, f"MATCH (n:`{etype}`) WHERE n.ns = 'none' RETURN n.name AS name", None))
             text = " ".join(notes.warnings)
         except StoreError as exc:
             text = str(exc)

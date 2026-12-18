@@ -65,6 +65,24 @@ def test_extract_chunks_at_the_sizes_insert_text_stores():
     assert {chunk.rsplit(":chunk:", 1)[0] for _, chunk in cited(g, stored)} == {stored.source_version}
 
 
+def test_extracted_facts_stored_with_their_text_leave_a_sync_of_it_unchanged():
+    llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
+    text = " ".join([TEXT] * 12)
+    g = fresh_graph("extract-sync", llm=llm)
+    for sid, extra in (("doc1", {}), ("doc2", {"instructions": {"relations": "Only payments teams."}})):
+        facts = run(g.insert.extract(text, source_id=sid, chunk_size=32, **extra))
+        stored = run(g.insert.text(text, source_id=sid, facts=json.loads(facts.model_dump_json()), chunk_size=32))
+        assert stored.tiers.get("extraction") == ("llm" if sid == "doc1" else None)
+    calls = len(llm.calls)
+    again = run(g.insert.text(text, source_id="doc1", chunk_size=32))
+    assert [w.code for w in again.warnings] == ["source_unchanged"]
+    synced = run(g.insert.sync({"doc1": text}, chunk_size=32))
+    assert [(s.source_id, s.status) for s in synced.sources] == [("doc1", "unchanged")]
+    assert len(llm.calls) == calls
+    synced = run(g.insert.sync({"doc2": text}, chunk_size=32))
+    assert [(s.source_id, s.status) for s in synced.sources] == [("doc2", "updated")]
+
+
 def test_facts_evidence_takes_the_call_source_id_unless_it_names_one():
     g = fresh_graph("inherit")
     evidence = ({"quote": QUOTE}, {"source_id": "other", "quote": QUOTE})

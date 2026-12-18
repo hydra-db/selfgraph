@@ -383,7 +383,7 @@ function serveNode(port: number, tries: string, delay: number): { ready: Promise
 }
 
 /**
- * Install a docker that records each run and exits 125 once the container name is taken.
+ * Install a docker that records each run, exits 125 once the container name is taken, and reports it running.
  *
  * @param folder (string): the project's HydraDB folder.
  * @param port (number): the node's Bolt port.
@@ -401,6 +401,7 @@ function fakeDocker(folder: string, port: number): { tries: string; launches: st
     join(bin, "docker"),
     "#!/bin/sh\n" +
       '[ "$1" = image ] && exit 0\n' +
+      '[ "$1" = container ] && echo true && exit 0\n' +
       'echo tried >> "$SG_TRIES"\n' +
       'if [ -e "$SG_LAUNCHES" ]; then\n' +
       `  printf '${conflict}' >&2\n` +
@@ -637,6 +638,42 @@ it.skipIf(process.platform === "win32")("fails at once with docker's error when 
       "to the Docker daemon. See docker run --help.",
   ]);
   expect(readFileSync(join(folder, "node.log"), "utf8")).toContain("Cannot connect to the Docker daemon.");
+});
+
+it.skipIf(process.platform === "win32")("fails at once when the node's container exits at start", async () => {
+  writeFileSync(
+    join(bin, "docker"),
+    '#!/bin/sh\n[ "$1" = run ] && echo 3f2a9c1d0e7b\n[ "$1" = container ] && exit 1\nexit 0\n',
+  );
+  chmodSync(join(bin, "docker"), 0o755);
+  const folder = defaultStorePath("hydradb");
+  const port = nodePort(folder);
+  nodeToken(folder);
+  const raised = (await ensureNode(folder, port, true).catch((exc: unknown) => exc)) as StoreError;
+  expect([raised.code, raised.field, raised.message]).toEqual([
+    "store_not_started",
+    "store",
+    `the docker container selfgraph-hydradb-${port} exited before the HydraDB node for this project listened at ` +
+      `bolt://127.0.0.1:${port}, and docker removed it with its output; run it in the foreground to see why: ` +
+      startCommand(folder, port).replace(" -d ", " "),
+  ]);
+});
+
+it.skipIf(process.platform === "win32" || !openssl)("fails at once when graph-node exits at start", async () => {
+  symlinkSync(openssl!, join(bin, "openssl"));
+  writeFileSync(join(bin, "graph-node"), "#!/bin/sh\necho 'graph-node: cannot open the store' >&2\nexit 3\n");
+  chmodSync(join(bin, "graph-node"), 0o755);
+  const folder = defaultStorePath("hydradb");
+  const port = nodePort(folder);
+  const log = join(folder, "node.log");
+  nodeToken(folder);
+  const raised = (await ensureNode(folder, port, true).catch((exc: unknown) => exc)) as StoreError;
+  expect([raised.code, raised.message]).toEqual([
+    "store_not_started",
+    `graph-node exited with status 3 before the HydraDB node for this project listened at ` +
+      `bolt://127.0.0.1:${port}; see ${pyRepr(log)}`,
+  ]);
+  expect(readFileSync(log, "utf8")).toContain("cannot open the store");
 });
 
 it.skipIf(process.platform === "win32")("pulls a missing image with a note and a time limit", async () => {

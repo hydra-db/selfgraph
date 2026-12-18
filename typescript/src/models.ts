@@ -865,10 +865,11 @@ export const Extraction = z.strictObject({
   relations: z.array(RelationInput).default([]),
   preferences: z.array(PreferenceInput).default([]),
   decisions: z.array(DecisionTraceInput).default([]),
+  extraction_fingerprint: nullable(z.string()),
 });
 export type Extraction = DeepReadonly<z.input<typeof Extraction>>;
 export type ParsedExtraction = z.output<typeof Extraction>;
-export type ExportFacts = Extraction;
+export type ExportFacts = Omit<Extraction, "extraction_fingerprint">;
 export type FactsInput = Omit<Extraction, "relations"> & {
   readonly relations?: ReadonlyArray<
     Omit<RelationInput, "evidence"> & {

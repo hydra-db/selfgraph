@@ -63,7 +63,9 @@ function suite(spec: StoreSpec) {
         passages: 1,
       });
       expect(calls.filter((q) => q.includes("DETACH DELETE"))).toHaveLength(1);
-      expect(calls.length).toBeLessThanOrEqual(5);
+      const scans = calls.filter((q) => q.includes(" AS kind "));
+      expect(scans.length).toBe(Math.ceil((scans.join(" ").split(" AS kind ").length - 1) / 4));
+      expect(calls.length).toBe(scans.length + 1);
       expect(await store.countNodesInNs(ns, "_SgEntityKey")).toBe(0);
       expect(await store.countNodesInNs(ns, "Archive")).toBe(1);
       expect(await store.countNodesInNs(other, "Source")).toBe(1);

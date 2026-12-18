@@ -142,6 +142,32 @@ await forEachStore("insert.text with facts", (spec) => {
     expect(new Set(chunks.map(([, chunk]) => chunk!.split(":chunk:")[0]))).toEqual(new Set([stored.source_version]));
   });
 
+  it("1801 extracted facts stored with their text leave a sync of it unchanged", async () => {
+    const llm = leadsLlm();
+    const text = Array(12).fill(TEXT).join(" ");
+    const g = open({ llm, extraction: "llm" });
+    for (const [sid, extra] of [
+      ["doc1", {}],
+      ["doc2", { instructions: { relations: "Only payments teams." } }],
+    ] as const) {
+      const facts = await g.insert.extract(text, { source_id: sid, chunk_size: 32, ...extra });
+      const stored = await g.insert.text(text, {
+        source_id: sid,
+        facts: JSON.parse(JSON.stringify(facts)),
+        chunk_size: 32,
+      });
+      expect(stored.tiers.extraction ?? null).toBe(sid === "doc1" ? "llm" : null);
+    }
+    const calls = llm.calls;
+    const again = await g.insert.text(text, { source_id: "doc1", chunk_size: 32 });
+    expect(again.warnings.map((w) => w.code)).toEqual(["source_unchanged"]);
+    let synced = await g.insert.sync({ doc1: text }, { chunk_size: 32 });
+    expect(synced.sources.map((s) => [s.source_id, s.status])).toEqual([["doc1", "unchanged"]]);
+    expect(llm.calls).toBe(calls);
+    synced = await g.insert.sync({ doc2: text }, { chunk_size: 32 });
+    expect(synced.sources.map((s) => [s.source_id, s.status])).toEqual([["doc2", "updated"]]);
+  });
+
   it("stores the source without extracting", async () => {
     const g = open();
     const result = await g.insert.text(TEXT, { source_id: "doc1", facts: FACTS });

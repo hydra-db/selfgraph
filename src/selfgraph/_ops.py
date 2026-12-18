@@ -975,6 +975,47 @@ def evidence_via(props: dict[str, Any]) -> list[str]:
     return list(props.get("via") or [DIRECT])
 
 
+def stated_values(properties: Mapping[str, Any] | None = None, aliases: Iterable[str] = ()) -> dict[str, Any]:
+    """The property values and aliases one statement gave a target, as its evidence record keeps them.
+
+    @param properties (Mapping[str, Any] | None): the properties stated; a None value clears a key and is left out.
+    @param aliases (Iterable[str]): the aliases and surface names stated.
+    @return (dict[str, Any]): properties and aliases, each left out when empty.
+    """
+    kept = _canon_props({k: v for k, v in (properties or {}).items() if v is not None})
+    return _add_values({}, {"properties": kept, "aliases": list(aliases)})
+
+
+def _add_values(held: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, Any]:
+    """Add one statement's values to those an evidence record holds, a later property value winning.
+
+    @param held (Mapping[str, Any]): the values held.
+    @param more (Mapping[str, Any]): the values added.
+    @return (dict[str, Any]): properties and aliases, each left out when empty.
+    """
+    properties = {**held.get("properties", {}), **more.get("properties", {})}
+    aliases = _dedup_list([*held.get("aliases", []), *more.get("aliases", [])])
+    return {k: v for k, v in (("properties", properties), ("aliases", aliases)) if v}
+
+
+def evidence_values(props: Mapping[str, Any]) -> dict[str, Any]:
+    """The property values and aliases a stored evidence row's statements gave its target.
+
+    @param props (Mapping[str, Any]): the stored evidence row.
+    @return (dict[str, Any]): properties and aliases, empty for a row that recorded none.
+    """
+    return _stored_json(props, "values_json", {}, dict)
+
+
+def _values_props(values: Mapping[str, Any]) -> dict[str, Any]:
+    """The values_json field to store on an evidence row, or nothing when it holds no values.
+
+    @param values (Mapping[str, Any]): properties and aliases.
+    @return (dict[str, Any]): values_json, or nothing.
+    """
+    return {"values_json": _dumps(dict(values))} if values else {}
+
+
 def via_of(merge_ids: Iterable[str]) -> str:
     """The via entry of a statement that the given merges rewrote, or DIRECT for none.
 
@@ -1078,6 +1119,7 @@ async def _plan_evidence(
     via: list[list[str]] | None = None,
     held: Mapping[str, int] | None = None,
     count: bool = True,
+    values: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[list[tuple[str, dict]], dict[str, int]]:
     """Find which evidence records are not stored yet and how many distinct sources each target then holds.
 
@@ -1089,7 +1131,9 @@ async def _plan_evidence(
     records' sources and adds the new ones to that count; any other target reads all its evidence. A target with no
     stored version has no stored evidence, so targets in new_targets skip both lookups.
     Each record also lists the statements that wrote it (see evidence_via), so an unmerge moves exactly the rows a
-    merge carried; a stored record that gains a statement is rewritten with its original created_at.
+    merge carried; a stored record that gains a statement is rewritten with its original created_at. Each record
+    also keeps the property values and aliases its statements gave (see stated_values), so erase_source can take
+    back what only one source wrote.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -1098,15 +1142,20 @@ async def _plan_evidence(
     @param via (list[list[str]] | None): each item's statements, as via_of gives them; None for all direct.
     @param held (Mapping[str, int] | None): the stored source count of targets the caller read under its lock.
     @param count (bool): count sources; False skips the reads for a caller that stores no count.
+    @param values (Sequence[Mapping[str, Any]] | None): each item's stated values, as stated_values gives them; None
+        for none.
     @return (tuple[list[tuple[str, dict]], dict[str, int]]): the records to write, and the source count of each target
         that gains a source.
     """
     pending: dict[str, tuple[str, Evidence, dict[str, None]]] = {}
+    gave: dict[str, dict[str, Any]] = {}
     for i, (target, ev) in enumerate(items):
         evid = _ids.evidence_id(
             target, ev.source_id, ev.source_version, ev.chunk_id, ev.quote, ev.start_offset, ev.end_offset
         )
         pending.setdefault(evid, (target, ev, {}))[2].update(dict.fromkeys([DIRECT] if via is None else via[i]))
+        if values is not None:
+            gave[evid] = _add_values(gave.get(evid, {}), values[i])
     known = [evid for evid, (target, *_) in pending.items() if target not in new_targets]
     stored = await _nodes_by_id(runner, ns, L_EVIDENCE, known)
     unstored = [evid for evid in known if evid not in stored]
@@ -1127,12 +1176,16 @@ async def _plan_evidence(
         if evid in stored:
             held_via = evidence_via(stored[evid])
             new_via = [s for s in statements if s not in held_via]
-            if new_via:
-                records.append((evid, {**stored[evid], "via": [*held_via, *new_via]}))
+            had = evidence_values(stored[evid])
+            more = _add_values(had, gave.get(evid, {}))
+            if new_via or more != had:
+                grown = {"via": [*held_via, *new_via]} if new_via else {}
+                records.append((evid, {**stored[evid], **grown, **_values_props(more)}))
             continue
         props = encode_evidence_props(ns=ns, id=evid, target_id=target, evidence=ev)
         if list(statements) != [DIRECT]:
             props["via"] = list(statements)
+        props.update(_values_props(gave.get(evid, {})))
         records.append((evid, props))
         added.setdefault(target, []).append(evid)
         sources = sources_of.setdefault(target, set())
@@ -1669,6 +1722,7 @@ async def upsert_entities(
     created_at: datetime,
     schema_types: Collection[str] = (),
     via: Mapping[str, Sequence[Iterable[str]]] | None = None,
+    values: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> list[Entity]:
     """Insert-semantics upsert of many entities: keep stored names, record new surface forms as aliases, merge the rest.
 
@@ -1682,15 +1736,19 @@ async def upsert_entities(
     @param schema_types (Collection[str]): the schema's entity type names, which a stored entity's type may adopt.
     @param via (Mapping[str, Sequence[Iterable[str]]] | None): the statements behind each record of each entity's
         evidence (see evidence_via), by entity id; an entity not listed, or None, records direct statements.
+    @param values (Mapping[str, Sequence[Mapping[str, Any]]] | None): the stated values of each record of each
+        entity's evidence (see stated_values), by entity id; an entity not listed, or None, records the input's own.
     @return (list[Entity]): each input's stored entity, in input order.
     """
     keyed = []
+    stated: dict[str, dict[str, Any]] = {}
     for ent in ents:
         etype = _clean_text(ent.type)
         ename = _clean_text(ent.name)
         eid = ent.id or _ids.entity_id(etype, ename)
         _validate_entity_identity(eid, etype, ename)
         keyed.append((eid, etype, ename, ent))
+        stated[eid] = _add_values(stated.get(eid, {}), stated_values(ent.properties, [*ent.aliases, ename]))
     eids = _dedup_list(eid for eid, *_ in keyed)
     await _lock_nodes(runner, ns, L_ENTITY, eids)
     raw = await _nodes_by_id(runner, ns, L_ENTITY, eids)
@@ -1704,6 +1762,11 @@ async def upsert_entities(
         if via is None
         else [list(via[eid][i]) if eid in via else [DIRECT] for eid in eids for i in range(len(evidence))],
         held={eid: e.source_count for eid, e in stored.items()},
+        values=[
+            values[eid][i] if values is not None and eid in values else stated[eid]
+            for eid in eids
+            for i in range(len(evidence))
+        ],
     )
 
     current: dict[str, Entity] = dict(stored)
@@ -2651,6 +2714,7 @@ async def bury(
     relations: Iterable[dict],
     deleted_at: datetime | None = None,
     history: Iterable[dict] = (),
+    keep_properties: bool = True,
 ) -> None:
     """Write a tombstone for each entity and relation about to be deleted, a relation's carrying its versions.
 
@@ -2664,6 +2728,7 @@ async def bury(
     @param relations (Iterable[dict]): one edge row of each relation, its newest version.
     @param deleted_at (datetime | None): the delete time, shared with the restores it causes, or None for now.
     @param history (Iterable[dict]): every version of those relations, in any order and possibly repeated.
+    @param keep_properties (bool): keep the versions' properties; False stores them empty.
     @return (None): nothing.
     """
     at = cast(str, to_iso(deleted_at or now()))
@@ -2671,6 +2736,8 @@ async def bury(
     versions: dict[str, dict[int, dict]] = {}
     for edge in history:
         props = {k: v for k, v in edge["props"].items() if k != "ns"}
+        if not keep_properties:
+            props["properties_json"] = _dumps({})
         versions.setdefault(props["id"], {})[_revision(edge)] = props
     rows = [{"kind": "entity", "target_id": e["id"], "type": e["type"]} for e in entities]
     for e in relations:
@@ -2845,7 +2912,12 @@ async def delete_entities(
 
 
 async def delete_relations(
-    runner: Any, ns: str, rids: list[str], caps: Mapping[str, RelationCap] | None = None, cause: str = "delete"
+    runner: Any,
+    ns: str,
+    rids: list[str],
+    caps: Mapping[str, RelationCap] | None = None,
+    cause: str = "delete",
+    keep_properties: bool = True,
 ) -> dict[str, Any]:
     """Delete many relations with every version, skipping ids that are not stored, reading and deleting in batches.
 
@@ -2858,6 +2930,7 @@ async def delete_relations(
     @param rids (list[str]): relation ids.
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
     @param cause (str): what the tombstones record as the cause, "delete" or "prune".
+    @param keep_properties (bool): keep the properties in the tombstones' versions; False stores them empty.
     @return (dict[str, Any]): counts of what was removed and restored, and a warning per certified relation removed.
     """
     counts: dict[str, Any] = dict(_NO_DELETES)
@@ -2867,7 +2940,7 @@ async def delete_relations(
     found = list(versions)
     newest = [max(versions[rid], key=_revision) for rid in found]
     at = now()
-    await bury(runner, ns, cause, [], newest, at, (e for edges in versions.values() for e in edges))
+    await bury(runner, ns, cause, [], newest, at, (e for edges in versions.values() for e in edges), keep_properties)
     counts["deleted_decisions"] = await _delete_traces(runner, ns, await _traces_touching_relations(runner, ns, found))
     delete_from = getattr(runner, "delete_edges_from", None)
     for batch in _batches(found, _RELATION_ID_BATCH):
@@ -4333,6 +4406,7 @@ async def upsert_relations(
     via: list[list[list[str]]] | None = None,
     returned: Collection[str] = frozenset(),
     dry_run: bool = False,
+    values: list[list[Mapping[str, Any]]] | None = None,
 ) -> list[Relation]:
     """Insert-semantics upsert of many relations: merge properties, versioning on change, recording evidence.
 
@@ -4366,15 +4440,20 @@ async def upsert_relations(
         returned_targets); one a rival retired comes back even when nothing about it changed,
         starting at the write when its stored start is before that retirement.
     @param dry_run (bool): compute relation versions without writing them.
+    @param values (list[list[Mapping[str, Any]]] | None): for each input, each evidence record's stated values (see
+        stated_values); None records each input's own properties.
     @return (list[Relation]): each input's stored version, in input order.
     """
     inputs = []
+    gave: dict[str, list[Mapping[str, Any]]] = {}
     for position, (rel, evidence) in enumerate(items):
         _validate_own_id("relation", rel.id)
         rtype = _ids.normalize_rel_type(rel.type)
         _reject_reserved_rel_type(rtype, rtype)
         rid = rel.id or _ids.relation_id(rel.from_entity, rtype, rel.to_entity)
         inputs.append((rid, rtype, rel, evidence, None if via is None else via[position]))
+        own = [stated_values(rel.properties)] * len(evidence)
+        gave.setdefault(rid, []).extend(own if values is None else values[position])
     folded = _fold_relations(inputs, default_event_time)
     keyed = [(rid, rtype, rel, evidence) for rid, rtype, rel, evidence, _ in folded]
     await _lock_nodes(
@@ -4396,6 +4475,7 @@ async def upsert_relations(
         new_targets=set(rids) - set(stored),
         via=None if via is None else [records for *_, item in folded for records in item],
         held={rid: _relation_of(edge).source_count for rid, edge in stored.items()},
+        values=[v for rid, *_ in keyed for v in gave[rid]],
     )
     tracker, existing = await _contradiction_check(
         runner, ns, contradiction, caps, [(rtype, rel.from_entity, rel.to_entity) for _, rtype, rel, _ in keyed]
@@ -6535,12 +6615,102 @@ async def _drop_merges(runner: Any, ns: str, merges: list[str], skip: set[str]) 
         await runner.delete_nodes(ns, L_MERGE, batch)
 
 
+def _unstated(
+    properties: Mapping[str, Any], gone: Mapping[str, Any], kept: Mapping[str, list[Any]], restore: bool
+) -> dict[str, Any]:
+    """Take the property values only an erased source stated off a set of properties.
+
+    A key still holding the value the source stated, which no other evidence states too, goes back to the newest value
+    other evidence states for it, or is dropped when there is none or restore is off. A value written since by hand or
+    by another source stays.
+
+    @param properties (Mapping[str, Any]): the properties.
+    @param gone (Mapping[str, Any]): the values the erased source stated, by key.
+    @param kept (Mapping[str, list[Any]]): the values other evidence states, by key, oldest first.
+    @param restore (bool): give a dropped key another source's value.
+    @return (dict[str, Any]): the properties left.
+    """
+    out = dict(properties)
+    for key, value in gone.items():
+        if key not in out or not _json_equal(out[key], value):
+            continue
+        if any(_json_equal(other, value) for other in kept.get(key, [])):
+            continue
+        if restore and kept.get(key):
+            out[key] = kept[key][-1]
+        else:
+            del out[key]
+    return out
+
+
+async def _unstate(runner: Any, ns: str, erased: list[dict], others: list[dict], targets: Iterable[str]) -> None:
+    """Take the property values and aliases only an erased source stated off the entities and relations that stay,
+    every relation version and earlier entity property set included.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param erased (list[dict]): the erased source's evidence rows.
+    @param others (list[dict]): the other evidence rows of the targets it backs.
+    @param targets (Iterable[str]): the entity and relation ids that stay.
+    @return (None): nothing.
+    """
+    staying = set(targets)
+    gone: dict[str, dict[str, Any]] = {}
+    for row in sorted(erased, key=lambda r: (r.get("created_at") or "", r["id"])):
+        if row["target_id"] in staying:
+            gone[row["target_id"]] = _add_values(gone.get(row["target_id"], {}), evidence_values(row))
+    kept: dict[str, dict[str, list[Any]]] = {}
+    named: dict[str, set[str]] = {}
+    for row in sorted(others, key=lambda r: (r.get("created_at") or "", r["id"])):
+        values = evidence_values(row)
+        for key, value in values.get("properties", {}).items():
+            kept.setdefault(row["target_id"], {}).setdefault(key, []).append(value)
+        named.setdefault(row["target_id"], set()).update(casefold(a) for a in values.get("aliases", []))
+    gone = {t: v for t, v in gone.items() if v}
+    rids = [t for t in gone if lower(t.partition(":")[0]) == "relation"]
+    rows = []
+    for rid, edges in (await _relation_versions(runner, ns, rids)).items():
+        for edge in edges:
+            old = _stored_json(edge["props"], "properties_json", {}, dict)
+            new = _unstated(old, gone[rid].get("properties", {}), kept.get(rid, {}), True)
+            if new != old:
+                rows.append(
+                    (edge["type"], edge["from_id"], edge["to_id"], {**edge["props"], "properties_json": _dumps(new)})
+                )
+    for batch in _batches(rows):
+        await runner.create_edges(ns, L_ENTITY, L_ENTITY, batch)
+    by_type: dict[str, list[tuple[str, dict]]] = {}
+    for eid, node in (await _nodes_by_id(runner, ns, L_ENTITY, [t for t in gone if t not in rids])).items():
+        said, also = gone[eid], kept.get(eid, {})
+        dropped = {casefold(a) for a in said.get("aliases", [])} - named.get(eid, set())
+        old = _stored_json(node, "properties_json", {}, dict)
+        history = _stored_json(node, "history_json", [], list)
+        props = {
+            **node,
+            "aliases": [a for a in node.get("aliases") or [] if casefold(a) not in dropped],
+            "properties_json": _dumps(_unstated(old, said.get("properties", {}), also, True)),
+        }
+        if history:
+            props["history_json"] = _dumps(
+                [
+                    {**h, "properties": _unstated(h["properties"], said.get("properties", {}), also, False)}
+                    for h in history
+                ]
+            )
+        if props != node:
+            by_type.setdefault(node["type"], []).append((eid, props))
+    for etype, group in by_type.items():
+        for batch in _batches(group):
+            await runner.upsert_nodes(ns, L_ENTITY, batch, extra_label=etype)
+
+
 async def erase_source(
     runner: Any, ns: str, source_id: str, caps: Mapping[str, RelationCap] | None = None, dry_run: bool = False
 ) -> dict[str, Any]:
     """Erase a stored source for good: retire it, delete the facts no other source backs and the merges that moved
-    its evidence, then its evidence, passages, versions, and node. An entity that entities.create made or that a kept
-    fact still references is kept.
+    its evidence, settle the max_count endpoints only after those deletes so a fact they displaced comes back from
+    its own start, take the values only it stated off the facts that stay, then delete its evidence, passages,
+    versions, and node. An entity that entities.create made or that a kept fact still references is kept.
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
@@ -6557,11 +6727,10 @@ async def erase_source(
     rows = await _paged(fetch, page=_BATCH)
     evidence = [row["id"] for row in rows]
     targets = _dedup_list(row["target_id"] for row in rows)
-    shared = {
-        row["target_id"]
-        for row in await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets)
-        if row.get("source_id") != source_id
-    }
+    others = [
+        r for r in await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets) if r["source_id"] != source_id
+    ]
+    shared = {row["target_id"] for row in others}
     kinds: dict[str, list[str]] = {"relation": [], "preference": [], "decision": [], "entity": []}
     for target in targets:
         if target not in shared:
@@ -6586,8 +6755,11 @@ async def erase_source(
     if dry_run:
         return counts
     known = now()
-    await remove_source(runner, ns, source_id, known, known, caps)
-    deleted = [await delete_relations(runner, ns, kinds["relation"], caps)]
+    retired = await remove_source(runner, ns, source_id, known, known)
+    deleted = [await delete_relations(runner, ns, kinds["relation"], caps, keep_properties=False)]
+    kept = [rid for rid in (retired[0] if retired else []) if rid not in gone]
+    stated = partial(_stated_elsewhere, runner, ns, source_id)
+    counts["restored_relations"] += await _resettle_retired(runner, ns, kept, caps, known, stated)
     for pid in kinds["preference"]:
         if await _typed_edge_versions(runner, ns, pid, _is_preference_type):
             deleted.append(await delete_preference(runner, ns, pid))
@@ -6599,6 +6771,7 @@ async def erase_source(
         for key in _NO_DELETES:
             counts[key] += result[key]
         counts["warnings"] += result.get("warnings", [])
+    await _unstate(runner, ns, rows, others, shared.union(held))
     await _drop_merges(runner, ns, merges, set(evidence))
     for label, ids in ((L_EVIDENCE, evidence), (L_CHUNK, [e["to_id"] for e in chunks]), (L_SOURCE_VERSION, versions)):
         for batch in _batches(ids):

@@ -238,10 +238,9 @@ async def _stored(store, ns):
     @param ns (str): namespace.
     @return (dict[str, int]): the nonzero counts by label or label pair.
     """
-    counts = {label: (await store.count_nodes_by_ns(label)).get(ns, 0) for label in LABELS}
-    for a in LABELS:
-        for b in LABELS:
-            counts[f"{a}->{b}"] = (await store.count_edges_by_ns(a, b)).get(ns, 0)
+    counts = {label: await store.count_nodes_in_ns(ns, label) for label in LABELS}
+    for (a, b, _current), n in (await store.count_edge_versions_in_ns(ns)).items():
+        counts[f"{a}->{b}"] = counts.get(f"{a}->{b}", 0) + n
     return {key: n for key, n in counts.items() if n}
 
 

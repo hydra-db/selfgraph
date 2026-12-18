@@ -6,7 +6,7 @@ import os
 from collections.abc import Iterable, Mapping
 from datetime import date
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from typing_extensions import Unpack
 
@@ -111,7 +111,9 @@ class Insert:
                 version of its own, next to the one chunked another way; with replace_source it retires that one.
             chunk_overlap: the tokens consecutive chunks share, None for min(64, chunk_size // 4).
             facts: entities, relations, preferences, and decisions to store with the text instead of extracting
-                them; the text is still recorded as the source, and evidence without a source_id cites it.
+                them; the text is still recorded as the source, and evidence without a source_id cites it. Facts
+                whose extraction_fingerprint matches this call's extraction settings are stored as an extraction of
+                the text, so a later insert.text or sync of the same text finds it unchanged.
             redact: True to mask private blocks and secrets in the text and evidence quotes with the shared patterns,
                 False for none, or extra regular expressions; None uses the graph's setting.
             force: extract the text again even when source_id already holds it with the same event_time, metadata, and
@@ -254,6 +256,15 @@ class Insert:
                 )
             given, found, hidden = _masked(as_input(Extraction, _inherit_source(facts, source_id), "facts"), rules)
             given, missed = check_quotes(given, source_id, text, chunking, sizes)
+            tier = fingerprint = None
+            if given.extraction_fingerprint is not None:
+                extractor = self._c._build_extractor(
+                    None, None, schema=active_schema, source_id=source_id, chunking=chunking, sizes=sizes
+                )
+                tier = self._tier(extractor)
+                fingerprint = _fingerprint(extractor, tier, chunking, sizes)
+                if given.extraction_fingerprint != fingerprint:
+                    tier = fingerprint = None
             return await self._c._apply_facts(
                 given,
                 source_id=source_id,
@@ -267,8 +278,11 @@ class Insert:
                 resolver=resolver,
                 contradiction=contradiction,
                 replace_source=replace_source,
+                extracted=fingerprint is not None,
+                extraction=tier,
                 restated=replace_source and restate,
                 chunking=chunking,
+                fingerprint=fingerprint,
                 sizes=sizes,
             )
         extractor = self._c._build_extractor(
@@ -613,7 +627,8 @@ class Insert:
             redact: masks private blocks and secrets in the text before extraction, as insert.text takes it.
 
         Returns:
-            the extracted entities, relations, preferences, and decisions.
+            the extracted entities, relations, preferences, and decisions, with the extraction_fingerprint insert.text
+            stores, or None when a chunk failed.
         """
         check_options(
             "insert.extract",
@@ -647,9 +662,10 @@ class Insert:
         document = ParsedDocument(text=text, media_type="text/plain", metadata={})
         facts = await self._extract(extractor, document)
         drain = getattr(extractor, "pop_warnings", None)
-        if callable(drain):
-            drain()
-        return _masked(facts, rules)[0]
+        popped = cast("list[InsertWarning]", drain() if callable(drain) else [])
+        failed = any(w.code == "extraction_partial_failure" and w.chunk_id is not None for w in popped)
+        fingerprint = None if failed else _fingerprint(extractor, self._tier(extractor), chunking, sizes)
+        return _masked(facts, rules)[0].model_copy(update={"extraction_fingerprint": fingerprint})
 
     @traced_method("selfgraph.insert.facts", insert_attributes)
     async def facts(

@@ -3111,16 +3111,21 @@ async def sources_erase(graph):
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
     @return (dict): the dry run and erase counts, the sources left, the shared relation's count, the created entity's
-        count, and the errors.
+        count, the values the evidence keeps, what the shared facts keep, the errors, and the erase of a source that
+        superseded a capped relation with that relation's versions after it.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase")
-    people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}, {"type": "Company", "name": "Bo"}]
+    ann = {"type": "Person", "name": "Ann", "aliases": ["Annie"], "properties": {"ssn": "1", "team": "red"}}
+    people = [ann, {"type": "Company", "name": "Acme"}, {"type": "Company", "name": "Bo"}]
     works = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
     knows = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "company:bo"}
-    facts = {"entities": people, "relations": [works, knows]}
+    facts = {"entities": people, "relations": [{**works, "properties": {"note": "x", "since": "2019"}}, knows]}
     await g.entities.create("Bo", "Company")
+    await g.insert.facts({"entities": [{**ann, "aliases": [], "properties": {"team": "blue"}}]}, source_id="wiki")
     await g.insert.text("Ann works at Acme and knows Bo.", source_id="crm", facts=facts)
-    await g.insert.facts({"entities": people[:2], "relations": [works]}, source_id="wiki")
+    wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
+    await g.insert.facts(wiki, source_id="wiki")
+    values = sorted(row.get("values_json") or "" for row in await g.store.match_nodes(g.namespace, "Evidence"))
 
     def counts(r):
         return [r.dry_run, r.erased, r.source_versions, r.passages, r.evidence, r.deleted_entities]
@@ -3133,13 +3138,31 @@ async def sources_erase(graph):
             await call()
         except SelfGraphError as exc:
             errors.append([exc.code, exc.field, str(exc).replace(g.namespace, "NS")])
+    capped = SelfGraph(
+        store=graph.store, namespace=f"{graph.namespace}_erase_cap", schema=SUPERSEDE_SCHEMA, contradiction="supersede"
+    )
+    moved = {**works, "to_entity": "company:bo"}
+    await capped.insert.facts({"entities": people[:2], "relations": [works]}, source_id="hr", event_time="2020-01-01")
+    await capped.insert.facts(
+        {"entities": [ann, people[2]], "relations": [moved]}, source_id="bad", event_time="2022-01-01"
+    )
+    undone = await capped.sources.erase("bad")
+    history = await capped.relations.versions(ids.relation_id(**works))
     return {
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],
         "shared": (await g.relations.get(ids.relation_id(**works))).source_count,
         "created": (await g.entities.get("company:bo")).source_count,
+        "values": values,
+        "kept": (await g.entities.get("person:ann")).model_dump(include={"aliases", "properties"}),
+        "works": (await g.relations.get(ids.relation_id(**works))).properties,
         "errors": errors,
+        "superseded": [
+            undone.erased,
+            undone.restored_relations,
+            [[v.revision, v.is_current, json_iso(v.event_time) if v.event_time else None] for v in history],
+        ],
     }
 
 
@@ -3212,7 +3235,8 @@ def mcp_insert_reply():
 async def insert_with_facts():
     """Insert text with caller facts whose evidence partly names no source, and read them back.
 
-    @return (dict): the inserted ids and types, the tiers, the relation's evidence, the context, and the guard error.
+    @return (dict): the inserted ids and types, the tiers, the relation's evidence, the context, the guard error, and
+        the extraction fingerprint of insert.extract.
     """
     text = "Ann Lee leads the Payments team at Acme."
     quote = "Ann Lee leads the Payments team"
@@ -3236,6 +3260,7 @@ async def insert_with_facts():
             guard = None
         except ValidationError as exc:
             guard = [exc.code, exc.field, str(exc)]
+        extracted = await graph.insert.extract(text, source_id="doc1", chunk_size=32)
     return {
         "entities": [[entity.id, entity.type] for entity in inserted.entities],
         "relations": [[relation.id, relation.type] for relation in inserted.relations],
@@ -3243,6 +3268,7 @@ async def insert_with_facts():
         "evidence": [[ev.source_id, ev.source_version, ev.quote] for ev in page.items],
         "context": context,
         "guard": guard,
+        "fingerprint": extracted.extraction_fingerprint,
     }
 
 

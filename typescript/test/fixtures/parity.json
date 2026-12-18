@@ -6684,7 +6684,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6728,7 +6729,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6737,7 +6739,8 @@
     "entities": [],
     "relations": [],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6797,7 +6800,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6841,7 +6845,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6902,7 +6907,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6997,7 +7003,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7075,7 +7082,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7162,7 +7170,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7215,7 +7224,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7335,7 +7345,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7405,7 +7416,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7577,7 +7589,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7629,7 +7642,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7732,7 +7746,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7802,7 +7817,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7820,7 +7836,8 @@
     ],
     "relations": [],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7846,7 +7863,8 @@
     ],
     "relations": [],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7916,7 +7934,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -8002,7 +8021,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -8088,7 +8108,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -8174,7 +8195,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   }
  ],
@@ -8250,7 +8272,8 @@
     }
    ],
    "preferences": [],
-   "decisions": []
+   "decisions": [],
+   "extraction_fingerprint": null
   }
  },
  "as_of": {

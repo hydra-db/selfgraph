@@ -790,9 +790,16 @@ Pass the same text, `source_id`, `chunking`, `chunk_size`, and `chunk_overlap`
 to `insert.text`, since extracted evidence cites the chunks of that source
 version. A failed chunk is logged at WARNING and its
 facts are missing, and a failure of every call raises `ExtractionError`, as in
-[When extraction fails](#when-extraction-fails). Stored this way, the version
-records no extraction settings, so a later `insert.text` of the same text
-without `facts` extracts it again.
+[When extraction fails](#when-extraction-fails).
+
+The facts carry the `extraction_fingerprint` of the settings that produced them,
+or `None` when a chunk failed. When `insert.text` stores them and the
+fingerprint matches its own extraction settings, the version records it as if
+`insert.text` had extracted the text, so a later `insert.text` or `sync` of the
+same text is unchanged and makes no LLM calls. Facts extracted with other
+settings, such as call `instructions`, or with a failed chunk, are stored with
+no fingerprint, and the next `insert.text` or `sync` of the text extracts it
+again.
 
 ### References to entities not yet inserted
 

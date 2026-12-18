@@ -8,7 +8,7 @@ import {
   relationId,
   ValidationError,
 } from "../src/index.js";
-import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
 
 const PEOPLE = [
   { type: "Person", name: "Ann" },
@@ -90,6 +90,45 @@ function suite(spec: StoreSpec): void {
     await expect(g.sources.erase("wiki", { dry_run: "yes" as never })).rejects.toThrow("dry_run must be a boolean");
   });
 
+  it("takes back the values only the erased source wrote", async () => {
+    const g = open();
+    const secret = "SSN-987-65-4321";
+    const knows = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
+    const bob = { type: "Person", name: "Bob" };
+    const smith = { type: "Person", name: "A. Smith" };
+    const wikiAnn = { type: "Person", name: "Ann", properties: { team: "blue", city: "Paris" } };
+    const wiki = { entities: [wikiAnn, bob, smith], relations: [{ ...knows, properties: { since: "2019" } }] };
+    await g.insert.facts(wiki, { source_id: "wiki" });
+    const ann = {
+      type: "Person",
+      name: "Ann",
+      aliases: [`Annie ${secret}`],
+      properties: { ssn: secret, team: "red", city: "Paris", desk: "4B" },
+    };
+    const alias = { ...smith, properties: { pin: `pin ${secret}` } };
+    const note = { note: secret, since: "2019" };
+    const crm = {
+      entities: [ann, bob, alias, PEOPLE[1]!],
+      relations: [
+        { ...knows, properties: note },
+        { ...WORKS, properties: { note: secret } },
+      ],
+    };
+    await g.insert.facts(crm, { source_id: "crm" });
+    await g.entities.merge("person:ann", "person:a-smith");
+    await g.entities.update("person:ann", { properties: { desk: "5C" } });
+
+    await g.sources.erase("crm");
+    const kept = (await g.entities.get("person:ann"))!;
+    expect([kept.aliases, kept.properties]).toEqual([["A. Smith"], { team: "blue", city: "Paris", desk: "5C" }]);
+    const versions = await g.relations.versions(relationId(knows.from_entity, knows.type, knows.to_entity));
+    expect(new Set(versions.map((v) => v.properties.note))).toEqual(new Set([undefined]));
+    expect(versions.every((v) => v.properties.since === "2019")).toBe(true);
+    expect((await g.search(secret)).hits).toEqual([]);
+    expect((await g.retrieve(`Ann ${secret}`)).context).not.toContain(secret);
+    expect(JSON.stringify(await g.diff("2000-01-01"))).not.toContain(secret);
+  });
+
   it("keeps an entity entities.create made and drops the merges that moved the source", async () => {
     const g = open();
     await g.entities.create("Ann", "Person");
@@ -106,6 +145,28 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.merges("person:bob")).items).toEqual([]);
     await expect(g.entities.unmerge(merge)).rejects.toThrow("does not exist");
     expect(await g.entities.get("person:robert")).toBeNull();
+  });
+
+  it("brings back what an erased source superseded from its own start", async () => {
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    const acme = relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity);
+    const globex = { ...WORKS, to_entity: "company:globex" };
+    await g.insert.facts(
+      { entities: PEOPLE.slice(0, 2), relations: [WORKS] },
+      { source_id: "hr", event_time: "2020-01-01" },
+    );
+    await g.insert.facts(
+      { entities: [PEOPLE[0]!, PEOPLE[2]!], relations: [globex] },
+      { source_id: "bad", event_time: "2022-01-01" },
+    );
+
+    const done = await g.sources.erase("bad");
+    const globexId = relationId(globex.from_entity, globex.type, globex.to_entity);
+    expect([done.erased, done.restored_relations]).toEqual([[globexId, "company:globex"].sort(), 1]);
+    const current = (await g.relations.get(acme))!;
+    expect([current.is_current, current.event_time!.toISOString().slice(0, 10)]).toEqual([true, "2020-01-01"]);
+    const seen = (await g.retrieve(null, { entity_ids: ["person:ann"], as_of: "2023-06-01" })).subgraph.relations;
+    expect(seen.map((r) => r.id)).toEqual([acme]);
   });
 
   it("keeps a preference context and previews the decisions an erase takes", async () => {
