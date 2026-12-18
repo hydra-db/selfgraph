@@ -104,7 +104,7 @@ Example report from a short Python script:
   "period_start_unix_ms": 1797400167461,
   "process_started_unix_ms": 1797400166859,
   "sdk": "python",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "os": "linux",
   "arch": "x64",
   "runtime": "3.12",

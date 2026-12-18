@@ -10,6 +10,8 @@ under Unreleased here.
 
 ## Unreleased
 
+## 0.4.0
+
 ### Added
 
 - `insert.text` and `insert.sync` take `chunk_size` and `chunk_overlap`, with `--chunk-size` and `--chunk-overlap` on `insert text` and `sync`; a size other than the default makes the text a version of its own (#1599).
