@@ -2911,10 +2911,17 @@ def _utf8_stdio() -> None:
 
     Windows opens a piped stream with the ANSI code page, so a name outside it made `print` raise after the command had
     already committed, and one inside it came out as bytes that are not UTF-8. Each stream keeps its error handler, so
-    stderr still escapes a message it cannot encode with `backslashreplace` rather than losing it.
+    stderr still escapes a message it cannot encode with `backslashreplace` rather than losing it. A stream that is
+    closed at start (`2>&-`) is None, so it writes to the null device instead.
     """
-    sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
-    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    else:
+        sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="backslashreplace")  # noqa: SIM115
+    else:
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
 def _color_flag(argv: list[str]) -> str | None:
