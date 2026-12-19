@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Keep CI runs out of the usage reports. The test runners already set this; the smoke
+# steps and probes that run selfgraph outside them did not.
+env:
+  DO_NOT_TRACK: "1"
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
