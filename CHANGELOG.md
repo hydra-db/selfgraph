@@ -32,6 +32,7 @@ under Unreleased here.
 
 ### Changed
 
+- `export_snapshot` reads SQLite, Kuzu, and Ladybug from one committed state; other stores raise `inconsistent_snapshot` unless `allow_inconsistent=True` (`--allow-inconsistent` in the CLI). `selfgraph export snapshot` replaces the old backup only when the export succeeds (#1681).
 - `sources.erase` now also takes the property values and aliases that only the erased source gave off the entities and relations it keeps, their version history, and deletion records. Evidence records now store the values their source gave; evidence written before this change has none, so erase cannot take those older values back (#1797).
 - Code index now applies the ignore rules above the indexed folder, as sync already did: ancestor `.gitignore` and `.selfgraphignore` files, `.git/info/exclude`, and the global excludes file. Indexing a repository root now applies `.git/info/exclude` and global excludes too, a root excluded by a rule above it indexes nothing and raises the new `ignored_root` notice (previously indexed files under it are removed on a `remove_missing` reindex), and unreadable git exclude or config notices and sync reasons now name the specific failed file (#1627).
 - The HydraDB store requires HydraDB 0.6.0 and the local node runs 0.6.0. A 0.5.0 node is refused with `unsupported_store_version`; move a 0.5.0 graph with `export_snapshot` and `import_snapshot` (#1679).
