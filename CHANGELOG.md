@@ -70,6 +70,7 @@ None.
 
 ### Fixed
 
+- The `mcp` extra asks for `mcp>=2.2,<2.4`: `mcp` 2.4.0 changed a tool schema and the error for a request with a lone surrogate (#1833).
 - Supersede, `replace_source`, and source withdrawal keep exactly one current relation, preference, or decision (#887, #1020, #1024, #1082, #1219).
 - Merge and unmerge keep the facts another merge or statement still backs, including chained merges (#1022, #1139, #1169, #1179, #1221).
 - Sync re-extracts partly extracted sources, keeps going past a failing source, and keeps same-named files of different folders apart (#873, #877, #1094, #1211).
