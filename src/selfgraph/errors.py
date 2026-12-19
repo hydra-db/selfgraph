@@ -80,6 +80,7 @@ ErrorCode = Literal[
     "wrong_engine",
     "read_only_store",
     "unsupported_read",
+    "inconsistent_snapshot",
     "graph_unavailable",
     "write_too_large",
     "write_conflict",
@@ -298,6 +299,11 @@ HINTS: dict[ErrorCode, str] = {
         "This store has no Cypher engine, or reads rows only by id, by a name match, or by a walk from known "
         "rows. Use retrieve, entities.get, neighbors, or find_path instead of a call that lists every row or runs "
         "Cypher."
+    ),
+    "inconsistent_snapshot": (
+        "This store cannot read every row from one committed state, so a write during the export could leave the "
+        "snapshot holding an old row beside a new one. Export from a SQLite or Kuzu store, or stop every writer "
+        "first. Do not set `allow_inconsistent` (`--allow-inconsistent` in the CLI) unless the user asks."
     ),
     "graph_unavailable": (
         "The pg_hydradb graph is not registered, is paused, or this login cannot read its tables. Do what the "
@@ -869,6 +875,20 @@ def unsupported_read(what: str) -> StoreError:
     return StoreError(
         f"the postgres store cannot {what}; it reads rows only by id, by name, or by a walk from known rows",
         code="unsupported_read",
+    )
+
+
+def inconsistent_snapshot(store: str) -> StoreError:
+    """The error for a snapshot export from a store that cannot read every row from one committed state.
+
+    @param store (str): the store class name.
+    @return (StoreError): the error, with code inconsistent_snapshot.
+    """
+    return StoreError(
+        f"{store} cannot read a snapshot from one committed state, so a write during the export could mix two "
+        "states; stop every writer and set allow_inconsistent to export anyway",
+        code="inconsistent_snapshot",
+        field="allow_inconsistent",
     )
 
 

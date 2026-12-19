@@ -414,6 +414,30 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     return super.transaction(() => this.atomic(() => fn(this)));
   }
 
+  /**
+   * Read inside one SQLite read transaction, holding this file's writes in this process, so every read sees one committed state.
+   *
+   * Writers on other connections to the file still commit; in WAL mode the reads do not see them.
+   *
+   * @param fn ((reader: GraphPrimitives) => Promise<T>): the reads.
+   * @return (Promise<T>): their result, the read transaction ended after them.
+   */
+  async readSnapshot<T>(fn: (reader: GraphPrimitives) => Promise<T>): Promise<T> {
+    return super.transaction(async () => {
+      this.requireOpen();
+      if (this.inTransaction) return fn(this);
+      this.sqlite(() => this.db.exec("BEGIN"));
+      this.inTransaction = true;
+      try {
+        this.sqlite(() => this.db.prepare("SELECT count(*) FROM sqlite_master").get());
+        return await fn(this);
+      } finally {
+        this.inTransaction = false;
+        if (!this.closed) this.sqlite(() => this.db.exec("ROLLBACK"));
+      }
+    });
+  }
+
   private schemaNames(): Set<unknown> {
     return new Set(this.rows("SELECT name FROM sqlite_master").map((r) => r.name));
   }

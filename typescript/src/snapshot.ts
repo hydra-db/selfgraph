@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { StoreError, ValidationError } from "./errors.js";
+import { inconsistentSnapshot, StoreError, ValidationError } from "./errors.js";
 import { isPlainObject, pyRepr } from "./internal/py.js";
 import {
   L_CHUNK,
@@ -22,7 +22,7 @@ import {
 } from "./labels.js";
 import type { DropNamespaceResult } from "./models.js";
 import * as ops from "./ops.js";
-import type { EdgeRow, EdgeWrite, GraphPrimitives, NodeRow, Props } from "./protocols.js";
+import type { EdgeRow, EdgeWrite, GraphPrimitives, GraphStore, NodeRow, Props } from "./protocols.js";
 import { decodeEntity, decodeEvidence, decodeSourceVersion, decodeTombstone, decodeTrace } from "./serde.js";
 import { typeName } from "./validate.js";
 
@@ -112,6 +112,28 @@ export async function snapshotRows(reader: GraphPrimitives, ns: string): Promise
   }
   const count = (kind: string) => rows.filter((row) => row.kind === kind).length;
   return [...rows, { kind: "end", nodes: count("node"), edges: count("edge") }];
+}
+
+/**
+ * Refuse a snapshot export from a store that cannot read one committed state, unless the caller allows it.
+ *
+ * @param store (GraphStore): the store.
+ * @param allowInconsistent (boolean): export anyway, with the nodes and the edges read at different moments.
+ */
+export function requireConsistentExport(store: GraphStore, allowInconsistent: boolean): void {
+  if (store.readSnapshot === undefined && !allowInconsistent) throw inconsistentSnapshot(store.constructor.name);
+}
+
+/**
+ * Read a namespace's snapshot rows inside the store's read snapshot, or as they come from a store with none.
+ *
+ * @param store (GraphStore): the store.
+ * @param ns (string): the namespace.
+ * @return (SnapshotRow[]): the header row, node and edge rows, then the end row.
+ */
+export async function exportRows(store: GraphStore, ns: string): Promise<SnapshotRow[]> {
+  if (store.readSnapshot === undefined) return snapshotRows(store, ns);
+  return store.readSnapshot((reader) => snapshotRows(reader, ns));
 }
 
 /**

@@ -796,6 +796,17 @@ class KuzuStore(AutoCommitStore):
                 finally:
                     self._pending_writes.reset(token)
 
+    @asynccontextmanager
+    async def read_snapshot(self):
+        """Hold every writer on this database while reading, so every read sees one committed state.
+
+        Kuzu lets one process open a database to write, and every store on it in this process shares its write lock.
+
+        @return (AsyncIterator[KuzuStore]): this store, its writers held until exit.
+        """
+        async with super().transaction():
+            yield self
+
     async def _flush_writes(self) -> None:
         """Drain the current write group as ordered clauses separated by aggregate barriers."""
         pending = self._pending_writes.get() if hasattr(self, "_pending_writes") else None

@@ -475,6 +475,9 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "wrong_engine": lambda: _raise(hydradb._error(DriverError("", "unsupported protocol version"))),
         "read_only_store": lambda: postgres.upsert_node("n", "Entity", "x", {}),
         "unsupported_read": lambda: postgres.count_nodes_by_ns("Entity"),
+        "inconsistent_snapshot": lambda: SelfGraph(
+            store=Neo4jStore(CLOSED_PORT, auth=("neo4j", "pw"))
+        ).export_snapshot(),
         "graph_unavailable": lambda: _raise(postgres._error(denied)),
         "write_too_large": lambda: hydradb.upsert_node("n", "Entity", "x", {"id": "x", "blob": "x" * 3_000_000}),
         "write_conflict": lambda: _raise(hydradb._error(DriverError("", "transaction conflict"))),

@@ -137,10 +137,10 @@ function suite(spec: StoreSpec) {
   it("restores sources, passages, versions, merges, and timestamps", async () => {
     const g = employer();
     const held = await fill(g);
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const back = employer();
     expect(await back.importSnapshot(rows)).toEqual({ nodes: rows.length - 7, edges: 4 });
-    const again = await back.exportSnapshot();
+    const again = await back.exportSnapshot({ allow_inconsistent: true });
     expect(again[0]).toEqual({ kind: "snapshot", version: 1, namespace: back.namespace });
     expect(again.slice(1)).toEqual(rows.slice(1));
     const seen = await view(back, held);
@@ -155,7 +155,7 @@ function suite(spec: StoreSpec) {
   it("needs an empty namespace and valid rows", async () => {
     const g = employer();
     await fill(g);
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const err = await g.importSnapshot(rows).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ValidationError);
     expect([(err as ValidationError).code, (err as ValidationError).field]).toEqual(["invalid_argument", "namespace"]);
@@ -194,18 +194,18 @@ function suite(spec: StoreSpec) {
     const labels = [L_ENTITY, L_SOURCE, L_SOURCE_VERSION, L_CHUNK, L_EVIDENCE, L_MERGE, L_TOMBSTONE, L_SCHEMA];
     for (const key of [...labels, `${L_ENTITY}->${L_ENTITY}`]) expect(held).toHaveProperty([key]);
     expect((await g.diff(since)).entities_deleted).not.toEqual([]);
-    const other = [await kept.exportSnapshot(), await stored(kept)];
-    const rows = await g.exportSnapshot();
+    const other = [await kept.exportSnapshot({ allow_inconsistent: true }), await stored(kept)];
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const nodes = rows.filter((row) => row.kind === "node").length;
     expect((await g.dropNamespace()).nodes).toBe(nodes);
     expect(await stored(g)).toEqual({});
-    expect((await g.exportSnapshot()).slice(1)).toEqual([END]);
+    expect((await g.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual([END]);
     expect((await g.diff(since)).entities_deleted).toEqual([]);
-    expect([await kept.exportSnapshot(), await stored(kept)]).toEqual(other);
+    expect([await kept.exportSnapshot({ allow_inconsistent: true }), await stored(kept)]).toEqual(other);
     const listed = (await g.namespaces()).map((n) => n.namespace);
     expect(listed.filter((ns) => ns === g.namespace || ns === kept.namespace)).toEqual([kept.namespace]);
     await g.importSnapshot(rows);
-    expect(await g.exportSnapshot()).toEqual(rows);
+    expect(await g.exportSnapshot({ allow_inconsistent: true })).toEqual(rows);
     expect((await g.dropNamespace()).nodes).toBe(nodes);
     await g.insert.facts({ entities: [ANN, ACME] });
     const { WriteGeneration: tokens, EntityKey: _, ...after } = await stored(g);
@@ -296,7 +296,7 @@ function suite(spec: StoreSpec) {
   it("rejects an edge whose endpoint is not a node row", async () => {
     const g = employer();
     await g.insert.facts({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme", 2020)] });
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const end = rows.at(-1) as SnapshotEnd;
     const kept = rows.slice(0, -1).filter((r) => !(r.kind === "node" && r.props.id === "company:acme"));
     kept.push({ ...end, nodes: end.nodes - 1 });
@@ -314,7 +314,7 @@ function suite(spec: StoreSpec) {
   it("refuses a cut-off snapshot before writing", async () => {
     const g = employer();
     await fill(g);
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const back = employer();
     const { nodes, edges } = rows.at(-1) as SnapshotEnd;
     const cut: [SnapshotRow[], string][] = [
@@ -330,7 +330,7 @@ function suite(spec: StoreSpec) {
       const { code, field } = thrown as ValidationError;
       expect([(thrown as Error).message, code, field]).toEqual([message, "invalid_argument", "snapshot"]);
     }
-    expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
+    expect((await back.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual([END]);
     expect(await back.importSnapshot(rows)).toEqual({ nodes: nodes - 1, edges });
   });
 
@@ -339,7 +339,7 @@ function suite(spec: StoreSpec) {
     await fill(g);
     await g.preferences.create("person:ann", "employer", "company:acme");
     await g.decisions.create("Join Acme", { steps: [ANN_ACME], actor_entity: "person:ann" });
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const back = employer();
     const picks = [
       rows.findIndex((r) => r.kind === "node" && r.label === L_ENTITY),
@@ -360,9 +360,9 @@ function suite(spec: StoreSpec) {
         "snapshot",
       ]);
     }
-    expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
+    expect((await back.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual([END]);
     expect((await back.importSnapshot(rows)).edges).toBe((rows.at(-1) as SnapshotEnd).edges);
-    expect((await back.exportSnapshot()).slice(1)).toEqual(rows.slice(1));
+    expect((await back.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual(rows.slice(1));
   });
 }
 
@@ -729,4 +729,155 @@ it.skipIf(sqlite === undefined)("migrates a Kuzu graph with its history into a n
   const gone = migrate(["--from", missing, "--to", join(dir, "fresh.sqlite")]);
   expect([gone.code, gone.err.includes(`there is no Kuzu or SQLite graph at '${missing}'`)]).toEqual([2, true]);
   expect(existsSync(join(dir, "fresh.sqlite"))).toBe(false);
+});
+
+const ALICE_BOB = {
+  entities: [
+    { type: "Person", name: "Alice", properties: { role: "eng" } },
+    { type: "Person", name: "Bob" },
+  ],
+  relations: [{ from_entity: "person:alice", type: "KNOWS", to_entity: "person:bob", properties: { since: 2020 } }],
+};
+const ALICE_BOB_ID = relationId("person:alice", "KNOWS", "person:bob");
+
+/**
+ * Open an exporting client and a writing client on one file, with Alice, Bob, and Alice KNOWS Bob stored.
+ *
+ * @param kind ("sqlite" | "kuzu"): the store.
+ * @param path (string): the database file.
+ * @param namespace (string): the namespace both clients use.
+ * @return (Promise<[SelfGraph, SelfGraph]>): the exporter and the writer.
+ */
+async function clients(kind: "sqlite" | "kuzu", path: string, namespace: string): Promise<[SelfGraph, SelfGraph]> {
+  const open = () => (kind === "sqlite" ? new SQLiteStore(path) : new KuzuStore(path));
+  const exporter = new SelfGraph(open(), { namespace });
+  const writer = new SelfGraph(open(), { namespace });
+  await writer.insert.facts(ALICE_BOB);
+  await exporter.entities.list();
+  return [exporter, writer];
+}
+
+/**
+ * Export, letting another client run a write after the node scan and before the first edge read.
+ *
+ * The write is chained before the export starts, so it does not share the export's async context, as another client would not.
+ *
+ * @param exporter (SelfGraph): the exporting client.
+ * @param write (() => Promise<unknown>): the other client's write.
+ * @return (Promise<SnapshotRow[]>): the exported rows, once the write has finished too.
+ */
+async function exportWhile(exporter: SelfGraph, write: () => Promise<unknown>): Promise<SnapshotRow[]> {
+  const store = exporter.store as unknown as Record<string, unknown>;
+  const real = exporter.store.matchEdges.bind(exporter.store);
+  let scanned!: () => void;
+  const writer = new Promise<void>((resolve) => {
+    scanned = resolve;
+  }).then(write);
+  let started = false;
+  store.matchEdges = async (...args: Parameters<typeof real>) => {
+    if (!started) {
+      started = true;
+      scanned();
+      await Promise.race([writer, new Promise((resolve) => setTimeout(resolve, 500))]);
+    }
+    return real(...args);
+  };
+  try {
+    return await exporter.exportSnapshot();
+  } finally {
+    delete store.matchEdges;
+    await writer;
+  }
+}
+
+/**
+ * Restore snapshot rows into a new in-memory SQLite graph.
+ *
+ * @param rows (SnapshotRow[]): the rows.
+ * @return (Promise<SelfGraph>): the restored graph.
+ */
+async function restored(rows: SnapshotRow[]): Promise<SelfGraph> {
+  const back = new SelfGraph(new SQLiteStore(":memory:"), { namespace: "back" });
+  await back.importSnapshot(rows);
+  return back;
+}
+
+for (const kind of ["sqlite", "kuzu"] as const) {
+  it.skipIf(sqlite === undefined)(`reads one committed state on ${kind} while another client writes`, async () => {
+    const path = join(dir, `race.${kind}`);
+    let [exporter, writer] = await clients(kind, path, "race_new");
+    let rows = await exportWhile(exporter, () =>
+      writer.relations.create("person:alice", "KNOWS", "person:carol", { placeholders: true }),
+    );
+    let back = await restored(rows);
+    const ids = new Set((await back.entities.list()).items.map((e) => e.id));
+    const seen = [[...ids].sort(), (await back.relations.list()).items.length];
+    expect([
+      [["person:alice", "person:bob"], 1],
+      [["person:alice", "person:bob", "person:carol"], 2],
+    ]).toContainEqual(seen);
+    expect((await exporter.relations.list()).items).toHaveLength(2);
+    for (const graph of [back, exporter, writer]) await graph.close();
+
+    [exporter, writer] = await clients(kind, path, "race_update");
+    const later = {
+      entities: [{ type: "Person", name: "Alice", properties: { role: "lead" } }],
+      relations: [{ from_entity: "person:alice", type: "KNOWS", to_entity: "person:bob", properties: { since: 2021 } }],
+    };
+    rows = await exportWhile(exporter, () => writer.insert.facts(later));
+    back = await restored(rows);
+    const role = (await back.entities.get("person:alice"))!.properties.role;
+    const since = (await back.relations.get(ALICE_BOB_ID))!.properties.since;
+    expect([
+      ["eng", 2020],
+      ["lead", 2021],
+    ]).toContainEqual([role, since]);
+    expect((await exporter.entities.get("person:alice"))!.properties.role).toBe("lead");
+    for (const graph of [back, exporter, writer]) await graph.close();
+  });
+}
+
+it.skipIf(sqlite === undefined)("refuses a store that cannot read one committed state unless allowed", async () => {
+  const store = new SQLiteStore(join(dir, "plain.sqlite"));
+  Object.assign(store, { readSnapshot: undefined });
+  const g = new SelfGraph(store);
+  await g.insert.facts({ entities: [ANN, ACME] });
+  await expect(g.exportSnapshot()).rejects.toMatchObject({
+    code: "inconsistent_snapshot",
+    field: "allow_inconsistent",
+    message:
+      "SQLiteStore cannot read a snapshot from one committed state, so a write during the export could mix two " +
+      "states; stop every writer and set allow_inconsistent to export anyway",
+  });
+  await expect(g.exportSnapshot({ allow_inconsistent: "yes" } as never)).rejects.toThrow(
+    "allow_inconsistent must be a boolean",
+  );
+  const rows = await g.exportSnapshot({ allow_inconsistent: true });
+  const entities = rows.filter((r): r is SnapshotNode => r.kind === "node" && r.label === L_ENTITY);
+  expect(entities.map((r) => r.props.id)).toEqual(["company:acme", "person:ann"]);
+  await g.close();
+});
+
+it("export snapshot keeps the last backup when the export or its write fails", () => {
+  const input = join(dir, "backup.json");
+  writeFileSync(input, JSON.stringify({ entities: [ANN, ACME] }));
+  expect(cli("backup", ["insert", "facts", input]).code).toBe(0);
+  const backup = join(dir, "backup.jsonl");
+  writeFileSync(backup, "last good backup\n");
+  const refused = runCli(["--store", "neo4j", "--uri", "bolt://127.0.0.1:1", "export", "snapshot", backup], {
+    env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
+  });
+  expect(refused.code).not.toBe(0);
+  expect(refused.err.split("\n")[0]).toBe(
+    "error[inconsistent_snapshot]: Neo4jStore cannot read a snapshot from one committed state, so a write during " +
+      "the export could mix two states; stop every writer and set allow_inconsistent to export anyway",
+  );
+  expect(readFileSync(backup, "utf8")).toBe("last good backup\n");
+  const folder = join(dir, "backup-folder");
+  mkdirSync(folder);
+  expect(cli("backup", ["export", "snapshot", folder]).code).not.toBe(0);
+  expect(existsSync(`${folder}.partial`)).toBe(false);
+  expect(cli("backup", ["export", "snapshot", backup]).code).toBe(0);
+  expect(JSON.parse(readFileSync(backup, "utf8").trim().split("\n").at(-1)!).kind).toBe("end");
+  expect(existsSync(`${backup}.partial`)).toBe(false);
 });

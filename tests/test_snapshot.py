@@ -1,3 +1,5 @@
+import asyncio
+import errno
 import json
 import os
 import subprocess
@@ -17,6 +19,7 @@ from selfgraph import (
     SnapshotNode,
     SnapshotRow,
     SQLiteStore,
+    StoreError,
     ValidationError,
     relation_id,
 )
@@ -56,7 +59,7 @@ def _filled(g=None):
 
 
 def _rows(g):
-    return [row.model_dump() for row in run(g.export_snapshot())]
+    return [row.model_dump() for row in run(g.export_snapshot(allow_inconsistent=True))]
 
 
 def _view(g, held):
@@ -74,10 +77,10 @@ def _view(g, held):
 
 def test_snapshot_restores_sources_passages_versions_merges_and_timestamps():
     g, held = _filled()
-    rows = run(g.export_snapshot())
+    rows = run(g.export_snapshot(allow_inconsistent=True))
     back = _graph()
     assert run(back.import_snapshot(rows)) == SnapshotImport(nodes=len(rows) - 1 - 4 - 1 - 1, edges=4)
-    again = run(back.export_snapshot())
+    again = run(back.export_snapshot(allow_inconsistent=True))
     assert again[0] == SnapshotHeader(version=1, namespace=back.namespace)
     assert again[1:] == rows[1:]
     view = _view(back, held)
@@ -91,7 +94,7 @@ def test_snapshot_restores_sources_passages_versions_merges_and_timestamps():
 
 def test_snapshot_rows_and_import_counts_are_typed_and_dump_to_the_jsonl_rows():
     g, _ = _filled()
-    rows = run(g.export_snapshot())
+    rows = run(g.export_snapshot(allow_inconsistent=True))
     kinds = [SnapshotHeader, SnapshotNode, SnapshotEdge, SnapshotEnd]
     assert [type(rows[i]) for i in (0, 1, -2, -1)] == kinds
     assert TypeAdapter(list[SnapshotRow]).validate_python(_rows(g)) == rows
@@ -147,11 +150,11 @@ def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_pa
     rows = _rows(g)
     from selfgraph.cli import build_parser, dispatch
 
-    run(dispatch(g, build_parser().parse_args(["export", "snapshot"])))
+    run(dispatch(g, build_parser().parse_args(["export", "snapshot", "--allow-inconsistent"])))
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows
     path = str(tmp_path / "graph.jsonl")
     counts = {"nodes": len(rows) - 6, "edges": 4}
-    assert cli(g, ["export", "snapshot", path], capsys) == {"file": path, **counts}
+    assert cli(g, ["export", "snapshot", "--allow-inconsistent", path], capsys) == {"file": path, **counts}
     back = _graph()
     assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 7}
     assert _rows(back)[1:] == rows[1:]
@@ -160,7 +163,7 @@ def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_pa
 def test_cli_exports_snapshot_and_facts_to_stdout_for_a_dash(capsys, monkeypatch, tmp_path):
     g, _ = _filled()
     monkeypatch.chdir(tmp_path)
-    run(dispatch(g, build_parser().parse_args(["export", "snapshot", "-"])))
+    run(dispatch(g, build_parser().parse_args(["export", "snapshot", "--allow-inconsistent", "-"])))
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == _rows(g)
     assert cli(g, ["export", "facts", "-"], capsys) == to_jsonable(run(g.export_facts()))
     assert list(tmp_path.iterdir()) == []
@@ -220,7 +223,7 @@ def test_import_snapshot_refuses_a_row_a_read_would_reject_before_writing():
 def test_cli_import_snapshot_fails_on_a_file_cut_at_a_line(capsys, tmp_path):
     g, _ = _filled()
     path = tmp_path / "graph.jsonl"
-    cli(g, ["export", "snapshot", str(path)], capsys)
+    cli(g, ["export", "snapshot", "--allow-inconsistent", str(path)], capsys)
     lines = path.read_text(encoding="utf-8").splitlines()
     assert json.loads(lines[-1]) == _rows(g)[-1]
     cut = tmp_path / "cut.jsonl"
@@ -252,19 +255,19 @@ def test_drop_namespace_deletes_a_populated_graph_and_leaves_other_namespaces(ca
     labels = {L_ENTITY, L_SOURCE, L_SOURCE_VERSION, L_CHUNK, L_EVIDENCE, L_MERGE, L_TOMBSTONE, L_SCHEMA}
     assert labels | {f"{L_ENTITY}->{L_ENTITY}"} <= held.keys()
     assert run(g.diff(since)).entities_deleted
-    other = (run(kept.export_snapshot()), run(_stored(kept.store, kept.namespace)))
-    rows = run(g.export_snapshot())
+    other = (run(kept.export_snapshot(allow_inconsistent=True)), run(_stored(kept.store, kept.namespace)))
+    rows = run(g.export_snapshot(allow_inconsistent=True))
     nodes = sum(row.kind == "node" for row in rows)
     assert run(g.drop_namespace()).nodes == nodes
     assert run(_stored(g.store, g.namespace)) == {}
     assert _rows(g)[1:] == [END]
     assert run(g.diff(since)).entities_deleted == []
-    assert (run(kept.export_snapshot()), run(_stored(kept.store, kept.namespace))) == other
+    assert (run(kept.export_snapshot(allow_inconsistent=True)), run(_stored(kept.store, kept.namespace))) == other
     assert [n.namespace for n in run(g.namespaces()) if n.namespace in (g.namespace, kept.namespace)] == [
         kept.namespace
     ]
     run(g.import_snapshot(rows))
-    assert run(g.export_snapshot()) == rows
+    assert run(g.export_snapshot(allow_inconsistent=True)) == rows
     assert cli(g, ["drop-namespace", "--yes"], capsys)["nodes"] == nodes
     assert run(_stored(g.store, g.namespace)) == {}
     run(g.insert.facts({"entities": ENTITIES}))
@@ -678,6 +681,137 @@ def test_export_snapshot_pages_nodes_by_keyset_not_offset(monkeypatch):
         return await real(ns, label, **kwargs)
 
     monkeypatch.setattr(g.store, "match_nodes", counting)
-    rows = run(g.export_snapshot())
+    rows = run(g.export_snapshot(allow_inconsistent=True))
     assert skips == []
     assert rows[-1].kind == "end" and rows[-1].nodes >= 600
+
+
+ALICE_BOB = {
+    "entities": [{"type": "Person", "name": "Alice", "properties": {"role": "eng"}}, {"type": "Person", "name": "Bob"}],
+    "relations": [
+        {"from_entity": "person:alice", "type": "KNOWS", "to_entity": "person:bob", "properties": {"since": 2020}}
+    ],
+}
+ALICE_BOB_ID = relation_id("person:alice", "KNOWS", "person:bob")
+
+
+class _NoReadSnapshot(SQLiteStore):
+    read_snapshot = None
+
+
+def _clients(kind, path, ns):
+    opener = SQLiteStore
+    if kind == "kuzu":
+        pytest.importorskip("kuzu")
+        from selfgraph import KuzuStore
+
+        opener = KuzuStore
+    exporter, writer = SelfGraph(store=opener(path), namespace=ns), SelfGraph(store=opener(path), namespace=ns)
+    run(writer.insert.facts(ALICE_BOB))
+    run(exporter.entities.list())
+    return exporter, writer
+
+
+def _export_while(exporter, write):
+    """Export, letting another client run a write after the node scan and before the first edge read.
+
+    The writer task starts before the export, so it does not share the export's context, as another client would not.
+    """
+    real = exporter.store.match_edges
+
+    async def race():
+        scanned = asyncio.Event()
+
+        async def writer():
+            await scanned.wait()
+            await write()
+
+        task = asyncio.ensure_future(writer())
+
+        async def edges_after_a_write(*args, **kwargs):
+            if not scanned.is_set():
+                scanned.set()
+                await asyncio.wait({task}, timeout=0.5)
+            return await real(*args, **kwargs)
+
+        exporter.store.match_edges = edges_after_a_write
+        try:
+            rows = await exporter.export_snapshot()
+        finally:
+            del exporter.store.match_edges
+        await task
+        return rows
+
+    return run(race())
+
+
+def _restored(rows):
+    back = SelfGraph(store=SQLiteStore(":memory:"), namespace="back")
+    run(back.import_snapshot(rows))
+    return back
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "kuzu"])
+def test_export_snapshot_reads_one_committed_state_while_another_client_writes(kind, tmp_path):
+    path = str(tmp_path / f"race.{kind}")
+    exporter, writer = _clients(kind, path, "race_new")
+    carol = writer.relations.create
+    rows = _export_while(exporter, lambda: carol("person:alice", "KNOWS", "person:carol", placeholders=True))
+    back = _restored(rows)
+    seen = ({e.id for e in run(back.entities.list()).items}, len(run(back.relations.list()).items))
+    assert seen in [({"person:alice", "person:bob"}, 1), ({"person:alice", "person:bob", "person:carol"}, 2)]
+    assert len(run(exporter.relations.list()).items) == 2
+    for graph in (back, exporter, writer):
+        run(graph.close())
+
+    exporter, writer = _clients(kind, path, "race_update")
+    later = {
+        "entities": [{"type": "Person", "name": "Alice", "properties": {"role": "lead"}}],
+        "relations": [
+            {"from_entity": "person:alice", "type": "KNOWS", "to_entity": "person:bob", "properties": {"since": 2021}}
+        ],
+    }
+    rows = _export_while(exporter, lambda: writer.insert.facts(later))
+    back = _restored(rows)
+    role = run(back.entities.get("person:alice")).properties["role"]
+    assert (role, run(back.relations.get(ALICE_BOB_ID)).properties["since"]) in [("eng", 2020), ("lead", 2021)]
+    assert run(exporter.entities.get("person:alice")).properties["role"] == "lead"
+    for graph in (back, exporter, writer):
+        run(graph.close())
+
+
+def test_export_snapshot_refuses_a_store_that_cannot_read_one_state_unless_allowed(tmp_path):
+    g = SelfGraph(store=_NoReadSnapshot(str(tmp_path / "plain.sqlite")))
+    run(g.insert.facts({"entities": ENTITIES}))
+    with pytest.raises(StoreError) as raised:
+        run(g.export_snapshot())
+    assert (raised.value.code, raised.value.field) == ("inconsistent_snapshot", "allow_inconsistent")
+    assert "_NoReadSnapshot cannot read a snapshot from one committed state" in str(raised.value)
+    with pytest.raises(ValidationError, match="allow_inconsistent must be a boolean"):
+        run(g.export_snapshot(allow_inconsistent="yes"))
+    rows = run(g.export_snapshot(allow_inconsistent=True))
+    assert [r.props["id"] for r in rows if r.kind == "node" and r.label == L_ENTITY] == ["company:acme", "person:ann"]
+    run(g.close())
+
+
+def test_cli_export_snapshot_keeps_the_last_backup_when_the_export_or_its_write_fails(capsys, tmp_path, monkeypatch):
+    g = SelfGraph(store=_NoReadSnapshot(str(tmp_path / "plain.sqlite")))
+    run(g.insert.facts({"entities": ENTITIES}))
+    backup = tmp_path / "backup.jsonl"
+    backup.write_text("last good backup\n", encoding="utf-8")
+    with pytest.raises(StoreError, match="cannot read a snapshot from one committed state"):
+        run(dispatch(g, build_parser().parse_args(["export", "snapshot", str(backup)])))
+
+    def disk_full(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", disk_full)
+    with pytest.raises(ValidationError, match="cannot write the snapshot to .*: No space left on device"):
+        run(dispatch(g, build_parser().parse_args(["export", "snapshot", "--allow-inconsistent", str(backup)])))
+    monkeypatch.undo()
+    assert backup.read_text(encoding="utf-8") == "last good backup\n"
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith("backup")] == ["backup.jsonl"]
+    assert cli(g, ["export", "snapshot", "--allow-inconsistent", str(backup)], capsys)["file"] == str(backup)
+    assert json.loads(backup.read_text(encoding="utf-8").splitlines()[-1])["kind"] == "end"
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith("backup")] == ["backup.jsonl"]
+    run(g.close())

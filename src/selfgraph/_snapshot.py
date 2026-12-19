@@ -34,7 +34,7 @@ from ._serde import (
     decode_trace,
     preference_stance_of,
 )
-from .errors import StoreError, ValidationError
+from .errors import StoreError, ValidationError, inconsistent_snapshot
 from .ids import type_name
 from .models import SnapshotEdge, SnapshotEnd, SnapshotHeader, SnapshotImport, SnapshotNode, SnapshotRow
 from .protocols import GraphPrimitives
@@ -115,6 +115,31 @@ async def snapshot_rows(reader: Any, ns: str) -> list[SnapshotRow]:
             )
     kinds = [row.kind for row in rows]
     return [*rows, SnapshotEnd(nodes=kinds.count("node"), edges=kinds.count("edge"))]
+
+
+def require_consistent_export(store: Any, allow_inconsistent: bool) -> None:
+    """Refuse a snapshot export from a store that cannot read one committed state, unless the caller allows it.
+
+    @param store (Any): the store.
+    @param allow_inconsistent (bool): export anyway, with the nodes and the edges read at different moments.
+    @return (None): nothing; raises StoreError with code inconsistent_snapshot otherwise.
+    """
+    if getattr(store, "read_snapshot", None) is None and not allow_inconsistent:
+        raise inconsistent_snapshot(type(store).__name__)
+
+
+async def export_rows(store: Any, ns: str) -> list[SnapshotRow]:
+    """Read a namespace's snapshot rows inside the store's read snapshot, or as they come from a store with none.
+
+    @param store (Any): the store.
+    @param ns (str): namespace.
+    @return (list[SnapshotRow]): the header row, node and edge rows, then the end row.
+    """
+    snapshot = getattr(store, "read_snapshot", None)
+    if snapshot is None:
+        return await snapshot_rows(store, ns)
+    async with snapshot() as reader:
+        return await snapshot_rows(reader, ns)
 
 
 def _valid_row(row: Any) -> bool:
