@@ -30,34 +30,127 @@ const installFor = (name) => `${S.meta.install} ${name}`;
 const connected = () => Object.keys(AGENTS).filter((name) => S.meta.agents[name] === "same");
 
 function showAgents() {
-  const using = connected().map((name) => AGENTS[name]);
-  $("#agents").replaceChildren(using.length ? using.join(", ") : "Connect an agent");
+  const using = connected();
+  $("#agents").replaceChildren(
+    ...(using.length ? [h("span", { class: "marks" }, ...using.map((n) => brandMark(n, 16))), using.map((n) => AGENTS[n]).join(", ")] : ["Connect an agent"]),
+  );
   $("#agents").classList.toggle("on", using.length > 0);
 }
 
+/** The install command itself, shown in full: click it to copy. After a copy it says what is left to do. */
+function commandField(name, label) {
+  const line = installFor(name);
+  const next = sub("");
+  const field = B([code(line), h("span", { class: "cmd-act" }, icon("copy", 15))], copy, "cmd");
+  field.setAttribute("aria-label", "Copy " + line);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(line);
+      field.classList.add("done");
+      field.querySelector(".cmd-act").replaceChildren(icon("check", 15));
+      next.replaceChildren(`Copied. Run it in ${S.meta.project}, then restart ${label}.`);
+      listen();
+    } catch (e) {
+      next.replaceChildren("Copy failed: " + e.message);
+    }
+  }
+  return [field, next];
+}
+
+/** While the Agents dialog is open, checks every few seconds whether an agent has connected, so its row turns green by itself. */
+let listening = 0;
+function listen() {
+  if (listening) return;
+  const tick = async () => {
+    if (!D.open || !D.querySelector(".row.agent")) return void (listening = 0);
+    const meta = await post("/api/meta").catch(() => null);
+    if (meta?.agents && JSON.stringify(meta.agents) !== JSON.stringify(S.meta.agents)) {
+      S.meta.agents = meta.agents;
+      showAgents();
+      D.querySelector(".agents").replaceChildren(...agentRows());
+    }
+    listening = setTimeout(tick, 3000);
+  };
+  listening = setTimeout(tick, 3000);
+}
+
+/** Connected agents as rows, then one command for the rest: pick the agent, the command changes, click it to copy. */
+let pickedAgent = null;
 function agentRows() {
-  return Object.entries(AGENTS).map(([name, label]) => {
-    const state = S.meta.agents[name];
-    return div(
-      "row agent",
-      h("b", {}, label),
-      state === "same"
-        ? h("span", { class: "tag on" }, "Connected")
-        : copier(state === "other" ? "Copy command to switch" : "Copy command", () => installFor(name)),
-      state === "other" && sub("Uses another graph"),
-    );
-  });
+  const entries = Object.entries(AGENTS);
+  const on = entries.filter(([name]) => S.meta.agents[name] === "same");
+  const off = entries.filter(([name]) => S.meta.agents[name] !== "same");
+  const rows = on.map(([name, label]) => div("row agent on", h("b", {}, brandMark(name, 20), label), h("span", { class: "tag on" }, "Connected")));
+  if (!off.length) return rows;
+  if (!off.some(([name]) => name === pickedAgent)) pickedAgent = off[0][0];
+  const slot = div("agent-cmd");
+  const paint = () => {
+    const [name, label] = off.find(([n]) => n === pickedAgent);
+    picker.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.agent === name)));
+    slot.replaceChildren(...commandField(name, label), S.meta.agents[name] === "other" ? sub("Uses another graph") : "");
+  };
+  const picker = div(
+    "agent-pick",
+    ...off.map(([name, label]) => {
+      const b = B([brandMark(name, 16), label], () => ((pickedAgent = name), paint()));
+      b.dataset.agent = name;
+      return b;
+    }),
+  );
+  paint();
+  return [...rows, div("row agent add", picker, slot)];
 }
 
 const connectSteps = () => [
   p("Run the command in ", code(S.meta.project), ", then restart the agent."),
-  ...agentRows(),
+  div("agents", ...agentRows()),
 ];
 
 $("#agents").onclick = () => modal("Agents", ...connectSteps());
 
 function emptyGraph() {
   V.append(title("Connect an agent"), ...connectSteps(), p("What it saves shows up here on its own."));
+}
+
+/** Hands a prompt to the agent: says where it goes, shows what it says before you copy, and where to paste it after. */
+function handTo(text) {
+  const toName = connected()[0];
+  const to = AGENTS[toName];
+  const label = to ? "Hand to " + to : "Copy prompt";
+  const glyph = () => (toName ? brandMark(toName, 15) : icon("copy", 15));
+  const button = B([glyph(), label], copy, "hand");
+  const wrap = h("span", { class: "hand-wrap" }, button);
+  let card = null;
+  let shown = null;
+  async function peek() {
+    if (!card) {
+      card = div("hand-card", div("hand-text", "…"), sub(to ? `Copies this prompt. Paste it in ${to}.` : "Copies this prompt for your agent."));
+      wrap.append(card);
+      shown = await Promise.resolve(text()).catch((e) => "Could not build the prompt: " + e.message);
+      card.querySelector(".hand-text").textContent = shown;
+    }
+    card.classList.add("open");
+  }
+  const hide = () => card?.classList.remove("open");
+  let wait = 0;
+  wrap.addEventListener("mouseenter", () => (wait = setTimeout(peek, 250)));
+  wrap.addEventListener("mouseleave", () => (clearTimeout(wait), hide()));
+  button.addEventListener("focus", peek);
+  button.addEventListener("blur", hide);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(shown ?? (await text()));
+      button.replaceChildren(icon("check", 15), to ? "Copied. Paste in " + to : "Copied");
+      button.classList.add("done");
+    } catch (e) {
+      button.replaceChildren("Copy failed");
+    }
+    setTimeout(() => {
+      button.replaceChildren(glyph(), label);
+      button.classList.remove("done");
+    }, 2400);
+  }
+  return wrap;
 }
 
 const graphName = () =>

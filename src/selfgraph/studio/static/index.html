@@ -5,11 +5,13 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>SelfGraph Studio</title>
     <link rel="stylesheet" href="studio.css" />
+    <link rel="stylesheet" href="changes.css" />
     <link rel="icon" href="logo.png" />
   </head>
   <body>
     <header>
       <a class="brand" href="#/browse"><img src="logo.png" alt="" width="28" height="28" />SelfGraph <span>Studio</span></a>
+      <span class="sep" aria-hidden="true">/</span>
       <button id="project" title="About this graph"></button>
       <button id="agents" title="Agents on this graph"></button>
     </header>
@@ -28,7 +30,7 @@
           <div id="legend"></div>
           <div id="code-tools"></div>
           <div id="graph-tools" hidden>
-            <button id="more" hidden></button><button id="scope"></button><button id="reset">Reset view</button>
+            <button id="more" hidden></button><button id="scope"></button><button id="reset" class="fit" title="Reset view" aria-label="Reset view"></button>
           </div>
         </div>
         <div id="time" hidden>
@@ -54,15 +56,21 @@
     <dialog id="sheet"></dialog>
     <script src="graph.js"></script>
     <script src="icons.js"></script>
+    <script src="brands.js"></script>
     <script src="app.js"></script>
+    <script src="dither.js"></script>
     <script src="agent.js"></script>
     <script src="code.js"></script>
     <script src="codemap.js"></script>
+    <script src="codeblocks.js"></script>
+    <script src="motion.js"></script>
     <script src="map.js"></script>
     <script src="why.js"></script>
     <script src="review.js"></script>
     <script src="browse.js"></script>
     <script src="commits.js"></script>
     <script src="time.js"></script>
+    <script src="fade.js"></script>
+    <script src="hint.js"></script>
   </body>
 </html>

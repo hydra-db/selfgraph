@@ -1,0 +1,161 @@
+/* Changes: the write log docked under a picture of the graph as it stood at the selected write. */
+:root {
+  --log-h: clamp(170px, 26vh, 272px);
+}
+#moment {
+  display: none;
+  position: absolute;
+  left: 0;
+  top: 84px;
+  width: 100%;
+  height: calc(100% - 84px - 56px - var(--log-h));
+  overflow: visible;
+}
+[data-scope="changes"] #moment {
+  display: block;
+}
+[data-scope="changes"] #log {
+  inset: auto 22px 56px 36px;
+  height: var(--log-h);
+  padding: 6px 0 0;
+  border-top: 1px solid var(--edge);
+  scrollbar-width: thin;
+}
+#moment #moment-tip path {
+  fill: #96968f;
+}
+#moment #moment-tip-add path {
+  fill: var(--leaf);
+}
+#moment #moment-tip-hot path {
+  fill: var(--hot);
+}
+#moment .call {
+  fill: none;
+  stroke: #b4b4ae;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+#moment .call.quiet {
+  display: none;
+}
+#moment :is(.call, .box, .said) {
+  transition:
+    opacity 140ms ease-out,
+    stroke 140ms ease-out;
+}
+#moment .still :is(.call, .box, .said) {
+  transition: none;
+}
+#moment .gone {
+  opacity: 0;
+}
+#moment .grip {
+  display: none;
+}
+#moment text {
+  fill: var(--ink);
+  font-size: 12px;
+}
+#moment .box rect {
+  fill: var(--stock);
+  stroke: #d2d2ce;
+}
+#moment .box .port {
+  fill: var(--stock);
+  stroke: #9a9a94;
+  vector-effect: non-scaling-stroke;
+}
+#moment .box .port.out {
+  fill: #9a9a94;
+}
+#moment .box.add .port {
+  stroke: var(--leaf);
+}
+#moment .box.rival .port {
+  stroke: var(--hot);
+}
+#moment .box text {
+  font-weight: 500;
+}
+#moment .box .where {
+  fill: var(--faint);
+  font-size: 11px;
+  font-weight: 400;
+}
+#moment .said {
+  fill: var(--muted);
+  stroke: var(--surface);
+  stroke-width: 5px;
+  paint-order: stroke;
+  opacity: 0;
+}
+/* What the write changed, against the quiet context around it. */
+#moment.marked .call:not(.add, .rival, .ended, .touched, .merge) {
+  opacity: 0.45;
+}
+#moment .call.touched {
+  stroke: var(--ink);
+  stroke-width: 1.5px;
+}
+#moment .call.add {
+  stroke: var(--leaf);
+  stroke-width: 1.5px;
+}
+#moment .call.rival {
+  stroke: var(--hot);
+  stroke-width: 1.5px;
+}
+#moment .call.ended {
+  stroke: var(--faint);
+  stroke-dasharray: 4 4;
+  marker-end: none;
+}
+#moment .said:is(.add, .rival, .ended, .touched) {
+  opacity: 1;
+}
+#moment .said.add {
+  fill: var(--leaf);
+}
+#moment .said.rival {
+  fill: var(--hot);
+}
+#moment .box.add rect {
+  stroke: color-mix(in srgb, var(--leaf) 70%, #fff);
+  fill: color-mix(in srgb, var(--leaf) 4%, #fff);
+}
+#moment .box.rival rect {
+  stroke: var(--hot);
+  stroke-width: 1.5px;
+}
+#moment .box.ended {
+  opacity: 0.5;
+}
+#moment .box.ended rect {
+  stroke-dasharray: 4 3;
+}
+#moment .call.merge {
+  stroke: var(--ink);
+  stroke-dasharray: 2 3;
+  marker-end: url("#moment-tip");
+}
+@media (prefers-reduced-motion: reduce) {
+  #moment :is(.call, .box, .said) {
+    transition: none;
+  }
+}
+#moment .box.touched rect {
+  stroke: var(--ink);
+  stroke-width: 1.5px;
+}
+
+/* Type families in colour: the type word and the ports carry it, the box stays white. */
+#moment .box.inked .where.typed {
+  fill: var(--c);
+}
+#moment .box.inked:not(.focus) .port {
+  stroke: var(--c);
+}
+#moment .box.inked:not(.focus) .port.out {
+  fill: var(--c);
+}

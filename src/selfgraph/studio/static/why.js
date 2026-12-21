@@ -80,7 +80,6 @@ async function decisionBrief(d) {
 function decisionView(id) {
   const d = S.decisions.find((x) => x.id === id);
   if (!d) return V.append(title("Decision not found"), A("All decisions", "#/decisions"));
-  const part = (name, ...nodes) => div("row part", sub(name), div("", ...nodes));
   const step = (s) => {
     const r = S.rels.find((x) => x.id === s.relation_id) || S.code.find((x) => x.id === s.relation_id);
     return div("step-fact", r ? triple(r) : code(s.relation_id), !r?.is_current && sub("No longer true"));
@@ -90,19 +89,19 @@ function decisionView(id) {
   V.append(
     title(
       d.title,
-      copier("Copy for agent", () => decisionBrief(d)),
+      handTo(() => decisionBrief(d)),
     ),
-    sub(day(decidedAt(d)), d.status !== "completed" && " · " + nameCase(d.status)),
+    sub("Decision · ", day(decidedAt(d)), d.status !== "completed" && " · " + nameCase(d.status)),
     h("blockquote", { class: "why" }, d.rationale || d.summary || "No reason was saved."),
-    ...[
-      d.outcome_entity && part("Chose", link(d.outcome_entity)),
-      d.alternative_entities.length > 0 && part("Passed over", ...d.alternative_entities.map((x) => div("", link(x)))),
-      d.actor_entity && part("Decided by", link(d.actor_entity)),
-      d.steps.length > 0 && part("Based on", ...d.steps.map(step)),
-      part("Source", evidence(d.id)),
-    ].filter(Boolean),
+    div(
+      "picks",
+      d.outcome_entity && div("pick chosen", h("i", { class: "led" }), link(d.outcome_entity), sub("Chose")),
+      ...d.alternative_entities.map((x) => div("pick passed", h("i", { class: "led" }), link(x), sub("Passed over"))),
+    ),
+    d.actor_entity ? div("by", sub("Decided by ", link(d.actor_entity))) : "",
+    d.steps.length > 0 ? div("facts", bar("Based on"), ...d.steps.map(step)) : "",
+    div("facts decision-source", bar("Source", div("files", evidence(d.id))), read ? div("passage", mark(S.texts[read.id], sources[0].quote)) : ""),
   );
-  if (read) V.append(div("source", mark(S.texts[read.id], sources[0].quote)));
 }
 
 function tastes(id) {
