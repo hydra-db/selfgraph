@@ -27,14 +27,9 @@ function placeOf(e, lines) {
 function codeRow(e, detail, count, most) {
   const el = A(
     [
-      div("", h("b", {}, e.name), sub(detail)),
+      div("", h("b", {}, e.name), sub(pixel(codeInk(e.id)), detail)),
       count &&
-        h(
-          "span",
-          { class: "degree", title: count[1] },
-          h("i", { style: `width:${(count[0] / most) * 100}%` }),
-          count[0],
-        ),
+        meter(count[0], most, count[1], codeInk(e.id)),
     ],
     url("entity", e.id),
     "entity",
@@ -94,12 +89,20 @@ function codeHome(folder = "") {
   const most = by.get(used[0]?.id)?.size || 1;
   const usedRow = (e) => {
     const n = by.get(e.id)?.size || 0;
-    return codeRow(e, placeOf(e), n ? [n, plural(n, "caller")] : null, most);
+    const row = codeRow(e, placeOf(e), n ? [n, plural(n, "caller")] : null, most);
+    // Resting on a function lights the files that really call it and the arrows into its own file, nothing else.
+    const on = () => lightCallers(e.id, [...(by.get(e.id) || [])]);
+    const off = () => markCode([]);
+    row.addEventListener("mouseenter", on);
+    row.addEventListener("focus", on);
+    row.addEventListener("mouseleave", off);
+    row.addEventListener("blur", off);
+    return row;
   };
   const group = (name, rows, limit, to) => {
     if (!rows.length) return null;
     const list = div("", ...rows.slice(0, limit).map(to));
-    const more = B(`Show all ${rows.length}`, () => list.replaceChildren(...rows.map(to)), "btn");
+    const more = moreRow(rows.length - limit, () => list.replaceChildren(...rows.map(to)));
     if (rows.length > limit) list.append(more);
     return div("kindred", bar(name, sub(rows.length)), list);
   };
@@ -166,9 +169,9 @@ function codeHome(folder = "") {
 
 /** What reaches this code, for a file from any of its declarations and leaving out the file itself. */
 async function impactOf(e) {
-  if (!isFile(e)) return call("code_impact", { entity_id: e.id });
-  const found = await call("code_impact", { changes: { [e.name]: [[1, Math.max(1, e.properties.lines)]] } });
-  return { ...found, reached: found.reached.filter((x) => x.entity.properties.path !== e.name) };
+  const asked = isFile(e) ? { changes: { [e.name]: [[1, Math.max(1, e.properties.lines)]] } } : { entity_id: e.id };
+  const { reached = [], truncated } = await call("code_impact", asked);
+  return { truncated, reached: isFile(e) ? reached.filter((x) => x.entity.properties.path !== e.name) : reached };
 }
 
 function impactBrief(e, reached, truncated) {
@@ -194,14 +197,14 @@ async function showImpact(e, box) {
       codeRow(x.entity, (x.distance === 1 ? "Direct" : x.distance + " calls away") + " · " + placeOf(x.entity));
     const list = div("entities", ...reached.slice(0, IMPACT_ROWS).map(row));
     if (reached.length > IMPACT_ROWS)
-      list.append(B(`Show all ${reached.length}`, () => list.replaceChildren(...reached.map(row)), "btn"));
+      list.append(moreRow(reached.length - IMPACT_ROWS, () => list.replaceChildren(...reached.map(row))));
     const total = reached.length + (truncated ? "+" : "");
     box.replaceChildren(
       div(
         "bar",
         h("h2", {}, "Can break"),
         sub(total),
-        copier("Copy for agent", () => impactBrief(e, reached, truncated)),
+        handTo(() => impactBrief(e, reached, truncated)),
       ),
       list,
     );
@@ -233,7 +236,7 @@ function dedent(text) {
 async function proof(facts) {
   return Promise.all(
     facts.map(async (r) => {
-      const { items } = await call("relation_evidence", { id: r.id, limit: 20 });
+      const { items = [] } = await call("relation_evidence", { id: r.id, limit: 20 });
       const quotes = [...new Set(items.filter((x) => x.quote?.trim()).map((x) => dedent(x.quote)))];
       const path = ent(r.from_entity).properties?.path || ent(r.from_entity).name;
       return { r, quotes, at: (r.properties?.lines || []).map((line) => `${path}:${line}`) };
@@ -258,7 +261,7 @@ async function showLines({ from, to, facts }) {
     shown += next.length;
     list.querySelector(".btn")?.remove();
     list.append(...next.map(proofRow));
-    if (shown < facts.length) list.append(B(`Show ${facts.length - shown} more`, grow, "btn"));
+    if (shown < facts.length) list.append(moreRow(facts.length - shown, grow));
   };
   try {
     await grow();
@@ -334,7 +337,7 @@ async function codePath(a, b) {
   const turn = epoch;
   const read = await proof(ways[0].map((x) => x.facts[0]));
   if (turn !== epoch) return;
-  head.append(copier("Copy for agent", () => pathBrief(from, to, read)));
+  head.append(handTo(() => pathBrief(from, to, read)));
   list.replaceChildren(...read.map(proofRow));
 }
 
@@ -355,7 +358,7 @@ function codeItem(id) {
   const about = S.current.filter((r) => [r.from_entity, r.to_entity].includes(id)).map((r) => fact(r, id));
   V.append(
     title(e.name),
-    sub(sha ? `Commit ${shortSha(sha)} by ${author}, ${day(committed_at)}` : `${e.type} · ${placeOf(e)}`),
+    sub(sha ? `Commit ${shortSha(sha)} by ${author}, ${day(committed_at)}` : [pixel(codeInk(e.id)), `${e.type} · ${placeOf(e)}`]),
   );
   if (signature) V.append(h("pre", { class: "signature" }, signature));
   if (about.length) V.append(div("facts", bar("Saved about this", sub(about.length)), ...about));

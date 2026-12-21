@@ -4,6 +4,8 @@ const FOLDERS = 10;
 const FEW = 12;
 const BOX = { w: 204, h: 26, gapX: 56, gapY: 4, chars: 24 };
 const FRAME = { top: 24, pad: 8, gap: 14 };
+/** Space between the drawing and the canvas edge, so the first column lines up with the logo. */
+const RAIL = 36;
 const COLUMN = 6;
 const WAYS = 3;
 const PARTS = 2;
@@ -266,22 +268,25 @@ function aim() {
 }
 
 /** Fits the drawing in the space, but never so small that its names stop being readable. */
-function fitCode() {
+function fitCode(smooth = false) {
+  const from = smooth === true ? { ...camera } : null;
   const { width, height } = canvas.getBoundingClientRect();
   if (!codeView || !width) return;
   const spots = [...codeView.spot.values()];
-  const pad = codeView.whole
-    ? { x: CELL.w / 2 + 24, y: CELL.h / 2 + 30 }
-    : { x: BOX.w / 2 + FRAME.pad + 14, y: BOX.h / 2 + 46 };
+  const pad = codeView.blocks
+    ? { x: BLOCK.w / 2 + 14, y: BLOCK.row / 2 + BLOCK.head + 14 }
+    : codeView.whole
+    ? { x: CELL.w / 2 + RAIL, y: CELL.h / 2 + 30 }
+    : { x: Math.max(BOX.w / 2 + FRAME.pad + 14, CELL.w / 2 + RAIL), y: BOX.h / 2 + 46 };
   const [xs, ys] = [spots.map((p) => p.x), spots.map((p) => p.y)];
   const box = {
     l: Math.min(...xs) - pad.x,
-    r: Math.max(...xs) + pad.x,
+    r: Math.max(...xs) + pad.x + (codeView.whole ? LOOP : 0),
     t: Math.min(...ys) - pad.y,
     b: Math.max(...ys) + pad.y,
   };
   const k = Math.min(width / (box.r - box.l), height / (box.b - box.t), 1.25);
-  camera = { k: Math.max(k, codeView.whole ? 0.55 : 0.66) };
+  camera = { k: Math.max(k, codeView.blocks ? 0.72 : codeView.whole ? 0.55 : 0.66) };
   const focus = codeView.spot.get(codeView.focus);
   const place = (low, high, room, at) => {
     const [start, end] = [-low * camera.k, room - high * camera.k];
@@ -290,7 +295,8 @@ function fitCode() {
   };
   camera.x = place(box.l, box.r, width, focus?.x);
   camera.y = place(box.t, box.b, height, focus?.y);
-  aim();
+  if (from) glideCamera(from);
+  else aim();
 }
 
 /** Lights nodes with their arrows, or the search matches alone when nothing is pointed at. */
@@ -321,6 +327,17 @@ function light(lit, near, hot, dim = false) {
   }
 }
 
+/** One function's callers on the file map: its file outlined, the calling files near, only the arrows those calls back. */
+function lightCallers(id, from) {
+  const end = codeView?.end || ((x) => x);
+  const home = end(id);
+  if (!codeView || !codeView.spot.has(home)) return markCode([]);
+  const near = new Set([home]);
+  for (const f of from.map(end)) if (f && codeView.spot.has(f)) near.add(f);
+  const hot = new Set((codeView.lines || []).filter((l) => l.to === home && near.has(l.from) && l.from !== home));
+  light(new Set([home]), near, hot);
+}
+
 /** Keeps search matches lit on the map, a declaration standing for its file there, and returns how many it shows. */
 function pinCode(ids) {
   pinned = [...new Set(codeView?.end ? ids.map(codeView.end).filter(Boolean) : ids)];
@@ -336,7 +353,9 @@ function grip(line) {
   el.append(tip);
   el.onmouseenter = () => light(new Set(), new Set([line.from, line.to]), new Set([line]));
   el.onmouseleave = () => markCode([]);
-  el.onclick = () => panned < 4 && showLines(line);
+  el.onclick = () => {
+    if (panned < 4) showLines(line);
+  };
   return el;
 }
 
@@ -353,11 +372,14 @@ ${placeOf(ent(id))}`
   el.append(tip, ...parts);
   el.onmouseenter = el.onfocus = () => markCode([id]);
   el.onmouseleave = el.onblur = () => markCode([]);
-  el.onclick = () => panned < 4 && jump(to);
-  el.onkeydown = (evt) => evt.key === "Enter" && jump(to);
+  el.onclick = () => {
+    if (panned < 4) jump(to);
+  };
+  el.onkeydown = (evt) => { if (evt.key === "Enter") jump(to); };
   return el;
 }
 function paintWhole(folder) {
+  if (!folder && blocksFit()) return paintBlocks();
   const { nodes, links, total, size, end } = wholeCode(folder);
   const { width } = canvas.getBoundingClientRect();
   const strong = backbone(links);
@@ -376,6 +398,7 @@ function paintWhole(folder) {
     return { el, ...a, open: strong.has(a) };
   });
   const left = -CELL.w / 2;
+  const sides = docks(links, spot);
   const dots = nodes.map((id) => {
     const { x, y } = spot.get(id);
     const full = id.slice(id.indexOf(":") + 1);
@@ -386,9 +409,10 @@ function paintWhole(folder) {
     const el = codeNode(
       id,
       "box",
-      svg("rect", { x: left, y: -CELL.h / 2, width: CELL.w, height: CELL.h, rx: 8 }),
+      svg("rect", { x: left, y: -CELL.h / 2, width: CELL.w, height: CELL.h, rx: 4 }),
       label(left + 12, -3, clip(name, CELL.chars)),
       label(left + 12, 13, note, "where"),
+      ...ports(CELL.w, sides.get(id)),
     );
     el.setAttribute("transform", `translate(${x} ${y})`);
     return { el, id };
@@ -407,7 +431,7 @@ function paintColumns(layout, id) {
     const [p, q] = [spot.get(a.from), spot.get(a.to)];
     const ahead = layout.ways || q.x > p.x;
     const bend = ahead ? Math.max(30, (q.x - p.x - BOX.w) / 2) : 70;
-    const end = q.x - half - 2;
+    const end = q.x - half - 3;
     const quiet = !layout.ways && (!ahead || (strong && !strong.has(a)));
     const [low, high] = [p.y + BOX.h / 2, q.y - BOX.h / 2 - 2];
     const el = svg("path", {
@@ -416,11 +440,14 @@ function paintColumns(layout, id) {
         ? `M${p.x} ${low}C${p.x} ${low + 26} ${q.x} ${high - 26} ${q.x} ${high}`
         : q.x === p.x
           ? curve(p, q, BOX.w)
-          : `M${p.x + half} ${p.y}C${p.x + half + bend} ${p.y} ${end - bend} ${q.y} ${end} ${q.y}`,
+          : ahead
+            ? elbow(p.x + half + 3, p.y, end, q.y, Math.round((p.x + half + end) / 2))
+            : `M${p.x + half + 3} ${p.y}C${p.x + half + bend} ${p.y} ${end - bend} ${q.y} ${end} ${q.y}`,
     });
     el.style.strokeWidth = Math.min(2.4, 1 + Math.log2(a.n) * 0.35);
     return { el, ...a, open: !quiet };
   });
+  const sides = docks(links, spot);
   const dots = [...spot].map(([key, { x, y }]) => {
     const e = ent(key);
     const { sha, line } = e.properties || {};
@@ -429,26 +456,29 @@ function paintColumns(layout, id) {
     const el = codeNode(
       key,
       "box" + (key === id || key === layout.target ? " focus" : ""),
-      svg("rect", { x: -half, y: -BOX.h / 2, width: BOX.w, height: BOX.h, rx: 6 }),
+      svg("rect", { x: -half, y: -BOX.h / 2, width: BOX.w, height: BOX.h, rx: 4 }),
       label(-half + 10, 4, clip(isFile(e) ? baseName(e.name) : e.name, BOX.chars)),
       side,
+      ...(layout.ways ? [] : ports(BOX.w, sides.get(key))),
     );
     el.setAttribute("transform", `translate(${x} ${y})`);
     return { el, id: key };
   });
   codeView = { spot, lines, dots, focus: id };
   const around = frames.flatMap(({ file, x, y, h: tall }) => {
-    const name = label(x - half + 2, y + 16, clip(baseName(ent(file).name), BOX.chars + 5), "file");
-    name.onclick = () => panned < 4 && S.ents[file] && jump(url("entity", file));
+    const name = label(x - half + 2, y + 13, clip(baseName(ent(file).name), BOX.chars + 5), "file");
+    name.onclick = () => {
+      if (panned < 4) S.ents[file] && jump(url("entity", file));
+    };
     return [
-      svg("rect", { class: "frame", x: x - half - FRAME.pad, y, width: BOX.w + FRAME.pad * 2, height: tall, rx: 10 }),
+      svg("rect", { class: "frame", x: x - half - FRAME.pad, y, width: BOX.w + FRAME.pad * 2, height: tall, rx: 6 }),
       name,
     ];
   });
   const extra = more.map(({ c, x, y, n }) => {
     const el = svg("g", { class: "more", tabindex: 0, role: "button", transform: `translate(${x} ${y})` });
     el.append(
-      svg("rect", { x: -half, y: -BOX.h / 2, width: BOX.w, height: BOX.h, rx: 6 }),
+      svg("rect", { x: -half, y: -BOX.h / 2, width: BOX.w, height: BOX.h, rx: 4 }),
       label(-half + 10, 4, `Show ${n} more`),
     );
     const open = () => {
@@ -456,7 +486,7 @@ function paintColumns(layout, id) {
       paintColumns(layout, id);
     };
     el.onclick = open;
-    el.onkeydown = (evt) => evt.key === "Enter" && open();
+    el.onkeydown = (evt) => { if (evt.key === "Enter") open(); };
     return el;
   });
   const titles = heads.map((t) => label(t.x - half, t.y, `${t.text}${t.n > 1 ? " · " + t.n : ""}`, "head"));
@@ -464,6 +494,9 @@ function paintColumns(layout, id) {
 }
 
 function showCode(count, extra = [], under = []) {
+  carry(() => drawCode(count, extra, under));
+}
+function drawCode(count, extra, under) {
   const all = svg("g");
   const grips = codeView.lines.filter((l) => l.open).map(grip);
   all.append(...under, ...codeView.lines.map((l) => l.el), ...grips, ...extra, ...codeView.dots.map((d) => d.el));
@@ -478,7 +511,7 @@ function showCode(count, extra = [], under = []) {
   $("#code-tools").replaceChildren(
     ...(rest > 0 ? [B(`Show ${Math.min(FEW, rest)} more`, more)] : []),
     ...(whole && !folder ? [] : [B("All code", () => jump("#/code"))]),
-    B("Reset view", fitCode),
+    resetButton(() => fitCode(true)),
   );
   fitCode();
 }
@@ -495,6 +528,7 @@ function paintCode(id = "", folder = "") {
 let panned = 0;
 let held = null;
 canvas.addEventListener("pointerdown", (e) => {
+  holdCamera();
   panned = 0;
   if (!e.button) held = { x: e.clientX, y: e.clientY };
 });
@@ -516,6 +550,7 @@ canvas.addEventListener(
   (e) => {
     e.preventDefault();
     if (!codeView) return;
+    holdCamera();
     const box = canvas.getBoundingClientRect();
     const [x, y] = [e.clientX - box.left, e.clientY - box.top];
     const k = Math.min(3, Math.max(0.15, camera.k * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015))));

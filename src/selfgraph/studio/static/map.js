@@ -48,8 +48,10 @@ function memoryBox(node, cls, ...parts) {
   el.append(svg("title", {}, `${node.label}\n${node.type}`), ...parts);
   el.onmouseenter = el.onfocus = () => markCode([node.id]);
   el.onmouseleave = el.onblur = () => markCode([]);
-  el.onclick = () => panned < 4 && openNode(node.id);
-  el.onkeydown = (evt) => evt.key === "Enter" && openNode(node.id);
+  el.onclick = () => {
+    if (panned < 4) openNode(node.id);
+  };
+  el.onkeydown = (evt) => { if (evt.key === "Enter") openNode(node.id); };
   return el;
 }
 function memoryGrip(line) {
@@ -57,24 +59,35 @@ function memoryGrip(line) {
   const name = (id) => fullData().nodes.find((n) => n.id === id).label;
   const said = [...new Set(line.facts.map((f) => spoken(f.label)))].join(", ");
   el.append(svg("title", {}, `${name(line.from)} ${said} ${name(line.to)}`));
-  el.onmouseenter = () => light(new Set(), new Set([line.from, line.to]), new Set([line]));
-  el.onmouseleave = () => markCode([]);
-  el.onclick = () => panned < 4 && openLink(line);
+  el.onmouseenter = () => {
+    light(new Set(), new Set([line.from, line.to]), new Set([line]));
+    rowsOf(line).forEach((row) => row.classList.add("at"));
+  };
+  el.onmouseleave = () => {
+    markCode([]);
+    rowsOf(line).forEach((row) => row.classList.remove("at"));
+  };
+  el.onclick = () => {
+    if (panned < 4) openLink(line);
+  };
   return el;
 }
 function updateGraph(patch) {
   const { data, focus, limit } = graphState;
   graphState = { ...graphState, ...patch };
   if (S.scope !== "memory") return;
-  const moved = data !== graphState.data || focus !== graphState.focus || limit !== graphState.limit;
+  const moved =
+    data !== graphState.data || focus !== graphState.focus || limit !== graphState.limit;
   if (graphState.data && (moved || codeView !== memoryView)) {
-    const { width } = canvas.getBoundingClientRect();
-    memoryView = codeView = drawMemory(graphState.data, { ...graphState, width, box: memoryBox, grip: memoryGrip });
-    memoryView.most = columnsIn(width);
-    canvas.replaceChildren(arrowHead(), memoryView.picture);
-    canvas.classList.remove("lit");
-    pinned = [];
-    fitCode();
+    carry(() => {
+      const { width, height } = canvas.getBoundingClientRect();
+      memoryView = codeView = drawMemory(graphState.data, { ...graphState, width, height, box: memoryBox, grip: memoryGrip });
+      memoryView.most = columnsIn(width);
+      canvas.replaceChildren(arrowHead(), memoryView.picture);
+      canvas.classList.remove("lit");
+      pinned = [];
+      fitCode();
+    });
   }
   if (graphState.data) holdMemory(memoryView, graphState.shown);
   if (patch.marked) {
@@ -88,28 +101,31 @@ function nameTools() {
     data = graphState.data;
   if (count && data) {
     const links = drawn(data, graphState.shown);
-    const nodes = data.nodes.filter((e) => graphState.shown.nodes.has(e.id)).length;
+    const shown = data.nodes.filter((e) => graphState.shown.nodes.has(e.id));
+    const made = shown.filter((e) => e.id.startsWith("decision:")).length;
+    const nodes = plural(shown.length - made, "entity", "entities") + (made ? ` and ${plural(made, "decision")}` : "");
     count.textContent = graphState.focus
       ? plural(links.filter((l) => l.ends.includes(graphState.focus)).length, "direct link")
       : subset && !showAll
-        ? scopeLabel + " · " + plural(links.length, "link")
+        ? plural(links.length, "link")
         : memoryView.rest
           ? `${memoryView.dots.length} most linked of ${nodes}`
-          : `${plural(nodes, "entity", "entities")} · ${plural(links.length, "link")}`;
+          : `${nodes} · ${plural(links.length, "link")}`;
   }
   const more = $("#more");
   const rest = (data && memoryView?.rest) || 0;
   more.hidden = !rest;
   more.textContent = `Show ${Math.min(FEW, rest)} more`;
+  // The scope is a state, so it reads as a switch: what you are looking at, or the whole graph. Click flips it.
   const scope = $("#scope");
-  scope.textContent = subset
-    ? showAll
-      ? "Back to selection"
-      : "Whole graph"
-    : graphState.focus
-      ? "Whole graph"
-      : "Focus on " + (S.decisions.find((d) => d.id === mapId)?.title || (mapId ? ent(mapId).name : "selection"));
-  scope.title = scope.textContent;
+  const near = subset ? scopeLabel : S.decisions.find((d) => d.id === mapId)?.title || (mapId ? ent(mapId).name : "");
+  const whole = subset ? showAll : !graphState.focus;
+  scope.replaceChildren(
+    h("span", { class: whole ? "" : "on" }, near.length > 24 ? near.slice(0, 23) + "…" : near),
+    h("span", { class: whole ? "on" : "" }, "Whole graph"),
+  );
+  scope.setAttribute("aria-pressed", String(whole));
+  scope.setAttribute("aria-label", whole ? "Show " + near + " only" : "Show the whole graph");
   scope.hidden = !mapId && !subset;
 }
 function markRow(el) {
@@ -124,6 +140,17 @@ function markRow(el) {
 function lightOnRest(el, ids) {
   el.addEventListener("mouseenter", () => markCode(ids));
   el.addEventListener("mouseleave", () => markCode([]));
+}
+/** The panel rows that show one of the facts an arrow stands for. */
+function rowsOf(line) {
+  const ids = new Set(line.facts.map((f) => f.id));
+  return [...V.querySelectorAll("[data-fact]")].filter((row) => ids.has(row.dataset.fact));
+}
+/** Lights the one arrow that carries a fact, with its two ends, or just the ends when the arrow is not drawn. */
+function lightFact(r) {
+  const line = codeView?.memory && codeView.lines.find((l) => l.facts?.some((f) => f.id === r.id));
+  if (line) light(new Set(), new Set([line.from, line.to]), new Set([line]));
+  else markCode([r.from_entity, r.to_entity]);
 }
 function revealRow(el) {
   markRow(el);
@@ -160,6 +187,7 @@ function openLink({ from, to, facts }) {
   const row = rs.length === 1 && [...V.querySelectorAll("[data-fact]")].find((e) => e.dataset.fact === rs[0].id);
   if (!row) return modal(plural(rs.length, "fact"), ...rs.map(fact));
   revealRow(row);
+  row.querySelector(".verdict-link, .verdict button")?.focus({ preventScroll: true });
   updateGraph({ marked: [from, to] });
 }
 function blankMap(title, copy) {
@@ -206,6 +234,8 @@ function paintMap(id, c = null) {
   hotCase = c;
   subset = null;
   showAll = false;
+  const rank = c ? c.rels.map((r) => other(c, r)) : null;
+  if (String(rank) !== String(graphState.rank)) graphState = { ...graphState, rank, data: null };
   presentGraph(fullData(), id);
 }
 function paintSubset(rs, label) {
@@ -232,6 +262,19 @@ function selectPath(id) {
   const r = hotCase?.rels.find((x) => x.id === id);
   if (r) updateGraph({ focus: mapId, marked: [mapId, other(hotCase, r)] });
 }
+/** Previews a repair on the graph: what stays, what retires, what gets deleted, on the arrows and boxes themselves. */
+function showFates(fates) {
+  for (const line of codeView?.lines || []) {
+    const fate = line.facts?.map((f) => fates.get(f.id)).find(Boolean);
+    if (fate) line.el.dataset.fate = fate;
+    else delete line.el.dataset.fate;
+  }
+  const ends = new Map((hotCase?.rels || []).map((r) => [other(hotCase, r), fates.get(r.id)]));
+  for (const { el, id } of codeView?.dots || []) {
+    if (ends.get(id)) el.dataset.fate = ends.get(id);
+    else delete el.dataset.fate;
+  }
+}
 $("#scope").onclick = () => {
   if (subset) {
     showAll = !showAll;
@@ -241,7 +284,9 @@ $("#scope").onclick = () => {
   updateGraph({ focus: graphState.focus ? null : mapId, marked: [], limit: 0 });
 };
 $("#more").onclick = () => updateGraph({ limit: (graphState.limit || (graphState.focus ? ROWS : FLAT)) + FEW });
+$("#reset").append(icon("fit", 16));
 $("#reset").onclick = () => {
   updateGraph({ limit: 0, marked: [] });
-  fitCode();
+  fitCode(true);
 };
+

@@ -27,6 +27,28 @@ _HOST = "127.0.0.1"
 _EVIDENCE_FIELDS = ("target_id", "source_id", "source_version", "quote")
 _CHANGES = ("relations_retired", "relations_deleted", "entities_deleted", "entities_merged")
 _EVER = "36500d"
+_TOOLS = frozenset(
+    {
+        "certify_relation",
+        "code_impact",
+        "delete_entity",
+        "delete_relation",
+        "get_schema",
+        "graph_diff",
+        "insert_facts",
+        "list_decisions",
+        "list_namespaces",
+        "list_preferences",
+        "list_relations",
+        "maintenance_prune",
+        "relation_evidence",
+        "retrieve",
+        "uncertify_relation",
+        "unmerge_entity",
+        "upsert_text",
+        "use_namespace",
+    }
+)
 _HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
@@ -157,6 +179,19 @@ def _agents(settings: GraphSettings, project: Path) -> dict[str, Any]:
     }
 
 
+def _foreign_call(headers: Any) -> tuple[int, str] | None:
+    """Why an API call is refused: another origin sent it, or its body is not JSON, which a form can post unasked.
+
+    @param headers (Headers): the request headers, whose Host was already checked to be loopback.
+    @return (tuple[int, str] | None): the status and message, or None to serve the call.
+    """
+    if headers.get("origin") != f"http://{headers.get('host')}":
+        return 403, "Studio takes API calls only from its own page"
+    if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return 415, "Studio takes API calls only as application/json"
+    return None
+
+
 def build_app(token: str, port: int) -> Any:
     """Create the Studio web app over the configured MCP tools. Requires selfgraph[mcp].
 
@@ -205,6 +240,8 @@ def build_app(token: str, port: int) -> Any:
 
     async def tool(request: Request) -> Response:
         body = await request.json()
+        if body["name"] not in _TOOLS:
+            return JSONResponse({"error": f"Studio does not serve the tool {body['name']}"}, 403)
         result = await tools.call_tool(body["name"], body.get("args") or {})
         structured = getattr(result, "structured_content", None)
         if structured is None:
@@ -223,8 +260,10 @@ def build_app(token: str, port: int) -> Any:
             return await app(scope, receive, send)
         request = Request(scope)
         refusal = mcp_server._http_refusal(dict(request.headers), True, None)
-        if refusal is None and scope["path"].startswith("/api/") and not holds_token(request.cookies.get(cookie)):
-            refusal = 401, "open the link that selfgraph studio printed"
+        if refusal is None and scope["path"].startswith("/api/"):
+            refusal = _foreign_call(request.headers)
+            if refusal is None and not holds_token(request.cookies.get(cookie)):
+                refusal = 401, "open the link that selfgraph studio printed"
 
         async def send_with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":

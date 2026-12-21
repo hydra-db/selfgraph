@@ -98,7 +98,7 @@ once facts changed on two or more days.
 | Item | What it is |
 |------|------------|
 | Over a schema limit | An entity holds more current facts than the schema's `max_count: 1` allows. |
-| Possibly out of date | A guess, for types the schema does not declare. "Not a conflict" hides it in this browser until a new rival value appears. |
+| Possibly out of date | A guess, for types the schema does not declare. "Both are true" hides it in this browser until a new rival value appears. |
 | Suspect words | Common words that extraction stored as a `Thing`. |
 | Automatic merges | Entities that [resolution](resolution.md) joined, each with an undo. |
 | Facts with no source | Nothing for an agent to cite. |
@@ -113,6 +113,10 @@ git name. Each value shows what happens to its fact before you apply:
 |-------------------|--------|------------|
 | Older than the one you keep | Retires it | It stays in history and answers `as_of` reads. |
 | Newer, or from the same time | Deletes it | Every version and its evidence are gone. |
+
+If someone certified an older fact, Studio removes that certification to retire it. When the
+schema limits both ends of a type, keeping one fact can retire another entity's. Studio lists
+both before you apply.
 
 "Both are true" is for values that do not conflict. Nothing in the graph changes;
 Studio stops asking about that pair in this browser.
@@ -138,7 +142,8 @@ to an entity's own fields do not appear.
 ## Access
 
 Studio listens on `127.0.0.1` only, and its link carries a token that changes on
-every start. Requests with another `Host` or `Origin` are refused.
+every start. Requests with another `Host` or `Origin`, another local port included, are refused.
+Its API runs only the tools its own pages use, so it never runs raw Cypher.
 
 Studio loads the whole namespace. A code index with 42,000 facts opens in about
 four seconds.

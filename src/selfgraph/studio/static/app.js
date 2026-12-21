@@ -60,6 +60,20 @@ function limitedSides(type) {
   const declared = S.schema?.relations?.find((r) => r.type === type);
   return declared ? ["from", "to"].filter((side) => declared[side]?.max_count === 1) : null;
 }
+/** The facts at both ends of a kept fact that restating it retires under the schema's limits, once `gone` are deleted. */
+function displaced(r, gone) {
+  const limits = S.schema?.relations?.find((x) => x.type === r.type);
+  const found = ["from", "to"].flatMap((side) => {
+    const max = limits?.[side]?.max_count;
+    const end = side + "_entity";
+    if (!max) return [];
+    const rivals = S.live.filter((x) => x !== r && x.type === r.type && x[end] === r[end] && !gone.includes(x));
+    const newer = rivals.filter((x) => begins(x) > begins(r));
+    const older = rivals.filter((x) => begins(x) <= begins(r)).sort((a, b) => begins(b).localeCompare(begins(a)));
+    return older.slice(Math.max(0, max - 1 - newer.length)).filter((x) => !x.certified_by);
+  });
+  return [...new Set(found)];
+}
 function conflicts() {
   const groups = new Map();
   const add = (side, r) => {
@@ -99,11 +113,23 @@ const V = $("#view"),
   url = (p, x = "") => "#/" + p + (x ? "/" + E(x) : ""),
   A = (txt, href, cl = "") => h("a", { href, class: cl }, txt),
   B = (txt, fn, cl = "") => h("button", { class: cl, onclick: fn }, txt),
+  /** The rest of a list, as the list's own last row: how many are hidden, opened in place. */
+  moreRow = (n, fn) => B([`${n} more`, icon("down", 14)], fn, "btn more-row"),
+  /** Reset view as a fit icon: the tooltip names it. */
+  resetButton = (fn) => {
+    const b = h("button", { class: "fit", onclick: fn, title: "Reset view", "aria-label": "Reset view" }, icon("fit", 16));
+    return b;
+  },
   div = (c, ...x) => h("div", { class: c }, ...x),
   sub = (...x) => div("sub", ...x),
   code = (t) => h("code", {}, t),
   p = (...x) => h("p", {}, ...x),
-  title = (t, ...x) => div("title", h("h1", {}, t), ...x),
+  title = (t, ...x) => {
+    // A long name steps down a size so it reads as a name, not a three-line poster.
+    const head = h("h1", {}, t);
+    if (head.textContent.length > 26) head.classList.add("long");
+    return div("title", head, ...x);
+  },
   bar = (t, ...x) => div("bar", h("h2", {}, t), ...x),
   fold = (t, ...x) => h("details", {}, h("summary", {}, t), ...x),
   when = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " · " + clock(t),
@@ -180,7 +206,7 @@ async function load() {
   S.merges = (diff.entities_merged || []).filter((m) => !m.reverted_at);
   S.flags = S.things.filter((x) => isJunk(x.id));
   listTasks();
-  $("#project").textContent = meta.namespace === "default" ? meta.project : meta.project + " / " + meta.namespace;
+  $("#project").replaceChildren(meta.namespace === "default" ? meta.project : meta.project + " / " + meta.namespace, icon("updown", 14));
   $("#add").hidden = meta.read_only;
   $("#tab-code").hidden = !entities.some(isFile);
   S.loadedAt = started;
@@ -194,18 +220,41 @@ function modal(label, ...nodes) {
     div(
       "title",
       h("h2", {}, label),
-      B("Close", () => D.close()),
+      ib("close", "Close", () => D.close(), "x"),
     ),
     ...nodes.flat(Infinity).filter(Boolean),
   );
   if (!D.open) D.showModal();
   D.scrollTop = 0;
 }
+/** The review queue as one square per item, orange for a conflict and grey for cleanup; the open one is ringed.
+    Each square jumps to its item. A long queue falls back to "n of N". */
+function queueMarks(idx) {
+  const n = S.tasks.length;
+  if (n > 12) return sub(idx + 1 + " of " + n);
+  const nameOf = (to) => {
+    const c = S.cases.find((x) => caseURL(x) === to);
+    if (c) return div("", ...claim(c, "?")).textContent;
+    const health = HEALTH.find((x) => url("health", x.key) === to);
+    return health ? health.name : to === url("noise") ? "Suspect words" : "Automatic merges";
+  };
+  const marks = S.tasks.map((to, i) => {
+    const conflict = S.cases.some((x) => caseURL(x) === to);
+    const b = h("button", { class: "qmark" + (conflict ? " hot" : "") + (i === idx ? " at" : ""), title: nameOf(to) });
+    b.setAttribute("aria-label", `${i + 1} of ${n}: ${nameOf(to)}`);
+    if (i === idx) b.setAttribute("aria-current", "step");
+    b.onclick = () => jump(to);
+    return b;
+  });
+  return div("qmarks", ...marks);
+}
 function notify(t, failed = false) {
   $("#notice").classList.toggle("failed", failed);
   $("#notice").hidden = !t;
-  $("#notice").textContent = t;
+  $("#notice").replaceChildren(h("i", { class: "led" }), h("span", {}, t || ""));
 }
+/** A square of colour that ties a row to its file or type in the graph. */
+const pixel = (ink) => (ink ? h("i", { class: "px", style: "background:" + ink }) : "");
 function jump(to) {
   if (location.hash === to) render();
   else location.hash = to;
@@ -223,7 +272,7 @@ function readSource(v, quote = "") {
     v.source_id,
     sub(when(v.created_at), " · ", v.id),
     body,
-    A("Open source and related facts", url("source", v.id)),
+    A("Facts from this source", url("source", v.id), "go"),
   );
   body.querySelector("mark")?.scrollIntoView({ block: "center" });
 }
@@ -318,6 +367,8 @@ function passage(r) {
   for (const e of ev(r.id)) {
     const blocks = (S.texts[e.source_version] || "").split(/\n(?=\s*(?:[-*#|]|\d+\.|\n|[A-Z]))/).map((l) =>
       l
+        .replace(/:[a-z]+(?::[a-z]+)?:`~?([^`<]+?)(?:\s*<[^>]*>)?`/g, "$1")
+        .replace(/``([^`]+)``/g, "$1")
         .replace(/^[#\-*\s]+/, "")
         .replace(/\s+/g, " ")
         .replace(/^\||\|\s*$/g, "")
@@ -336,53 +387,35 @@ function passage(r) {
 function fact(r, subject = "") {
   const c = conf(r.id),
     quote = ev(r.id).find((e) => e.quote)?.quote || passage(r);
-  function edit() {
-    modal(
-      "Inspect fact",
-      p(...triple(r)),
-      sub("True since " + day(begins(r)) + " · saved " + when(r.created_at)),
-      ev(r.id).map((e) =>
-        div(
-          "row",
-          B(e.source_id, () => readSource(src(e.source_version), e.quote), "text"),
-          p(e.quote || passage(r) || "No passage saved"),
-        ),
-      ),
-      p(r.certified_by ? "Certified by " + r.certified_by : "Not certified"),
-      writable() &&
-        div(
-          "actions",
-          !r.certified_by &&
-            B("Review certification", () =>
-              confirmChange(
-                "Certify this fact?",
-                [p(...triple(r)), p("Record your approval as " + S.meta.person + ".")],
-                "Certify",
-                (write) => write("certify_relation", { id: r.id, by: S.meta.person }),
-                null,
-                false,
-              ),
-            ),
-          B(
-            "Review deletion",
-            () =>
-              confirmChange(
-                "Delete this fact?",
-                [
-                  p(...triple(r)),
-                  p(
-                    "Removes every version, its evidence, and any decision that uses it as a step. Sources stay. This cannot be undone.",
-                  ),
-                ],
-                "Delete fact",
-                (write) => write("delete_relation", { id: r.id }),
-              ),
-            "warn",
-          ),
-        ),
+  // Is this fact right? The row answers in place: certify it, or delete it. Each opens the same confirm step as before.
+  const certify = () =>
+    confirmChange(
+      "Certify this fact?",
+      [p(...triple(r)), p("Record your approval as " + S.meta.person + ".")],
+      "Certify",
+      (write) => write("certify_relation", { id: r.id, by: S.meta.person }),
+      null,
+      false,
     );
-  }
-  return div(
+  const remove = () =>
+    confirmChange(
+      "Delete this fact?",
+      [
+        p(...triple(r)),
+        p("Removes every version, its evidence, and any decision that uses it as a step. Sources stay. This cannot be undone."),
+      ],
+      "Delete fact",
+      (write) => write("delete_relation", { id: r.id }),
+    );
+  const verdict = c
+    ? A(h("span", { class: "tag hot" }, "In conflict"), caseURL(c), "verdict-link")
+    : div(
+        "verdict",
+        r.certified_by ? h("span", { class: "tag on", title: "Certified by " + r.certified_by }, "Certified") : "",
+        writable() && !r.certified_by && h("button", { class: "fit", title: "Certify", "aria-label": "Certify this fact", onclick: certify }, icon("check", 15)),
+        writable() && h("button", { class: "fit danger-ic", title: "Delete", "aria-label": "Delete this fact", onclick: remove }, icon("close", 15)),
+      );
+  const row = div(
     "row fact",
     div(
       "",
@@ -392,8 +425,15 @@ function fact(r, subject = "") {
       sub(quote || "No passage saved", r.certified_by ? " · Certified by " + r.certified_by : ""),
     ),
     div("sources", evidence(r.id), sub("since " + day(begins(r)))),
-    c ? A(["Resolve", icon("right", 13)], caseURL(c), "warn act") : B(["Inspect", icon("right", 13)], edit, "text act"),
+    verdict,
   );
+  // The row and its arrow on the graph name each other: resting on either lights the other.
+  row.dataset.fact = r.id;
+  row.addEventListener("mouseenter", () => lightFact(r));
+  row.addEventListener("mouseleave", () => markCode([]));
+  row.addEventListener("focusin", () => lightFact(r));
+  row.addEventListener("focusout", () => markCode([]));
+  return row;
 }
 function priority(a, b) {
   let rank = (r) => (conf(r.id) ? 0 : r.certified_by ? 1 : r.type === "RELATED_TO" ? 3 : 2);
@@ -461,7 +501,7 @@ function mergeView() {
         ),
         div("", icon("arrow", 14), " ", link(m.survivor_id), sub(ent(m.survivor_id).type)),
         sub(m.reason || "Automatic match", " · ", plural(rewrites.length, "rewrite")),
-        writable() && B("Preview undo", preview, "btn"),
+        writable() && B("Undo merge", preview, "btn"),
       ),
     );
   }
@@ -518,11 +558,11 @@ function noise() {
   selection = new Set([...selection].filter((id) => S.ents[id]));
   const list = (noiseFilter === "Flagged" ? S.flags : S.things).slice().sort((a, b) => a.name.localeCompare(b.name));
   let detail = div("inspect"),
-    controls = div("actions"),
+    controls = div("actions words-actions"),
     words = div("wordlist");
   function update() {
     controls.replaceChildren(
-      sub(selection.size + " selected"),
+      selection.size ? sub(selection.size + " selected") : "",
       selection.size
         ? B("Clear", () => {
             selection.clear();
@@ -564,7 +604,7 @@ function noise() {
       "tabs",
       ...["Flagged", "All words"].map((k) =>
         B(
-          k + " · " + (k === "Flagged" ? S.flags.length : S.things.length),
+          [k === "Flagged" && pixel("#ff5719"), k, h("span", {}, k === "Flagged" ? S.flags.length : S.things.length)],
           () => {
             noiseFilter = k;
             render();
@@ -617,9 +657,9 @@ function nameCase(s) {
 }
 /** The kept fact restated under a one-value limit, which makes the SDK retire the older facts it displaces. */
 function restated(c, r) {
-  const { from_entity, type, to_entity, event_time, properties } = r;
+  const { id, from_entity, type, to_entity, event_time, properties } = r;
   return {
-    facts: { relations: [{ from_entity, type, to_entity, event_time, properties: properties || {} }] },
+    facts: { relations: [{ id, from_entity, type, to_entity, event_time, properties: properties || {} }] },
     contradiction: "supersede",
     ...(limitedSides(type) ? {} : { schema: { relations: [{ type, [c.side]: { max_count: 1 } }] } }),
   };
@@ -629,25 +669,26 @@ const trail = $("#trail"),
   paper = $("#paper");
 function projectInfo() {
   const graphs = div("");
-  const row = (k, v) => div("row info", sub(k), div("", v));
+  const files = Object.values(S.ents).filter((e) => isCode(e.id) && isFile(e)).length;
   modal(
     "About this graph",
-    row("Store", code(S.meta.store)),
-    row("Namespace", code(S.meta.namespace)),
-    row("Holds", [
-      plural(Object.keys(S.ents).filter((id) => !isCode(id)).length, "entity", "entities"),
-      " · ",
-      plural(S.live.length, "current fact"),
-      " · ",
-      plural(S.decisions.length, "decision"),
-      " · ",
-      plural(S.versions.length, "source version"),
-    ]),
-    S.code.length > 0 &&
-      row("Code", plural(Object.values(S.ents).filter((e) => isCode(e.id) && isFile(e)).length, "file")),
-    row("Schema", S.schema ? plural(S.schema.relations?.length || 0, "relation type") : "None, so limits are guessed"),
-    row("Access", S.meta.read_only ? "Read-only" : "Read and write, as " + S.meta.person),
-    row("Read at", when(S.loadedAt)),
+    div(
+      "info-lines",
+      p(code(S.meta.store), " store, namespace ", code(S.meta.namespace), "."),
+      p(
+        plural(Object.keys(S.ents).filter((id) => !isCode(id)).length, "entity", "entities"),
+        ", ",
+        plural(S.live.length, "current fact"),
+        ", ",
+        plural(S.decisions.length, "decision"),
+        " and ",
+        plural(S.versions.length, "source version"),
+        S.code.length > 0 ? ", plus " + plural(files, "code file") : "",
+        ".",
+      ),
+      p(S.schema ? "Schema with " + plural(S.schema.relations?.length || 0, "relation type") + "." : "No schema, so limits are guessed."),
+      p(S.meta.read_only ? "Read-only" : "Read and write, as " + S.meta.person, ". Read at ", when(S.loadedAt), "."),
+    ),
     graphs,
   );
   showGraphs(graphs);
@@ -690,8 +731,8 @@ let activeTab = "review",
   detailReturn = null,
   changeSelection = "";
 const nav = $("#nav");
-for (const [key, glyph, label] of panelTabs) {
-  const a = A([icon(glyph, 17), label], url(key));
+for (const [key, , label] of panelTabs) {
+  const a = A([label], url(key));
   a.id = "tab-" + key;
   a.dataset.tab = key;
   a.setAttribute("role", "tab");
@@ -760,7 +801,7 @@ function workspace(page, raw) {
         ? div(
             "step",
             ib("left", "Previous item", () => to(-1)),
-            sub(idx + 1 + " of " + S.tasks.length),
+            queueMarks(idx),
             ib("right", "Next item", () => to(1)),
           )
         : "",
@@ -768,7 +809,7 @@ function workspace(page, raw) {
   else if (detail)
     trail.replaceChildren(
       B([icon("back"), panelTabs.find((x) => x[0] === activeTab)[2]], () => jump(detailReturn), "queue-open"),
-      sub({ source: "Source version", decision: "Decision" }[page] || (S.scope === "code" ? "Code" : "Entity")),
+      page === "source" ? sub("Source version") : "",
     );
   else if (folder) trail.replaceChildren(A([icon("back"), "All code"], "#/code", "queue-open"), sub("Folder"));
   else trail.replaceChildren();

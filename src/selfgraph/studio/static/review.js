@@ -23,6 +23,7 @@ const HEALTH = [
     ask: "Find where each was stated and save it again with insert_text, a source_id, and the fact. If you cannot find a source, tell me.",
     find: () => S.live.filter((r) => !ev(r.id).length),
     show: (r) => fact(r),
+    peek: (r) => ent(r.from_entity).name,
     line: (r) => `${r.from_entity} ${r.type} ${r.to_entity}, id ${r.id}`,
   },
   {
@@ -35,6 +36,7 @@ const HEALTH = [
       return S.decisions.filter((d) => d.status !== "reversed" && d.steps.some((s) => !held.has(s.relation_id)));
     },
     show: (d) => decisionRow(d),
+    peek: (d) => d.title,
     line: (d) => `${d.title}, id ${d.id}`,
   },
   {
@@ -44,6 +46,7 @@ const HEALTH = [
     ask: "Save each with insert_facts: its id, type, and name.",
     find: () => Object.values(S.ents).filter((e) => e.placeholder && !isCode(e.id)),
     show: (e) => A([div("", h("b", {}, e.name), sub(e.type)), icon("right", 15)], url("entity", e.id), "task"),
+    peek: (e) => e.name,
     line: (e) => e.id,
   },
   {
@@ -62,6 +65,7 @@ const HEALTH = [
     },
     show: (v) =>
       A([div("", h("b", {}, v.source_id), sub(headline(v))), icon("right", 15)], url("source", v.id), "task"),
+    peek: (v) => v.source_id,
     line: (v) => withText(v),
   },
 ];
@@ -73,7 +77,7 @@ function healthView(key) {
   const brief = () =>
     [`${c.name} in ${graphName()}:`, found.map((x) => "- " + c.line(x)).join("\n"), c.ask].join("\n\n");
   V.append(
-    title(c.name, copier("Copy for agent", brief)),
+    title(c.name, handTo(brief)),
     p(c.count(found.length) + "."),
     div("tasks", ...found.map(c.show)),
   );
@@ -95,7 +99,14 @@ function listTasks() {
 /** The fact as a sentence with the disputed end left open. */
 function claim(c, gap) {
   const subject = h("b", {}, ent(c.subject).name);
-  return c.side === "from" ? [subject, " ", words(c.type), " ", gap] : [gap, " ", words(c.type), " ", subject];
+  // The relation and its blank move as one phrase, so the question never breaks inside "token max age ?".
+  // A phrase too long for one line keeps only its last word with the blank.
+  const rel = words(c.type), w = rel.split(" ");
+  const tie = (...x) => h("span", { class: "tie" }, ...x);
+  if (rel.length <= 24) return c.side === "from" ? [subject, " ", tie(rel, " ", gap)] : [tie(gap, " ", rel), " ", subject];
+  return c.side === "from"
+    ? [subject, " ", w.slice(0, -1).join(" "), " ", tie(w.at(-1), " ", gap)]
+    : [tie(gap, " ", w[0]), " " + w.slice(1).join(" "), " ", subject];
 }
 
 function paintReview() {
@@ -104,8 +115,24 @@ function paintReview() {
   else paintAll();
 }
 
+/** The first few real items behind a cleanup row, so it can be judged without opening it. */
+function peek(names) {
+  const unique = [...new Set(names.filter(Boolean))];
+  if (!unique.length) return "";
+  const shown = [];
+  let room = 52;
+  for (const n of unique) {
+    if (shown.length && room - n.length < 0) break;
+    shown.push(clip(n, 28));
+    room -= n.length + 3;
+  }
+  const more = unique.length - shown.length;
+  return div("peek", ...shown.flatMap((n, i) => [i ? h("i", {}, " · ") : "", h("span", {}, n)]), more > 0 ? h("i", {}, ` and ${more} more`) : "");
+}
+
 function review() {
-  const row = (to, head, detail) => A([div("", div("claim", head), sub(detail)), icon("right", 15)], to, "task");
+  const row = (to, head, detail, names = []) =>
+    A([div("", div("claim", head), sub(detail), peek(names)), icon("right", 15)], to, "task");
   const caseRow = (c) => {
     const gap = () => h("span", { class: "blank" });
     const pick = (r) =>
@@ -138,9 +165,16 @@ function review() {
     group("Cleanup", "", [
       ...HEALTH.map((c) => [c, c.find().length])
         .filter(([, n]) => n)
-        .map(([c, n]) => row(url("health", c.key), h("b", {}, c.name), c.count(n))),
+        .map(([c, n]) => row(url("health", c.key), h("b", {}, c.name), c.count(n), c.find().map(c.peek))),
       ...(S.flags.length
-        ? [row(url("noise"), h("b", {}, "Suspect words"), plural(S.flags.length, "word") + " stored as entities")]
+        ? [
+            row(
+              url("noise"),
+              h("b", {}, "Suspect words"),
+              plural(S.flags.length, "word") + " stored as entities",
+              S.flags.map((e) => e.name).sort((a, b) => a.localeCompare(b)),
+            ),
+          ]
         : []),
       ...(S.merges.length
         ? [
@@ -148,6 +182,7 @@ function review() {
               url("merges"),
               h("b", {}, "Automatic merges"),
               plural(S.merges.length, "pair") + " joined as one entity",
+              S.merges.map((m) => ent(m.survivor_id).name),
             ),
           ]
         : []),
@@ -156,7 +191,7 @@ function review() {
   V.append(
     title(
       S.tasks.length ? S.tasks.length + " to check" : "Nothing to check",
-      S.cases.length > 0 && copier("Copy for agent", () => handoff(S.cases)),
+      S.cases.length > 0 && handTo(() => handoff(S.cases)),
     ),
     ...(groups.length ? groups : [A("See what changed", "#/writes")]),
   );
@@ -195,6 +230,7 @@ function resolve(c) {
   const preview = $("#base");
   const gap = h("span", { class: "gap" }, "?");
   const cards = new Map();
+  const also = div("also");
   function stage(r) {
     chosen = r.id;
     selectPath(r.id);
@@ -203,9 +239,13 @@ function resolve(c) {
     const rest = c.rels.filter((x) => x !== r);
     const retired = rest.filter((x) => begins(x) < begins(r));
     const wrong = rest.filter((x) => begins(x) >= begins(r));
+    const certified = retired.filter((x) => x.certified_by);
+    const beyond = retired.length ? displaced(r, wrong).filter((x) => !c.rels.includes(x)) : [];
+    const until = `Retired. True until ${day(begins(r))}`;
     const fate = (x) => {
       if (x === r) return ["keep", "check", "Stays, certified by " + S.meta.person];
-      if (retired.includes(x)) return ["retire", "clock", `Retired. True until ${day(begins(r))}`];
+      if (certified.includes(x)) return ["retire", "clock", `${until}. Certification by ${x.certified_by} is removed`];
+      if (retired.includes(x)) return ["retire", "clock", until];
       return ["drop", "close", "Deleted. Not older than the one you keep"];
     };
     for (const [x, card] of cards) {
@@ -213,6 +253,12 @@ function resolve(c) {
       card.dataset.fate = kind;
       card.querySelector(".fate").replaceChildren(icon(glyph, 15), text);
     }
+    also.replaceChildren(
+      ...(beyond.length ? [sub("The schema also limits the other end, so this retires:")] : []),
+      ...beyond.map((x) => div("fate", icon("clock", 15), plain(x))),
+    );
+    showFates(new Map([...c.rels.map((x) => [x.id, fate(x)[0]]), ...beyond.map((x) => [x.id, "retire"])]));
+    const held = S.live;
     const commit = () =>
       confirmChange(
         "Apply this change?",
@@ -221,6 +267,7 @@ function resolve(c) {
             const [kind, glyph, text] = fate(x);
             return div("delta " + kind, icon(glyph), div("", h("strong", {}, val(c, x)), sub(text)));
           }),
+          ...beyond.map((x) => div("delta retire", icon("clock"), div("", h("strong", {}, plain(x)), sub(until)))),
           wrong.length > 0 &&
             p("Deleting also removes its evidence and any decision that uses it as a step. This cannot be undone."),
         ],
@@ -228,6 +275,7 @@ function resolve(c) {
         async (write) => {
           await write("certify_relation", { id: r.id, by: S.meta.person });
           for (const x of wrong) await write("delete_relation", { id: x.id });
+          for (const x of certified) await write("uncertify_relation", { id: x.id });
           if (retired.length) await write("insert_facts", restated(c, r));
         },
         async () => {
@@ -236,6 +284,9 @@ function resolve(c) {
             S.live.some((x) => rest.some((y) => x.id === y.id))
           )
             throw Error("Could not verify the resolution");
+          const planned = new Set([...rest, ...beyond].map((x) => x.id));
+          const lost = held.filter((x) => !planned.has(x.id) && !S.live.some((y) => y.id === x.id));
+          if (lost.length) throw Error(`This also retired ${lost.map(plain).join(", ")}`);
           advance(place);
           return `Settled: ${plain(r)}.`;
         },
@@ -244,19 +295,45 @@ function resolve(c) {
     preview.replaceChildren(
       sub(
         "Keep 1",
-        retired.length > 0 && `, retire ${retired.length}`,
+        retired.length > 0 && `, retire ${retired.length + beyond.length}`,
         wrong.length > 0 && h("span", { class: "drop" }, `, delete ${wrong.length}`),
       ),
-      B(["Apply", icon("arrow")], commit, "primary"),
+      B("Apply", commit, "primary"),
+    );
+  }
+  /** Both values hold: nothing in the graph changes, Studio stops asking about this pair in this browser. */
+  function stageBoth() {
+    chosen = "both";
+    also.replaceChildren();
+    gap.textContent = c.rels.length === 2 ? "both" : "all";
+    gap.classList.add("filled");
+    for (const [, card] of cards) {
+      card.dataset.fate = "keep";
+      card.querySelector(".fate").replaceChildren(icon("check", 15), "Stays as it is");
+    }
+    showFates(new Map(c.rels.map((x) => [x.id, "keep"])));
+    preview.replaceChildren(
+      sub("Nothing in the graph changes"),
+      B(
+        "Apply",
+        () => {
+          dismissCase(c, true);
+          notify("Hidden in this browser. The graph is unchanged.");
+          advance(place);
+        },
+        "primary",
+      ),
     );
   }
   const options = div("choices");
+  const question = h("h1", { class: "question" }, claim(c, gap));
+  question.querySelector("b")?.replaceWith(A(ent(c.subject).name, url("entity", c.subject), "subject"));
   V.append(
-    h("h1", { class: "question" }, claim(c, gap)),
+    question,
     div(
       "handoff",
       p("Which is true now?"),
-      copier("Copy for agent", () => handoff([c])),
+      handTo(() => handoff([c])),
     ),
     options,
   );
@@ -272,8 +349,10 @@ function resolve(c) {
       value: r.id,
       "aria-label": val(c, r),
       checked: chosen === r.id,
-      disabled: !writable(),
-      onchange: () => stage(r),
+      hidden: !writable(),
+      onchange: () => {
+        if (writable()) stage(r);
+      },
     });
     const newest = r === c.rels[0] && begins(r).slice(0, 10) !== begins(c.rels[1]).slice(0, 10);
     const card = div(
@@ -287,39 +366,44 @@ function resolve(c) {
         sub("since " + day(begins(r))),
       ),
       p(mark(text, quote)),
-      d ? div("reason", icon("layers", 15), div("", d.rationale || d.title)) : null,
+      d ? div("reason", "Why: ", d.rationale || d.title) : null,
       e
-        ? B(
-            [icon("reader", 15), e.source_id.replace(/^note:/, ""), icon("expand", 13)],
-            () => readSource(v, quote),
-            "read-note",
-          )
+        ? div("saved-in", "Saved in ", B(e.source_id.replace(/^note:/, ""), () => readSource(v, quote), "read-note"))
         : sub("No source available"),
       div("fate"),
     );
     card.onclick = (evt) => {
-      if (!evt.target.closest("label,a,button") && !window.getSelection().toString()) inp.click();
+      if (writable() && !evt.target.closest("label,a,button") && !window.getSelection().toString()) inp.click();
     };
     cards.set(r, card);
     options.append(card);
   }
-  V.append(
-    div(
-      "more",
-      A("Open " + ent(c.subject).name, url("entity", c.subject)),
-      !c.limited &&
-        B(
-          c.rels.length === 2 ? "Not a conflict, both are true" : "Not a conflict, all are true",
-          () => {
-            dismissCase(c, true);
-            notify("Hidden in this browser. The graph is unchanged.");
-            advance(place);
-          },
-          "text",
-        ),
-    ),
-  );
+  // The third answer to "Which is true now?": they can both hold. Only offered where the schema allows more than one.
+  if (!c.limited) {
+    const inp = h("input", {
+      type: "radio",
+      name: "keep",
+      value: "both",
+      "aria-label": c.rels.length === 2 ? "Both are true" : "All are true",
+      checked: chosen === "both",
+      hidden: !writable(),
+      onchange: () => {
+        if (writable()) stageBoth();
+      },
+    });
+    const card = div(
+      "choice both",
+      h("label", {}, inp, div("reading", c.rels.length === 2 ? "Both are true" : "All are true")),
+      p("Not a conflict. Nothing in the graph changes; Studio stops asking about this pair in this browser."),
+    );
+    card.onclick = (evt) => {
+      if (writable() && !evt.target.closest("label,a,button")) inp.click();
+    };
+    options.append(card);
+  }
+  V.append(also);
   const picked = c.rels.find((r) => r.id === chosen);
   if (picked) stage(picked);
-  else preview.replaceChildren(sub(writable() ? "Pick the true one." : "Studio is read-only."));
+  else if (chosen === "both" && !c.limited) stageBoth();
+  else preview.replaceChildren(writable() ? "" : sub("Studio is read-only."));
 }

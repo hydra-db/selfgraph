@@ -60,7 +60,7 @@ function browse(type) {
           disputed.has(e.id) && h("span", { class: "tag hot" }, "Conflict"),
           sub(gist(e.id, of(e.id)) || decisionsOn(e.id)[0]?.title || "No current facts"),
         ),
-        h("span", { class: "degree", title: plural(n, "fact") }, h("i", { style: `width:${(n / most) * 100}%` }), n),
+        meter(n, most, plural(n, "fact"), familyInk(e.type)),
       ],
       url("entity", e.id),
       "entity",
@@ -100,11 +100,11 @@ function browse(type) {
     }
     const found = matches();
     list.replaceChildren(...found.slice(0, limit).map((e) => row(e, !type)));
-    if (found.length > limit) list.append(B(`Show ${found.length - limit} more`, () => show(limit * 4), "btn"));
+    if (found.length > limit) list.append(moreRow(found.length - limit, () => show(limit * 4)));
     if (!found.length) list.append(p("No name or alias matches."));
   }
   const chip = (label, n, to, on) => {
-    const a = A([label, h("span", {}, n)], to, "chip" + (on ? " active" : ""));
+    const a = A([label !== "All" && pixel(familyInk(label) || "#b9b9b4"), label, h("span", {}, n)], to, "chip" + (on ? " active" : ""));
     if (on) a.setAttribute("aria-current", "true");
     return a;
   };
@@ -186,7 +186,7 @@ function entity(id) {
   V.append(
     title(
       e.name,
-      copier("Copy for agent", () => recalled(id)),
+      handTo(() => recalled(id)),
     ),
     div(
       "intro",
@@ -205,7 +205,7 @@ function entity(id) {
         div(
           "callout",
           div("", div("claim", claim(c, "…")), p(c.rels.map((r) => val(c, r)).join(" or "))),
-          A("Settle", caseURL(c), "btn"),
+          A("Settle", caseURL(c), "go"),
         ),
       ),
     ...[decisionsOn(id)]
@@ -247,7 +247,7 @@ function addNote() {
     button.disabled = true;
     button.textContent = "Saving…";
     try {
-      const made = await call("upsert_text", { text: text.value, source_id: source.value.trim() });
+      const made = await call("upsert_text", { text: text.value, source_id: source.value.trim(), replace_source: true });
       await load();
       D.close();
       const facts = made.counts?.relations || 0;
@@ -259,18 +259,34 @@ function addNote() {
       jump(version ? url("source", version.id) : "#/writes");
     } catch (e) {
       button.disabled = false;
-      button.textContent = "Save note";
+      button.replaceChildren("Save note", h("kbd", {}, "⌘↵"));
       problem.textContent = e.message;
     }
   };
   const button = B("Save note", save, "primary");
   const problem = sub("");
   problem.setAttribute("role", "alert");
+  // The source id is a detail most notes never need: shown as one line, opened only to reuse an id.
+  const idField = h("label", { class: "field", hidden: true }, sub("Source id"), source, sub("The same source id replaces the old note."));
+  const idLine = div(
+    "note-id",
+    sub("Saved as ", code(source.value)),
+    B("Change", () => {
+      idLine.hidden = true;
+      idField.hidden = false;
+      source.focus();
+      source.select();
+    }, "text"),
+  );
+  text.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
+  });
+  button.append(h("kbd", {}, "⌘↵"));
   modal(
     "Save a note",
-    p("The same source id replaces the old note."),
     text,
-    h("label", { class: "field" }, sub("Source id"), source),
+    idLine,
+    idField,
     problem,
     div("actions", button),
   );
