@@ -85,7 +85,6 @@ svg {
   color: #fff;
 }
 
-/* Header */
 header {
   display: flex;
   align-items: center;
@@ -160,7 +159,6 @@ kbd {
   display: none;
 }
 
-/* Docs layout */
 .doc {
   display: grid;
   grid-template-columns: 248px minmax(0, 720px) 232px;
@@ -330,7 +328,6 @@ article {
   text-align: right;
 }
 
-/* Prose */
 h1 {
   margin: 0 0 18px;
   font-size: 38px;
@@ -495,7 +492,6 @@ article blockquote {
 .copy:hover {
   color: var(--ink);
 }
-/* On touch the button is always shown, so it gets its own strip above the code instead of covering the last characters of a line. */
 @media (hover: none) {
   .code:has(.copy) {
     display: flex;
@@ -636,7 +632,6 @@ article .directory h2 {
   line-height: 1.5;
 }
 
-/* Page not found */
 .lost {
   max-width: 820px;
   margin: 0 auto;
@@ -653,7 +648,6 @@ article .directory h2 {
   text-underline-offset: 3px;
 }
 
-/* Search */
 dialog {
   width: min(620px, calc(100vw - 24px));
   max-height: min(680px, 80vh);
@@ -754,7 +748,6 @@ mark {
 .gone) {
   opacity: 0.25;
 }
-/* A day where one fact moved: the ended link stays as a dashed trace, the new one is the strongest line on the canvas. */
 .keep) {
   white-space: nowrap;
 }
@@ -838,7 +831,6 @@ mark {
   .contents a {
     text-decoration: none !important;
   }
-  /* On a narrow screen the section list rides under the header, so the next section is one tap away from anywhere in the page. */
   html {
     scroll-padding-top: calc(var(--head-h, 72px) + 56px);
   }
@@ -975,10 +967,6 @@ mark {
   }
 }
 
-
-
-/* Round 4: the Studio rules carried to the docs (18 Dec). */
-/* The page you are on: ink and a rule at its edge, the same mark as "On this page". No plate, no heavier weight. */
 .doc > nav [aria-current] {
   background: none;
   box-shadow: inset 2px 0 var(--ink);
@@ -986,7 +974,6 @@ mark {
   color: var(--ink);
   font-weight: 400;
 }
-/* Search: the result Enter will open gets the edge rule; hover is only a faint wash. */
 #ui-hits a.on,
 #ui-hits a:hover {
   background: none;
@@ -1009,7 +996,6 @@ mark {
 #ui-search .shut:hover {
   color: var(--ink);
 }
-/* Copy on code: an icon. */
 .copy {
   display: grid;
   place-items: center;
@@ -1029,7 +1015,6 @@ mark {
     background: none;
   }
 }
-/* Agent names in running text carry their mark. */
 .agent {
   white-space: nowrap;
 }
@@ -1038,7 +1023,6 @@ mark {
   vertical-align: -1px;
 }
 
-/* The front page: the prompt an agent reads, then the same steps by hand. The prompt is a sentence, so it is set in the reading face and wraps. */
 .start {
   margin: 8px 0 28px;
 }
@@ -1052,7 +1036,6 @@ mark {
   color: var(--ink);
   white-space: pre-wrap;
 }
-/* Copy sits in the top right corner, so code keeps clear of it. */
 .code:has(.copy) pre {
   padding-right: 52px;
 }
@@ -1060,20 +1043,16 @@ mark {
 .copy:focus-visible {
   color: var(--ink);
 }
-/* The menu's words share the logo's left edge; the you-are-here rule sits outside them. */
 .doc > nav {
   margin-left: -13px;
 }
-/* The prompt is pasted like code, so it sits on the same surface as code. */
 .code.prompt pre {
   background: var(--code);
 }
-/* Inline code keeps the punctuation after it on its line. */
 .nb {
   white-space: nowrap;
 }
 @media (max-width: 860px) {
-  /* align-self: start (from the desktop rail) let the open menu start at the top of the screen, under the header. */
   .doc > nav {
     margin-left: 0;
     align-self: stretch;

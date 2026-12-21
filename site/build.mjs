@@ -30,9 +30,12 @@ function slugger() {
       .toLowerCase()
       .replace(/[^\p{L}\p{N}_\- ]/gu, "")
       .replaceAll(" ", "-");
-    const n = seen.get(slug) ?? 0;
+    let n = seen.get(slug) ?? 0;
+    while (seen.has(n ? `${slug}-${n}` : slug)) n++;
+    const id = n ? `${slug}-${n}` : slug;
     seen.set(slug, n + 1);
-    return n ? `${slug}-${n}` : slug;
+    seen.set(id, 1);
+    return id;
   };
 }
 
@@ -136,6 +139,7 @@ function render(file, source) {
 }
 
 function checkLinks(pages) {
+  const linked = new Set();
   const anchors = new Map(pages.map((p) => [p.out, new Set(p.headings.map((h) => h.id))]));
   for (const page of pages)
     for (const href of page.links) {
@@ -144,7 +148,10 @@ function checkLinks(pages) {
       const target = path ? posix.normalize(posix.join(posix.dirname(page.out), path)) : page.out;
       if (!anchors.has(target)) problems.push(`${page.file}: no page ${target}`);
       else if (hash && !anchors.get(target).has(hash)) problems.push(`${page.file}: no heading ${target}#${hash}`);
+      else linked.add(target);
     }
+  for (const page of pages)
+    if (UNLISTED.includes(page.file) && !linked.has(page.out)) problems.push(`${page.file} is unlisted and no page links to it`);
 }
 
 const twin = (path) => path.replace(/\.html(?=#|$)/, ".md");
@@ -194,9 +201,7 @@ const BRANDS = JSON.parse(
 const mark = (name) =>
   `<svg class="agent-mark" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="${BRANDS[name].d}" fill="${BRANDS[name].c}"/></svg>`;
 const AGENT = new RegExp(`<code>(${Object.keys(BRANDS).join("|")})</code>`, "g");
-// Only pages where these words name agents; elsewhere `cursor` is a pagination field and `gemini` a model provider.
 const AGENT_PAGES = new Set(["index.html", "agents.html", "cli.html", "mcp.html"]);
-// A comma or full stop after inline code stays on the code's line, outside code blocks.
 const glued = (html) =>
   html
     .split(/(<pre[\s\S]*?<\/pre>)/)
@@ -229,7 +234,6 @@ if (problems.length) {
 rmSync(OUT, { recursive: true, force: true });
 const version = readFileSync(join(REPO, "src/selfgraph/__init__.py"), "utf8").match(/__version__ = "(.+?)"/)[1];
 const groups = NAV.map((g) => ({ title: g.title, pages: g.pages.map((f) => pages.find((p) => p.file === f)) }));
-// The docs open on the Overview: the setup prompt under its lead, every page by section at the end.
 const front = pages.find((p) => p.file === "index.md");
 front.html = front.html.replace("</p>", `</p>${startBlock({ code: codeBlock })}`) + directory(groups, escape);
 pages.forEach((page, i) => {
@@ -240,7 +244,7 @@ pages.forEach((page, i) => {
   write(page.out, docPage(context));
   write(twin(page.out), markdown(page.file, readFileSync(join(DOCS, page.file), "utf8")));
 });
-write("404.html", lostPage({ groups }));
+write("404.html", lostPage({ groups, escape }));
 for (const image of images) cpSync(join(DOCS, image), join(OUT, image));
 write("search.json", JSON.stringify(pages.flatMap((p) => p.sections.map((s) => ({ ...s, title: p.title })))));
 write("llms.txt", llms());

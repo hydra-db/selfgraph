@@ -3,7 +3,6 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const root = document.body.dataset.root;
 
 async function copy(button, text) {
-  // An icon button keeps its icon: the copy path turns into a check, and the tooltip says what happened.
   const path = $("svg path", button);
   const was = path ? [path.getAttribute("d"), button.title] : button.textContent;
   let done = false;
@@ -28,7 +27,6 @@ async function copy(button, text) {
 }
 for (const button of $$(".copy")) button.onclick = () => copy(button, () => $("pre", button.parentElement).innerText);
 for (const el of $$("[data-url]")) el.textContent = new URL(root + el.dataset.url, location.href).href;
-for (const button of $$("[data-copy]")) button.onclick = () => copy(button, () => $(button.dataset.copy).innerText);
 for (const button of $$("[data-markdown]"))
   button.onclick = () => copy(button, async () => (await fetch(button.dataset.markdown)).text());
 
@@ -59,7 +57,6 @@ for (const button of $$(".langs button"))
 
 const menu = $(".menu");
 if (menu) {
-  // Open, the button is the way out, so it shows a close mark and says so.
   const glyph = $("path", menu);
   const shut = glyph.getAttribute("d");
   const toggle = (open) => {
@@ -97,7 +94,6 @@ if (outline.length) {
   mark();
 }
 
-// The narrow-screen section list: it marks the section being read, closes when one is picked and hands focus to that heading.
 const contents = $("details.contents");
 if (contents) {
   const links = $$("a", contents);
@@ -113,12 +109,10 @@ if (contents) {
   const track = () => {
     const line = (header?.offsetHeight || 72) + 60;
     let at = heads.findLastIndex((h) => h && h.getBoundingClientRect().top < line);
-    // At the end of the page the last sections cannot reach the line; trust the one just picked.
     const end = innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
     const picked = heads.findIndex((h) => h && "#" + h.id === decodeURIComponent(location.hash));
     if (end && picked > at) at = picked;
     links.forEach((a, i) => (i === at ? a.setAttribute("aria-current", "location") : a.removeAttribute("aria-current")));
-    // Once the list is pinned, its label also says where you are.
     const pinned = contents.getBoundingClientRect().top <= (header?.offsetHeight || 72) + 1 && at >= 0;
     now.textContent = pinned ? links[at].textContent.trim() : "";
   };

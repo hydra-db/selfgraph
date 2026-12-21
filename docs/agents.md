@@ -86,7 +86,7 @@ Index the project once, then ask what a change can break before you make it.
 
 ```bash
 uv tool install "selfgraph[mcp,code]"
-selfgraph code index
+selfgraph code index .
 selfgraph code hook install --commits   # index again on each commit
 ```
 

@@ -34,10 +34,10 @@ const brand = (root) =>
   `<a class="brand" href="${root}index.html"><img src="${root}assets/logo.png" alt="" width="27" height="26">SelfGraph</a>`;
 const searchButton = `<button class="find" type="button" data-search>${icon(SEARCH, 17)}<span>Search the docs</span><kbd>/</kbd></button>`;
 
-function nav(groups, page, root) {
+function nav(groups, page, root, escape) {
   const item = (p) =>
-    `<li><a href="${root}${p.out}"${p === page ? ' aria-current="page"' : ""}>${p.file === "index.md" ? "Overview" : p.title}</a></li>`;
-  return groups.map((g) => `<section><h2>${g.title}</h2><ul>${g.pages.map(item).join("")}</ul></section>`).join("");
+    `<li><a href="${root}${p.out}"${p === page ? ' aria-current="page"' : ""}>${p.file === "index.md" ? "Overview" : escape(p.title)}</a></li>`;
+  return groups.map((g) => `<section><h2>${escape(g.title)}</h2><ul>${g.pages.map(item).join("")}</ul></section>`).join("");
 }
 
 export function docPage({ page, groups, version, previous, next, escape, github }) {
@@ -58,7 +58,7 @@ export function docPage({ page, groups, version, previous, next, escape, github 
     markdown,
     scripts: ["site.js"],
     body: `<header><button class="menu" type="button" aria-expanded="false" aria-controls="ui-nav">${icon(MENU)}<span class="sr">Menu</span></button>${brand(root)}<span class="version">${version}</span>${searchButton}<nav class="links" aria-label="Project"><a href="${root}llms.txt">llms.txt</a><a href="${REPOSITORY}">GitHub</a></nav></header>
-<nav id="ui-nav" aria-label="Docs">${nav(groups, page, root)}</nav>
+<nav id="ui-nav" aria-label="Docs">${nav(groups, page, root, escape)}</nav>
 <main id="ui-content"><article><p class="where">${group?.title ?? "More"}</p>${page.html.replace("</h1>", `</h1><p class="tools"><button type="button" data-markdown="${markdown}">Copy for agent</button><a href="${markdown}">Markdown</a><a href="${github}docs/${page.file}">Source</a></p>${contents}`)}</article>
 <nav class="steps" aria-label="Next and previous page">${step(previous, "Previous", BACK)}${step(next, "Next", ARROW)}</nav></main>
 <aside aria-label="On this page">${outline.length > 1 ? `<h2>On this page</h2>${list}` : ""}</aside>`,
@@ -78,12 +78,12 @@ export function directory(groups, escape) {
   };
   const section = (g) => {
     const pages = g.pages.filter((p) => p.file !== "index.md");
-    return `<section><h2>${g.title}</h2>${pages.map(line).join("")}</section>`;
+    return `<section><h2>${escape(g.title)}</h2>${pages.map(line).join("")}</section>`;
   };
   return `<div class="directory">${groups.map(section).join("")}</div>`;
 }
 
-export function lostPage({ groups }) {
+export function lostPage({ groups, escape }) {
   return shell({
     title: "Page not found · SelfGraph",
     description: "This page does not exist.",
@@ -93,7 +93,7 @@ export function lostPage({ groups }) {
     body: `<header>${brand("/")}${searchButton}</header>
 <main id="ui-content"><h1>No page here</h1><p>It may have moved. Search for it, or start from one of these.</p><ul>${groups
       .map((g) => g.pages[0])
-      .map((p) => `<li><a href="/${p.out}">${p.file === "index.md" ? "Overview" : p.title}</a></li>`)
+      .map((p) => `<li><a href="/${p.out}">${p.file === "index.md" ? "Overview" : escape(p.title)}</a></li>`)
       .join("")}</ul></main>`,
   });
 }

@@ -503,6 +503,8 @@ before.
 
 ## A custom backend
 
+To add a store to SelfGraph itself, see [Adding a store](contributing/adding-a-store.md).
+
 Implement every `GraphStore` method and pass your store to `SelfGraph`:
 `initialize`, `transaction`, `run_cypher`, `get_node`, `node_exists`, `lock_node`,
 `upsert_node`, `upsert_nodes`, `remove_node_label`, `match_nodes`,

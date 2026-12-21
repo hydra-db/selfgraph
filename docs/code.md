@@ -743,6 +743,8 @@ graph, which a conformance test checks on `tests/fixtures/code`.
 | Solidity | `tree-sitter-solidity` | `tree-sitter-solidity` | 1.2.13 |
 | Julia | `tree-sitter-julia` | `tree-sitter-julia` | 0.23.1 |
 
+To add a language, see [Adding a code index language](contributing/adding-a-language.md).
+
 `tree-sitter-php` publishes wheels only, with no source distribution, so
 `selfgraph[code]` installs only where a wheel exists for the platform.
 
