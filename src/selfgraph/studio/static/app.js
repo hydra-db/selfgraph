@@ -136,7 +136,7 @@ const V = $("#view"),
   when = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " · " + clock(t),
   link = (id) => A(ent(id).name, url("entity", id)),
   src = (id) => S.versions.find((s) => s.id === id || s.source_id === id),
-  ev = (id) => S.evidence[id] || [],
+  ev = (id) => (S.asOf ? (S.evidence[id] || []).filter((e) => !writtenLater().has(e.source_version)) : S.evidence[id] || []),
   affected = (id) => S.current.filter((r) => [r.from_entity, r.to_entity].includes(id)),
   conf = (id) => !S.asOf && S.cases.find((c) => c.rels.some((r) => r.id === id)),
   other = (c, r) => (c.side === "from" ? r.to_entity : r.from_entity),
@@ -284,6 +284,17 @@ function readSource(v, quote = "") {
     A("Facts from this source", url("source", v.id), "go"),
   );
   body.querySelector("mark")?.scrollIntoView({ block: "center" });
+}
+let laterKey = "",
+  later = new Set();
+/** The source versions written after the day on show, so a past view keeps their text and evidence out. */
+function writtenLater() {
+  const key = S.asOf + "|" + S.loadedAt;
+  if (key !== laterKey) {
+    laterKey = key;
+    later = new Set(S.versions.filter((v) => !heldAt(v, S.asOf)).map((v) => v.id));
+  }
+  return later;
 }
 function evidence(id) {
   return ev(id).length
@@ -457,6 +468,12 @@ function replacedBy(r) {
 function source(id) {
   const v = src(id);
   if (!v) return V.append(title("Source unavailable"));
+  if (writtenLater().has(v.id))
+    return V.append(
+      title("Not written yet"),
+      p("This source was written after " + day(S.asOf) + "."),
+      B("Back to today", () => travel(null), "primary"),
+    );
   let rs = S.current.filter((x) => ev(x.id).some((e) => e.source_version === v.id));
   V.append(
     sub(v.source_id.startsWith("note:") ? "Note · " : "Source · ", when(v.created_at)),
@@ -861,13 +878,13 @@ async function render() {
     document.body.dataset.scope = S.scope;
     workspace(page, raw);
     const reviewing = ["review", "resolve", "noise", "merges", "health"].includes(page);
-    if (S.asOf && reviewing) {
+    if (S.asOf && (reviewing || S.scope === "code")) {
       if (page === "review") paintReview();
-      else if (page !== "resolve" || !mapId) paintAll();
-      else presentGraph(fullData(), mapId);
+      else if (page === "resolve" && mapId) presentGraph(fullData(), mapId);
+      else if (S.scope !== "code") paintAll();
       return V.append(
-        title("Review needs today"),
-        p("You are reading " + day(S.asOf) + "."),
+        title(S.scope === "code" ? "Code needs today" : "Review needs today"),
+        p(S.scope === "code" ? "The code index keeps only today's code. " : "", "You are reading " + day(S.asOf) + "."),
         B("Back to today", () => travel(null), "primary"),
       );
     }

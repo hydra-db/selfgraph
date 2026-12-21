@@ -2942,6 +2942,10 @@ header {
   color: var(--leaf);
 }
 /* Note dialog: the id as a line, the shortcut on the button. */
+.replaces {
+  max-height: 240px;
+  overflow: auto;
+}
 .note-id {
   display: flex;
   align-items: baseline;

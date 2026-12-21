@@ -107,7 +107,7 @@ function commits() {
     if (m.reverted_at)
       commit(m.reverted_at, ["restored:" + m.id], "source", ["Restored ", name, " from ", link(m.survivor_id)]);
   }
-  return made.filter((c) => c.at).sort((a, b) => b.at.localeCompare(a.at));
+  return made.filter((c) => c.at && heldAt({ event_time: c.at }, S.asOf)).sort((a, b) => b.at.localeCompare(a.at));
 }
 
 /** The oldest write that stated any of these facts, as its place in the log, which is where their branch forks. */
@@ -279,7 +279,7 @@ function writes(key) {
     return V.append(title("Changes"), p("Nothing has been written yet."));
   }
   const at = logRowsOf(list);
-  const heads = S.cases
+  const heads = (S.asOf ? [] : S.cases)
     .slice(0, MAX_HEADS)
     .map((c) => ({ ...c, fork: forkOf(c.rels, at) }))
     .sort((a, b) => b.fork - a.fork);

@@ -232,6 +232,12 @@ function entity(id) {
     );
 }
 
+/** The current facts a source backs, which saving a note under its id retires unless the note states them again. */
+function replaced(sourceId) {
+  const versions = new Set(S.versions.filter((v) => v.source_id === sourceId).map((v) => v.id));
+  return S.current.filter((r) => ev(r.id).some((e) => versions.has(e.source_version)));
+}
+
 function addNote() {
   if (!writable()) return;
   const text = h("textarea", {
@@ -246,6 +252,18 @@ function addNote() {
   const save = async () => {
     if (!writable()) return void (problem.textContent = "Go back to today to save a note.");
     if (!text.value.trim() || !source.value.trim()) return text.focus();
+    const backed = replaced(source.value.trim());
+    if (backed.length && armed !== source.value.trim()) {
+      armed = source.value.trim();
+      idLine.hidden = true;
+      idField.hidden = false;
+      warning.replaceChildren(
+        p("Saving under ", code(armed), " replaces that source. These facts are retired unless the note states them again:"),
+        ...backed.map((r) => div("row", div("triple", ...triple(r)))),
+      );
+      button.replaceChildren("Replace and save");
+      return;
+    }
     button.disabled = true;
     button.textContent = "Saving…";
     try {
@@ -265,7 +283,9 @@ function addNote() {
       problem.textContent = e.message;
     }
   };
+  let armed = "";
   const button = B("Save note", save, "primary");
+  const warning = div("replaces");
   const problem = sub("");
   problem.setAttribute("role", "alert");
   // The source id is a detail most notes never need: shown as one line, opened only to reuse an id.
@@ -280,6 +300,11 @@ function addNote() {
       source.select();
     }, "text"),
   );
+  source.addEventListener("input", () => {
+    armed = "";
+    warning.replaceChildren();
+    button.replaceChildren("Save note", h("kbd", {}, "⌘↵"));
+  });
   text.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
   });
@@ -289,6 +314,7 @@ function addNote() {
     text,
     idLine,
     idField,
+    warning,
     problem,
     div("actions", button),
   );
