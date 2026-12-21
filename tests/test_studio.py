@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import shlex
 
 import pytest
@@ -33,7 +34,8 @@ def store(tmp_path):
 def client(store, **settings):
     """Open a Studio test client. @param store (str): path. @param settings (Any): settings. @return (TestClient)."""
     asyncio.run(srv.configure(GraphSettings(store="sqlite", uri=store, tools="all", **settings)))
-    return TestClient(studio.build_app("secret", 4747), base_url=BASE)
+    headers = {"origin": BASE, "content-type": "application/json"}
+    return TestClient(studio.build_app("secret", 4747), base_url=BASE, headers=headers)
 
 
 def test_studio_serves_the_app_and_api_only_with_the_token(store):
@@ -59,6 +61,50 @@ def test_studio_refuses_another_host_or_origin(store, header):
         assert http.post("/api/meta", headers=header).status_code == 403
 
 
+@pytest.mark.parametrize(
+    ("header", "status"),
+    [
+        ({"origin": "http://127.0.0.1:9999"}, 403),
+        ({"origin": "http://localhost:4747"}, 403),
+        ({"origin": "null"}, 403),
+        ({"content-type": "text/plain"}, 415),
+        ({"content-type": "application/x-www-form-urlencoded"}, 415),
+    ],
+)
+def test_studio_api_refuses_a_call_another_local_page_could_send(store, header, status):
+    call = json.dumps({"name": "delete_entity", "args": {"id": "person:ann"}})
+    with client(store) as http:
+        http.get("/?token=secret")
+        assert http.post("/api/tool", content=call, headers=header).status_code == status
+        assert "person:ann" in {e["id"] for e in http.post("/api/records").json()["entities"]}
+
+
+def test_studio_api_refuses_a_call_with_no_origin(store):
+    with client(store) as http:
+        http.get("/?token=secret")
+        del http.headers["origin"]
+        assert http.post("/api/meta").status_code == 403
+
+
+def test_studio_api_works_when_opened_as_localhost(store):
+    with client(store) as http:
+        http.base_url = "http://localhost:4747"
+        http.headers["origin"] = "http://localhost:4747"
+        http.get("/?token=secret")
+        assert http.post("/api/meta").status_code == 200
+
+
+def test_studio_serves_only_the_tools_its_pages_call(store):
+    with client(store) as http:
+        http.get("/?token=secret")
+        refused = http.post("/api/tool", json={"name": "run_cypher", "args": {"query": "RETURN 1"}})
+        assert (refused.status_code, "run_cypher" in refused.json()["error"]) == (403, True)
+    pages = "".join(path.read_text(encoding="utf-8") for path in studio.STATIC.glob("*.js"))
+    called = set(re.findall(r'(?:\b(?:call|write)\(|"/api/tool", \{\s*name: )"([a-z_]+)"', pages))
+    listed = set(re.findall(r'\ball\("(list_[a-z_]+)"', pages))
+    assert called | listed == studio._TOOLS
+
+
 def test_studio_records_rejoin_overlapping_passages_and_link_evidence(store):
     with client(store) as http:
         http.get("/?token=secret")
@@ -70,12 +116,12 @@ def test_studio_records_rejoin_overlapping_passages_and_link_evidence(store):
 
 
 def test_studio_read_only_refuses_writes(store):
-    call = {"name": "create_entity", "args": {"name": "Bo", "type": "Person"}}
+    call = {"name": "delete_entity", "args": {"id": "person:ann"}}
     with client(store, read_only=True) as http:
         http.get("/?token=secret")
         assert http.post("/api/meta").json()["read_only"] is True
         assert "error" in http.post("/api/tool", json=call).json()
-        assert len(http.post("/api/tool", json={"name": "list_entities"}).json()["items"]) == 2
+        assert len(http.post("/api/records").json()["entities"]) == 2
 
 
 def test_studio_names_the_agents_on_this_graph(store, tmp_path, monkeypatch):
