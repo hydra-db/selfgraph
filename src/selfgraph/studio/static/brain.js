@@ -859,7 +859,7 @@ function brainTokens(text, language) {
   const L = BRAIN_LANGS.get(language) || BRAIN_LANGS.get("javascript");
   const parts = [];
   if (L.triple) parts.push(`(?<s>[rbfuRBFU]{0,2}(?:"""[\\s\\S]*?(?:"""|$(?![\\s\\S]))|'''[\\s\\S]*?(?:'''|$(?![\\s\\S]))))`);
-  const line = L.line && L.line.replace(/[/]/g, "\\/");
+  const line = L.line && L.line.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   const comments = [L.block && "\\/\\*[\\s\\S]*?(?:\\*\\/|$(?![\\s\\S]))", line && `${line}.*`, L.hash && "#.*", L.preproc && "^[ \\t]*#\\w+"].filter(Boolean);
   parts.push(`(?<c>${comments.join("|")})`);
   const quotes = [...L.quotes].map((q) => (q === "`" ? "`(?:[^`\\\\]|\\\\[\\s\\S])*`?" : `${q}(?:[^${q}\\\\\\n]|\\\\.)*${q}?`));
