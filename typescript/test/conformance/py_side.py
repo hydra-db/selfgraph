@@ -7203,7 +7203,7 @@ CLI_USAGE_ARGV = [
 def cli_usage_errors() -> list:
     """Run each bad command line through the CLI, so both SDKs compare the exit code and the error lines.
 
-    @return (list): [argv, exit code, stderr without the docs links or the Python-only studio command] per line.
+    @return (list): [argv, exit code, stderr without the docs links] per command line.
     """
     results = []
     for argv in CLI_USAGE_ARGV:
@@ -7211,7 +7211,7 @@ def cli_usage_errors() -> list:
         with patch.object(sys, "stderr", err):
             code = cli_main(argv)
         err.flush()
-        lines = err.buffer.getvalue().decode().replace(" studio,", "").splitlines()
+        lines = err.buffer.getvalue().decode().splitlines()
         results.append([argv, code, [line for line in lines if not line.startswith(("docs: ", "agent guide: "))]])
     return results
 
