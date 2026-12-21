@@ -16,7 +16,7 @@ from typing import Any
 from .. import _ops
 from .._install import _absolute_uri, agent_entries
 from .._serde import L_CHUNK, L_EVIDENCE, L_SOURCE_VERSION, decode_source_version
-from ..errors import ValidationError
+from ..errors import ValidationError, mask_uri
 from ..mcp import server as mcp_server
 from ..runtime import GraphSettings, _switch, check_settings, settings_from_env, to_jsonable
 
@@ -160,7 +160,7 @@ def _agents(settings: GraphSettings, project: Path) -> dict[str, Any]:
     """
     named = {"store": settings.store, "uri": settings.uri, "database": settings.database}
     given = _absolute_uri({k: v for k, v in named.items() if v}, project)
-    if "@" in given.get("uri", ""):
+    if "uri" in given and mask_uri(given["uri"]) != given["uri"]:
         del given["uri"]
     if settings.namespace != "default":
         given["namespace"] = settings.namespace

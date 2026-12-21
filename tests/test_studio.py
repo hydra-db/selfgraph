@@ -164,6 +164,9 @@ def test_studio_loads_when_an_agent_config_is_malformed(store, tmp_path, monkeyp
 def test_studio_install_command_leaves_out_a_credential(tmp_path):
     settings = GraphSettings(store="neo4j", uri="bolt://neo4j:hunter2@localhost:7687")
     assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j install"
+    path = tmp_path / "team@work.sqlite"
+    install = studio._agents(GraphSettings(store="sqlite", uri=str(path)), tmp_path)["install"]
+    assert install == shlex.join(["selfgraph", "--store", "sqlite", "--uri", str(path), "install"])
 
 
 def test_studio_answers_an_empty_result_with_an_object(store):
