@@ -70,6 +70,26 @@ const NOT_READY = {
 const UNREACHABLE = { ...NOT_READY, reachable: false, error: "connection refused", counts: {}, lint: [] };
 const PAGE = { items: [ANN, KNOWS], next_cursor: "c1" };
 const PREF = { id: "preference:1", subject_entity: "person:ann", key: "editor", value_entity: "tool:x" };
+const SOURCE = {
+  id: "source:s1",
+  source_id: "s1",
+  source_version: "sv:1",
+  created_at: "T2",
+  retired_at: null,
+  entities: 2,
+  relations: 1,
+  preferences: 0,
+  decisions: 0,
+  versions: [],
+};
+const DROPPED = {
+  namespace: "default",
+  dry_run: false,
+  entities: 2,
+  relations: 1,
+  sources: 1,
+  source_versions: 1,
+};
 const DELETED = { deleted_entities: 1, deleted_relation_versions: 0, warnings: [] };
 
 describe("CLI text output", () => {
@@ -106,6 +126,10 @@ describe("CLI text output", () => {
     [PREF, { quiet: true }, "preference:1"],
     [{ items: [PREF], next_cursor: null }, { quiet: true }, "preference:1"],
     [DELETED, { quiet: true }, ""],
+    [SOURCE, {}, null],
+    [SOURCE, { quiet: true }, "source:s1"],
+    [DROPPED, {}, null],
+    [DROPPED, { quiet: true }, ""],
   ])("summarizes %j like the Python CLI", (data, options, expected) => {
     expect(summary(data, options)).toBe(expected);
   });
@@ -159,6 +183,23 @@ describe("CLI text output", () => {
     const colored = cli(["entity", "get", "nope", "--color", "always"]);
     expect(colored.code).toBe(2);
     expect(colored.err.startsWith("\x1b[1;31merror[invalid_argument]\x1b[0m: entity id must be")).toBe(true);
+  });
+
+  it("prints JSON in text mode for a source and a dropped namespace", () => {
+    const store = ["--store", "sqlite", "--uri", join(tempDir("sg-cli-output-"), "g.sqlite")];
+    const cli = (args: string[]) => runCli([...store, ...args]);
+    const insert = () => expect(cli(["upsert", "text", "Ada works at Acme.", "--source-id", "s1"]).code).toBe(0);
+    insert();
+    for (const args of [
+      ["source", "get", "s1"],
+      ["drop-namespace", "--dry-run"],
+      ["drop-namespace", "--yes"],
+    ]) {
+      const json = cli(["--output", "json", ...args]);
+      if (args[1] === "--yes") insert();
+      const text = cli(["--output", "text", ...args]);
+      expect([json.code, text.code, text.out]).toEqual([0, 0, json.out]);
+    }
   });
 
   it.each([
