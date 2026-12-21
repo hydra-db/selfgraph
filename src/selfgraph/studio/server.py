@@ -249,9 +249,10 @@ def build_app(token: str, port: int) -> Any:
 
     async def tool(request: Request) -> Response:
         body = await request.json()
-        if body["name"] not in _TOOLS:
-            return JSONResponse({"error": f"Studio does not serve the tool {body['name']}"}, 403)
-        result = await tools.call_tool(body["name"], body.get("args") or {})
+        name = body.get("name") if isinstance(body, dict) else None
+        if name not in _TOOLS:
+            return JSONResponse({"error": f"Studio does not serve the tool {name}"}, 403)
+        result = await tools.call_tool(name, body.get("args") or {})
         structured = getattr(result, "structured_content", None)
         if structured is None:
             structured = getattr(result, "structuredContent", None)

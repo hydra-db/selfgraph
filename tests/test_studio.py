@@ -99,6 +99,7 @@ def test_studio_serves_only_the_tools_its_pages_call(store):
         http.get("/?token=secret")
         refused = http.post("/api/tool", json={"name": "run_cypher", "args": {"query": "RETURN 1"}})
         assert (refused.status_code, "run_cypher" in refused.json()["error"]) == (403, True)
+        assert [http.post("/api/tool", json=body).status_code for body in ({}, [], {"name": 5})] == [403, 403, 403]
     pages = "".join(path.read_text(encoding="utf-8") for path in studio.STATIC.glob("*.js"))
     called = set(re.findall(r'(?:\b(?:call|write)\(|"/api/tool", \{\s*name: )"([a-z_]+)"', pages))
     listed = set(re.findall(r'\ball\("(list_[a-z_]+)"', pages))
