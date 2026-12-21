@@ -5,6 +5,7 @@ import { ValidationError } from "../src/errors.js";
 import { colorOn, outputMode, summary } from "../src/output.js";
 import { cliError, runCli, tempDir } from "./helpers.js";
 
+const sqlite = process.getBuiltinModule?.("node:sqlite");
 const ANN = { id: "person:ann", type: "Person", name: "Ann", created_at: "T2", updated_at: "T2" };
 const BOB = { ...ANN, id: "person:bob", name: "Bob", created_at: "T1" };
 const CY = { ...ANN, id: "person:cy", name: "Cy", created_at: "T1", updated_at: "T1" };
@@ -185,7 +186,7 @@ describe("CLI text output", () => {
     expect(colored.err.startsWith("\x1b[1;31merror[invalid_argument]\x1b[0m: entity id must be")).toBe(true);
   });
 
-  it("prints JSON in text mode for a source and a dropped namespace", () => {
+  it.skipIf(sqlite === undefined)("prints JSON in text mode for a source and a dropped namespace", () => {
     const store = ["--store", "sqlite", "--uri", join(tempDir("sg-cli-output-"), "g.sqlite")];
     const cli = (args: string[]) => runCli([...store, ...args]);
     const insert = () => expect(cli(["upsert", "text", "Ada works at Acme.", "--source-id", "s1"]).code).toBe(0);
