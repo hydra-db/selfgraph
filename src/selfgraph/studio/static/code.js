@@ -169,9 +169,9 @@ function codeHome(folder = "") {
 
 /** What reaches this code, for a file from any of its declarations and leaving out the file itself. */
 async function impactOf(e) {
-  if (!isFile(e)) return call("code_impact", { entity_id: e.id });
-  const found = await call("code_impact", { changes: { [e.name]: [[1, Math.max(1, e.properties.lines)]] } });
-  return { ...found, reached: found.reached.filter((x) => x.entity.properties.path !== e.name) };
+  const asked = isFile(e) ? { changes: { [e.name]: [[1, Math.max(1, e.properties.lines)]] } } : { entity_id: e.id };
+  const { reached = [], truncated } = await call("code_impact", asked);
+  return { truncated, reached: isFile(e) ? reached.filter((x) => x.entity.properties.path !== e.name) : reached };
 }
 
 function impactBrief(e, reached, truncated) {
@@ -236,7 +236,7 @@ function dedent(text) {
 async function proof(facts) {
   return Promise.all(
     facts.map(async (r) => {
-      const { items } = await call("relation_evidence", { id: r.id, limit: 20 });
+      const { items = [] } = await call("relation_evidence", { id: r.id, limit: 20 });
       const quotes = [...new Set(items.filter((x) => x.quote?.trim()).map((x) => dedent(x.quote)))];
       const path = ent(r.from_entity).properties?.path || ent(r.from_entity).name;
       return { r, quotes, at: (r.properties?.lines || []).map((line) => `${path}:${line}`) };

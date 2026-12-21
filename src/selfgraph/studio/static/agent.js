@@ -121,15 +121,21 @@ function handTo(text) {
   const button = B([glyph(), label], copy, "hand");
   const wrap = h("span", { class: "hand-wrap" }, button);
   let card = null;
-  let shown = null;
+  let built = null;
+  const build = () =>
+    (built ??= Promise.resolve()
+      .then(text)
+      .catch((e) => {
+        built = null;
+        throw e;
+      }));
   async function peek() {
     if (!card) {
       card = div("hand-card", div("hand-text", "…"), sub(to ? `Copies this prompt. Paste it in ${to}.` : "Copies this prompt for your agent."));
       wrap.append(card);
-      shown = await Promise.resolve(text()).catch((e) => "Could not build the prompt: " + e.message);
-      card.querySelector(".hand-text").textContent = shown;
     }
     card.classList.add("open");
+    card.querySelector(".hand-text").textContent = await build().catch((e) => "Could not build the prompt: " + e.message);
   }
   const hide = () => card?.classList.remove("open");
   let wait = 0;
@@ -139,7 +145,7 @@ function handTo(text) {
   button.addEventListener("blur", hide);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(shown ?? (await text()));
+      await navigator.clipboard.writeText(await build());
       button.replaceChildren(icon("check", 15), to ? "Copied. Paste in " + to : "Copied");
       button.classList.add("done");
     } catch (e) {

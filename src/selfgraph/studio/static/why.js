@@ -53,8 +53,10 @@ function decisionRow(d) {
   return el;
 }
 
+const decidedBy = (time) => S.decisions.filter((d) => heldAt({ event_time: decidedAt(d) }, time));
+
 function latestDecisions() {
-  const held = S.decisions.filter((d) => heldAt({ event_time: decidedAt(d) }, S.asOf));
+  const held = decidedBy(S.asOf);
   if (!held.length) return null;
   return div(
     "tasks",
@@ -64,9 +66,11 @@ function latestDecisions() {
 }
 
 function decisions() {
+  const held = decidedBy(S.asOf);
+  const none = S.decisions.length ? "None was made by this day." : "Your agent has saved none yet.";
   V.append(
-    title(plural(S.decisions.length, "decision")),
-    S.decisions.length ? div("tasks", ...S.decisions.map(decisionRow)) : p("Your agent has saved none yet."),
+    title(plural(held.length, "decision")),
+    held.length ? div("tasks", ...held.map(decisionRow)) : p(none),
   );
 }
 
@@ -80,6 +84,8 @@ async function decisionBrief(d) {
 function decisionView(id) {
   const d = S.decisions.find((x) => x.id === id);
   if (!d) return V.append(title("Decision not found"), A("All decisions", "#/decisions"));
+  if (!decidedBy(S.asOf).includes(d))
+    return V.append(title("Not decided yet"), p("This decision was made after the day you are reading."), A("All decisions", "#/decisions"));
   const step = (s) => {
     const r = S.rels.find((x) => x.id === s.relation_id) || S.code.find((x) => x.id === s.relation_id);
     return div("step-fact", r ? triple(r) : code(s.relation_id), !r?.is_current && sub("No longer true"));

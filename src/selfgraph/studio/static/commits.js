@@ -602,6 +602,7 @@ function showMoment(list, i) {
       line.words.textContent = kind === "merge" ? "" : (kind === "add" ? "+ " : "") + clip(said, 20);
       if (kind) [line.from, line.to].forEach((id) => lit.add(id + "|" + kind));
     }
+    spreadWords(view.lines.filter((line) => speak && kindOf.get(line)).map((line) => line.words));
     for (const { el, id } of view.dots) {
       const fresh = nowShown.nodes.has(id) && !beforeShown.nodes.has(id);
       const gone = !nowShown.nodes.has(id) && beforeShown.nodes.has(id);
@@ -624,6 +625,23 @@ function showMoment(list, i) {
     picture.classList.remove("still");
     mark();
   });
+}
+
+/** Moves labels that would cover each other apart, by dy so a redraw of their x and y keeps the gap. */
+function spreadWords(labels) {
+  const [step, room] = [15, 4];
+  const placed = [];
+  for (const el of labels) {
+    const wide = el.getComputedTextLength();
+    if (!wide) continue;
+    const [x, y] = ["x", "y"].map((k) => Number(el.getAttribute(k)));
+    const left = el.getAttribute("text-anchor") === "middle" ? x - wide / 2 : x;
+    const free = (dy) =>
+      placed.every((p) => left > p.right + room || left + wide < p.left - room || Math.abs(y + dy - p.y) >= step);
+    const dy = [0, -1, 1, -2, 2, -3, 3].map((n) => n * step).find(free) ?? 0;
+    el.setAttribute("dy", dy);
+    placed.push({ left, right: left + wide, y: y + dy });
+  }
 }
 
 /** Fits the picture above the log on the page rail, never larger than life. */

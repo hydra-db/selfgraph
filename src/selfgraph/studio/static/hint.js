@@ -37,6 +37,7 @@
   const show = (el) => {
     const text = el.dataset.hint;
     if (!text || !el.isConnected) return;
+    (el.closest("dialog[open]") || document.body).append(box);
     box.textContent = text;
     box.hidden = false;
     const r = el.getBoundingClientRect();

@@ -230,6 +230,7 @@ function resolve(c) {
   const preview = $("#base");
   const gap = h("span", { class: "gap" }, "?");
   const cards = new Map();
+  const also = div("also");
   function stage(r) {
     chosen = r.id;
     selectPath(r.id);
@@ -238,9 +239,13 @@ function resolve(c) {
     const rest = c.rels.filter((x) => x !== r);
     const retired = rest.filter((x) => begins(x) < begins(r));
     const wrong = rest.filter((x) => begins(x) >= begins(r));
+    const certified = retired.filter((x) => x.certified_by);
+    const beyond = retired.length ? displaced(r, wrong).filter((x) => !c.rels.includes(x)) : [];
+    const until = `Retired. True until ${day(begins(r))}`;
     const fate = (x) => {
       if (x === r) return ["keep", "check", "Stays, certified by " + S.meta.person];
-      if (retired.includes(x)) return ["retire", "clock", `Retired. True until ${day(begins(r))}`];
+      if (certified.includes(x)) return ["retire", "clock", `${until}. Certification by ${x.certified_by} is removed`];
+      if (retired.includes(x)) return ["retire", "clock", until];
       return ["drop", "close", "Deleted. Not older than the one you keep"];
     };
     for (const [x, card] of cards) {
@@ -248,7 +253,12 @@ function resolve(c) {
       card.dataset.fate = kind;
       card.querySelector(".fate").replaceChildren(icon(glyph, 15), text);
     }
-    showFates(new Map(c.rels.map((x) => [x.id, fate(x)[0]])));
+    also.replaceChildren(
+      ...(beyond.length ? [sub("The schema also limits the other end, so this retires:")] : []),
+      ...beyond.map((x) => div("fate", icon("clock", 15), plain(x))),
+    );
+    showFates(new Map([...c.rels.map((x) => [x.id, fate(x)[0]]), ...beyond.map((x) => [x.id, "retire"])]));
+    const held = S.live;
     const commit = () =>
       confirmChange(
         "Apply this change?",
@@ -257,6 +267,7 @@ function resolve(c) {
             const [kind, glyph, text] = fate(x);
             return div("delta " + kind, icon(glyph), div("", h("strong", {}, val(c, x)), sub(text)));
           }),
+          ...beyond.map((x) => div("delta retire", icon("clock"), div("", h("strong", {}, plain(x)), sub(until)))),
           wrong.length > 0 &&
             p("Deleting also removes its evidence and any decision that uses it as a step. This cannot be undone."),
         ],
@@ -264,6 +275,7 @@ function resolve(c) {
         async (write) => {
           await write("certify_relation", { id: r.id, by: S.meta.person });
           for (const x of wrong) await write("delete_relation", { id: x.id });
+          for (const x of certified) await write("uncertify_relation", { id: x.id });
           if (retired.length) await write("insert_facts", restated(c, r));
         },
         async () => {
@@ -272,6 +284,9 @@ function resolve(c) {
             S.live.some((x) => rest.some((y) => x.id === y.id))
           )
             throw Error("Could not verify the resolution");
+          const planned = new Set([...rest, ...beyond].map((x) => x.id));
+          const lost = held.filter((x) => !planned.has(x.id) && !S.live.some((y) => y.id === x.id));
+          if (lost.length) throw Error(`This also retired ${lost.map(plain).join(", ")}`);
           advance(place);
           return `Settled: ${plain(r)}.`;
         },
@@ -280,7 +295,7 @@ function resolve(c) {
     preview.replaceChildren(
       sub(
         "Keep 1",
-        retired.length > 0 && `, retire ${retired.length}`,
+        retired.length > 0 && `, retire ${retired.length + beyond.length}`,
         wrong.length > 0 && h("span", { class: "drop" }, `, delete ${wrong.length}`),
       ),
       B("Apply", commit, "primary"),
@@ -289,6 +304,7 @@ function resolve(c) {
   /** Both values hold: nothing in the graph changes, Studio stops asking about this pair in this browser. */
   function stageBoth() {
     chosen = "both";
+    also.replaceChildren();
     gap.textContent = c.rels.length === 2 ? "both" : "all";
     gap.classList.add("filled");
     for (const [, card] of cards) {
@@ -385,6 +401,7 @@ function resolve(c) {
     };
     options.append(card);
   }
+  V.append(also);
   const picked = c.rels.find((r) => r.id === chosen);
   if (picked) stage(picked);
   else if (chosen === "both" && !c.limited) stageBoth();

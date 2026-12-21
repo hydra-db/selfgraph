@@ -1516,6 +1516,17 @@ form input:focus-visible {
 .fate svg {
   margin-top: 2px;
 }
+.also:not(:empty) {
+  margin-top: 16px;
+}
+.also .fate {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
 [data-fate="keep"] .fate {
   color: var(--leaf);
 }
@@ -2068,12 +2079,12 @@ body:not([data-scope="code"]) #code-tools {
 }
 #map .call.back {
   stroke-dasharray: 4 3;
-  marker-end: url("#tip");
+  marker-end: url("#arrow");
 }
-#map #tip path {
+#map #arrow path {
   fill: #96968f;
 }
-#map #tip-hot path {
+#map #arrow-hot path {
   fill: var(--hot);
 }
 #map text {
@@ -3382,17 +3393,6 @@ a.verdict-link {
 #map .sel image {
   image-rendering: pixelated;
 }
-#map .sel-brackets path {
-  fill: none;
-  stroke: var(--ink);
-  stroke-width: 1.5px;
-  vector-effect: non-scaling-stroke;
-}
-#map .sel-plate rect {
-  fill: var(--ink);
-  stroke: none;
-}
-
 /* The change log: the write on show is marked on the timeline (a ring on its dot) and in ink, not with a fill. */
 .commit[aria-pressed="true"] {
   background: none;

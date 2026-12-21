@@ -115,7 +115,7 @@ const label = (x, y, text, cls = "") => svg("text", { x, y, class: cls }, text);
 
 function arrowHead() {
   const defs = svg("defs");
-  for (const id of ["tip", "tip-hot"]) {
+  for (const id of ["arrow", "arrow-hot"]) {
     const marker = svg("marker", {
       id,
       viewBox: "0 0 8 8",
@@ -157,13 +157,25 @@ function curve(p, q, wide) {
   return `M${start} ${p.y}C${start + bend} ${p.y} ${end - bend} ${q.y} ${end} ${q.y}`;
 }
 
-/** The small squares on a box's sides where its links leave (right) and arrive (left). */
-function ports(wide, into, out) {
+/** The sides of each box its links touch. A link within a column arrives on the right, and one back to the left uses the sides that face each other when `facing`. */
+function docks(arrows, spot, facing = false) {
+  const at = new Map([...spot.keys()].map((id) => [id, new Set()]));
+  for (const a of arrows) {
+    const run = spot.get(a.to).x - spot.get(a.from).x;
+    const back = facing && run <= -1;
+    at.get(a.from).add(back ? "out left" : "out right");
+    at.get(a.to).add(back || Math.abs(run) < 1 ? "in right" : "in left");
+  }
+  return at;
+}
+/** The small squares on a box's sides where its links leave and arrive. */
+function ports(wide, sides) {
   const s = 6;
-  return [
-    ...(into ? [svg("rect", { class: "port in", x: -wide / 2 - s / 2, y: -s / 2, width: s, height: s })] : []),
-    ...(out ? [svg("rect", { class: "port out", x: wide / 2 - s / 2, y: -s / 2, width: s, height: s })] : []),
-  ];
+  return [...sides].sort().map((side) => {
+    const [kind, edge] = side.split(" ");
+    const x = (edge === "left" ? -wide / 2 : wide / 2) - s / 2;
+    return svg("rect", { class: "port " + kind, x, y: -s / 2, width: s, height: s });
+  });
 }
 
 /** How many columns fit in a width while their names stay readable. */
@@ -361,8 +373,7 @@ function drawSized(data, { focus, limit, width, height, box, grip, rank }) {
     words.setAttribute("text-anchor", way.at.side ? "start" : "middle");
     return { ...a, el, words };
   });
-  const into = new Set(arrows.map((a) => a.to));
-  const out = new Set(arrows.map((a) => a.from));
+  const sides = docks(arrows, spot, true);
   const disputed = new Set(focus && rank ? rank : []);
   for (const l of lines) if (disputed.has(l.from === focus ? l.to : l.to === focus ? l.from : "")) l.el.classList.add("disputed");
   const dots = [...spot].map(([id, { x, y }]) => {
@@ -375,7 +386,7 @@ function drawSized(data, { focus, limit, width, height, box, grip, rank }) {
       svg("rect", { x: left, y: -CELL.h / 2, width: CELL.w, height: CELL.h, rx: 4 }),
       label(left + 12, -3, clip(node.label, CELL.chars)),
       label(left + 12, 13, clip(id === focus ? node.type : notes.get(id), CELL.chars + 4), focus ? "where" : "where typed"),
-      ...ports(CELL.w, into.has(id), out.has(id)),
+      ...ports(CELL.w, sides.get(id)),
     );
     if (ink && !focus) {
       el.classList.add("inked");
@@ -416,8 +427,7 @@ function holdMemory(view, shown) {
     el.classList.toggle("gone", id !== view.focus && !(view.focus ? ends : shown.nodes).has(id));
 }
 
-/* The selected box stays a white box like the rest; what marks it sits around it, not in it.
-   Options while we choose (?sel= in the URL): brackets, halo, corners, plate. */
+/* The selected box stays a white box like the rest; what marks it sits around it, not in it. */
 const SEL_INK = "#20201f";
 /** The 8x8 ordered-dither table, the same one the Logs bars use. */
 const SEL_BAYER = [
@@ -430,18 +440,15 @@ const SEL_BAYER = [
   [10, 58, 6, 54, 9, 57, 5, 53],
   [42, 26, 38, 22, 41, 25, 37, 21],
 ];
-const SEL_KINDS = ["brackets", "halo", "corners", "plate"];
-const selKind = () => {
-  const asked = new URLSearchParams(location.search).get("sel");
-  return SEL_KINDS.includes(asked) ? asked : "corners";
-};
+/** How far the selection mark reaches past its box. */
+const SEL_REACH = 6.5;
 
 /** An ordered-dither mark around a w x h box: 2-unit squares on a 3-unit pitch, Bayer-ordered.
-    `halo`: a field all round, densest at the box. Otherwise a bracket at each corner, solid in the corner and
-    thinning to nothing along each arm. `fill` (0-1) prints it in step by step, the way the Logs bars do. */
+    a bracket at each corner, solid in the corner and thinning to nothing along each arm. `fill` (0-1) prints it in step by step, the way the Logs bars do. */
 const selCache = new Map();
-function selDither(w, h, reach, halo, fill = 1) {
-  const key = [w, h, reach, halo, fill].join();
+function selDither(w, h, fill = 1) {
+  const reach = SEL_REACH;
+  const key = [w, h, fill].join();
   if (selCache.has(key)) return selCache.get(key);
   const scale = 3;
   const [W, H] = [w + reach * 2, h + reach * 2];
@@ -461,17 +468,13 @@ function selDither(w, h, reach, halo, fill = 1) {
       const dy = Math.max(reach - cy, cy - (reach + h), 0);
       const out = Math.max(dx, dy);
       if (out < 2.5 || out > reach) continue;
-      let level;
-      if (halo) level = (1 - (out - 2.5) / (reach - 2.5)) ** 1.6;
-      else {
-        // Distance along the edge from the nearest corner; 0 in the corner square itself.
-        const ax = dx ? 0 : Math.min(cx - reach, reach + w - cx);
-        const ay = dy ? 0 : Math.min(cy - reach, reach + h - cy);
-        const arm = ax ? armX : armY;
-        const along = Math.max(ax, ay);
-        if (along > arm) continue;
-        level = 1 - (along / arm) ** 1.4;
-      }
+      // Distance along the edge from the nearest corner; 0 in the corner square itself.
+      const ax = dx ? 0 : Math.min(cx - reach, reach + w - cx);
+      const ay = dy ? 0 : Math.min(cy - reach, reach + h - cy);
+      const arm = ax ? armX : armY;
+      const along = Math.max(ax, ay);
+      if (along > arm) continue;
+      const level = 1 - (along / arm) ** 1.4;
       if (SEL_BAYER[r & 7][q & 7] < level * fill * 64) g.fillRect(x * scale, y * scale, 2 * scale, 2 * scale);
     }
   const href = c.toDataURL();
@@ -481,40 +484,21 @@ function selDither(w, h, reach, halo, fill = 1) {
 
 /** Puts the selection mark on every selected box under `root`. */
 function markSelected(root) {
-  const kind = selKind();
   for (const box of root.querySelectorAll(".box.focus")) {
     if (box.querySelector(":scope > .sel")) continue;
     const rect = box.querySelector(":scope > rect");
     if (!rect) continue;
     const [x, y, w, h] = ["x", "y", "width", "height"].map((a) => Number(rect.getAttribute(a)));
-    const mark = svg("g", { class: "sel sel-" + kind, "aria-hidden": "true" });
-    if (kind === "brackets") {
-      const o = 5,
-        arm = 9;
-      const [l, t, r, b] = [x - o, y - o, x + w + o, y + h + o];
-      mark.append(
-        svg("path", {
-          d: `M${l} ${t + arm}V${t}H${l + arm}M${r - arm} ${t}H${r}V${t + arm}M${r} ${b - arm}V${b}H${r - arm}M${l + arm} ${b}H${l}V${b - arm}`,
-        }),
-      );
-      box.append(mark);
-      continue;
-    }
-    if (kind === "plate") {
-      mark.append(svg("rect", { x: x + 4, y: y + 4, width: w, height: h, rx: 4 }));
-      box.prepend(mark);
-      continue;
-    }
-    const reach = kind === "halo" ? 16 : 6.5;
-    const halo = kind === "halo";
-    const img = svg("image", { href: selDither(w, h, reach, halo), x: x - reach, y: y - reach, width: w + reach * 2, height: h + reach * 2 });
+    const mark = svg("g", { class: "sel", "aria-hidden": "true" });
+    const reach = SEL_REACH;
+    const img = svg("image", { href: selDither(w, h), x: x - reach, y: y - reach, width: w + reach * 2, height: h + reach * 2 });
     mark.append(img);
     box.prepend(mark);
     // Prints in over four steps once the box has arrived.
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
       const steps = [0.25, 0.5, 0.75, 1];
-      img.setAttribute("href", selDither(w, h, reach, halo, 0));
-      steps.forEach((f, i) => setTimeout(() => img.setAttribute("href", selDither(w, h, reach, halo, f)), 140 + i * 55));
+      img.setAttribute("href", selDither(w, h, 0));
+      steps.forEach((f, i) => setTimeout(() => img.setAttribute("href", selDither(w, h, f)), 140 + i * 55));
     }
   }
 }

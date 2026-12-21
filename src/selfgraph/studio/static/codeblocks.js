@@ -203,8 +203,9 @@ function paintBlocks() {
       label(12, 4, clip(e.name, BLOCK.chars)),
       svg("text", { class: "where", x: BLOCK.w - 12, y: 4, "text-anchor": "end" }, e.properties?.line ? ":" + e.properties.line : ""),
     ];
-    if (arrives.has(id) || loopsIn.has(id) || backIn.has(id))
-      parts.push(svg("rect", { class: "port in", x: (backIn.has(id) ? BLOCK.w : 0) - s / 2, y: -s / 2, width: s, height: s }));
+    if (arrives.has(id)) parts.push(svg("rect", { class: "port in", x: -s / 2, y: -s / 2, width: s, height: s }));
+    if (loopsIn.has(id) || backIn.has(id))
+      parts.push(svg("rect", { class: "port in", x: BLOCK.w - s / 2, y: -s / 2, width: s, height: s }));
     if (leaves.has(id)) parts.push(svg("rect", { class: "port out", x: BLOCK.w - s / 2, y: -s / 2, width: s, height: s }));
     if (backOut.has(id)) parts.push(svg("rect", { class: "port out", x: -s / 2, y: -s / 2, width: s, height: s }));
     const el = codeNode(id, "box line-row", ...parts);

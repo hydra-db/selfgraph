@@ -60,6 +60,20 @@ function limitedSides(type) {
   const declared = S.schema?.relations?.find((r) => r.type === type);
   return declared ? ["from", "to"].filter((side) => declared[side]?.max_count === 1) : null;
 }
+/** The facts at both ends of a kept fact that restating it retires under the schema's limits, once `gone` are deleted. */
+function displaced(r, gone) {
+  const limits = S.schema?.relations?.find((x) => x.type === r.type);
+  const found = ["from", "to"].flatMap((side) => {
+    const max = limits?.[side]?.max_count;
+    const end = side + "_entity";
+    if (!max) return [];
+    const rivals = S.live.filter((x) => x !== r && x.type === r.type && x[end] === r[end] && !gone.includes(x));
+    const newer = rivals.filter((x) => begins(x) > begins(r));
+    const older = rivals.filter((x) => begins(x) <= begins(r)).sort((a, b) => begins(b).localeCompare(begins(a)));
+    return older.slice(Math.max(0, max - 1 - newer.length)).filter((x) => !x.certified_by);
+  });
+  return [...new Set(found)];
+}
 function conflicts() {
   const groups = new Map();
   const add = (side, r) => {
@@ -643,9 +657,9 @@ function nameCase(s) {
 }
 /** The kept fact restated under a one-value limit, which makes the SDK retire the older facts it displaces. */
 function restated(c, r) {
-  const { from_entity, type, to_entity, event_time, properties } = r;
+  const { id, from_entity, type, to_entity, event_time, properties } = r;
   return {
-    facts: { relations: [{ from_entity, type, to_entity, event_time, properties: properties || {} }] },
+    facts: { relations: [{ id, from_entity, type, to_entity, event_time, properties: properties || {} }] },
     contradiction: "supersede",
     ...(limitedSides(type) ? {} : { schema: { relations: [{ type, [c.side]: { max_count: 1 } }] } }),
   };

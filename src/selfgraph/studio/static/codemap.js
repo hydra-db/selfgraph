@@ -398,7 +398,7 @@ function paintWhole(folder) {
     return { el, ...a, open: strong.has(a) };
   });
   const left = -CELL.w / 2;
-  const [hasIn, hasOut] = [new Set(links.map((a) => a.to)), new Set(links.map((a) => a.from))];
+  const sides = docks(links, spot);
   const dots = nodes.map((id) => {
     const { x, y } = spot.get(id);
     const full = id.slice(id.indexOf(":") + 1);
@@ -412,7 +412,7 @@ function paintWhole(folder) {
       svg("rect", { x: left, y: -CELL.h / 2, width: CELL.w, height: CELL.h, rx: 4 }),
       label(left + 12, -3, clip(name, CELL.chars)),
       label(left + 12, 13, note, "where"),
-      ...ports(CELL.w, hasIn.has(id), hasOut.has(id)),
+      ...ports(CELL.w, sides.get(id)),
     );
     el.setAttribute("transform", `translate(${x} ${y})`);
     return { el, id };
@@ -447,7 +447,7 @@ function paintColumns(layout, id) {
     el.style.strokeWidth = Math.min(2.4, 1 + Math.log2(a.n) * 0.35);
     return { el, ...a, open: !quiet };
   });
-  const [hasIn, hasOut] = [new Set(links.map((a) => a.to)), new Set(links.map((a) => a.from))];
+  const sides = docks(links, spot);
   const dots = [...spot].map(([key, { x, y }]) => {
     const e = ent(key);
     const { sha, line } = e.properties || {};
@@ -459,7 +459,7 @@ function paintColumns(layout, id) {
       svg("rect", { x: -half, y: -BOX.h / 2, width: BOX.w, height: BOX.h, rx: 4 }),
       label(-half + 10, 4, clip(isFile(e) ? baseName(e.name) : e.name, BOX.chars)),
       side,
-      ...(layout.ways ? [] : ports(BOX.w, hasIn.has(key), hasOut.has(key))),
+      ...(layout.ways ? [] : ports(BOX.w, sides.get(key))),
     );
     el.setAttribute("transform", `translate(${x} ${y})`);
     return { el, id: key };

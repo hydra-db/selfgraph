@@ -101,20 +101,16 @@ function nameTools() {
     data = graphState.data;
   if (count && data) {
     const links = drawn(data, graphState.shown);
-    const nodes = data.nodes.filter((e) => graphState.shown.nodes.has(e.id)).length;
+    const shown = data.nodes.filter((e) => graphState.shown.nodes.has(e.id));
+    const made = shown.filter((e) => e.id.startsWith("decision:")).length;
+    const nodes = plural(shown.length - made, "entity", "entities") + (made ? ` and ${plural(made, "decision")}` : "");
     count.textContent = graphState.focus
       ? plural(links.filter((l) => l.ends.includes(graphState.focus)).length, "direct link")
       : subset && !showAll
         ? plural(links.length, "link")
         : memoryView.rest
-          ? (() => {
-              // Decisions are drawn as boxes too; name them so the total matches "111 entities" in the panel.
-              const shown = data.nodes.filter((e) => graphState.shown.nodes.has(e.id));
-              const dec = shown.filter((e) => String(e.id).startsWith("decision:")).length;
-              const ents = shown.length - dec;
-              return `${memoryView.dots.length} most linked of ${plural(ents, "entity", "entities")}` + (dec ? ` and ${plural(dec, "decision")}` : "");
-            })()
-          : `${plural(nodes, "entity", "entities")} · ${plural(links.length, "link")}`;
+          ? `${memoryView.dots.length} most linked of ${nodes}`
+          : `${nodes} · ${plural(links.length, "link")}`;
   }
   const more = $("#more");
   const rest = (data && memoryView?.rest) || 0;
@@ -191,7 +187,7 @@ function openLink({ from, to, facts }) {
   const row = rs.length === 1 && [...V.querySelectorAll("[data-fact]")].find((e) => e.dataset.fact === rs[0].id);
   if (!row) return modal(plural(rs.length, "fact"), ...rs.map(fact));
   revealRow(row);
-  row.querySelector(".act")?.focus({ preventScroll: true });
+  row.querySelector(".verdict-link, .verdict button")?.focus({ preventScroll: true });
   updateGraph({ marked: [from, to] });
 }
 function blankMap(title, copy) {

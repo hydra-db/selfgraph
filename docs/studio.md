@@ -32,8 +32,10 @@ connects another.
 | Where | What it does |
 |-------|--------------|
 | "New writes", top right | Appears within seconds of a save made outside Studio. Click it to see the write. |
-| "Copy for agent" in Review | Copies the conflicts as a prompt, with ids, dates, sources, and the calls that settle them. |
-| "Copy for agent" on an entity | Copies what [`retrieve`](retrieval.md) returns for it. |
+| "Copy prompt" in Review | Copies the conflicts as a prompt, with ids, dates, sources, and the calls that settle them. |
+| "Copy prompt" on an entity | Copies what [`retrieve`](retrieval.md) returns for it. |
+
+Once an agent is connected, the button names it, as in "Hand to Claude Code". Point at it to read the prompt first.
 
 An agent needs the [`write` tools](mcp.md#tool-profiles) to settle a conflict. With
 the default tools it reports the true value, and you settle it in Review.
@@ -78,7 +80,7 @@ open it, drag to move, scroll to zoom. Searching lights up the matches on the
 graph, and Enter opens the first one.
 
 The list beside the graph has everything that reaches the code you opened,
-nearest first. "Copy for agent" turns it into a prompt to check before a change.
+nearest first. "Copy prompt" turns it into a prompt to check before a change.
 Raw call sites are left out.
 
 ## Read the past
@@ -94,13 +96,13 @@ once facts changed on two or more days.
 | Item | What it is |
 |------|------------|
 | Over a schema limit | An entity holds more current facts than the schema's `max_count: 1` allows. |
-| Possibly out of date | A guess, for types the schema does not declare. "Not a conflict" hides it in this browser until a new rival value appears. |
+| Possibly out of date | A guess, for types the schema does not declare. "Both are true" hides it in this browser until a new rival value appears. |
 | Suspect words | Common words that extraction stored as a `Thing`. |
 | Automatic merges | Entities that [resolution](resolution.md) joined, each with an undo. |
 | Facts with no source | Nothing for an agent to cite. |
 | Decisions on old facts | A fact the decision was based on is no longer true. |
 | Names never described | A fact names an entity that nothing saved. |
-| Sources with no facts | Nothing in the source became a fact. "Copy for agent" includes the text to read. |
+| Sources with no facts | Nothing in the source became a fact. "Copy prompt" includes the text to read. |
 
 To settle a conflict, pick the value that is true now. Studio certifies it in your
 git name. Each card shows what happens to its fact before you apply:
@@ -110,11 +112,15 @@ git name. Each card shows what happens to its fact before you apply:
 | Older than the one you keep | Retires it | It stays in history and answers `as_of` reads. |
 | Newer, or from the same time | Deletes it | Every version and its evidence are gone. |
 
+If someone certified an older fact, Studio removes that certification to retire it. When the
+schema limits both ends of a type, keeping one fact can retire another entity's. Studio lists
+both before you apply.
+
 ## Changes
 
 Every stored write as a git graph, newest first. Pick one to see its diff: the
 facts it added and removed, its decisions, and its source. Arrow keys move
-through the log. "Copy for agent" copies the diff with its ids.
+through the log. "Copy prompt" copies the diff with its ids.
 
 | On the graph | Meaning |
 |--------------|---------|
@@ -129,7 +135,8 @@ to an entity's own fields do not appear.
 ## Access
 
 Studio listens on `127.0.0.1` only, and its link carries a token that changes on
-every start. Requests with another `Host` or `Origin` are refused.
+every start. Requests with another `Host` or `Origin`, another local port included, are refused.
+Its API runs only the tools its own pages use, so it never runs raw Cypher.
 
 Studio loads the whole namespace. A code index with 42,000 facts opens in about
 four seconds.

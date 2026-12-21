@@ -247,7 +247,7 @@ function addNote() {
     button.disabled = true;
     button.textContent = "Saving…";
     try {
-      const made = await call("upsert_text", { text: text.value, source_id: source.value.trim() });
+      const made = await call("upsert_text", { text: text.value, source_id: source.value.trim(), replace_source: true });
       await load();
       D.close();
       const facts = made.counts?.relations || 0;
