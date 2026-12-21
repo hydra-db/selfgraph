@@ -5,6 +5,9 @@ const ARROW = "M4 12h16m-6-6 6 6-6 6";
 const BACK = "M20 12H4m6-6-6 6 6 6";
 const SEARCH = "M16 16l5 5 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0";
 const MENU = "M4 7h16M4 12h16M4 17h16";
+const CLOSE = "M6 6l12 12M6 18 18 6";
+const COPY_D = "M9 9h10v10H9z M5 15V5h10";
+const COPY = icon(COPY_D, 15);
 
 const shell = ({ title, description, root, body, kind, scripts, markdown = "llms.txt" }) => `<!doctype html>
 <html lang="en">
@@ -21,7 +24,7 @@ const shell = ({ title, description, root, body, kind, scripts, markdown = "llms
 <body class="${kind}" data-root="${root}">
 <a class="skip" href="#ui-content">Skip to content</a>
 ${body}
-<dialog id="ui-search" aria-label="Search the docs"><form method="dialog"><label>${icon(SEARCH)}<input id="ui-query" type="search" placeholder="Search the docs" autocomplete="off" aria-controls="ui-hits"></label><button>Close</button></form><div id="ui-hits" aria-live="polite"></div></dialog>
+<dialog id="ui-search" aria-label="Search the docs"><form method="dialog"><label>${icon(SEARCH)}<input id="ui-query" type="search" placeholder="Search the docs" autocomplete="off" aria-controls="ui-hits"></label><button class="shut" aria-label="Close" title="Close">${icon(CLOSE, 16)}</button></form><div id="ui-hits" aria-live="polite"></div></dialog>
 ${scripts.map((s) => `<script src="${root}assets/${s}" defer></script>`).join("\n")}
 </body>
 </html>
@@ -45,10 +48,10 @@ export function docPage({ page, groups, version, previous, next, escape, github 
   const list = `<ol>${outline.map((h, i) => `<li class="l${i < top ? 2 : h.level}"><a href="#${h.id}">${escape(h.text)}</a></li>`).join("")}</ol>`;
   const contents = outline.length > 1 ? `<details class="contents"><summary>On this page</summary>${list}</details>` : "";
   const step = (p, label, d) =>
-    p ? `<a class="${label.toLowerCase()}" href="${root}${p.out}"><span>${label}</span><b>${label === "Next" ? "" : icon(d, 16)}${escape(p.title)}${label === "Next" ? icon(d, 16) : ""}</b></a>` : "<span></span>";
+    p ? `<a class="${label.toLowerCase()}" href="${root}${p.out}" aria-label="${label}: ${escape(p.title)}"><b>${label === "Next" ? "" : icon(d, 16)}${escape(p.title)}${label === "Next" ? icon(d, 16) : ""}</b></a>` : "<span></span>";
   const markdown = page.out.split("/").at(-1).replace(/\.html$/, ".md");
   return shell({
-    title: `${escape(page.title)} · SelfGraph`,
+    title: page.file === "index.md" ? "SelfGraph docs" : `${escape(page.title)} · SelfGraph`,
     description: escape(page.lead.slice(0, 180)),
     root,
     kind: "doc",
@@ -95,66 +98,18 @@ export function lostPage({ groups }) {
   });
 }
 
-export function homePage({ version, code }) {
-  const python = `from selfgraph import SQLiteStore, SyncSelfGraph
-
-with SyncSelfGraph(store=SQLiteStore("graph.sqlite")) as graph:
-    graph.insert.text("Jane Doe works at Acme.")
-    result = graph.retrieve("who works at Acme")
-    print(result.context)`;
+/** The first thing on the front page: the prompt that sets an agent up, then the same by hand. */
+export function startBlock({ code }) {
+  const prompt = `Set up SelfGraph as your memory in this project.
+Read <span data-url="agents.md">agents.md</span> and follow it.`;
   const terminal = `uv tool install "selfgraph[mcp]"
 selfgraph install claude
 selfgraph studio`;
-  const call = `{
-  "name": "retrieve",
-  "arguments": { "query": "why does billing use Postgres" }
-}`;
-  const answer = `SOURCE | Billing uses Postgres. The team already runs it.
-GRAPH | Billing -[USES]-> Postgres
-GRAPH | Decision: Use Postgres for billing; outcome Postgres; rationale The team already runs it.`;
-  const prompt = `Set up SelfGraph as your memory in this project.
-Read <span data-url="agents.md">agents.md</span> and follow it.`;
-  const way = (href, title, text) => `<a href="${href}"><b>${title}</b><span>${text}</span>${icon(ARROW, 16)}</a>`;
-  return shell({
-    title: "SelfGraph docs",
-    description: "Graph memory for agents. Ask why, and get the decision and the lines that prove it.",
-    root: "",
-    kind: "home",
-    scripts: ["site.js", "graph.js", "home.js"],
-    body: `<header>${brand("")}<span class="version">${version}</span>${searchButton}</header>
-<section id="stage" aria-label="A sample graph you can move through time">
-<svg id="graph" role="group" aria-label="Sample graph"></svg>
-<div id="deck"><p><b id="stamp"></b><span id="change"></span><button type="button" id="whole" hidden>Whole graph</button></p><div id="time"><svg id="chart" aria-hidden="true"></svg><input id="when" type="range" min="0" step="1" aria-label="Read the sample graph as of"></div></div>
-</section>
-<main id="ui-content">
-<h1>Graph memory for&nbsp;agents.</h1>
-<p class="lead">Ask why. Get the decision and the lines that prove it.</p>
-<div class="prompt"><p id="prompt">${prompt}</p><button class="primary" type="button" data-copy="#prompt">Copy prompt</button></div>
-<div class="tabs" role="tablist" aria-label="Other ways to start"><button type="button" role="tab" id="t-terminal" aria-controls="p-terminal" aria-selected="true">Terminal</button><button type="button" role="tab" id="t-call" aria-controls="p-call" aria-selected="false" tabindex="-1">Tool call</button><button type="button" role="tab" id="t-sdk" aria-controls="p-sdk" aria-selected="false" tabindex="-1">Python</button></div>
-<div role="tabpanel" id="p-terminal" aria-labelledby="t-terminal">${code(terminal, "bash")}<p>Or <code>cursor</code>, <code>codex</code>, <code>vscode</code>, <code>gemini</code>, <code>windsurf</code>. Restart the agent, then watch what it saves in Studio.</p></div>
-<div role="tabpanel" id="p-call" aria-labelledby="t-call" hidden>${code(call, "json")}${code(answer, "text")}</div>
-<div role="tabpanel" id="p-sdk" aria-labelledby="t-sdk" hidden>${code(python, "python")}</div>
-<h2>What it does</h2>
-<div class="ways">
-${way("agents.html#save", "Decisions", "The reason, who decided, and what was passed over.")}
-${way("code.html", "Code", "What a change can break, in 18 languages. Endpoints and commits too.")}
-${way("retrieval.html#as-of-a-point-in-time", "Time", "What was true on a date, or known by then.")}
-${way("retrieval.html#citing-the-context", "Citations", "Every fact keeps its source. Check an answer against it.")}
-${way("trust.html", "Answerable", "Tells the agent when the graph cannot answer.")}
-${way("inserting.html#keeping-a-folder-in-sync", "Folders", "Sync docs. Only changed files are read again.")}
-${way("resolution.html", "Duplicates", "Two names for one thing become one, with an undo.")}
-${way("ontology.html", "Ontology", "Your terms, synonyms, and definitions.")}
-${way("backends.html", "Any graph store", "HydraDB, Neo4j, Memgraph, FalkorDB, SQLite, Kuzu. No vector store.")}
-</div>
-<h2>Use it</h2>
-<div class="ways">
-${way("agents.html", "Agent guide", "When to recall, what to save.")}
-${way("mcp.html#tools", "MCP tools", "Every tool and its arguments.")}
-${way("cli.html", "CLI", "The same graph from a shell, as JSON.")}
-${way("quickstart.html", "SDK", "Python and TypeScript.")}
-${way("studio.html", "Studio", "See what your agent saves, and why. Settle conflicts.")}
-</div>
-<p class="foot">Apache-2.0 <a href="llms.txt">llms.txt</a> <a href="${REPOSITORY}">GitHub</a> <a href="https://discord.gg/HcBKJHXmnu">Discord</a></p>
-</main>`,
-  });
+  return `<div class="start">
+<p class="step">Give your agent this prompt.</p>
+<div class="code prompt"><pre>${prompt}</pre><button class="copy" type="button" aria-label="Copy" title="Copy">${COPY}</button></div>
+<p class="step">Or set it up yourself, then restart the agent.</p>
+${code(terminal, "bash")}
+<p class="swap">For another agent, swap <code>claude</code> for <code>cursor</code>, <code>codex</code>, <code>vscode</code>, <code>gemini</code> or <code>windsurf</code>. <a href="studio.html">Studio</a> shows what it saves.</p>
+</div>`;
 }

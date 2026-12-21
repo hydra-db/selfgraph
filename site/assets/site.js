@@ -3,15 +3,27 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const root = document.body.dataset.root;
 
 async function copy(button, text) {
-  const label = button.textContent;
+  // An icon button keeps its icon: the copy path turns into a check, and the tooltip says what happened.
+  const path = $("svg path", button);
+  const was = path ? [path.getAttribute("d"), button.title] : button.textContent;
+  let done = false;
   try {
     await navigator.clipboard.writeText(await text());
-    button.textContent = "Copied";
-  } catch {
-    button.textContent = "Copy failed";
-  }
+    done = true;
+  } catch {}
+  if (path) {
+    if (done) path.setAttribute("d", "M4 12l5 5L20 6");
+    button.title = done ? "Copied" : "Copy failed";
+    button.setAttribute("aria-label", button.title);
+    button.classList.toggle("done", done);
+  } else button.textContent = done ? "Copied" : "Copy failed";
   setTimeout(() => {
-    button.textContent = label;
+    if (path) {
+      path.setAttribute("d", was[0]);
+      button.title = was[1];
+      button.setAttribute("aria-label", was[1]);
+      button.classList.remove("done");
+    } else button.textContent = was;
   }, 1600);
 }
 for (const button of $$(".copy")) button.onclick = () => copy(button, () => $("pre", button.parentElement).innerText);
@@ -47,9 +59,14 @@ for (const button of $$(".langs button"))
 
 const menu = $(".menu");
 if (menu) {
+  // Open, the button is the way out, so it shows a close mark and says so.
+  const glyph = $("path", menu);
+  const shut = glyph.getAttribute("d");
   const toggle = (open) => {
     document.body.classList.toggle("open", open);
     menu.setAttribute("aria-expanded", String(open));
+    glyph.setAttribute("d", open ? "M6 6l12 12M6 18 18 6" : shut);
+    $(".sr", menu).textContent = open ? "Close menu" : "Menu";
   };
   menu.onclick = () => toggle(!document.body.classList.contains("open"));
   document.addEventListener("keydown", (e) => e.key === "Escape" && toggle(false));
@@ -78,6 +95,48 @@ if (outline.length) {
   };
   addEventListener("scroll", () => requestAnimationFrame(mark), { passive: true });
   mark();
+}
+
+// The narrow-screen section list: it marks the section being read, closes when one is picked and hands focus to that heading.
+const contents = $("details.contents");
+if (contents) {
+  const links = $$("a", contents);
+  const heads = links.map((a) => document.getElementById(decodeURIComponent(a.hash.slice(1))));
+  const summary = $("summary", contents);
+  const now = document.createElement("span");
+  now.className = "now";
+  summary.append(now);
+  const header = $(".doc > header");
+  const size = () => document.documentElement.style.setProperty("--head-h", (header?.offsetHeight || 72) + "px");
+  size();
+  addEventListener("resize", size, { passive: true });
+  const track = () => {
+    const line = (header?.offsetHeight || 72) + 60;
+    let at = heads.findLastIndex((h) => h && h.getBoundingClientRect().top < line);
+    // At the end of the page the last sections cannot reach the line; trust the one just picked.
+    const end = innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
+    const picked = heads.findIndex((h) => h && "#" + h.id === decodeURIComponent(location.hash));
+    if (end && picked > at) at = picked;
+    links.forEach((a, i) => (i === at ? a.setAttribute("aria-current", "location") : a.removeAttribute("aria-current")));
+    // Once the list is pinned, its label also says where you are.
+    const pinned = contents.getBoundingClientRect().top <= (header?.offsetHeight || 72) + 1 && at >= 0;
+    now.textContent = pinned ? links[at].textContent.trim() : "";
+  };
+  addEventListener("scroll", () => requestAnimationFrame(track), { passive: true });
+  track();
+  for (const [i, a] of links.entries())
+    a.addEventListener("click", () => {
+      contents.open = false;
+      requestAnimationFrame(() => {
+        heads[i]?.setAttribute("tabindex", "-1");
+        heads[i]?.focus({ preventScroll: true });
+      });
+    });
+  contents.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !contents.open) return;
+    contents.open = false;
+    summary.focus();
+  });
 }
 
 const head = $("header");
@@ -212,7 +271,9 @@ query.onkeydown = (e) => {
   links[chosen].classList.add("on");
   links[chosen].scrollIntoView({ block: "nearest" });
 };
-dialog.onclick = (e) => e.target === dialog && dialog.close();
+dialog.onclick = (e) => {
+  if (e.target === dialog) dialog.close();
+};
 for (const button of $$("[data-search]")) button.onclick = openSearch;
 document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== "range";

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import MarkdownIt from "markdown-it";
 import { createHighlighter } from "shiki";
 import { NAV, UNLISTED } from "./nav.mjs";
-import { brief, directory, docPage, homePage, lostPage } from "./pages.mjs";
+import { brief, directory, docPage, lostPage, startBlock } from "./pages.mjs";
 import { calledClasses, INK, LANGUAGES } from "./theme.mjs";
 
 const SITE = dirname(fileURLToPath(import.meta.url));
@@ -38,7 +38,7 @@ function slugger() {
 
 const escape = (text) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const plain = (inline) => (inline.children ?? []).map((t) => (t.type === "softbreak" ? " " : t.content)).join("");
-const output = (file) => (file === "index.md" ? "overview.html" : file.replace(/(\/index)?\.md$/, ".html"));
+const output = (file) => file.replace(/(\/index)?\.md$/, ".html");
 
 function codeBlock(code, lang) {
   const name = !lang || lang === "text" ? "selfgraph" : lang;
@@ -49,7 +49,7 @@ function codeBlock(code, lang) {
     theme: "ink",
     transformers: [calledClasses],
   });
-  return `<div class="code">${html}<button class="copy" type="button">Copy</button></div>`;
+  return `<div class="code">${html}<button class="copy" type="button" aria-label="Copy" title="Copy">${COPY_ICON}</button></div>`;
 }
 
 /** Join a Python block and the TypeScript block right after it into one switchable pair. */
@@ -182,9 +182,35 @@ ${listed.join("\n\n")}
 `;
 }
 
+/* Copy is a universal action, so it is an icon with a tooltip; site.js swaps the path to a check once copied. */
+const COPY_ICON =
+  '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z M5 15H4V4h11v1"/></svg>';
+
+/* An agent's install name in running text carries the agent's own mark, as in Studio, so it is recognised before it is
+   read. Code blocks are left alone. Marks come from Studio's brands.js (Simple Icons, CC0). */
+const BRANDS = JSON.parse(
+  readFileSync(join(SITE, "../src/selfgraph/studio/static/brands.js"), "utf8").match(/const BRANDS = (\{[\s\S]*?\n\});/)[1],
+);
+const mark = (name) =>
+  `<svg class="agent-mark" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="${BRANDS[name].d}" fill="${BRANDS[name].c}"/></svg>`;
+const AGENT = new RegExp(`<code>(${Object.keys(BRANDS).join("|")})</code>`, "g");
+// Only pages where these words name agents; elsewhere `cursor` is a pagination field and `gemini` a model provider.
+const AGENT_PAGES = new Set(["index.html", "agents.html", "cli.html", "mcp.html"]);
+// A comma or full stop after inline code stays on the code's line, outside code blocks.
+const glued = (html) =>
+  html
+    .split(/(<pre[\s\S]*?<\/pre>)/)
+    .map((part, i) => (i % 2 ? part : part.replace(/(<span class="agent">.*?<\/span>|<code>[^<]*<\/code>)([,.;:)])/g, '<span class="nb">$1$2</span>')))
+    .join("");
+const marked = (html) =>
+  html
+    .split(/(<pre[\s\S]*?<\/pre>)/)
+    .map((part, i) => (i % 2 ? part : part.replace(AGENT, (_, name) => `<span class="agent">${mark(name)}<code>${name}</code></span>`)))
+    .join("");
+
 function write(path, text) {
   mkdirSync(dirname(join(OUT, path)), { recursive: true });
-  writeFileSync(join(OUT, path), text);
+  writeFileSync(join(OUT, path), path.endsWith(".html") ? glued(AGENT_PAGES.has(path) ? marked(text) : text) : text);
 }
 
 const order = [...NAV.flatMap((group) => group.pages), ...UNLISTED];
@@ -203,7 +229,9 @@ if (problems.length) {
 rmSync(OUT, { recursive: true, force: true });
 const version = readFileSync(join(REPO, "src/selfgraph/__init__.py"), "utf8").match(/__version__ = "(.+?)"/)[1];
 const groups = NAV.map((g) => ({ title: g.title, pages: g.pages.map((f) => pages.find((p) => p.file === f)) }));
-pages.find((p) => p.file === "index.md").html += directory(groups, escape);
+// The docs open on the Overview: the setup prompt under its lead, every page by section at the end.
+const front = pages.find((p) => p.file === "index.md");
+front.html = front.html.replace("</p>", `</p>${startBlock({ code: codeBlock })}`) + directory(groups, escape);
 pages.forEach((page, i) => {
   const listed = !UNLISTED.includes(page.file);
   const beside = (p) => (listed && p && !UNLISTED.includes(p.file) ? p : undefined);
@@ -212,14 +240,12 @@ pages.forEach((page, i) => {
   write(page.out, docPage(context));
   write(twin(page.out), markdown(page.file, readFileSync(join(DOCS, page.file), "utf8")));
 });
-write("index.html", homePage({ version, escape, code: codeBlock }));
 write("404.html", lostPage({ groups }));
 for (const image of images) cpSync(join(DOCS, image), join(OUT, image));
 write("search.json", JSON.stringify(pages.flatMap((p) => p.sections.map((s) => ({ ...s, title: p.title })))));
 write("llms.txt", llms());
 cpSync(join(REPO, "skill"), join(OUT, "skill"), { recursive: true, filter: (f) => !f.includes("__pycache__") });
 cpSync(join(SITE, "assets"), join(OUT, "assets"), { recursive: true });
-cpSync(join(SITE, "sample_graph.json"), join(OUT, "assets/sample_graph.json"));
-for (const file of ["logo.png", "geist.woff2", "geist-LICENSE.txt", "graph.js"])
+for (const file of ["logo.png", "geist.woff2", "geist-LICENSE.txt"])
   cpSync(join(STUDIO, file), join(OUT, "assets", file));
 console.log(`${pages.length} pages in site/dist`);
