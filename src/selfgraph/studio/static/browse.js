@@ -232,10 +232,10 @@ function entity(id) {
     );
 }
 
-/** The current facts a source backs, which saving a note under its id retires unless the note states them again. */
+/** The current facts only this source backs, which saving a note under its id retires unless the note states them again. */
 function replaced(sourceId) {
   const versions = new Set(S.versions.filter((v) => v.source_id === sourceId).map((v) => v.id));
-  return S.current.filter((r) => ev(r.id).some((e) => versions.has(e.source_version)));
+  return S.current.filter((r) => ev(r.id).length && ev(r.id).every((e) => versions.has(e.source_version)));
 }
 
 function addNote() {

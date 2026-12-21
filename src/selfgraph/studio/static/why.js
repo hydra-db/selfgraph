@@ -80,7 +80,7 @@ function decisions() {
 async function decisionBrief(d) {
   const ids = [d.outcome_entity, d.actor_entity].filter(Boolean);
   if (!ids.length) return `Decision: ${d.title}${d.rationale ? "; rationale " + d.rationale : ""}`;
-  return (await call("retrieve", { entity_ids: ids, depth: 1 })).context;
+  return (await call("retrieve", { entity_ids: ids, depth: 1, ...(S.asOf ? { as_of: S.asOf } : {}) })).context;
 }
 
 function decisionView(id) {
