@@ -76,3 +76,24 @@ it("keeps a number with a decimal or group separator whole", () => {
   expect(checkCitations("收入增长5.3%[1]", glued).unsupported.map((u) => u.missing)).toEqual([["5.3"]]);
   expect(checkCitations("v5.3 [1]", glued).unsupported.map((u) => u.missing)).toEqual([["v5", "3"]]);
 });
+
+it.each<[string, string, string[]]>([
+  ["２５％", "２５％", []],
+  ["25%", "２５％", []],
+  ["２５％", "25%", []],
+  ["25％", "25", ["25％"]],
+  ["－25", "25", ["－25"]],
+  ["２５％", "３５％", ["２５"]],
+  ["２．５％", "２．５％", []],
+  ["１，０００", "1,000", []],
+  ["１，０００", "１，００１", ["１，０００"]],
+  ["２０２４－０１－０２", "２０２４－０１－０２", []],
+  ["１０：３０", "10:31", ["３０", "１０：３０"]],
+  ["＄５", "$5", []],
+  ["＄５", "¥5", ["＄５"]],
+  ["𝟐𝟓％", "𝟐𝟓％", []],
+])("compares %s with %s in their plain form and reports it as written", (claim, source, missing) => {
+  const evidence = [{ n: 1, kind: "passage", id: "p1", text: `Growth was ${source}.` }];
+  const report = checkCitations(`Growth was ${claim} [1].`, evidence);
+  expect([report.ok, report.unsupported.flatMap((u) => u.missing)]).toEqual([!missing.length, missing]);
+});
