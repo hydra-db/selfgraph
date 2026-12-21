@@ -420,9 +420,8 @@ def test_check_citations_splits_after_closing_punctuation():
     assert report.ok
 
 
-@pytest.mark.parametrize(
-    ("claim", "source", "missing"),
-    [
+def test_check_citations_compares_full_width_numbers_in_their_plain_form_and_reports_them_as_written():
+    for claim, source, missing in (
         ("２５％", "２５％", []),
         ("25%", "２５％", []),
         ("２５％", "25%", []),
@@ -437,11 +436,8 @@ def test_check_citations_splits_after_closing_punctuation():
         ("＄５", "$5", []),
         ("＄５", "¥5", ["＄５"]),
         ("𝟐𝟓％", "𝟐𝟓％", []),
-    ],
-)
-def test_check_citations_compares_full_width_numbers_in_their_plain_form_and_reports_them_as_written(
-    claim, source, missing
-):
-    evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": f"Growth was {source}."}]
-    report = check_citations(f"Growth was {claim} [1].", evidence)
-    assert (report.ok, [w for u in report.unsupported for w in u.missing]) == (not missing, missing)
+    ):
+        evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": f"Growth was {source}."}]
+        report = check_citations(f"Growth was {claim} [1].", evidence)
+        found = [w for u in report.unsupported for w in u.missing]
+        assert (claim, source, report.ok, found) == (claim, source, not missing, missing)
