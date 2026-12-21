@@ -551,7 +551,9 @@ async function dry() {
 async function noisePreview() {
   try {
     let allowed = await dry();
-    const ids = [...selection].filter((id) => allowed.has(id));
+    const named = (id) =>
+      decisionsOn(id).length || S.preferences.some((x) => [x.subject_entity, x.value_entity, x.about_entity].includes(id));
+    const ids = [...selection].filter((id) => allowed.has(id) && !named(id));
     const rs = S.current.filter((r) => ids.includes(r.from_entity) || ids.includes(r.to_entity));
     if (!ids.length) return modal("Nothing to remove", p("Every selected word is still in use."));
     confirmChange(
@@ -877,7 +879,7 @@ async function render() {
           : "memory";
     document.body.dataset.scope = S.scope;
     workspace(page, raw);
-    const reviewing = ["review", "resolve", "noise", "merges", "health"].includes(page);
+    const reviewing = !["browse", "decisions", "decision", "writes", "source", "entity"].includes(page);
     if (S.asOf && (reviewing || S.scope === "code")) {
       if (page === "review") paintReview();
       else if (page === "resolve" && mapId) presentGraph(fullData(), mapId);

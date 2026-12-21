@@ -179,6 +179,8 @@ function entity(id) {
   const e = S.ents[id];
   if (!e) return V.append(title("Entity not found"), A("Browse entities", "#/browse"));
   const rs = affected(id).sort(priority);
+  if (S.asOf && !rs.length && !heldAt(e, S.asOf))
+    return V.append(title("Not known yet"), p("This entity was saved after the day you are reading."), A("Browse entities", "#/browse"));
   const past = S.rels
     .filter((r) => !r.is_current && !S.asOf && [r.to_entity, r.from_entity].includes(id))
     .sort(newestFirst);
@@ -232,10 +234,12 @@ function entity(id) {
     );
 }
 
-/** The current facts only this source backs, which saving a note under its id retires unless the note states them again. */
+/** The current uncertified facts only this source backs, which saving a note under its id retires unless the note states them again. */
 function replaced(sourceId) {
   const versions = new Set(S.versions.filter((v) => v.source_id === sourceId).map((v) => v.id));
-  return S.current.filter((r) => ev(r.id).length && ev(r.id).every((e) => versions.has(e.source_version)));
+  return S.current.filter(
+    (r) => !r.certified_at && ev(r.id).length && ev(r.id).every((e) => versions.has(e.source_version)),
+  );
 }
 
 function addNote() {
@@ -251,7 +255,11 @@ function addNote() {
   });
   const save = async () => {
     if (!writable()) return void (problem.textContent = "Go back to today to save a note.");
+    if (button.disabled) return;
     if (!text.value.trim() || !source.value.trim()) return text.focus();
+    button.disabled = true;
+    if (await changedSince(S.loadedAt)) await load().catch(() => {});
+    button.disabled = false;
     const backed = replaced(source.value.trim());
     if (backed.length && armed !== source.value.trim()) {
       armed = source.value.trim();
