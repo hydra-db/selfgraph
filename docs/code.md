@@ -6,7 +6,7 @@ file and a line. Read it with `retrieve`, `neighbors`, and `find_path`, and foll
 with [`graph.code.impact`](#impact).
 
 Over MCP, with the [`write` tools](mcp.md#tool-profiles): `index_code` and
-`code_impact`. In a shell: `selfgraph code index`, `code impact`, `code commits`.
+`code_impact`. In a shell: `selfgraph code index <folder>`, `code impact`, `code commits`.
 
 The indexer parses source files without executing them. It never runs the
 project, installs its dependencies, starts a language server, or runs a build.

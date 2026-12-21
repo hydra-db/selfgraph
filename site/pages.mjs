@@ -59,7 +59,7 @@ export function docPage({ page, groups, version, previous, next, escape, github 
     scripts: ["site.js"],
     body: `<header><button class="menu" type="button" aria-expanded="false" aria-controls="ui-nav">${icon(MENU)}<span class="sr">Menu</span></button>${brand(root)}<span class="version">${version}</span>${searchButton}<nav class="links" aria-label="Project"><a href="${root}llms.txt">llms.txt</a><a href="${REPOSITORY}">GitHub</a></nav></header>
 <nav id="ui-nav" aria-label="Docs">${nav(groups, page, root, escape)}</nav>
-<main id="ui-content"><article><p class="where">${group?.title ?? "More"}</p>${page.html.replace("</h1>", `</h1><p class="tools"><button type="button" data-markdown="${markdown}">Copy for agent</button><a href="${markdown}">Markdown</a><a href="${github}docs/${page.file}">Source</a></p>${contents}`)}</article>
+<main id="ui-content"><article><p class="where">${escape(group?.title ?? "More")}</p>${page.html.replace("</h1>", `</h1><p class="tools"><button type="button" data-markdown="${markdown}">Copy for agent</button><a href="${markdown}">Markdown</a><a href="${github}docs/${page.file}">Source</a></p>${contents}`)}</article>
 <nav class="steps" aria-label="Next and previous page">${step(previous, "Previous", BACK)}${step(next, "Next", ARROW)}</nav></main>
 <aside aria-label="On this page">${outline.length > 1 ? `<h2>On this page</h2>${list}` : ""}</aside>`,
   });

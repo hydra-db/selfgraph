@@ -28,7 +28,7 @@ function slugger() {
   return (text) => {
     const slug = text
       .toLowerCase()
-      .replace(/[^\p{L}\p{N}_\- ]/gu, "")
+      .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "")
       .replaceAll(" ", "-");
     let n = seen.get(slug) ?? 0;
     while (seen.has(n ? `${slug}-${n}` : slug)) n++;
@@ -112,7 +112,7 @@ function render(file, source) {
     if (token.type === "heading_open") {
       const inline = tokens[i + 1];
       const text = plain(inline);
-      const id = slug(inline.content.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1"));
+      const id = slug(text);
       token.attrSet("id", id);
       page.headings.push({ level: Number(token.tag[1]), id, text });
       section = { page: page.out, id, text, body: "" };
@@ -148,7 +148,7 @@ function checkLinks(pages) {
       const target = path ? posix.normalize(posix.join(posix.dirname(page.out), path)) : page.out;
       if (!anchors.has(target)) problems.push(`${page.file}: no page ${target}`);
       else if (hash && !anchors.get(target).has(hash)) problems.push(`${page.file}: no heading ${target}#${hash}`);
-      else linked.add(target);
+      else if (target !== page.out) linked.add(target);
     }
   for (const page of pages)
     if (UNLISTED.includes(page.file) && !linked.has(page.out)) problems.push(`${page.file} is unlisted and no page links to it`);
