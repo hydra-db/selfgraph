@@ -186,10 +186,11 @@ function tip(i) {
 async function travel(time) {
   const turn = ++travelling;
   try {
-    const current = time ? await asOf(time) : S.live;
+    const past = time ? await asOf(time) : null;
     if (turn !== travelling) return;
     S.asOf = time;
-    S.current = current;
+    S.current = past ? past.current : S.live;
+    S.preferencesThen = past?.preferences ?? null;
     if (!time) $("#when").value = stops.length;
     stamp();
     $("#add").hidden = !writable();

@@ -41,6 +41,7 @@ const S = {
   scope: "memory",
   decisions: [],
   preferences: [],
+  preferencesThen: null,
   ents: {},
   current: [],
   schema: null,
@@ -168,6 +169,7 @@ async function all(name, args = {}) {
 }
 async function load() {
   const started = new Date().toISOString();
+  const { generation } = await post("/api/generation");
   const [meta, schema, decisions, preferences, data] = await Promise.all([
     post("/api/meta"),
     call("get_schema"),
@@ -187,6 +189,7 @@ async function load() {
   const ends = (r) => ({ from_entity: "", to_entity: "", ...r });
   for (const key of ["relations_retired", "relations_deleted"]) diff[key] = diff[key].filter((r) => !codeFact(ends(r)));
   diff.entities_deleted = diff.entities_deleted.filter((e) => !isCode(e.id));
+  const past = S.asOf ? await asOf(S.asOf) : null;
   Object.assign(S, {
     meta,
     schema: schema.result || null,
@@ -196,7 +199,8 @@ async function load() {
     code: stored.filter((r) => r.is_current && codeFact(r)),
     decisions: decisions.sort((a, b) => decidedAt(b).localeCompare(decidedAt(a))),
     preferences,
-    current: S.asOf ? await asOf(S.asOf) : live,
+    current: past ? past.current : live,
+    preferencesThen: past?.preferences ?? null,
     versions: data.versions.sort((a, b) => b.created_at.localeCompare(a.created_at)),
     evidence: {},
     texts: data.texts,
@@ -207,14 +211,19 @@ async function load() {
   S.flags = S.things.filter((x) => isJunk(x.id));
   listTasks();
   $("#project").replaceChildren(meta.namespace === "default" ? meta.project : meta.project + " / " + meta.namespace, icon("updown", 14));
-  $("#add").hidden = meta.read_only;
+  $("#add").hidden = !writable();
   $("#tab-code").hidden = !entities.some(isFile);
   S.loadedAt = started;
+  S.generation = generation;
   $("#refresh").classList.remove("fresh");
   showAgents();
   drawTimeline();
 }
-const asOf = async (time) => check(await post("/api/records", { as_of: time })).relations.filter((r) => !codeFact(r));
+/** The relations and preferences that were true at a time. */
+const asOf = async (time) => {
+  const { relations, preferences } = check(await post("/api/records", { as_of: time }));
+  return { current: relations.filter((r) => !codeFact(r)), preferences };
+};
 function modal(label, ...nodes) {
   D.replaceChildren(
     div(
@@ -454,7 +463,7 @@ function source(id) {
     title(v.source_id.replace(/^note:/, "")),
     div("source", S.texts[v.id] || "No stored text is available."),
     bar(plural(rs.length, "current fact")),
-    ...rs.sort(priority).map(fact),
+    ...rs.sort(priority).map((r) => fact(r)),
     div("more", A("All changes", "#/writes"), sub(v.id)),
   );
 }

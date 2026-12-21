@@ -199,21 +199,25 @@ async function recalled(id) {
   return found.context;
 }
 
+/** Whether anything was written since a time: the namespace's write token, or a diff on a store that keeps none. */
+async function changedSince(since) {
+  const { generation } = await post("/api/generation").catch(() => ({}));
+  if (generation) return generation !== S.generation;
+  if (generation === undefined) return false;
+  const { events } = await post("/api/tool", { name: "graph_diff", args: { since, timeline: true, limit: 1 } }).catch(() => ({}));
+  return Boolean(events?.length);
+}
 /** Looks for writes made elsewhere since the last read, so an agent's work shows without a reload. */
 async function watch() {
   let wait = POLL;
   if (!document.hidden && !busy && S.loadedAt && !$("#refresh").classList.contains("fresh")) {
     const since = S.loadedAt;
     const asked = Date.now();
-    const { events } = await post("/api/tool", {
-      name: "graph_diff",
-      args: { since, timeline: true, limit: 1 },
-    }).catch(() => ({}));
-    wait = Math.max(POLL, (Date.now() - asked) * 20);
-    if (events?.length && since === S.loadedAt) {
+    if ((await changedSince(since)) && since === S.loadedAt) {
       if (Object.keys(S.ents).length) $("#refresh").classList.add("fresh");
       else await boot();
     }
+    wait = Math.max(POLL, (Date.now() - asked) * 20);
   }
   setTimeout(watch, wait);
 }

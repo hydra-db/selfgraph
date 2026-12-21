@@ -233,6 +233,7 @@ function entity(id) {
 }
 
 function addNote() {
+  if (!writable()) return;
   const text = h("textarea", {
     rows: 7,
     placeholder: "Dev Raman moved to the Platform team on 7 April.",
@@ -243,6 +244,7 @@ function addNote() {
     "aria-label": "Source id",
   });
   const save = async () => {
+    if (!writable()) return void (problem.textContent = "Go back to today to save a note.");
     if (!text.value.trim() || !source.value.trim()) return text.focus();
     button.disabled = true;
     button.textContent = "Saving…";

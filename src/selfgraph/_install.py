@@ -384,7 +384,7 @@ def agent_entries(project: Path, home: Path) -> dict[str, dict[str, str] | None]
                 text = _read(root / file, file)
                 if text is not None and entry_value(text, agent.key, "command"):
                     found[name] = _absolute_uri(entry_settings(text, agent.key), project)
-            except ValueError:
+            except (ValueError, ValidationError):
                 continue
     return found
 

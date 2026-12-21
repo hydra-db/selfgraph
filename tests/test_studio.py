@@ -147,6 +147,19 @@ def test_studio_names_the_agents_on_this_graph(store, tmp_path, monkeypatch):
     assert meta["install"] == shlex.join(["selfgraph", "--store", "sqlite", "--uri", store, "install"])
 
 
+
+def test_studio_loads_when_an_agent_config_is_malformed(store, tmp_path, monkeypatch):
+    home, project = tmp_path / "home", tmp_path / "project"
+    (project / ".codex").mkdir(parents=True)
+    home.mkdir()
+    (project / ".codex/config.toml").write_text('[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = 5\n')
+    monkeypatch.setattr(studio.Path, "home", lambda: home)
+    monkeypatch.chdir(project)
+    with client(store) as http:
+        http.get("/?token=secret")
+        meta = http.post("/api/meta").json()
+    assert meta["agents"]["codex"] == "none"
+
 def test_studio_install_command_leaves_out_a_credential(tmp_path):
     settings = GraphSettings(store="neo4j", uri="bolt://neo4j:hunter2@localhost:7687")
     assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j install"
@@ -194,6 +207,28 @@ def test_studio_reads_the_relations_true_on_a_past_day(store):
         http.get("/?token=secret")
         past = http.post("/api/records", json={"as_of": "2021-01-01"}).json()
     assert [r["type"] for r in past["relations"]] == ["FOUNDED"]
+
+
+
+def test_studio_reads_the_preferences_true_on_a_past_day(store):
+    with SyncSelfGraph(store=SQLiteStore(store)) as graph:
+        graph.entities.create("Vim", "Tool")
+        made = graph.preferences.create("person:ann", "editor", "tool:vim", strength=0.4, event_time="2020-01-01")
+        graph.preferences.update(made.id, strength=0.9, event_time="2022-01-01")
+    with client(store) as http:
+        http.get("/?token=secret")
+        past = http.post("/api/records", json={"as_of": "2021-01-01"}).json()
+        before = http.post("/api/records", json={"as_of": "2019-01-01"}).json()
+    assert [p["strength"] for p in past["preferences"]] == [0.4]
+    assert before["preferences"] == []
+
+def test_studio_write_token_changes_only_on_a_write(store):
+    with client(store) as http:
+        http.get("/?token=secret")
+        first = http.post("/api/generation").json()["generation"]
+        assert first and http.post("/api/generation").json()["generation"] == first
+        http.post("/api/tool", json={"name": "delete_entity", "args": {"id": "company:acme"}})
+        assert http.post("/api/generation").json()["generation"] not in (None, first)
 
 
 def test_studio_follows_a_switch_to_another_namespace(store):

@@ -122,14 +122,19 @@ async def _records() -> dict[str, Any]:
 
 
 async def _true_on(time: str) -> dict[str, Any]:
-    """Read the relations that were true at a time in one pass, without the raw call sites of a code index.
+    """Read the relations and preferences true at a time in one pass, without the raw call sites of a code index.
 
     @param time (str): the time, as as_of takes it.
-    @return (dict[str, Any]): the relations.
+    @return (dict[str, Any]): the relations and the preferences.
     """
     graph = await mcp_server._graph_handle()
-    held = await _every_relation(graph, at=await graph._read_at(time, None))
-    return {"relations": [to_jsonable(r) for r in held if r.type != "CALL_SITE"]}
+    at = await graph._read_at(time, None)
+    held = await _every_relation(graph, at=at)
+    preferences = await _ops.preferences_as_of(await graph._reader(), graph.namespace, at)
+    return {
+        "relations": [to_jsonable(r) for r in held if r.type != "CALL_SITE"],
+        "preferences": [to_jsonable(p) for p in preferences],
+    }
 
 
 def _person(project: Path) -> str:
@@ -234,6 +239,10 @@ def build_app(token: str, port: int) -> Any:
             }
         )
 
+    async def generation(request: Request) -> Response:
+        graph = await mcp_server._graph_handle()
+        return JSONResponse({"generation": await _ops.write_generation(await graph._reader(), graph.namespace)})
+
     async def records(request: Request) -> Response:
         time = (await request.json()).get("as_of") if await request.body() else None
         return JSONResponse(await (_true_on(time) if time else _records()))
@@ -250,6 +259,7 @@ def build_app(token: str, port: int) -> Any:
 
     api = [
         Route("/api/meta", meta, methods=["POST"]),
+        Route("/api/generation", generation, methods=["POST"]),
         Route("/api/records", records, methods=["POST"]),
         Route("/api/tool", tool, methods=["POST"]),
     ]
