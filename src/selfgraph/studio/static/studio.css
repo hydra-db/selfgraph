@@ -327,11 +327,6 @@ dialog a:hover {
   font-weight: 500;
   letter-spacing: -0.3px;
 }
-.reading span {
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.65px;
-}
 .choice input {
   flex: none;
   margin: 0;
@@ -367,9 +362,6 @@ dialog a:hover {
   color: var(--muted);
   font-size: 13px;
   margin: 8px 0 12px;
-}
-.reason svg {
-  margin-top: 2px;
 }
 .more {
   margin-top: 22px;
@@ -442,9 +434,6 @@ mark {
   margin: 12px 24px 0;
   font-size: 13px;
 }
-.callout .btn {
-  margin-left: auto;
-}
 .row {
   padding: 14px 0;
   border-bottom: 1px solid var(--rule);
@@ -453,9 +442,6 @@ mark {
 .row:last-child {
   border: none;
 }
-.row p {
-  margin: 4px 0;
-}
 .sources {
   display: flex;
   gap: 5px;
@@ -463,7 +449,6 @@ mark {
   align-items: center;
 }
 .sources .text,
-.fact > .text,
 .past .text {
   font-size: 13px;
 }
@@ -736,23 +721,9 @@ dialog .source {
   justify-content: start;
   margin-bottom: 0;
 }
-.fact .act {
-  position: absolute;
-  right: 0;
-  bottom: 14px;
-  font-weight: 500;
-  font-size: 13px;
-  text-decoration: none !important;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
 .callout {
   justify-content: space-between;
   gap: 10px;
-}
-.callout .btn {
-  margin-left: 0;
 }
 .files .text,
 .fact .text {
@@ -1052,10 +1023,6 @@ dialog .source {
   text-underline-offset: 3px;
 }
 #legend {
-  margin-left: auto;
-}
-#legend:empty + #graph-tools,
-#graph-tools:nth-child(2) {
   margin-left: auto;
 }
 #time {
@@ -1367,9 +1334,6 @@ dialog textarea:focus-visible,
 .tasks .bar {
   margin: 22px 0 4px;
 }
-#view .kindred .bar a {
-  font-size: 13px;
-}
 .kindred h2,
 .tasks h2,
 .facts h2 {
@@ -1419,10 +1383,6 @@ dialog textarea:focus-visible,
   font-weight: 400;
   font-size: 28px;
   color: var(--muted);
-}
-.question b {
-  font-weight: 600;
-  color: var(--ink);
 }
 .gap {
   display: inline-block;
@@ -1481,9 +1441,6 @@ dialog textarea:focus-visible,
 }
 .value a {
   font-weight: 500;
-}
-#view .more .text {
-  font-size: 13px;
 }
 #nav .count:not(:empty) {
   min-width: 19px;
@@ -1562,9 +1519,6 @@ button:disabled {
   #panel-head {
     padding: 0 12px 0 18px;
   }
-  #nav a svg {
-    display: none;
-  }
   #view {
     padding-inline: 20px;
   }
@@ -1578,7 +1532,6 @@ button:disabled {
   }
 }
 
-.callout.done,
 #notice:not(.failed) {
   background: #eaf1ed;
   color: #194c3c;
@@ -1756,11 +1709,6 @@ button:disabled {
 .change .btn {
   margin-top: 12px;
 }
-#paper[data-page="writes"] #view > .sub + p {
-  margin: 2px 0 0;
-  font-size: 13px;
-  color: var(--muted);
-}
 .diff {
   display: flex;
   align-items: baseline;
@@ -1768,9 +1716,6 @@ button:disabled {
   padding: 8px 0;
   border-bottom: 1px solid var(--rule);
   overflow-wrap: anywhere;
-}
-.diff .triple {
-  margin: 0;
 }
 .diff > div {
   flex: 1;
@@ -1868,10 +1813,6 @@ button:disabled {
   align-items: flex-start;
   gap: 16px;
 }
-.title > .btn {
-  flex: none;
-  margin-top: -1px;
-}
 .handoff {
   margin-top: 16px;
   display: flex;
@@ -1929,9 +1870,6 @@ button:disabled {
 .impact {
   margin-top: 18px;
 }
-.impact .bar .btn {
-  margin-left: auto;
-}
 summary .sub {
   display: inline;
   margin-left: 8px;
@@ -1972,8 +1910,7 @@ body:not([data-scope="code"]) #code-tools {
   padding: 6px 0;
   color: inherit;
 }
-#code-tools button:hover,
-#code-tools [aria-pressed="true"] {
+#code-tools button:hover {
   color: var(--ink);
   text-decoration: underline;
   text-underline-offset: 4px;
@@ -2569,8 +2506,7 @@ header {
   top: calc(var(--pad) + 15px);
 }
 /* Text actions end on the column edge like everything else. */
-.row.agent .btn,
-.commit .stat .btn {
+.row.agent .btn {
   padding-left: 0;
   padding-right: 0;
 }
@@ -2595,13 +2531,6 @@ header {
 }
 .row.agent .sub {
   grid-row: auto;
-}
-.row.agent > .sub:empty {
-  display: none;
-}
-.row.agent > .sub {
-  font-size: 13px;
-  color: var(--leaf);
 }
 .cmd {
   display: flex;
@@ -3028,12 +2957,6 @@ a.go {
   color: var(--ink);
   text-decoration: none;
 }
-a.go svg {
-  transition: transform 0.15s ease;
-}
-a.go:hover svg {
-  transform: translateX(2px);
-}
 /* Notices: one line with an LED, green when done, orange when it failed. */
 #notice,
 #notice:not(.failed) {
@@ -3251,12 +3174,6 @@ a.verdict-link {
   gap: 5px;
   color: var(--ink);
 }
-.commit.head:hover .act svg {
-  transform: translateX(2px);
-}
-.commit .act svg {
-  transition: transform 0.15s ease;
-}
 .commit > b {
   font-weight: 400;
   color: #3d3d3a;
@@ -3356,7 +3273,7 @@ mark { background: none; border-radius: 0; color: var(--ink); font-weight: 600; 
 /* A tag is a coloured word; the square beside it said the same thing twice. Queue marks keep their squares. */
 .tag.on::before, .tag.hot::before { content: none; }
 .pick .led { display: none; }
-.pick.chosen .reading, .pick.chosen a { font-weight: 600; }
+.pick.chosen a { font-weight: 600; }
 /* Source text sits on the page under a rule, not in a grey well. */
 .source, dialog .source { background: none; padding: 12px 0 0; border-radius: 0; border-top: 1px solid var(--rule); }
 /* The reason for a decision is a sentence, not a pull quote with a bar. */
