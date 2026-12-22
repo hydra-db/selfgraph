@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { KuzuStore, SelfGraph, SQLiteStore } from "../../src/index.js";
 import type { Schema } from "../../src/schema.js";
@@ -71,6 +72,22 @@ export function py(
 ): unknown {
   const out = execFileSync(PY!, [SCRIPT, cmd, store, ns, KUZU], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return JSON.parse(out);
+}
+
+/**
+ * Run a Python side command without blocking, so it can overlap TypeScript work on a server store.
+ *
+ * @param cmd (string): the py_side.py command.
+ * @param store (string): the store under test.
+ * @param ns (string): the namespace.
+ * @return (Promise<unknown>): the command's parsed JSON output.
+ */
+export async function pyAsync(cmd: Parameters<typeof py>[0], store: string, ns: string): Promise<unknown> {
+  const { stdout } = await promisify(execFile)(PY!, [SCRIPT, cmd, store, ns, KUZU], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return JSON.parse(stdout);
 }
 
 export async function ts<T>(
