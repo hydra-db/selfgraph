@@ -1066,9 +1066,8 @@ class SQLiteStore(AutoCommitStore):
         if revisions is None:
             return await self._write("DELETE FROM edges WHERE ns = ? AND sid = ?", (ns, id))
         revs = [int(r) for r in revisions]
-        marks = ", ".join("?" * len(revs))
         return await self._write(
-            f"DELETE FROM edges WHERE ns = ? AND sid = ? AND revision IN ({marks})", (ns, id, *revs)
+            f"DELETE FROM edges WHERE ns = ? AND sid = ? AND revision IN ({_marks(revs)})", (ns, id, *revs)
         )
 
     async def match_edges(

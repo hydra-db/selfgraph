@@ -986,9 +986,8 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   async deleteEdges(ns: string, id: string, revisions?: readonly number[]): Promise<number> {
     if (revisions === undefined)
       return this.atomic(() => this.write("DELETE FROM edges WHERE ns = ? AND sid = ?", [ns, id]));
-    const marks = revisions.map(() => "?").join(", ");
     return this.atomic(() =>
-      this.write(`DELETE FROM edges WHERE ns = ? AND sid = ? AND revision IN (${marks})`, [
+      this.write(`DELETE FROM edges WHERE ns = ? AND sid = ? AND revision IN (${marks(revisions)})`, [
         ns,
         id,
         ...revisions.map(Number),
