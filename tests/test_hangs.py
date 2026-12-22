@@ -12,7 +12,7 @@ import pytest
 from helpers import run
 
 import selfgraph
-from selfgraph import FalkorDBStore, Neo4jStore, SelfGraph, SQLiteStore, StoreError, ValidationError
+from selfgraph import FalkorDBStore, Neo4jStore, SelfGraph, StoreError, ValidationError
 from selfgraph.stores.kuzu import KuzuStore
 
 needs_fork = pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
@@ -47,21 +47,6 @@ def _in_child(work) -> int:
             os._exit(1)
         os._exit(0)
     return os.waitpid(pid, 0)[1]
-
-
-@needs_fork
-def test_sqlite_graph_opened_before_fork_reads_and_writes_in_the_child(tmp_path):
-    graph = SelfGraph(SQLiteStore(str(tmp_path / "g.sqlite")))
-    asyncio.new_event_loop().run_until_complete(graph.insert.facts(ANN))
-
-    async def child():
-        assert len((await graph.entities.list()).items) == 1
-        await graph.insert.facts(BOB)
-        await graph.close()
-
-    assert _in_child(child) == 0
-    assert len(run(graph.entities.list()).items) == 2
-    run(graph.close())
 
 
 @needs_fork

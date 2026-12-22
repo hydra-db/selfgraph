@@ -1,4 +1,3 @@
-import random
 from functools import lru_cache
 
 import pytest
@@ -9,7 +8,6 @@ from selfgraph import resolution as _resolution
 from selfgraph.resolution import SameEntity, match_keys
 
 SYLLABLES = ["ka", "ro", "mi", "ten", "sha", "lo", "vir", "dan", "el", "qu", "zor", "pex", "ul", "bri", "nat", "gor"]
-BASES = ["jon smith", "acme corp", "international business machines", "gpt-4", "c++", "bank of america", "ßtraße"]
 
 
 SEED = [
@@ -147,23 +145,3 @@ def _word(i: int) -> str:
     @return (str): the capitalized word.
     """
     return "".join(SYLLABLES[(i >> shift) % 16] for shift in (0, 4, 8)).capitalize()
-
-
-def _mutate(rng: random.Random, base: str) -> str:
-    """Make a noisy variant of a name by random deletions, insertions, substitutions, and casing.
-
-    @param rng (random.Random): the seeded generator.
-    @param base (str): the name to vary.
-    @return (str): the variant, never empty.
-    """
-    chars = list(base)
-    for _ in range(rng.randint(0, 5)):
-        op = rng.random()
-        if op < 0.3 and chars:
-            chars.pop(rng.randrange(len(chars)))
-        elif op < 0.6 or not chars:
-            chars.insert(rng.randrange(len(chars) + 1), rng.choice("abcdeéiknorsß -+#0123456789"))
-        else:
-            chars[rng.randrange(len(chars))] = rng.choice("aeiouKß")
-    name = "".join(chars).strip() or "x"
-    return name.upper() if rng.random() < 0.2 else name

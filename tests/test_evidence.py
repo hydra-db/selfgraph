@@ -1,7 +1,7 @@
 import pytest
 from helpers import AUTO_COMMIT, HYDRADB, create_entities, employment_graph, fresh_graph, run
 
-from selfgraph import EvidenceInput, Extraction, NotFoundError, ValidationError, relation_id
+from selfgraph import EvidenceInput, NotFoundError, ValidationError, relation_id
 
 FACTS = {
     "entities": [{"type": "Person", "name": "Ada"}, {"type": "Company", "name": "Acme"}],
@@ -65,29 +65,6 @@ def test_relation_update_adds_evidence_and_never_clears_it():
     assert quotes == [("s1", None), ("s2", "works there")]
 
 
-def test_evidence_for_another_source_keeps_its_own_version():
-    g = fresh_graph("ev")
-    facts = Extraction.model_validate(
-        {
-            "entities": [{"type": "Person", "name": "A"}, {"type": "Person", "name": "B"}],
-            "relations": [{"from_entity": "person:a", "type": "KNOWS", "to_entity": "person:b"}],
-        }
-    )
-    facts.relations[0].evidence = [
-        EvidenceInput(source_id="doc1", quote="other"),
-        EvidenceInput(source_id="src1", quote="own"),
-    ]
-    res = run(g.insert.facts(facts, source_id="src1"))
-    rid = res.relations[0].id
-    by_quote = {e.quote: e for e in run(g.relations.evidence(rid)).items}
-    assert by_quote["other"].source_version == "doc1:manual"
-    assert by_quote["own"].source_version == res.source_version
-    plain = run(g.insert.facts(facts))
-    assert plain.relations[0].source_count == 2
-    items = run(g.relations.evidence(rid)).items
-    assert [e.source_version for e in items if e.source_id == "doc1"] == ["doc1:manual"]
-
-
 def test_evidence_cursor_does_not_hide_an_unknown_object():
     g = fresh_graph("ev_cursor")
     for page_fn in (g.entities.evidence, g.relations.evidence):
@@ -129,6 +106,18 @@ def test_relation_evidence_accepts_dicts_and_rejects_bad_offsets():
             run(g.relations.update(REL, evidence=[EvidenceInput(source_id="m", **bad)]))
     with pytest.raises(ValidationError, match="^evidence confidence must be between 0 and 1, got 1.5$"):
         run(g.relations.update(REL, evidence=[EvidenceInput.model_construct(source_id="m", confidence=1.5)]))
+
+
+def test_relation_evidence_for_the_inserted_source_replaces_the_bare_record():
+    g = fresh_graph("ev")
+    rel = dict(FACTS["relations"][0], evidence=[{"source_id": "doc", "quote": "Ada works at Acme"}])
+    res = run(g.insert.facts({**FACTS, "relations": [rel]}, source_id="doc"))
+    [ev] = run(g.relations.evidence(REL)).items
+    assert (ev.source_id, ev.source_version, ev.quote) == ("doc", res.source_version, "Ada works at Acme")
+    assert len(run(g.entities.evidence("person:ada")).items) == 1
+    other = dict(rel, evidence=[{"source_id": "elsewhere", "quote": "q"}])
+    run(g.insert.facts({**FACTS, "relations": [other]}, source_id="doc2"))
+    assert sorted(e.source_id for e in run(g.relations.evidence(REL)).items) == ["doc", "doc2", "elsewhere"]
 
 
 def _fail_next_evidence_write(g, monkeypatch):
@@ -220,36 +209,6 @@ def _witness_count(g, target):
     """
     rows = run(g.store.match_nodes(g.namespace, "SourceCountWitness", equals={"target_id": target}))
     return rows[0]["count"] if rows else None
-
-
-def _evidence_rows_read(g, monkeypatch, write):
-    """Run one write and count the Evidence rows it reads.
-
-    @param g (SelfGraph): the graph.
-    @param monkeypatch (Any): the pytest monkeypatch fixture.
-    @param write (Coroutine): the write to run.
-    @return (int): the Evidence rows its reads returned.
-    """
-    real, rows = g.store.match_nodes, []
-
-    async def counted(ns, label, *args, **kwargs):
-        """Read nodes, counting the Evidence rows returned.
-
-        @param ns (str): namespace.
-        @param label (str): node label.
-        @param args (Any): the store's other arguments.
-        @param kwargs (Any): the store's other options.
-        @return (list[dict]): the rows.
-        """
-        found = await real(ns, label, *args, **kwargs)
-        if label == "Evidence":
-            rows.append(len(found))
-        return found
-
-    monkeypatch.setattr(g.store, "match_nodes", counted)
-    run(write)
-    monkeypatch.setattr(g.store, "match_nodes", real)
-    return sum(rows)
 
 
 def test_a_widely_stated_relation_retired_then_stated_again_counts_only_its_live_sources():

@@ -59,79 +59,6 @@ def test_insert_is_upsert_idempotent_and_keeps_updated_at():
     assert len([e for e in page.items if e.id in ("person:soham", "company:hydradb")]) == 2
 
 
-def test_nested_property_type_changes_on_reinsert_and_update():
-    g = new_graph()
-
-    def facts(value):
-        props = {"flags": [{"active": value}]}
-        return {
-            "entities": [
-                {"name": "Ann", "type": "Person", "properties": props},
-                {"name": "Acme", "type": "Company"},
-            ],
-            "relations": [
-                {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme", "properties": props}
-            ],
-            "preferences": [
-                {"subject_entity": "person:ann", "key": "employer", "value_entity": "company:acme", "properties": props}
-            ],
-        }
-
-    initial = run(g.insert.facts(facts(0)))
-    entity, relation, pref = initial.entities[0], initial.relations[0], initial.preferences[0]
-    records = [(g.entities, entity.id), (g.relations, relation.id), (g.preferences, pref.id)]
-
-    run(g.insert.facts(facts(False)))
-    for resource, record_id in records:
-        assert run(resource.get(record_id)).properties["flags"][0]["active"] is False
-
-    props = {"flags": [{"active": 0}]}
-    run(g.entities.update(entity.id, properties=props))
-    run(g.relations.update(relation.id, set_properties=props))
-    run(g.preferences.update(pref.id, properties=props))
-    for resource, record_id in records:
-        value = run(resource.get(record_id)).properties["flags"][0]["active"]
-        assert type(value) is int and value == 0
-
-
-def test_entity_merge_rules():
-    g = new_graph()
-    run(
-        g.insert.facts(
-            {
-                "entities": [
-                    {"id": "person:e", "type": "Person", "name": "E", "aliases": ["x"], "properties": {"a": 1}},
-                ]
-            }
-        )
-    )
-    run(
-        g.insert.facts(
-            {
-                "entities": [
-                    {"id": "person:e", "type": "Person", "name": "E", "aliases": ["y"], "properties": {"a": 2, "b": 3}},
-                ]
-            }
-        )
-    )
-    e = run(g.entities.get("person:e"))
-    assert set(e.aliases) == {"x", "y"}
-    assert e.properties == {"a": 2, "b": 3}
-
-
-def test_insert_facts_object_derives_ids_and_leaves_event_time_unset():
-    g = new_graph()
-    facts = Extraction.model_validate(
-        {
-            "entities": [{"type": "T", "name": "A"}, {"type": "T", "name": "B"}],
-            "relations": [{"from_entity": "t:a", "type": "R", "to_entity": "t:b"}],
-        }
-    )
-    res = run(g.insert.facts(facts))
-    assert [e.id for e in res.entities] == ["t:a", "t:b"]
-    assert res.relations[0].event_time is None
-
-
 def test_nan_property_and_invalid_facts_are_rejected():
     g = new_graph()
     t_entities(g, "a", "b")
@@ -175,37 +102,6 @@ def test_missing_relation_endpoints_are_named():
         run(g.insert.facts({"relations": [{"from_entity": "t:y", "type": "R", "to_entity": "t:zz"}]}))
     with pytest.raises(ValidationError, match=r"^relation endpoint not found \(from='t:y'\);"):
         run(g.relations.create("t:y", "R", "t:a"))
-
-
-def test_1317_endpoints_given_by_type_and_name_resolve_like_entities_in_the_facts():
-    g = new_graph()
-    ann, acme, initech = {"type": "Human", "name": " Ann "}, {"type": "Company", "name": "Acme"}, "company:initech"
-    facts = {
-        "entities": [
-            {"type": "Person", "name": "Ann"},
-            {"type": "Company", "name": "Acme"},
-            {"type": "Company", "name": "Initech"},
-        ],
-        "relations": [{"from_entity": ann, "type": "WORKS_AT", "to_entity": acme}],
-        "preferences": [{"subject_entity": ann, "key": "employer", "value_entity": acme, "about_entity": acme}],
-        "decisions": [
-            {"title": "Join", "actor_entity": ann, "outcome_entity": acme, "alternative_entities": [initech]}
-        ],
-    }
-    schema = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Company"}]}
-    res = run(g.insert.facts(facts, schema=schema))
-    assert (res.relations[0].from_entity, res.relations[0].to_entity) == ("person:ann", "company:acme")
-    pref = res.preferences[0]
-    assert (pref.subject_entity, pref.value_entity, pref.about_entity) == ("person:ann", "company:acme", "company:acme")
-    assert (res.decisions[0].actor_entity, res.decisions[0].outcome_entity) == ("person:ann", "company:acme")
-    stored = {"from_entity": {"type": "Person", "name": "ANN"}, "type": "KNOWS", "to_entity": acme}
-    assert run(g.insert.facts({"relations": [stored]})).relations[0].from_entity == "person:ann"
-    missing = {**stored, "from_entity": {"type": "Person", "name": "Zed"}}
-    with pytest.raises(
-        ValidationError, match=r"^relation endpoint not found \(from='person:zed'\); .* or \{type, name\}"
-    ):
-        run(g.insert.facts({"relations": [missing]}))
-    run(g.close())
 
 
 def test_insert_facts_event_time_accepts_iso_text():

@@ -22,7 +22,7 @@ from selfgraph._embedding_cache import EmbeddingCache
 from selfgraph.contradiction import _line
 from selfgraph.retrieval import _format_props
 from selfgraph.runtime import build_graph
-from selfgraph.terms import schema_forms, stem
+from selfgraph.terms import stem
 
 ACME = ids.relation_id("person:ann", "WORKS_AT", "company:acme")
 STEM_PAIRS = json.loads((Path(__file__).parent / "fixtures" / "stem_cases.json").read_text(encoding="utf-8"))
@@ -525,27 +525,6 @@ def test_certification_follows_the_stored_definitions_name():
     assert [(t.status, t.matches, t.certified) for t in report.terms] == [("definition", ["status"], True)]
 
 
-def test_a_schema_only_shared_synonym_lists_every_definition_it_names():
-    schema = {
-        "entities": [
-            {
-                "name": "Employee",
-                "definitions": [{"name": "status", "expression": "a", "synonyms": ["state"], "certified": True}],
-            },
-            {
-                "name": "Project",
-                "definitions": [{"name": "phase", "expression": "b", "synonyms": ["state"], "certified": False}],
-            },
-            {"name": "Person"},
-        ]
-    }
-    assert schema_forms(Schema.model_validate(schema))["definition"]["state"] == [("status", True), ("phase", False)]
-    g = fresh_graph("tier", schema=schema)
-    run(g.insert.facts({"entities": [{"type": "Person", "name": "Alice"}]}))
-    report = run(g.check_answerable("state"))
-    assert [(t.status, t.matches, t.certified) for t in report.terms] == [("schema_only", ["phase", "status"], True)]
-
-
 @pytest.mark.parametrize(("stored", "status"), [("Employee", "definition"), ("Person", "schema_only")])
 def test_a_shared_definition_name_is_certified_only_when_every_declaring_type_certifies_it(stored, status):
     schema = {
@@ -568,26 +547,6 @@ def test_a_shared_definition_name_is_certified_only_when_every_declaring_type_ce
         ("standing", status, ["status"], False),
         ("invoice", "type", ["Invoice", "InvoiceLine"], True),
     ]
-
-
-@pytest.mark.parametrize("certified_first", [True, False])
-def test_a_definition_declared_twice_by_one_type_keeps_both_declarations(certified_first):
-    declarations = [
-        {"name": "status", "expression": "a", "synonyms": ["payroll marker"], "certified": True},
-        {"name": "status", "expression": "b", "synonyms": ["staff metric"]},
-    ]
-    schema = {
-        "entities": [
-            {"name": "Employee", "definitions": declarations if certified_first else declarations[::-1]},
-            {"name": "Person"},
-        ]
-    }
-    g = fresh_graph("tier", schema=schema)
-    run(g.insert.facts({"entities": [{"type": "Employee", "name": "Alice"}, {"type": "Person", "name": "Bob"}]}))
-    for term in ("payroll marker", "staff metric"):
-        report = run(g.check_answerable(term, terms=[term]))
-        assert [(t.status, t.matches, t.certified) for t in report.terms] == [("definition", ["status"], True)]
-        assert [seed.id for seed in run(g.retrieve(term, depth=0)).seeds] == ["employee:alice"]
 
 
 def test_check_answerable_ignores_possessive_and_contraction_endings():

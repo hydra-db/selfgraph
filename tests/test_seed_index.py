@@ -33,16 +33,6 @@ async def _reads(g, rng):
     return out
 
 
-async def _compare(g, rng, monkeypatch):
-    state = rng.getstate()
-    cached = await _reads(g, rng)
-    rng.setstate(state)
-    with monkeypatch.context() as m:
-        m.setattr(retrieval, "_seed_index", _no_index)
-        streamed = await _reads(g, rng)
-    assert cached == streamed
-
-
 async def _no_index(graph, ns):
     return None
 

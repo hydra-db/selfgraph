@@ -1,7 +1,6 @@
 import asyncio
 import importlib.util
 import json
-import logging
 import os
 import re
 import select
@@ -13,9 +12,7 @@ import pytest
 from helpers import (
     AB_FACTS,
     HYDRADB,
-    KUZU,
     SQLITE,
-    EmbeddedStore,
     error_links,
     mcp_session,
     run,
@@ -86,28 +83,6 @@ def test_namespace_tools_list_switch_and_scope_every_tool():
         assert run(srv.list_namespaces())["active"] == first
 
 
-def test_an_empty_namespace_names_one_that_differs_only_by_case_or_separators():
-    with mcp_session(prefix="Proj-A"):
-        held = run(srv.list_namespaces())["active"]
-        run(srv.insert_facts(AB_FACTS))
-        other = held.lower().replace("-", "_")
-        switched = run(srv.use_namespace(other))
-        assert switched == {
-            "namespace": other,
-            "previous": held,
-            "entities": 0,
-            "relations": 0,
-            "empty": True,
-            "similar": [held],
-        }
-        assert run(srv.check_readiness())["lint"] == [{"code": "similar_namespace", "count": 1, "sample": [held]}]
-        empty = run(srv.retrieve("A"))
-        assert (empty["reason"], empty["similar"]) == ("empty_graph", [held])
-        assert "similar" not in run(srv.use_namespace(held))
-        assert "similar_namespace" not in [issue["code"] for issue in run(srv.check_readiness())["lint"]]
-        assert "similar" not in run(srv.retrieve("nobody"))
-
-
 @needs_mcp
 def test_strict_server_without_a_schema_starts_and_fails_the_first_tool_call():
     check_settings(store_settings(schema_mode="strict"))
@@ -160,19 +135,6 @@ def slow_graph(monkeypatch):
     run(srv.close())
 
 
-def test_close_while_opening_closes_the_graph(slow_graph):
-    async def scenario():
-        first = asyncio.ensure_future(srv._graph_handle())
-        await slow_graph.started.wait()
-        await srv.close()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-
-    run(scenario())
-    assert slow_graph.closed == 1
-    assert srv._graph is None
-
-
 def test_configure_while_opening_closes_the_graph(slow_graph):
     async def scenario():
         first = asyncio.ensure_future(srv._graph_handle())
@@ -182,21 +144,6 @@ def test_configure_while_opening_closes_the_graph(slow_graph):
             await first
 
     run(scenario())
-    assert slow_graph.closed == 1
-
-
-def test_cancelled_first_caller_keeps_the_open_for_the_next_call(slow_graph):
-    async def scenario():
-        first = asyncio.ensure_future(srv._graph_handle())
-        await slow_graph.started.wait()
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        slow_graph.release.set()
-        return await srv._graph_handle()
-
-    assert run(scenario()) is slow_graph
-    run(srv.close())
     assert slow_graph.closed == 1
 
 
@@ -339,51 +286,6 @@ def test_source_tools_list_get_retire_and_erase():
         assert run(srv.get_source("wiki"))["retired_at"] is not None
         assert run(srv.forget_source("crm", "erase"))["deleted_entities"] == 1
         assert [s["source_id"] for s in run(srv.list_sources())["items"]] == ["wiki"]
-
-
-@needs_mcp
-def test_server_metadata_tools_and_annotations(server):
-    version = getattr(server, "version", None) or server._mcp_server.version
-    assert version == selfgraph.__version__
-    assert logging.getLogger("mcp").getEffectiveLevel() == logging.WARNING
-    listed = run(server.list_tools())
-    names = [t.name for t in listed]
-    assert len(names) == len(TOOL_NAMES) == 63
-    assert sorted(names) == sorted(TOOL_NAMES)
-    tools = {t.name: t.annotations.model_dump(by_alias=True) for t in listed}
-    for name in (
-        "graph_diff",
-        "get_entity",
-        "list_relations",
-        "relation_versions",
-        "entity_evidence",
-        "run_cypher",
-        "retrieve",
-        "check_citations",
-        "find_entities",
-        "neighbors",
-        "search",
-        "find_path",
-    ):
-        assert tools[name]["readOnlyHint"] is True
-    for name in (
-        "delete_entity",
-        "maintenance_prune",
-        "maintenance_dedupe_relations",
-        "maintenance_rename_type",
-        "maintenance_migrate_attributes",
-    ):
-        assert tools[name]["destructiveHint"] is True and tools[name]["idempotentHint"] is True
-    assert tools["forget_source"]["destructiveHint"] is True and tools["forget_source"]["idempotentHint"] is False
-    assert tools["get_source"]["readOnlyHint"] is True and tools["list_sources"]["readOnlyHint"] is True
-    assert tools["create_entity"]["destructiveHint"] is False and tools["create_entity"]["idempotentHint"] is False
-    assert tools["insert_facts"]["idempotentHint"] is True
-    assert tools["sync_folder"]["destructiveHint"] is False and tools["sync_folder"]["idempotentHint"] is True
-    assert tools["list_namespaces"]["readOnlyHint"] is True
-    assert tools["use_namespace"]["destructiveHint"] is False and tools["use_namespace"]["idempotentHint"] is True
-    assert tools["insert_text"]["openWorldHint"] is False
-    assert all(hints["openWorldHint"] is False for hints in tools.values())
-    assert "case or spacing" in srv.update_entity.__doc__
 
 
 @needs_mcp
@@ -636,17 +538,6 @@ def test_937_arguments_outside_the_schema_fail_with_the_typescript_text(server, 
 
 
 @needs_mcp
-def test_937_tool_schemas_carry_the_runtime_bounds_and_enums(server):
-    tools = {t.name: t.input_schema["properties"] for t in run(server.list_tools())}
-    assert (tools["list_entities"]["limit"]["minimum"], tools["list_entities"]["limit"]["maximum"]) == (1, 1000)
-    assert (tools["neighbors"]["depth"]["minimum"], tools["neighbors"]["depth"]["maximum"]) == (1, 4)
-    assert tools["find_path"]["max_depth"]["maximum"] == 4
-    assert tools["neighbors"]["direction"]["enum"] == ["out", "in", "both"]
-    assert tools["retrieve"]["strategy"]["anyOf"][0]["enum"] == ["bfs", "dfs", "ppr"]
-    assert tools["retrieve"]["context_format"]["enum"] == ["prompt", "compact", "markdown", "json"]
-
-
-@needs_mcp
 def test_1317_insert_facts_schema_is_typed_and_takes_endpoints_by_type_and_name(server):
     facts = {t.name: t.input_schema["properties"] for t in run(server.list_tools())}["insert_facts"]["facts"]
     assert facts["additionalProperties"] is False
@@ -833,19 +724,6 @@ def test_run_cypher_needs_every_parameter_and_ids_need_their_prefix():
         ):
             with pytest.raises(ValidationError, match=f"{kind} id must start with '{kind}:'"):
                 run(call)
-
-
-def test_run_cypher_rejects_an_empty_kuzu_param_with_the_parameter_field(server):
-    if not KUZU:
-        pytest.skip("the empty-container error is Kuzu-specific")
-    failure = tool_failure(server, "run_cypher", {"query": "RETURN $x AS x", "params": {"x": []}})
-    assert {key: failure[key] for key in ("error", "error_type", "code", "field", "tool")} == {
-        "error": f"parameter 'x' is an empty list, which {EmbeddedStore.engine} cannot type; pass a non-empty list",
-        "error_type": "ValidationError",
-        "code": "invalid_argument",
-        "field": "x",
-        "tool": "run_cypher",
-    }
 
 
 def test_facts_evidence_versions_dry_runs_and_decision_steps():

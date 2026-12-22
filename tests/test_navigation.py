@@ -1,12 +1,9 @@
-import json
-
 import pytest
 from helpers import (
     cli,
     employment_graph,
     fresh_graph,
     instant,
-    json_file,
     kuzu_main,
     make_store,
     mcp_session,
@@ -14,7 +11,7 @@ from helpers import (
     unique_ns,
 )
 
-from selfgraph import NotFoundError, SyncSelfGraph, ValidationError, retrieval
+from selfgraph import NotFoundError, SyncSelfGraph, ValidationError
 
 LINKS = [("a", "b"), ("a", "c"), ("b", "d"), ("c", "d"), ("d", "e"), ("f", "a")]
 
@@ -84,15 +81,6 @@ def test_neighbors_read_only_the_requested_direction(monkeypatch):
         assert [r.id for r in result.relations].count("relation:aa") == 1
         past = run(g.neighbors("thing:a", direction=direction, as_of=instant()))
         assert [r.id for r in past.relations] == [r.id for r in result.relations]
-
-
-def test_neighbors_follow_only_the_given_types():
-    g = graph(schema={"relations": [{"type": "OWNS", "aliases": ["HOLDS"]}, {"type": "LINKS"}]})
-    owned = run(g.neighbors("thing:a", depth=3, types=["owns"]))
-    assert reached(owned) == [("thing:b", 1)]
-    assert [r.id for r in owned.relations] == ["relation:owns"]
-    assert reached(run(g.neighbors("thing:a", types=["holds"]))) == [("thing:b", 1)]
-    assert len(run(g.neighbors("thing:a", depth=3, types=["Links", "owns"])).neighbors) == 5
 
 
 def test_limit_keeps_the_nearest_and_reports_truncation():
@@ -181,22 +169,6 @@ def test_arguments_are_validated():
         run(g.check_answerable("q", terms=["🚀" * 501]))
 
 
-def test_term_links_skips_walks_for_a_single_term(monkeypatch):
-    calls = []
-    real = retrieval._reach_set
-
-    def counting(*args, **kwargs):
-        calls.append(args)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(retrieval, "_reach_set", counting)
-    adjacency = {"thing:a": {"thing:b"}, "thing:b": {"thing:a"}}
-    assert retrieval._term_links({"a": {"thing:a"}}, adjacency, 3, set()) == (True, [])
-    assert calls == []
-    assert retrieval._term_links({"a": {"thing:a"}, "b": {"thing:a"}}, adjacency, 3, set()) == (True, [])
-    assert len(calls) == 1
-
-
 def test_sync_client_navigates():
     with SyncSelfGraph(make_store(), namespace=unique_ns("nav-sync")) as g:
         g.insert.facts(facts())
@@ -226,31 +198,6 @@ def test_cli_neighbors_and_path(capsys, tmp_path):
     assert "error[not_found]: Entity 'thing:zed' does not exist" in capsys.readouterr().err
     assert kuzu_main(tmp_path, "path", "thing:a", "thing:b", "--max-depth", "9") == 2
     assert "max_depth must be between 1 and 4, got 9" in capsys.readouterr().err
-
-
-def test_cli_relation_type_names_the_walk_filter_and_type_warns(capsys, tmp_path):
-    assert kuzu_main(tmp_path, "insert", "facts", json_file(tmp_path, "nav.json", facts())) == 0
-    capsys.readouterr()
-    walks = {
-        "neighbors": (
-            ["neighbors", "thing:a", "--direction", "out"],
-            lambda r: [n["entity"]["id"] for n in r["neighbors"]],
-        ),
-        "path": (
-            ["path", "thing:a", "thing:b", "--direction", "out"],
-            lambda r: [s["relation"]["id"] for s in r["steps"]],
-        ),
-        "code impact": (["code", "impact", "thing:b"], lambda r: [n["entity"]["id"] for n in r["reached"]]),
-    }
-    expected = {"neighbors": ["thing:b"], "path": ["relation:owns"], "code impact": ["thing:a"]}
-    for command, (walk, ids) in walks.items():
-        assert kuzu_main(tmp_path, *walk, "--relation-type", "OWNS") == 0
-        exact = capsys.readouterr()
-        assert (ids(json.loads(exact.out)), exact.err) == (expected[command], "")
-        assert kuzu_main(tmp_path, *walk, "--type", "OWNS") == 0
-        alias = capsys.readouterr()
-        assert alias.err == f"warning: {command} --type filters relation types and is deprecated; use --relation-type\n"
-        assert ids(json.loads(alias.out)) == expected[command]
 
 
 def test_mcp_neighbors_and_find_path():

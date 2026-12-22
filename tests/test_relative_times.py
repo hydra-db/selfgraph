@@ -55,6 +55,17 @@ def ann_graph():
     return g
 
 
+@pytest.mark.parametrize("text", REJECTED)
+def test_other_forms_stay_invalid_and_name_the_relative_form(text):
+    with pytest.raises(ValidationError) as exc:
+        parse_time(text, "since", AT)
+    assert exc.value.code == "invalid_argument"
+    assert exc.value.field == "since"
+    assert str(exc.value) == (
+        f"invalid since: {text!r} is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)"
+    )
+
+
 def test_a_date_a_year_or_a_month_reads_as_midnight_utc_at_its_start():
     assert parse_time(date(2021, 6, 1), "as_of") == datetime(2021, 6, 1, tzinfo=timezone.utc)
     assert parse_time("2021", "as_of") == datetime(2021, 1, 1, tzinfo=timezone.utc)

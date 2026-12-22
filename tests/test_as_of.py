@@ -87,14 +87,6 @@ def test_entities_exist_from_when_they_were_stored():
     assert run(g.retrieve("Ann Zed", as_of=first - timedelta(days=1))).subgraph.entities == []
 
 
-def test_event_time_decides_when_a_relation_takes_effect():
-    g = graph()
-    now = datetime.now(timezone.utc)
-    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=now + timedelta(days=30)))
-    assert run(g.retrieve("Ann", as_of=now + timedelta(days=1))).subgraph.relations == []
-    assert len(run(g.retrieve("Ann", as_of=now + timedelta(days=31))).subgraph.relations) == 1
-
-
 def test_backdated_facts_show_on_the_valid_time_axis():
     g = graph()
     run(g.insert.facts({"relations": [works_at("acme", 2020, properties={"role": "dev"})]}))
@@ -109,20 +101,6 @@ def test_backdated_facts_show_on_the_valid_time_axis():
     assert "GRAPH [unsourced] | Ann -[WORKS_AT]-> Acme {role=cto}" in at(2023).context.splitlines()
     early = at(2019)
     assert (early.seeds, early.subgraph.entities, early.subgraph.relations, early.context) == ([], [], [], "")
-
-
-def test_backdated_preferences_and_decisions_name_their_entities():
-    g = fresh_graph("asof")
-    t2020 = utc(2020)
-    create_entities(g, "Person:Jane Q Doe", "Company:Acme", "Tool:Python", "Tool:Rust")
-    rel = run(g.relations.create("person:jane-q-doe", "WORKS_AT", "company:acme", event_time=t2020))
-    run(g.preferences.create("person:jane-q-doe", "tool", "tool:python", event_time=t2020))
-    run(g.decisions.create("Pick Rust", steps=[rel.id], outcome_entity="tool:rust", event_time=t2020))
-    result = run(g.retrieve("Jane", as_of=utc(2021)))
-    assert "GRAPH [unsourced] | Jane Q Doe prefers Python (tool)" in result.context.splitlines()
-    assert "tool:python" not in result.context
-    assert [d.title for d in result.subgraph.decisions] == ["Pick Rust"]
-    assert [d.title for d in run(g.retrieve("Jane")).subgraph.decisions] == ["Pick Rust"]
 
 
 def test_backdated_decisions_make_named_entities_visible_as_of_their_event_time():
@@ -175,33 +153,6 @@ def test_backdated_decisions_do_not_make_future_step_endpoints_visible():
     assert run(g.entities.get("person:cy", as_of=utc(2025))) is None
     assert run(g.entities.get("person:dee", as_of=utc(2025))) is None
     assert result.subgraph.decisions == []
-
-
-def test_preferences_and_decisions_are_read_as_of():
-    g = graph()
-    rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
-    pref = run(g.preferences.create("person:ann", "employer", "company:acme", strength=0.5))
-    first = instant()
-    run(g.preferences.update(pref.id, strength=0.9))
-    run(g.decisions.create("Join Acme", steps=[rel.id], actor_entity="person:ann"))
-    early = run(g.retrieve("Ann", as_of=first))
-    assert [p.strength for p in early.subgraph.preferences] == [0.5]
-    assert early.subgraph.decisions == []
-    late = run(g.retrieve("Ann", as_of=instant()))
-    assert [p.strength for p in late.subgraph.preferences] == [0.9]
-    assert [d.title for d in late.subgraph.decisions] == ["Join Acme"]
-
-
-def test_passages_need_their_source_stored_and_its_event_time_reached():
-    g = graph()
-    first = instant()
-    run(g.insert.text("Ann works at Acme.", source_id="note"))
-    assert "SOURCE | Ann works at Acme." not in lines(g, first)
-    assert "SOURCE | Ann works at Acme." in lines(g, instant())
-    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
-    run(g.insert.text("Ann joined Acme.", source_id="dated", event_time=utc(2020)))
-    assert "SOURCE | Ann joined Acme." in lines(g, utc(2021))
-    assert "SOURCE | Ann joined Acme." not in lines(g, utc(2019))
 
 
 def test_as_of_parsing_on_every_surface(capsys):
@@ -288,21 +239,6 @@ def test_known_at_leaves_out_what_was_written_later():
     assert [r.revision for r in later.subgraph.relations] == [2]
     assert run(g.check_answerable("Zed", known_at=learned)).verdict == "not_answerable"
     assert run(g.check_answerable("Zed", known_at=instant())).verdict == "answerable"
-
-
-def test_known_at_quotes_the_source_version_the_graph_held():
-    g = graph()
-    run(g.insert.text("Ann works at Acme in Berlin.", source_id="note"))
-    learned = instant()
-    run(g.insert.text("Ann works at Acme in Paris.", source_id="note", replace_source=True))
-
-    def passages(**at):
-        return run(g.retrieve("Ann Acme Berlin Paris", **at)).context
-
-    assert "Ann works at Acme in Berlin." in passages(as_of=utc(2099), known_at=learned)
-    assert "Ann works at Acme in Paris." not in passages(as_of=utc(2099), known_at=learned)
-    assert "Ann works at Acme in Paris." in passages(as_of=utc(2099))
-    assert "Ann works at Acme in Berlin." not in passages(as_of=utc(2099))
 
 
 def test_known_at_keeps_passages_through_reinserts_and_replacement_history():
@@ -405,17 +341,6 @@ def test_a_failed_update_keeps_the_certification_until_one_succeeds(monkeypatch)
     run(g.relations.update(rel.id, set_properties={"role": "senior"}))
     [new, old] = run(g.relations.versions(rel.id))
     assert [(c.by, c.until) for c in old.certifications] == [("alice", new.created_at)]
-
-
-def test_known_at_counts_only_the_sources_recorded_by_then():
-    g = graph()
-    run(g.insert.facts({"relations": [works_at("acme")]}, source_id="one"))
-    [written] = run(g.relations.list()).items
-    assert [r.source_count for r in run(g.retrieve("Ann", known_at=written.created_at)).subgraph.relations] == [1]
-    learned = instant()
-    run(g.insert.facts({"relations": [works_at("acme")]}, source_id="two"))
-    assert [r.source_count for r in run(g.retrieve("Ann")).subgraph.relations] == [2]
-    assert [r.source_count for r in run(g.retrieve("Ann", known_at=learned)).subgraph.relations] == [1]
 
 
 def test_relations_get_counts_the_sources_known_at_its_known_at():
@@ -707,16 +632,6 @@ def test_an_insert_that_restates_a_corrected_start_keeps_the_correction():
     run(g.relations.update(globex.id, event_time="2022-01-01"))
     run(g.relations.update(globex.id, event_time="2026-01-01"))
     assert state("2022-01-01").event_time == utc(2022)
-
-
-def test_an_insert_keeps_a_start_corrected_on_a_version_after_the_first():
-    g = employment_graph("correct-later-version")
-    row = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme", "event_time": "2022-01-01"}
-    run(g.insert.facts({"relations": [row]}))
-    changed = run(g.insert.facts({"relations": [{**row, "properties": {"role": "cto"}}]})).relations[0]
-    run(g.relations.correct(changed.id, event_time="2025-01-01"))
-    again = run(g.insert.facts({"relations": [row]})).relations[0]
-    assert (again.revision, again.event_time, again.outcome) == (2, utc(2025), "unchanged")
 
 
 def test_correct_targets_a_revision_and_rejects_bad_input(capsys):

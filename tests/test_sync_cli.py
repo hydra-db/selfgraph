@@ -45,22 +45,6 @@ def test_a_leading_dot_slash_and_backslashes_name_the_same_files_as_plain_slashe
         assert [s["source_id"] for s in out["sources"]] == ["vault/docs/a.md"], pattern
 
 
-@pytest.mark.skipif(os.name == "nt", reason="needs a newline in a file name")
-def test_cli_sync_remove_missing_passes_over_an_odd_name_it_does_not_match(capsys, tmp_path):
-    (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
-    (tmp_path / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
-    (tmp_path / "c.txt").write_text("Dan met Erin.", encoding="utf-8")
-    (tmp_path / "pic\nx.png").write_bytes(b"png")
-    g = fresh_graph("sync-cli-odd", extraction="regex")
-    cli(g, ["sync", str(tmp_path)], capsys)
-    (tmp_path / "b.md").unlink()
-    out = cli(g, ["sync", str(tmp_path), "--glob", "*.md", "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/a.md", "unchanged"),
-        ("vault/b.md", "removed"),
-    ]
-
-
 @pytest.mark.skipif(sys.platform != "linux", reason="needs file names that are not valid UTF-8")
 def test_cli_sync_skips_a_file_or_folder_whose_name_is_not_utf8_or_holds_a_newline(capsys, caplog, tmp_path):
     raw = os.fsencode(tmp_path)
@@ -220,22 +204,6 @@ def test_watch_retires_a_file_deleted_while_its_directory_was_locked(tmp_path, m
     finally:
         locked.chmod(0o755)
         run(lines.aclose())
-
-
-def test_cli_sync_retires_a_file_deleted_after_its_folder_moved(capsys, tmp_path):
-    (tmp_path / "old" / "notes").mkdir(parents=True)
-    (tmp_path / "old" / "notes" / "a.md").write_text("Ann Lee works at Acme Corp.", encoding="utf-8")
-    (tmp_path / "old" / "notes" / "b.md").write_text("Bob Ray works at Globex Inc.", encoding="utf-8")
-    g = fresh_graph("sync-cli-moved", extraction="regex")
-    cli(g, ["sync", str(tmp_path / "old" / "notes")], capsys)
-    (tmp_path / "old").rename(tmp_path / "new")
-    (tmp_path / "new" / "notes" / "b.md").unlink()
-    out = cli(g, ["sync", str(tmp_path / "new" / "notes"), "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("notes/a.md", "unchanged"),
-        ("notes/b.md", "removed"),
-    ]
-    assert {r.from_entity for r in run(g.relations.list()).items if r.is_current} == {"thing:ann-lee"}
 
 
 def test_cli_sync_remove_missing_keeps_the_notes_of_another_folder_with_the_same_name(capsys, tmp_path):

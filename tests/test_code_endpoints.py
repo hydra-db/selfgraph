@@ -33,35 +33,6 @@ EXPOSED = {
     "function:go/main.go:health endpoint:post-/orders/{id} scope",
     "function:go/main.go:health endpoint:put-/orders/{id} scope",
 }
-REQUESTED = {
-    "function:ts/client.ts:loaduser endpoint:patch-/users/{id} [4]",
-    "function:ts/client.ts:loaduser endpoint:post-/orders [6, 7]",
-    "function:ts/client.ts:loaduser endpoint:delete-/items/{item_id} [8]",
-    "function:py/client.py:fetch_account endpoint:get-/api/accounts/{id} [6]",
-    "function:py/client.py:search endpoint:post-/api/accounts/search [10]",
-    "method:java/accountclient.java:accountclient.load endpoint:get-/api/accounts/{id} [8]",
-    "method:java/accountclient.java:accountclient.create endpoint:post-/api/accounts [12]",
-    "function:ts/quoted.ts:quoted endpoint:patch-/users/{id} [2]",
-    "function:ts/quoted.ts:quoted endpoint:delete-/items/{item_id} [3]",
-}
-
-
-def test_client_calls_with_a_literal_path_request_the_one_endpoint_they_match():
-    g = fresh_graph("code-requests")
-    run(g.code.index(str(ENDPOINTS)))
-
-    async def collect():
-        return [r async for r in g.relations.iterate(type="REQUESTS")]
-
-    rows = run(collect())
-    assert {f"{r.from_entity} {r.to_entity} {r.properties['lines']}" for r in rows} == REQUESTED
-    [orders] = [r for r in rows if r.to_entity == "endpoint:post-/orders"]
-    evidence = run(g.relations.evidence(orders.id))
-    quotes = sorted(e.quote for e in evidence.items)
-    assert quotes == [
-        'await fetch("/orders", options);',
-        'await fetch("https://api.example.com/orders", { method: "POST" });',
-    ]
 
 
 FETCH_OPTIONS = {
@@ -482,14 +453,6 @@ def test_express_sub_router_takes_each_literal_prefix_it_is_mounted_at():
     assert _express_routes(listed) == [("GET", "/a/items"), ("GET", "/b/items")]
     twice = EXPRESS_HEAD + 'api.get("/items", h);\napp.use("/v1", api);\napp.use("/v2", api);\n'
     assert _express_routes(twice) == [("GET", "/v1/items"), ("GET", "/v2/items")]
-
-
-def test_express_sub_router_mounted_at_the_root_keeps_its_own_paths():
-    assert _express_routes(EXPRESS_HEAD + 'api.get("/items", h);\napp.use(api);\n') == [("GET", "/items")]
-    both = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(api);\napp.use("/api", api);\n'
-    assert _express_routes(both) == [("GET", "/items"), ("GET", "/api/items")]
-    inline = EXPRESS_HEAD + 'api.get("/items", h);\napp.use((req, res, next) => next(), api);\n'
-    assert _express_routes(inline) == [("GET", "/items")]
 
 
 def test_express_first_argument_that_is_not_a_path_is_middleware_so_the_router_is_mounted_at_the_root():

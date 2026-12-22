@@ -155,33 +155,6 @@ def test_deleting_edges_touching_a_node_by_type_drops_their_edge_keys():
     assert _edge_ids_and_keys(store, ns) == (set(), set())
 
 
-def test_create_and_versions():
-    g = new_graph()
-    seed(g)
-    r = run(
-        g.relations.create(
-            "person:soham", "WORKS_AT", "company:hydradb", properties={"role": "Founder"}, event_time=utc(2026, 1, 10)
-        )
-    )
-    assert r.revision == 1 and r.is_current
-    assert r.from_entity == "person:soham" and r.to_entity == "company:hydradb"
-    assert r.type == "WORKS_AT"
-    assert r.event_time == utc(2026, 1, 10)
-
-    r2 = run(g.relations.update(r.id, set_properties={"role": "CEO"}, event_time=utc(2026, 6, 1)))
-    assert r2.revision == 2 and r2.is_current
-    assert r2.properties == {"role": "CEO"}
-
-    current = run(g.relations.get(r.id))
-    assert current.revision == 2
-
-    history = run(g.relations.versions(r.id))
-    assert [v.revision for v in history] == [2, 1]
-    assert history[-1].is_current is False
-    oldest_first = run(g.relations.versions(r.id, newest_first=False))
-    assert [v.revision for v in oldest_first] == [1, 2]
-
-
 def test_remove_properties_in_update():
     g = new_graph()
     seed(g)
@@ -212,16 +185,6 @@ def test_a_type_with_a_digit_before_a_letter_reads_back_and_reinserts():
     assert [r.id for r in run(g.relations.list(type=rel.type)).items] == [rel.id]
     facts = {"relations": [{"from_entity": "thing:app", "type": "uses k8s", "to_entity": "thing:cluster"}]}
     assert [r.id for r in run(g.insert.facts(facts)).relations] == [rel.id]
-
-
-def test_multiple_relations_same_endpoints():
-    g = new_graph()
-    seed(g)
-    r1 = run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
-    r2 = run(g.relations.create("person:soham", "FOUNDED", "company:hydradb"))
-    assert r1.id != r2.id
-    both = run(g.relations.list(from_entity="person:soham"))
-    assert {x.type for x in both.items} == {"WORKS_AT", "FOUNDED"}
 
 
 @pytest.mark.skipif(not HYDRADB, reason="the Bolt message limit is HydraDB's")

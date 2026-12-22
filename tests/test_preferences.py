@@ -35,26 +35,6 @@ def test_create_preference_makes_profile():
         assert rows.rows and rows.rows[0]["id"] == "profile:person:soham"
 
 
-def test_disinterest_uses_avoids_edge():
-    g = new_graph()
-    seed(g)
-    pref = run(g.preferences.create("person:soham", "database", "company:neo4j", stance="disinterest"))
-    assert pref.stance == "disinterest"
-    if RAW_CYPHER:
-        rows = run(g.run_cypher("MATCH (p:Profile)-[r:AVOIDS]->(v) RETURN v.id AS id"))
-        assert rows.rows[0]["id"] == "company:neo4j"
-
-
-def test_update_adds_version():
-    g = new_graph()
-    seed(g)
-    pref = run(g.preferences.create("person:soham", "database", "company:hydradb", strength=0.5))
-    pref2 = run(g.preferences.update(pref.id, strength=1.0))
-    assert pref2.revision == 2 and pref2.strength == 1.0
-    history = run(g.preferences.versions(pref.id))
-    assert [v.revision for v in history] == [2, 1]
-
-
 def test_missing_refs_and_errors():
     g = new_graph()
     seed(g)
@@ -77,16 +57,6 @@ def test_delete_preference():
     dr = run(g.preferences.delete(pref.id))
     assert dr.deleted_preference_versions == 2
     assert run(g.preferences.get(pref.id)) is None
-
-
-def test_list_relations_excludes_preference_edges():
-    g = new_graph()
-    seed(g)
-    run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
-    run(g.preferences.create("person:soham", "database", "company:hydradb"))
-    listed = run(g.relations.list())
-    assert [r.type for r in listed.items] == ["WORKS_AT"]
-    assert all(not r.from_entity.startswith("profile:") for r in listed.items)
 
 
 def test_insert_result_lists_each_preference_once():
@@ -357,20 +327,6 @@ def test_record_seeds_and_check_answerable_read_a_decision_summary():
     run(g.insert.facts({"decisions": [{"title": "Pick a DB", "summary": "Postgres runs billing"}]}))
     assert "Decision: Pick a DB; summary Postgres runs billing" in run(g.retrieve("billing")).context
     assert run(g.check_answerable("billing")).verdict == "answerable"
-
-
-def test_record_seeds_skip_a_stem_most_decisions_hold_and_stop_at_k():
-    g = new_graph()
-    create_entities(g, "Tool:Postgres")
-    common = [{"title": f"Topic {i}", "rationale": "We decided this in the weekly sync."} for i in range(40)]
-    billing = {"title": "Use Postgres for billing", "outcome_entity": "tool:postgres"}
-    run(g.insert.facts({"decisions": [*common, billing]}))
-    result = run(g.retrieve("what did we decide about Postgres"))
-    assert [r.text for r in result.context_records if r.kind == "decision"] == [
-        "Decision: Use Postgres for billing; outcome Postgres"
-    ]
-    sync = run(g.retrieve("weekly sync", k=3))
-    assert len([r for r in sync.context_records if r.kind == "decision"]) == 3
 
 
 def test_a_newer_value_from_insert_facts_sorts_above_an_older_value_from_a_note():

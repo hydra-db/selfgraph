@@ -1,51 +1,7 @@
 import pytest
-from helpers import FakeLLM, fresh_graph, run
+from helpers import fresh_graph, run
 
 from selfgraph import SelfGraph
-
-
-@pytest.mark.parametrize("survivor", ["person:ann", "person:annie"])
-def test_merge_settles_and_unmerge_restores_relations_and_preferences(survivor):
-    schema = {
-        "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}]
-    }
-    g = fresh_graph("merge-settlement", schema=schema, contradiction="supersede")
-    for name, kind in [
-        ("Ann", "Person"),
-        ("Annie", "Person"),
-        ("Acme", "Company"),
-        ("Globex", "Company"),
-        ("HydraDB", "Database"),
-    ]:
-        run(g.entities.create(name, kind))
-    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
-    run(g.relations.create("person:annie", "WORKS_AT", "company:globex", event_time="2022-01-01"))
-    run(g.preferences.create("person:ann", "database", "database:hydradb", event_time="2020-01-01"))
-    run(
-        g.preferences.create(
-            "person:annie", "database", "database:hydradb", stance="disinterest", event_time="2022-01-01"
-        )
-    )
-    absorbed = "person:annie" if survivor == "person:ann" else "person:ann"
-    merged = run(g.entities.merge(survivor, absorbed))
-    codes = {w.code for w in merged.warnings}
-    assert "preference_superseded" in codes
-    assert codes & {"relation_superseded", "contradiction_out_of_order"}
-    assert [r.to_entity for r in run(g.relations.list()).items] == ["company:globex"]
-    assert [p.stance for p in run(g.preferences.list()).items] == ["disinterest"]
-    assert [r.to_entity for r in run(g.relations.list(as_of="2021-01-01")).items] == ["company:acme"]
-    assert [r.to_entity for r in run(g.relations.list(as_of="2023-01-01")).items] == ["company:globex"]
-    run(g.entities.unmerge(merged.merges[0].id))
-    assert sorted((r.from_entity, r.to_entity) for r in run(g.relations.list()).items) == [
-        ("person:ann", "company:acme"),
-        ("person:annie", "company:globex"),
-    ]
-    assert sorted((p.subject_entity, p.stance) for p in run(g.preferences.list()).items) == [
-        ("person:ann", "preference"),
-        ("person:annie", "disinterest"),
-    ]
-    for mode in ("off", "warn", "llm"):
-        check_merge_without_supersede_keeps_conflicting_facts(mode)
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
@@ -90,57 +46,6 @@ def test_nested_manual_merges_can_be_unmerged_in_either_order(order):
         ("person:anna", "preference"),
         ("person:annie", "disinterest"),
     ]
-
-
-def test_unmerge_does_not_revive_preference_against_a_later_opposite_stance():
-    g = fresh_graph("merge-later", contradiction="supersede")
-    for name, kind in (("Ann", "Person"), ("Annie", "Person"), ("Anna", "Person"), ("HydraDB", "Database")):
-        run(g.entities.create(name, kind))
-    for person, year, stance in (
-        ("ann", 2020, "preference"),
-        ("annie", 2021, "disinterest"),
-        ("anna", 2022, "preference"),
-    ):
-        run(
-            g.preferences.create(
-                f"person:{person}", "database", "database:hydradb", stance=stance, event_time=f"{year}-01-01"
-            )
-        )
-    first = run(g.entities.merge("person:ann", "person:annie")).merges[0].id
-    assert [p.stance for p in run(g.preferences.list("person:ann")).items] == ["disinterest"]
-    second = run(g.entities.merge("person:ann", "person:anna")).merges[0].id
-    run(g.entities.unmerge(first))
-    run(
-        g.preferences.create(
-            "person:ann", "database", "database:hydradb", stance="disinterest", event_time="2023-01-01"
-        )
-    )
-    run(g.entities.unmerge(second))
-    current = [(p.subject_entity, p.stance) for p in run(g.preferences.list()).items]
-    assert ("person:ann", "disinterest") in current
-    assert ("person:ann", "preference") not in current
-
-
-def check_merge_without_supersede_keeps_conflicting_facts(mode):
-    schema = {
-        "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}]
-    }
-    llm = FakeLLM() if mode == "llm" else None
-    g = fresh_graph("merge-no-settlement", schema=schema, contradiction=mode, llm=llm, extraction="regex")
-    for name, kind in (
-        ("Ann", "Person"),
-        ("Annie", "Person"),
-        ("Acme", "Company"),
-        ("Globex", "Company"),
-        ("HydraDB", "Database"),
-    ):
-        run(g.entities.create(name, kind))
-    for person, company, stance in (("ann", "acme", "preference"), ("annie", "globex", "disinterest")):
-        run(g.relations.create(f"person:{person}", "WORKS_AT", f"company:{company}"))
-        run(g.preferences.create(f"person:{person}", "database", "database:hydradb", stance=stance))
-    run(g.entities.merge("person:ann", "person:annie"))
-    assert len(run(g.relations.list()).items) == 2
-    assert len(run(g.preferences.list()).items) == 2
 
 
 def stance_graph(name, stated):

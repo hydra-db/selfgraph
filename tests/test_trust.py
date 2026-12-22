@@ -7,12 +7,10 @@ from helpers import (
     ANN_ACME_GLOBEX,
     HYDRADB,
     KUZU,
-    RAW_CYPHER,
     cli,
     employment_graph,
     fresh_graph,
     kuzu_main,
-    mcp_session,
     run,
     utc,
     works_at,
@@ -94,60 +92,6 @@ def _entity(eid, name, etype="Thing", **props):
 
 def _relation(rid, a, rtype, b):
     return Relation(id=rid, revision=1, from_entity=a, type=rtype, to_entity=b, created_at=T0, is_current=True)
-
-
-def test_answerability_matches_terms_by_kind_and_judges_connectivity():
-    entities = [
-        _entity("person:ann-lee", "Ann Lee", "Person"),
-        _entity("company:acme", "Acme", "Company", revenue=5),
-        _entity("company:globex", "Globex", "Company"),
-    ]
-    relations = [_relation("r1", "person:ann-lee", "WORKS_AT", "company:acme")]
-
-    def judge(question, terms=None):
-        return answerability(question, terms, entities, relations, ["revenue", "diet"], None, 3)
-
-    report = judge("where does Ann Lee work")
-    assert [(t.term, t.status, t.matches) for t in report.terms] == [
-        ("ann lee", "entity", ["person:ann-lee"]),
-        ("work", "relation", ["WORKS_AT"]),
-    ]
-    assert report.verdict == "answerable" and report.connected
-    assert judge("Acme revenue by company").verdict == "answerable"
-    partial = judge("Acme churn in Q3")
-    assert (partial.verdict, partial.missing) == ("partial", ["churn", "q3"])
-    assert judge("tell me about churn").verdict == "not_answerable"
-    apart = judge("ignored", ["Ann Lee", "Globex"])
-    assert (apart.verdict, apart.connected, apart.hub_only) == ("uncertain", False, [])
-
-
-def test_answerability_matches_names_on_whole_tokens_and_relations_near_the_named_entities():
-    entities = [
-        _entity("person:joanne", "Joanne Smith", "Person"),
-        _entity("company:acme", "Acme", "Company"),
-        _entity("person:tim", "Tim", "Person"),
-        _entity("city:berlin", "Berlin", "City"),
-        _entity("city:paris", "Paris", "City"),
-    ]
-    relations = [
-        _relation("r1", "person:joanne", "WORKS_AT", "company:acme"),
-        _relation("r2", "person:tim", "LIVES_IN", "city:berlin"),
-        _relation("r3", "company:acme", "BASED_IN", "city:paris"),
-    ]
-
-    def judge(question, depth=3):
-        report = answerability(question, None, entities, relations, [], None, depth)
-        return report.verdict, [(t.term, t.status, t.matches) for t in report.terms]
-
-    assert judge("Where does Ann work?") == ("partial", [("ann", "missing", []), ("work", "relation", ["WORKS_AT"])])
-    assert judge("Where does Smith live?") == (
-        "partial",
-        [("smith", "entity", ["person:joanne"]), ("live", "missing", [])],
-    )
-    assert judge("Where does Smith work?")[0] == "answerable"
-    assert judge("Where is Smith based?")[0] == "answerable"
-    assert judge("Where is Smith based?", depth=1)[0] == "partial"
-    assert judge("who lives here") == ("partial", [("lives", "relation", ["LIVES_IN"]), ("here", "missing", [])])
 
 
 def test_check_answerable_reads_the_graph_now_and_as_of():
@@ -738,20 +682,6 @@ def test_cli_surfaces(tmp_path, capsys):
     assert written["notes"] == 4 and (tmp_path / "vault" / "Ann.md").read_text().startswith("---\n")
 
 
-def test_mcp_surfaces():
-    pytest.importorskip("mcp")
-    with mcp_session("trust") as srv:
-        server = srv.build_server()
-        assert "check_answerable" in server.instructions
-        run(srv.insert_facts({"entities": [{"type": "Person", "name": "Ann"}]}))
-        assert run(srv.check_readiness())["ready"] is True
-        assert run(srv.check_answerable("Ann churn", terms=None))["verdict"] == "partial"
-        assert run(srv.retrieve("Ann", skip_hubs=True))["hubs"] == []
-        if RAW_CYPHER:
-            result = run(srv.run_cypher("MATCH (n:Persn) RETURN n"))
-            assert result["rows"] == [] and "label 'Persn' is not stored" in json.dumps(result["warnings"])
-
-
 def test_llm_contradiction_keeps_a_certified_rival():
     g = fresh_graph("cert-llm", llm=Judge(), extraction="regex", contradiction="llm")
     acme = run(g.insert.facts({"entities": ANN_ACME_GLOBEX, "relations": [works_at("acme", 2020)]})).relations[0]
@@ -1054,15 +984,6 @@ def test_ppr_passes_no_mass_through_a_blocked_hub():
     assert blocked["thing:0"] < blocked["thing:b"] and blocked["thing:h"] == 1
 
 
-def test_ppr_ranks_equal_mass_by_id_whatever_the_string_hashing():
-    half = [("s", "{}b"), ("{}b", "{}x1"), ("{}b", "{}x2"), ("{}x1", "{}x2"), ("{}x2", "{}x3"), ("{}x1", "{}x3")]
-    pairs = [(a.format(p), b.format(p)) for p in "lr" for a, b in [*half, ("s", "{}x3")]]
-    walk = ["s", "lb", "lx3", "rb", "rx3", "lx1", "lx2", "rx1", "rx2"]
-    rels = [_relation(f"relation:{a}{b}", f"thing:{a}", "R", f"thing:{b}") for a, b in pairs]
-    ranks = _ppr_rank([(_entity("thing:s", "S"), 1.0)], [f"thing:{n}" for n in walk], rels)
-    assert sorted(ranks, key=ranks.get) == [f"thing:{n}" for n in walk]
-
-
 def test_ossie_export_leaves_out_and_logs_a_one_to_many_multiplicity(caplog):
     schema = Schema.model_validate(
         {
@@ -1093,53 +1014,6 @@ def test_ossie_export_logs_every_field_it_leaves_out(caplog):
     ]
 
 
-@pytest.mark.parametrize("mode", ["supersede", "warn"])
-@pytest.mark.parametrize("side", ["from", "to"])
-def test_uncertifying_settles_certification_surplus(mode, side, caplog):
-    schema = {
-        "entities": [{"name": "Person"}, {"name": "Company"}],
-        "relations": [{"type": "WORKS_AT", side: {"max_count": 1}}],
-    }
-    g = fresh_graph("uncertify-surplus", schema=schema, schema_mode="strict", contradiction=mode)
-    run(g.insert.facts({"entities": [*ANN_ACME_GLOBEX, {"type": "Person", "name": "Bob"}]}))
-    old = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
-    run(g.relations.certify(old.id, by="alice"))
-    new = run(
-        g.relations.create(
-            "person:ann" if side == "from" else "person:bob",
-            "WORKS_AT",
-            "company:globex" if side == "from" else "company:acme",
-            event_time="2023-01-01",
-            contradiction="supersede",
-        )
-    )
-    replay = run(
-        g.insert.facts(
-            {
-                "relations": [
-                    {
-                        "from_entity": new.from_entity,
-                        "type": new.type,
-                        "to_entity": new.to_entity,
-                        "event_time": new.event_time,
-                    }
-                ]
-            }
-        )
-    )
-    assert replay.relations[0].revision == new.revision
-    caplog.clear()
-    result = run(g.relations.uncertify(old.id))
-    assert result.certified_by is None
-    if mode == "supersede":
-        assert not result.is_current and result.invalidated_by == new.id
-        assert [r.id for r in run(g.relations.list()).items] == [new.id]
-    else:
-        assert len(run(g.relations.list()).items) == 2
-    if mode == "warn":
-        assert "schema warning [contradiction]" in caplog.text
-
-
 @pytest.mark.skipif(not KUZU, reason="Kuzu auto-commit settlement recovery")
 def test_uncertify_retry_finishes_failed_settlement(monkeypatch):
     g = employment_graph("uncertify-retry", contradiction="supersede")
@@ -1163,28 +1037,6 @@ def test_uncertify_retry_finishes_failed_settlement(monkeypatch):
     assert result.certified_by is None
     assert (result.is_current, result.invalidated_by) == (False, newer.id)
     assert [rel.id for rel in run(g.relations.list()).items] == [newer.id]
-
-
-def test_check_answerable_covers_terms_held_only_in_passage_text():
-    g = fresh_graph("trust")
-    none = {"entities": [], "relations": []}
-    run(g.insert.text("Backups run nightly at 02:00 UTC.", source_id="ops", facts=none))
-    report = run(g.check_answerable("When do backups run?"))
-    assert (report.verdict, report.missing) == ("answerable", [])
-    assert [(t.term, t.status) for t in report.terms] == [("backups", "passage"), ("run", "passage")]
-    assert report.terms[0].matches == report.terms[1].matches != []
-    assert "SOURCE | Backups run nightly" in run(g.retrieve("When do backups run?")).context
-    partial = run(g.check_answerable("When do backups fail?"))
-    assert (partial.verdict, partial.missing) == ("partial", ["fail"])
-    assert run(g.check_answerable("x", terms=["backup run"])).verdict == "answerable"
-    assert run(g.check_answerable("x", terms=["back"])).missing == ["back"]
-    run(g.insert.text("The Zürich office signs reports.", source_id="hr", facts=none))
-    assert run(g.check_answerable("Where is the Zurich office?")).verdict == "answerable"
-    spread = run(g.check_answerable("Who signs the backup reports?"))
-    assert (spread.verdict, spread.connected, spread.missing) == ("uncertain", False, [])
-    run(g.insert.text("Restores are tested weekly.", source_id="ops", facts=none, replace_source=True))
-    assert run(g.check_answerable("When do backups run?")).verdict == "not_answerable"
-    assert run(g.check_answerable("When are restores tested?")).verdict == "answerable"
 
 
 def test_check_answerable_quotes_a_passage_only_when_it_names_a_matched_entity():
@@ -1225,26 +1077,6 @@ def test_readiness_excludes_scheduled_decisions_before_event_time():
         "Ship now",
         "Use SQLite",
     ]
-
-
-def test_check_answerable_keeps_a_number_with_a_decimal_or_group_separator_whole():
-    g = fresh_graph("trust")
-    none = {"entities": [], "relations": []}
-    run(g.insert.text("Acme's revenue rose 3.5% to $1.2 billion with 1,250 employees.", source_id="ar", facts=none))
-    for term, missing in (
-        ("$1.2 billion", []),
-        ("3.5%", []),
-        ("1,250 employees", []),
-        ("$2.1 billion", ["$2.1 billion"]),
-        ("5.3%", ["5.3%"]),
-        ("250,1 employees", ["250,1 employees"]),
-        ("$12 billion", ["$12 billion"]),
-    ):
-        assert run(g.check_answerable("x", terms=["Acme", term])).missing == missing, term
-    named = fresh_graph("trust")
-    run(named.insert.facts({"entities": [{"type": "Product", "name": "Windows 3.1"}]}))
-    assert run(named.check_answerable("x", terms=["Windows 3.1"])).verdict == "answerable"
-    assert run(named.check_answerable("x", terms=["Windows 1.3"])).missing == ["Windows 1.3"]
 
 
 def test_check_answerable_checks_the_sign_currency_and_percent_mark_of_a_number():

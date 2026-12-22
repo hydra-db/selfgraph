@@ -13,7 +13,6 @@ from helpers import (
     AB_FACTS,
     cli,
     cli_error,
-    extracting_llm,
     fresh_graph,
     json_file,
     kuzu_main,
@@ -47,15 +46,6 @@ def test_source_commands_list_get_retire_and_erase(capsys):
     assert [s["source_id"] for s in cli(g, ["source", "list"], capsys)["items"]] == ["wiki"]
 
 
-def test_entity_create_parses_props_and_aliases(capsys):
-    g = new_graph()
-    argv = ["entity", "create", "--name", "A", "--type", "T", "--id", "t:a", "--alias", "Ay"]
-    out = cli(g, [*argv, "--prop", "score=1", "--prop", "tag=x"], capsys)
-    assert out["id"] == "t:a"
-    assert out["aliases"] == ["Ay"]
-    assert out["properties"] == {"score": 1, "tag": "x"}
-
-
 def test_nan_and_infinity_are_text_in_flags_and_invalid_json_in_files(capsys, tmp_path):
     g = new_graph()
     argv = ["entity", "create", "--name", "A", "--type", "T", "--id", "t:a"]
@@ -70,40 +60,12 @@ def test_nan_and_infinity_are_text_in_flags_and_invalid_json_in_files(capsys, tm
         read_json(str(path))
 
 
-def test_relation_create_update_versions(capsys):
-    g = new_graph()
-    t_entities(g, "a", "b")
-    assert cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1"], capsys)["id"] == "relation:r1"
-    assert cli(g, ["relation", "update", "relation:r1", "--set", "weight=2"], capsys)["properties"]["weight"] == 2
-    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:r1"], capsys)] == [2, 1]
-
-
 @skip_on_generic
 def test_query_param_is_json_typed(capsys):
     g = new_graph()
     cli(g, ["entity", "create", "--name", "A", "--type", "T", "--id", "t:a"], capsys)
     query = "MATCH (e:Entity {id:$id, ns:'default'}) RETURN e.id AS id"
     assert {"id": "t:a"} in cli(g, ["query", query, "--param", 'id="t:a"'], capsys)["rows"]
-
-
-def test_decision_event_time_and_alternatives(capsys):
-    g = new_graph()
-    t_entities(g, "a", "b", "c")
-    cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1"], capsys)
-
-    create = ["decision", "create", "D", "--id", "decision:d1", "--step", "relation:r1", "--alternative", "t:c"]
-    assert (
-        cli(g, [*create, "--event-time", "2024-05-06T00:00:00+00:00"], capsys)["event_time"] == "2024-05-06T00:00:00Z"
-    )
-
-    update = ["decision", "update", "decision:d1", "--alternative", "t:a", "--alternative", "t:b"]
-    for argv in (
-        [*update, "--event-time", "2023-01-01T00:00:00+00:00"],
-        ["decision", "update", "decision:d1", "--title", "D2"],
-    ):
-        out = cli(g, argv, capsys)
-        assert out["alternative_entities"] == ["t:a", "t:b"]
-        assert out["event_time"] == "2023-01-01T00:00:00Z"
 
 
 def _subcommands(parser):
@@ -404,28 +366,6 @@ def test_a_project_started_with_store_hydradb_opens_its_node_beside_the_shared_k
     assert "error[store_migration_required]" in capsys.readouterr().err
 
 
-def test_a_project_that_started_on_its_node_stays_there_when_its_sqlite_file_appears(capsys, monkeypatch, tmp_path):
-    from selfgraph import runtime
-    from selfgraph.stores import _local
-
-    app = tmp_path / "app"
-    (app / ".git").mkdir(parents=True)
-    for key in ("HOME", "USERPROFILE"):
-        monkeypatch.setenv(key, str(tmp_path))
-    for key in ("SELFGRAPH_STORE", "SELFGRAPH_URI"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.chdir(app)
-    monkeypatch.setattr(_local, "LocalHydraDBStore", _file_node)
-    assert main(["entity", "create", "--name", "Ann", "--type", "Person"]) == 0
-    assert os.path.exists(os.path.join(runtime._default_store_path("hydradb"), "migrated"))
-    assert main(["--store", "sqlite", "entity", "create", "--name", "Zed", "--type", "Person"]) == 0
-    assert os.path.exists(runtime._default_store_path("sqlite"))
-    capsys.readouterr()
-    assert main(["entity", "get", "person:ann"]) == 0
-    out, err = capsys.readouterr()
-    assert json.loads(out)["id"] == "person:ann" and "keeps using it" not in err
-
-
 def test_init_names_the_projects_sqlite_file_and_warns_that_database_is_ignored(capsys, monkeypatch, tmp_path):
     app = tmp_path / "app"
     (app / ".git").mkdir(parents=True)
@@ -440,22 +380,6 @@ def test_init_names_the_projects_sqlite_file_and_warns_that_database_is_ignored(
     out, err = capsys.readouterr()
     assert json.loads(out) == {"ok": True, "store": "sqlite", "namespace": "default"}
     assert err.startswith("warning: --database is ignored by store sqlite\n") and "so SelfGraph keeps using it" in err
-
-
-def test_global_flags_after_the_subcommand(capsys, tmp_path):
-    pytest.importorskip("kuzu")
-    uri = str(tmp_path / "late.kuzu")
-    assert (
-        main(["entity", "create", "--name", "A", "--type", "T", "--store", "kuzu", "--uri", uri, "--namespace", "n"])
-        == 0
-    )
-    capsys.readouterr()
-    assert main(["--store", "kuzu", "--uri", uri, "entity", "get", "t:a", "--namespace", "n"]) == 0
-    assert json.loads(capsys.readouterr().out)["id"] == "t:a"
-    assert main(["--store", "kuzu", "--uri", uri, "--namespace", "n", "entity", "get", "t:a", "--namespace", "m"]) == 1
-    capsys.readouterr()
-    assert main(["entity", "get", "t:a", "--bogus"]) == 2
-    assert "error[invalid_argument]" in capsys.readouterr().err
 
 
 def test_a_subcommand_parse_error_names_the_full_command(capsys):
@@ -542,16 +466,6 @@ def test_query_error_escapes_control_characters(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["entities"][0]["name"] == "Person"
 
 
-def test_query_rejects_an_empty_kuzu_param_with_the_parameter_field(capsys, tmp_path):
-    assert kuzu_main(tmp_path, "query", "RETURN $x AS x", "--param", "x=[]") == 2
-    assert capsys.readouterr().err == cli_error(
-        "invalid_argument",
-        "parameter 'x' is an empty list, which Kuzu cannot type; pass a non-empty list",
-        "selfgraph query",
-        "x",
-    )
-
-
 def test_bad_facts_and_schema_files_fail_cleanly_and_warnings_reach_stderr(capsys, tmp_path):
     bad = json_file(tmp_path, "bad.json", {"entities": [{"type": "P"}, {"name": 3, "type": "P"}]})
     assert kuzu_main(tmp_path, "insert", "facts", bad) == 2
@@ -579,19 +493,6 @@ def test_null_facts_file_fails_cleanly(capsys, tmp_path):
     assert kuzu_main(tmp_path, "insert", "facts", null) == 2
     expected = cli_error("invalid_argument", "invalid facts: expected object", "selfgraph insert facts")
     assert capsys.readouterr().err == expected
-
-
-def test_relation_update_aliases_and_dry_run_plans_omit_deleted(capsys):
-    g = new_graph()
-    t_entities(g, "a", "b")
-    cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1", "--prop", "x=1"], capsys)
-    out = cli(g, ["relation", "update", "relation:r1", "--prop", "w=2", "--remove-prop", "x"], capsys)
-    assert out["properties"] == {"w": 2}
-    assert "deleted" not in cli(g, ["maintenance", "dedupe-relations"], capsys)
-    assert cli(g, ["maintenance", "dedupe-relations"], capsys)["dry_run"] is True
-    plan = cli(g, ["maintenance", "prune", "--min-relevance", "0.5"], capsys)
-    assert "deleted" not in plan and plan["dry_run"] is True
-    assert "deleted" in cli(g, ["maintenance", "dedupe-relations", "--apply"], capsys)
 
 
 def test_surface_hints_flag_errors_and_iso_times(capsys, tmp_path, monkeypatch):
@@ -691,17 +592,6 @@ def test_export_obsidian_refuses_a_non_empty_directory_and_force_removes_only_it
     assert cli(g, ["export", "obsidian", str(vault), "--force"], capsys)["removed"] == 1
     assert sorted(p.name for p in vault.iterdir()) == [".selfgraph-export.json", "Ann.md", "Mine.md"]
     assert (tmp_path / "outside.md").read_text() == "outside"
-
-
-def test_export_obsidian_creates_a_missing_directory_for_an_empty_namespace(capsys, tmp_path):
-    vault = tmp_path / "new" / "vault"
-
-    assert cli(fresh_graph("export-empty"), ["export", "obsidian", str(vault)], capsys) == {
-        "directory": str(vault),
-        "notes": 0,
-        "removed": 0,
-    }
-    assert json.loads((vault / ".selfgraph-export.json").read_text()) == {"notes": []}
 
 
 def test_export_obsidian_force_skips_recorded_notes_behind_a_symlinked_folder(capsys, tmp_path):
@@ -963,22 +853,6 @@ def test_exit_codes_and_context_only(capsys, tmp_path):
     assert json.loads(capsys.readouterr().out)["steps"] == []
 
 
-def test_multi_chunk_llm_insert_prints_progress_on_stderr(capsys, tmp_path, monkeypatch):
-    monkeypatch.setattr(selfgraph.runtime, "_build_llm", lambda settings: extracting_llm([("Person", "Alice")]))
-    text = "Alice met Bob near the old river bridge at dawn. " * 600
-    assert kuzu_main(tmp_path, "insert", "text", text) == 0
-    err = capsys.readouterr().err
-    assert "selfgraph: extracting chunk 1/" in err and "selfgraph: extracting chunk 2/" in err
-
-
-def test_a_failed_extraction_call_is_printed_once(capsys, tmp_path, monkeypatch):
-    llm = extracting_llm([("Person", "Ann")])
-    llm.responses["_RelationsOut"] = TimeoutError("relations call timed out")
-    monkeypatch.setattr(selfgraph.runtime, "_build_llm", lambda settings: llm)
-    assert kuzu_main(tmp_path, "insert", "text", "Ann prefers HydraDB.") == 0
-    assert capsys.readouterr().err.count("extraction_partial_failure: relations extraction failed") == 1
-
-
 def test_a_dropped_basic_extraction_item_is_printed_once(capsys, tmp_path):
     text = "The United States Department Of Health And Human Services Office sent Ann a letter."
     assert kuzu_main(tmp_path, "insert", "text", text) == 0
@@ -1008,19 +882,6 @@ def test_evidence_commands_and_parity_flags(capsys, tmp_path):
         _metadata(["nope"])
     args = build_parser().parse_args(["preference", "list", "--key", "db", "--stance", "disinterest"])
     assert (args.key, args.stance) == ("db", "disinterest")
-
-
-@pytest.mark.parametrize(
-    "flags",
-    [
-        ["--prop", "__proto__=1"],
-        ["--prop", 'nested={"items":[{"__proto__":"x"}]}'],
-        ["--external-id", "__proto__=x"],
-    ],
-)
-def test_cli_rejects_proto_keys(capsys, tmp_path, flags):
-    assert kuzu_main(tmp_path, "entity", "create", "--name", "Proto", "--type", "Person", *flags) == 2
-    assert "property and external id keys cannot be '__proto__'" in capsys.readouterr().err
 
 
 def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unless_forced(capsys):

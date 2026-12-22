@@ -40,6 +40,20 @@ def repository(tmp_path, monkeypatch):
     return root, sha
 
 
+@pytest.mark.parametrize("ref", [None, "old", "v1", "sha"])
+def test_remote_index_uses_requested_ref_and_stable_ids(repository, ref):
+    root, sha = repository
+    graph = fresh_graph("remote-ref")
+    actual = sha if ref == "sha" else ref
+    first = run(graph.code.index(root.as_uri(), ref=actual))
+    second = run(graph.code.index(root.as_uri(), ref=actual))
+    assert first.roots == ["sample"]
+    assert [(f.path, f.status) for f in first.files] == [("sample/app.py", "added")]
+    assert second.files[0].status == "unchanged"
+    name = "second" if ref is None else "first"
+    assert run(graph.entities.get(f"function:sample/app.py:{name}")).name == name
+
+
 def test_file_url_path_applies_one_windows_drive_rule_on_any_platform():
     convert = _remote._file_url_path
     assert convert("/C:/repo", windows=True) == "C:\\repo"

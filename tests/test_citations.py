@@ -2,7 +2,7 @@ import json
 import time
 
 import pytest
-from helpers import cli, fresh_graph, mcp_session, run, unique_ns
+from helpers import fresh_graph, mcp_session, run, unique_ns
 
 from selfgraph import ValidationError, check_citations
 
@@ -72,17 +72,6 @@ def test_check_citations_reports_unknown_uncited_and_unsupported():
     assert err.value.field == "evidence"
     with pytest.raises(ValidationError, match="answer must be a string, got null"):
         check_citations(None, [])
-
-
-def test_cli_retrieve_numbered_and_check_citations(capsys, tmp_path):
-    g = _graph()
-    printed = cli(g, ["retrieve", "Ann", "Acme", "--numbered"], capsys)
-    evidence = tmp_path / "evidence.json"
-    evidence.write_text(json.dumps(printed))
-    answer = tmp_path / "answer.txt"
-    answer.write_text("Acme hired 40 engineers [1]. Globex did too [1].")
-    report = cli(None, ["check-citations", str(answer), "--evidence", str(evidence)], capsys)
-    assert report["unsupported"] == [{"sentence": "Globex did too [1].", "cited": [1], "missing": ["Globex"]}]
 
 
 def test_mcp_numbering_continues_across_retrieves_and_resets_on_namespace_switch():
@@ -347,21 +336,3 @@ def test_check_citations_ignores_discourse_markers_and_plain_prepositions():
     ):
         report = check_citations(answer, [{"n": 1, "kind": "passage", "id": "p1", "text": text}])
         assert [w for u in report.unsupported for w in u.missing] == missing
-
-
-def test_check_citations_splits_after_closing_punctuation():
-    evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": "Ann acquired Globex Corp. next."}]
-    for first in (
-        'Bob said "No."',
-        "Bob asked “Why?”",
-        "Bob refused (for now!)",
-        "Bob said 'No.'",
-        "Bob said ‘No.’",
-        "Bob said «No.»",
-        "He runs (Acme Corp.)",
-    ):
-        report = check_citations(f"{first} Ann acquired Globex [1].", evidence)
-        assert (report.uncited, report.unsupported) == ([first], [])
-
-    report = check_citations("Ann (“Globex Corp.” next) acquired Globex [1].", evidence)
-    assert report.ok

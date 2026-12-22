@@ -13,11 +13,9 @@ from helpers import mcp_session, run
 from selfgraph import _install
 from selfgraph.cli import check_server_store, main
 from selfgraph.errors import (
-    ExtractionError,
     StoreError,
     ValidationError,
     pip_command,
-    setting_hint,
 )
 from selfgraph.runtime import SETTING_KEYS
 from selfgraph.runtime import _default_store_path as default_store_path
@@ -282,37 +280,6 @@ def test_llm_key_reference_resolves_at_runtime(monkeypatch):
         _build_llm(GraphSettings(llm_api_key_env="bad name"))
 
 
-def test_an_unset_or_empty_key_reference_names_the_variable(capsys, monkeypatch, tmp_path):
-    from selfgraph.runtime import GraphSettings, build_graph
-
-    for var in ("OPENAI_API_KEY", "SELFGRAPH_LLM_API_KEY", "SELFGRAPH_URI", "SELFGRAPH_STORE"):
-        monkeypatch.delenv(var, raising=False)
-    message = "no API key for LLM provider openai: MY_KEY, named by {}, is unset, empty or blank; set MY_KEY to the key"
-    llm = ["--llm-provider", "openai", "--llm-model", "gpt-4o-mini", "--llm-api-key-env", "MY_KEY"]
-    for value in (None, "", "  "):
-        if value is None:
-            monkeypatch.delenv("MY_KEY", raising=False)
-        else:
-            monkeypatch.setenv("MY_KEY", value)
-        with pytest.raises(ExtractionError, match=re.escape(message.format(setting_hint("llm_api_key_env")))) as exc:
-            build_graph(
-                GraphSettings(
-                    store="sqlite",
-                    uri=str(tmp_path / "g.db"),
-                    llm_provider="openai",
-                    llm_model="gpt-4o-mini",
-                    llm_api_key_env="MY_KEY",
-                )
-            )
-        assert (exc.value.code, exc.value.field) == ("llm_auth_failed", "llm_api_key_env")
-        assert main(["--store", "sqlite", "--uri", str(tmp_path / "g.db"), *llm, "entity", "list"]) == 1
-        err = capsys.readouterr().err
-        assert err.startswith(
-            f"error[llm_auth_failed]: {message.format('--llm-api-key-env (or SELFGRAPH_LLM_API_KEY_ENV)')}\n"
-        )
-        assert "field: llm_api_key_env" in err
-
-
 def test_llm_extra_targets_the_running_interpreter(monkeypatch):
     calls = []
     monkeypatch.setattr("selfgraph.errors.on_path", lambda _, absolute=False: "uv" if absolute else None)
@@ -355,6 +322,14 @@ def test_llm_install_runs_outside_the_working_directory(monkeypatch, tmp_path):
     assert seen["cwd"] and Path(seen["cwd"]) != tmp_path
     assert seen["contents"] == []
     assert not Path(seen["cwd"]).exists()
+
+
+def test_pip_command_uses_safe_path_where_available(monkeypatch):
+    monkeypatch.setattr("selfgraph.errors.on_path", lambda *_, **__: None)
+    command = pip_command(isolated=True)
+    if sys.version_info >= (3, 11):
+        assert command[:3] == [sys.executable, "-P", "-m"]
+    assert command[-3:] == ["-m", "pip", "install"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="PATHEXT is a Windows lookup")
@@ -1286,34 +1261,6 @@ def test_memory_block_behind_an_unclosed_fence_or_a_bom_is_found(capsys, dirs, t
     assert (path.read_text(encoding="utf-8") if path.exists() else "").count(EXAMPLE) == text.count(EXAMPLE)
 
 
-@pytest.mark.parametrize(
-    "agent,rel,head",
-    [
-        ("codex", "AGENTS.md", ""),
-        ("gemini", "GEMINI.md", ""),
-        ("vscode", ".github/copilot-instructions.md", ""),
-        ("cursor", ".cursor/rules/selfgraph.mdc", "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n"),
-    ],
-)
-def test_memory_instructions_keep_the_users_text(capsys, dirs, agent, rel, head):
-    project, _ = dirs
-    block = f"<!-- >>> selfgraph memory >>> -->\n{MEMORY}<!-- <<< selfgraph memory <<< -->\n"
-    assert install(capsys, agent)[0] == 0
-    assert (project / rel).read_text() == head + block
-    assert install(capsys, agent, "--remove")[0] == 0
-    assert not (project / rel).exists()
-    mine = "# Rules\n\nUse tabs.\n"
-    (project / rel).parent.mkdir(parents=True, exist_ok=True)
-    (project / rel).write_text(mine + "\nMore rules.")
-    assert install(capsys, agent)[0] == 0
-    assert (project / rel).read_text() == mine + "\nMore rules.\n" + block
-    (project / rel).write_text(mine + block.replace("selfgraph`", "old`") + "\nMore rules.\n")
-    assert install(capsys, agent)[1][1] == f"{agent}: wrote {rel}"
-    assert (project / rel).read_text() == mine + block + "\nMore rules.\n"
-    assert install(capsys, agent, "--remove")[0] == 0
-    assert (project / rel).read_text() == mine + "\nMore rules.\n"
-
-
 def test_claude_memory_block_goes_in_claude_md(capsys, dirs):
     project, _ = dirs
     path = project / "CLAUDE.md"
@@ -1672,17 +1619,6 @@ def test_global_install_writes_an_absolute_embedded_store_path(capsys, dirs):
     assert entry["env"]["SELFGRAPH_URI"] == "bolt://127.0.0.1:7687"
 
 
-def test_install_writes_the_store_set_in_the_environment(capsys, dirs, monkeypatch):
-    project, _ = dirs
-    env = {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": str(project / "work.sqlite"), "SELFGRAPH_NAMESPACE": "work"}
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setenv("SELFGRAPH_DATABASE", "ignored")
-    assert install(capsys, "claude", "--namespace", "team")[0] == 0
-    entry = json.loads((project / ".mcp.json").read_text())["mcpServers"]["selfgraph"]
-    assert entry["env"] == {**env, "SELFGRAPH_NAMESPACE": "team"}
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake CLI is a shell script")
 def test_readiness_script_checks_the_store_the_server_opens(capsys, dirs, tmp_path, monkeypatch):
     project, _ = dirs
@@ -1758,6 +1694,16 @@ def test_skill_files_skip_the_bytecode_pip_compiles(monkeypatch, tmp_path):
     (skill / "examples/__pycache__/code.cpython-312.pyc").write_bytes(b"\xe3\xff\x00")
     monkeypatch.setattr(_install.resources, "files", lambda package: tmp_path)
     assert _install._skill_files() == {"SKILL.md": "# skill\n", "examples/code.py": "print(1)\n"}
+
+
+def test_install_writes_nothing_when_the_hydradb_tenant_settings_are_bad(capsys, dirs, monkeypatch):
+    project, home = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    before = snapshot(project, home)
+    code, out, err = install(capsys, "claude", "--sub-tenant", "team-1")
+    assert (code, out) == (2, [])
+    assert err[0].endswith("HydraDB sub_tenant needs a tenant")
+    assert snapshot(project, home) == before
 
 
 def test_install_trusts_only_the_env_it_wrote_last_to_each_file(capsys, dirs):

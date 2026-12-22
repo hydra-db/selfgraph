@@ -107,6 +107,22 @@ def test_to_side_max_count_holds_under_concurrent_insert_facts():
     run(g.close())
 
 
+@concurrent_only
+def test_both_endpoints_capped_hold_under_concurrent_supersede():
+    g = _seed(BOTH_CAP, "both-supersede")
+
+    async def writers():
+        return await asyncio.gather(
+            *(g.relations.create(p, "WORKS_AT", "company:acme", id=f"relation:{i}") for i, p in enumerate(PEOPLE)),
+            return_exceptions=True,
+        )
+
+    run(writers())
+    current = _current_into(g, "company:acme")
+    assert len(current) == 1, f"to-side of a both-capped relation left {current} current"
+    run(g.close())
+
+
 def _employed_at_acme():
     g = _seed(FROM_CAP, "cut-supersede")
     run(g.insert.facts({"entities": [{"type": "Company", "name": "Globex", "id": "company:globex"}]}))

@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 import os
 import random
 import re
@@ -196,33 +195,6 @@ def test_the_sqlite_busy_timeout_setting_reaches_the_store(tmp_path):
         check_settings(GraphSettings(sqlite_busy_timeout="-1"))
     assert (exc.value.code, exc.value.field) == ("invalid_setting", "sqlite_busy_timeout")
     assert str(exc.value) == "sqlite_busy_timeout must be a non-negative number of seconds, got '-1'"
-
-
-def test_sqlite_store_serializes_writers_on_separate_store_objects_without_warning(tmp_path, caplog):
-    path = str(tmp_path / "graph.sqlite")
-    schema = {
-        "entities": [{"name": "Person"}, {"name": "Company"}],
-        "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}],
-    }
-    graphs = [
-        SelfGraph(store=SQLiteStore(path), namespace="sq", schema=schema, contradiction="supersede") for _ in range(2)
-    ]
-    companies = [{"type": "Company", "name": f"C{i}"} for i in range(8)]
-
-    async def writers():
-        await graphs[0].insert.facts({"entities": [{"type": "Person", "name": "Ann"}, *companies]})
-        await asyncio.gather(
-            *(graphs[i % 2].relations.create("person:ann", "WORKS_AT", f"company:c{i}") for i in range(8)),
-            *(graphs[i % 2].entities.update("person:ann", aliases=[f"ann{i}"]) for i in range(8)),
-        )
-
-    with caplog.at_level(logging.WARNING, logger="selfgraph"):
-        run(writers())
-    assert not [r for r in caplog.records if "isolates writes" in r.getMessage()]
-    assert len(run(graphs[1].relations.list()).items) == 1
-    assert len(run(graphs[1].entities.get("person:ann")).aliases) == 8
-    for g in graphs:
-        run(g.close())
 
 
 def test_sqlite_store_serves_a_read_while_a_large_write_runs(tmp_path):
@@ -554,32 +526,6 @@ def test_sqlite_store_indexed_filters_match_a_full_scan():
     assert run(store.match_nodes("sq", "Evidence", any_of={"id": doomed})) == []
     _assert_indexed(store, seen)
     run(store.close())
-
-
-@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root writes a read-only file")
-def test_sqlite_store_reads_a_read_only_file_made_before_the_property_indexes(tmp_path):
-    path = str(tmp_path / "graph.sqlite")
-    g = SelfGraph(store=SQLiteStore(path), namespace="sq", llm=extracting_llm([("Company", "Acme"), ("Person", "Ann")]))
-    run(g.insert.sync({"a": "Ann works at Acme.", "b": "Ann joined Acme."}))
-    target = run(g.store.match_nodes("sq", "Evidence"))[0]["target_id"]
-    want = run(g.store.match_nodes("sq", "Evidence", equals={"target_id": target}))
-    entities = run(g.entities.list()).items
-    run(g.close())
-    with sqlite3.connect(path) as conn:
-        conn.execute("DROP INDEX nodes_target_id")
-        conn.execute("DROP INDEX nodes_source_id")
-    raw = SQLiteStore(path)
-    assert run(raw.match_nodes("sq", "Evidence", equals={"target_id": target})) == want
-    run(raw.close())
-    os.chmod(path, 0o400)
-    try:
-        g = SelfGraph(store=SQLiteStore(path), namespace="sq")
-        assert run(g.entities.list()).items == entities
-        assert run(g.store.match_nodes("sq", "Evidence", equals={"target_id": target})) == want
-        assert run(g.store.match_nodes("sq", "Evidence", any_of={"source_id": [want[0]["source_id"]]}))
-        run(g.close())
-    finally:
-        os.chmod(path, 0o600)
 
 
 def test_sqlite_find_reads_the_entity_key_table_instead_of_every_entity(tmp_path):

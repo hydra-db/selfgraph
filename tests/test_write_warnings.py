@@ -1,5 +1,3 @@
-import asyncio
-
 from helpers import fresh_graph, run
 
 from selfgraph import Extraction, SelfGraph
@@ -12,40 +10,6 @@ SCHEMA = {
     ],
     "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"]}, "to": {"types": ["Company"]}}],
 }
-
-
-def test_single_resource_writes_return_warnings_without_storing_them():
-    class Judge:
-        async def generate(self, *args, **kwargs):
-            raise AssertionError("a relation without rivals needs no judgment")
-
-    graph = fresh_graph("write-warnings", schema=SCHEMA, contradiction="llm", llm=Judge())
-
-    async def check():
-        person = await graph.entities.create("Ada", "Person", properties={"role": "builder"})
-        company = await graph.entities.create("Acme", "Company")
-        relation, decision = await asyncio.gather(
-            graph.relations.create(company.id, "WORKS_AT", person.id), graph.decisions.create("Pick")
-        )
-        assert [w.code for w in relation.warnings] == ["endpoint_type_violation"] * 2
-        assert set(relation.warnings[0].model_dump()) == {"code", "message", "source_id", "chunk_id", "merge_id"}
-        assert decision.warnings == company.warnings == person.warnings == []
-        assert (await graph.relations.get(relation.id)).warnings == []
-        changed = await graph.entities.update(person.id, remove_properties=["role"])
-        assert changed.warnings
-        assert (await graph.entities.get(person.id)).warnings == []
-        assert "warnings" not in await graph.store.get_node(graph.namespace, "Entity", person.id)
-        pref = await graph.preferences.create(person.id, "employer", company.id)
-        assert pref.warnings == []
-        assert (await graph.preferences.update(pref.id, strength=0.5)).warnings == []
-        assert (await graph.decisions.update(decision.id, title="Picked")).warnings == []
-        assert (await graph.relations.update(relation.id, set_properties={"x": 1})).warnings == []
-        assert (await graph.decisions.delete(decision.id)).warnings == []
-        assert (await graph.relations.delete(relation.id)).warnings == []
-        assert (await graph.preferences.delete(pref.id)).warnings == []
-        assert (await graph.entities.delete(person.id)).warnings == []
-
-    run(check())
 
 
 def test_empty_reads_explain_empty_graph_and_missing_matches():

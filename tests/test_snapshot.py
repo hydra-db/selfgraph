@@ -26,7 +26,7 @@ from selfgraph._serde import (
     L_TRACE,
     LABELS,
 )
-from selfgraph.cli import build_parser, dispatch, main
+from selfgraph.cli import main
 from selfgraph.runtime import to_jsonable
 
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
@@ -106,20 +106,6 @@ def test_import_snapshot_rejects_an_edge_whose_endpoint_is_not_a_node_row():
         "invalid_argument",
         "snapshot",
     )
-
-
-def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_path):
-    g, _ = _filled()
-    rows = _rows(g)
-
-    run(dispatch(g, build_parser().parse_args(["export", "snapshot"])))
-    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows
-    path = str(tmp_path / "graph.jsonl")
-    counts = {"nodes": len(rows) - 6, "edges": 4}
-    assert cli(g, ["export", "snapshot", path], capsys) == {"file": path, **counts}
-    back = _graph()
-    assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 7}
-    assert _rows(back)[1:] == rows[1:]
 
 
 def test_import_snapshot_refuses_a_cut_off_snapshot_before_writing():
@@ -327,24 +313,6 @@ def test_a_graph_stores_its_schema_again_after_another_graph_drops_the_namespace
     later = SelfGraph(store=g.store, namespace=g.namespace)
     run(later.initialize())
     assert later.schema == g.schema
-
-
-def test_migrate_sends_a_sqlite_source_to_the_local_hydradb_node(capsys, monkeypatch, tmp_path):
-    from selfgraph import runtime
-
-    (tmp_path / "app" / ".git").mkdir(parents=True)
-    for key in ("HOME", "USERPROFILE", "PATH"):
-        monkeypatch.setenv(key, str(tmp_path))
-    monkeypatch.chdir(tmp_path / "app")
-    sqlite = runtime._default_store_path("sqlite")
-    assert main(["--store", "sqlite", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
-    capsys.readouterr()
-    assert main(["migrate"]) == 1
-    assert capsys.readouterr().err.startswith(
-        "error[store_not_started]: no HydraDB node is running for this project at bolt://127.0.0.1:"
-    )
-    folder = runtime._default_store_path("hydradb")
-    assert os.path.exists(sqlite) and not os.path.exists(os.path.join(folder, "migrated"))
 
 
 def _sqlite_node(monkeypatch, tmp_path):

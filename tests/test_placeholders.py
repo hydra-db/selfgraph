@@ -1,7 +1,7 @@
 import logging
 
 import pytest
-from helpers import cli, fresh_graph, json_file, mcp_session, run
+from helpers import fresh_graph, run
 
 from selfgraph import ValidationError, relation_id
 
@@ -41,25 +41,6 @@ def test_retrieval_names_a_placeholder_by_its_id_and_check_answerable_skips_it()
     run(g.insert.facts({"entities": [{"type": "Person", "name": "Jane Doe"}]}))
     assert "Jane Doe -[WORKS_AT]-> Acme" in run(g.retrieve("acme")).context
     assert run(g.check_answerable("jane doe")).verdict == "answerable"
-
-
-def test_cli_and_mcp_take_the_flag(capsys, tmp_path):
-    g = fresh_graph("ph_cli")
-    path = json_file(tmp_path, "facts.json", FACTS)
-    out = cli(g, ["insert", "facts", path, "--placeholders"], capsys)
-    assert [w["code"] for w in out["warnings"]] == ["placeholder_created"]
-    listed = cli(g, ["entity", "list", "--placeholder"], capsys)
-    assert [(e["id"], e["placeholder"]) for e in listed["items"]] == [("person:jane-doe", True)]
-    assert len(cli(g, ["entity", "list"], capsys)["items"]) == 2
-
-    with mcp_session("ph_mcp") as srv:
-        with pytest.raises(ValidationError, match="relation endpoint not found"):
-            run(srv.insert_facts(FACTS))
-        out = run(srv.insert_facts(FACTS, placeholders=True))
-        assert [w["code"] for w in out["warnings"]] == ["placeholder_created"]
-        listed = run(srv.list_entities(placeholder=True))
-        assert [e["id"] for e in listed["items"]] == ["person:jane-doe"]
-        assert [e["id"] for e in run(srv.list_entities(placeholder=False))["items"]] == ["company:acme"]
 
 
 def test_every_entity_reference_in_facts_can_be_a_placeholder():

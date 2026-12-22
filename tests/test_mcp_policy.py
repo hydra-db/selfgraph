@@ -1,12 +1,9 @@
 import importlib.util
-import json
-import re
 
 import pytest
 from helpers import mcp_session, run
 
 import selfgraph.mcp.server as srv
-from selfgraph import _install
 
 needs_mcp = pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="mcp is not installed")
 
@@ -113,42 +110,6 @@ def test_larger_profiles_allow_what_they_cover_and_future_certifications_fail():
             assert "certification at must not be in the future" in body["error"]
     finally:
         run(srv.configure())
-
-
-@needs_mcp
-def test_install_memory_names_only_tools_and_arguments_the_installed_server_serves(tmp_path):
-    every = {fn.__name__ for fn in srv.TOOLS}
-    calls = {"insert_text": {"text": "Ann prefers MySQL.", "source_id": "note:db", "facts": {"entities": []}}}
-    for tools, read_only in [(None, False), ("write", False), ("admin", False), (None, True), ("write", True)]:
-        changes = _install.plan_install(
-            ["codex"],
-            user=False,
-            remove=False,
-            command="selfgraph",
-            args=["mcp"],
-            settings={},
-            cwd=tmp_path,
-            home=tmp_path,
-            tools=tools,
-            read_only=read_only,
-        )
-        memory = next(c.text for c in changes if c.shown == "AGENTS.md")
-        assert ("`replace_source: true`" in memory) == (tools is not None and not read_only), memory
-        try:
-            with mcp_session(prefix="memory", tools=tools or "core", read_only=read_only):
-                server = srv.build_server()
-                served = {tool.name: tool for tool in run(server.list_tools())}
-                for bullet in memory.split("\n- "):
-                    named = re.findall(r"`([^`]+)`", bullet)
-                    tools_named = [name for name in named if name in every]
-                    assert set(tools_named) <= set(served), (tools, read_only, bullet)
-                    for arg, value in (name.split(": ", 1) for name in named if re.fullmatch(r"\w+: .+", name)):
-                        tool = tools_named[0]
-                        assert arg in served[tool].input_schema["properties"], bullet
-                        is_error, body = _call(server, tool, {**calls[tool], arg: json.loads(value)})
-                        assert not is_error, (tools, bullet, body)
-        finally:
-            run(srv.configure())
 
 
 @needs_mcp

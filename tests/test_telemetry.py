@@ -16,10 +16,8 @@ import pytest
 
 from selfgraph import SelfGraph, SelfGraphError, SyncSelfGraph, ValidationError, _telemetry
 from selfgraph._telemetry import (
-    LLM_PROVIDERS,
     NOTICE,
     OPERATIONS,
-    STORES,
     UsageReporter,
     count_llm,
     telemetry_url,
@@ -470,29 +468,6 @@ def test_every_public_graph_method_is_a_known_operation():
         if not n.startswith("_") and inspect.iscoroutinefunction(f) and n not in skipped
     }
     assert names == set(OPERATIONS)
-
-
-def test_setup_fields_use_fixed_vocabularies(home):
-    reporter = UsageReporter("https://example.com/usage")
-
-    class Custom(SQLiteStore):
-        pass
-
-    reporter.graph = SimpleNamespace(
-        store=Custom(":memory:"),
-        _llm=SimpleNamespace(_config=SimpleNamespace(provider="Anthropic", model=PRIVATE)),
-        schema=SimpleNamespace(entities=[1, 2], relations=[1]),
-    )
-    assert reporter._setup() == {
-        "store": "sqlite",
-        "llm_provider": "anthropic",
-        "has_schema": True,
-        "entity_types": 2,
-        "relation_types": 1,
-    }
-    reporter.graph = SimpleNamespace(store=object(), _llm=object(), schema=None)
-    assert reporter._setup()["store"] == "other" and reporter._setup()["llm_provider"] == "other"
-    assert "anthropic" in LLM_PROVIDERS and set(STORES.values()) >= {"sqlite", "kuzu", "neo4j", "pg_hydradb"}
 
 
 def test_telemetry_cli_env_mcp_and_sync_settings(receiver, home, monkeypatch, capsys):

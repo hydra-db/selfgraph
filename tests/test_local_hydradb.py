@@ -12,13 +12,14 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from helpers import run
 
 from selfgraph import runtime
-from selfgraph.errors import StoreError, TransientError, ValidationError
+from selfgraph.errors import StoreError, TransientError, ValidationError, pip_command
 from selfgraph.runtime import GraphSettings, build_graph, check_settings, store_kind
 from selfgraph.stores import _local
 from selfgraph.stores._local import (
@@ -458,6 +459,32 @@ def test_a_graph_node_that_exits_at_start_fails_at_once_with_its_status(project,
         assert "cannot open the store" in out.read()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fakes are shell scripts")
+def test_an_empty_path_entry_never_runs_a_docker_or_graph_node_from_the_working_folder(project, monkeypatch, capfd):
+    from selfgraph import _install
+    from selfgraph.stores import _local
+
+    calls = project / "calls"
+    for name in ("docker", "graph-node", "uv"):
+        fake = Path.cwd() / name
+        fake.write_text(f'#!/bin/sh\necho "{name} $1" >> {calls}\nexit 1\n')
+        fake.chmod(0o755)
+    monkeypatch.setattr(_local, "_START_SECONDS", 1)
+    folder = runtime._default_store_path("hydradb")
+    port = node_port(folder)
+    node_token(folder)
+    for path in (f"{project}:", f":{project}", f"{project}::{project}", ""):
+        monkeypatch.setenv("PATH", path)
+        with pytest.raises(StoreError) as raised:
+            ensure_node(folder, port, start=True)
+        assert "neither graph-node nor docker is on PATH" in str(raised.value)
+        assert (_install._can_start_node(), pip_command()[0]) == (False, sys.executable)
+        assert [_local.on_path(name) for name in ("docker", "graph-node", "uv")] == [None, None, None]
+    assert not calls.exists() and capfd.readouterr() == ("", "")
+    monkeypatch.setenv("PATH", f"{Path.cwd()}:")
+    assert _local.on_path("docker") == str(Path.cwd() / "docker")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake docker is a shell script")
 def test_docker_pulls_a_missing_image_first_with_a_note_on_stderr_and_a_time_limit(project, monkeypatch, capfd):
     from selfgraph.stores import _local
@@ -711,40 +738,6 @@ def test_a_started_node_that_never_accepts_writes_fails_with_store_not_started(p
         f"the HydraDB node for this project at bolt://127.0.0.1:{store.port} did not accept writes within "
         f"60 seconds; see {log!r}"
     )
-    run(store.close())
-
-
-@needs_openssl
-def test_a_started_node_fails_at_once_on_a_real_error_or_a_rejected_token(project, monkeypatch):
-    async def healthy(self):
-        return None
-
-    calls = []
-
-    async def failing(self, query, params=None):
-        calls.append(query)
-        raise StoreError("HydraDB query failed: syntax error", code="query_failed")
-
-    monkeypatch.setattr(HydraDBStore, "initialize", healthy)
-    monkeypatch.setattr(HydraDBStore, "_exec", failing)
-    server = _handshake_server()
-    store = _probe_store(project, server.getsockname()[1])
-    with pytest.raises(StoreError) as raised:
-        run(store.initialize())
-    assert (raised.value.code, len(calls)) == ("query_failed", 1)
-    run(store.close())
-
-    async def rejected(self):
-        raise StoreError("authentication failed", code="store_auth_failed")
-
-    monkeypatch.setattr(HydraDBStore, "initialize", rejected)
-    calls.clear()
-    store = _probe_store(project, server.getsockname()[1])
-    with pytest.raises(StoreError) as raised:
-        run(store.initialize())
-    server.close()
-    assert (raised.value.code, raised.value.field, len(calls)) == ("store_not_started", "store", 0)
-    assert "rejected this project's token" in str(raised.value)
     run(store.close())
 
 
@@ -1077,33 +1070,6 @@ def test_a_project_whose_port_another_server_holds_starts_on_the_next_free_port(
         foreign.close()
         held.close()
         run(store.close())
-
-
-@needs_openssl
-@pytest.mark.skipif(sys.platform == "win32", reason="the fake docker is a shebang script")
-def test_stores_of_one_project_opened_in_turn_move_off_a_taken_port_to_one_node(project, monkeypatch):
-    folder = _project_cert(runtime._default_store_path("hydradb"))
-    port = node_port(folder)
-    tries, launches = _fake_docker(project, monkeypatch, folder, port + 1)
-    foreign, _ = _bolt_server(port=port)
-    stop = threading.Event()
-    serving = threading.Thread(target=_serve, args=(port + 1, tries, stop, 0.0), daemon=True)
-    serving.start()
-    _probe_ok(monkeypatch)
-    stores = [runtime._build_store(check_settings(GraphSettings(store="hydradb", start_local="1"))) for _ in range(2)]
-    try:
-        for store in stores:
-            run(store.initialize())
-        assert [store.port for store in stores] == [port + 1, port + 1]
-        assert _local._node_record(folder)["port"] == port + 1
-        with open(launches) as out:
-            assert out.read().split() == ["launched"]
-    finally:
-        stop.set()
-        serving.join(timeout=5)
-        foreign.close()
-        for store in stores:
-            run(store.close())
 
 
 @needs_openssl

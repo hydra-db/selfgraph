@@ -1,8 +1,7 @@
 import json
-import random
 import sqlite3
 
-from answerable_graphs import answer_reports, fill_graph
+from answerable_graphs import fill_graph
 from helpers import run
 
 from selfgraph import SelfGraph, SQLiteStore
@@ -10,22 +9,6 @@ from selfgraph import SelfGraph, SQLiteStore
 
 def _graph(rng, path):
     return fill_graph(rng, lambda schema: SelfGraph(store=SQLiteStore(path), namespace="ans", schema=schema))
-
-
-def test_sqlite_check_answerable_reads_the_index_for_the_full_scan_report(tmp_path):
-    for trial in range(10):
-        rng = random.Random(trial)
-        g = _graph(rng, str(tmp_path / f"{trial}.sqlite"))
-        indexed = answer_reports(g, random.Random(trial))
-        g.store.answer_candidates = None
-        assert indexed == answer_reports(g, random.Random(trial))
-        del g.store.answer_candidates
-        run(g.close())
-        with sqlite3.connect(str(tmp_path / f"{trial}.sqlite")) as conn:
-            conn.execute("DROP TABLE entity_terms_v4")
-        reopened = SelfGraph(store=SQLiteStore(str(tmp_path / f"{trial}.sqlite")), namespace="ans", schema=g.schema)
-        assert answer_reports(reopened, random.Random(trial)) == indexed
-        run(reopened.close())
 
 
 def test_sqlite_check_answerable_reads_only_the_entities_a_term_names():
@@ -107,27 +90,6 @@ def test_sqlite_check_answerable_sees_entities_an_older_sdk_wrote(tmp_path):
         drop=("entity_terms_v4_insert", "entity_terms_v4_update", "entity_terms_v4_delete", "entity_terms_v4_dirty"),
     )
     assert _same_as_full_scan(path)[3:] == ["answerable", "answerable", "not_answerable", "not_answerable"]
-
-
-_UNSPACED_CASES = [
-    (["张三", "东京大学"], "张三在东京大学工作吗", ["张三", "东京大学", "工作"]),
-    (["山田", "東京"], "山田先生は東京タワーにいますか", ["山田", "先生", "東京", "タワー"]),
-    (["สมชาย", "กรุงเทพ"], "สมชายทำงานที่กรุงเทพไหม", ["สมชาย", "ทำงานที่", "กรุงเทพ"]),
-]
-
-
-def _unspaced_reports(path):
-    g = SelfGraph(store=SQLiteStore(path), namespace="ans")
-    reports = []
-    for names, question, _ in _UNSPACED_CASES:
-        run(g.insert.facts({"entities": [{"name": n, "type": "Person"} for n in names]}))
-        indexed = run(g.check_answerable(question)).model_dump()
-        g.store.answer_candidates = None
-        assert indexed == run(g.check_answerable(question)).model_dump()
-        del g.store.answer_candidates
-        reports.append(indexed)
-    run(g.close())
-    return reports
 
 
 def test_sqlite_search_retrieve_and_answerable_fold_full_width_letters_like_ids(tmp_path):

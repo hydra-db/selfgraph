@@ -59,6 +59,21 @@ def test_python_imports_become_module_names_and_relative_ones_resolve_against_th
     assert parse("python", "m.py", "import os\nos.getcwd()\n").calls[0].callee == "os.getcwd"
 
 
+def test_typescript_imports_and_reexports_become_module_names():
+    text = (
+        'import a, { b } from "./b";\nimport type { T } from "../../t";\nexport * from "@lib/x";\n'
+        "export { y as z } from './y';\nexport const k = 1;\n"
+    )
+    out = parse("typescript", "src/a/m.ts", text)
+    assert modules(out) == [
+        ("./b", "src/a/b", True, 1),
+        ("../../t", "t", True, 2),
+        ("@lib/x", "@lib/x", False, 3),
+        ("./y", "src/a/y", True, 4),
+    ]
+    assert out.modules[3].excerpt == "export { y as z } from './y';"
+
+
 def test_javascript_require_and_dynamic_import_are_module_references_not_calls():
     text = 'const x = require("./x");\nconst y = require(name);\nimport("../z").then((r) => r.go());\nnew C();\n'
     out = parse("javascript", "lib/m.js", text)

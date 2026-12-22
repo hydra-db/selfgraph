@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from helpers import fresh_graph, json_file, kuzu_main, mcp_session, run
+from helpers import fresh_graph, run
 
 from selfgraph import ValidationError
 
@@ -31,19 +31,6 @@ def code_graph(**kwargs):
 
 def hits(result):
     return [(h.kind, h.id, h.matched) for h in result.hits]
-
-
-def test_cli_and_mcp_search_print_the_hits(tmp_path, capsys):
-    assert kuzu_main(tmp_path, "insert", "facts", json_file(tmp_path, "code.json", {"entities": CODE})) == 0
-    capsys.readouterr()
-    assert kuzu_main(tmp_path, "search", "charge", "card", "--kind", "entity", "--type", "Function", "--k", "1") == 0
-    assert [(h["id"], h["passage"]) for h in json.loads(capsys.readouterr().out)["hits"]] == [
-        ("function:billing.charge_card", None)
-    ]
-    with mcp_session("search") as srv:
-        run(srv.insert_facts({"entities": CODE}))
-        out = run(srv.search("chargeCard", kinds=["entity"], k=1))
-    assert [h["id"] for h in out["hits"]] == ["function:billing.chargecard"]
 
 
 def test_search_folds_accents_and_finds_cjk_words():

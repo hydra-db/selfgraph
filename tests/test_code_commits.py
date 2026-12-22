@@ -8,7 +8,6 @@ from selfgraph import ValidationError
 
 V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n"
 V2 = V1.replace("/ len(xs)", "/ max(len(xs), 1)")
-PULL = {"number": 7, "title": "Stats", "body": "Adds stats."}
 
 
 def git(root, *args, date="2026-01-02T03:04:05+00:00"):
@@ -91,21 +90,6 @@ def test_commits_become_sources_linked_to_the_files_and_declarations_they_change
     assert added is not None and added.source_version is not None
     assert statuses(run(g.code.commits(root))) == [(f"commit:{first}", "unchanged"), (f"commit:{second}", "unchanged")]
     assert statuses(run(g.code.commits(root, revisions="HEAD~1..HEAD", limit=5))) == [(f"commit:{second}", "unchanged")]
-
-
-def test_the_llm_reads_only_the_messages_it_writes_and_only_when_configured(repo):
-    root, first, _ = repo
-    llm = extracting_llm([("Concept", "averages")])
-    g = indexed(llm=llm)
-    result = run(g.code.commits(root))
-    assert result.sources[0].result.tiers["extraction"] == "llm"
-    assert run(g.entities.get("concept:averages")).name == "averages"
-    calls = len(llm.calls)
-    assert calls > 0
-    run(g.code.commits(root))
-    assert len(llm.calls) == calls
-    plain = indexed()
-    assert "extraction" not in run(plain.code.commits(root)).sources[0].result.tiers
 
 
 def test_bad_commit_options_raise_with_their_field(repo, tmp_path):

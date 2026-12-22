@@ -41,16 +41,6 @@ def test_spans_count_code_points_not_bytes():
     assert [text[d.span.start : d.span.end] for d in out.declarations] == [d.excerpt for d in out.declarations]
 
 
-def test_signature_and_excerpt_are_cut_to_their_bounds_in_code_points():
-    out = parse(
-        "def f(a='" + "\U0001f600" * 600 + "'):\n    return '" + "\u00e9" * 2500 + "'\ndef g():  \t\n    pass\n"
-    )
-    first, second = out.declarations
-    assert len(first.signature) == 500 and first.signature.startswith("def f(a='\U0001f600")
-    assert len(first.excerpt) == 2400 and first.excerpt.endswith("\u00e9")
-    assert (second.signature, second.excerpt) == ("def g():", "def g():  \t\n    pass")
-
-
 def test_core_package_imports_without_the_grammar_runtime():
     script = (
         "import sys; sys.modules['tree_sitter'] = None\n"

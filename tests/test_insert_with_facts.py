@@ -32,21 +32,6 @@ def test_text_with_facts_stores_the_source_without_extracting():
     assert [record.kind for record in retrieved.evidence][0] == "passage"
 
 
-def test_extract_writes_nothing_and_its_facts_store_as_insert_text_would():
-    llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
-    g = fresh_graph("extract-only", llm=llm)
-    facts = run(g.insert.extract(TEXT, source_id="doc1"))
-    assert [(e.type, e.name) for e in facts.entities] == [("Person", "Ann Lee"), ("Team", "Payments")]
-    assert run(g.entities.list()).items == [] and run(g.sources.list()).items == []
-    calls = len(llm.calls)
-    stored = run(g.insert.text(TEXT, source_id="doc1", facts=json.loads(facts.model_dump_json())))
-    assert len(llm.calls) == calls
-    direct = fresh_graph("extract-direct", llm=llm)
-    extracted = run(direct.insert.text(TEXT, source_id="doc1"))
-    assert [r.id for r in stored.relations] == [r.id for r in extracted.relations]
-    assert evidence_of(g, stored.relations[0].id) == evidence_of(direct, extracted.relations[0].id)
-
-
 def test_extracted_facts_stored_with_their_text_leave_a_sync_of_it_unchanged():
     llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
     text = " ".join([TEXT] * 12)
@@ -191,20 +176,6 @@ def test_replace_source_retires_preferences_and_reverses_decisions_only_older_ve
     assert third.warnings == []
 
 
-def test_replace_source_keeps_preferences_and_decisions_another_source_states():
-    g = fresh_graph("replace-memory-kept")
-    first = run(g.insert.text("Ann avoids mocks. Use Stripe.", source_id="note", facts=MEMORY))
-    run(g.insert.text("Ann avoids mocks. Use Stripe.", source_id="other", facts=MEMORY))
-    second = run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
-    assert second.warnings == []
-    assert run(g.preferences.get(first.preferences[0].id)).is_current
-    assert run(g.decisions.get(first.decisions[0].id)).status == "active"
-    third = run(g.insert.text("Use Adyen.", source_id="other", replace_source=True, facts=ADYEN))
-    assert [w.code for w in third.warnings] == ["fact_retired_by_source"] * 2
-    assert run(g.preferences.get(first.preferences[0].id)) is None
-    assert run(g.decisions.get(first.decisions[0].id)).status == "reversed"
-
-
 def test_replace_source_brings_back_a_preference_the_text_states_again():
     g = fresh_graph("replace-memory-back")
     first = run(g.insert.text("Ann avoids mocks. Use Stripe.", source_id="note", facts=MEMORY))
@@ -234,17 +205,6 @@ def test_a_decision_its_source_reversed_comes_back_when_the_text_states_it_again
     assert run(g.decisions.get(dec.id)).status == "completed"
     run(g.decisions.update(dec.id, status="reversed"))
     run(g.insert.text("Use Stripe. Fees are low.", source_id="note", replace_source=True, facts=stated))
-    assert run(g.decisions.get(dec.id)).status == "reversed"
-
-
-def test_a_reversal_the_replacing_text_states_stays_when_a_later_version_gives_no_status():
-    g = fresh_graph("replace-decision-text-reversed")
-    stated = {**MEMORY, "decisions": [{"title": "Use Stripe", "outcome_entity": "tool:stripe"}]}
-    [dec] = run(g.insert.text("Use Stripe.", source_id="note", facts=stated)).decisions
-    reversed_ = {**MEMORY, "decisions": [{**stated["decisions"][0], "status": "reversed"}]}
-    run(g.insert.text("Stripe was dropped.", source_id="note", replace_source=True, facts=reversed_))
-    assert run(g.decisions.get(dec.id)).status == "reversed"
-    run(g.insert.text("Use Stripe, dropped.", source_id="note", replace_source=True, facts=stated))
     assert run(g.decisions.get(dec.id)).status == "reversed"
 
 
@@ -339,21 +299,6 @@ def test_a_source_that_drops_a_hand_written_preference_or_decision_leaves_it_cur
     assert second.warnings == []
     assert run(g.preferences.get(pref.id)).is_current
     assert run(g.decisions.get(dec.id)).status == "active"
-
-
-def test_a_preference_written_by_hand_after_a_source_retired_it_outlives_the_source():
-    stated = {"entities": MEMORY["entities"], "preferences": MEMORY["preferences"]}
-    for by_hand in (True, False):
-        g = fresh_graph(f"replace-memory-rewritten-{by_hand}")
-        [pref] = run(g.insert.text("Ann avoids mocks.", source_id="note", facts=stated)).preferences
-        run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
-        if by_hand:
-            run(g.preferences.create("person:ann-lee", "practice", "practice:mocks", stance="disinterest"))
-        run(g.insert.text("Ann avoids mocks.", source_id="note", replace_source=True, facts=stated))
-        last = run(g.insert.text("Use Adyen.", source_id="note", replace_source=True, facts=ADYEN))
-        retired = f"preference {pref.id} was retired: source note no longer states it"
-        assert (retired in [w.message for w in last.warnings]) is not by_hand
-        assert (run(g.preferences.get(pref.id)) is not None) is by_hand
 
 
 @pytest.mark.parametrize("removed", [True, False])

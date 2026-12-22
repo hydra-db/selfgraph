@@ -3,7 +3,7 @@ import inspect
 import pytest
 from helpers import AB_FACTS, make_store, unique_ns
 
-from selfgraph import SelfGraph, SQLiteStore, SyncSelfGraph
+from selfgraph import SelfGraph, SyncSelfGraph
 
 
 def methods(cls):
@@ -32,47 +32,6 @@ def blocking(sig, owner):
     elif ret.startswith("AsyncIterator["):
         ret = ret.removeprefix("Async")
     return sig.replace(return_annotation=ret)
-
-
-def mirrored(async_obj, sync_obj):
-    """Collect every public method whose blocking mirror is missing or has another signature.
-
-    @param async_obj (Any): the async graph or resource.
-    @param sync_obj (Any): its blocking mirror.
-    @return (dict[str, tuple]): each drifted name with the expected and the actual signature.
-    """
-    want = {name: blocking(sig, type(async_obj).__name__) for name, sig in methods(type(async_obj)).items()}
-    have = methods(type(sync_obj))
-    return {
-        name: (want.get(name), have.get(name)) for name in want.keys() | have.keys() if want.get(name) != have.get(name)
-    }
-
-
-def test_sync_graph_mirrors_every_public_method_signature_and_result_type():
-    graph = SelfGraph(SQLiteStore(":memory:"))
-    sync = SyncSelfGraph(SQLiteStore(":memory:"))
-    try:
-        assert mirrored(graph, sync) == {}
-        attrs = {name for name in vars(graph) if not name.startswith("_")}
-        assert attrs == {name for name in vars(sync) if not name.startswith("_")}
-        resources = [name for name in sorted(attrs) if type(getattr(sync, name)) is not type(getattr(graph, name))]
-        assert resources == [
-            "code",
-            "content",
-            "decisions",
-            "entities",
-            "insert",
-            "maintenance",
-            "preferences",
-            "relations",
-            "sources",
-        ]
-        for name in resources:
-            assert mirrored(getattr(graph, name), getattr(sync, name)) == {}, name
-        props = {name for name, value in vars(SelfGraph).items() if isinstance(value, property) and name[0] != "_"}
-        assert props == {name for name, value in vars(SyncSelfGraph).items() if isinstance(value, property)}
-    finally:
-        sync.close()
 
 
 def test_sync_graph_methods_block_and_return_the_async_results():

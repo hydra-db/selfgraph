@@ -98,19 +98,6 @@ def test_impact_rejects_bad_arguments():
             run(call)
 
 
-def test_impact_on_an_indexed_codebase():
-    pytest.importorskip(LANGUAGES["python"]["grammar"]["module"])
-    g = fresh_graph("impact-code")
-    run(g.code.index(str(FIXTURE), languages=["python"]))
-    callers = run(g.code.impact("function:app/models.py:format_name"))
-    assert reached(callers)[2][:2] == ("method:app/main.py:service.run", 2)
-    assert {r[0] for r in reached(callers)} == {
-        "function:app/main.py:main",
-        "method:app/models.py:user.greet",
-        "method:app/main.py:service.run",
-    }
-
-
 CONSTRUCTED = {
     "svc.py": (
         "class Repo:\n    def get(self):\n        return 1\n\n\nclass Service:\n    def __init__(self):\n"

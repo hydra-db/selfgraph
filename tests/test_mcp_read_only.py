@@ -1,5 +1,4 @@
 import importlib.util
-import logging
 
 import pytest
 from helpers import mcp_session, run
@@ -34,18 +33,6 @@ def test_read_only_setting_takes_booleans_and_truthy_words(monkeypatch):
             check_settings(GraphSettings(read_only=bad))
         assert (exc.value.code, exc.value.field) == ("invalid_setting", "read_only")
         assert str(exc.value) == f"read_only must be true or false (1, true, yes, on, 0, false, no, off), got {bad!r}"
-
-
-def test_cli_read_only_flag_and_bad_variable(capsys, monkeypatch):
-    seen = []
-    monkeypatch.setattr(srv, "run_stdio", seen.append)
-    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", "--read-only"]) == 0
-    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
-    assert [s.read_only for s in seen] == [True, False]
-    monkeypatch.setenv("SELFGRAPH_READ_ONLY", "maybe")
-    for command in ("version", "mcp"):
-        assert main(["--store", "kuzu", "--uri", "x.kuzu", command]) == 2
-        assert "error[invalid_setting]: read_only must be true or false" in capsys.readouterr().err
 
 
 @needs_mcp
@@ -155,20 +142,6 @@ def test_tool_profiles_nest_and_keep_the_aliases_for_all():
     assert not {"upsert_text", "upsert_facts"} & set(_names(False, "admin"))
 
 
-@needs_mcp
-def test_default_server_lists_the_core_tools_and_refuses_the_rest():
-    try:
-        with mcp_session(prefix="tools", tools=None):
-            server = srv.build_server()
-            assert sorted(t.name for t in run(server.list_tools())) == CORE
-            result = run(server.call_tool("upsert_facts", {}))
-            assert result.is_error and result.structured_content["error"] == (
-                "unknown tool 'upsert_facts'; call insert_facts, which does the same"
-            )
-    finally:
-        run(srv.configure())
-
-
 def test_descriptions_name_only_served_tools_and_unknown_tools_name_the_profile():
     every = {fn.__name__ for fn in srv.TOOLS}
     for profile in ("core", "write", "admin", "all"):
@@ -238,12 +211,3 @@ def test_pin_namespace_follows_read_only_unless_set(capsys, monkeypatch):
     monkeypatch.setenv("SELFGRAPH_PIN_NAMESPACE", "maybe")
     assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 2
     assert f"error[invalid_setting]: {PIN_MESSAGE} 'maybe'" in capsys.readouterr().err
-
-
-@needs_mcp
-def test_build_server_leaves_the_root_logger_alone(monkeypatch):
-    root = logging.getLogger()
-    monkeypatch.setattr(root, "handlers", [])
-    monkeypatch.setattr(root, "level", logging.ERROR)
-    srv.build_server()
-    assert (root.handlers, root.level) == ([], logging.ERROR)

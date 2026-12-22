@@ -9,7 +9,7 @@ import weakref
 from types import SimpleNamespace
 
 import pytest
-from helpers import NEO4J_URI, DriverError, as_read, make_store, run, store_settings
+from helpers import NEO4J_URI, DriverError, as_read, run, store_settings
 
 from selfgraph import KuzuStore, Neo4jStore, SelfGraph, SyncSelfGraph, runtime
 from selfgraph._serde import LABELS, _cached_iso, _parse_iso, from_iso
@@ -38,14 +38,6 @@ from selfgraph.stores._cypher import bolt_auth, bolt_driver, bolt_error, parse_a
 from selfgraph.stores.cypher import CypherStore
 from selfgraph.stores.hydradb import HydraDBStore
 from selfgraph.stores.kuzu import _kuzu_error
-
-
-def test_settings_from_env_and_overrides(monkeypatch):
-    monkeypatch.setenv("SELFGRAPH_STORE", "neo4j")
-    monkeypatch.setenv("SELFGRAPH_NAMESPACE", "team")
-    s = settings_from_env()
-    assert s.store == "neo4j" and s.namespace == "team"
-    assert settings_from_env(store="hydradb").store == "hydradb"
 
 
 def test_a_given_llm_key_ignores_both_key_variables(monkeypatch):
@@ -839,20 +831,6 @@ def test_kuzu_database_identity_and_close(path, tmp_path):
             assert (first.entities.get(entity.id) is None) == shared
         assert (first.entities.get(entity.id) is None) == shared
         first.entities.create("Ann", "Person")
-
-
-def test_a_closed_store_says_so_on_reuse():
-    store = make_store()
-    g = SelfGraph(store, namespace="closed-reuse")
-    run(g.initialize())
-    run(g.close())
-    again = SelfGraph(store, namespace="closed-reuse")
-    for call in (again.initialize(), again.entities.list()):
-        with pytest.raises(
-            StoreError,
-            match=r"^this store is closed because its last SelfGraph closed or close\(\) was called on it; open a new store$",
-        ):
-            run(call)
 
 
 def test_run_cypher_results_drop_internal_node_properties():

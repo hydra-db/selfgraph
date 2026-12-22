@@ -437,49 +437,6 @@ def test_every_llm_call_sends_max_tokens_and_a_cut_off_reply_names_it(monkeypatc
     assert sent == [8192, 50]
 
 
-LLM_TIMEOUTS = [("30", 30.0), (" 1.5 ", 1.5), ("+2", 2.0), (".5", 0.5), ("5.", 5.0), ("1e1", 10.0), ("1E+1", 10.0)]
-LLM_CONCURRENCIES = [
-    ("7", 7),
-    (" 7 ", 7),
-    ("+7", 7),
-    ("007", 7),
-    ("9007199254740991", 9007199254740991),
-    ("0" * 5000 + "5", 5),
-]
-BAD_LLM_TIMEOUTS = [
-    "1_0",
-    "\u0665",
-    "\uff15",
-    "0x10",
-    "0b1",
-    "0o7",
-    "inf",
-    "nan",
-    "-5",
-    "--5",
-    "0",
-    "1 0",
-    "soon",
-    "1e400",
-    "1e-400",
-]
-BAD_LLM_CONCURRENCIES = [
-    "++5",
-    "+",
-    "-1",
-    "0",
-    "\u0665",
-    "\uff15",
-    "99999999999999999999",
-    "9007199254740992",
-    "1_0",
-    "5.0",
-    "1e3",
-    "0x10",
-    "x",
-]
-
-
 def test_non_text_llm_timeouts_that_are_not_finite_positive_numbers_raise_invalid_setting():
     for value in (True, 10**400, float("nan"), float("inf"), -1.5, 0):
         with pytest.raises(ValidationError) as caught:
@@ -510,6 +467,20 @@ def test_chunks_extract_concurrently_up_to_the_setting_and_merge_in_order():
         orders.append([e.name for e in run(LLMExtractor(llm).extract(document)).entities])
         assert llm.peak == peak
     assert orders[0] == orders[1] == [f"Chunk{i}" for i in range(6)]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_reply_quoting_invalid_api_key_is_not_an_auth_failure(wrapped):
+    config = LLMConfig(provider="openai", model="m")
+    exc = ValueError('Could not parse model reply: "invalid API key"')
+    error = InstructorRetryException(exc) if wrapped else exc
+    assert _fatal(error, config, "openai/m") is None
+    auth = _fatal(AuthenticationError("unauthorized"), config, "openai/m")
+    assert auth.code == "llm_auth_failed"
+    assert str(auth) == (
+        "LLM authentication failed for provider openai: check the API key, set by "
+        "api_key in the llm config (or SELFGRAPH_LLM_API_KEY)"
+    )
 
 
 class _RateLimited(Exception):

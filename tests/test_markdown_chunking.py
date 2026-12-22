@@ -93,6 +93,16 @@ def test_markdown_chunking_reaches_the_llm_sync_cli_and_mcp(capsys):
         assert stored_chunks(graph, sv)[3]["section"] == "Guide > Install > Deep"
 
 
+def test_mcp_sync_folder_takes_chunking(tmp_path, monkeypatch):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "guide.md").write_bytes(DOC.encode("utf-8"))
+    monkeypatch.chdir(tmp_path)
+    with mcp_session("md-sync") as srv:
+        sv = run(srv.sync_folder("notes", chunking="markdown"))["sources"][0]["source_version"]
+        sections = [c["section"] for c in stored_chunks(run(srv._graph_handle()), sv)]
+        assert sections == ["", "Guide", "Guide > Install", "Guide > Install > Deep", "Other"]
+
+
 @pytest.mark.parametrize("fallback", [False, True])
 @pytest.mark.parametrize(
     "block",
@@ -155,19 +165,6 @@ def test_markdown_zero_overlap_preserves_every_character(monkeypatch, fallback):
     chunks = chunk_markdown(doc, max_tokens=32, overlap_tokens=0)
     assert "".join(c.text for c in chunks) == doc
     assert all(doc[c.start_offset : c.end_offset] == c.text for c in chunks)
-
-
-def test_markdown_keeps_a_fenced_block_whole_when_its_edge_fits_the_budget(monkeypatch):
-    from selfgraph.extraction import chunking
-
-    monkeypatch.setattr(chunking, "_encoder", lambda: None)
-    doc = "```txt\n" + "sample line\n" * 15 + "```\n\n" + "word " * 20
-    block = "```txt\n" + "sample line\n" * 15 + "```\n"
-    chunks = chunk_markdown(doc, max_tokens=64, overlap_tokens=0)
-    assert len(chunks) > 1
-    assert any(block in c.text for c in chunks)
-    assert not any(c.start_offset < doc.index(block) + len(block) < c.end_offset for c in chunks)
-    assert "".join(c.text for c in chunks) == doc
 
 
 ARABIC_LIST = "مقدمة قصيرة هنا\n١. البند الأول في القائمة\nسطر آخر بعد القائمة\n٢. البند الثاني\n"

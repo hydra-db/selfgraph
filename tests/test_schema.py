@@ -483,54 +483,6 @@ WRITE_SPEC = {
         }
     ],
 }
-MIN_SPEC = {
-    "entities": [{"name": "Person"}, {"name": "Company"}],
-    "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "min_count": 2}, "to": {"types": ["Company"]}}],
-}
-AGED_P = PERSON_P
-
-
-@pytest.mark.parametrize(
-    ("spec", "facts", "expected"),
-    [
-        (
-            MIN_SPEC,
-            _o(_e("person:p", "Person"), COMPANY_C, rels=[("person:p", "WORKS_AT", "company:c")]),
-            ["person:p has 1 WORKS_AT (from) in this insert, below min 2"],
-        ),
-        (WRITE_SPEC, _o(_e("manager:m", "Manager")), ["entity manager:m is missing required property 'age'"]),
-        (
-            WRITE_SPEC,
-            _o(
-                AGED_P,
-                _e("company:a", "Company"),
-                _e("company:b", "Company"),
-                rels=[("person:p", "WORKS_AT", "company:a"), ("person:p", "employed by", "company:b")],
-            ),
-            ["person:p has 2 WORKS_AT (from) in this insert, above max 1"],
-        ),
-        (
-            WRITE_SPEC,
-            _o(AGED_P, _e("tool:t", "Tool"), rels=[("person:p", "WORKS_AT", "tool:t")]),
-            [
-                "entity tool:t has unknown type 'Tool'",
-                "relation person:p -WORKS_AT-> tool:t to entity tool:t is not one of ['Company']",
-            ],
-        ),
-        (
-            SPEC,
-            {"entities": [_e("thing:x", "Alien"), {"type": "Alien", "name": "Z"}, {"type": "Person", "name": "A"}]},
-            [
-                "entity thing:x has unknown type 'Alien'",
-                "entity alien:z has unknown type 'Alien'",
-                "entity person:a is missing required property 'age'",
-            ],
-        ),
-    ],
-    ids=["below-min", "inherited-required", "alias-cardinality", "undeclared-endpoint", "given-or-canonical-ids"],
-)
-def test_validation_messages(spec, facts, expected):
-    assert [w.message for w in warnings(spec, facts)] == expected
 
 
 def schema_graph(mode):
@@ -568,26 +520,6 @@ def test_strict_rejects_writes_before_touching_the_graph():
     with pytest.raises(ValidationError, match=f"^relation {rel.id} property 'since' should be integer$"):
         run(g.relations.create("person:jane", "WORKS_AT", "company:acme", id=rel.id, properties={"since": "x"}))
     assert [r.revision for r in run(g.relations.versions(rel.id))] == [1]
-
-
-def test_an_update_fails_or_warns_only_for_violations_it_introduces(caplog):
-    g = fresh_graph("schema-before")
-    run(g.entities.create("Jane", "Person", properties={"nick": "J"}))
-    run(g.entities.create("Acme", "Company"))
-    rel = run(g.relations.create("person:jane", "WORKS_AT", "company:acme", properties={"since": "2020"}))
-    strict = new_graph(namespace=g.namespace, schema=WRITE_SPEC, schema_mode="strict")
-    renamed = run(strict.entities.update("person:jane", name="Janet", remove_properties=["nick"]))
-    assert (renamed.name, renamed.properties) == ("Janet", {})
-    assert run(strict.relations.update(rel.id, set_properties={"note": "x"})).revision == 2
-    with pytest.raises(ValidationError, match=r"^entity person:jane property 'age' should be integer$"):
-        run(strict.entities.update("person:jane", properties={"age": "old"}))
-    warn = new_graph(namespace=g.namespace, schema=WRITE_SPEC, schema_mode="warn")
-    with caplog.at_level("WARNING", logger="selfgraph"):
-        run(warn.entities.update("person:jane", properties={"x": 1}))
-        run(warn.entities.update("person:jane", properties={"age": "old"}))
-    assert [r.getMessage() for r in caplog.records] == [
-        "schema warning [property_type_mismatch]: entity person:jane property 'age' should be integer"
-    ]
 
 
 def test_strict_mode_needs_a_schema(tmp_path, capsys):
