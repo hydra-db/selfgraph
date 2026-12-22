@@ -3,8 +3,6 @@ import type { Entity } from "../models.js";
 
 interface GrammarSpec {
   pypi: string;
-  module: string;
-  function: string;
   npm: string;
   wasm: string;
   version: string;
