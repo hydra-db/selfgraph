@@ -4338,11 +4338,10 @@ export async function resettleEndpoints(
       if (!allowed.has(idOf(edge.props)) && !keep.has(idOf(edge.props))) drop.add(idOf(edge.props));
     stale = stale.filter((edge) => allowed.has(idOf(edge.props)));
   }
-  const gone = new Set(moved.map((edge) => idOf(edge.props)));
   const older = new Map<string, EdgeWrite>();
   for (const [rid, edges] of inPlace ? every : []) {
     for (const edge of edges) {
-      if (edge === found.get(rid) || !gone.has(edge.props.invalidated_by as string)) continue;
+      if (edge === found.get(rid) || !movedIds.has(edge.props.invalidated_by as string)) continue;
       const props = { ...edge.props, invalidated_at: null, invalidated_by: null, invalidated_known_at: null };
       older.set(`${rid}:${revisionOf(edge)}`, [edge.type, edge.from_id, edge.to_id, props]);
     }
