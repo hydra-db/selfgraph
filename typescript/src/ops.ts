@@ -7565,9 +7565,7 @@ async function writtenByHand(
       continue;
     }
     if (!tid.startsWith("preference:")) continue;
-    const edges = (await typedEdgeVersions(runner, ns, tid, isPreferenceType)).sort(
-      (a, b) => revisionOf(a) - revisionOf(b),
-    );
+    const edges = await preferenceEdges(runner, ns, tid);
     const ended = dedupList(
       edges.map((e) => (e.props.invalidated_by as string | null | undefined) ?? "").filter((v) => v),
     );
