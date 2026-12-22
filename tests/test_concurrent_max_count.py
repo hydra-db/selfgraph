@@ -4,7 +4,7 @@ import asyncio
 from contextlib import suppress
 
 import pytest
-from helpers import AUTO_COMMIT, FALKORDB, HYDRADB, KUZU, cut_store_write, fresh_graph, run
+from helpers import AUTO_COMMIT, FALKORDB, HYDRADB, KUZU, WORKS_AT_SPEC, cut_store_write, fresh_graph, run
 
 from selfgraph import ConflictError, ValidationError
 
@@ -16,10 +16,6 @@ concurrent_only = pytest.mark.skipif(
 TO_CAP = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
     "relations": [{"type": "WORKS_AT", "to": {"types": ["Company"], "max_count": 1}}],
-}
-FROM_CAP = {
-    "entities": [{"name": "Person"}, {"name": "Company"}],
-    "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}],
 }
 BOTH_CAP = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
@@ -109,7 +105,7 @@ def test_to_side_max_count_holds_under_concurrent_insert_facts():
 
 @concurrent_only
 def test_from_side_max_count_holds_under_concurrent_supersede():
-    g = _seed(FROM_CAP, "from-supersede")
+    g = _seed(WORKS_AT_SPEC, "from-supersede")
     companies = [f"company:c{i}" for i in range(4)]
     run(g.insert.facts({"entities": [{"type": "Company", "name": f"C{i}", "id": c} for i, c in enumerate(companies)]}))
 
@@ -142,7 +138,7 @@ def test_both_endpoints_capped_hold_under_concurrent_supersede():
 
 
 def _employed_at_acme():
-    g = _seed(FROM_CAP, "cut-supersede")
+    g = _seed(WORKS_AT_SPEC, "cut-supersede")
     run(g.insert.facts({"entities": [{"type": "Company", "name": "Globex", "id": "company:globex"}]}))
     run(g.relations.create(PEOPLE[0], "WORKS_AT", "company:acme", event_time="2024-01-01T00:00:00+00:00"))
     return g
