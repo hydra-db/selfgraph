@@ -37,6 +37,8 @@ The graph lives in a local HydraDB node per project, which SelfGraph starts with
 
 When it ends with `Restart or reload the agent to pick up the change.`, restart the agent. Install adds the MCP server and a short block that tells the agent when to recall and what to save. See [MCP quick setup](https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md#quick-setup).
 
+To see what the agent saves, run [`selfgraph studio`](https://github.com/hydra-db/selfgraph/blob/main/docs/studio.md) in the project folder. It opens the graph in a local web app.
+
 ## Upgrading from 0.3
 
 SelfGraph 0.3 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`. Now each project has its own HydraDB node, and a project refuses to open with `store_migration_required` until you copy the graph into it. In each project where your agent uses SelfGraph, run:
