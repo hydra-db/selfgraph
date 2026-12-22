@@ -216,8 +216,10 @@ def build_app(token: str) -> Any:
 
     async def stale(request: Request) -> Response | None:
         shown = request.headers.get("x-selfgraph-namespace")
-        current = None if shown is None else (await mcp_server._graph_handle()).namespace
-        if current is None or unquote(shown) == current:
+        if shown is None:
+            return None
+        current = (await mcp_server._graph_handle()).namespace
+        if unquote(shown) == current:
             return None
         return JSONResponse(
             {"error": f"another Studio tab opened the namespace {current}; reload this page to follow it"}, 409
