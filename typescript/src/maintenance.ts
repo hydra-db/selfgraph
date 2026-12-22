@@ -143,6 +143,20 @@ export async function scanEntities(runner: GraphPrimitives, ns: string): Promise
 }
 
 /**
+ * Read every node of one label in the namespace, in one store read when the store has iterNodes.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param label (string): the node label.
+ * @return (Props[]): the node properties, in id order.
+ */
+async function scanRows(runner: GraphPrimitives, ns: string, label: string): Promise<Props[]> {
+  const out: Props[] = [];
+  for await (const rows of ops.scanNodes(runner, ns, label)) out.push(...rows);
+  return out;
+}
+
+/**
  * Read every merge record in the namespace that has not been reverted, a page at a time.
  *
  * @param runner (GraphPrimitives): the graph runner.
@@ -150,7 +164,7 @@ export async function scanEntities(runner: GraphPrimitives, ns: string): Promise
  * @return (Props[]): the stored merge records, in id order.
  */
 export async function scanLiveMerges(runner: GraphPrimitives, ns: string): Promise<Props[]> {
-  const rows = await ops.scan(ops.nodeListing(runner, ns, L_MERGE, {}));
+  const rows = await scanRows(runner, ns, L_MERGE);
   return rows
     .filter((row) => (row.reverted_at ?? null) === null)
     .sort((a, b) => comparePy(a.id as string, b.id as string));
@@ -171,11 +185,12 @@ export async function scanRelations(
 ): Promise<Relation[]> {
   const asked = ops.explicit(at);
   if (asked !== null) return ops.relationsAsOf(runner, ns, asked, {});
-  if (!runner.iterEdges) {
-    const rows = await ops.scan((skip, limit) => ops.listRelations(runner, ns, { skip, limit }));
-    return ops.withScheduled(rows, at, "relation");
-  }
   const out: Relation[] = [];
+  if (!runner.iterEdges) {
+    const listed = ops.keyset((after, limit) => ops.listRelations(runner, ns, { skip: 0, limit, after }));
+    for await (const relations of listed) out.push(...relations);
+    return ops.withScheduled(out, at, "relation");
+  }
   const pages = runner.iterEdges(ns, { from_label: L_ENTITY, to_label: L_ENTITY, current_only: true });
   for await (const edges of pages) out.push(...edges.map(ops.relationOf));
   return ops.withScheduled(out, at, "relation");
@@ -531,8 +546,8 @@ export async function referencedEntities(
   relations: Relation[],
 ): Promise<Set<string>> {
   const preferences = await ops.scan((skip, limit) => ops.listPreferences(runner, ns, { skip, limit }));
-  const decisions = await ops.scan((skip, limit) => ops.listTraces(runner, ns, { skip, limit }));
-  const evidence = await ops.scan(ops.nodeListing(runner, ns, L_EVIDENCE, {}));
+  const decisions = await ops.decodeTraces(runner, ns, await scanRows(runner, ns, L_TRACE));
+  const evidence = await scanRows(runner, ns, L_EVIDENCE);
   const merged = (await scanLiveMerges(runner, ns)).flatMap((m) => [m.survivor_id as string, m.absorbed_id as string]);
   const used = referenced(relations, preferences, decisions, merged);
   for (const row of evidence) used.add(row.target_id as string);
@@ -1357,16 +1372,16 @@ export async function inspect(
   const entities = await scanEntities(runner, ns);
   const relations = await scanRelations(runner, ns, at);
   const preferences = await ops.preferencesAsOf(runner, ns, at);
-  const decisions = await ops.scan((skip, limit) => ops.listTraces(runner, ns, { skip, limit }));
+  const decisions = await ops.decodeTraces(runner, ns, await scanRows(runner, ns, L_TRACE));
   const cutoff = at === null ? now() : at.valid;
   const inEffect = decisions.filter(
     (d) =>
       epochMicros(ops.effectiveTime(d)) <= epochMicros(cutoff) && (at === null || ops.knownBy(d.created_at, at.known)),
   );
-  const sources = await ops.scan(ops.nodeListing(runner, ns, L_SOURCE, {}));
-  const versions = await ops.scan(ops.nodeListing(runner, ns, L_SOURCE_VERSION, {}));
+  const sources = await scanRows(runner, ns, L_SOURCE);
+  const versions = await scanRows(runner, ns, L_SOURCE_VERSION);
   const live = new Set(versions.filter((row) => (row.replaced_by ?? null) === null).map((row) => row.source_id));
-  const evidence = await ops.scan(ops.nodeListing(runner, ns, L_EVIDENCE, {}));
+  const evidence = await scanRows(runner, ns, L_EVIDENCE);
   const counts = {
     entities: entities.length,
     relations: relations.length,

@@ -358,6 +358,17 @@ export class GraphAccess {
   }
 
   /**
+   * Tell whether the next write stores the graph's schema.
+   *
+   * @param runner (GraphPrimitives): the graph runner.
+   * @return (boolean): true when the schema differs from the stored one or none is stored.
+   */
+  async schemaPending(runner: GraphPrimitives): Promise<boolean> {
+    if (this.schema === null) return false;
+    return this.schemaUnsaved || (await storedSchema(runner, this.namespace)) === null;
+  }
+
+  /**
    * Store the graph's schema when it differs from the stored one, refusing to replace a higher version.
    *
    * @param tx (GraphPrimitives): the write's transaction.
