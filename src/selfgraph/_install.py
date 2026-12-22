@@ -1061,17 +1061,6 @@ def _toml_layout(lines: list[str], shown: str) -> tuple[list[tuple[int, list[str
     return headers, quiet
 
 
-def _gap(text: str, i: int) -> int:
-    """Skip TOML whitespace and comments.
-
-    @param text (str): the TOML text.
-    @param i (int): where to start.
-    @return (int): the position after the gap.
-    """
-    gap = _TOML_GAP.match(text, i)
-    return gap.end() if gap else i
-
-
 def _inline_env(text: str, at: int, shown: str, given: Mapping[str, Any], project: bool | None) -> list[str]:
     """Split an inline env table into one `KEY = value` line per variable the new env does not set.
 
@@ -1087,11 +1076,11 @@ def _inline_env(text: str, at: int, shown: str, given: Mapping[str, Any], projec
         code="invalid_setting",
         field="env",
     )
-    i = _gap(text, at)
+    i = _TOML_GAP.match(text, at).end()
     if not text.startswith("{", i):
         raise bad
     out: list[str] = []
-    i = _gap(text, i + 1)
+    i = _TOML_GAP.match(text, i + 1).end()
     while not text.startswith("}", i):
         key = _toml_key(text, i)
         if key is None or not text.startswith("=", key[1]):
@@ -1105,7 +1094,7 @@ def _inline_env(text: str, at: int, shown: str, given: Mapping[str, Any], projec
             raise bad
         if key[0][0] not in given and _kept_env(key[0][0], project):
             out.append(f"{text[i : key[1]].strip()} = {text[key[1] + 1 : end].strip()}\n")
-        i = _gap(text, end + (text[end] == ","))
+        i = _TOML_GAP.match(text, end + (text[end] == ",")).end()
     return out
 
 
