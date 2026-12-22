@@ -48,12 +48,6 @@ async def links():
 
 
 def child(tmp_path, body: str) -> subprocess.CompletedProcess[str]:
-    """Run a script body in its own process, so a native crash fails one test and not the whole worker.
-
-    @param tmp_path (Path): the directory that holds the database.
-    @param body (str): the statements to run after the shared setup.
-    @return (subprocess.CompletedProcess[str]): the finished process.
-    """
     argv = [sys.executable, "-c", SCRIPT + body, str(tmp_path / "g.kuzu")]
     env = {**os.environ, "PYTHONPATH": str(Path(selfgraph.__file__).parents[1])}
     return subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env)

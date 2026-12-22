@@ -239,7 +239,9 @@ def _unreadable_decimal(monkeypatch, path):
     def get_next():
         raise InvalidOperation
 
-    result = types.SimpleNamespace(get_column_names=lambda: ["v"], has_next=lambda: True, get_next=get_next)
+    result = types.SimpleNamespace(
+        get_column_names=lambda: ["v"], has_next=lambda: True, get_next=get_next, close=lambda: None
+    )
     connection = types.SimpleNamespace(execute=lambda query, parameters=None: result)
 
     class Database:

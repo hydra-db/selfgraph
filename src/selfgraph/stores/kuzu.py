@@ -86,7 +86,14 @@ _NOW = "RETURN current_timestamp()"
 _CLOCK_TICK = 0.02
 _MULTI_STATEMENT = "{} runs one statement per query; pass one statement, not several joined by ';'"
 _NATIVE = {"kuzu": "kuzu._kuzu", "ladybug": "ladybug._lbug"}
-_ENGINE_DEFAULTS = {"buffer_pool_size": 0, "compression": True, "read_only": False, "max_db_size": 1 << 43}
+_ENGINE_DEFAULTS = {
+    "buffer_pool_size": 0,
+    "compression": True,
+    "read_only": False,
+    "max_db_size": 1 << 43,
+    "auto_checkpoint": True,
+    "checkpoint_threshold": -1,
+}
 
 
 def _non_empty_statements(query: str) -> int:
@@ -260,6 +267,7 @@ class _Saver:
 
         @return (None): nothing.
         """
+        self.closed = False
         self.seen = self._size()
         self._due_at = self.seen + self._limit
         self._checkpointed = False
@@ -631,7 +639,8 @@ class KuzuStore(AutoCommitStore):
         try:
             with _CACHE_LOCK:
                 self._db = _DATABASES[key]
-                self._conn: Any = None if self._db.is_closed else self._connect()
+                saver = _SAVERS.get(key)
+                self._conn: Any = None if saver is not None and saver.closed else self._connect()
                 _LIVE.add(self)
         except Exception:
             _release_store(key)
@@ -745,7 +754,7 @@ class KuzuStore(AutoCommitStore):
         self._statements += 1
         saver = _SAVERS.get(self._cache_key)
         if saver is not None:
-            if (saver.due() and not saver.mid_write) or self._db.is_closed:
+            if (saver.due() and not saver.mid_write) or saver.closed:
                 await self._in_thread(lambda: self._save(saver), None, token, state)
             if self._writes() is not None:
                 saver.mid_write = True
@@ -786,6 +795,7 @@ class KuzuStore(AutoCommitStore):
                 store._raw = False
                 store._conn.close()
                 store._conn = None
+            saver.closed = True
             _DATABASES[key].close()
         deadline = time.monotonic() + _REOPEN_WAIT
         while True:
@@ -795,12 +805,12 @@ class KuzuStore(AutoCommitStore):
                     for store in _LIVE:
                         if store._cache_key == key:
                             store._db = db
-                break
+                    saver.reset()
+                return
             except StoreError as exc:
                 if exc.code != "store_locked" or time.monotonic() > deadline:
                     raise
             time.sleep(_CLOCK_TICK)
-        saver.reset()
 
     def _release_read(self) -> None:
         """Release the connection lease a read scope took when its first statement pinned the connection.

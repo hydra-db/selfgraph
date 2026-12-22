@@ -34,12 +34,6 @@ interface Internal {
 
 const internal = (graph: SelfGraph) => graph.store as unknown as Internal;
 
-/**
- * Run a script body in its own process, so a native crash fails one test and not the whole worker.
- *
- * @param body (string): the statements to run after the shared setup.
- * @return (object): the exit status, signal and output.
- */
 function child(path: string, body: string) {
   return spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", SCRIPT + body, path], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
