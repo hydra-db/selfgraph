@@ -247,12 +247,14 @@ def _suffix(word: str) -> bool:
 
 
 @lru_cache(maxsize=1 << 16)
-def _distinguisher_tuple(name: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """Collect the distinguishing tokens of a name, cached by the name.
+def _distinguishers(name: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Collect the tokens that tell apart otherwise similar names: numbers, single letters, and suffixes.
 
     @param name (str): the entity name.
-    @return (tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]): the sorted digit runs, single letters, and
-        suffixes.
+    @return (tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]): the sorted digit runs, each with the letters
+        right after it (4o, 3rd), the sorted single letters (single-letter words and a lone capital ending a word after
+        a letter that is not a capital, as in CompanyA), and the sorted generational suffixes (Jr, Sr, II to XXXIX) and
+        spelled-out symbols (plus for +, sharp for #, dot for a dot that starts a word).
     """
     words = _name_words(name)
     digits = tuple(sorted(d for w in words for d in _NUMBERS.findall(w)))
@@ -260,19 +262,6 @@ def _distinguisher_tuple(name: str) -> tuple[tuple[str, ...], tuple[str, ...], t
     letters = tuple(sorted([*(t for t in words if len(t) == 1 and not _DIGITS.fullmatch(t)), *capitals]))
     suffixes = tuple(sorted(t for t in words if _suffix(t)))
     return digits, letters, suffixes
-
-
-def _distinguishers(name: str) -> tuple[list[str], list[str], list[str]]:
-    """Collect the tokens that tell apart otherwise similar names: numbers, single letters, and suffixes.
-
-    @param name (str): the entity name.
-    @return (tuple[list[str], list[str], list[str]]): the sorted digit runs, each with the letters right after it
-        (4o, 3rd), the sorted single letters (single-letter words and a lone capital ending a word after a letter that
-        is not a capital, as in CompanyA), and the sorted generational suffixes (Jr, Sr, II to XXXIX) and spelled-out
-        symbols (plus for +, sharp for #, dot for a dot that starts a word).
-    """
-    digits, letters, suffixes = _distinguisher_tuple(name)
-    return list(digits), list(letters), list(suffixes)
 
 
 @lru_cache(maxsize=1 << 12)
@@ -854,7 +843,7 @@ def _similar_later(bucket: list[Entity], floor: float) -> Iterator[set[int]]:
         tagged = []
         for name in (ent.name, *_mergeable_aliases(ent.aliases)):
             digits, _, suffixes = _distinguishers(name)
-            tagged.append(((tuple(digits), tuple(suffixes)), _surface(name)))
+            tagged.append(((digits, suffixes), _surface(name)))
         forms.append(tagged)
     lengths = {len(s[0]) for tagged in forms for _, s in tagged}
     rarity = Counter((tag, tok) for tagged in forms for tag, s in tagged for tok in (*s[2], *s[3]))
@@ -1357,7 +1346,7 @@ class _Offers:
             _, counts, _, words = _surface(surface)
             for word in words:
                 self._by_word.setdefault((tkey, word), set()).add(ent.id)
-            digits, letters, suffixes = _distinguisher_tuple(surface)
+            digits, letters, suffixes = _distinguishers(surface)
             self._by_gate.setdefault((tkey, digits, suffixes), set()).add((ent.id, surface))
             self._gate_letters[(ent.id, surface)] = letters
             self._counts[(ent.id, surface)] = counts
@@ -1384,7 +1373,7 @@ class _Offers:
             return set()
         allowed: set[str] | None = None
         if gate:
-            digits, letters, suffixes = _distinguisher_tuple(name)
+            digits, letters, suffixes = _distinguishers(name)
             allowed = {
                 eid
                 for eid, surface in self._by_gate.get((tkey, digits, suffixes), ())
