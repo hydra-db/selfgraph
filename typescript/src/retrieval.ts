@@ -2106,7 +2106,7 @@ async function load(
  * @param d (DecisionTrace): the decision trace.
  * @return (string[]): the named entity ids.
  */
-const decisionRefs = (d: DecisionTrace): string[] =>
+export const decisionRefs = (d: DecisionTrace): string[] =>
   [
     d.actor_entity,
     d.outcome_entity,

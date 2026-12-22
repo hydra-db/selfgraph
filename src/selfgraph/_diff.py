@@ -23,9 +23,10 @@ from ._serde import (
     from_iso,
     to_iso,
 )
-from .models import TIMELINE_CHANGES, Certification, DecisionTrace, GraphDiff, Preference, Relation, TimelineEvent
+from .models import TIMELINE_CHANGES, Certification, GraphDiff, Preference, Relation, TimelineEvent
 from .resolution import decode_merges
 from .resources._common import cursor_json, cursor_text, encode_cursor
+from .retrieval import _decision_refs
 
 _RANK = {change: i for i, change in enumerate(TIMELINE_CHANGES)}
 
@@ -204,22 +205,12 @@ def about_entity(result: GraphDiff, entity_id: str) -> GraphDiff:
         setattr(result, key, named)
     for name in ("created", "updated"):
         key = f"decisions_{name}"
-        setattr(result, key, [d for d in getattr(result, key) if entity_id in _decision_entities(d)])
+        setattr(result, key, [d for d in getattr(result, key) if entity_id in _decision_refs(d)])
     for name in ("merged", "unmerged"):
         key = f"entities_{name}"
         setattr(result, key, [m for m in getattr(result, key) if entity_id in (m.survivor_id, m.absorbed_id)])
     result.source_versions_added = []
     return result
-
-
-def _decision_entities(trace: DecisionTrace) -> set[str | None]:
-    """The entities a decision trace names: its actor, outcome, alternatives, and the endpoints of its steps.
-
-    @param trace (DecisionTrace): the decision trace.
-    @return (set[str | None]): the entity ids, with None for an unset actor or outcome.
-    """
-    steps = {eid for step in trace.steps for eid in (step.from_entity, step.to_entity)}
-    return {trace.actor_entity, trace.outcome_entity, *trace.alternative_entities, *steps}
 
 
 def timeline(diff: GraphDiff) -> list[TimelineEvent]:

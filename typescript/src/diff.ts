@@ -4,7 +4,6 @@ import { epochMicros, fromIso, parseIso, toIso } from "./internal/time.js";
 import { L_ENTITY, L_MERGE, L_PROFILE, L_SOURCE_VERSION, L_TOMBSTONE, L_TRACE } from "./labels.js";
 import {
   type Certification,
-  type DecisionTrace,
   type GraphDiff,
   type Preference,
   type Relation,
@@ -16,6 +15,7 @@ import { decodeTraces, edgesAt, preferenceOf, relationOf, scanNodes } from "./op
 import type { GraphPrimitives, Props } from "./protocols.js";
 import { decodeMerges } from "./resolution.js";
 import { cursorText, encodeCursor } from "./resources/common.js";
+import { decisionRefs } from "./retrieval.js";
 import { decodeEntity, decodeRelation, decodeSourceVersion, decodeTombstone } from "./serde.js";
 
 const order = (a: { id: string; revision: number }, b: { id: string; revision: number }): number =>
@@ -225,17 +225,6 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
 }
 
 /**
- * The entities a decision trace names: its actor, outcome, alternatives, and the endpoints of its steps.
- *
- * @param trace (DecisionTrace): the decision trace.
- * @return (Set<string | null>): the entity ids, with null for an unset actor or outcome.
- */
-function decisionEntities(trace: DecisionTrace): Set<string | null> {
-  const steps = trace.steps.flatMap((step) => [step.from_entity, step.to_entity]);
-  return new Set([trace.actor_entity, trace.outcome_entity, ...trace.alternative_entities, ...steps]);
-}
-
-/**
  * Keep only the changes in a diff that involve one entity, dropping source versions, which name no entity.
  *
  * @param result (GraphDiff): the diff of the whole namespace, filtered in place.
@@ -260,8 +249,8 @@ export function aboutEntity(result: GraphDiff, entityId: string): GraphDiff {
   result.preferences_added = result.preferences_added.filter(preference);
   result.preferences_revised = result.preferences_revised.filter(preference);
   result.preferences_retired = result.preferences_retired.filter(preference);
-  result.decisions_created = result.decisions_created.filter((d) => decisionEntities(d).has(entityId));
-  result.decisions_updated = result.decisions_updated.filter((d) => decisionEntities(d).has(entityId));
+  result.decisions_created = result.decisions_created.filter((d) => decisionRefs(d).includes(entityId));
+  result.decisions_updated = result.decisions_updated.filter((d) => decisionRefs(d).includes(entityId));
   result.entities_merged = result.entities_merged.filter(merge);
   result.entities_unmerged = result.entities_unmerged.filter(merge);
   result.source_versions_added = [];
