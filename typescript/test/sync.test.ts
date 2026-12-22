@@ -8,7 +8,7 @@ import {
   type SyncResult,
   ValidationError,
 } from "../src/index.js";
-import { countingExtractor, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { cannedLlm, countingExtractor, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const failing = vi.hoisted(() => ({ op: null as string | null }));
 
@@ -49,32 +49,18 @@ async function crashDuring(run: () => Promise<SyncResult>, op: string): Promise<
 }
 
 /**
- * An LLM that counts its calls and reads Ann Lee WORKS_AT Acme Corp from any text.
+ * An LLM that reads Ann Lee WORKS_AT Acme Corp from any text.
  *
- * @return (LLMClient & { calls: number }): the client.
+ * @return (LLMClient & { calls: number; users: string[] }): the client.
  */
-function extractingLlm(): LLMClient & { calls: number } {
-  const llm = {
-    calls: 0,
-    async generate({ output }: { output: unknown }) {
-      llm.calls += 1;
-      const fields = (output as { shape: Record<string, unknown> }).shape;
-      if ("entities" in fields) {
-        const entities = [
-          { type: "Person", name: "Ann Lee", aliases: [] },
-          { type: "Company", name: "Acme Corp", aliases: [] },
-        ];
-        return { entities } as never;
-      }
-      if ("relations" in fields) {
-        const relations = [{ from_name: "Ann Lee", type: "WORKS_AT", to_name: "Acme Corp", properties: {} }];
-        return { relations } as never;
-      }
-      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
-    },
-  };
-  return llm;
-}
+const extractingLlm = () =>
+  cannedLlm(
+    [
+      { type: "Person", name: "Ann Lee", aliases: [] },
+      { type: "Company", name: "Acme Corp", aliases: [] },
+    ],
+    [{ from_name: "Ann Lee", type: "WORKS_AT", to_name: "Acme Corp", properties: {} }],
+  );
 
 const statuses = (result: SyncResult) => Object.fromEntries(result.sources.map((s) => [s.source_id, s.status]));
 

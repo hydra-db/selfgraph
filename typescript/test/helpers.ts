@@ -16,6 +16,7 @@ import {
   type JsonObject,
   KuzuStore,
   LadybugStore,
+  type LLMClient,
   Neo4jStore,
   SelfGraph,
   type SelfGraphOptions,
@@ -388,6 +389,32 @@ export function countingExtractor(): Extractor & { calls: number } {
     },
   };
   return extractor;
+}
+
+/**
+ * An LLM that reads the same entities and relations from any text, and no preferences or decisions.
+ *
+ * @param entities (object[]): the entities pass's reply.
+ * @param relations (object[]): the relations pass's reply.
+ * @return (LLMClient & { calls: number; users: string[] }): the client, counting its calls and recording each prompt.
+ */
+export function cannedLlm(
+  entities: object[],
+  relations: object[] = [],
+): LLMClient & { calls: number; users: string[] } {
+  const llm = {
+    calls: 0,
+    users: [] as string[],
+    async generate({ system, user, output }: { system: string; user: string; output: unknown }) {
+      llm.calls += 1;
+      llm.users.push(system + user);
+      const fields = (output as { shape: Record<string, unknown> }).shape;
+      if ("entities" in fields) return { entities: structuredClone(entities) } as never;
+      if ("relations" in fields) return { relations: structuredClone(relations) } as never;
+      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
+    },
+  };
+  return llm;
 }
 
 export const SINGLE_EMPLOYER: Schema = {

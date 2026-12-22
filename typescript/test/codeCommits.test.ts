@@ -5,10 +5,19 @@ import { join } from "node:path";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import type { LLMClient, SelfGraph, SyncResult } from "../src/index.js";
+import type { SelfGraph, SyncResult } from "../src/index.js";
 import { ValidationError } from "../src/index.js";
 import { hookBlock } from "../src/install.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
+import {
+  buildCli,
+  cannedLlm,
+  forEachStore,
+  freshGraphs,
+  runCli,
+  type StoreSpec,
+  tempDir,
+  tempKuzu,
+} from "./helpers.js";
 
 const V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n";
 const V2 = V1.replace("/ len(xs)", "/ max(len(xs), 1)");
@@ -79,46 +88,12 @@ async function index(g: SelfGraph, text = V2, path = "stats.py", declarations = 
  */
 const indexed = (g: SelfGraph): Promise<SelfGraph> => index(g);
 
-/**
- * An LLM that counts its calls and reads the concept "averages" from any text.
- *
- * @return (LLMClient & { calls: number }): the client.
- */
-function conceptLlm(): LLMClient & { calls: number } {
-  const llm = {
-    calls: 0,
-    async generate({ output }: { output: unknown }) {
-      llm.calls += 1;
-      const fields = (output as { shape: Record<string, unknown> }).shape;
-      if ("entities" in fields) return { entities: [{ type: "Concept", name: "averages", aliases: [] }] } as never;
-      if ("relations" in fields) return { relations: [] } as never;
-      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
-    },
-  };
-  return llm;
-}
+const conceptLlm = () => cannedLlm([{ type: "Concept", name: "averages", aliases: [] }]);
 
 const KEY = "sk-proj-FAKEfakeFAKEfake0000notreal";
 const leaks = (text: string) => text.includes("FAKEfake") || text.includes("Elm Street");
 
-/**
- * An LLM that records every prompt and reads the concept "keys" from any text.
- *
- * @return (LLMClient & { users: string[] }): the client.
- */
-function recordingLlm(): LLMClient & { users: string[] } {
-  const llm = {
-    users: [] as string[],
-    async generate({ system, user, output }: { system: string; user: string; output: unknown }) {
-      llm.users.push(system + user);
-      const fields = (output as { shape: Record<string, unknown> }).shape;
-      if ("entities" in fields) return { entities: [{ type: "Concept", name: "keys", aliases: [] }] } as never;
-      if ("relations" in fields) return { relations: [] } as never;
-      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
-    },
-  };
-  return llm;
-}
+const recordingLlm = () => cannedLlm([{ type: "Concept", name: "keys", aliases: [] }]);
 
 const statuses = (result: SyncResult) => result.sources.map((s) => [s.source_id, s.status]);
 const links = async (g: SelfGraph, type: string) =>

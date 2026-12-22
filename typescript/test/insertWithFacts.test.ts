@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import * as ids from "../src/ids.js";
-import { type FactsInput, type LLMClient, type SelfGraph, ValidationError } from "../src/index.js";
+import { type FactsInput, type SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
-import { forEachStore, freshGraphs, tempDir, tempKuzu } from "./helpers.js";
+import { cannedLlm, forEachStore, freshGraphs, tempDir, tempKuzu } from "./helpers.js";
 
 const TEXT = "Ann Lee leads the Payments team at Acme. In March, Bob Diaz joined Payments.";
 const QUOTE = "Ann Lee leads the Payments team";
@@ -65,31 +65,15 @@ async function located(g: SelfGraph, id: string): Promise<Located[]> {
   return rows.sort((a, b) => (a[0] === b[0] ? (a[3] ?? -1) - (b[3] ?? -1) : a[0] < b[0] ? -1 : 1));
 }
 
-/** A fake LLM that lists Ann Lee and Payments and Ann Lee LEADS Payments. @return (LLMClient & { calls: number }): the client, counting its calls. */
-function leadsLlm(): LLMClient & { calls: number } {
-  const llm = {
-    calls: 0,
-    async generate({ output }: Parameters<LLMClient["generate"]>[0]) {
-      llm.calls += 1;
-      const fields = (output as unknown as { shape: Record<string, unknown> }).shape;
-      if ("entities" in fields) {
-        return {
-          entities: [
-            { type: "Person", name: "Ann Lee", aliases: [] },
-            { type: "Team", name: "Payments", aliases: [] },
-          ],
-        } as never;
-      }
-      if ("relations" in fields) {
-        return {
-          relations: [{ from_name: "Ann Lee", type: "LEADS", to_name: "Payments", properties: {}, event_time: null }],
-        } as never;
-      }
-      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
-    },
-  };
-  return llm;
-}
+/** An LLM that lists Ann Lee and Payments and Ann Lee LEADS Payments. @return (LLMClient & { calls: number; users: string[] }): the client. */
+const leadsLlm = () =>
+  cannedLlm(
+    [
+      { type: "Person", name: "Ann Lee", aliases: [] },
+      { type: "Team", name: "Payments", aliases: [] },
+    ],
+    [{ from_name: "Ann Lee", type: "LEADS", to_name: "Payments", properties: {}, event_time: null }],
+  );
 
 await forEachStore("insert.text with facts", (spec) => {
   const open = freshGraphs(spec, "withfacts");

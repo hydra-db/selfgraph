@@ -3,11 +3,11 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { buildGraph } from "../src/client.js";
-import { type FactsInput, type LLMClient, type SelfGraph, ValidationError } from "../src/index.js";
+import { type FactsInput, type SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { PATTERNS, redactor } from "../src/redact.js";
 import { checkSettings, DEFAULT_SETTINGS, type GraphSettings } from "../src/runtime.js";
-import { forEachStore, freshGraphs, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
+import { cannedLlm, forEachStore, freshGraphs, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
 type Case = { name: string; text: string; redacted: string; secrets: number; private: number; extra?: string[] };
 const SHARED = JSON.parse(
@@ -38,29 +38,15 @@ async function stored(g: SelfGraph): Promise<unknown[]> {
   return (await g.exportSnapshot()).slice(1, -1);
 }
 
-/** An LLM that records every prompt and reads Ann WORKS_AT Acme. @return (LLMClient & { users: string[] }): the client. */
-function recordingLlm(): LLMClient & { users: string[] } {
-  const llm = {
-    users: [] as string[],
-    async generate({ system, user, output }: { system: string; user: string; output: unknown }) {
-      llm.users.push(system + user);
-      const [field] = Object.keys((output as { shape: object }).shape);
-      if (field === "entities") {
-        return {
-          entities: [
-            { type: "Person", name: "Ann", aliases: [] },
-            { type: "Company", name: "Acme", aliases: [] },
-          ],
-        } as never;
-      }
-      if (field === "relations") {
-        return { relations: [{ from_name: "Ann", type: "WORKS_AT", to_name: "Acme", properties: {} }] } as never;
-      }
-      return { [field as string]: [] } as never;
-    },
-  };
-  return llm;
-}
+/** An LLM that reads Ann WORKS_AT Acme. @return (LLMClient & { calls: number; users: string[] }): the client. */
+const recordingLlm = () =>
+  cannedLlm(
+    [
+      { type: "Person", name: "Ann", aliases: [] },
+      { type: "Company", name: "Acme", aliases: [] },
+    ],
+    [{ from_name: "Ann", type: "WORKS_AT", to_name: "Acme", properties: {} }],
+  );
 
 /** Run the CLI in process and capture what it prints. @param argv (string[]): the arguments. @return (Promise<[number, string]>): the exit code and stdout. */
 async function cli(argv: string[]): Promise<[number, string]> {
