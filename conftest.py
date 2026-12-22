@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -41,6 +42,11 @@ _LABELS = (
     "_SgEntityKey",
 )
 _HYDRADB_DELETE_BATCH = 1024
+_UNTIMED = 0.05
+with open(os.path.join(_ROOT, "tests", "durations.json"), encoding="utf-8") as _file:
+    DURATIONS = json.load(_file)
+with open(os.path.join(_ROOT, "tests", "no_store_files.txt"), encoding="utf-8") as _file:
+    NO_STORE_FILES = frozenset(_file.read().split())
 
 
 def _wipe_bolt(uri, auth, database=None):
@@ -95,7 +101,10 @@ def _wipe_falkordb():
 
 
 @pytest.fixture(autouse=True)
-def _wipe_store():
+def _wipe_store(request):
+    if request.node.nodeid.split("::")[0] in NO_STORE_FILES:
+        yield
+        return
     if KUZU:
         _wipe_kuzu()
     elif TEST_STORE == "sqlite":
@@ -112,12 +121,33 @@ def _wipe_store():
 
 
 def pytest_addoption(parser):
-    """Register disjoint test shards for jobs with isolated backend services."""
+    """Register disjoint test shards and the filter for jobs with isolated backend services."""
     parser.addoption("--test-shard", metavar="INDEX/TOTAL")
+    parser.addoption("--store-tests-only", action="store_true", help="deselect the files no backend changes")
+
+
+def _shard_of(items, total):
+    """Spread tests over shards by their recorded duration, longest first, onto the lightest shard.
+
+    @param items (list): the collected tests.
+    @param total (int): the number of shards.
+    @return (dict): nodeid to its shard, from 0.
+    """
+    loads = [0.0] * total
+    shards = {}
+    for item in sorted(items, key=lambda item: (-DURATIONS.get(item.nodeid, _UNTIMED), item.nodeid)):
+        shard = min(range(total), key=lambda index: (loads[index], index))
+        loads[shard] += DURATIONS.get(item.nodeid, _UNTIMED)
+        shards[item.nodeid] = shard
+    return shards
 
 
 def pytest_collection_modifyitems(config, items):
-    """Assign every collected test to exactly one deterministic shard."""
+    """Drop the files no backend changes when asked, then keep one deterministic shard of the rest."""
+    deselected = []
+    if config.getoption("--store-tests-only"):
+        deselected = [item for item in items if item.nodeid.split("::")[0] in NO_STORE_FILES]
+        items[:] = [item for item in items if item.nodeid.split("::")[0] not in NO_STORE_FILES]
     if shard := config.getoption("--test-shard"):
         try:
             index, total = map(int, shard.split("/"))
@@ -125,8 +155,8 @@ def pytest_collection_modifyitems(config, items):
                 raise ValueError
         except ValueError as error:
             raise pytest.UsageError("--test-shard must be INDEX/TOTAL with 1 <= INDEX <= TOTAL") from error
-        ordered = sorted(items, key=lambda item: item.nodeid)
-        selected = ordered[index - 1 :: total]
-        deselected = [item for offset, item in enumerate(ordered) if offset % total != index - 1]
-        items[:] = selected
+        shards = _shard_of(items, total)
+        deselected += [item for item in items if shards[item.nodeid] != index - 1]
+        items[:] = [item for item in items if shards[item.nodeid] == index - 1]
+    if deselected:
         config.hook.pytest_deselected(items=deselected)
