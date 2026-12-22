@@ -135,7 +135,8 @@ to an entity's own fields do not appear.
 ## Access
 
 Studio listens on `127.0.0.1` only, and its link carries a token that changes on
-every start. Requests with another `Host` or `Origin`, another local port included, are refused.
+every start. The page keeps the token for its own tab and sends it with every call, so no
+cookie reaches other local services; a new tab needs the printed link again. Requests with another `Host` or `Origin`, another local port included, are refused.
 Its API runs only the tools its own pages use, so it never runs raw Cypher.
 
 Studio loads the whole namespace. A code index with 42,000 facts opens in about

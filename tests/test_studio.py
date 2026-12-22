@@ -34,30 +34,29 @@ def store(tmp_path):
 def client(store, **settings):
     """Open a Studio test client. @param store (str): path. @param settings (Any): settings. @return (TestClient)."""
     asyncio.run(srv.configure(GraphSettings(store="sqlite", uri=store, tools="all", **settings)))
-    headers = {"origin": BASE, "content-type": "application/json"}
+    headers = {"origin": BASE, "content-type": "application/json", "authorization": "Bearer secret"}
     return TestClient(studio.build_app("secret", 4747), base_url=BASE, headers=headers)
 
 
-def test_studio_serves_the_app_and_api_only_with_the_token(store):
+@pytest.mark.parametrize("bearer", [None, "", "Bearer wrong", "secret", "Basic secret"])
+def test_studio_api_answers_only_the_bearer_token(store, bearer):
     with client(store) as http:
-        assert http.get("/").status_code == 401
-        assert http.get("/?token=wrong").status_code == 401
-        assert http.post("/api/meta").status_code == 401
-        assert "SelfGraph Studio" in http.get("/?token=secret").text
-        assert http.post("/api/meta").json()["namespace"] == "default"
+        del http.headers["authorization"]
+        headers = {} if bearer is None else {"authorization": bearer}
+        assert http.post("/api/meta", headers=headers).status_code == 401
+        assert http.post("/api/meta", headers={"authorization": "Bearer secret"}).json()["namespace"] == "default"
 
 
-def test_studio_link_opens_when_clicked_on_another_site(store):
+def test_studio_page_sets_no_cookie(store):
     with client(store) as http:
-        cookie = http.get("/?token=secret", follow_redirects=False).headers["set-cookie"].lower()
-    assert "samesite=lax" in cookie
-    assert "httponly" in cookie
+        page = http.get("/", headers={"authorization": ""})
+    assert "SelfGraph Studio" in page.text
+    assert "set-cookie" not in page.headers
 
 
 @pytest.mark.parametrize("header", [{"host": "evil.example"}, {"origin": "https://evil.example"}])
 def test_studio_refuses_another_host_or_origin(store, header):
     with client(store) as http:
-        http.get("/?token=secret")
         assert http.post("/api/meta", headers=header).status_code == 403
 
 
@@ -74,14 +73,12 @@ def test_studio_refuses_another_host_or_origin(store, header):
 def test_studio_api_refuses_a_call_another_local_page_could_send(store, header, status):
     call = json.dumps({"name": "delete_entity", "args": {"id": "person:ann"}})
     with client(store) as http:
-        http.get("/?token=secret")
         assert http.post("/api/tool", content=call, headers=header).status_code == status
         assert "person:ann" in {e["id"] for e in http.post("/api/records").json()["entities"]}
 
 
 def test_studio_api_refuses_a_call_with_no_origin(store):
     with client(store) as http:
-        http.get("/?token=secret")
         del http.headers["origin"]
         assert http.post("/api/meta").status_code == 403
 
@@ -90,13 +87,11 @@ def test_studio_api_works_when_opened_as_localhost(store):
     with client(store) as http:
         http.base_url = "http://localhost:4747"
         http.headers["origin"] = "http://localhost:4747"
-        http.get("/?token=secret")
         assert http.post("/api/meta").status_code == 200
 
 
 def test_studio_serves_only_the_tools_its_pages_call(store):
     with client(store) as http:
-        http.get("/?token=secret")
         refused = http.post("/api/tool", json={"name": "run_cypher", "args": {"query": "RETURN 1"}})
         assert (refused.status_code, "run_cypher" in refused.json()["error"]) == (403, True)
         assert [http.post("/api/tool", json=body).status_code for body in ({}, [], {"name": 5})] == [403, 403, 403]
@@ -108,7 +103,6 @@ def test_studio_serves_only_the_tools_its_pages_call(store):
 
 def test_studio_records_rejoin_overlapping_passages_and_link_evidence(store):
     with client(store) as http:
-        http.get("/?token=secret")
         records = http.post("/api/records").json()
     [version] = records["versions"]
     assert records["texts"][version["id"]].count("\n") > 300
@@ -119,7 +113,6 @@ def test_studio_records_rejoin_overlapping_passages_and_link_evidence(store):
 def test_studio_read_only_refuses_writes(store):
     call = {"name": "delete_entity", "args": {"id": "person:ann"}}
     with client(store, read_only=True) as http:
-        http.get("/?token=secret")
         assert http.post("/api/meta").json()["read_only"] is True
         assert "error" in http.post("/api/tool", json=call).json()
         assert len(http.post("/api/records").json()["entities"]) == 2
@@ -135,7 +128,6 @@ def test_studio_names_the_agents_on_this_graph(store, tmp_path, monkeypatch):
     monkeypatch.setattr(studio.Path, "home", lambda: home)
     monkeypatch.chdir(project)
     with client(store) as http:
-        http.get("/?token=secret")
         meta = http.post("/api/meta").json()
     assert meta["agents"] == {
         "claude": "same",
@@ -156,7 +148,6 @@ def test_studio_loads_when_an_agent_config_is_malformed(store, tmp_path, monkeyp
     monkeypatch.setattr(studio.Path, "home", lambda: home)
     monkeypatch.chdir(project)
     with client(store) as http:
-        http.get("/?token=secret")
         meta = http.post("/api/meta").json()
     assert meta["agents"]["codex"] == "none"
 
@@ -171,7 +162,6 @@ def test_studio_install_command_leaves_out_a_credential(tmp_path):
 
 def test_studio_answers_an_empty_result_with_an_object(store):
     with client(store) as http:
-        http.get("/?token=secret")
         assert http.post("/api/tool", json={"name": "list_decisions"}).json() == {}
 
 
@@ -196,7 +186,6 @@ def test_studio_records_leave_call_sites_out_and_keep_retired_facts(store):
         )
         graph.insert.text("Ann left.", source_id="app.py", facts={}, replace_source=True)
     with client(store) as http:
-        http.get("/?token=secret")
         records = http.post("/api/records").json()
     assert {r["type"]: r["is_current"] for r in records["relations"]} == {"WORKS_AT": True, "OWNS": False}
     assert [r["type"] for r in records["changes"]["relations_retired"]] == ["OWNS"]
@@ -208,7 +197,6 @@ def test_studio_reads_the_relations_true_on_a_past_day(store):
     with SyncSelfGraph(store=SQLiteStore(store)) as graph:
         graph.relations.create("person:ann", "FOUNDED", "company:acme", event_time="2020-01-01")
     with client(store) as http:
-        http.get("/?token=secret")
         past = http.post("/api/records", json={"as_of": "2021-01-01"}).json()
     assert [r["type"] for r in past["relations"]] == ["FOUNDED"]
 
@@ -219,7 +207,6 @@ def test_studio_reads_the_preferences_true_on_a_past_day(store):
         made = graph.preferences.create("person:ann", "editor", "tool:vim", strength=0.4, event_time="2020-01-01")
         graph.preferences.update(made.id, strength=0.9, event_time="2022-01-01")
     with client(store) as http:
-        http.get("/?token=secret")
         past = http.post("/api/records", json={"as_of": "2021-01-01"}).json()
         before = http.post("/api/records", json={"as_of": "2019-01-01"}).json()
     assert [p["strength"] for p in past["preferences"]] == [0.4]
@@ -228,18 +215,28 @@ def test_studio_reads_the_preferences_true_on_a_past_day(store):
 
 def test_studio_write_token_changes_only_on_a_write(store):
     with client(store) as http:
-        http.get("/?token=secret")
         first = http.post("/api/generation").json()["generation"]
         assert first and http.post("/api/generation").json()["generation"] == first
         http.post("/api/tool", json={"name": "delete_entity", "args": {"id": "company:acme"}})
         assert http.post("/api/generation").json()["generation"] not in (None, first)
 
 
+def test_studio_refuses_a_tab_still_showing_another_namespace(store):
+    with SyncSelfGraph(store=SQLiteStore(store), namespace="team") as graph:
+        graph.entities.create("Ann", "Person")
+    delete = {"name": "delete_entity", "args": {"id": "person:ann"}}
+    with client(store) as http:
+        http.post("/api/tool", json={"name": "use_namespace", "args": {"namespace": "team"}})
+        stale = http.post("/api/tool", json=delete, headers={"x-selfgraph-namespace": "default"})
+        assert (stale.status_code, "team" in stale.json()["error"]) == (409, True)
+        shown = http.post("/api/records", headers={"x-selfgraph-namespace": "team"}).json()
+        assert "person:ann" in {e["id"] for e in shown["entities"]}
+
+
 def test_studio_follows_a_switch_to_another_namespace(store):
     with SyncSelfGraph(store=SQLiteStore(store), namespace="team") as graph:
         graph.entities.create("Bo", "Person")
     with client(store) as http:
-        http.get("/?token=secret")
         assert (
             http.post("/api/tool", json={"name": "use_namespace", "args": {"namespace": "team"}}).json()["entities"]
             == 1

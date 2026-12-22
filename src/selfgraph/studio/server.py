@@ -12,6 +12,7 @@ import webbrowser
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from .. import _ops
 from .._install import _absolute_uri, agent_entries
@@ -200,29 +201,23 @@ def _foreign_call(headers: Any) -> tuple[int, str] | None:
 def build_app(token: str, port: int) -> Any:
     """Create the Studio web app over the configured MCP tools. Requires selfgraph[mcp].
 
-    @param token (str): the secret the first page load must carry, kept afterwards in a same-site cookie.
-    @param port (int): the port served, which names the cookie.
+    @param token (str): the secret every API call carries as a bearer token, which the page reads from its link.
+    @param port (int): the port served.
     @return (Starlette): the app.
     """
     from starlette.applications import Starlette
     from starlette.requests import Request
-    from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
+    from starlette.responses import JSONResponse, Response
     from starlette.routing import Mount, Route
     from starlette.staticfiles import StaticFiles
 
     tools = mcp_server.build_server("selfgraph-studio")
-    cookie, project = f"selfgraph_studio_{port}", Path.cwd()
+    project = Path.cwd()
 
     def holds_token(value: str | None) -> bool:
         return hmac.compare_digest((value or "").encode(), token.encode())
 
     async def index(request: Request) -> Response:
-        if holds_token(request.query_params.get("token")):
-            response = RedirectResponse("/", 303)
-            response.set_cookie(cookie, token, httponly=True, samesite="lax")
-            return response
-        if not holds_token(request.cookies.get(cookie)):
-            return PlainTextResponse("Open the link that selfgraph studio printed; it carries the access token.", 401)
         return Response((STATIC / "index.html").read_bytes(), media_type="text/html")
 
     async def meta(request: Request) -> Response:
@@ -234,6 +229,7 @@ def build_app(token: str, port: int) -> Any:
                 "store": type(graph.store).__name__,
                 "namespace": settings.namespace,
                 "read_only": bool(_switch(settings.read_only)),
+                "contradiction": "supersede" if graph.tiers["contradiction"] == "llm" else graph.tiers["contradiction"],
                 "person": _person(project),
                 **_agents(settings, project),
             }
@@ -273,8 +269,14 @@ def build_app(token: str, port: int) -> Any:
         refusal = mcp_server._http_refusal(dict(request.headers), True, None)
         if refusal is None and scope["path"].startswith("/api/"):
             refusal = _foreign_call(request.headers)
-            if refusal is None and not holds_token(request.cookies.get(cookie)):
+            bearer = request.headers.get("authorization", "")
+            if refusal is None and not (bearer.startswith("Bearer ") and holds_token(bearer[7:])):
                 refusal = 401, "open the link that selfgraph studio printed"
+            shown = request.headers.get("x-selfgraph-namespace")
+            if refusal is None and shown is not None:
+                current = (await mcp_server._graph_handle()).namespace
+                if unquote(shown) != current:
+                    refusal = 409, f"another Studio tab opened the namespace {current}; reload this page to follow it"
 
         async def send_with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
@@ -325,7 +327,7 @@ async def _serve(settings: GraphSettings, port: int, open_browser: bool) -> None
     bound = _listen(port)
     try:
         await mcp_server._graph_handle()
-        link = f"http://{_HOST}:{port}/?token={token}"
+        link = f"http://{_HOST}:{port}/#token={token}"
         print(f"selfgraph studio: {link}", file=sys.stderr, flush=True)
         if open_browser:
             asyncio.get_running_loop().call_later(0.5, webbrowser.open, link)

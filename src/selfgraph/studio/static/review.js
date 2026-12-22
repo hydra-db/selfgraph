@@ -240,8 +240,14 @@ function resolve(c) {
     const retired = rest.filter((x) => begins(x) < begins(r));
     const wrong = rest.filter((x) => begins(x) >= begins(r));
     const certified = retired.filter((x) => x.certified_by);
-    const beyond = retired.length ? displaced(r, wrong).filter((x) => !c.rels.includes(x)) : [];
+    const settledBy = new Map(
+      S.meta.contradiction === "supersede" ? certified.flatMap((x) => displaced(x, [...wrong, r]).map((y) => [y, x])) : [],
+    );
+    const beyond = [...new Set([...(retired.length ? displaced(r, wrong) : []), ...settledBy.keys()])].filter(
+      (x) => !c.rels.includes(x),
+    );
     const until = `Retired. True until ${day(begins(r))}`;
+    const endsAt = (x) => (settledBy.has(x) ? `Retired. True until ${day(begins(settledBy.get(x)))}` : until);
     const fate = (x) => {
       if (x === r) return ["keep", "check", "Stays, certified by " + S.meta.person];
       if (certified.includes(x)) return ["retire", "clock", `${until}. Certification by ${x.certified_by} is removed`];
@@ -267,7 +273,7 @@ function resolve(c) {
             const [kind, glyph, text] = fate(x);
             return div("delta " + kind, icon(glyph), div("", h("strong", {}, val(c, x)), sub(text)));
           }),
-          ...beyond.map((x) => div("delta retire", icon("clock"), div("", h("strong", {}, plain(x)), sub(until)))),
+          ...beyond.map((x) => div("delta retire", icon("clock"), div("", h("strong", {}, plain(x)), sub(endsAt(x))))),
           wrong.length > 0 &&
             p("Deleting also removes its evidence and any decision that uses it as a step. This cannot be undone."),
         ],

@@ -1026,9 +1026,9 @@ function brainPanel() {
   );
 }
 
-/** Leaves the map when another view takes the atlas. */
-window.addEventListener("hashchange", () => {
-  if (/^#\/code(\/[^/]*)?$/.test(location.hash)) return;
+/** Leaves the map when a route other than the code overview takes the atlas. */
+function leaveBrain(raw) {
+  if (/^#\/code(\/[^/]*)?$/.test(raw)) return;
   document.body.classList.remove("brain-on");
   if (brain.canvas) brain.canvas.hidden = true;
-});
+}

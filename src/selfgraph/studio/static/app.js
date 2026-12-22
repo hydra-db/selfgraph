@@ -12,10 +12,23 @@ const h = (tag, attrs = {}, ...kids) => {
   }
   return e;
 };
+/** The access token from the printed link, kept for this tab only and taken out of the address bar. */
+const TOKEN = (() => {
+  const given = location.hash.match(/^#token=([\w-]+)$/)?.[1];
+  if (given) {
+    sessionStorage.setItem("studio-token", given);
+    history.replaceState(null, "", location.pathname);
+  }
+  return sessionStorage.getItem("studio-token") || "";
+})();
 async function post(path, body) {
   const r = await fetch(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + TOKEN,
+      ...(S.namespace ? { "X-SelfGraph-Namespace": encodeURIComponent(S.namespace) } : {}),
+    },
     body: JSON.stringify(body || {}),
   });
   return r.json();
@@ -215,6 +228,7 @@ async function load() {
   $("#tab-code").hidden = !entities.some(isFile);
   S.loadedAt = started;
   S.generation = generation;
+  S.namespace = meta.namespace;
   $("#refresh").classList.remove("fresh");
   showAgents();
   drawTimeline();
@@ -745,6 +759,7 @@ async function openGraph(namespace) {
     return notify(e.message, true);
   }
   S.asOf = null;
+  S.namespace = "";
   history.replaceState(null, "", "#/browse");
   await boot();
 }
@@ -878,6 +893,7 @@ async function render() {
           ? "changes"
           : "memory";
     document.body.dataset.scope = S.scope;
+    leaveBrain(raw);
     workspace(page, raw);
     const reviewing = !["browse", "decisions", "decision", "writes", "source", "entity"].includes(page);
     if (S.asOf && (reviewing || S.scope === "code")) {
