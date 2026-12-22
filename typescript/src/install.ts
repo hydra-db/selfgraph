@@ -87,6 +87,7 @@ const PROJECT_ENV = new Set(
     "SQLITE_BUSY_TIMEOUT",
     "OUTPUT",
     "MAINTENANCE_EVERY",
+    "TELEMETRY",
   ].map((name) => `SELFGRAPH_${name}`),
 );
 const TRUST = [".selfgraph", "install-trust.json"];

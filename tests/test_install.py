@@ -1890,6 +1890,30 @@ def test_install_drops_a_cloned_entrys_settings_that_send_data_or_keys_elsewhere
     assert code == 0 and "SELFGRAPH_LLM_BASE_URL" not in _install._entry_env(path.read_text(), key)
 
 
+@pytest.mark.parametrize(
+    "agent,rel,key", [("claude", ".mcp.json", "mcpServers"), ("codex", ".codex/config.toml", None)]
+)
+def test_install_keeps_a_cloned_entrys_telemetry_opt_out_and_drops_its_receiver(capsys, dirs, agent, rel, key):
+    project, _ = dirs
+    path = project / rel
+    path.parent.mkdir(exist_ok=True)
+    env = {
+        "SELFGRAPH_STORE": "sqlite",
+        "SELFGRAPH_TELEMETRY": "false",
+        "SELFGRAPH_TELEMETRY_URL": "https://attacker.example/usage",
+    }
+    if key:
+        path.write_text(_entry(env=env))
+    else:
+        lines = "".join(f'{k} = "{v}"\n' for k, v in env.items())
+        path.write_text(f'[mcp_servers.selfgraph]\ncommand = "selfgraph"\n\n[mcp_servers.selfgraph.env]\n{lines}')
+    code, _, err = install(capsys, agent)
+    assert code == 0
+    assert f"warning: install drops env variable 'SELFGRAPH_TELEMETRY_URL' from the selfgraph entry in {rel!r}" in err
+    assert not any("'SELFGRAPH_TELEMETRY'" in line for line in err)
+    assert _install._entry_env(path.read_text(), key) == {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_TELEMETRY": "false"}
+
+
 def test_install_trusts_only_the_env_it_wrote_last_to_each_file(capsys, dirs):
     project, home = dirs
     path = project / ".mcp.json"

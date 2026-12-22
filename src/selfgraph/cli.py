@@ -131,6 +131,7 @@ _READ_ONLY_HELP = (
     "serve only the read tools and list_namespaces, plus use_namespace with --no-pin-namespace (default "
     "$SELFGRAPH_READ_ONLY)"
 )
+_STUDIO_READ_ONLY_HELP = "browse only, with no writes (default $SELFGRAPH_READ_ONLY)"
 _PIN_HELP = (
     "keep every session in --namespace: list only it and drop use_namespace and run_cypher (default "
     "$SELFGRAPH_PIN_NAMESPACE, else on with --read-only)"
@@ -1618,6 +1619,13 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--maintenance-prune", metavar="JSON", help=_MAINTENANCE_PRUNE_HELP)
     _add_globals(mcp, nested=True, listed=True)
     mcp.set_defaults(func=None)
+    studio_help = "open SelfGraph Studio, a local web app to browse and repair the graph"
+    studio = sub.add_parser("studio", help=studio_help, description=f"{studio_help}; it serves 127.0.0.1 only")
+    studio.add_argument("--port", default="4747", help="port on 127.0.0.1 (default 4747)")
+    studio.add_argument("--no-open", action="store_true", help="print the link without opening a browser")
+    studio.add_argument("--read-only", action="store_true", default=None, help=_STUDIO_READ_ONLY_HELP)
+    _add_globals(studio, nested=True, listed=True)
+    studio.set_defaults(func=None)
     install_help = (
         "add the MCP server and memory instructions to an agent's config; the global options given here go into "
         "its env as SELFGRAPH_* variables"
@@ -2988,6 +2996,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 run_stdio(settings, **schedule)
+            return 0
+        if args.command == "studio":
+            from .studio.server import run_studio
+
+            run_studio(settings, port=args.port, open_browser=not args.no_open)
             return 0
         given: dict[str, str] = {
             key: ("1" if v else "0") if isinstance(v, bool) else v
