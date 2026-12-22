@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import getpass
-import hmac
 import secrets
 import shlex
 import socket
@@ -213,13 +212,23 @@ def build_app(token: str) -> Any:
     tools = mcp_server.build_server("selfgraph-studio")
     project = Path.cwd()
 
-    def holds_token(value: str | None) -> bool:
-        return hmac.compare_digest((value or "").encode(), token.encode())
+    switching = asyncio.Lock()
+
+    async def stale(request: Request) -> Response | None:
+        shown = request.headers.get("x-selfgraph-namespace")
+        current = None if shown is None else (await mcp_server._graph_handle()).namespace
+        if current is None or unquote(shown) == current:
+            return None
+        return JSONResponse(
+            {"error": f"another Studio tab opened the namespace {current}; reload this page to follow it"}, 409
+        )
 
     async def index(request: Request) -> Response:
         return Response((STATIC / "index.html").read_bytes(), media_type="text/html")
 
     async def meta(request: Request) -> Response:
+        if refused := await stale(request):
+            return refused
         settings = mcp_server._settings or settings_from_env()
         graph = await mcp_server._graph_handle()
         return JSONResponse(
@@ -235,11 +244,15 @@ def build_app(token: str) -> Any:
         )
 
     async def generation(request: Request) -> Response:
+        if refused := await stale(request):
+            return refused
         graph = await mcp_server._graph_handle()
         return JSONResponse({"generation": await _ops.write_generation(await graph._reader(), graph.namespace)})
 
     async def records(request: Request) -> Response:
         time = (await request.json()).get("as_of") if await request.body() else None
+        if refused := await stale(request):
+            return refused
         return JSONResponse(await (_true_on(time) if time else _records()))
 
     async def tool(request: Request) -> Response:
@@ -247,7 +260,10 @@ def build_app(token: str) -> Any:
         name = body.get("name") if isinstance(body, dict) else None
         if name not in _TOOLS:
             return JSONResponse({"error": f"Studio does not serve the tool {name}"}, 403)
-        result = await tools.call_tool(name, body.get("args") or {})
+        async with switching:
+            if refused := await stale(request):
+                return refused
+            result = await tools.call_tool(name, body.get("args") or {})
         structured = getattr(result, "structured_content", None)
         if structured is None:
             structured = getattr(result, "structuredContent", None)
@@ -265,17 +281,12 @@ def build_app(token: str) -> Any:
         if scope["type"] != "http":
             return await app(scope, receive, send)
         request = Request(scope)
-        refusal = mcp_server._http_refusal(dict(request.headers), True, None)
-        if refusal is None and scope["path"].startswith("/api/"):
+        api = scope["path"].startswith("/api/")
+        refusal = mcp_server._http_refusal(dict(request.headers), True, token if api else None)
+        if refusal is not None and refusal[0] == 401:
+            refusal = 401, "open the link that selfgraph studio printed"
+        if refusal is None and api:
             refusal = _foreign_call(request.headers)
-            bearer = request.headers.get("authorization", "")
-            if refusal is None and not (bearer.startswith("Bearer ") and holds_token(bearer[7:])):
-                refusal = 401, "open the link that selfgraph studio printed"
-            shown = request.headers.get("x-selfgraph-namespace")
-            if refusal is None and shown is not None:
-                current = (await mcp_server._graph_handle()).namespace
-                if unquote(shown) != current:
-                    refusal = 409, f"another Studio tab opened the namespace {current}; reload this page to follow it"
 
         async def send_with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
