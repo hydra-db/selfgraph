@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from helpers import extracting_llm, fresh_graph, run
+from helpers import extracting_llm, fresh_graph, run, stored_chunks
 
 from selfgraph import ValidationError
 from selfgraph._ops import current_versions
@@ -10,16 +10,6 @@ from selfgraph.ids import content_hash, source_version_id, text_version_id
 from selfgraph.insert import _fingerprint
 
 TEXT = " ".join(f"Ann met Bob in Paris on day {i}." for i in range(40))
-
-
-def stored_chunks(g, sv):
-    """Read a source version's stored chunk nodes in order.
-
-    @param g (SelfGraph): the graph.
-    @param sv (str): the source version id.
-    @return (list[dict]): the chunk nodes.
-    """
-    return run(g.store.child_nodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"))
 
 
 def current(g, source_id):

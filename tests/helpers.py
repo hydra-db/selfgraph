@@ -499,6 +499,16 @@ def extracting_llm(entities: list[tuple[str, str]], relations: list[tuple[str, s
     )
 
 
+def stored_chunks(g, sv):
+    """Read a source version's stored chunk nodes in order.
+
+    @param g (SelfGraph): the graph.
+    @param sv (str): the source version id.
+    @return (list[dict]): the chunk nodes.
+    """
+    return run(g.store.child_nodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"))
+
+
 def instant():
     time.sleep(0.01)
     stamp = datetime.now(timezone.utc)

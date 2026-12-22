@@ -1,5 +1,5 @@
 import pytest
-from helpers import cli, extracting_llm, fresh_graph, mcp_session, run
+from helpers import cli, extracting_llm, fresh_graph, mcp_session, run, stored_chunks
 
 from selfgraph import SelfGraphError, ValidationError
 from selfgraph.extraction import chunk_markdown, chunk_text
@@ -8,16 +8,6 @@ DOC = (
     "Intro about Acme.\n\n# Guide #\nAnn works at Acme.\n\n```sh\n# not a heading\n```\n## Install\r\n"
     "Ann installs the Widget.\n### \n#### Deep\nrocket text\n# Empty\n\n# Other\nlast"
 )
-
-
-def stored_chunks(g, sv):
-    """Read a source version's stored chunk nodes in order.
-
-    @param g (SelfGraph): the graph.
-    @param sv (str): the source version id.
-    @return (list[dict]): the chunk nodes.
-    """
-    return run(g.store.child_nodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"))
 
 
 def test_chunk_markdown_splits_on_headings_outside_fences_and_keeps_each_section():
