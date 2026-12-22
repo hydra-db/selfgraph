@@ -99,7 +99,6 @@ import {
 } from "./validate.js";
 
 export { version } from "../package.json";
-export { parseTime } from "./validate.js";
 
 export interface GraphSettings {
   store: string | null;

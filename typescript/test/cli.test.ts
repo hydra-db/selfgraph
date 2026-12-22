@@ -14,10 +14,10 @@ import {
   checkSettings,
   DEFAULT_SETTINGS,
   type GraphSettings,
-  parseTime,
   settingsFromEnv,
   version,
 } from "../src/runtime.js";
+import { parseTime } from "../src/validate.js";
 import { A_KNOWS_B, buildCli, CLI, captureWarnings, runCli, tempDir } from "./helpers.js";
 
 const dir = tempDir("sg-cli-");
