@@ -172,6 +172,7 @@ function markdown(file, source) {
 function llms() {
   const line = (p) => `- [${p.file === "index.md" ? "Overview" : p.title}](${twin(p.out)}): ${brief(p)}`;
   const listed = groups.map((g) => `## ${g.title}\n\n${g.pages.map(line).join("\n")}`);
+  const other = UNLISTED.map((f) => line(pages.find((p) => p.file === f)));
   return `# SelfGraph
 
 > Graph memory for agents. Ask why, and get the decision and the lines that prove it.
@@ -186,15 +187,16 @@ selfgraph install claude
 Then ask the user to restart you. Read [agents.md](agents.md) for when to recall and what to save. [skill/SKILL.md](skill/SKILL.md) covers the Python and TypeScript API.
 
 ${listed.join("\n\n")}
+
+## Other pages
+
+${other.join("\n")}
 `;
 }
 
-/* Copy is a universal action, so it is an icon with a tooltip; site.js swaps the path to a check once copied. */
 const COPY_ICON =
   '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z M5 15H4V4h11v1"/></svg>';
 
-/* An agent's install name in running text carries the agent's own mark, as in Studio, so it is recognised before it is
-   read. Code blocks are left alone. Marks come from Studio's brands.js (Simple Icons, CC0). */
 const BRANDS = JSON.parse(
   readFileSync(join(SITE, "../src/selfgraph/studio/static/brands.js"), "utf8").match(/const BRANDS = (\{[\s\S]*?\n\});/)[1],
 );
