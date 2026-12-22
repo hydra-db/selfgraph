@@ -1,3 +1,5 @@
+import time
+
 from selfgraph import check_citations
 
 ACQUIRED = "阿克米公司在2021年收购了环球公司。"
@@ -71,3 +73,13 @@ def test_a_false_thai_claim_is_unsupported_beside_a_true_one():
 def test_a_particle_the_record_lacks_fails_even_when_the_rest_is_held():
     report = check_citations("阿克米公司收购了环球公司[1]。阿克米公司的环球公司[1]。", EVIDENCE)
     assert [u.missing for u in report.unsupported] == [["阿克米公司的环球公司"]]
+
+
+def test_a_long_unspaced_run_is_checked_in_bounded_time():
+    text = ("阿克米公司在2021年收购了环球公司并且扩展了业务范围" * 200)[:4000]
+    evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": text}]
+    start = time.monotonic()
+    held = check_citations(text[2000:] + text[:1999] + "[1]。", evidence)
+    lacking = check_citations(text[:3999] + "猫[1]。", evidence)
+    assert time.monotonic() - start < 5
+    assert (held.ok, lacking.ok) == (True, False)

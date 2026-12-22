@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 from helpers import (
@@ -668,6 +669,24 @@ def test_a_repeated_merge_restores_every_absorbed_field_on_unmerge(together):
     assert restored == (["Bobby", "Robbie"], {"crm": "C1", "ssn": "S2"}, {"one": 3, "team": "blue", "two": 2})
     survivor = (out.survivor.aliases, out.survivor.external_ids, out.survivor.properties)
     assert survivor == (before.aliases, before.external_ids, before.properties)
+
+
+def test_a_merge_repeated_by_many_inserts_keeps_its_record_small_and_unmerges_every_relation():
+    g = fresh_graph("res", resolver="default")
+    _seed(g, ROBERT)
+    sizes = []
+    for i in range(80):
+        place = {"type": "Place", "name": f"Place {i}"}
+        rel = {"from_entity": BOB_ID, "type": "VISITED", "to_entity": entity_id("Place", f"Place {i}")}
+        run(g.insert.facts({"entities": [BOB, place], "relations": [rel]}, source_id=f"s{i}"))
+        [node] = run(g.store.match_nodes(g.namespace, "EntityMerge"))
+        sizes.append(len(json.dumps(node, default=str)))
+    assert max(sizes) < 2000 and max(sizes) - min(sizes) < 10
+    [rec] = run(g.entities.merges(ROBERT_ID)).items
+    assert rec.source_ids == [f"s{i}" for i in range(80)] and len(rec.rewrites) == 80
+    restored = run(g.entities.unmerge(rec.id))
+    assert restored.entity.id == BOB_ID and len(restored.relations) == 80
+    assert {r.from_entity for r in run(g.relations.list(type="VISITED", limit=200)).items} == {BOB_ID}
 
 
 @pytest.mark.parametrize("reverse_first", [False, True])

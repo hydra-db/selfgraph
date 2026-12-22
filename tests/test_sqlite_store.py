@@ -692,3 +692,32 @@ def test_sqlite_retrieve_reads_each_chunk_behind_a_named_entity_once(tmp_path):
     assert "works at Acme" in result.context
     assert len(seen) == len(set(seen)) >= 40
     run(g.close())
+
+
+def test_sqlite_retired_check_reads_each_evidence_record_once_and_stops_at_a_live_record(tmp_path):
+    from selfgraph import _ops
+
+    g = SelfGraph(store=SQLiteStore(str(tmp_path / "mixed.sqlite")), namespace="mixed")
+    for i in range(300):
+        run(g.insert.facts({"entities": [{"type": "Thing", "name": "Old"}]}, source_id=f"old{i}"))
+        run(g.sources.retire(f"old{i}"))
+        run(g.insert.facts({"entities": [{"type": "Thing", "name": "Hub"}]}, source_id=f"hub{i}"))
+    run(
+        g.insert.facts(
+            {"entities": [{"type": "Thing", "name": "Live"}, {"type": "Thing", "name": "Kept"}]}, source_id="new"
+        )
+    )
+    real, seen = g.store.match_nodes, []
+
+    async def counted(ns, label, *args, **kwargs):
+        found = await real(ns, label, *args, **kwargs)
+        if label == "Evidence":
+            seen.extend(row["id"] for row in found)
+        return found
+
+    g.store.match_nodes = counted
+    ids = ["thing:old", "thing:hub", "thing:live", "thing:kept"]
+    assert run(_ops.retired_entities(g.store, g.namespace, ids)) == {"thing:old"}
+    assert len(seen) == len(set(seen))
+    assert 302 <= len(seen) < 302 + 300
+    run(g.close())

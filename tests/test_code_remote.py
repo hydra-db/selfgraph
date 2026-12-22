@@ -54,6 +54,50 @@ def test_remote_index_uses_requested_ref_and_stable_ids(repository, ref):
     assert run(graph.entities.get(f"function:sample/app.py:{name}")).name == name
 
 
+def test_remote_checkout_is_shallow_and_cleaned_on_success_and_error(repository):
+    root, _ = repository
+
+    async def exercise():
+        for fail in (False, True):
+            paths = []
+            try:
+                async with prepared_roots([root.as_uri()], "v1") as (paths, names):
+                    assert names[paths[0]] == "sample"
+                    assert git(paths[0], "rev-list", "--count", "HEAD") == "1"
+                    assert git(paths[0], "rev-parse", "--is-shallow-repository") == "true"
+                    if fail:
+                        raise RuntimeError("index failed")
+            except RuntimeError:
+                assert fail
+            assert paths and not Path(paths[0]).exists()
+
+    run(exercise())
+
+
+def test_remote_fetch_failures_are_coded_and_do_not_leak_credentials(repository, monkeypatch):
+    root, _ = repository
+    for url, ref in [(root.as_uri(), "missing"), ("https://user:secret@example.test/repo.git", "main")]:
+        if url.startswith("https"):
+            monkeypatch.setenv("PATH", "")
+        with pytest.raises(ValidationError) as caught:
+            run(fresh_graph("remote-error").code.index(url, ref=ref))
+        assert caught.value.code == "invalid_argument"
+        assert caught.value.field == "roots"
+        assert "install git" in str(caught.value)
+        assert "secret" not in str(caught.value)
+        assert caught.value.__cause__ is None
+
+
+def test_remote_mcp_roots_preserve_urls_and_local_containment(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    url = "https://example.test/org/sample.git"
+    assert code_roots([url], allow_remote=True) == [url]
+    assert code_roots(["."]) == [os.path.realpath(tmp_path)]
+    with pytest.raises(ValidationError):
+        code_roots([".."])
+    assert code_roots([url], "sync_folder") != [url]
+
+
 def test_file_url_path_applies_one_windows_drive_rule_on_any_platform():
     convert = _remote._file_url_path
     assert convert("/C:/repo", windows=True) == "C:\\repo"
@@ -84,6 +128,27 @@ def test_cli_code_index_reads_the_words_after_watch_as_the_directories():
     with pytest.raises(ValidationError, match=r"^watch requires local code roots$") as remote:
         run(dispatch(fresh_graph("code-watch-order"), args))
     assert remote.value.field == "watch"
+
+
+def test_cli_and_mcp_forward_remote_refs_and_reject_remote_watch(repository, capsys):
+    from helpers import mcp_session
+
+    from selfgraph.cli import build_parser, dispatch
+
+    root, _ = repository
+    graph = fresh_graph("remote-cli")
+    args = build_parser().parse_args(["code", "index", root.as_uri(), "--ref", "v1"])
+    run(dispatch(graph, args))
+    assert "sample/app.py" in capsys.readouterr().out
+    assert run(graph.entities.get("function:sample/app.py:first")) is not None
+    args = build_parser().parse_args(["code", "index", root.as_uri(), "--watch"])
+    with pytest.raises(ValidationError, match="watch requires local code roots"):
+        run(dispatch(graph, args))
+    with mcp_session(prefix="remote-mcp") as server:
+        result = run(server.index_code(paths=[root.as_uri()], ref="v1"))
+        assert result["roots"] == ["sample"]
+        assert result["counts"]["added"] == 1
+        assert run(server.get_entity("function:sample/app.py:first"))["name"] == "first"
 
 
 @pytest.fixture

@@ -78,3 +78,14 @@ def test_result_depth_preserves_cell_identity(value):
     rows = [{"x": value}]
     assert CypherResult._result_depth(rows) is rows
     assert CypherResult(rows=rows).rows[0]["x"] is value
+
+
+@pytest.mark.parametrize("kind", [list, dict])
+def test_cyclic_result_is_rejected(kind):
+    value = kind()
+    if isinstance(value, list):
+        value.append(value)
+    else:
+        value["self"] = value
+    with pytest.raises(ValidationError, match="maximum nesting depth of 254"):
+        CypherResult(rows=[{"x": value}])

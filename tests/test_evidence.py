@@ -211,6 +211,65 @@ def _witness_count(g, target):
     return rows[0]["count"] if rows else None
 
 
+def _evidence_rows_read(g, monkeypatch, write):
+    """Run one write and count the Evidence rows it reads.
+
+    @param g (SelfGraph): the graph.
+    @param monkeypatch (Any): the pytest monkeypatch fixture.
+    @param write (Coroutine): the write to run.
+    @return (int): the Evidence rows its reads returned.
+    """
+    real, rows = g.store.match_nodes, []
+
+    async def counted(ns, label, *args, **kwargs):
+        """Read nodes, counting the Evidence rows returned.
+
+        @param ns (str): namespace.
+        @param label (str): node label.
+        @param args (Any): the store's other arguments.
+        @param kwargs (Any): the store's other options.
+        @return (list[dict]): the rows.
+        """
+        found = await real(ns, label, *args, **kwargs)
+        if label == "Evidence":
+            rows.append(len(found))
+        return found
+
+    monkeypatch.setattr(g.store, "match_nodes", counted)
+    run(write)
+    monkeypatch.setattr(g.store, "match_nodes", real)
+    return sum(rows)
+
+
+def test_an_insert_naming_a_known_entity_or_relation_reads_evidence_that_does_not_grow_with_its_mentions(monkeypatch):
+    g = fresh_graph("ev")
+
+    def mention(name):
+        person = f"person:{name.lower()}"
+        return {
+            "entities": [{"type": "Person", "name": name}, {"type": "Company", "name": "Acme"}],
+            "relations": [{"from_entity": person, "type": "WORKS_AT", "to_entity": "company:acme"}],
+        }
+
+    reads, written = [], 0
+    for mentions in (20, 40):
+        while written < mentions:
+            run(g.insert.facts(mention(f"P{written}"), source_id=f"s{written}"))
+            run(g.insert.facts(FACTS, source_id=f"s{written}"))
+            written += 1
+        probe = f"probe{mentions}"
+        hub = _evidence_rows_read(g, monkeypatch, g.insert.facts(mention(f"Probe{mentions}"), source_id=probe))
+        same = _evidence_rows_read(g, monkeypatch, g.insert.facts(FACTS, source_id=probe))
+        reads.append((hub, same))
+        assert run(g.entities.get("company:acme")).source_count == mentions + len(reads)
+        assert run(g.relations.get(REL)).source_count == mentions + len(reads)
+        assert len(_all(g.relations.evidence, REL)) == mentions + len(reads)
+    assert reads[0] == reads[1]
+    assert run(g.store.match_nodes(g.namespace, "SourceCountWitness")) != []
+    run(g.drop_namespace())
+    assert run(g.store.match_nodes(g.namespace, "SourceCountWitness")) == []
+
+
 def test_a_widely_stated_relation_retired_then_stated_again_counts_only_its_live_sources():
     g = employment_graph("ev", contradiction="supersede")
     rid = relation_id("person:ann", "WORKS_AT", "company:acme")

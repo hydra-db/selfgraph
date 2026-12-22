@@ -1,4 +1,5 @@
 import itertools
+import time
 
 from helpers import extracting_llm, fresh_graph, run
 
@@ -95,3 +96,15 @@ def test_931_dotted_corporate_suffixes_fold_like_undotted_ones():
     ]:
         assert entity_id("Company", name) == eid, name
     assert entity_id("Person", "Repsol S.A.") == "person:repsol-s-a"
+
+
+def test_931_dotted_suffix_scan_is_linear_in_the_dotted_run():
+    started = time.monotonic()
+    assert entity_id("Company", "a." * 20000 + "!") == "company:" + "-".join(["a"] * 20000) + "-bang"
+    assert time.monotonic() - started < 1.0
+    for name, eid in [
+        ("Acmeb.S.A.", "company:acmeb"),
+        ("X.Y.S.A.", "company:x-y-s-a"),
+        ("Acme X.S.A.", "company:acme-x-s-a"),
+    ]:
+        assert entity_id("Company", name) == eid, name

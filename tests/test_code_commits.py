@@ -5,6 +5,7 @@ import pytest
 from helpers import cli, extracting_llm, fresh_graph, run
 
 from selfgraph import ValidationError
+from selfgraph._install import hook_block
 
 V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n"
 V2 = V1.replace("/ len(xs)", "/ max(len(xs), 1)")
@@ -92,6 +93,21 @@ def test_commits_become_sources_linked_to_the_files_and_declarations_they_change
     assert statuses(run(g.code.commits(root, revisions="HEAD~1..HEAD", limit=5))) == [(f"commit:{second}", "unchanged")]
 
 
+def test_the_llm_reads_only_the_messages_it_writes_and_only_when_configured(repo):
+    root, first, _ = repo
+    llm = extracting_llm([("Concept", "averages")])
+    g = indexed(llm=llm)
+    result = run(g.code.commits(root))
+    assert result.sources[0].result.tiers["extraction"] == "llm"
+    assert run(g.entities.get("concept:averages")).name == "averages"
+    calls = len(llm.calls)
+    assert calls > 0
+    run(g.code.commits(root))
+    assert len(llm.calls) == calls
+    plain = indexed()
+    assert "extraction" not in run(plain.code.commits(root)).sources[0].result.tiers
+
+
 def test_bad_commit_options_raise_with_their_field(repo, tmp_path):
     root, _, _ = repo
     g = indexed()
@@ -119,6 +135,21 @@ def test_a_root_outside_git_gives_a_code_root_error(tmp_path):
     assert caught.value.field is None
 
 
+def test_a_repository_textconv_driver_does_not_move_the_changed_lines(repo):
+    root, first, second = repo
+    (root / ".git" / "info").mkdir(exist_ok=True)
+    (root / ".git" / "info" / "attributes").write_text("*.py diff=shift\n")
+    git(root, "config", "diff.shift.textconv", 'sh -c \'printf "#\\n#\\n#\\n#\\n"; cat "$0"\'')
+    assert git(root, "log", "-1", "--textconv", "--format=", "--unified=0", "-p").count("@@ -10 +10 @@") == 1
+    g = indexed()
+    run(g.code.commits(root))
+    assert links(g, "CHANGES") == [
+        (f"commit:{first}", "file:stats.py"),
+        (f"commit:{second}", "file:stats.py"),
+        (f"commit:{second}", "function:stats.py:avg"),
+    ]
+
+
 def test_code_commits_from_the_cli(repo, capsys):
     root, _, second = repo
     g = indexed()
@@ -131,6 +162,15 @@ def test_code_commits_from_the_cli(repo, capsys):
     for flags in (["--pr-title", "Guard"], ["--pr-body", "Avoids a zero."]):
         with pytest.raises(ValidationError, match="pull_request number must be a positive integer, got None"):
             cli(g, ["code", "commits", str(root), *flags], capsys)
+
+
+def test_the_hook_records_commits_after_indexing_when_asked():
+    block = hook_block(["selfgraph"], {}, ["src", "a b"], "", True)
+    assert block.splitlines()[1] == (
+        "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null "
+        '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &'
+    )
+    assert "code commits" not in hook_block(["selfgraph"], {}, [], "")
 
 
 KEY = "sk-proj-FAKEfakeFAKEfake0000notreal"

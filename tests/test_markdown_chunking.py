@@ -269,3 +269,20 @@ def test_markdown_keeps_table_headers_local_and_bounded(monkeypatch, fallback):
         assert all(
             c.text == doc[c.start_offset : c.end_offset] and chunking.count_tokens(c.text) <= size for c in parts
         )
+
+
+def test_markdown_table_scan_stays_linear_on_long_tab_runs(monkeypatch):
+    import time
+
+    from selfgraph.extraction import chunking
+
+    monkeypatch.setattr(chunking, "_encoder", lambda: None)
+    tabs = "\t" * 50_000
+    header = "| a | b |\n|---|---|\n"
+    rows = "".join(f"| {i} | {i * 7} |\n" for i in range(60))
+    doc = f"#{tabs}Sales\n{header}{rows}| big |{tabs}x |\n#{tabs}|\n"
+    began = time.perf_counter()
+    chunks = chunk_markdown(doc, max_tokens=64, overlap_tokens=0)
+    assert time.perf_counter() - began < 5
+    assert next(c for c in chunks if "| 59 | 413 |" in c.text).text.startswith(header)
+    assert all(doc[c.start_offset : c.end_offset] in c.text for c in chunks)
