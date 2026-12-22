@@ -16,7 +16,7 @@ import {
 } from "./languages.js";
 import type { Binding, FileModel, Request, Route, SourceFile, Span } from "./model.js";
 import { QUERIES } from "./queries.js";
-import { cleanType, norm, shapeType } from "./resolve.js";
+import { cleanType, dirname, norm, shapeType } from "./resolve.js";
 
 type TreeSitter = typeof import("web-tree-sitter");
 
@@ -651,17 +651,6 @@ function syntaxErrors(root: Node, path: string): CodeNotice[] {
     );
   }
   return notices.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
-}
-
-/**
- * The directory part of a slash-separated path, "" for a bare file name.
- *
- * @param path (string): the path.
- * @return (string): the directory.
- */
-function dirname(path: string): string {
-  const slash = path.lastIndexOf("/");
-  return slash < 0 ? "" : path.slice(0, slash);
 }
 
 /**
