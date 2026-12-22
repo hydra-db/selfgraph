@@ -8,6 +8,7 @@ from helpers import (
     HYDRADB,
     KUZU,
     CountingExtractor,
+    Judge,
     cli,
     employment_graph,
     fresh_graph,
@@ -33,18 +34,6 @@ from selfgraph.runtime import checked_cypher, cypher_etypes, cypher_names
 from selfgraph.stores.cypher import Neo4jStore
 
 T0 = utc(2026)
-
-
-class Judge:
-    async def generate(self, *, system, user, output):
-        """Judge the first older fact contradicted.
-
-        @param system (str): the system prompt.
-        @param user (str): the prompt.
-        @param output (type): the verdict model.
-        @return (BaseModel): a verdict retiring fact 1.
-        """
-        return output(retired=[1])
 
 
 class Embedder:

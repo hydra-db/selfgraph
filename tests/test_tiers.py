@@ -5,6 +5,7 @@ import pytest
 from helpers import (
     ANN_ACME_GLOBEX,
     FakeLLM,
+    Judge,
     cli,
     extracting_llm,
     fresh_graph,
@@ -41,16 +42,6 @@ TERMS = {
     ],
     "relations": [{"type": "WORKS_AT", "synonyms": ["employed by"]}],
 }
-
-
-class Judge:
-    def __init__(self, retire=(1,)):
-        self.retire = list(retire)
-        self.prompts = []
-
-    async def generate(self, *, system, user, output):
-        self.prompts.append(user)
-        return output(retired=self.retire)
 
 
 class Embedder:

@@ -486,6 +486,16 @@ class FakeLLM:
         return spec
 
 
+class Judge:
+    def __init__(self, retire=(1,)):
+        self.retire = list(retire)
+        self.prompts = []
+
+    async def generate(self, *, system, user, output):
+        self.prompts.append(user)
+        return output(retired=self.retire)
+
+
 def extracting_llm(entities: list[tuple[str, str]], relations: list[tuple[str, str, str]] = ()) -> FakeLLM:
     from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut, _RelationsOut, _RelOut
 

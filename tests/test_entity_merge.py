@@ -1,7 +1,7 @@
 from contextlib import suppress
 
 import pytest
-from helpers import AUTO_COMMIT, cli, cut_store_write, fresh_graph, mcp_session, run
+from helpers import AUTO_COMMIT, Judge, cli, cut_store_write, fresh_graph, mcp_session, run
 
 from selfgraph import ConflictError, NotFoundError, ValidationError, preference_id, relation_id
 from selfgraph._serde import L_STEP
@@ -137,17 +137,12 @@ def test_unmerge_retires_a_survivor_relation_the_merge_reasserted():
     assert _state(g) == before
 
 
-class _Judge:
-    async def generate(self, *, system, user, output):
-        return output(retired=[1])
-
-
 @pytest.mark.parametrize(("rival", "restated"), [("WORKS_AT", False), ("ADVISES", False), ("WORKS_AT", True)])
 def test_unmerge_restores_a_survivor_relation_the_judge_retired_for_the_merge(rival, restated):
     capped = {"type": "ADVISES", "from": {"types": ["Person"], "max_count": 1}}
     rivals = [{"type": "WORKS_AT"}, *([capped] if rival == "ADVISES" else [])]
     schema = {"entities": [{"name": "Person"}, {"name": "Company"}], "relations": rivals}
-    g = fresh_graph("merge", schema=schema, contradiction="llm", llm=_Judge(), extraction="regex")
+    g = fresh_graph("merge", schema=schema, contradiction="llm", llm=Judge(), extraction="regex")
     ann, kept = "person:ann-smith", relation_id("person:ann-smith", rival, GLOBEX)
     people = [{"type": "Person", "name": "Ann Smith", "aliases": ["Annie"]}, FACTS["entities"][0], FACTS["entities"][3]]
     old = {"from_entity": ann, "type": rival, "to_entity": GLOBEX, "event_time": "2020-01-01"}
