@@ -651,21 +651,6 @@ function bm25Counts(terms: Set<string>, idf: Map<string, number>, doc: CountedDo
 }
 
 /**
- * List the distinct pairs of different stems that stand next to each other, in first-occurrence order.
- *
- * @param stems (string[]): the stems in text order.
- * @return (Array<[string, string]>): each adjacent pair, first stem first.
- */
-function stemPairs(stems: string[]): Array<[string, string]> {
-  const seen = new Map<string, [string, string]>();
-  for (let i = 1; i < stems.length; i++) {
-    const [a, b] = [stems[i - 1]!, stems[i]!];
-    if (a !== b && !seen.has(`${a} ${b}`)) seen.set(`${a} ${b}`, [a, b]);
-  }
-  return [...seen.values()];
-}
-
-/**
  * List the adjacent stem pairs of a text within each sentence or line, camelCase words split where they stand.
  *
  * @param text (string): the text to read.
@@ -674,8 +659,10 @@ function stemPairs(stems: string[]): Array<[string, string]> {
 function textPairs(text: string): Array<[string, string]> {
   const pairs = new Map<string, [string, string]>();
   for (const span of text.split(PHRASE_BREAK)) {
-    for (const pair of stemPairs(tokenList(span.replace(CASE_BREAK, " ")).map(stem))) {
-      if (!pairs.has(`${pair[0]} ${pair[1]}`)) pairs.set(`${pair[0]} ${pair[1]}`, pair);
+    const stems = tokenList(span.replace(CASE_BREAK, " ")).map(stem);
+    for (let i = 1; i < stems.length; i++) {
+      const [a, b] = [stems[i - 1]!, stems[i]!];
+      if (a !== b && !pairs.has(`${a} ${b}`)) pairs.set(`${a} ${b}`, [a, b]);
     }
   }
   return [...pairs.values()];

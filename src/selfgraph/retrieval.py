@@ -679,15 +679,6 @@ def _bm25_counts(terms: set[str], idf: dict[str, float], doc: tuple[int, dict[st
     return round(score, _SCORE_DIGITS)
 
 
-def _stem_pairs(stems: list[str]) -> list[tuple[str, str]]:
-    """List the distinct pairs of different stems that stand next to each other, in first-occurrence order.
-
-    @param stems (list[str]): the stems in text order.
-    @return (list[tuple[str, str]]): each adjacent pair, first stem first.
-    """
-    return list(dict.fromkeys((a, b) for a, b in zip(stems, stems[1:], strict=False) if a != b))
-
-
 def _text_pairs(text: str) -> list[tuple[str, str]]:
     """List the adjacent stem pairs of a text within each sentence or line, camelCase words split where they stand.
 
@@ -696,7 +687,8 @@ def _text_pairs(text: str) -> list[tuple[str, str]]:
     """
     pairs: dict[tuple[str, str], None] = {}
     for span in _PHRASE_BREAK.split(text):
-        pairs.update(dict.fromkeys(_stem_pairs([stem(t) for t in _token_list(_CASE_BREAK.sub(" ", span))])))
+        stems = [stem(t) for t in _token_list(_CASE_BREAK.sub(" ", span))]
+        pairs.update(dict.fromkeys((a, b) for a, b in zip(stems, stems[1:], strict=False) if a != b))
     return list(pairs)
 
 
