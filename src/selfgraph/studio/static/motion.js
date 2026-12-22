@@ -82,7 +82,7 @@ function morph({ before, old, oldView, view, picture, k, host }) {
   const relay = (e) => {
     for (const line of view.lines) {
       const [p, q] = [where(line.from, e), where(line.to, e)];
-      const way = view.route ? view.route(p, q) : { d: between(p, q, CELL.w), at: { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 - 5 } };
+      const way = view.route(p, q);
       line.el.setAttribute("d", way.d);
       line.grip?.setAttribute("d", way.d);
       if (line.words) {

@@ -213,14 +213,6 @@ function tied(arrows) {
   return strong;
 }
 
-/** A curve between the sides of two boxes that face each other, so a link back to the left stays short. */
-function between(p, q, wide) {
-  if (q.x >= p.x) return curve(p, q, wide);
-  const [start, end] = [p.x - wide / 2 - 3, q.x + wide / 2 + 3];
-  const bend = Math.max(26, (start - end) / 2);
-  return `M${start} ${p.y}C${start - bend} ${p.y} ${end + bend} ${q.y} ${end} ${q.y}`;
-}
-
 /** A path through points with square turns rounded to BEND, skipping points that don't turn. */
 function orth(points) {
   const pts = points.filter((p, i) => i === 0 || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1]);
