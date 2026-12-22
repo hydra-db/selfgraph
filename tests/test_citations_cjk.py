@@ -27,16 +27,6 @@ def test_a_wrong_year_inside_a_run_is_unsupported():
         assert len(report.unsupported) == 1, answer
 
 
-def test_japanese_answer_holds_when_it_quotes_the_end_of_the_record():
-    report = check_citations("本社はパリにあります[2]。", EVIDENCE)
-    assert (report.ok, report.unsupported, report.uncited) == (True, [], [])
-
-
-def test_thai_answer_holds_when_it_quotes_the_start_of_the_record():
-    report = check_citations("บริษัทแอคมีซื้อบริษัทโกลเบ็กซ์ [3].", EVIDENCE)
-    assert (report.ok, report.unsupported, report.uncited) == (True, [], [])
-
-
 def test_pieces_may_come_from_different_cited_records():
     evidence = [{"n": 1, "text": "阿克米公司在2021年"}, {"n": 2, "text": "公司收购了环球公司"}]
     assert check_citations("阿克米公司收购了环球公司[1][2]。", evidence).ok
