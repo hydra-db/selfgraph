@@ -222,3 +222,35 @@ def test_a_retry_after_the_trace_node_is_gone_removes_its_steps_and_counts_the_d
 
     assert run(delete_target(g, first, target)).deleted_decisions == 1
     assert left_after(g)["step_nodes"] == []
+
+
+def alternatives_graph():
+    g = fresh_graph("cut-alternative")
+    create_entities(g, "Team:Core", "Company:Hydradb", "Company:Neo4j", "Company:Other")
+    run(
+        g.decisions.create(
+            "Pick a store",
+            id="decision:d1",
+            actor_entity="team:core",
+            outcome_entity="company:hydradb",
+            alternative_entities=["company:neo4j", "company:other"],
+        )
+    )
+    return g
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+def test_an_entity_delete_cut_off_at_any_write_drops_the_alternative_after_a_retry(monkeypatch):
+    g = alternatives_graph()
+    with cut_store_write(g, monkeypatch) as writes:
+        run(g.entities.delete("company:neo4j"))
+    whole = run(g.decisions.get("decision:d1")).alternative_entities
+    assert whole == ["company:other"]
+    for cut in range(len(writes)):
+        g = alternatives_graph()
+        with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
+            run(g.entities.delete("company:neo4j"))
+        with suppress(NotFoundError):
+            run(g.entities.delete("company:neo4j"))
+        assert run(g.decisions.get("decision:d1")).alternative_entities == whole, f"cut at write {cut}: {writes[cut]}"
+        assert run(g.decisions.update("decision:d1", rationale="later")).rationale == "later"

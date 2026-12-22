@@ -1,9 +1,18 @@
 import { type Chunking, chunkBy, loadTokenizer } from "./chunking.js";
 import * as ids from "./ids.js";
-import { pyJsonDumps, pyStr, utf8 } from "./internal/py.js";
+import { casefold } from "./internal/casefold.js";
+import { PY_WS_CLASS, pyJsonDumps, pyRepr, pyStr } from "./internal/py.js";
 import { toIso } from "./internal/time.js";
 import { childEdgeId, L_CHUNK, L_SOURCE, L_SOURCE_VERSION, R_HAS_CHUNK, R_HAS_VERSION } from "./labels.js";
-import type { Evidence, JsonObject } from "./models.js";
+import {
+  type Evidence,
+  type InsertWarning,
+  insertWarning,
+  type JsonObject,
+  type ParsedEvidenceInput,
+  type ParsedExtraction,
+} from "./models.js";
+import { requireCleanEvidence } from "./ops.js";
 import type { GraphPrimitives, NodeRow } from "./protocols.js";
 import { evidenceOf } from "./serde.js";
 
@@ -29,7 +38,7 @@ export function versionFields(
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
- * @param args ({ source_id: string; parsed_text: string; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean }): the source id, parsed text, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, and whether a chunk failed extraction, which marks the version incomplete until linkVersion.
+ * @param args ({ source_id: string; parsed_text: string; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null }): the source id, parsed text, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, and the chunk size and overlap from chunkSizes, or null for the defaults.
  * @return ([string, Evidence[]]): the source version id and the base evidence.
  */
 export async function recordSource(
@@ -44,10 +53,11 @@ export async function recordSource(
     event_time?: Date | null;
     chunking?: Chunking;
     incomplete?: boolean;
+    sizes?: [number, number] | null;
   },
 ): Promise<[string, Evidence[]]> {
   const { source_id: sourceId, parsed_text: text } = args;
-  const sv = ids.sourceVersionId(sourceId, ids.contentHash(utf8(text)));
+  const sv = ids.textVersionId(sourceId, text, args.sizes ?? null);
   const sourceNode = ids.sourceNodeId(sourceId);
 
   await runner.upsertNode(ns, L_SOURCE, sourceNode, { id: sourceNode, ns, source_id: sourceId });
@@ -68,7 +78,7 @@ export async function recordSource(
   }
 
   await loadTokenizer();
-  const chunks: NodeRow[] = chunkBy(text, args.chunking ?? "tokens").map((chunk) => {
+  const chunks: NodeRow[] = chunkBy(text, args.chunking ?? "tokens", args.sizes ?? null).map((chunk) => {
     const cid = ids.chunkId(sv, chunk.index);
     return [
       cid,
@@ -127,4 +137,116 @@ export async function linkVersion(
     id: childEdgeId(R_HAS_VERSION, version),
     revision: 1,
   });
+}
+
+const SPACE = new RegExp(`^[${PY_WS_CLASS}]$`, "u");
+
+/**
+ * Casefold a text and turn each run of whitespace into one space, keeping where every character came from.
+ *
+ * @param text (string): the text.
+ * @return ([string, number[]]): the folded text, and for each of its UTF-16 units the code-point offset it came from.
+ */
+function folded(text: string): [string, number[]] {
+  let out = "";
+  const at: number[] = [];
+  let offset = 0;
+  for (const ch of text) {
+    let piece: string;
+    if (SPACE.test(ch)) {
+      if (out.endsWith(" ")) {
+        offset++;
+        continue;
+      }
+      piece = " ";
+    } else {
+      piece = casefold(ch);
+    }
+    out += piece;
+    for (let i = 0; i < piece.length; i++) at.push(offset);
+    offset++;
+  }
+  return [out, at];
+}
+
+/**
+ * Find a quote in a folded text, ignoring case and runs of whitespace.
+ *
+ * @param text (string): the folded text.
+ * @param at (number[]): the source offset of each folded UTF-16 unit.
+ * @param quote (string): the quote as given.
+ * @param start (number | null): the start offset the caller gave; between repeats, the one starting nearest it wins.
+ * @param end (number | null): the end offset the caller gave; without a start, the repeat ending nearest it wins.
+ * @return ([number, number] | null): the start and end code-point offsets in the source text, or null when it is not there.
+ */
+function findQuote(
+  text: string,
+  at: number[],
+  quote: string,
+  start: number | null,
+  end: number | null,
+): [number, number] | null {
+  const [side, near]: [0 | 1, number | null] = start !== null ? [0, start] : [1, end];
+  const wanted = folded(quote)[0].replace(/^ +| +$/g, "");
+  let best: [number, number] | null = null;
+  let pos = wanted ? text.indexOf(wanted) : -1;
+  while (pos >= 0) {
+    const stop = pos + wanted.length;
+    if ((pos === 0 || at[pos - 1] !== at[pos]) && (stop === at.length || at[stop] !== at[stop - 1])) {
+      const found: [number, number] = [at[pos]!, at[stop - 1]! + 1];
+      if (best === null || (near !== null && Math.abs(found[side] - near) < Math.abs(best[side] - near))) best = found;
+      if (near === null || found[side] >= near) break;
+    }
+    pos = text.indexOf(wanted, pos + 1);
+  }
+  return best;
+}
+
+/**
+ * Locate every relation evidence quote that cites an inserted text, and drop the ones the text does not hold.
+ *
+ * @param facts (ParsedExtraction): the facts inserted with the text.
+ * @param sourceId (string): the source the text is stored under.
+ * @param text (string): the text as stored.
+ * @param chunking (Chunking): how the text is chunked.
+ * @param sizes ([number, number] | null): the chunk size and overlap from chunkSizes, or null for the defaults.
+ * @return (Promise<[ParsedExtraction, InsertWarning[]]>): the facts with each found quote's text, chunk, and offsets
+ *   taken from the source, and a "quote_not_in_source" warning per quote that was dropped.
+ */
+export async function checkQuotes(
+  facts: ParsedExtraction,
+  sourceId: string,
+  text: string,
+  chunking: Chunking,
+  sizes: [number, number] | null,
+): Promise<[ParsedExtraction, InsertWarning[]]> {
+  const cited = facts.relations.some((rel) => rel.evidence.some((ev) => ev.source_id === sourceId && ev.quote));
+  if (!cited) return [facts, []];
+  const [foldedText, at] = folded(text);
+  const cps = Array.from(text);
+  const version = ids.textVersionId(sourceId, text, sizes);
+  await loadTokenizer();
+  const chunks = chunkBy(text, chunking, sizes);
+  const warnings: InsertWarning[] = [];
+  const locate = (ev: ParsedEvidenceInput): ParsedEvidenceInput => {
+    if (ev.source_id !== sourceId || !ev.quote) return ev;
+    requireCleanEvidence(ev);
+    const found = findQuote(foldedText, at, ev.quote, ev.start_offset, ev.end_offset);
+    if (found === null) {
+      const message = `quote ${pyRepr(ev.quote)} is not in the text of source ${pyRepr(sourceId)}; the relation was stored without it`;
+      warnings.push({ ...insertWarning("quote_not_in_source", message), source_id: sourceId });
+      return { ...ev, quote: null, chunk_id: null, start_offset: null, end_offset: null };
+    }
+    const [start, end] = found;
+    const chunk = chunks.find((c) => c.start_offset <= start && end <= c.end_offset);
+    return {
+      ...ev,
+      quote: cps.slice(start, end).join(""),
+      chunk_id: chunk === undefined ? null : ids.chunkId(version, chunk.index),
+      start_offset: start,
+      end_offset: end,
+    };
+  };
+  const relations = facts.relations.map((rel) => ({ ...rel, evidence: rel.evidence.map(locate) }));
+  return [{ ...facts, relations }, warnings];
 }

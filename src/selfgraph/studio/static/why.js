@@ -2,10 +2,12 @@ const DECISIONS_SHOWN = 3;
 const decidedAt = (d) => d.event_time || d.created_at;
 const decisionURL = (d) => url("decision", d.id);
 const heldAt = (x, time) => !time || begins(x) <= time;
+/** The preferences of the day on show: those true then on a past day, else the current ones. */
+const shownPreferences = () => (S.asOf && S.preferencesThen) || S.preferences;
 
 /** Decisions and preferences drawn as part of the graph: a decision as a node joined to who, what, and what it passed over. */
 function reasons() {
-  const links = S.preferences.map((x) => ({
+  const links = shownPreferences().map((x) => ({
     id: x.id,
     ends: [x.subject_entity, x.value_entity],
     label: x.stance === "preference" ? "PREFERS" : "AVOIDS",
@@ -78,7 +80,7 @@ function decisions() {
 async function decisionBrief(d) {
   const ids = [d.outcome_entity, d.actor_entity].filter(Boolean);
   if (!ids.length) return `Decision: ${d.title}${d.rationale ? "; rationale " + d.rationale : ""}`;
-  return (await call("retrieve", { entity_ids: ids, depth: 1 })).context;
+  return (await call("retrieve", { entity_ids: ids, depth: 1, ...(S.asOf ? { as_of: S.asOf } : {}) })).context;
 }
 
 function decisionView(id) {
@@ -111,7 +113,7 @@ function decisionView(id) {
 }
 
 function tastes(id) {
-  const held = S.preferences.filter(
+  const held = shownPreferences().filter(
     (x) => heldAt(x, S.asOf) && [x.subject_entity, x.value_entity, x.about_entity].includes(id),
   );
   if (!held.length) return null;

@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from . import ids as _ids
+from ._ops import _require_clean_evidence
 from ._serde import (
     L_CHUNK,
     L_SOURCE,
@@ -14,8 +15,9 @@ from ._serde import (
     child_edge_id,
     to_iso,
 )
+from ._unicode import casefold
 from .extraction.chunking import Chunking, chunk_by
-from .models import Evidence
+from .models import Evidence, EvidenceInput, Extraction, InsertWarning
 
 
 def version_fields(metadata: dict[str, Any] | None, event_time: datetime | None) -> dict[str, str | None]:
@@ -40,6 +42,7 @@ async def record_source(
     event_time: datetime | None = None,
     chunking: Chunking = "tokens",
     incomplete: bool = False,
+    sizes: tuple[int, int] | None = None,
 ) -> tuple[str, list[Evidence]]:
     """Write the source, content-addressed version, and chunks, leaving the version unlinked until link_version.
 
@@ -53,9 +56,10 @@ async def record_source(
     @param event_time (datetime | None): when the content took effect, stored on the version node when set.
     @param chunking (Chunking): "tokens", or "markdown" to split on headings and store each chunk's section.
     @param incomplete (bool): a chunk failed extraction, so the version is marked incomplete until link_version.
+    @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
     @return (tuple[str, list[Evidence]]): the source version id and one source-level evidence (chunk_id None).
     """
-    sv = _ids.source_version_id(source_id, _ids.content_hash(parsed_text.encode("utf-8")))
+    sv = _ids.text_version_id(source_id, parsed_text, sizes)
     source_node = _ids.source_node_id(source_id)
 
     await runner.upsert_node(ns, L_SOURCE, source_node, {"id": source_node, "ns": ns, "source_id": source_id})
@@ -79,7 +83,7 @@ async def record_source(
         await runner.upsert_node(ns, L_SOURCE_VERSION, sv, {**stored, "incomplete": True})
 
     chunks = []
-    for chunk in chunk_by(parsed_text, chunking):
+    for chunk in chunk_by(parsed_text, chunking, sizes):
         cid = _ids.chunk_id(sv, chunk.index)
         chunks.append(
             (
@@ -138,3 +142,96 @@ async def link_version(
         version,
         {"ns": ns, "id": child_edge_id(R_HAS_VERSION, version), "revision": 1},
     )
+
+
+def _folded(text: str) -> tuple[str, list[int]]:
+    """Casefold a text and turn each run of whitespace into one space, keeping where every character came from.
+
+    @param text (str): the text.
+    @return (tuple[str, list[int]]): the folded text, and for each of its characters the offset it came from.
+    """
+    out: list[str] = []
+    at: list[int] = []
+    for offset, char in enumerate(text):
+        if char.isspace():
+            if out and out[-1] == " ":
+                continue
+            folded = " "
+        else:
+            folded = casefold(char)
+        out.extend(folded)
+        at.extend([offset] * len(folded))
+    return "".join(out), at
+
+
+def _find_quote(folded: str, at: list[int], quote: str, start: int | None, end: int | None) -> tuple[int, int] | None:
+    """Find a quote in a folded text, ignoring case and runs of whitespace.
+
+    @param folded (str): the folded text.
+    @param at (list[int]): the source offset of each folded character.
+    @param quote (str): the quote as given.
+    @param start (int | None): the start offset the caller gave; between repeats, the one starting nearest it wins.
+    @param end (int | None): the end offset the caller gave; without a start, the repeat ending nearest it wins.
+    @return (tuple[int, int] | None): the start and end offsets in the source text, or None when it is not there.
+    """
+    side, near = (0, start) if start is not None else (1, end)
+    wanted = _folded(quote)[0].strip()
+    best = None
+    pos = folded.find(wanted) if wanted else -1
+    while pos >= 0:
+        stop = pos + len(wanted)
+        if (pos == 0 or at[pos - 1] != at[pos]) and (stop == len(at) or at[stop] != at[stop - 1]):
+            found = (at[pos], at[stop - 1] + 1)
+            if best is None or (near is not None and abs(found[side] - near) < abs(best[side] - near)):
+                best = found
+            if near is None or found[side] >= near:
+                break
+        pos = folded.find(wanted, pos + 1)
+    return best
+
+
+def check_quotes(
+    facts: Extraction, source_id: str, text: str, chunking: Chunking, sizes: tuple[int, int] | None
+) -> tuple[Extraction, list[InsertWarning]]:
+    """Locate every relation evidence quote that cites an inserted text, and drop the ones the text does not hold.
+
+    @param facts (Extraction): the facts inserted with the text.
+    @param source_id (str): the source the text is stored under.
+    @param text (str): the text as stored.
+    @param chunking (Chunking): how the text is chunked.
+    @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
+    @return (tuple[Extraction, list[InsertWarning]]): the facts with each found quote's text, chunk, and offsets taken
+        from the source, and a "quote_not_in_source" warning per quote that was dropped.
+    """
+    cited = [ev for rel in facts.relations for ev in rel.evidence if ev.source_id == source_id and ev.quote]
+    if not cited:
+        return facts, []
+    folded, at = _folded(text)
+    version = _ids.text_version_id(source_id, text, sizes)
+    chunks = chunk_by(text, chunking, sizes)
+    warnings: list[InsertWarning] = []
+
+    def locate(ev: EvidenceInput) -> EvidenceInput:
+        if ev.source_id != source_id or not ev.quote:
+            return ev
+        _require_clean_evidence(ev)
+        found = _find_quote(folded, at, ev.quote, ev.start_offset, ev.end_offset)
+        if found is None:
+            message = (
+                f"quote {ev.quote!r} is not in the text of source {source_id!r}; the relation was stored without it"
+            )
+            warnings.append(InsertWarning(code="quote_not_in_source", message=message, source_id=source_id))
+            return ev.model_copy(update={"quote": None, "chunk_id": None, "start_offset": None, "end_offset": None})
+        start, end = found
+        chunk = next((c for c in chunks if c.start_offset <= start and end <= c.end_offset), None)
+        return ev.model_copy(
+            update={
+                "quote": text[start:end],
+                "chunk_id": None if chunk is None else _ids.chunk_id(version, chunk.index),
+                "start_offset": start,
+                "end_offset": end,
+            }
+        )
+
+    relations = [rel.model_copy(update={"evidence": [locate(ev) for ev in rel.evidence]}) for rel in facts.relations]
+    return facts.model_copy(update={"relations": relations}), warnings

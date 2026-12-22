@@ -26,9 +26,10 @@ export {
   type PreferenceUpdateOptions,
 } from "./preferences.js";
 export {
+  type EndOptions,
   type RelationCreateOptions,
   type RelationListOptions,
   Relations,
   type RelationUpdateOptions,
 } from "./relations.js";
-export { type SourceListOptions, type SourceRetireOptions, Sources } from "./sources.js";
+export { type SourceEraseOptions, type SourceListOptions, type SourceRetireOptions, Sources } from "./sources.js";

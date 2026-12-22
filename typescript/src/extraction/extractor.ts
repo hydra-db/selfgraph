@@ -3,8 +3,8 @@ import { type Chunking, chunkBy, loadTokenizer } from "../chunking.js";
 import { ExtractionError, ValidationError } from "../errors.js";
 import * as ids from "../ids.js";
 import { log } from "../internal/log.js";
-import { pyRepr, pySplit, pyStrip, utf8 } from "../internal/py.js";
-import { parseIso, toIso } from "../internal/time.js";
+import { comparePy, deepEqual, pyRepr, pySplit, pyStrip } from "../internal/py.js";
+import { epochMicros, parseIso, toIso } from "../internal/time.js";
 import { traced } from "../internal/tracing.js";
 import { LETTER_CLASS, lower } from "../internal/unicode.js";
 import { EDGE_TYPES, preferenceStanceOf } from "../labels.js";
@@ -25,9 +25,9 @@ import {
   Stance,
   Status,
 } from "../models.js";
-import { rejectReservedRelType, validateEntityIdentity, validateStrength } from "../ops.js";
+import { foldWarning, rejectReservedRelType, validateEntityIdentity, validateStrength } from "../ops.js";
 import type { Extractor, LLMClient } from "../protocols.js";
-import { canonicalEntityType, type ParsedSchema, renderSchemaCatalog } from "../schema.js";
+import { canonicalEntityType, canonicalizeTypes, type ParsedSchema, renderSchemaCatalog } from "../schema.js";
 import {
   checkOptions,
   keysOf,
@@ -199,6 +199,19 @@ export const FALLBACK_TYPE = "Thing";
 const norm = (name: string): string => lower(pyStrip(name));
 
 /**
+ * List the entity types a schema allows on one side of a relation type.
+ *
+ * @param schema (ParsedSchema | null): the schema, or null for none.
+ * @param rtype (string): the relation type as extracted, matched with its schema aliases ignoring case.
+ * @param side ("from" | "to"): the side.
+ * @return (string[]): the allowed types, empty when the schema does not name the relation type.
+ */
+function endpointTypes(schema: ParsedSchema | null, rtype: string, side: "from" | "to"): string[] {
+  const rel = schema?.relations.find((r) => [r.type, ...r.aliases].some((t) => norm(t) === norm(rtype)));
+  return rel?.[side].types ?? [];
+}
+
+/**
  * Report whether a name is a bare quantity or phrase fragment (empty, over six words, or without a letter) rather than an entity.
  *
  * @param name (string): the candidate entity name.
@@ -293,10 +306,12 @@ export function logPartialFailures(warnings: InsertWarning[]): void {
  * @param rawRelations (RawRelation[]): the extracted relations, by name.
  * @param rawPreferences (RawPreference[]): the extracted preferences, by name.
  * @param rawDecisions (RawDecision[]): the extracted decisions, by name.
- * @param warnings (InsertWarning[]): receives one warning per dropped invalid item.
- * @param schema (ParsedSchema | null): endpoint types for resolving ambiguous names.
+ * @param warnings (InsertWarning[]): receives one warning per dropped invalid item, and a rows_folded warning per
+ *   relation id, with the schema's types, whose rows give it two event times or two values for one property.
+ * @param schema (ParsedSchema | null): endpoint types for resolving ambiguous names, and the types relation ids use.
  * @param lost (string[][]): receives, per relation, preference, or decision dropped with a warning, the names of it that
  *   did resolve.
+ * @param stored (ReadonlySet<string>): the lowercased names a stored entity has, which keep the Thing fallback.
  * @return (ParsedExtraction): the assembled facts.
  */
 export function assembleExtraction(
@@ -307,6 +322,7 @@ export function assembleExtraction(
   warnings: InsertWarning[] = [],
   schema: ParsedSchema | null = null,
   lost: string[][] = [],
+  stored: ReadonlySet<string> = new Set(),
 ): ParsedExtraction {
   const registry = new Map<string, RawEntity>();
   const canonical = new Map<boolean, { type: string; names: Map<string, RawEntity[]> }>();
@@ -410,12 +426,14 @@ export function assembleExtraction(
     const kept = registry.get(key)!;
     kept.aliases = [...new Set([...(kept.aliases ?? []), ...cleanAliases])];
   }
+  const aliased = new Set([...stored, ...[...registry.values()].flatMap((ent) => (ent.aliases ?? []).map(norm))]);
 
   /**
    * Resolve an extracted name to the id of one registered entity, registering a fallback entity when none match.
    *
    * @param name (string | null | undefined): the extracted name.
-   * @param types (string[]): the endpoint types that narrow several matches to one.
+   * @param types (string[]): the endpoint types that narrow several matches to one; a fallback takes the only one, unless
+   *   a listed or stored entity has the name as its name or an alias, and is a Thing else.
    * @return (string | null): the entity id, or null when the name is blank, invalid, or matches several types.
    */
   const resolve = (name: string | null | undefined, types: string[] = []): string | null => {
@@ -449,7 +467,8 @@ export function assembleExtraction(
     let ent = matches[0];
     if (ent === undefined) {
       if (rejected.has(key) || noise(name)) return null;
-      ent = { type: FALLBACK_TYPE, name: pyStrip(name) };
+      const sole = types.length === 1 && !aliased.has(key);
+      ent = { type: sole ? types[0]! : FALLBACK_TYPE, name: pyStrip(name) };
       if (!admit(ent)) {
         rejected.add(key);
         return null;
@@ -469,15 +488,29 @@ export function assembleExtraction(
       lost.push(ends.filter(([name, eid]) => name != null && eid !== null).map(([name]) => name as string));
   };
 
-  const endpointTypes = (rtype: string, side: "from" | "to"): string[] => {
-    const rel = schema?.relations.find((r) => [r.type, ...r.aliases].some((t) => norm(t) === norm(rtype)));
-    return rel?.[side].types ?? [];
-  };
-
   const relations = new Map<
     string,
     Record<string, unknown> & { properties: JsonObject; event_time: Date | null; evidence: ChunkEvidence[] }
   >();
+  const rows = new Map<string, number>();
+  const clashed = new Set<string>();
+  /**
+   * Report whether a row gives a relation another event time or another value for one of its properties.
+   *
+   * @param held ({ properties: JsonObject; event_time: Date | null }): the relation as stored so far.
+   * @param props (Record<string, unknown>): the row's properties.
+   * @param eventTime (Date | null | undefined): the row's event time.
+   * @return (boolean): true when storing the row replaces a value the relation holds.
+   */
+  const overwrites = (
+    held: { properties: JsonObject; event_time: Date | null },
+    props: Record<string, unknown>,
+    eventTime?: Date | null,
+  ): boolean =>
+    (eventTime != null && held.event_time !== null && epochMicros(held.event_time) !== epochMicros(eventTime)) ||
+    Object.entries(props).some(
+      ([key, value]) => Object.hasOwn(held.properties, key) && !deepEqual(held.properties[key], value),
+    );
   const addRelation = (
     fromId: string,
     rtype: string,
@@ -508,6 +541,7 @@ export function assembleExtraction(
       });
     }
     const relation = relations.get(rid)!;
+    if (overwrites(relation, props, eventTime)) clashed.add(rid);
     Object.assign(relation.properties, props);
     if (eventTime != null) relation.event_time = eventTime;
     const cited = relation.evidence;
@@ -520,8 +554,8 @@ export function assembleExtraction(
   const promoted: RawPreference[] = [];
   const promotedEnds: Array<[string, string]> = [];
   for (const rel of tagged(rawRelations)) {
-    const fromId = resolve(rel.from_name, endpointTypes(rel.type, "from"));
-    const toId = resolve(rel.to_name, endpointTypes(rel.type, "to"));
+    const fromId = resolve(rel.from_name, endpointTypes(schema, rel.type, "from"));
+    const toId = resolve(rel.to_name, endpointTypes(schema, rel.type, "to"));
     if (fromId && toId) {
       const kept = admitted(
         warnings,
@@ -539,7 +573,8 @@ export function assembleExtraction(
             });
             promotedEnds.push([fromId, toId]);
           } else {
-            addRelation(fromId, rel.type, toId, rel.properties, lenientTime(rel.event_time), rel.evidence);
+            const rid = addRelation(fromId, rel.type, toId, rel.properties, lenientTime(rel.event_time), rel.evidence);
+            rows.set(rid, (rows.get(rid) ?? 0) + 1);
           }
         },
         rel.type,
@@ -614,8 +649,8 @@ export function assembleExtraction(
     }
     const stepIds: string[] = [];
     for (const step of dec.steps ?? []) {
-      const fromId = resolve(step.from_name, endpointTypes(step.type, "from"));
-      const toId = resolve(step.to_name, endpointTypes(step.type, "to"));
+      const fromId = resolve(step.from_name, endpointTypes(schema, step.type, "from"));
+      const toId = resolve(step.to_name, endpointTypes(schema, step.type, "to"));
       if (fromId && toId) {
         const kept = admitted(
           warnings,
@@ -647,12 +682,40 @@ export function assembleExtraction(
     }
   }
 
-  return Extraction.parse({
+  const facts = Extraction.parse({
     entities: [...registry.values()].map((e) => ({ type: e.type, name: e.name, aliases: e.aliases ?? [] })),
     relations: [...relations.values()],
     preferences: [...preferences.values()],
     decisions: [...decisions.values()],
   });
+  const groups = new Map<string, string[]>();
+  const cited = new Set([...relations.values()].flatMap((rel) => [rel.from_entity, rel.to_entity]));
+  const keys = [...registry.keys()];
+  const ends = facts.entities.filter((_, at) => cited.has(keys[at]!));
+  const named = canonicalizeTypes({ ...facts, entities: ends }, schema).relations;
+  [...relations.keys()].forEach((rid, at) => {
+    const rel = named[at]!;
+    const key = ids.relationId(rel.from_entity, rel.type, rel.to_entity);
+    groups.set(key, [...(groups.get(key) ?? []), rid]);
+  });
+  for (const [key, members] of groups) {
+    const folded =
+      members.some((rid) => clashed.has(rid)) ||
+      members.some((a, at) =>
+        members
+          .slice(at + 1)
+          .some((b) => overwrites(relations.get(a)!, relations.get(b)!.properties, relations.get(b)!.event_time)),
+      );
+    if (folded)
+      warnings.push(
+        foldWarning(
+          "relation",
+          key,
+          members.reduce((n, rid) => n + (rows.get(rid) ?? 0), 0),
+        ),
+      );
+  }
+  return facts;
 }
 
 export interface LLMExtractorOptions {
@@ -664,6 +727,8 @@ export interface LLMExtractorOptions {
   schema?: ParsedSchema | null;
   source_id?: string | null;
   chunking?: Chunking;
+  sizes?: [number, number] | null;
+  stored?: ((names: string[]) => Promise<string[]>) | null;
 }
 
 const OPTION_KEYS = keysOf<LLMExtractorOptions>({
@@ -675,6 +740,8 @@ const OPTION_KEYS = keysOf<LLMExtractorOptions>({
   schema: true,
   source_id: true,
   chunking: true,
+  sizes: true,
+  stored: true,
 });
 
 export class WarningSink {
@@ -694,7 +761,9 @@ export class LLMExtractor extends WarningSink implements Extractor {
   private readonly options: LLMExtractorOptions;
   private readonly sourceId: string | null;
   private readonly chunking: Chunking;
+  private readonly sizes: [number, number] | null;
   private readonly schema: ParsedSchema | null;
+  private readonly stored: ((names: string[]) => Promise<string[]>) | null;
   held: Set<string> | null = null;
 
   /**
@@ -721,7 +790,40 @@ export class LLMExtractor extends WarningSink implements Extractor {
     this.catalogs = { entities, relations };
     this.sourceId = options.source_id ?? null;
     this.chunking = options.chunking ?? "tokens";
+    this.sizes = options.sizes ?? null;
     this.schema = options.schema ?? null;
+    this.stored = options.stored ?? null;
+  }
+
+  /**
+   * Ask which endpoint names the entity pass did not list, on a side the schema allows one type on, are stored.
+   *
+   * @param entities (RawEntity[]): the extracted entities.
+   * @param relations (RawRelation[]): the extracted relations.
+   * @param decisions (RawDecision[]): the extracted decisions, whose steps are relations.
+   * @return (Promise<Set<string>>): the lowercased names a stored entity has as its name or an alias.
+   */
+  private async storedNames(
+    entities: RawEntity[],
+    relations: RawRelation[],
+    decisions: RawDecision[],
+  ): Promise<Set<string>> {
+    if (this.stored === null || this.schema === null) return new Set();
+    const listed = new Set(entities.flatMap((ent) => [ent.name, ...(ent.aliases ?? [])].map(norm)));
+    const ends = [...relations, ...decisions.flatMap((dec) => dec.steps ?? [])];
+    const names = new Set<string>();
+    for (const rel of ends) {
+      for (const [side, name] of [
+        ["from", rel.from_name],
+        ["to", rel.to_name],
+      ] as const) {
+        if (pyStrip(name) && !listed.has(norm(name)) && endpointTypes(this.schema, rel.type, side).length === 1) {
+          names.add(pyStrip(name));
+        }
+      }
+    }
+    if (!names.size) return new Set();
+    return new Set((await this.stored([...names].sort(comparePy))).map(norm));
   }
 
   private messages(objectType: ObjectType, text: string): [string, string] {
@@ -750,7 +852,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
   async extract(document: ParsedDocument): Promise<ParsedExtraction> {
     this.warnings = [];
     await loadTokenizer();
-    const chunks = chunkBy(document.text, this.chunking);
+    const chunks = chunkBy(document.text, this.chunking, this.sizes);
     if (!chunks.length) return Extraction.parse({});
 
     const rawEntities: RawEntity[] = [];
@@ -853,8 +955,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
     await Promise.all(Array.from({ length: Math.min(chunksAtOnce * steps.length, calls.length) }, worker));
     if (fatal !== null) throw fatal;
 
-    const version =
-      this.sourceId === null ? null : ids.sourceVersionId(this.sourceId, ids.contentHash(utf8(document.text)));
+    const version = this.sourceId === null ? null : ids.textVersionId(this.sourceId, document.text, this.sizes);
     calls.forEach(({ chunk, kind, model }, i) => {
       const baseUrl = (model as { base_url?: string | null }).base_url ?? null;
       const outcome = outcomes[i]!;
@@ -883,6 +984,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
       this.warnings,
       this.options.schema,
       lost,
+      await this.storedNames(rawEntities, rawRelations, rawDecisions),
     );
     const whole = failed > 0 || lost.some((names) => names.length === 0);
     this.held = whole ? null : new Set(lost.flat().map(norm));

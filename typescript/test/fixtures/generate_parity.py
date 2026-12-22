@@ -1057,6 +1057,9 @@ EXTRACT_TEXTS = [
     "马云 founded Alibaba. アリババ",
     "The 2024 report named Acme. It 3 times. In 2008 Obama won.",
     "Borland made C++Builder, as noted in README.md##run.",
+    "However, Bob Stone left Globex. In March, Alice Brown joined Acme. After lunch, Dan Lee called Initech.",
+    "Yesterday Evan Hall visited Berlin. When Ivy Patel arrived, Jon Sato left. Today, Grace Chen works at Hooli.",
+    "Monday: Kim Novak met Leo Silva. Then June Carter joined NOW. Since Monday, Ann met May Lee in May.",
 ]
 
 

@@ -150,12 +150,15 @@ function suite(spec: StoreSpec): void {
 
   it("insert.text masks the text and the quotes of given facts, and insert.facts masks quotes", async () => {
     const g = open();
-    const result = await g.insert.text(NOTE, { source_id: "note", facts: FACTS });
+    const text = `${NOTE}\n${QUOTE}.`;
+    const result = await g.insert.text(text, { source_id: "note", facts: FACTS });
     expect(result.warnings.filter((w) => w.code === "redacted").map((w) => w.message)).toEqual([
-      "masked 2 secrets and 1 private block before the text was stored or sent to the LLM",
+      "masked 3 secrets and 1 private block before the text was stored or sent to the LLM",
     ]);
     const [ev] = (await g.relations.evidence(result.relations[0]!.id)).items;
     expect(ev?.quote).toBe("Ann uses token=[redacted] at Acme");
+    const masked = Array.from(redactor(true)!.mask(text)[0]);
+    expect(masked.slice(ev!.start_offset!, ev!.end_offset!).join("")).toBe(ev?.quote);
     const facts = await g.insert.facts(FACTS, { source_id: "doc" });
     expect(facts.warnings.map((w) => w.code)).toEqual(["redacted"]);
     expect(leaks(await stored(g))).toBe(false);

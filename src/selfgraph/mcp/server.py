@@ -28,11 +28,13 @@ from pydantic_core import PydanticCustomError, core_schema
 
 from .._context import ContextFormat
 from .._cypher_guard import _BLANK, blank_lexical_tokens, check_cypher_limits
+from .._diagram import neighbors_mermaid, subgraph_mermaid
 from .._diff import timeline_view
-from .._ops import parse_interval
+from .._ops import parse_interval, similar_namespaces
+from .._telemetry import set_entrypoint
 from ..citations import check_citations as _check_citations
 from ..client import SelfGraph, release_store
-from ..errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command, internal_error, surface_hint
+from ..errors import SelfGraphError, ValidationError, install_command, internal_error, mcp_warning_hints, surface_hint
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
 from ..llm.base import summarize_error
@@ -193,25 +195,44 @@ def _error_result(exc: SelfGraphError, tool: str, hinted: set[str]) -> Any:
     return _json_result(fields, error=True)
 
 
-def _with_warning_hints(result: dict[str, Any], hinted: set[str]) -> dict[str, Any]:
+def _with_warning_hints(result: dict[str, Any], hinted: set[str], tools: str) -> dict[str, Any]:
     """Add the hint of each warning code in a result that the session has not seen yet, as warning_hints.
 
     @param result (dict[str, Any]): the tool result.
     @param hinted (set[str]): the codes the session has seen.
+    @param tools (str): the tool profile, whose hints name only what it serves.
     @return (dict[str, Any]): the result, with warning_hints when a warning code is new.
     """
     hinted = _session_hints.get(hinted)
-    codes = {w.get("code") for w in result.get("warnings") or [] if isinstance(w, dict)} & WARNING_HINTS.keys()
-    hints = {code: WARNING_HINTS[code] for code in sorted(codes - hinted)}
+    warnings = result.get("warnings") or []
+    if not warnings:
+        return result
+    hints_by_code = mcp_warning_hints(tools)
+    codes = {w.get("code") for w in warnings if isinstance(w, dict)} & hints_by_code.keys()
+    hints = {code: hints_by_code[code] for code in sorted(codes - hinted)}
     hinted.update(codes)
     return {**result, "warning_hints": hints} if hints else result
 
 
-def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str]) -> Callable[..., Awaitable[Any]]:
+def _count_tool(name: str) -> None:
+    """Count a tool call in the open graph's usage report, if a graph is open and reporting.
+
+    @param name (str): the tool's fixed name.
+    @return (None): nothing.
+    """
+    selected = _session_graph.get()
+    graph = selected[0] if selected is not None and selected[0] is not None else _graph
+    reporter = getattr(graph, "_telemetry", None)
+    if reporter is not None:
+        reporter.count_tool(name)
+
+
+def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str], tools: str) -> Callable[..., Awaitable[Any]]:
     """Wrap a tool so an error fails the call with a structured error result and every result is sent as compact JSON.
 
     @param fn (Callable[..., Awaitable[Any]]): the tool coroutine to wrap.
     @param hinted (set[str]): the codes the server's session has seen.
+    @param tools (str): the tool profile, whose hints name only what it serves.
     @return (Callable[..., Awaitable[Any]]): the wrapped tool.
     """
     wrap = get_type_hints(fn).get("return", dict[str, Any]) != dict[str, Any]
@@ -226,7 +247,9 @@ def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str]) -> Callable[..., 
             uri = _settings.uri if _settings is not None else None
             base_url = _settings.llm_base_url if _settings is not None else None
             return _error_result(internal_error(exc, uri, base_url), fn.__name__, hinted)
-        hinted_result = _with_warning_hints(result, hinted) if isinstance(result, dict) else result
+        finally:
+            _count_tool(fn.__name__)
+        hinted_result = _with_warning_hints(result, hinted, tools) if isinstance(result, dict) else result
         return _json_result(hinted_result, wrap=wrap, keep=_VERBATIM_FIELDS.get(fn.__name__, ()))
 
     return wrapper
@@ -497,26 +520,31 @@ async def list_namespaces() -> dict[str, Any]:
 async def use_namespace(namespace: str) -> dict[str, Any]:
     """Switch the namespace every other tool reads and writes for the rest of the session, on the same store
     connection. A namespace with no data is allowed, which is how a new graph starts; empty is then true. Returns the
-    namespace, the previous one, and its entity and current relation counts. It clears the evidence check_citations
-    checks against."""
+    namespace, the previous one, and its entity and current relation counts. When it is empty, similar lists the
+    namespaces holding data whose names differ from it only by case or separators; switch to one of them when it is
+    the same project. It clears the evidence check_citations checks against."""
     global _graph, _settings
     _require_namespace(namespace)
     g = await _graph_handle()
     settings = replace(_settings or settings_from_env(), namespace=namespace)
     switched = build_graph(settings, store=g.store)
+    switched._telemetry = g._telemetry
     selected = _session_graph.get()
     if selected is None:
         _graph, _settings = switched, settings
     else:
         selected[0] = switched
     _session_evidence.get(_evidence).clear()
-    held = {n.namespace: n for n in await switched.namespaces()}.get(namespace)
+    listed = await switched.namespaces()
+    held = {n.namespace: n for n in listed}.get(namespace)
+    similar = similar_namespaces(namespace, listed)
     return {
         "namespace": namespace,
         "previous": g.namespace,
         "entities": held.entities if held else 0,
         "relations": held.relations if held else 0,
         "empty": held is None,
+        **({"similar": similar} if similar else {}),
     }
 
 
@@ -711,8 +739,9 @@ async def insert_text(
     prompts: dict | None = None,
     replace_source: StrictBool = False,
     chunking: Chunking = "tokens",
-    facts: dict | None = None,
+    facts: Facts | None = None,
     force: StrictBool = False,
+    restate: StrictBool = True,
     full_result: StrictBool = False,
 ) -> dict[str, Any]:
     """Extract and upsert facts from text. Uses the
@@ -736,8 +765,9 @@ async def insert_text(
     instructions and prompt templates for this call.
     replace_source (needs source_id and the write tool profile) treats the text as the new content of that source:
     relations only its older versions stated are retired, and source_diff lists the kept, added, and retired relation
-    ids. chunking markdown splits the stored text on headings and keeps each chunk's section, which retrieve shows
-    above its passages.
+    ids. restate false, with replace_source and facts, finishes a version written over several calls with the same
+    text: only what older versions stated is retired. chunking markdown splits the stored text on headings and keeps
+    each chunk's section, which retrieve shows above its passages.
     The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50
     warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every
     list in counts, and sets truncated when a list was cut; full_result returns every full record.
@@ -761,6 +791,7 @@ async def insert_text(
                 chunking=chunking,
                 facts=facts,
                 force=force,
+                restate=restate,
             )
         )
     )
@@ -899,10 +930,10 @@ async def code_impact(
     changes: str | dict[str, list[list[int]]] | None = None,
     at_commit: str | None = None,
 ) -> dict[str, Any]:
-    """Follow CALLS and CONSTRUCTS from a code entity, such as a function id from index_code, transitively and
-    beyond the 4 hops of neighbors: direction in (default) lists what reaches it, for the impact of a change, and out
-    what it reaches. A constructed class reaches its constructor, and a constructor is reached from its class.
-    types follows these relation types instead. max_depth bounds the hops (default: until nothing
+    """Follow CALLS, CONSTRUCTS, and REFERENCES from a code entity, such as a function id from index_code,
+    transitively and beyond the 4 hops of neighbors: direction in (default) lists what reaches it, for the impact of
+    a change, and out what it reaches. A constructed class reaches its constructor, and a constructor is reached from
+    its class. types follows these relation types instead. max_depth bounds the hops (default: until nothing
     new is reached). reached lists {entity, distance, via}, nearest first, then by id, where via is the relation
     that first reached it; truncated is true when limit cut the list. as_of and known_at read the graph at a time,
     as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's
@@ -1159,6 +1190,17 @@ async def correct_relation(id: str, event_time: str, revision: PositiveInteger |
     return to_jsonable(await g.relations.correct(id, event_time=event_time, revision=revision))
 
 
+async def end_relation(id: str, at: str | None = None, evidence: list[dict] | None = None) -> dict[str, Any]:
+    """End a relationship at a time (at, ISO 8601 or relative such as 7d; default now) when it stopped being true and
+    nothing replaced it, such as a role someone left. The current version is retired with invalidated_at set to the
+    end and history kept, so reads as_of or over a range after it no longer return it, and it frees its max_count
+    slot. Inserting it again with a later event_time makes it current again. evidence lists records {source_id,
+    chunk_id?, quote?, start_offset?, end_offset?, confidence?} saying it ended; existing evidence is kept. Returns
+    the ended version."""
+    g = await _graph_handle()
+    return to_jsonable(await g.relations.end(id, **present(at=at, evidence=evidence)))
+
+
 async def certify_relation(id: str, by: str) -> dict[str, Any]:
     """Mark a current relation as verified by someone (by). A certified relation is not retired by a supersede
     contradiction or a replaced source, and retrieval lists it first, marked [certified]."""
@@ -1368,6 +1410,33 @@ async def list_decisions(
     return to_jsonable(await g.decisions.list(actor_entity=actor_entity, status=status, limit=limit, cursor=cursor))
 
 
+async def list_sources(limit: PageLimit = DEFAULT_PAGE_LIMIT, cursor: str | None = None) -> dict[str, Any]:
+    """List the stored sources in id order, each with its versions, when it was retired, and how many entities,
+    relations, preferences, and decisions it backs."""
+    g = await _graph_handle()
+    return to_jsonable(await g.sources.list(limit=limit, cursor=cursor))
+
+
+async def get_source(source_id: str) -> dict[str, Any] | None:
+    """Fetch one stored source by its source_id, with its versions and what it backs, or null."""
+    g = await _graph_handle()
+    return to_jsonable(await g.sources.get(source_id))
+
+
+async def forget_source(
+    source_id: str, mode: Literal["retire", "erase"], dry_run: StrictBool = False
+) -> dict[str, Any]:
+    """Take back what one source said. retire: the facts only it states stop counting from now and history is kept,
+    so as_of before now still reads them. erase: delete its versions, passages, and evidence and the facts no other
+    source backs, for good. dry_run (erase only) lists what the erase would delete and writes nothing."""
+    g = await _graph_handle()
+    if mode == "erase":
+        return to_jsonable(await g.sources.erase(source_id, dry_run=dry_run))
+    if dry_run:
+        raise ValidationError("dry_run applies only to mode 'erase'", field="dry_run")
+    return to_jsonable(await g.sources.retire(source_id))
+
+
 async def run_cypher(query: str, params: dict | None = None) -> dict[str, Any]:
     """Run a read Cypher statement and return its rows; a keyword scan rejects writes but is a guard, not a sandbox.
     Not scoped to the namespace: it sees every namespace on the server, so filter on the ns property yourself.
@@ -1411,6 +1480,7 @@ async def retrieve(
     rerank: RerankTier | None = None,
     context_format: ContextFormat = "prompt",
     include_subgraph: StrictBool = False,
+    format: Literal["json", "mermaid"] = "json",
     at_commit: str | None = None,
 ) -> dict[str, Any]:
     """Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking.
@@ -1456,6 +1526,8 @@ async def retrieve(
         )
         held.extend(result.evidence or ())
     data = to_jsonable(result)
+    if format == "mermaid":
+        data["diagram"] = subgraph_mermaid(result.subgraph)
     if not include_subgraph:
         del data["subgraph"], data["context_records"]
         data["seeds"] = [{"id": seed["id"], "score": seed["score"]} for seed in data["seeds"]]
@@ -1488,8 +1560,9 @@ async def search(
     """Rank the entities and source passages matching a query, best first, without walking the graph or building
     context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity or
     passage. kinds limits the hit kinds and types the entity types. seeds and rerank are tiers as in retrieve. Use it
-    to find ids for neighbors, find_path, or retrieve with entity_ids. as_of, known_at, valid_from, valid_to, and
-    valid_mode work as in retrieve."""
+    to find ids for neighbors, find_path, or retrieve with entity_ids. Decisions, preferences, and relations are not
+    hits, so no hits does not mean the graph holds nothing on the topic: call retrieve for them. as_of, known_at,
+    valid_from, valid_to, and valid_mode work as in retrieve."""
     g = await _graph_handle()
     return to_jsonable(
         await g.search(
@@ -1520,27 +1593,29 @@ async def neighbors(
     valid_to: str | None = None,
     valid_mode: Literal["overlaps", "starts"] = "overlaps",
     at_commit: str | None = None,
+    format: Literal["json", "mermaid"] = "json",
 ) -> dict[str, Any]:
     """List the entities within depth hops (1 to 4) of an entity, nearest first, with their distance and the
     relations walked. direction is out (what it points at), in (what points at it, for impact), or both. types
     limits the relation types followed. truncated is true when limit cut the list. as_of, known_at, and at_commit read
     the graph at a time, and valid_from, valid_to, and valid_mode over a range of event time, as in retrieve."""
     g = await _graph_handle()
-    return to_jsonable(
-        await g.neighbors(
-            entity_id,
-            depth=depth,
-            direction=direction,
-            types=types,
-            limit=limit,
-            as_of=as_of,
-            known_at=known_at,
-            valid_from=valid_from,
-            valid_to=valid_to,
-            valid_mode=valid_mode,
-            at_commit=at_commit,
-        )
+    result = await g.neighbors(
+        entity_id,
+        depth=depth,
+        direction=direction,
+        types=types,
+        limit=limit,
+        as_of=as_of,
+        known_at=known_at,
+        valid_from=valid_from,
+        valid_to=valid_to,
+        valid_mode=valid_mode,
+        at_commit=at_commit,
     )
+    if format == "mermaid":
+        return {"diagram": neighbors_mermaid(result), "truncated": result.truncated}
+    return to_jsonable(result)
 
 
 async def find_path(
@@ -1551,23 +1626,25 @@ async def find_path(
     types: list[str] | None = None,
     as_of: str | None = None,
     known_at: str | None = None,
+    format: Literal["json", "mermaid"] = "json",
 ) -> dict[str, Any]:
     """Find one shortest path of at most max_depth hops (1 to 4) between two entities: steps lists each relation,
     the way it was walked (out along it, in against it), and the entity reached. found is false when there is none.
     direction both (default) walks relations either way; out follows only the way they point. types limits the
     relation types followed. as_of and known_at read the graph at a time, as in retrieve."""
     g = await _graph_handle()
-    return to_jsonable(
-        await g.find_path(
-            from_id,
-            to_id,
-            max_depth=max_depth,
-            direction=direction,
-            types=types,
-            as_of=as_of,
-            known_at=known_at,
-        )
+    result = await g.find_path(
+        from_id,
+        to_id,
+        max_depth=max_depth,
+        direction=direction,
+        types=types,
+        as_of=as_of,
+        known_at=known_at,
     )
+    if format == "mermaid":
+        return {"diagram": neighbors_mermaid(result), "truncated": result.truncated}
+    return to_jsonable(result)
 
 
 async def maintenance_decay(
@@ -1762,6 +1839,7 @@ TOOLS = [
     list_relations,
     update_relation,
     correct_relation,
+    end_relation,
     relation_versions,
     relation_evidence,
     certify_relation,
@@ -1778,6 +1856,9 @@ TOOLS = [
     delete_decision,
     get_decision,
     list_decisions,
+    list_sources,
+    get_source,
+    forget_source,
     run_cypher,
     graph_diff,
     retrieve,
@@ -1853,7 +1934,13 @@ _ADMIN = frozenset(
 _ALIASES = frozenset({"upsert_text", "upsert_facts"})
 _NAMESPACE_ESCAPES = frozenset({"use_namespace", "run_cypher"})
 _DESTRUCTIVE = frozenset(
-    {"maintenance_prune", "maintenance_dedupe_relations", "maintenance_rename_type", "maintenance_migrate_attributes"}
+    {
+        "forget_source",
+        "maintenance_prune",
+        "maintenance_dedupe_relations",
+        "maintenance_rename_type",
+        "maintenance_migrate_attributes",
+    }
 )
 _IDEMPOTENT = frozenset(
     {
@@ -1890,18 +1977,23 @@ READ_ONLY_INSTRUCTIONS = (
 )
 
 
-def _annotations(name: str, tools: str = "core") -> dict[str, bool]:
-    """The MCP behavior hints for a tool: read-only, destructive, and idempotent.
+def _annotations(name: str, tools: str = "core", remote: bool = False) -> dict[str, bool]:
+    """The MCP behavior hints for a tool: read-only, destructive, idempotent, and open world.
 
     @param name (str): the tool name.
     @param tools (str): the tool profile, since insert_text can replace a source from the write profile up.
-    @return (dict[str, bool]): readOnlyHint for a read, else destructiveHint and idempotentHint.
+    @param remote (bool): whether the server allows remote code, so index_code can fetch remote git URLs.
+    @return (dict[str, bool]): openWorldHint, plus readOnlyHint, or destructiveHint and idempotentHint.
     """
     if name in _READ_ONLY or name.startswith(("get_", "list_")) or name.endswith("_versions"):
-        return {"readOnlyHint": True}
+        return {"readOnlyHint": True, "openWorldHint": False}
     replaces = name in ("insert_text", "upsert_text") and tools != "core"
     destructive = name.startswith("delete_") or name in _DESTRUCTIVE or replaces
-    return {"destructiveHint": destructive, "idempotentHint": name.startswith("delete_") or name in _IDEMPOTENT}
+    return {
+        "destructiveHint": destructive,
+        "idempotentHint": name.startswith("delete_") or name in _IDEMPOTENT,
+        "openWorldHint": remote and name == "index_code",
+    }
 
 
 def _profile_rank(name: str) -> int:
@@ -2088,13 +2180,14 @@ def build_server(name: str = "selfgraph"):
     options = inspect.signature(server.tool).parameters
     hinted: set[str] = set()
     profile, pinned = _tool_profile(settings.tools), _pinned_namespace(settings)
+    remote = _switch(settings.allow_remote_code, "allow_remote_code")
     for fn in _served_tools(read_only, profile, pinned):
         kwargs: dict[str, Any] = {"structured_output": True} if "structured_output" in options else {}
         if "annotations" in options:
             from mcp.types import ToolAnnotations
 
-            kwargs["annotations"] = ToolAnnotations(**_annotations(fn.__name__, profile))
-        server.tool(**kwargs)(_tool(fn, hinted))
+            kwargs["annotations"] = ToolAnnotations(**_annotations(fn.__name__, profile, remote))
+        server.tool(**kwargs)(_tool(fn, hinted, profile))
         _check_arguments(server, fn.__name__, hinted)
     _check_tool_name(server, hinted, lambda name: _unknown_tool(name, read_only, profile, pinned))
     return server
@@ -2278,6 +2371,7 @@ def run_stdio(
     checked = check_settings(settings or settings_from_env())
     schedule = _schedule(checked, maintenance_every, maintenance_prune)
     asyncio.run(configure(checked))
+    set_entrypoint("mcp")
     serve = functools.partial(_serve_stdio, build_server())
     asyncio.run(_until_interrupted(functools.partial(_maintained, serve, schedule)))
 
@@ -2481,6 +2575,7 @@ async def _serve_http(
     token, line = _http_banner(host, port, token)
     await configure(settings)
     security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    set_entrypoint("mcp")
     app = _guarded(build_server().streamable_http_app(transport_security=security), _is_loopback(host), token, allowed)
     try:
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))

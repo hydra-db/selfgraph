@@ -28,6 +28,8 @@ from selfgraph.extraction.extractor import (
     LLMExtractor,
     _DecisionsOut,
     _DecOut,
+    _EntitiesOut,
+    _EntityOut,
     _lenient_event_time,
     _PreferencesOut,
     _PrefOut,
@@ -138,6 +140,86 @@ def test_replace_source_preserves_facts_when_one_chunk_call_fails():
     assert {r.id for r in run(g.relations.list()).items} == {r.id for r in complete.relations}
 
 
+@pytest.mark.parametrize("replace_source", [False, True])
+def test_retry_of_a_failed_entities_pass_retires_the_thing_relation_it_left(replace_source):
+    llm = extracting_llm([("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")])
+    entities = llm.responses["_EntitiesOut"]
+    llm.responses["_EntitiesOut"] = RuntimeError("entities pass down")
+    g = fresh_graph(f"retry-thing-{replace_source}", llm=llm)
+    first = run(g.insert.text("Ann works at Acme.", source_id="doc", replace_source=replace_source))
+    assert [w.code for w in first.warnings] == ["extraction_partial_failure"]
+    assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [("thing:ann", "thing:acme")]
+    llm.responses["_EntitiesOut"] = entities
+    second = run(g.insert.text("Ann works at Acme.", source_id="doc", replace_source=replace_source))
+    assert [w.code for w in second.warnings] == ["fact_retired_by_source"]
+    assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [("person:ann", "company:acme")]
+
+
+def test_retry_of_a_failed_entities_pass_keeps_what_another_version_of_the_source_states():
+    llm = extracting_llm(
+        [("Person", "Ann"), ("Company", "Acme"), ("Person", "Bo")],
+        [("Ann", "WORKS_AT", "Acme"), ("Ann", "KNOWS", "Bo")],
+    )
+    entities = llm.responses["_EntitiesOut"]
+    llm.responses["_EntitiesOut"] = RuntimeError("entities pass down")
+    g = fresh_graph("retry-thing-append", llm=llm)
+    facts = {
+        "entities": [{"type": "Thing", "name": "Ann"}, {"type": "Thing", "name": "Acme"}],
+        "relations": [{"from_entity": "thing:ann", "type": "WORKS_AT", "to_entity": "thing:acme"}],
+    }
+    run(g.insert.text("Ann was at Acme.", source_id="doc", facts=facts))
+    run(g.insert.text("Ann works at Acme and knows Bo.", source_id="doc"))
+    llm.responses["_EntitiesOut"] = entities
+    second = run(g.insert.text("Ann works at Acme and knows Bo.", source_id="doc"))
+    assert [w.code for w in second.warnings] == ["fact_retired_by_source"]
+    assert sorted((r.from_entity, r.type, r.to_entity) for r in run(g.relations.list()).items) == [
+        ("person:ann", "KNOWS", "person:bo"),
+        ("person:ann", "WORKS_AT", "company:acme"),
+        ("thing:ann", "WORKS_AT", "thing:acme"),
+    ]
+
+
+_AMENDED_BY = {
+    "entities": [{"name": "Instrument"}, {"name": "Organization"}],
+    "relations": [{"type": "AMENDED_BY", "from": {"types": ["Instrument"]}, "to": {"types": ["Instrument"]}}],
+}
+
+
+@pytest.mark.parametrize("mode", ["warn", "strict"])
+def test_endpoint_the_entity_pass_missed_takes_the_one_type_its_relation_side_allows(mode):
+    llm = extracting_llm([("Instrument", "Safety Rules")], [("Safety Rules", "AMENDED_BY", "First Order")])
+    g = fresh_graph("sole-type", llm=llm, schema=_AMENDED_BY, schema_mode=mode)
+    result = run(g.insert.text("The Safety Rules were amended by the First Order."))
+    assert result.warnings == []
+    assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [
+        ("instrument:safety-rules", "instrument:first-order")
+    ]
+
+
+def test_endpoint_named_by_a_listed_alias_or_a_stored_entity_stays_a_thing_and_folds_into_it():
+    targets = ["First Order", "Order Two", "Third Order", "Cafe Order"]
+    llm = extracting_llm([], [("Safety Rules", "AMENDED_BY", target) for target in targets])
+    llm.responses["_EntitiesOut"] = _EntitiesOut(
+        entities=[
+            _EntityOut(type="Instrument", name="Safety Rules"),
+            _EntityOut(type="Instrument", name="Second Order", aliases=["Order Two"]),
+        ]
+    )
+    g = fresh_graph("sole-type-kept", llm=llm, schema=_AMENDED_BY)
+    stored = [{"type": "Organization", "name": name} for name in ["Third Order", "Café Order"]]
+    run(g.insert.facts({"entities": stored}))
+    result = run(g.insert.text("The Safety Rules were amended by three orders."))
+    assert sorted(w.code for w in result.warnings) == ["endpoint_type_violation", "entity_merged", "entity_merged"]
+    assert sorted((r.from_entity, r.to_entity) for r in run(g.relations.list()).items) == [
+        ("instrument:safety-rules", "instrument:cafe-order"),
+        ("instrument:safety-rules", "instrument:first-order"),
+        ("instrument:safety-rules", "instrument:second-order"),
+        ("instrument:safety-rules", "organization:third-order"),
+    ]
+    assert run(g.entities.get("instrument:order-two")) is None
+    assert run(g.entities.get("instrument:third-order")) is None
+
+
 @pytest.mark.parametrize(
     ("dates", "expected"),
     [
@@ -217,39 +299,45 @@ def _relations_llm(rows):
     )
 
 
-@pytest.mark.parametrize(
-    ("rows", "expected"),
-    [
-        ([{"properties": {"role": None}}], {"team": "Platform"}),
+def test_1556_extracted_null_property_clears_the_stored_key_and_warns_when_it_replaces_a_value():
+    rid = _ids.relation_id("person:jane", "WORKS_AT", "company:acme")
+    folded = [
+        (
+            "rows_folded",
+            f"2 relation rows share id {rid!r} and were stored as one; give each row its own id to keep them apart",
+        )
+    ]
+    cases = [
+        ([{"properties": {"role": None}}], {"team": "Platform"}, []),
         (
             [{"properties": {"role": "a", "office": "London"}}, {"properties": {"role": None}}],
             {"team": "Platform", "office": "London"},
+            folded,
         ),
-        ([{"properties": {"role": None}}, {"properties": {"role": "b"}}], {"team": "Platform", "role": "b"}),
-    ],
-)
-def test_extracted_null_property_clears_the_stored_key(rows, expected):
-    g = fresh_graph("null-props", llm=_relations_llm(rows), resolver="exact")
-    run(
-        g.insert.facts(
-            {
-                "entities": [{"type": "Person", "name": "Jane"}, {"type": "Company", "name": "Acme"}],
-                "relations": [
-                    {
-                        "from_entity": "person:jane",
-                        "type": "WORKS_AT",
-                        "to_entity": "company:acme",
-                        "properties": {"role": "x", "team": "Platform"},
-                    }
-                ],
-            }
+        ([{"properties": {"role": None}}, {"properties": {"role": "b"}}], {"team": "Platform", "role": "b"}, folded),
+    ]
+    for rows, expected, warnings in cases:
+        g = fresh_graph("null-props", llm=_relations_llm(rows), resolver="exact")
+        run(
+            g.insert.facts(
+                {
+                    "entities": [{"type": "Person", "name": "Jane"}, {"type": "Company", "name": "Acme"}],
+                    "relations": [
+                        {
+                            "from_entity": "person:jane",
+                            "type": "WORKS_AT",
+                            "to_entity": "company:acme",
+                            "properties": {"role": "x", "team": "Platform"},
+                        }
+                    ],
+                }
+            )
         )
-    )
-    res = run(g.insert.text("Jane works at Acme.", source_id="null-props"))
-    assert res.warnings == []
-    [rel] = run(g.relations.list()).items
-    assert rel.properties == expected
-    assert rel.revision == 2
+        res = run(g.insert.text("Jane works at Acme.", source_id="null-props"))
+        assert [(w.code, w.message) for w in res.warnings] == warnings
+        [rel] = run(g.relations.list()).items
+        assert rel.properties == expected
+        assert rel.revision == 2
 
 
 def test_extracted_relation_with_a_proto_or_control_property_key_or_non_json_value_is_dropped_with_a_warning():
@@ -343,6 +431,14 @@ def test_insert_text_without_llm_uses_ner_extractor(caplog):
     assert all("pass llm= to SelfGraph" in w.message for w in res.warnings if w.code == "basic_extraction")
 
 
+def test_basic_extraction_is_logged_once_per_graph_but_warned_on_every_insert(caplog):
+    g = fresh_graph("logged-once", extraction="regex")
+    results = [run(g.insert.text(f"Acme acquired Globex in 北京 {i}.")) for i in range(3)]
+    for code in ("basic_extraction", "caseless_script"):
+        assert all(any(w.code == code for w in r.warnings) for r in results)
+        assert len([r for r in caplog.records if r.getMessage().startswith(f"{code}:")]) == 1
+
+
 @pytest.mark.parametrize(
     ("text", "names"),
     [
@@ -421,6 +517,45 @@ def test_regex_extraction_keeps_names_that_differ_by_a_number_or_symbol_apart():
     g = fresh_graph("near-miss", extraction="regex")
     for text, ids in _NEAR_MISS + _SAME_NAME:
         assert [e.id for e in run(g.insert.text(text)).entities] == ids, text
+
+
+def test_regex_extraction_resolves_a_possessive_name_to_the_plain_name():
+    g = fresh_graph("possessive", extraction="regex")
+    for text, ids in [
+        (
+            "Sam Altman's board removed Sam Altman. OpenAI's staff backed OpenAI. The Verge's reporters called The Verge.",
+            ["thing:sam-altman", "thing:openai", "thing:the-verge"],
+        ),
+        (
+            "Sam Altman\u2019s board met. Altman's. Globex hired Altman.",
+            ["thing:sam-altman", "thing:altman", "thing:globex"],
+        ),
+        ("OpenAI's 2023 plan named OpenAI 2023. It's late.", ["thing:openai-2023"]),
+        ("Sam Altman's Board met James' team.", ["thing:sam-altman-s-board", "thing:james"]),
+    ]:
+        assert [e.id for e in run(g.insert.text(text)).entities] == ids, text
+
+
+_OPENER_CASES = [
+    ("However, Bob Stone left Globex.", ["Bob Stone", "Globex"]),
+    ("In March, Alice Brown joined Acme.", ["Alice Brown", "Acme"]),
+    ("After lunch, Dan Lee called Initech.", ["Dan Lee", "Initech"]),
+    ("Yesterday Evan Hall visited Berlin.", ["Evan Hall", "Berlin"]),
+    ("When Ivy Patel arrived, Jon Sato left.", ["Ivy Patel", "Jon Sato"]),
+    ("Today, Grace Chen works at Hooli.", ["Grace Chen", "Hooli"]),
+    ("Monday: Kim Novak met Leo Silva.", ["Kim Novak", "Leo Silva"]),
+    ("Then June Carter joined NOW. In 2008 Obama won.", ["June Carter", "NOW", "Obama"]),
+]
+
+
+def test_regex_extraction_drops_sentence_openers_and_keeps_the_name_after_them():
+    g = fresh_graph("openers", extraction="regex")
+    for text, names in _OPENER_CASES:
+        res = run(g.insert.text(text))
+        assert [e.name for e in res.entities] == names, text
+    assert [r.from_entity for r in run(g.insert.text("Then Grace Chen used Postgres.")).relations] == [
+        "thing:grace-chen"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -846,9 +981,9 @@ def test_name_resolution_matches_the_linear_scan_on_random_name_sets(seed, monke
         ([("Organization", "Acme"), ("Company", "Acme Ltd")], "ACME Inc", None),
         ([("Company", "Acme Ltd"), ("Organization", "Acme")], "ACME Inc", None),
         ([("Person", "Acme"), ("Company", "Acme")], "Acme Inc", "company:acme"),
-        ([("Person", "Acme!"), ("Company", "Acme Corp")], "Acme", None),
-        ([("Person", "Acme!"), ("Company", "Acme Corp")], "The Acme Inc", "company:acme"),
-        ([("Person", "Acme!"), ("Company", "Acme Corp")], "ACME.", None),
+        ([("Person", "Acme?"), ("Company", "Acme Corp")], "Acme", None),
+        ([("Person", "Acme?"), ("Company", "Acme Corp")], "The Acme Inc", "company:acme"),
+        ([("Person", "Acme?"), ("Company", "Acme Corp")], "ACME.", None),
         ([("Person", "Bob"), ("Place", "Bob")], "BOB.", None),
         ([("Person", "Robert")], "Bob", "thing:bob"),
         ([("Person", "Bob"), ("Person", "Robert")], "BOB.", "person:bob"),
@@ -856,7 +991,7 @@ def test_name_resolution_matches_the_linear_scan_on_random_name_sets(seed, monke
         ([("Place", "Café")], "Café", "place:café"),
         ([("Place", "Café")], "CAFÉ", "place:café"),
         ([("COMPANY", "Acme Corp")], "ACME inc", "company:acme"),
-        ([("Person", "The Acme Inc")], "The Acme Inc!", "person:the-acme-inc"),
+        ([("Person", "The Acme Inc")], "The Acme Inc?", "person:the-acme-inc"),
         ([("Thing", "Acme Inc")], "ACME INC.", "thing:acme-inc"),
         ([], "Acme Inc", "thing:acme-inc"),
     ],

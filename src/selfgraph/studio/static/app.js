@@ -12,10 +12,23 @@ const h = (tag, attrs = {}, ...kids) => {
   }
   return e;
 };
+/** The access token from the printed link, kept for this tab only and taken out of the address bar. */
+const TOKEN = (() => {
+  const given = location.hash.match(/^#token=([\w-]+)$/)?.[1];
+  if (given) {
+    sessionStorage.setItem("studio-token", given);
+    history.replaceState(null, "", location.pathname);
+  }
+  return sessionStorage.getItem("studio-token") || "";
+})();
 async function post(path, body) {
   const r = await fetch(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + TOKEN,
+      ...(S.namespace ? { "X-SelfGraph-Namespace": encodeURIComponent(S.namespace) } : {}),
+    },
     body: JSON.stringify(body || {}),
   });
   return r.json();
@@ -41,6 +54,7 @@ const S = {
   scope: "memory",
   decisions: [],
   preferences: [],
+  preferencesThen: null,
   ents: {},
   current: [],
   schema: null,
@@ -135,7 +149,7 @@ const V = $("#view"),
   when = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " · " + clock(t),
   link = (id) => A(ent(id).name, url("entity", id)),
   src = (id) => S.versions.find((s) => s.id === id || s.source_id === id),
-  ev = (id) => S.evidence[id] || [],
+  ev = (id) => (S.asOf ? (S.evidence[id] || []).filter((e) => !writtenLater().has(e.source_version)) : S.evidence[id] || []),
   affected = (id) => S.current.filter((r) => [r.from_entity, r.to_entity].includes(id)),
   conf = (id) => !S.asOf && S.cases.find((c) => c.rels.some((r) => r.id === id)),
   other = (c, r) => (c.side === "from" ? r.to_entity : r.from_entity),
@@ -168,6 +182,7 @@ async function all(name, args = {}) {
 }
 async function load() {
   const started = new Date().toISOString();
+  const { generation } = await post("/api/generation");
   const [meta, schema, decisions, preferences, data] = await Promise.all([
     post("/api/meta"),
     call("get_schema"),
@@ -187,6 +202,7 @@ async function load() {
   const ends = (r) => ({ from_entity: "", to_entity: "", ...r });
   for (const key of ["relations_retired", "relations_deleted"]) diff[key] = diff[key].filter((r) => !codeFact(ends(r)));
   diff.entities_deleted = diff.entities_deleted.filter((e) => !isCode(e.id));
+  const past = S.asOf ? await asOf(S.asOf) : null;
   Object.assign(S, {
     meta,
     schema: schema.result || null,
@@ -196,7 +212,8 @@ async function load() {
     code: stored.filter((r) => r.is_current && codeFact(r)),
     decisions: decisions.sort((a, b) => decidedAt(b).localeCompare(decidedAt(a))),
     preferences,
-    current: S.asOf ? await asOf(S.asOf) : live,
+    current: past ? past.current : live,
+    preferencesThen: past?.preferences ?? null,
     versions: data.versions.sort((a, b) => b.created_at.localeCompare(a.created_at)),
     evidence: {},
     texts: data.texts,
@@ -207,14 +224,20 @@ async function load() {
   S.flags = S.things.filter((x) => isJunk(x.id));
   listTasks();
   $("#project").replaceChildren(meta.namespace === "default" ? meta.project : meta.project + " / " + meta.namespace, icon("updown", 14));
-  $("#add").hidden = meta.read_only;
+  $("#add").hidden = !writable();
   $("#tab-code").hidden = !entities.some(isFile);
   S.loadedAt = started;
+  S.generation = generation;
+  S.namespace = meta.namespace;
   $("#refresh").classList.remove("fresh");
   showAgents();
   drawTimeline();
 }
-const asOf = async (time) => check(await post("/api/records", { as_of: time })).relations.filter((r) => !codeFact(r));
+/** The relations and preferences that were true at a time. */
+const asOf = async (time) => {
+  const { relations, preferences } = check(await post("/api/records", { as_of: time }));
+  return { current: relations.filter((r) => !codeFact(r)), preferences };
+};
 function modal(label, ...nodes) {
   D.replaceChildren(
     div(
@@ -275,6 +298,17 @@ function readSource(v, quote = "") {
     A("Facts from this source", url("source", v.id), "go"),
   );
   body.querySelector("mark")?.scrollIntoView({ block: "center" });
+}
+let laterKey = "",
+  later = new Set();
+/** The source versions written after the day on show, so a past view keeps their text and evidence out. */
+function writtenLater() {
+  const key = S.asOf + "|" + S.loadedAt;
+  if (key !== laterKey) {
+    laterKey = key;
+    later = new Set(S.versions.filter((v) => !heldAt(v, S.asOf)).map((v) => v.id));
+  }
+  return later;
 }
 function evidence(id) {
   return ev(id).length
@@ -448,13 +482,19 @@ function replacedBy(r) {
 function source(id) {
   const v = src(id);
   if (!v) return V.append(title("Source unavailable"));
+  if (writtenLater().has(v.id))
+    return V.append(
+      title("Not written yet"),
+      p("This source was written after " + day(S.asOf) + "."),
+      B("Back to today", () => travel(null), "primary"),
+    );
   let rs = S.current.filter((x) => ev(x.id).some((e) => e.source_version === v.id));
   V.append(
     sub(v.source_id.startsWith("note:") ? "Note · " : "Source · ", when(v.created_at)),
     title(v.source_id.replace(/^note:/, "")),
     div("source", S.texts[v.id] || "No stored text is available."),
     bar(plural(rs.length, "current fact")),
-    ...rs.sort(priority).map(fact),
+    ...rs.sort(priority).map((r) => fact(r)),
     div("more", A("All changes", "#/writes"), sub(v.id)),
   );
 }
@@ -525,7 +565,9 @@ async function dry() {
 async function noisePreview() {
   try {
     let allowed = await dry();
-    const ids = [...selection].filter((id) => allowed.has(id));
+    const named = (id) =>
+      decisionsOn(id).length || S.preferences.some((x) => [x.subject_entity, x.value_entity, x.about_entity].includes(id));
+    const ids = [...selection].filter((id) => allowed.has(id) && !named(id));
     const rs = S.current.filter((r) => ids.includes(r.from_entity) || ids.includes(r.to_entity));
     if (!ids.length) return modal("Nothing to remove", p("Every selected word is still in use."));
     confirmChange(
@@ -717,6 +759,7 @@ async function openGraph(namespace) {
     return notify(e.message, true);
   }
   S.asOf = null;
+  S.namespace = "";
   history.replaceState(null, "", "#/browse");
   await boot();
 }
@@ -850,15 +893,16 @@ async function render() {
           ? "changes"
           : "memory";
     document.body.dataset.scope = S.scope;
+    leaveBrain(S.asOf ? "" : raw);
     workspace(page, raw);
-    const reviewing = ["review", "resolve", "noise", "merges", "health"].includes(page);
-    if (S.asOf && reviewing) {
+    const reviewing = !["browse", "decisions", "decision", "writes", "source", "entity"].includes(page);
+    if (S.asOf && (reviewing || S.scope === "code")) {
       if (page === "review") paintReview();
-      else if (page !== "resolve" || !mapId) paintAll();
-      else presentGraph(fullData(), mapId);
+      else if (page === "resolve" && mapId) presentGraph(fullData(), mapId);
+      else if (S.scope !== "code") paintAll();
       return V.append(
-        title("Review needs today"),
-        p("You are reading " + day(S.asOf) + "."),
+        title(S.scope === "code" ? "Code needs today" : "Review needs today"),
+        p(S.scope === "code" ? "The code index keeps only today's code. " : "", "You are reading " + day(S.asOf) + "."),
         B("Back to today", () => travel(null), "primary"),
       );
     }
@@ -899,6 +943,7 @@ async function render() {
 }
 let keepNotice = false;
 window.addEventListener("hashchange", () => {
+  if (location.hash.startsWith("#token=")) return location.reload();
   if (!keepNotice) notify("");
   keepNotice = false;
   render();

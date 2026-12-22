@@ -9,14 +9,16 @@ import { CHUNKINGS } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { buildGraph, SelfGraph } from "./client.js";
 import { CONTEXT_FORMATS } from "./context.js";
+import { neighborsMermaid, subgraphMermaid } from "./diagram.js";
 import { diffTimelineView } from "./diff.js";
-import { internalError, SelfGraphError, surfaceHint, ValidationError, WARNING_HINTS } from "./errors.js";
+import { internalError, mcpWarningHints, SelfGraphError, surfaceHint, ValidationError } from "./errors.js";
 import { toOssie } from "./export.js";
 import { BLANK, blankLexicalTokens, checkCypherLimits } from "./internal/cypherGuard.js";
 import { realPath } from "./internal/filePath.js";
 import { Lazy } from "./internal/lazy.js";
 import { loadOptional } from "./internal/optional.js";
 import { cpLen, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pyStrip } from "./internal/py.js";
+import { setEntrypoint, telemetryOwners } from "./internal/telemetry.js";
 import { summarizeError } from "./llm/index.js";
 import {
   type ContextEvidence,
@@ -31,7 +33,7 @@ import {
   validationError,
 } from "./models.js";
 import { toNeo4jOntology } from "./neo4jSchema.js";
-import { DECISION_CLEARABLE, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
+import { DECISION_CLEARABLE, PREFERENCE_CLEARABLE, requireChanges, similarNamespaces, VALID_MODES } from "./ops.js";
 import { toJsonable } from "./output.js";
 import { RESOLVER_MODES } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from "./resources/common.js";
@@ -261,6 +263,7 @@ export const FACTS_SCHEMA: JsonSchema = {
   },
   additionalProperties: false,
 };
+const factsInput = z.record(z.string(), z.any()).meta(FACTS_SCHEMA);
 const SCHEMA_ARGS =
   " schema (a SelfGraph schema object) and schema_mode (off, warn, strict) override the server's for this call." +
   " Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the server" +
@@ -575,26 +578,31 @@ export const TOOLS: Tool[] = [
     description:
       "Switch the namespace every other tool reads and writes for the rest of the session, on the same store " +
       "connection. A namespace with no data is allowed, which is how a new graph starts; empty is then true. Returns " +
-      "the namespace, the previous one, and its entity and current relation counts. It clears the evidence " +
-      "check_citations checks against.",
+      "the namespace, the previous one, and its entity and current relation counts. When it is empty, similar lists " +
+      "the namespaces holding data whose names differ from it only by case or separators; switch to one of them when " +
+      "it is the same project. It clears the evidence check_citations checks against.",
     input: { namespace: str },
     run: async (g, a) => {
       requireNamespace(a.namespace);
       const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace };
       const switched = buildGraph(next, g.store);
+      telemetryOwners.get(switched)!.telemetry = telemetryOwners.get(g)!.telemetry;
       const selected = graphScope.getStore();
       if (selected === undefined) {
         settings = next;
         graph.set(switched);
       } else selected.graph = switched;
       heldEvidence().length = 0;
-      const held = (await switched.namespaces()).find((n) => n.namespace === a.namespace);
+      const listed = await switched.namespaces();
+      const held = listed.find((n) => n.namespace === a.namespace);
+      const similar = similarNamespaces(a.namespace, listed);
       return {
         namespace: a.namespace,
         previous: g.namespace,
         entities: held?.entities ?? 0,
         relations: held?.relations ?? 0,
         empty: held === undefined,
+        ...(similar.length ? { similar } : {}),
       };
     },
   }),
@@ -616,7 +624,8 @@ export const TOOLS: Tool[] = [
       " instructions and prompts override the extraction instructions and prompt templates for this call." +
       " replace_source (needs source_id and the write tool profile) treats the text as the new content of that" +
       " source: relations only its older versions stated are retired, and source_diff lists the kept, added, and" +
-      " retired relation ids." +
+      " retired relation ids. restate false, with replace_source and facts, finishes a version written over" +
+      " several calls with the same text: only what older versions stated is retired." +
       " chunking markdown splits the stored text on headings and keeps each chunk's section, which retrieve shows" +
       " above its passages." +
       INSERT_REPLY,
@@ -633,8 +642,9 @@ export const TOOLS: Tool[] = [
       prompts: optObj,
       replace_source: z.boolean().default(false),
       chunking: z.enum(CHUNKINGS).default("tokens"),
-      facts: optObj,
+      facts: factsInput.nullish(),
       force: z.boolean().default(false),
+      restate: z.boolean().default(true),
       full_result: z.boolean().default(false),
     },
     run: async (g, a) => {
@@ -656,6 +666,7 @@ export const TOOLS: Tool[] = [
               prompts: a.prompts as ExtractionPrompts | null | undefined,
               facts: a.facts as FactsInput | null | undefined,
               force: a.force,
+              restate: a.restate,
             }),
           ),
         ) as Record<string, unknown>,
@@ -684,7 +695,7 @@ export const TOOLS: Tool[] = [
       "citations, pass it with these facts to insert_text." +
       INSERT_REPLY,
     input: {
-      facts: z.record(z.string(), z.any()).meta(FACTS_SCHEMA),
+      facts: factsInput,
       source_id: optStr,
       event_time: optStr,
       resolver,
@@ -788,9 +799,10 @@ export const TOOLS: Tool[] = [
   tool({
     name: "code_impact",
     description:
-      "Follow CALLS and CONSTRUCTS from a code entity, such as a function id from index_code, transitively and " +
-      "beyond the 4 hops of neighbors: direction in (default) lists what reaches it, for the impact of a change, and out " +
-      "what it reaches. A constructed class reaches its constructor, and a constructor is reached from its class. " +
+      "Follow CALLS, CONSTRUCTS, and REFERENCES from a code entity, such as a function id from index_code, " +
+      "transitively and beyond the 4 hops of neighbors: direction in (default) lists what reaches it, for the impact " +
+      "of a change, and out what it reaches. A constructed class reaches its constructor, and a constructor is " +
+      "reached from its class. " +
       "types follows these relation types instead. max_depth bounds the hops (default: until nothing " +
       "new is reached). reached lists {entity, distance, via}, nearest first, then by id, where via is the relation " +
       "that first reached it; truncated is true when limit cut the list. as_of and known_at read the graph at a time, " +
@@ -1052,6 +1064,19 @@ export const TOOLS: Tool[] = [
       g.relations.correct(a.id, { event_time: time(a.event_time, "event_time")!, revision: a.revision ?? null }),
   }),
   tool({
+    name: "end_relation",
+    description:
+      "End a relationship at a time (at, ISO 8601 or relative such as 7d; default now) when it stopped being true and " +
+      "nothing replaced it, such as a role someone left. The current version is retired with invalidated_at set to the " +
+      "end and history kept, so reads as_of or over a range after it no longer return it, and it frees its max_count " +
+      "slot. Inserting it again with a later event_time makes it current again." +
+      EVIDENCE_ARG.replace(" supporting it", " saying it ended; existing evidence is kept") +
+      " Returns the ended version.",
+    input: { id: str, at: optStr, evidence },
+    run: (g, a) =>
+      g.relations.end(a.id, { at: time(a.at, "at"), evidence: (a.evidence ?? null) as EvidenceInput[] | null }),
+  }),
+  tool({
     name: "relation_versions",
     description: "Return every version of a relationship, newest first by default.",
     input: { id: str, newest_first: newestFirst },
@@ -1257,6 +1282,33 @@ export const TOOLS: Tool[] = [
       g.decisions.list({ actor_entity: a.actor_entity, status: a.status, limit: a.limit, cursor: a.cursor }),
   }),
   tool({
+    name: "list_sources",
+    description:
+      "List the stored sources in id order, each with its versions, when it was retired, and how many entities, " +
+      "relations, preferences, and decisions it backs.",
+    input: { limit, cursor },
+    run: (g, a) => g.sources.list({ limit: a.limit, cursor: a.cursor }),
+  }),
+  tool({
+    name: "get_source",
+    description: "Fetch one stored source by its source_id, with its versions and what it backs, or null.",
+    input: { source_id: str },
+    run: (g, a) => g.sources.get(a.source_id),
+  }),
+  tool({
+    name: "forget_source",
+    description:
+      "Take back what one source said. retire: the facts only it states stop counting from now and history is kept, " +
+      "so as_of before now still reads them. erase: delete its versions, passages, and evidence and the facts no other " +
+      "source backs, for good. dry_run (erase only) lists what the erase would delete and writes nothing.",
+    input: { source_id: str, mode: z.enum(["retire", "erase"]), dry_run: z.boolean().default(false) },
+    run: (g, a) => {
+      if (a.mode === "erase") return g.sources.erase(a.source_id, { dry_run: a.dry_run });
+      if (a.dry_run) throw new ValidationError("dry_run applies only to mode 'erase'", { field: "dry_run" });
+      return g.sources.retire(a.source_id);
+    },
+  }),
+  tool({
     name: "run_cypher",
     description:
       "Run a read Cypher statement and return its rows; a keyword scan rejects writes but is a guard, not a sandbox. " +
@@ -1332,6 +1384,7 @@ export const TOOLS: Tool[] = [
       rerank,
       context_format: z.enum(CONTEXT_FORMATS).default("prompt"),
       include_subgraph: z.boolean().default(false),
+      format: z.enum(["json", "mermaid"]).default("json"),
       at_commit: optStr,
     },
     run: async (g, a) => {
@@ -1360,6 +1413,12 @@ export const TOOLS: Tool[] = [
         return result;
       };
       const result = await (a.numbered ? inEvidenceTurn(held, fetch) : fetch());
+      if (a.format === "mermaid") {
+        const diagram = subgraphMermaid(result.subgraph);
+        if (a.include_subgraph) return { ...result, diagram };
+        const { subgraph: _subgraph, context_records: _records, ...rest } = result;
+        return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })), diagram };
+      }
       if (a.include_subgraph) return result;
       const { subgraph: _subgraph, context_records: _records, ...rest } = result;
       return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })) };
@@ -1385,8 +1444,9 @@ export const TOOLS: Tool[] = [
       "Rank the entities and source passages matching a query, best first, without walking the graph or building " +
       "context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity " +
       "or passage. kinds limits the hit kinds and types the entity types. seeds and rerank are tiers as in retrieve. " +
-      "Use it to find ids for neighbors, find_path, or retrieve with entity_ids. as_of, known_at, valid_from, valid_to, " +
-      "and valid_mode work as in retrieve.",
+      "Use it to find ids for neighbors, find_path, or retrieve with entity_ids. Decisions, preferences, and relations " +
+      "are not hits, so no hits does not mean the graph holds nothing on the topic: call retrieve for them. as_of, " +
+      "known_at, valid_from, valid_to, and valid_mode work as in retrieve.",
     input: {
       query: str,
       types: optList,
@@ -1433,9 +1493,10 @@ export const TOOLS: Tool[] = [
       valid_to: optStr,
       valid_mode: z.enum(VALID_MODES).default("overlaps"),
       at_commit: optStr,
+      format: z.enum(["json", "mermaid"]).default("json"),
     },
-    run: (g, a) =>
-      g.neighbors(a.entity_id, {
+    run: async (g, a) => {
+      const result = await g.neighbors(a.entity_id, {
         depth: a.depth,
         direction: a.direction,
         types: a.types,
@@ -1446,7 +1507,9 @@ export const TOOLS: Tool[] = [
         valid_to: a.valid_to,
         valid_mode: a.valid_mode,
         at_commit: a.at_commit,
-      }),
+      });
+      return a.format === "mermaid" ? { diagram: neighborsMermaid(result), truncated: result.truncated } : result;
+    },
   }),
   tool({
     name: "find_path",
@@ -1463,15 +1526,20 @@ export const TOOLS: Tool[] = [
       types: optList,
       as_of: optStr,
       known_at: optStr,
+      format: z.enum(["json", "mermaid"]).default("json"),
     },
-    run: (g, a) =>
-      g.findPath(a.from_id, a.to_id, {
+    run: async (g, a) => {
+      const result = await g.findPath(a.from_id, a.to_id, {
         max_depth: a.max_depth,
         direction: a.direction,
         types: a.types,
         as_of: a.as_of,
         known_at: a.known_at,
-      }),
+      });
+      return a.format === "mermaid"
+        ? { diagram: neighborsMermaid(result), truncated: result.truncated ?? false }
+        : result;
+    },
   }),
   tool({
     name: "maintenance_decay",
@@ -1699,18 +1767,20 @@ function errorResult(exc: SelfGraphError, tool: string, hinted: Set<string>): Re
  *
  * @param result (unknown): the tool result.
  * @param hinted (Set<string>): the codes the session has seen.
+ * @param tools (string): the tool profile, whose hints name only what it serves.
  * @return (unknown): the result, with warning_hints when a warning code is new.
  */
-function withWarningHints(result: unknown, hinted: Set<string>): unknown {
+function withWarningHints(result: unknown, hinted: Set<string>, tools: string): unknown {
   const warnings = (result as { warnings?: unknown } | null)?.warnings;
-  if (!Array.isArray(warnings)) return result;
+  if (!Array.isArray(warnings) || warnings.length === 0) return result;
+  const hintsByCode = mcpWarningHints(tools);
   const codes = new Set(warnings.map((w) => (w as { code?: unknown })?.code).filter((c) => typeof c === "string"));
   const fresh: string[] = [];
-  for (const code of [...codes].filter((code) => WARNING_HINTS[code] !== undefined).sort()) {
+  for (const code of [...codes].filter((code) => hintsByCode[code] !== undefined).sort()) {
     if (!hinted.has(code)) fresh.push(code);
     hinted.add(code);
   }
-  const hints = Object.fromEntries(fresh.map((code) => [code, WARNING_HINTS[code]]));
+  const hints = Object.fromEntries(fresh.map((code) => [code, hintsByCode[code]]));
   return fresh.length ? { ...(result as object), warning_hints: hints } : result;
 }
 
@@ -1723,6 +1793,7 @@ function withWarningHints(result: unknown, hinted: Set<string>): unknown {
  * @param tools (readonly Tool[]): the tools a name may resolve to.
  * @param signal (AbortSignal | undefined): aborts when the client cancels the request.
  * @param refuse ((name: string) => ValidationError): the error for a tool name not in tools.
+ * @param profile (string): the tool profile, whose warning hints name only what it serves.
  * @return ({ result: unknown; isError: boolean }): the JSON-ready result, and whether it is an error.
  */
 export async function callTool(
@@ -1732,6 +1803,7 @@ export async function callTool(
   tools: readonly Tool[] = TOOLS,
   signal?: AbortSignal,
   refuse = (name: string) => new ValidationError(`unknown tool ${pyRepr(name)}`),
+  profile = "all",
 ): Promise<{ result: unknown; isError: boolean }> {
   const t = typeof target === "string" ? tools.find((tool) => tool.name === target) : target;
   try {
@@ -1742,17 +1814,19 @@ export async function callTool(
     }
     const parsed = z.object(t.input).safeParse(args);
     if (!parsed.success) throw validationError("invalid arguments", parsed.error, args);
-    return {
-      result: withWarningHints(
-        toJsonable(
-          await (t.standalone
-            ? t.standalone(parsed.data)
-            : t.run(graphScope.getStore()?.graph ?? (await graph.get()), parsed.data, signal)),
+    const scope = t.standalone ? null : (graphScope.getStore()?.graph ?? (await graph.get()));
+    try {
+      return {
+        result: withWarningHints(
+          toJsonable(await (scope === null ? t.standalone!(parsed.data) : t.run(scope, parsed.data, signal))),
+          hinted,
+          profile,
         ),
-        hinted,
-      ),
-      isError: false,
-    };
+        isError: false,
+      };
+    } finally {
+      if (scope !== null) telemetryOwners.get(scope)?.telemetry?.countTool(t.name);
+    }
   } catch (exc) {
     const tool = t?.name ?? String(target);
     if (exc instanceof SelfGraphError) {
@@ -1763,7 +1837,9 @@ export async function callTool(
   }
 }
 
-type ToolAnnotations = { readOnlyHint: true } | { destructiveHint: boolean; idempotentHint: boolean };
+type ToolAnnotations =
+  | { readOnlyHint: true; openWorldHint: false }
+  | { destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean };
 
 const READ_ONLY = [
   "get_schema",
@@ -1815,13 +1891,14 @@ const ADMIN = [
 ];
 const ALIASES = ["upsert_text", "upsert_facts"];
 const DESTRUCTIVE = [
+  "forget_source",
   "maintenance_prune",
   "maintenance_dedupe_relations",
   "maintenance_rename_type",
   "maintenance_migrate_attributes",
 ];
 const VERBATIM_FIELDS: Record<string, readonly string[]> = { run_cypher: ["rows"] };
-const NULLABLE = ["get_schema", "get_entity", "get_relation", "get_preference", "get_decision"];
+const NULLABLE = ["get_schema", "get_entity", "get_relation", "get_preference", "get_decision", "get_source"];
 const IDEMPOTENT = [
   "insert_facts",
   "upsert_facts",
@@ -1837,20 +1914,22 @@ const IDEMPOTENT = [
 ];
 
 /**
- * The MCP behavior hints for a tool: read-only, destructive, and idempotent.
+ * The MCP behavior hints for a tool: read-only, destructive, idempotent, and open world.
  *
  * @param name (string): the tool name.
  * @param tools (string): the tool profile, since insert_text can replace a source from the write profile up.
- * @return (ToolAnnotations): readOnlyHint for a read, else destructiveHint and idempotentHint.
+ * @param remote (boolean): whether the server allows remote code, so index_code can fetch remote git URLs.
+ * @return (ToolAnnotations): openWorldHint, plus readOnlyHint, or destructiveHint and idempotentHint.
  */
-function toolAnnotations(name: string, tools = "core"): ToolAnnotations {
+function toolAnnotations(name: string, tools = "core", remote = false): ToolAnnotations {
   if (READ_ONLY.includes(name) || /^(get|list)_/.test(name) || name.endsWith("_versions"))
-    return { readOnlyHint: true };
+    return { readOnlyHint: true, openWorldHint: false };
   const deletes = name.startsWith("delete_");
   const replaces = (name === "insert_text" || name === "upsert_text") && tools !== "core";
   return {
     destructiveHint: deletes || DESTRUCTIVE.includes(name) || replaces,
     idempotentHint: deletes || IDEMPOTENT.includes(name),
+    openWorldHint: remote && name === "index_code",
   };
 }
 
@@ -1981,6 +2060,7 @@ export function compact(value: unknown, keep: readonly string[] = []): unknown {
  * @param tools (readonly Tool[]): the tools the server registered.
  * @param signal (AbortSignal | undefined): aborts when the client cancels the request.
  * @param refuse ((name: string) => ValidationError): the error for a tool name the server does not serve.
+ * @param profile (string): the tool profile, whose warning hints name only what it serves.
  * @return (Promise<object>): the content, structured content, and error flag.
  */
 async function respond(
@@ -1990,11 +2070,14 @@ async function respond(
   tools: readonly Tool[],
   signal?: AbortSignal,
   refuse?: (name: string) => ValidationError,
+  profile = "all",
 ) {
   if (!serverEvidence.has(hinted)) serverEvidence.set(hinted, []);
   if (!serverGraphs.has(hinted)) serverGraphs.set(hinted, { graph: null });
   const { result, isError } = await graphScope.run(serverGraphs.get(hinted)!, () =>
-    evidenceScope.run(serverEvidence.get(hinted)!, () => callTool(target, args, hinted, tools, signal, refuse)),
+    evidenceScope.run(serverEvidence.get(hinted)!, () =>
+      callTool(target, args, hinted, tools, signal, refuse, profile),
+    ),
   );
   const name = typeof target === "string" ? target : target.name;
   const sent = compact(result, isError ? [] : (VERBATIM_FIELDS[name] ?? []));
@@ -2032,6 +2115,7 @@ export async function buildServer(name = "selfgraph"): Promise<McpServerLike> {
   const hinted = new Set<string>();
   const profile = toolsSetting(current.tools);
   const pinned = pinnedNamespace(current);
+  const remote = switchSetting(current.allow_remote_code, "allow_remote_code");
   const tools = servedTools(readOnly, profile, pinned);
   const refuse = (toolName: string) => unknownTool(toolName, readOnly, profile, pinned);
   for (const t of tools) {
@@ -2040,13 +2124,13 @@ export async function buildServer(name = "selfgraph"): Promise<McpServerLike> {
       {
         description: t.description,
         inputSchema: z.looseObject(t.input),
-        annotations: toolAnnotations(t.name, profile),
+        annotations: toolAnnotations(t.name, profile, remote),
       },
-      (args, extra) => respond(t, args, hinted, tools, extra.signal),
+      (args, extra) => respond(t, args, hinted, tools, extra.signal, undefined, profile),
     );
   }
   server.server.setRequestHandler(CallToolRequestSchema, (request: CallToolRequest, extra) =>
-    respond(request.params.name, request.params.arguments ?? {}, hinted, tools, extra.signal, refuse),
+    respond(request.params.name, request.params.arguments ?? {}, hinted, tools, extra.signal, refuse, profile),
   );
   return server;
 }
@@ -2127,6 +2211,7 @@ export function startMaintenance(plan: Schedule | null): () => Promise<void> {
  * @param options (MaintenanceOptions): prune in the background now and then every maintenanceEvery, such as 6h, with the maintenance_prune arguments in maintenancePrune; with no criterion, orphans and history retired over 30d ago, planned only. A missing option reads SELFGRAPH_MAINTENANCE_EVERY or SELFGRAPH_MAINTENANCE_PRUNE.
  */
 export async function runStdio(value: GraphSettings | null = null, options: MaintenanceOptions = {}): Promise<void> {
+  setEntrypoint("mcp");
   const checked = checkSettings(value ?? settingsFromEnv());
   const plan = maintenanceSchedule(checked, options);
   await configure(checked);
@@ -2349,6 +2434,7 @@ export async function runHttp(
   options: HttpOptions = {},
   limits: SessionLimits = SESSION_LIMITS,
 ): Promise<{ url: string; close(): Promise<void> }> {
+  setEntrypoint("mcp");
   const checked = checkSettings(value ?? settingsFromEnv());
   const { host, port, token: given } = httpOptions(options);
   const allowed = allowedHosts(options.allowedHosts);

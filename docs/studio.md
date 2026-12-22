@@ -22,22 +22,20 @@ selfgraph --namespace support studio --port 4800 --no-open
 | `--no-open` | Print the link and leave the browser alone. |
 | `--read-only` | Browse only. The server then refuses every write. Default `$SELFGRAPH_READ_ONLY`. |
 
-![Studio settling a conflict: the graph around the fact on the left, the two values and their sources on the right](images/studio.webp)
+![Studio with the graph on the left, the timeline under it, and the Browse list on the right](images/studio.webp)
 
 ## Agents
 
 The header names the agents that use this graph. Click it for the command that
 connects another.
 
-Most views have a button named for the connected agent, such as "Hand to Claude
-Code", or "Copy prompt" before one connects. Point at it to read the prompt, click
-to copy it, then paste it in the agent.
-
 | Where | What it does |
 |-------|--------------|
 | "New writes", top right | Appears within seconds of a save made outside Studio. Click it to see the write. |
-| Hand-off in Review | Copies the conflicts as a prompt, with ids, dates, sources, and the calls that settle them. |
-| Hand-off on an entity | Copies what [`retrieve`](retrieval.md) returns for it. |
+| "Copy prompt" in Review | Copies the conflicts as a prompt, with ids, dates, sources, and the calls that settle them. |
+| "Copy prompt" on an entity | Copies what [`retrieve`](retrieval.md) returns for it. |
+
+Once an agent is connected, the button names it, as in "Hand to Claude Code". Point at it to read the prompt first.
 
 An agent needs the [`write` tools](mcp.md#tool-profiles) to settle a conflict. With
 the default tools it reports the true value, and you settle it in Review.
@@ -82,7 +80,7 @@ open it, drag to move, scroll to zoom. Searching lights up the matches on the
 graph, and Enter opens the first one.
 
 The list beside the graph has everything that reaches the code you opened,
-nearest first. The hand-off button turns it into a prompt to check before a change.
+nearest first. "Copy prompt" turns it into a prompt to check before a change.
 Raw call sites are left out.
 
 ## Read the past
@@ -104,10 +102,10 @@ once facts changed on two or more days.
 | Facts with no source | Nothing for an agent to cite. |
 | Decisions on old facts | A fact the decision was based on is no longer true. |
 | Names never described | A fact names an entity that nothing saved. |
-| Sources with no facts | Nothing in the source became a fact. The hand-off includes the text to read. |
+| Sources with no facts | Nothing in the source became a fact. "Copy prompt" includes the text to read. |
 
 To settle a conflict, pick the value that is true now. Studio certifies it in your
-git name. Each value shows what happens to its fact before you apply:
+git name. Each card shows what happens to its fact before you apply:
 
 | The other fact is | Studio | Afterwards |
 |-------------------|--------|------------|
@@ -124,10 +122,8 @@ Studio stops asking about that pair in this browser.
 ## Changes
 
 Every stored write as a git graph, newest first. Pick one to see its diff: the
-facts it added and removed, its decisions, and its source, with how many facts the
-graph held after it and how many of today's open conflicts it already had. Code
-relations are not counted there; a code index write lists its files instead. Arrow keys move
-through the log. The hand-off button copies the diff with its ids.
+facts it added and removed, its decisions, and its source. Arrow keys move
+through the log. "Copy prompt" copies the diff with its ids.
 
 | On the graph | Meaning |
 |--------------|---------|
@@ -142,7 +138,8 @@ to an entity's own fields do not appear.
 ## Access
 
 Studio listens on `127.0.0.1` only, and its link carries a token that changes on
-every start. Requests with another `Host` or `Origin`, another local port included, are refused.
+every start. The page keeps the token for its own tab and sends it with every call, so no
+cookie reaches other local services; a new tab needs the printed link again. Requests with another `Host` or `Origin`, another local port included, are refused.
 Its API runs only the tools its own pages use, so it never runs raw Cypher.
 
 Studio loads the whole namespace. A code index with 42,000 facts opens in about

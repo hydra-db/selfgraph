@@ -133,6 +133,16 @@ def test_doc_links_name_a_heading_of_their_page():
     assert broken_links(doc_pages()) == []
 
 
+def test_package_readmes_link_only_by_full_url():
+    relative = [
+        f"{name}: {target}"
+        for name in ("README.md", "typescript/README.md")
+        for target, _ in DOC_LINK.findall(FENCE.sub("", read(name)))
+        if target and ":" not in target
+    ]
+    assert relative == []
+
+
 def test_doc_link_check_flags_missing_pages_and_headings():
     page = "[a](setup.md) [b](../index.md) [c](../gone.md) [d](../index.md#nope) [e](../../examples)"
     assert broken_links({Path("docs/tutorial/page.md"): page}) == [

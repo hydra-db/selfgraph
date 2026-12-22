@@ -2,6 +2,7 @@ import { DECAY_HINT, ValidationError } from "../errors.js";
 import { entityId, normalizeRelType } from "../ids.js";
 import { log } from "../internal/log.js";
 import { comparePy, pyRepr } from "../internal/py.js";
+import { countMethods } from "../internal/telemetry.js";
 import { jsonIso, toIso, now as utcNow } from "../internal/time.js";
 import * as m from "../maintenance.js";
 import type {
@@ -579,3 +580,5 @@ export class Maintenance extends Resource {
     return dry_run ? this.graph.read(run) : this.graph.write(run);
   }
 }
+
+countMethods(Maintenance, "maintenance");

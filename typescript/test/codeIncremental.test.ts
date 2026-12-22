@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { watchCode } from "../src/cli.js";
+import * as files from "../src/code/files.js";
 import { available } from "../src/code/parse.js";
 import type { CodeIndexResult } from "../src/index.js";
 import { epochMicros } from "../src/internal/time.js";
@@ -126,6 +127,20 @@ describe.skipIf(!available("python"))("incremental code index", () => {
       relations: 2,
       retired: 7,
     });
+  });
+
+  it("rejects a linked watch root before reading its ignore rules", async () => {
+    const target = tree(join(dir, "target"), { "outside.py": "x = 1\n" });
+    const link = join(dir, "link");
+    symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+    const rules = vi.spyOn(files, "ignoreRules");
+    try {
+      const lines = watchCode(open(), [link], { language: [], ignore: [], watch: true });
+      await expect(lines.next()).rejects.toThrow("must be a directory, not a file or a symbolic link");
+      expect(rules).not.toHaveBeenCalled();
+    } finally {
+      rules.mockRestore();
+    }
   });
 
   it("runs the code index command once, watches, and rejects a bad limit", async () => {

@@ -125,7 +125,7 @@ function suite(spec: StoreSpec): void {
         "partial",
         [
           ["สมชาย", "entity"],
-          ["ทำงาน", "missing"],
+          ["ทำงาน".normalize("NFKC"), "missing"],
         ],
       ],
     ]);

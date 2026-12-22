@@ -90,6 +90,7 @@ class _SyncRelations(_SyncResource):
     iterate = _sync_iter(Relations.iterate)
     update = _sync(Relations.update)
     correct = _sync(Relations.correct)
+    end = _sync(Relations.end)
     update_many = _sync(Relations.update_many)
     evidence = _sync(Relations.evidence)
     versions = _sync(Relations.versions)
@@ -124,6 +125,7 @@ class _SyncSources(_SyncResource):
     list = _sync(Sources.list)
     get = _sync(Sources.get)
     retire = _sync(Sources.retire)
+    erase = _sync(Sources.erase)
 
 
 class _SyncMaintenance(_SyncResource):
@@ -139,6 +141,7 @@ class _SyncInsert(_SyncResource):
     text = _sync(Insert.text)
     sync = _sync(Insert.sync)
     facts = _sync(Insert.facts)
+    extract = _sync(Insert.extract)
     upsert_text = text
     upsert_facts = facts
 

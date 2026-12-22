@@ -18,6 +18,7 @@ import {
 } from "./internal/cypherGuard.js";
 import { EmbeddingCache } from "./internal/embeddingCache.js";
 import { cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
+import { countMethods, telemetryOwners, usageReporter } from "./internal/telemetry.js";
 import { epochMicros, now } from "./internal/time.js";
 import {
   neighborsAttributes,
@@ -39,7 +40,7 @@ import {
   taskLlm,
   taskModel,
 } from "./llm/tasks.js";
-import { indexLint, inspect, scanEntities, scanRelations } from "./maintenance.js";
+import { indexLint, inspect, namespaceLint, scanEntities, scanRelations } from "./maintenance.js";
 import {
   type AnswerabilityReport,
   asInput,
@@ -174,6 +175,8 @@ export interface DropNamespaceOptions {
 const DROP_KEYS = keysOf<DropNamespaceOptions>({ dry_run: true, confirm: true });
 
 export interface SelfGraphOptions {
+  telemetry?: boolean | null;
+  telemetry_url?: string | null;
   llm?: LLMArg;
   llm_tasks?: LLMTasks | null;
   instructions?: ExtractionInstructions | null;
@@ -199,6 +202,8 @@ export interface SelfGraphOptions {
 }
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({
+  telemetry: true,
+  telemetry_url: true,
   llm: true,
   llm_tasks: true,
   instructions: true,
@@ -280,6 +285,11 @@ export class SelfGraph {
       options.cypher_max_rows ?? CYPHER_MAX_ROWS,
     ] as const;
     checkRunLimits(...cypherLimits, "cypher_");
+    if (store == null) {
+      throw new ValidationError("SelfGraph needs a store; use SelfGraph.fromEnv() to open the project's local graph", {
+        field: "store",
+      });
+    }
     const missing = STORE_METHODS.find((name) => typeof (store as Partial<GraphStore> | null)?.[name] !== "function");
     if (missing !== undefined) {
       throw new ValidationError(`store must have a ${missing} method, got ${typeName(store)}`, { field: "store" });
@@ -378,6 +388,8 @@ export class SelfGraph {
       rerank,
       reranker: reranker ?? (provider === null ? null : { score: provider.rerank.bind(provider) }),
     });
+    this.graph.telemetry = usageReporter(options.telemetry, options.telemetry_url);
+    telemetryOwners.set(this, this.graph);
     this.entities = new Entities(this.graph);
     this.relations = new Relations(this.graph, redact);
     this.preferences = new Preferences(this.graph);
@@ -395,6 +407,7 @@ export class SelfGraph {
       prompts,
       extractor,
       redact,
+      stored: (names) => this.storedNames(names),
     });
     this.content = this.insert;
     this.code = new Code(this.graph, this.insert, redact);
@@ -446,6 +459,24 @@ export class SelfGraph {
   static connect(settings: Partial<GraphSettings> = {}): SelfGraph {
     checkOptions("connect", settings, SETTING_KEYS);
     return buildGraph({ ...DEFAULT_SETTINGS, ...settings });
+  }
+
+  /**
+   * Keep the names a stored entity has as its name or an alias, folded the way a Thing merges into it.
+   *
+   * @param names (string[]): the names to look up.
+   * @return (Promise<string[]>): the names some stored entity matches.
+   */
+  private async storedNames(names: string[]): Promise<string[]> {
+    const found: string[] = [];
+    for (const name of names) {
+      try {
+        if ((await this.entities.find(name, { limit: 1 })).some((m) => m.score === 1)) found.push(name);
+      } catch (error) {
+        if (!(error instanceof ValidationError)) throw error;
+      }
+    }
+    return found;
   }
 
   /**
@@ -531,7 +562,7 @@ export class SelfGraph {
    * Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
    * See also search for ranked hits without context, and neighbors for a filtered walk from one entity.
    *
-   * @param query - Text to seed retrieval, or null to start from `options.entity_ids`.
+   * @param query - Supply exactly one of query and `options.entity_ids`. Pass null for query when using ids.
    * @param options - Traversal, time filters, ranking, context budget, and `context_format`, a named or caller-supplied renderer.
    * @returns Ranked seeds, the collected subgraph, assembled context, and hubs reached.
    */
@@ -610,6 +641,7 @@ export class SelfGraph {
 
   /**
    * Rank the entities and source passages that match a query, without walking the graph or building context.
+   * Decisions, preferences, and relations are not hits; retrieve returns them.
    * See also entities.find for identity lookup, retrieve for context, and checkAnswerable for coverage rather than ranked relevance.
    *
    * @param query (string): the query.
@@ -627,6 +659,7 @@ export class SelfGraph {
 
   /**
    * List the entities within depth hops of one entity, nearest first, with the relations walked to them.
+   * The types filter takes relation names like FILED, even when the entity it reaches is a Filing.
    * See also retrieve(null, { entity_ids }) for budgeted context; this walks from a known entity with direction and relation filters.
    *
    * @param entityId (string): the entity to start from.
@@ -656,7 +689,7 @@ export class SelfGraph {
   }
 
   /**
-   * Report whether the graph can answer: the store is reachable and the namespace holds entities, with counts and lint (orphan entities, relations without evidence, decisions with a retired step, off-schema types, unresolved placeholders, display columns a Postgres store finds names in without a pg_trgm index).
+   * Report whether the graph can answer: the store is reachable and the namespace holds entities, with counts and lint (orphan entities, relations without evidence, decisions with a retired step, off-schema types, unresolved placeholders, display columns a Postgres store finds names in without a pg_trgm index, and for an empty namespace the namespaces holding data whose names differ from it only by case or separators).
    *
    * An unreachable store is reported, not thrown. This reads every item in the namespace and writes nothing. A store that refuses to read every item (unsupported_read) is reported ready and reachable, with no counts and only the index lint.
    *
@@ -668,11 +701,14 @@ export class SelfGraph {
     let counts: ReadinessCounts;
     let lint: LintIssue[];
     let indexes: LintIssue[] = [];
+    let similar: LintIssue[] = [];
     try {
       [counts, lint] = await this.graph.read(async (store, ns) => {
         hasSchema = this.schema !== null;
         indexes = await indexLint(store);
-        return inspect(store, ns, this.schema);
+        const inspected = await inspect(store, ns, this.schema);
+        if (!inspected[0].entities) similar = await namespaceLint(store, ns);
+        return inspected;
       });
     } catch (exc) {
       if (!(exc instanceof StoreError)) throw exc;
@@ -694,7 +730,7 @@ export class SelfGraph {
       error: null,
       has_schema: hasSchema,
       counts,
-      lint: [...lint, ...indexes],
+      lint: [...lint, ...indexes, ...similar],
     };
   }
 
@@ -865,9 +901,13 @@ export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null
       level: (settings.level || "balanced") as Level,
       max_tier: (settings.max_tier || "max") as Level,
       redact: redactSetting(settings.redact),
+      telemetry: settings.telemetry == null ? null : Boolean(settings.telemetry),
+      telemetry_url: settings.telemetry_url,
     });
   } catch (error) {
     if (reuse === null) store.close?.().catch(() => undefined);
     throw error;
   }
 }
+
+countMethods(SelfGraph, "");

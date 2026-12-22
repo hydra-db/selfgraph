@@ -1,7 +1,7 @@
 import inspect
 
 import pytest
-from helpers import KUZU, EmbeddedStore, make_store, run, skip_without_cypher
+from helpers import KUZU, EmbeddedStore, make_store, rows_cypher, run, skip_without_cypher
 
 from selfgraph import CypherStore, HydraDBStore, Neo4jStore, SelfGraph, StoreError, SyncSelfGraph
 from selfgraph.errors import HINTS, ValidationError
@@ -95,6 +95,11 @@ def test_376_evidence_rejects_coerced_offsets(offset, value):
             "unknown option 'sourse_id' for insert.facts; did you mean 'source_id'? (valid options: source_id, event_time, schema, schema_mode, resolver, contradiction, placeholders, redact)",
         ),
         (
+            lambda g: g.insert.text("x", source="notes"),
+            "source",
+            "unknown option 'source' for insert.text; did you mean 'source_id'?",
+        ),
+        (
             lambda g: g.entities.create("A", "T", evidence=[]),
             "evidence",
             "unknown option 'evidence' for entities.create (valid options: id, aliases, external_ids, properties)",
@@ -117,6 +122,17 @@ def test_399_unknown_options_are_coded(call, key, message):
             call(graph)
         assert (exc.value.code, exc.value.field, exc.value.hint) == ("unknown_key", key, HINTS["unknown_key"])
         assert str(exc.value) == message
+
+
+@pytest.mark.parametrize(("key", "hint"), [("subject", "from_entity"), ("predicate", "type"), ("object", "to_entity")])
+def test_1776_triple_keys_hint_relation_keys(key, hint):
+    relation = {"from_entity": "t:a", "type": "R", "to_entity": "t:b"}
+    relation[key] = relation.pop(hint)
+    facts = {"entities": [{"type": "T", "name": "a"}, {"type": "T", "name": "b"}], "relations": [relation]}
+    with SyncSelfGraph(make_store()) as graph, pytest.raises(ValidationError) as exc:
+        graph.insert.facts(facts)
+    assert (exc.value.code, exc.value.field) == ("unknown_key", f"relations[0].{key}")
+    assert str(exc.value).startswith(f"unknown key {key!r} in facts.relations[0]; did you mean {hint!r}? (valid keys: ")
 
 
 @pytest.mark.skipif(not KUZU, reason="KuzuStore option validation is backend specific")
@@ -309,7 +325,7 @@ def test_run_cypher_accepts_a_whole_float_row_cap():
     store = make_store()
     run(store.initialize())
     graph = SelfGraph(store)
-    assert len(run(graph.run_cypher("UNWIND range(1, 3) AS n RETURN n", max_rows=3.0)).rows) == 3
+    assert len(run(graph.run_cypher(*rows_cypher(graph, 3, "n"), max_rows=3.0)).rows) == 3
 
 
 @skip_without_cypher
@@ -320,11 +336,12 @@ def test_a_whole_float_row_cap_reports_an_integer_cap():
     store = make_store()
     run(store.initialize())
     graph = SelfGraph(store)
+    three = rows_cypher(graph, 3, "n")
     with pytest.raises(StoreError) as caught:
-        run(graph.run_cypher("UNWIND range(1, 3) AS n RETURN n", max_rows=2.0))
+        run(graph.run_cypher(*three, max_rows=2.0))
     assert str(caught.value) == "run_cypher stopped the query at its max_rows cap of 2 rows"
     defaulted = SelfGraph(store, cypher_max_rows=2.0)
     assert type(defaulted._cypher_limits[1]) is int
     with pytest.raises(StoreError) as caught:
-        run(defaulted.run_cypher("UNWIND range(1, 3) AS n RETURN n"))
+        run(defaulted.run_cypher(*three))
     assert str(caught.value) == "run_cypher stopped the query at its max_rows cap of 2 rows"

@@ -31,6 +31,7 @@ from selfgraph import (
     ValidationError,
 )
 from selfgraph._serde import L_ENTITY, L_EVIDENCE
+from selfgraph.stores.hydradb import _MAX_WRITE_BYTES
 
 
 def seed(g):
@@ -331,7 +332,7 @@ def test_an_update_over_the_hydradb_message_limit_keeps_the_current_version():
     seed(g)
     rel = run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
     with pytest.raises(StoreError, match="Bolt message"):
-        run(g.relations.update(rel.id, set_properties={"blob": "x" * 1_100_000}))
+        run(g.relations.update(rel.id, set_properties={"blob": "x" * (_MAX_WRITE_BYTES + 1)}))
     current = run(g.relations.get(rel.id))
     assert (current.revision, current.properties) == (1, {})
 
@@ -342,7 +343,7 @@ def test_an_update_whose_edge_row_is_over_the_hydradb_limit_keeps_the_current_ve
     seed(g)
     rel = run(g.relations.create("person:soham", "LINKS_" + "X" * 20_000, "company:hydradb"))
     with pytest.raises(StoreError, match="Bolt message"):
-        run(g.relations.update(rel.id, set_properties={"blob": "x" * 1_010_000}))
+        run(g.relations.update(rel.id, set_properties={"blob": "x" * (_MAX_WRITE_BYTES - 10_000)}))
     current = run(g.relations.get(rel.id))
     assert (current.revision, current.properties) == (1, {})
 

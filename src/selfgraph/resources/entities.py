@@ -28,7 +28,7 @@ from ..models import (
     check_options,
 )
 from ..retrieval import entity_at
-from ..schema import alias_refs, canonical_entity_ref, canonical_entity_type
+from ..schema import alias_refs, canonical_entity_ref, canonical_entity_type, entity_type_spellings
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Entities"]
@@ -153,6 +153,7 @@ class Entities(Resource):
                 placeholder,
             ],
             canonical=canonical,
+            spellings=partial(entity_type_spellings, schema=self._c.schema),
             placeholder=placeholder,
         )
 
@@ -270,11 +271,16 @@ class Entities(Resource):
         check_options("entities.merge", options, [])
         await self._c._ensure_ready()
         schema = self._c.schema
+        contradiction, caps = self._c._contradiction_for(None, schema)
+        if contradiction != "supersede":
+            contradiction, caps = "off", None
 
         async def merge(tx: Any, ns: str) -> InsertResult:
             """Merge, then stamp what the merge wrote. @param tx (Any): transaction. @return (InsertResult): result."""
             since = _ops.now()
-            result = await resolution.merge_entities(tx, ns, survivor_id, absorbed_id, schema)
+            result = await resolution.merge_entities(
+                tx, ns, survivor_id, absorbed_id, schema, contradiction=contradiction, caps=caps
+            )
             return _ops.insert_outcomes(result, [], since)
 
         return await self._c._write(merge)

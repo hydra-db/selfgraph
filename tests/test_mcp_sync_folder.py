@@ -172,6 +172,34 @@ def test_scan_folder_reads_the_default_global_excludes_and_ignored_ancestors(tmp
     assert sorted(scan_folder(repo, [sync_glob("**/*.md")]).found) == []
 
 
+def test_scan_folder_stays_strict_when_one_exclude_file_cannot_be_read(tmp_path, monkeypatch):
+    home, repo = _repo(tmp_path, monkeypatch)
+    (home / ".gitconfig").write_text("[core]\n\texcludesFile = ~/global-ignore\n", encoding="utf-8")
+    (home / "global-ignore").write_text("*.draft.md\n", encoding="utf-8")
+    (repo / ".git" / "info" / "exclude").write_text("#" * 70_000 + "\n", encoding="utf-8")
+    scan = scan_folder(repo / "notes", [sync_glob("**/*.md")])
+    assert scan.found == {}
+    assert scan.unreadable == [("", ".git/info/exclude above it is a link, over 64 KiB, or cannot be read")]
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="permissions do not bind root")
+def test_scan_folder_reports_a_git_link_into_an_unreadable_folder(tmp_path, monkeypatch):
+    home, repo = _repo(tmp_path, monkeypatch)
+    (home / ".gitconfig").write_text("[core]\n\texcludesFile = ~/global-ignore\n", encoding="utf-8")
+    (home / "global-ignore").write_text("*.draft.md\n", encoding="utf-8")
+    (tmp_path / "shut").mkdir()
+    (repo / ".git").rename(tmp_path / "shut" / "git")
+    (repo / ".git").symlink_to(tmp_path / "shut" / "git")
+    (tmp_path / "shut").chmod(0)
+    try:
+        scan = scan_folder(repo / "notes", [sync_glob("**/*.md")])
+    finally:
+        (tmp_path / "shut").chmod(0o755)
+    assert scan.found == {}
+    unread = ("the .git file", "the .git/commondir file", "the .git/config file", ".git/info/exclude")
+    assert scan.unreadable == [("", f"{name} above it is a link, over 64 KiB, or cannot be read") for name in unread]
+
+
 def test_scan_folder_treats_a_dangling_global_excludes_link_as_absent(tmp_path, monkeypatch):
     home, repo = _repo(tmp_path, monkeypatch)
     (home / "xdg" / "git" / "ignore").symlink_to(tmp_path / "nowhere")

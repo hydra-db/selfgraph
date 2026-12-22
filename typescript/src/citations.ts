@@ -1,5 +1,6 @@
 import { ValidationError } from "./errors.js";
 import { normalizeText, wordRuns } from "./ids.js";
+import { MARK_CLASS } from "./internal/marks.js";
 import { PY_WS_CLASS, pyStrip } from "./internal/py.js";
 import { DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS } from "./internal/unicode.js";
 import type { CitationReport, RetrievalResult, UnsupportedSentence } from "./models.js";
@@ -11,8 +12,14 @@ import {
   figureRuns,
   fold,
   groupSearch,
+  holdsNumbers,
   IRREGULAR,
+  type NumberMarks,
+  numberSpans,
   STOPWORDS,
+  numbers as textNumbers,
+  UNSPACED,
+  unmarked,
 } from "./retrieval.js";
 import { stem } from "./terms.js";
 import { typeName } from "./validate.js";
@@ -21,7 +28,7 @@ const WS = `[${PY_WS_CLASS}]`;
 const MARKER = `\\[${WS}*[0-9]+(?:${WS}*,${WS}*[0-9]+)*${WS}*\\]`;
 const MARKERS = new RegExp(MARKER, "gu");
 const SENTENCE_END = new RegExp(
-  `(?<![.!?])([.!?]+)["”'’)»]?((?:${WS}*${MARKER})*)(?=${WS}+([^${PY_WS_CLASS}])|$)`,
+  `(?<![.!?])([.!?]+)["”'’)»]?((?:${WS}*${MARKER})*)(?=${WS}+([^${PY_WS_CLASS}])|$)|[。！？]+[”’」』）]*(?:${WS}*${MARKER})*`,
   "gu",
 );
 const ABBREV_TAIL = 64;
@@ -101,7 +108,7 @@ function evidenceTexts(evidence: unknown): Map<number, [boolean, string]> {
 }
 
 /**
- * Split an answer into sentences: at line breaks, and after ., !, or ? and any closing punctuation or markers.
+ * Split an answer into sentences at line breaks, and after ., !, ?, 。, ！, or ？ and any closing marks or markers.
  *
  * @param answer (string): the answer text.
  * @return (string[]): each sentence, stripped, in order; empty ones included.
@@ -147,20 +154,101 @@ function isCommon(word: string, first: boolean): boolean {
 }
 
 /**
- * The words of a sentence a citation must support: every word that is not a common word, and every number.
+ * The words of a sentence a citation must support: every word that is not a common word, and every number. A currency code or percent word that a number carries is checked with the number, not as a word.
  *
  * @param sentence (string): the sentence, markers included.
- * @return (string[]): the distinct terms as written, in order, then each digit group such as a date or a time.
+ * @return ([string[], Array<[string, NumberMarks]>]): the distinct terms as written, in order, then each digit group such as a date or a time; and each number as written with its sign and marks.
  */
-function terms(sentence: string): string[] {
+function terms(sentence: string): [string[], Array<[string, NumberMarks]>] {
   const found = new Set<string>();
   const text = normalizeText(sentence.replace(MARKERS, " "));
-  const runs = figureRuns(text.replace(SPLIT, " ").replace(ENDING, "").replace(ELISION, ""));
+  const runs = figureRuns(unmarked(text).replace(SPLIT, " ").replace(ENDING, "").replace(ELISION, ""));
   for (const [i, word] of runs.entries()) {
     if (DIGIT.test(word) || !isCommon(word, i === 0)) found.add(word);
   }
   for (const group of digitGroups(text)) found.add(group);
-  return [...found];
+  return [[...found], numberSpans(text).map(([start, end, number]) => [text.slice(start, end), number])];
+}
+
+/**
+ * Match a digit or Latin stretch only where no ASCII letter or digit touches it on either side.
+ *
+ * @param stretch (string): the folded stretch.
+ * @return (RegExp): the bounded pattern.
+ */
+function wholeWord(stretch: string): RegExp {
+  const escaped = stretch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![0-9A-Za-z])${escaped}(?![0-9A-Za-z])`, "u");
+}
+
+const ATOM = new RegExp(`${UNSPACED.source}[${MARK_CLASS}]*|[^${UNSPACED.source.slice(1, -1)}]+`, "gu");
+
+/**
+ * Report whether an unspaced run splits into pieces that each occur in a text, so a dropped phrase still passes.
+ *
+ * @param run (string): the folded run.
+ * @param texts (readonly string[]): the folded cited texts.
+ * @return (boolean): true when pieces of two or more characters, cut only between CJK/Thai characters and never before a combining mark, cover the run, with each digit or Latin stretch inside a piece matched as a whole word or digit group in the same text; a run of one character must occur itself.
+ */
+function pieces(run: string, texts: readonly string[]): boolean {
+  if (Array.from(run).length === 1) return texts.some((text) => text.includes(run));
+  const atoms = run.match(ATOM) ?? [];
+  const size = atoms.length;
+  const starts = [0];
+  for (const atom of atoms) starts.push(starts[starts.length - 1]! + atom.length);
+  const stops = texts.map((text) => {
+    const stop = new Array<number>(size + 1).fill(size);
+    for (let j = size - 1; j >= 0; j--) {
+      const held = UNSPACED.test(Array.from(atoms[j]!)[0]!) || wholeWord(atoms[j]!).test(text);
+      stop[j] = held ? stop[j + 1]! : j;
+    }
+    return stop;
+  });
+  const cover = new Array<number>(size + 2).fill(0);
+  const last = texts.map(() => -1);
+  let depth = 0;
+  for (let i = 0; i < size; i++) {
+    depth += cover[i]!;
+    if (i && !depth) continue;
+    const lo = Array.from(atoms[i]!).length >= 2 ? i : i + 1;
+    for (let t = 0; t < texts.length; t++) {
+      let low = Math.max(i - 1, last[t]!);
+      let high = stops[t]![i]! - 1;
+      while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (texts[t]!.includes(run.slice(starts[i], starts[mid + 1]))) low = mid;
+        else high = mid - 1;
+      }
+      last[t] = low;
+      if (low >= lo) {
+        cover[lo + 1]!++;
+        cover[low + 2]!--;
+      }
+    }
+  }
+  return depth + cover[size]! > 0;
+}
+
+/**
+ * List the terms that cited records do not hold: a digit group as written, a word by its stem, an unspaced run by its pieces, a number by its sign and marks.
+ *
+ * @param keyed (readonly { term: string; key: string | NumberMarks }[]): each term as written, and its folded stem or its number with sign and marks.
+ * @param pool (readonly { words: ReadonlySet<string>; text: string; numbers: readonly NumberMarks[] }[]): the cited records in scope.
+ * @return ({ term: string; key: string | NumberMarks }[]): the terms not held with their keys, in order.
+ */
+function missingTerms(
+  keyed: readonly { term: string; key: string | NumberMarks }[],
+  pool: readonly { words: ReadonlySet<string>; text: string; numbers: readonly NumberMarks[] }[],
+): { term: string; key: string | NumberMarks }[] {
+  const words = new Set(pool.flatMap((r) => [...r.words]));
+  const texts = pool.map((r) => r.text);
+  return keyed.filter(({ term, key }) =>
+    typeof key !== "string"
+      ? !pool.some((r) => holdsNumbers(r.numbers, [key]))
+      : digitGroups(term)[0] === term
+        ? !texts.some((text) => groupSearch(term).test(text))
+        : !words.has(key) && !(UNSPACED.test(key) && pieces(key, texts)),
+  );
 }
 
 /**
@@ -198,18 +286,26 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
               entity: record[0],
               words: new Set(figureRuns(fold(record[1]).replace(ELISION, "").replace(CLITIC, "")).map(stem)),
               text: fold(record[1]).replace(DASHES, "-"),
+              numbers: textNumbers(fold(record[1])),
             },
           ]
         : [];
     });
-    const keyed = terms(sentence).map((term) => ({ term, key: stem(fold(term)) }));
-    const has = (r: (typeof records)[number], term: string, key: string) =>
-      digitGroups(term)[0] === term ? groupSearch(term).test(r.text) : r.words.has(key);
-    const hits = (r: (typeof records)[number]) => keyed.filter(({ term, key }) => has(r, term, key)).length;
+    const [words, marked] = terms(sentence);
+    const keyed: Array<{ term: string; key: string | NumberMarks }> = [
+      ...words.map((term) => ({ term, key: stem(fold(term)) })),
+      ...marked.map(([term, key]) => ({ term, key })),
+    ];
     const pool = records.every((r) => r.entity)
-      ? [records.reduce((best, r) => (hits(r) > hits(best) ? r : best))]
+      ? [records.reduce((best, r) => (missingTerms(keyed, [r]).length < missingTerms(keyed, [best]).length ? r : best))]
       : records;
-    const missing = keyed.filter(({ term, key }) => !pool.some((r) => has(r, term, key))).map(({ term }) => term);
+    const lacking = missingTerms(keyed, pool);
+    const wordsMissing = lacking.filter(({ key }) => typeof key === "string").map(({ term }) => term);
+    const missing = [
+      ...new Set(
+        lacking.filter(({ key }) => typeof key === "string" || !wordsMissing.includes(key[2])).map(({ term }) => term),
+      ),
+    ];
     if (missing.length) unsupported.push({ sentence, cited, missing });
   }
   return {

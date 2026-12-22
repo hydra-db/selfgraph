@@ -13,6 +13,7 @@ export interface Chunk {
 }
 
 export const CHUNKINGS = ["tokens", "markdown"] as const;
+const DEFAULT_CHUNK_SIZE = 512;
 export type Chunking = (typeof CHUNKINGS)[number];
 
 export interface Encoder {
@@ -106,9 +107,11 @@ export function countTokens(text: string): number {
  * @param value (unknown): the value to check.
  * @param minimum (number): the smallest accepted value.
  */
-function requireCount(field: string, value: unknown, minimum: number): asserts value is number {
+function requireCount(field: string, value: unknown, minimum: number, named = false): asserts value is number {
   requireInt(field, value);
-  if (value < minimum) throw new ValidationError(`${field} must be at least ${minimum}, got ${value}`);
+  if (value < minimum) {
+    throw new ValidationError(`${field} must be at least ${minimum}, got ${value}`, named ? { field } : {});
+  }
 }
 
 type ChunkSizes = { max_tokens?: number; overlap_tokens?: number };
@@ -117,17 +120,43 @@ type ChunkSizes = { max_tokens?: number; overlap_tokens?: number };
  * Validate the chunk size and overlap, defaulting the overlap to min(64, max_tokens / 4) rounded down.
  *
  * @param options (ChunkSizes): the maximum tokens per chunk and the token overlap.
+ * @param names ([string, string] | null): the option names to report and set as the error field, or null for
+ *   max_tokens and overlap_tokens with no field.
  * @return ([number, number]): the size and the overlap.
  */
-function sizes(options: ChunkSizes): [number, number] {
-  const maxTokens = options.max_tokens ?? 512;
-  requireCount("max_tokens", maxTokens, 1);
+function sizes(options: ChunkSizes, names: [string, string] | null = null): [number, number] {
+  const [sizeName, overlapName] = names ?? ["max_tokens", "overlap_tokens"];
+  const maxTokens = options.max_tokens ?? DEFAULT_CHUNK_SIZE;
+  requireCount(sizeName, maxTokens, 1, names !== null);
   const overlapTokens = options.overlap_tokens ?? Math.min(64, Math.floor(maxTokens / 4));
-  requireCount("overlap_tokens", overlapTokens, 0);
+  requireCount(overlapName, overlapTokens, 0, names !== null);
   if (overlapTokens >= maxTokens) {
-    throw new ValidationError(`overlap_tokens (${overlapTokens}) must be smaller than max_tokens (${maxTokens})`);
+    throw new ValidationError(
+      `${overlapName} (${overlapTokens}) must be smaller than ${sizeName} (${maxTokens})`,
+      names !== null ? { field: overlapName } : {},
+    );
   }
   return [maxTokens, overlapTokens];
+}
+
+/**
+ * Validate the chunk_size and chunk_overlap options of a call that stores source text.
+ *
+ * @param chunkSize (unknown): the maximum tokens per chunk, or null for 512.
+ * @param chunkOverlap (unknown): the token overlap, or null for min(64, chunk_size / 4) rounded down.
+ * @return ([number, number] | null): the size and the overlap, or null when they are the defaults.
+ */
+export function chunkSizes(chunkSize?: unknown, chunkOverlap?: unknown): [number, number] | null {
+  if (chunkSize == null && chunkOverlap == null) return null;
+  const given = sizes(
+    {
+      max_tokens: (chunkSize ?? undefined) as number | undefined,
+      overlap_tokens: (chunkOverlap ?? undefined) as number | undefined,
+    },
+    ["chunk_size", "chunk_overlap"],
+  );
+  const [size, overlap] = sizes({});
+  return given[0] === size && given[1] === overlap ? null : given;
 }
 
 /**
@@ -144,14 +173,16 @@ export function requireChunking(chunking: unknown): asserts chunking is Chunking
 }
 
 /**
- * Split text with the default sizes of a chunking mode.
+ * Split text with a chunking mode, at the given sizes or the mode's defaults.
  *
  * @param text (string): the text to split.
  * @param chunking (Chunking): "tokens" for chunkText, or "markdown" for chunkMarkdown.
+ * @param given ([number, number] | null): the chunk size and overlap from chunkSizes, or null for the defaults.
  * @return (Chunk[]): the chunks, in order.
  */
-export function chunkBy(text: string, chunking: Chunking): Chunk[] {
-  return chunking === "markdown" ? chunkMarkdown(text) : chunkText(text);
+export function chunkBy(text: string, chunking: Chunking, given: [number, number] | null = null): Chunk[] {
+  const options = given === null ? {} : { max_tokens: given[0], overlap_tokens: given[1] };
+  return chunking === "markdown" ? chunkMarkdown(text, options) : chunkText(text, options);
 }
 
 /**

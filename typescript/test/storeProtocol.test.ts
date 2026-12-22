@@ -51,3 +51,36 @@ it.each([
   const proto = store.prototype as unknown as Record<string, unknown>;
   expect(STORE_METHODS.filter((name) => typeof proto[name] !== "function")).toEqual([]);
 });
+
+it("names the missing store when SelfGraph is built with no argument", () => {
+  const construct = () => new (SelfGraph as unknown as new () => SelfGraph)();
+  expect(construct).toThrow(ValidationError);
+  expect(construct).toThrow(/^SelfGraph needs a store; use SelfGraph\.fromEnv\(\) to open the project's local graph$/);
+  try {
+    construct();
+  } catch (error) {
+    expect(error).toMatchObject({ code: "invalid_argument", field: "store" });
+  }
+});
+
+it.each([
+  ["CypherStore", () => new (CypherStore as unknown as new () => unknown)(), "uri", "undefined"],
+  ["Neo4jStore", () => new (Neo4jStore as unknown as new () => unknown)(), "uri", "undefined"],
+  ["HydraDBStore", () => new (HydraDBStore as unknown as new () => unknown)(), "uri", "undefined"],
+  ["HydraDBStore", () => new (HydraDBStore as unknown as new (uri: unknown) => unknown)(7687), "uri", "number"],
+  ["PgHydraDBStore", () => new (PgHydraDBStore as unknown as new () => unknown)(), "uri", "undefined"],
+  [
+    "PgHydraDBStore",
+    () => new (PgHydraDBStore as unknown as new (uri: string) => unknown)("postgresql://localhost/db"),
+    "graph",
+    "undefined",
+  ],
+])("names the missing argument when %s is built without it", (owner, construct, field, got) => {
+  expect(construct).toThrow(`${owner} needs a ${field} string, got ${got}`);
+  try {
+    construct();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ValidationError);
+    expect(error).toMatchObject({ code: "invalid_argument", field });
+  }
+});

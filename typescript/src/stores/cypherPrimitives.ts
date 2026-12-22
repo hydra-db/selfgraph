@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { STORE_CLOSED_MESSAGE, StoreError, ValidationError } from "../errors.js";
 import { type CypherLimits, checkRunLimits } from "../internal/cypherGuard.js";
 import { comparePy, pyFloatRepr, pyRepr, pyStrip } from "../internal/py.js";
-import { L_EDGE_KEY, L_ENTITY, LABELS } from "../labels.js";
+import { L_EDGE_KEY, L_ENTITY, L_ENTITY_KEY, L_EVIDENCE, LABELS } from "../labels.js";
 import type { CypherResult, CypherRow, JsonValue } from "../models.js";
 import { batches } from "../ops.js";
 import {
@@ -90,6 +90,13 @@ export async function within<T>(
 }
 const WRITE_BATCH = 500;
 const INTERNAL_PROPERTIES: ReadonlySet<string> = new Set(["_lock", "_keys"]);
+export const LOOKUP_INDEXES: ReadonlyArray<readonly [string, string]> = [
+  [L_EVIDENCE, "target_id"],
+  [L_ENTITY_KEY, "key"],
+  [L_ENTITY_KEY, "eid"],
+];
+const UNKEYED = "*";
+const ENTITY_KEY_SEP = "\n";
 
 /**
  * The properties of a returned node or relationship, without SelfGraph's internal ones such as _lock.
@@ -402,6 +409,7 @@ export function autoCommit<B extends AbstractConstructor<object>>(Base: B): B & 
 export abstract class AutoCommitStore extends autoCommit(CypherRunner) {}
 
 const EDGE_KEYS_DONE = { id: "backfilled", ns: "" };
+const ENTITY_KEYS_DONE = { id: "backfilled", ns: "" };
 
 export abstract class CypherPrimitives extends CypherRunner implements GraphPrimitives {
   protected readonly nodePageMaps: boolean = false;
@@ -449,11 +457,9 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
   ): Promise<void> {
     const extra = options.extra_label != null ? `, n:${quoteLabel(options.extra_label)}` : "";
     requireKeys(props);
-    await this._run(`MERGE (n:${label} {id:$id, ns:$ns}) SET n += $props${extra}`, {
-      id,
-      ns,
-      props: withKeys(label, props),
-    });
+    const written = withKeys(label, props);
+    await this._run(`MERGE (n:${label} {id:$id, ns:$ns}) SET n += $props${extra}`, { id, ns, props: written });
+    if (label === L_ENTITY) await this.writeEntityKeys(ns, new Map([[id, written._keys as string[] | null]]));
   }
 
   /**
@@ -472,13 +478,36 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
   ): Promise<void> {
     const extra = options.extra_label != null ? `, n:${quoteLabel(options.extra_label)}` : "";
     for (const [, props] of rows) requireKeys(props);
-    for (const [, batch] of writeBatches(
-      rows.map(([id, props]) => [null, { id, props: withKeys(label, props) }] as const),
-    )) {
+    const written = rows.map(([id, props]) => [id, withKeys(label, props)] as const);
+    for (const [, batch] of writeBatches(written.map(([id, props]) => [null, { id, props }] as const))) {
       await this._run(`UNWIND $rows AS row MERGE (n:${label} {id: row.id, ns: $ns}) SET n += row.props${extra}`, {
         rows: batch,
         ns,
       });
+    }
+    if (label === L_ENTITY) {
+      await this.writeEntityKeys(ns, new Map(written.map(([id, props]) => [id, props._keys as string[] | null])));
+    }
+  }
+
+  /**
+   * Replace the EntityKey nodes of some entities, one per match key, or one unkeyed node when keys are not known.
+   *
+   * @param ns (string): namespace.
+   * @param keys (ReadonlyMap<string, string[] | null>): each entity id's match keys, or null when they are not known.
+   */
+  private async writeEntityKeys(ns: string, keys: ReadonlyMap<string, string[] | null>): Promise<void> {
+    const rows = [...keys].map(([id, known]) => [null, { id, keys: known ?? [UNKEYED] }] as const);
+    for (const [, batch] of writeBatches(rows)) {
+      await this._run(
+        `UNWIND $rows AS row MATCH (k:${L_ENTITY_KEY} {ns: $ns, eid: row.id}) WHERE NOT k.key IN row.keys DELETE k`,
+        { rows: batch, ns },
+      );
+      await this._run(
+        "UNWIND $rows AS row UNWIND row.keys AS key " +
+          `MERGE (k:${L_ENTITY_KEY} {id: row.id + $sep + key, ns: $ns}) ON CREATE SET k.key = key, k.eid = row.id`,
+        { rows: batch, ns, sep: ENTITY_KEY_SEP },
+      );
     }
   }
 
@@ -535,7 +564,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
   }
 
   /**
-   * Read the entities sharing a match key with some keys, and any entity stored without _keys.
+   * Read the entities sharing a match key with some keys, and any entity stored without known keys, by EntityKey.
    *
    * @param ns (string): the namespace.
    * @param keys (Iterable<string>): the match keys, as lookupKeys derives them.
@@ -544,8 +573,9 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
   async entitiesMatching(ns: string, keys: Iterable<string>): Promise<Props[]> {
     const project = this.nodePageMaps ? " RETURN properties(n) AS n" : " RETURN n";
     const res = await this._run(
-      `MATCH (n:${L_ENTITY}) WHERE n.ns = $ns AND (n._keys IS NULL OR any(k IN n._keys WHERE k IN $keys))${project}`,
-      { ns, keys: [...new Set(keys)].sort(comparePy) },
+      `MATCH (k:${L_ENTITY_KEY}) WHERE k.ns = $ns AND k.key IN $keys WITH DISTINCT k.eid AS eid ` +
+        `MATCH (n:${L_ENTITY} {id: eid, ns: $ns})${project}`,
+      { ns, keys: [...new Set([...keys, UNKEYED])].sort(comparePy) },
     );
     return res.rows.map((r) => (this.nodePageMaps ? graphProperties(r.n as Props) : (r.n as Props)));
   }
@@ -563,6 +593,22 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
       { ns, labels: [...LABELS] },
     );
     return res.rows.map((row) => [String(row.fl), String(row.tl), row.active === true, Number(row.n)]);
+  }
+
+  /**
+   * Read the distinct entity types and current relation types of a namespace, in the database.
+   *
+   * @param ns (string): namespace.
+   * @return ([string[], string[]]): the entity types, and the current relation types between entities.
+   */
+  async catalog(ns: string): Promise<[string[], string[]]> {
+    const entities = await this._run(`MATCH (n:${L_ENTITY} {ns: $ns}) RETURN DISTINCT n.type AS t`, { ns });
+    const relations = await this._run(
+      `MATCH (a:${L_ENTITY} {ns: $ns})-[r]->(b:${L_ENTITY} {ns: $ns}) WHERE r.is_current = true RETURN DISTINCT type(r) AS t`,
+      { ns },
+    );
+    const values = (rows: Array<{ t?: unknown }>) => rows.flatMap((r) => (typeof r.t === "string" ? [r.t] : []));
+    return [values(entities.rows), values(relations.rows)];
   }
 
   async countNodesByNs(label: string): Promise<Map<string, number>> {
@@ -583,6 +629,19 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
       );
     }
     await this._run(`MERGE (k:${L_EDGE_KEY} {id:$id, ns:$ns})`, EDGE_KEYS_DONE);
+  }
+
+  /** Write the EntityKey nodes of entities stored before entity keys once, then a marker so later opens skip it. */
+  protected async backfillEntityKeys(): Promise<void> {
+    const done = await this._run(`MATCH (k:${L_ENTITY_KEY} {id:$id, ns:$ns}) RETURN k.id AS id`, ENTITY_KEYS_DONE);
+    if (done.rows.length) return;
+    await this._run(
+      `MATCH (n:${L_ENTITY}) WHERE n.id IS NOT NULL AND n.ns IS NOT NULL ` +
+        "UNWIND coalesce(n._keys, [$unkeyed]) AS key " +
+        `MERGE (k:${L_ENTITY_KEY} {id: n.id + $sep + key, ns: n.ns}) ON CREATE SET k.key = key, k.eid = n.id`,
+      { unkeyed: UNKEYED, sep: ENTITY_KEY_SEP },
+    );
+    await this._run(`MERGE (k:${L_ENTITY_KEY} {id:$id, ns:$ns})`, ENTITY_KEYS_DONE);
   }
 
   /**
@@ -613,7 +672,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
   }
 
   /**
-   * Detach-delete the matching nodes, then the EdgeKey nodes of the edges they touched.
+   * Detach-delete the matching nodes, then the EdgeKey nodes of the edges they touched and any EntityKey nodes.
    *
    * @param ns (string): namespace.
    * @param label (string): node label.
@@ -633,6 +692,10 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
       `MATCH (n:${label})-[r]-() WHERE ${where} AND r.id IS NOT NULL RETURN DISTINCT r.id AS id`,
       params,
     );
+    const entities =
+      label === L_ENTITY
+        ? (await this._run(`MATCH (n:${label}) WHERE ${where} RETURN n.id AS id`, params)).rows.map((r) => r.id)
+        : [];
     const res = await this._run(
       `MATCH (n:${label}) WHERE ${where} DETACH DELETE n${counted ? " RETURN count(n) AS n" : ""}`,
       params,
@@ -641,6 +704,9 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
       ns,
       edges.rows.map((r) => r.id),
     );
+    for (const ids of batches(entities, WRITE_BATCH)) {
+      await this._run(`MATCH (k:${L_ENTITY_KEY}) WHERE k.ns = $ns AND k.eid IN $ids DELETE k`, { ns, ids });
+    }
     return counted ? toCount(res.rows) : 0;
   }
 

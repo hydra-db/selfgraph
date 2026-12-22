@@ -366,7 +366,7 @@ describe("MCP run_cypher write guard matches Python", () => {
   });
 });
 
-describe("retrieval ranking matches Python (NFC + casefold tokens, specificity, PageRank)", () => {
+describe("retrieval ranking matches Python (NFKC + casefold tokens, specificity, PageRank)", () => {
   const revive = (o: Record<string, unknown>) => ({
     ...o,
     created_at: new Date(o.created_at as string),

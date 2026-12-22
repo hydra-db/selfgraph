@@ -176,6 +176,51 @@ function suite(spec: StoreSpec): void {
     await expect(g.neighbors("thing:d")).rejects.toThrow(NotFoundError);
   });
 
+  it("rejects endpoints created after the requested cutoff", async () => {
+    const g = open();
+    const alice = await g.entities.create("Alice", "Person");
+    const bob = await g.entities.create("Bob", "Person");
+    const carol = await g.entities.create("Carol", "Person");
+    await g.relations.create(bob.id, "KNOWS", carol.id, { event_time: "1999-06-01T00:00:00Z" });
+    await g.relations.create(alice.id, "KNOWS", bob.id);
+    const before = "2000-01-01T00:00:00Z";
+    expect(await g.entities.get(alice.id, { known_at: before })).toBeNull();
+    expect(await g.entities.get(bob.id, { as_of: before })).not.toBeNull();
+    for (const opts of [{ known_at: before }, { as_of: before }]) {
+      await expect(g.neighbors(alice.id, opts)).rejects.toThrow(NotFoundError);
+      await expect(g.neighbors(alice.id, opts)).rejects.toThrow(`Entity '${alice.id}' does not exist`);
+      await expect(g.findPath(alice.id, alice.id, opts)).rejects.toThrow(NotFoundError);
+      await expect(g.findPath(alice.id, alice.id, opts)).rejects.toThrow(`Entity '${alice.id}' does not exist`);
+    }
+    const window = { known_at: before, valid_from: "1990-01-01", valid_to: "2100-01-01" };
+    await expect(g.neighbors(alice.id, window)).rejects.toThrow(`Entity '${alice.id}' does not exist`);
+    await expect(g.findPath(alice.id, bob.id, { as_of: before })).rejects.toThrow(NotFoundError);
+    await expect(g.findPath(alice.id, bob.id, { as_of: before })).rejects.toThrow(
+      `Entity '${alice.id}' does not exist`,
+    );
+    await expect(g.findPath(bob.id, alice.id, { as_of: before })).rejects.toThrow(NotFoundError);
+    await expect(g.findPath(bob.id, alice.id, { as_of: before })).rejects.toThrow(
+      `Entity '${alice.id}' does not exist`,
+    );
+    const near = await g.neighbors(bob.id, { as_of: before });
+    expect(near.start.id).toBe(bob.id);
+    expect(near.neighbors.map((n) => n.entity.id)).toEqual([carol.id]);
+    const sameAtCutoff = await g.findPath(bob.id, bob.id, { as_of: before });
+    expect(sameAtCutoff.found).toBe(true);
+    expect(sameAtCutoff.steps).toEqual([]);
+    const histPath = await g.findPath(bob.id, carol.id, { as_of: before });
+    expect(histPath.found).toBe(true);
+    expect(histPath.steps.map((s) => s.entity.id)).toEqual([carol.id]);
+    expect((await g.neighbors(alice.id)).start.id).toBe(alice.id);
+    const zeroHop = await g.findPath(alice.id, alice.id);
+    expect(zeroHop.found).toBe(true);
+    expect(zeroHop.start.id).toBe(alice.id);
+    expect(zeroHop.end.id).toBe(alice.id);
+    const currentPath = await g.findPath(alice.id, bob.id);
+    expect(currentPath.found).toBe(true);
+    expect(currentPath.steps.map((s) => s.entity.id)).toEqual([bob.id]);
+  });
+
   it("validates its arguments", async () => {
     const g = await graph();
     for (const [call, message] of [

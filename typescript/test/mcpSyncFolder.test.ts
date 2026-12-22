@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -240,6 +240,45 @@ it("reads the default global excludes file and skips a folder under an ignored d
     vi.unstubAllEnvs();
   }
 });
+
+it("stays strict when one exclude file cannot be read", () => {
+  const [home, repo] = outerRepo("outer-strict");
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/global-ignore\n");
+  writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
+  writeFileSync(join(repo, ".git", "info", "exclude"), `${"#".repeat(70_000)}\n`);
+  try {
+    const scan = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
+    expect(scan.found.size).toBe(0);
+    expect(scan.unreadable).toEqual([["", ".git/info/exclude above it is a link, over 64 KiB, or cannot be read"]]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+  "reports a .git link into an unreadable folder instead of throwing",
+  () => {
+    const [home, repo] = outerRepo("outer-shut-git");
+    writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/global-ignore\n");
+    writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
+    mkdirSync(join(dir, "outer-shut-git", "shut"));
+    renameSync(join(repo, ".git"), join(dir, "outer-shut-git", "shut", "git"));
+    symlinkSync(join(dir, "outer-shut-git", "shut", "git"), join(repo, ".git"));
+    chmodSync(join(dir, "outer-shut-git", "shut"), 0);
+    let scan: ReturnType<typeof scanFolder>;
+    try {
+      scan = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
+    } finally {
+      chmodSync(join(dir, "outer-shut-git", "shut"), 0o755);
+      vi.unstubAllEnvs();
+    }
+    expect(scan.found.size).toBe(0);
+    const unread = ["the .git file", "the .git/commondir file", "the .git/config file", ".git/info/exclude"];
+    expect(scan.unreadable).toEqual(
+      unread.map((name) => ["", `${name} above it is a link, over 64 KiB, or cannot be read`]),
+    );
+  },
+);
 
 it("treats a dangling global excludes link as absent", () => {
   const [home, repo] = outerRepo("outer-dangling");

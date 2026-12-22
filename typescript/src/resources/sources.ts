@@ -1,7 +1,8 @@
+import { countMethods } from "../internal/telemetry.js";
 import { now } from "../internal/time.js";
-import type { DateTimeInput, Page, SourceInfo, SourceRetireResult } from "../models.js";
+import type { DateTimeInput, Page, SourceEraseResult, SourceInfo, SourceRetireResult } from "../models.js";
 import * as ops from "../ops.js";
-import { checkOptions, keysOf, parseTime, requireStr } from "../validate.js";
+import { checkOptions, keysOf, parseTime, requireBool, requireStr } from "../validate.js";
 import { Resource } from "./common.js";
 import { requireNotFuture } from "./maintenance.js";
 
@@ -14,8 +15,13 @@ export interface SourceRetireOptions {
   at?: DateTimeInput | null;
 }
 
+export interface SourceEraseOptions {
+  dry_run?: boolean;
+}
+
 const LIST_KEYS = keysOf<SourceListOptions>({ cursor: true, limit: true });
 const RETIRE_KEYS = keysOf<SourceRetireOptions>({ at: true });
+const ERASE_KEYS = keysOf<SourceEraseOptions>({ dry_run: true });
 
 export class Sources extends Resource {
   /**
@@ -60,4 +66,26 @@ export class Sources extends Resource {
     const warnings = notes.map((w) => ({ ...w, source_id: sourceId }));
     return { source_id: sourceId, source_diff: { kept: [], added: [], retired }, warnings };
   }
+
+  /**
+   * Erase a source for good: its versions, passages, and evidence, and the facts no other source backs.
+   *
+   * @param sourceId (string): the source id.
+   * @param options (SourceEraseOptions): dry_run, to only count what would go and write nothing.
+   * @return (SourceEraseResult): the delete counts, the erased fact ids, and the versions, passages, and evidence records removed, or that would be with dry_run.
+   */
+  async erase(sourceId: string, options: SourceEraseOptions = {}): Promise<SourceEraseResult> {
+    checkOptions("sources.erase", options, ERASE_KEYS);
+    requireStr("source_id", sourceId);
+    const dryRun = options.dry_run === undefined ? false : options.dry_run;
+    requireBool("dry_run", dryRun);
+    const caps = this.graph.caps();
+    const found = dryRun
+      ? await this.graph.read((store, ns) => ops.eraseSource(store, ns, sourceId, caps, true))
+      : await this.graph.write((tx, ns) => ops.eraseSource(tx, ns, sourceId, caps));
+    const { erased, source_versions, passages, evidence, ...deleted } = found;
+    return { ...deleted, source_id: sourceId, dry_run: dryRun, erased, source_versions, passages, evidence };
+  }
 }
+
+countMethods(Sources, "sources");

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import random
@@ -39,6 +40,19 @@ def test_sqlite_store_writes_a_file_with_synchronous_normal_in_wal_mode(tmp_path
     assert store._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert store._conn.execute("PRAGMA synchronous").fetchone()[0] == 1
     run(g.close())
+
+
+def test_sqlite_erase_leaves_no_erased_text_in_the_closed_files(tmp_path):
+    path = tmp_path / "graph.sqlite"
+    secret = "PATIENT-HIV-POSITIVE-7731"
+    g = SelfGraph(store=SQLiteStore(str(path)), namespace="sq")
+    run(g.initialize())
+    run(g.insert.text(f"Medical note: {secret}. Keep private. " * 200, source_id="note-1"))
+    for i in range(50):
+        run(g.insert.text(f"Public doc {i} about Paris. " * 40, source_id=f"p{i}"))
+    run(g.sources.erase("note-1"))
+    run(g.close())
+    assert not [f.name for f in tmp_path.iterdir() if secret.encode() in f.read_bytes()]
 
 
 def test_sqlite_store_rolls_back_a_failed_transaction_and_refuses_cypher():
@@ -680,6 +694,26 @@ def test_sqlite_store_reads_the_edges_of_one_entity_through_the_endpoint_indexes
     run(g.close())
 
 
+def test_catalog_skips_malformed_and_non_string_types(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+    g = SelfGraph(store=SQLiteStore(path), namespace="sq")
+    run(g.initialize())
+    run(g.entities.create("Ada", "Person"))
+    run(g.entities.create("Bo", "Person"))
+    run(g.entities.create("Cy", "Drink"))
+    raw = sqlite3.connect(path)
+    numeric = json.loads(raw.execute("SELECT doc FROM nodes WHERE id = 'person:ada'").fetchone()[0])
+    numeric["type"] = 123
+    raw.execute("UPDATE nodes SET doc = ? WHERE id = 'person:ada'", (json.dumps(numeric),))
+    raw.execute("DROP INDEX IF EXISTS nodes_source_id")
+    raw.execute("DROP INDEX IF EXISTS nodes_target_id")
+    raw.execute("UPDATE nodes SET doc = '{' WHERE id = 'person:bo'")
+    raw.commit()
+    raw.close()
+    assert run(g.store.catalog("sq")) == (["Drink"], [])
+    run(g.close())
+
+
 def test_sqlite_label_scans_read_the_label_index():
     store = SQLiteStore(":memory:")
     g = SelfGraph(store=store, namespace="sq", llm=extracting_llm([("Company", "Acme"), ("Person", "Ann")]))
@@ -701,4 +735,83 @@ def test_sqlite_label_scans_read_the_label_index():
     for sql, params in scans:
         plan = " ".join(row[3] for row in store._conn.execute(f"EXPLAIN QUERY PLAN {sql}", params))
         assert "INDEX nodes_label" in plan, (sql, plan)
+    run(g.close())
+
+
+def test_sqlite_search_and_retrieve_read_each_new_evidence_record_of_a_named_entity_once(tmp_path):
+    g = SelfGraph(store=SQLiteStore(str(tmp_path / "hub.sqlite")), namespace="hub")
+    real, seen = g.store.match_nodes, []
+
+    async def counted(ns, label, *args, **kwargs):
+        found = await real(ns, label, *args, **kwargs)
+        if label == "Evidence":
+            seen.extend(row["id"] for row in found)
+        return found
+
+    g.store.match_nodes = counted
+    reads, written = {}, 0
+    for mentions in (270, 400):
+        while written < mentions:
+            person = f"person:p{written}"
+            facts = {
+                "entities": [{"type": "Person", "name": f"P{written}"}, {"type": "Company", "name": "Acme"}],
+                "relations": [{"from_entity": person, "type": "WORKS_AT", "to_entity": "company:acme"}],
+            }
+            run(g.insert.facts(facts, source_id=f"s{written}"))
+            written += 1
+        for name, call in (("search", lambda: g.search("Acme", kinds=["entity"])), ("retrieve", g.retrieve)):
+            seen.clear()
+            run(call("Who works at Acme?") if name == "retrieve" else call())
+            reads[name, mentions] = (len(seen), len(set(seen)))
+    assert reads["search", 400] == reads["search", 270]
+    grown = [b - a for a, b in zip(reads["retrieve", 270], reads["retrieve", 400], strict=True)]
+    assert grown[0] == grown[1] > 0
+    run(g.close())
+
+
+def test_sqlite_retrieve_reads_each_chunk_behind_a_named_entity_once(tmp_path):
+    g = SelfGraph(store=SQLiteStore(str(tmp_path / "chunks.sqlite")), namespace="chunks")
+    for i in range(40):
+        run(g.insert.text(f"Person {i} Lee works at Acme. Person {i} Lee likes topic {i}.", source_id=f"note-{i}"))
+    real, seen = g.store.match_nodes, []
+
+    async def counted(ns, label, *args, **kwargs):
+        found = await real(ns, label, *args, **kwargs)
+        if label == "Chunk":
+            seen.extend(row["id"] for row in found)
+        return found
+
+    g.store.match_nodes = counted
+    result = run(g.retrieve("Who works at Acme?"))
+    assert "works at Acme" in result.context
+    assert len(seen) == len(set(seen)) >= 40
+    run(g.close())
+
+
+def test_sqlite_retired_check_reads_each_evidence_record_once_and_stops_at_a_live_record(tmp_path):
+    from selfgraph import _ops
+
+    g = SelfGraph(store=SQLiteStore(str(tmp_path / "mixed.sqlite")), namespace="mixed")
+    for i in range(300):
+        run(g.insert.facts({"entities": [{"type": "Thing", "name": "Old"}]}, source_id=f"old{i}"))
+        run(g.sources.retire(f"old{i}"))
+        run(g.insert.facts({"entities": [{"type": "Thing", "name": "Hub"}]}, source_id=f"hub{i}"))
+    run(
+        g.insert.facts(
+            {"entities": [{"type": "Thing", "name": "Live"}, {"type": "Thing", "name": "Kept"}]}, source_id="new"
+        )
+    )
+    real, seen = g.store.match_nodes, []
+
+    async def counted(ns, label, *args, **kwargs):
+        found = await real(ns, label, *args, **kwargs)
+        if label == "Evidence":
+            seen.extend(row["id"] for row in found)
+        return found
+
+    g.store.match_nodes = counted
+    ids = ["thing:old", "thing:hub", "thing:live", "thing:kept"]
+    assert run(_ops.retired_entities(g.store, g.namespace, ids)) == {"thing:old"}
+    assert len(seen) == len(set(seen))
+    assert 302 <= len(seen) < 302 + 300
     run(g.close())

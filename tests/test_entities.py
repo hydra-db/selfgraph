@@ -18,7 +18,8 @@ from helpers import (
 
 from selfgraph import ConflictError, NotFoundError, StoreError, SyncSelfGraph, ValidationError, _ops, entity_id
 from selfgraph._serde import L_MERGE
-from selfgraph.resources._common import encode_cursor
+from selfgraph.resources._common import DEFAULT_PAGE_LIMIT, encode_cursor
+from selfgraph.stores.hydradb import _MAX_WRITE_BYTES
 
 
 def test_create_get_update_delete():
@@ -280,6 +281,54 @@ def test_a_filtered_list_pages_by_keyset_not_offset(monkeypatch):
     assert skips == []
 
 
+def _page_ids(graph, type):
+    seen, cursor = [], None
+    while True:
+        page = run(graph.entities.list(type=type, cursor=cursor, limit=1))
+        seen += [e.id for e in page.items]
+        if page.next_cursor is None:
+            return seen
+        cursor = page.next_cursor
+
+
+def test_a_type_filter_reads_only_the_entities_near_its_type(monkeypatch):
+    g = fresh_graph("entseek")
+    spelled = (
+        ("Org", "A"),
+        ("Org Team", "B"),
+        ("Org", "C"),
+        ("Straße", "Ann"),
+        ("STRASSE", "Bob"),
+        ("Strasse X", "Cy"),
+    )
+    facts = {
+        "entities": [{"type": "Company", "name": f"C {i}"} for i in range(1200)]
+        + [{"type": t, "name": n} for t, n in spelled],
+        "relations": [{"from_entity": "company:c-0", "type": "OWNS", "to_entity": "company:zz-ghost"}],
+    }
+    run(g.insert.facts(facts, placeholders=True))
+    read, calls = [], []
+    real = g.store.match_nodes
+
+    async def counting(ns, label, **kwargs):
+        rows = await real(ns, label, **kwargs)
+        read.extend(rows)
+        calls.append(label)
+        return rows
+
+    monkeypatch.setattr(g.store, "match_nodes", counting)
+    first = run(anext(aiter(g.entities.iterate(type="org"))))
+    assert first.id == "org:a"
+    assert len(read) <= DEFAULT_PAGE_LIMIT + 1
+    calls.clear()
+    page = run(g.entities.list(type="company", placeholder=True, limit=2))
+    assert [e.id for e in page.items] == ["company:zz-ghost"]
+    assert len(calls) <= 20
+    assert _page_ids(g, "strasse") == ["strasse:bob", "straße:ann"]
+    s = new_graph(namespace=g.namespace, schema={"entities": [{"name": "Org", "aliases": ["Org Team"]}]})
+    assert _page_ids(s, "org") == ["org-team:b", "org:a", "org:c"]
+
+
 def test_an_explicit_id_must_carry_the_entity_type():
     g = fresh_graph("ent")
     message = "id 'company:x' does not match type 'Person' (expected prefix 'person:')"
@@ -416,7 +465,7 @@ def test_a_cursor_reused_with_other_filters_is_rejected():
 
 
 def test_names_that_differ_only_in_vowel_signs_stay_separate():
-    g = new_graph()
+    g = fresh_graph("vowel-signs")
     ram, reema = entity_id("Person", "राम"), entity_id("Person", "रीमा")
     assert ram != reema
     result = run(
@@ -462,12 +511,13 @@ def test_entity_and_relation_documents_over_32_kb_round_trip():
 @pytest.mark.skipif(not HYDRADB, reason="the Bolt message limit is HydraDB's")
 def test_an_insert_larger_than_one_hydradb_message_writes_every_entity():
     g = fresh_graph("split")
-    blob = "x" * 700_000
+    size = _MAX_WRITE_BYTES // 2 + 100_000
+    blob = "x" * size
     facts = {"entities": [{"type": "Doc", "name": f"Doc {i}", "properties": {"blob": blob}} for i in range(2)]}
     run(g.insert.facts(facts))
     assert [(e.name, len(e.properties["blob"])) for e in run(g.entities.list()).items] == [
-        ("Doc 0", 700_000),
-        ("Doc 1", 700_000),
+        ("Doc 0", size),
+        ("Doc 1", size),
     ]
 
 

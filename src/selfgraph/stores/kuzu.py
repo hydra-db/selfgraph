@@ -927,12 +927,20 @@ class KuzuStore(AutoCommitStore):
         """Read the entities sharing a match key with some keys, through the key table instead of a scan.
 
         A key row whose entity is gone or no longer has that key, after an alias or external id was removed, is
-        deleted on the way, so the index never grows stale.
+        deleted on the way, so the index never grows stale. A read-only store deletes nothing, and scans when its
+        database has no key table.
 
         @param ns (str): namespace.
         @param keys (Iterable[str]): the match keys, as resolution.lookup_keys derives them.
         @return (list[dict]): the matching entities' properties.
         """
+        if self._read_only and "K" not in {r["name"] for r in (await self._run("CALL show_tables() RETURN name")).rows}:
+            res = await self._run(
+                "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label "
+                "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+                {"ns": ns, "label": L_ENTITY},
+            )
+            return docs(res.rows)
         hits: list[tuple[str, str, str]] = []
         for batch in _batches(sorted(set(keys)), _SEEK_BATCH):
             res = await self._run(
@@ -950,8 +958,9 @@ class KuzuStore(AutoCommitStore):
             found.update((props["id"], props) for props in docs(res.rows))
         held = {eid: entity_keys(props) for eid, props in found.items()}
         stale = [pk for pk, key, eid in hits if eid not in found or key not in held[eid]]
-        for batch in _batches(stale, _SEEK_BATCH):
-            await self._run("MATCH (k:K) WHERE k.pk IN $pks DELETE k", {"pks": batch})
+        if not self._read_only:
+            for batch in _batches(stale, _SEEK_BATCH):
+                await self._run("MATCH (k:K) WHERE k.pk IN $pks DELETE k", {"pks": batch})
         return list(found.values())
 
     def _discard(self) -> None:
@@ -1207,6 +1216,31 @@ class KuzuStore(AutoCommitStore):
             {"ns": ns},
         )
         return {(r["fl"], r["tl"], r["active"] is True): r["n"] for r in res.rows}
+
+    async def catalog(self, ns: str) -> tuple[list[str], list[str]]:
+        """Read the distinct entity types and current relation types of a namespace, in the database.
+
+        @param ns (str): namespace.
+        @return (tuple[list[str], list[str]]): the entity types, and the current relation types between entities.
+        """
+        entities = await self._run(
+            "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label AND json_valid(n.doc) "
+            "RETURN DISTINCT json_extract(n.doc, 'type') AS t",
+            {"ns": ns, "label": L_ENTITY},
+        )
+        relations = await self._run(
+            "MATCH (a:N)-[r:R]->(b:N) WHERE a.ns = $ns AND b.ns = $ns AND a.label = $label AND b.label = $label "
+            "AND r.is_current = true RETURN DISTINCT r.etype AS t",
+            {"ns": ns, "label": L_ENTITY},
+        )
+        types: list[str] = []
+        for row in entities.rows:
+            value = row["t"]
+            if isinstance(value, str) and value.startswith('"'):
+                value = json.loads(value)
+                if isinstance(value, str) and value:
+                    types.append(value)
+        return types, [r["t"] for r in relations.rows if r["t"] is not None]
 
     async def count_nodes_by_ns(self, label: str) -> dict[str, int]:
         """Count the nodes of a label in each namespace.

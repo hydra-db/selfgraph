@@ -1,4 +1,5 @@
 import json
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -86,7 +87,7 @@ def test_check_answerable_splits_unspaced_questions_at_names_and_question_words(
     assert [(r.verdict, [(t.term, t.status) for t in r.terms]) for r in reports] == [
         ("partial", [("张伟", "entity"), ("工作", "missing")]),
         ("partial", [("田中太郎", "entity"), ("働", "missing")]),
-        ("partial", [("สมชาย", "entity"), ("ทำงาน", "missing")]),
+        ("partial", [("สมชาย", "entity"), (unicodedata.normalize("NFKC", "ทำงาน"), "missing")]),
     ]
 
 

@@ -12,6 +12,7 @@ from helpers import (
 )
 
 from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError, preference_id
+from selfgraph.stores.hydradb import _MAX_WRITE_BYTES
 
 
 def seed(g):
@@ -173,7 +174,7 @@ def test_an_update_over_the_hydradb_message_limit_keeps_the_current_version():
     seed(g)
     pref = run(g.preferences.create("person:soham", "employer", "company:hydradb"))
     with pytest.raises(StoreError, match="Bolt message"):
-        run(g.preferences.update(pref.id, properties={"blob": "x" * 1_100_000}))
+        run(g.preferences.update(pref.id, properties={"blob": "x" * (_MAX_WRITE_BYTES + 1)}))
     current = run(g.preferences.get(pref.id))
     assert (current.revision, current.properties) == (1, {})
 
@@ -293,6 +294,151 @@ def test_a_new_value_for_a_preference_key_warns_and_keeps_both_current():
     other = run(g.preferences.create("person:soham", "ide", "company:hydradb"))
     avoided = run(g.preferences.create("person:soham", "database", "company:hydradb", stance="disinterest"))
     assert other.warnings == [] and [w.code for w in avoided.warnings] == ["preference_superseded"]
+
+
+def test_a_replaced_source_that_changes_a_preference_value_warns_only_of_values_still_current():
+    g = new_graph()
+    create_entities(g, "Person:Soham", "Company:HydraDB", "Company:Neo4j", "Company:Kuzu")
+    old = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    new = {**old, "value_entity": "company:hydradb"}
+    run(g.insert.text("note one", source_id="note:soham", facts={"preferences": [old]}))
+    changed = run(g.insert.text("note two", source_id="note:soham", facts={"preferences": [new]}, replace_source=True))
+    assert [w.code for w in changed.warnings] == ["fact_retired_by_source"]
+    assert [p.value_entity for p in run(g.preferences.list("person:soham")).items] == ["company:hydradb"]
+    kept = run(g.preferences.create("person:soham", "database", "company:kuzu"))
+    newer = {**old, "value_entity": "company:neo4j"}
+    again = run(
+        g.insert.text("note three", source_id="note:soham", facts={"preferences": [newer]}, replace_source=True)
+    )
+    assert sorted(w.code for w in again.warnings) == ["fact_retired_by_source", "preference_value_changed"]
+    [warning] = [w for w in again.warnings if w.code == "preference_value_changed"]
+    assert kept.id in warning.message and changed.preferences[0].id not in warning.message
+
+
+def test_retrieve_marks_the_current_values_of_a_changed_preference_as_a_conflict_newest_first():
+    g = new_graph()
+    seed(g)
+    new = run(g.preferences.create("person:soham", "database", "company:hydradb", event_time="2026-12-01"))
+    old = run(g.preferences.create("person:soham", "database", "company:neo4j", event_time="2026-11-01"))
+    run(g.preferences.create("person:soham", "editor", "company:neo4j"))
+    result = run(g.retrieve("Soham"))
+    marked = [(r.id, r.text) for r in result.context_records if "conflict" in r.labels]
+    assert marked == [
+        (new.id, "Soham prefers HydraDB (database, since 2026-12-01)"),
+        (old.id, "Soham prefers Neo4j (database, since 2026-11-01)"),
+    ]
+    assert "GRAPH [conflict] [unsourced] | Soham prefers HydraDB (database, since 2026-12-01)" in result.context
+    assert [c.model_dump() for c in result.conflicts] == [
+        {"endpoint": "person:soham", "side": "from", "type": "PREFERS:database", "relations": sorted([new.id, old.id])}
+    ]
+    past = run(g.retrieve("Soham", as_of="2026-11-15"))
+    assert past.conflicts == [] and "Soham prefers Neo4j (database)" in past.context
+    run(g.preferences.create("person:soham", "ide", "company:hydradb", event_time="1960-01-01"))
+    run(g.preferences.create("person:soham", "ide", "company:neo4j", event_time="1965-01-01"))
+    marked = [r.text for r in run(g.retrieve("Soham")).context_records if r.kind == "preference"][:4]
+    assert [t.split(" (")[1][:3] for t in marked] == ["dat", "dat", "ide", "ide"]
+    assert "since 1965-01-01" in marked[2] and "since 1960-01-01" in marked[3]
+
+
+def test_retrieve_seeds_from_decision_text_and_preference_keys_written_as_facts():
+    g = new_graph()
+    create_entities(g, "Tool:Postgres", "Tool:MySQL", "Person:Ana", "Tool:bun")
+    decision = {
+        "title": "Use Postgres for billing",
+        "rationale": "The billing team already runs it.",
+        "outcome_entity": "tool:postgres",
+        "alternative_entities": ["tool:mysql"],
+    }
+    pref = {"subject_entity": "person:ana", "key": "package_manager", "value_entity": "tool:bun"}
+    run(g.insert.facts({"decisions": [decision], "preferences": [pref]}))
+    billing = run(g.retrieve("what did we decide for billing"))
+    assert billing.reason is None and "Decision: Use Postgres for billing" in billing.context
+    manager = run(g.retrieve("what package manager"))
+    assert manager.reason is None and "Ana prefers bun (package_manager)" in manager.context
+    report = run(g.check_answerable("what did we decide for billing"))
+    assert "billing" not in report.missing and report.verdict != "not_answerable"
+
+
+def test_check_answerable_matches_decision_terms_only_for_visible_decisions():
+    g = new_graph()
+    question = "What did we decide about billing?"
+    run(g.decisions.create("Use Postgres for billing", event_time="2099-01-01"))
+    assert run(g.check_answerable(question)).missing == ["decide", "billing"]
+    assert run(g.check_answerable(question, as_of="2099-01-01")).verdict == "answerable"
+
+    current = run(g.decisions.create("Pick a database", rationale="Postgres runs billing reliably"))
+    for text in (question, "What is the billing decision?", "What was decided about billing?"):
+        report = run(g.check_answerable(text))
+        assert (report.verdict, report.missing) == ("answerable", [])
+        assert [t.matches for t in report.terms if t.status == "type"] == [["Decision"]]
+    terms = ["DECIDED", "decisions", "indecision", "shipping decision"]
+    assert run(g.check_answerable("x", terms=terms)).missing == ["indecision", "shipping decision"]
+    assert run(g.check_answerable("What did we decide about shipping?")).missing == ["shipping"]
+    run(g.decisions.delete(current.id))
+    assert run(g.check_answerable(question)).missing == ["decide", "billing"]
+
+
+def test_record_seeds_collect_unlinked_decisions_and_skip_records_not_yet_in_effect():
+    g = new_graph()
+    create_entities(g, "Person:Ana", "Tool:bun")
+    run(g.insert.facts({"decisions": [{"title": "Deploy on Fridays"}]}))
+    assert "Decision: Deploy on Fridays" in run(g.retrieve("deploy fridays")).context
+    later = {"subject_entity": "person:ana", "key": "package_manager", "value_entity": "tool:bun"}
+    run(g.insert.facts({"preferences": [{**later, "event_time": "2099-01-01"}]}))
+    run(g.insert.facts({"decisions": [{"title": "Move billing", "event_time": "2099-01-01"}]}))
+    assert run(g.retrieve("what package manager")).reason == "no_seeds_matched"
+    assert "billing" in run(g.check_answerable("what about billing")).missing
+
+
+def test_record_seeds_and_check_answerable_read_a_decision_summary():
+    g = new_graph()
+    run(g.insert.facts({"decisions": [{"title": "Pick a DB", "summary": "Postgres runs billing"}]}))
+    assert "Decision: Pick a DB; summary Postgres runs billing" in run(g.retrieve("billing")).context
+    assert run(g.check_answerable("billing")).verdict == "answerable"
+
+
+def test_record_seeds_skip_a_stem_most_decisions_hold_and_stop_at_k():
+    g = new_graph()
+    create_entities(g, "Tool:Postgres")
+    common = [{"title": f"Topic {i}", "rationale": "We decided this in the weekly sync."} for i in range(40)]
+    billing = {"title": "Use Postgres for billing", "outcome_entity": "tool:postgres"}
+    run(g.insert.facts({"decisions": [*common, billing]}))
+    result = run(g.retrieve("what did we decide about Postgres"))
+    assert [r.text for r in result.context_records if r.kind == "decision"] == [
+        "Decision: Use Postgres for billing; outcome Postgres"
+    ]
+    sync = run(g.retrieve("weekly sync", k=3))
+    assert len([r for r in sync.context_records if r.kind == "decision"]) == 3
+
+
+def test_a_newer_value_from_insert_facts_sorts_above_an_older_value_from_a_note():
+    g = new_graph()
+    seed(g)
+    noted = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    run(g.insert.text("note", source_id="note:soham", facts={"preferences": [noted]}, event_time="2026-11-01"))
+    fact = {**noted, "value_entity": "company:hydradb", "event_time": "2026-12-01"}
+    run(g.insert.facts({"preferences": [fact]}))
+    lines = [(r.text, r.labels) for r in run(g.retrieve("Soham")).context_records if r.kind == "preference"]
+    assert lines == [
+        ("Soham prefers HydraDB (database, since 2026-12-01)", ["conflict", "unsourced"]),
+        ("Soham prefers Neo4j (database, since 2026-11-01)", ["conflict"]),
+    ]
+
+
+def test_a_value_that_replaced_another_is_no_conflict_over_a_range():
+    g = new_graph()
+    create_entities(g, "Person:Soham", "Company:HydraDB", "Company:Neo4j")
+    old = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    run(g.insert.text("v1", source_id="note:s", facts={"preferences": [old]}, event_time="2026-01-01"))
+    new = {**old, "value_entity": "company:hydradb", "id": "preference:soham db choice"}
+    changed = run(
+        g.insert.text(
+            "v2", source_id="note:s", facts={"preferences": [new]}, event_time="2026-02-01", replace_source=True
+        )
+    )
+    assert [w.code for w in changed.warnings] == ["fact_retired_by_source"]
+    ranged = run(g.retrieve("Soham", valid_from="2026-01-01", valid_to="2026-03-01"))
+    assert "Soham prefers Neo4j (database)" in ranged.context and ranged.conflicts == []
 
 
 def test_an_insert_supersedes_an_opposite_stance_and_warns_once():

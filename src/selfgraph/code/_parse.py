@@ -12,7 +12,7 @@ from typing import Any
 from ..ids import _has_control
 from ..models import CodeNotice
 from ._languages import DATA, LANGUAGES, tables
-from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Request, Route, SourceFile, Span
+from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Reference, Request, Route, SourceFile, Span
 from ._resolve import clean_type, shape_type
 
 __all__ = ["available", "parse_file"]
@@ -1102,6 +1102,11 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         for node in caps.get("local.scope.comprehension", []):
             span = text.span(node)
             comprehensions.add((span.start, span.end))
+        ref = one("reference")
+        if ref is not None:
+            line, quote = _line(text, ref)
+            model.references.append(Reference(text.node(ref), text.span(ref).start, line, quote))
+            continue
         body = one("route.class")
         if body is not None:
             classes.add((text.span(body).start, text.span(body).end))

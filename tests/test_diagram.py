@@ -1,9 +1,12 @@
 from datetime import datetime, timezone
 
+import pytest
 from helpers import fresh_graph, kuzu_main, run
 
 from selfgraph import Entity, NeighborsResult, PathResult, Relation, neighbors_dot, neighbors_mermaid
-from selfgraph.cli import build_parser, dispatch
+from selfgraph._diagram import graph_html
+from selfgraph.cli import build_parser, dispatch, main
+from selfgraph.errors import ValidationError
 
 T = datetime(2025, 1, 1, tzinfo=timezone.utc)
 FACTS = {
@@ -148,3 +151,158 @@ def test_cli_prints_neighbors_and_path_as_json_mermaid_or_dot(capsys, tmp_path):
         err = capsys.readouterr().err
         assert err.startswith("error[invalid_argument]: --format got 'svg'; choose from json, mermaid, dot")
         assert "field: format" in err
+
+
+def test_cli_exports_bounded_type_and_query_diagrams_and_accepts_empty_graph(capsys):
+    g = graph()
+    whole_mmd = printed(g, ["export", "mermaid"], capsys)
+    assert "Ada (Person)" in whole_mmd and "Bob (Person)" in whole_mmd and "Engine (Machine)" in whole_mmd
+    whole_dot = printed(g, ["export", "dot"], capsys)
+    assert whole_dot.startswith("digraph {") and "Engine (Machine)" in whole_dot
+    typed = printed(g, ["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "2"], capsys)
+    assert "Ada (Person)" in typed and "Bob (Person)" in typed and "Engine (Machine)" not in typed
+    only_seed = printed(g, ["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "1"], capsys)
+    assert "Ada (Person)" in only_seed and "Engine (Machine)" not in only_seed
+    queried = printed(g, ["export", "dot", "-", "--query", "Ada", "--depth", "1"], capsys)
+    assert queried.startswith("digraph {") and "Ada (Person)" in queried
+    over_thousand = printed(g, ["export", "mermaid", "-", "--max-nodes", "1001"], capsys)
+    assert "Ada (Person)" in over_thousand
+    unmatched = printed(g, ["export", "dot", "-", "--type", "UnknownType"], capsys)
+    assert unmatched == "digraph {\n}\n"
+    empty = fresh_graph("diagram-empty")
+    assert printed(empty, ["export", "mermaid"], capsys) == "flowchart LR\n"
+    assert printed(empty, ["export", "dot"], capsys) == "digraph {\n}\n"
+
+
+def test_bad_max_nodes_and_empty_query_name_the_subcommand(capsys):
+    cases = [
+        (["export", "mermaid", "--max-nodes", "0"], "--max-nodes must be >= 1, got 0", "selfgraph export mermaid"),
+        (["view", "--max-nodes", "0"], "--max-nodes must be >= 1, got 0", "selfgraph view"),
+        (["export", "dot", "--query", ""], "query cannot be empty", "selfgraph export dot"),
+        (["view", "--query", ""], "query cannot be empty", "selfgraph view"),
+    ]
+    for argv, message, command in cases:
+        assert main(["--store", "sqlite", "--uri", ":memory:", *argv]) == 2
+        err = capsys.readouterr().err
+        assert err.startswith(f"error[invalid_argument]: {message}\n") and f"command: {command}\n" in err
+
+
+def test_python_diagram_file_error_is_a_validation_error(tmp_path):
+    from selfgraph.cli import _diagram_export, _view_graph
+
+    with pytest.raises(ValidationError, match="cannot write the diagram"):
+        run(_diagram_export(graph(), build_parser().parse_args(["export", "mermaid", str(tmp_path)])))
+    with pytest.raises(ValidationError, match="cannot write the graph view"):
+        run(_view_graph(graph(), build_parser().parse_args(["view", "--out", str(tmp_path)])))
+
+
+def test_html_view_embeds_evidence_and_escapes_script_end_tags(tmp_path):
+    g = fresh_graph("diagram-view")
+    rich = {
+        "entities": [{"type": "Person", "name": "Ada"}, {"type": "Machine", "name": "Engine"}],
+        "relations": [
+            {
+                "id": "relation:built",
+                "from_entity": "person:ada",
+                "type": "BUILT",
+                "to_entity": "machine:engine",
+                "event_time": "2024-06-01T00:00:00Z",
+                "evidence": [{"source_id": "src:1", "quote": "Ada built </script><p>Engine"}],
+            }
+        ],
+        "preferences": [
+            {"subject_entity": "person:ada", "stance": "preference", "key": "tool", "value_entity": "machine:engine"}
+        ],
+        "decisions": [
+            {
+                "title": "Ship Engine",
+                "actor_entity": "person:ada",
+                "outcome_entity": "machine:engine",
+                "status": "reversed",
+            }
+        ],
+    }
+    run(g.insert.facts(rich))
+    out = tmp_path / "view.html"
+    run(dispatch(g, build_parser().parse_args(["view", "--out", str(out)])))
+    html = out.read_text(encoding="utf-8")
+    assert "</script><p>Engine" not in html and "Ada built \\u003c/script>\\u003cp>Engine" in html
+    assert (
+        "src:1" in html
+        and "typeColor" in html
+        and "viewBox" in html
+        and "marksOf" in html
+        and "record_evidence" in html
+    )
+
+
+def test_view_excludes_entities_not_yet_known_at_the_requested_time(tmp_path):
+    import time
+
+    g = fresh_graph("diagram-history")
+    old = run(g.entities.create("Z Past", "Person"))
+    cutoff = old.created_at.isoformat()
+    time.sleep(0.02)
+    run(g.entities.create("A Future", "Person"))
+
+    empty_out = tmp_path / "empty-historical.html"
+    run(dispatch(g, build_parser().parse_args(["view", "--out", str(empty_out), "--known-at", "2000-01-01"])))
+    empty_html = empty_out.read_text(encoding="utf-8")
+    assert "A Future" not in empty_html and "Z Past" not in empty_html and "viewBox" in empty_html
+
+    mid_out = tmp_path / "mid-historical.html"
+    run(
+        dispatch(
+            g, build_parser().parse_args(["view", "--out", str(mid_out), "--known-at", cutoff, "--max-nodes", "1"])
+        )
+    )
+    mid_html = mid_out.read_text(encoding="utf-8")
+    assert "Z Past" in mid_html and "A Future" not in mid_html
+
+    empty_ns = tmp_path / "empty-ns.html"
+    run(dispatch(fresh_graph("diagram-view-empty"), build_parser().parse_args(["view", "--out", str(empty_ns)])))
+    assert "viewBox" in empty_ns.read_text(encoding="utf-8")
+
+
+def test_html_view_escapes_every_less_than_sign_in_the_embedded_json():
+    html = graph_html({"entities": [{"id": "thing:a", "type": "Thing", "name": "see <!--<script> tag"}]})
+    data = html.split("const data=", 1)[1].split(",svg=document", 1)[0]
+    assert "<" not in data and '"name": "see \\u003c!--\\u003cscript> tag"' in data
+
+
+def test_historical_view_drops_evidence_its_context_records_do_not_cite(tmp_path):
+    import time
+
+    g = fresh_graph("diagram-history-evidence")
+    notes = " ".join(f"word{i}" for i in range(300))
+    facts = {"entities": [{"type": "Thing", "name": f"thing {i}", "properties": {"note": notes}} for i in range(30)]}
+    run(g.insert.facts(facts, source_id="src:early"))
+    time.sleep(0.02)
+    cutoff = datetime.now(timezone.utc).isoformat()
+    time.sleep(0.02)
+    run(g.insert.facts(facts, source_id="src:late"))
+    out = tmp_path / "known.html"
+    run(dispatch(g, build_parser().parse_args(["view", "--out", str(out), "--known-at", cutoff])))
+    html = out.read_text(encoding="utf-8")
+    assert "src:early" in html and "src:late" not in html
+
+    g = fresh_graph("diagram-as-of-evidence")
+    run(
+        g.insert.facts(
+            {
+                "entities": [{"type": "Person", "name": "Ada"}, {"type": "Machine", "name": "Engine"}],
+                "relations": [
+                    {
+                        "from_entity": "person:ada",
+                        "type": "BUILT",
+                        "to_entity": "machine:engine",
+                        "event_time": "2024-06-01T00:00:00Z",
+                    }
+                ],
+            },
+            source_id="src:now",
+        )
+    )
+    run(dispatch(g, build_parser().parse_args(["view", "--out", str(out), "--as-of", "2024-07-01"])))
+    html = out.read_text(encoding="utf-8")
+    assert "Ada" in html and "src:now" not in html

@@ -13,7 +13,7 @@ from typing import get_args
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from helpers import DriverError, FakeLLM, error_links, new_graph, run, skip_without_cypher, unique_ns
+from helpers import DriverError, FakeLLM, error_links, new_graph, rows_cypher, run, skip_without_cypher, unique_ns
 
 from selfgraph import (
     Extraction,
@@ -353,6 +353,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         _hydradb_server(hydra, "Neo4j/5.26.0 compatible - SlateDBGraph/0.5.0")
         unsupported = _code(SelfGraph.from_env().initialize)
     g = new_graph(namespace=unique_ns("codes"))
+    two_rows = rows_cypher(g, 2)
     run(g.insert.facts(PEOPLE))
     run(g.entities.create("Augusta", "Person", aliases=["Augusta Ada"]))
     merged = run(
@@ -442,7 +443,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         ),
         "tool_not_served": lambda: _raise(mcp_server._unknown_tool("insert_text", True, "core", True)),
         "cypher_query_limit": lambda: g.run_cypher("RETURN 1 // " + " " * 65_536),
-        "cypher_run_limit": lambda: g.run_cypher("UNWIND [1, 2] AS i RETURN i", max_rows=1),
+        "cypher_run_limit": lambda: g.run_cypher(*two_rows, max_rows=1),
         "scan_too_large": lambda: g.maintenance.duplicate_entities(max_comparisons=1),
         "delete_limit": lambda: g.maintenance.prune(older_than=datetime.now(timezone.utc), max_delete=0, dry_run=False),
         "missing_package": lambda: _without_kuzu(monkeypatch, str(tmp_path / "missing")),

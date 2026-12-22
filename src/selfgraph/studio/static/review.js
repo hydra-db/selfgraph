@@ -240,12 +240,23 @@ function resolve(c) {
     const retired = rest.filter((x) => begins(x) < begins(r));
     const wrong = rest.filter((x) => begins(x) >= begins(r));
     const certified = retired.filter((x) => x.certified_by);
-    const beyond = retired.length ? displaced(r, wrong).filter((x) => !c.rels.includes(x)) : [];
-    const until = `Retired. True until ${day(begins(r))}`;
+    const settledBy = new Map(
+      S.meta.contradiction === "supersede" ? certified.flatMap((x) => displaced(x, [...wrong, r]).map((y) => [y, x])) : [],
+    );
+    const beyond = [...new Set([...(retired.length ? displaced(r, wrong) : []), ...settledBy.keys()])].filter(
+      (x) => !c.rels.includes(x),
+    );
+    const limit = S.schema?.relations?.find((x) => x.type === c.type)?.[c.side]?.max_count || 1;
+    const until = (x) => {
+      const newer = [...retired, r].filter((y) => begins(y) > begins(x)).sort((a, b) => begins(a).localeCompare(begins(b)));
+      return `Retired. True until ${day(begins(newer[Math.min(limit, newer.length) - 1]))}`;
+    };
+    const endsAt = (x) => (settledBy.has(x) ? "May be retired, as the newer facts there decide" : `Retired. True until ${day(begins(r))}`);
     const fate = (x) => {
       if (x === r) return ["keep", "check", "Stays, certified by " + S.meta.person];
-      if (certified.includes(x)) return ["retire", "clock", `${until}. Certification by ${x.certified_by} is removed`];
-      if (retired.includes(x)) return ["retire", "clock", until];
+      if (certified.includes(x))
+        return ["retire", "clock", `${settledBy.size ? "Retired" : until(x)}. Certification by ${x.certified_by} is removed`];
+      if (retired.includes(x)) return ["retire", "clock", until(x)];
       return ["drop", "close", "Deleted. Not older than the one you keep"];
     };
     for (const [x, card] of cards) {
@@ -254,10 +265,10 @@ function resolve(c) {
       card.querySelector(".fate").replaceChildren(icon(glyph, 15), text);
     }
     also.replaceChildren(
-      ...(beyond.length ? [sub("The schema also limits the other end, so this retires:")] : []),
+      ...(beyond.length ? [sub("The schema also limits the other end, so this can retire:")] : []),
       ...beyond.map((x) => div("fate", icon("clock", 15), plain(x))),
     );
-    showFates(new Map([...c.rels.map((x) => [x.id, fate(x)[0]]), ...beyond.map((x) => [x.id, "retire"])]));
+    showFates(new Map([...c.rels.map((x) => [x.id, fate(x)[0]]), ...beyond.filter((x) => !settledBy.has(x)).map((x) => [x.id, "retire"])]));
     const held = S.live;
     const commit = () =>
       confirmChange(
@@ -267,7 +278,9 @@ function resolve(c) {
             const [kind, glyph, text] = fate(x);
             return div("delta " + kind, icon(glyph), div("", h("strong", {}, val(c, x)), sub(text)));
           }),
-          ...beyond.map((x) => div("delta retire", icon("clock"), div("", h("strong", {}, plain(x)), sub(until)))),
+          ...beyond.map((x) =>
+            div(`delta ${settledBy.has(x) ? "maybe" : "retire"}`, icon("clock"), div("", h("strong", {}, plain(x)), sub(endsAt(x)))),
+          ),
           wrong.length > 0 &&
             p("Deleting also removes its evidence and any decision that uses it as a step. This cannot be undone."),
         ],

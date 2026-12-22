@@ -357,7 +357,7 @@ function suite(spec: StoreSpec): void {
       git(root, ["commit", "-qam", `Note ${n}`]);
     }
     await index(g, `${V2}# 3\n`);
-    expect([few, await counted()]).toEqual([4, 4]);
+    expect([few, await counted()]).toEqual([6, 6]);
   });
 
   it("names paths as code.index does with several roots", async () => {

@@ -13,7 +13,7 @@ from neo4j.graph import Node, Path, Relationship
 
 from .._cypher_guard import check_run_limits
 from .._ops import _batches
-from .._serde import L_EDGE_KEY, L_ENTITY, LABELS, decode_entity
+from .._serde import L_EDGE_KEY, L_ENTITY, L_ENTITY_KEY, L_EVIDENCE, LABELS, decode_entity
 from ..errors import (
     STORE_CLOSED_MESSAGE,
     StoreError,
@@ -70,6 +70,9 @@ _SYNTAX_MARKERS = ("syntax", "parsing error", "parse error")
 _BOLT_SCHEMES = ("bolt", "bolt+s", "bolt+ssc", "neo4j", "neo4j+s", "neo4j+ssc")
 _DETAIL_CHARS = 120
 INTERNAL_PROPERTIES = frozenset({"_lock", "_keys"})
+LOOKUP_INDEXES = ((L_EVIDENCE, "target_id"), (L_ENTITY_KEY, "key"), (L_ENTITY_KEY, "eid"))
+_UNKEYED = "*"
+_ENTITY_KEY_SEP = "\n"
 
 
 class _DecodeErrorLogFilter(logging.Filter):
@@ -595,6 +598,7 @@ async def records_to_result(result) -> CypherResult:
 
 
 _EDGE_KEYS_DONE = {"id": "backfilled", "ns": ""}
+_ENTITY_KEYS_DONE = {"id": "backfilled", "ns": ""}
 
 
 class CypherPrimitives(CypherRunner):
@@ -668,10 +672,13 @@ class CypherPrimitives(CypherRunner):
         """
         extra = f", n:{quote_label(extra_label)}" if extra_label is not None else ""
         require_keys(props)
+        written = _with_keys(label, props)
         await self._run(
             f"MERGE (n:{label} {{id:$id, ns:$ns}}) SET n += $props{extra}",
-            {"id": id, "ns": ns, "props": _with_keys(label, props)},
+            {"id": id, "ns": ns, "props": written},
         )
+        if label == L_ENTITY:
+            await self._write_entity_keys(ns, {id: written["_keys"]})
 
     async def upsert_nodes(
         self, ns: str, label: str, rows: list[tuple[str, dict]], *, extra_label: str | None = None
@@ -687,10 +694,34 @@ class CypherPrimitives(CypherRunner):
         extra = f", n:{quote_label(extra_label)}" if extra_label is not None else ""
         for _, props in rows:
             require_keys(props)
-        for _, batch in write_batches((None, {"id": id, "props": _with_keys(label, props)}) for id, props in rows):
+        written = [(id, _with_keys(label, props)) for id, props in rows]
+        for _, batch in write_batches((None, {"id": id, "props": props}) for id, props in written):
             await self._run(
                 f"UNWIND $rows AS row MERGE (n:{label} {{id: row.id, ns: $ns}}) SET n += row.props{extra}",
                 {"rows": batch, "ns": ns},
+            )
+        if label == L_ENTITY:
+            await self._write_entity_keys(ns, {id: props["_keys"] for id, props in written})
+
+    async def _write_entity_keys(self, ns: str, keys: dict[str, list[str] | None]) -> None:
+        """Replace the EntityKey nodes of some entities, one per match key, or one unkeyed node when keys are not known.
+
+        @param ns (str): namespace.
+        @param keys (dict[str, list[str] | None]): each entity id's match keys, or None when they are not known.
+        @return (None): nothing.
+        """
+        rows = ({"id": id, "keys": known or [_UNKEYED]} for id, known in keys.items())
+        for _, batch in write_batches((None, row) for row in rows):
+            await self._run(
+                f"UNWIND $rows AS row MATCH (k:{L_ENTITY_KEY} {{ns: $ns, eid: row.id}}) "
+                "WHERE NOT k.key IN row.keys DELETE k",
+                {"rows": batch, "ns": ns},
+            )
+            await self._run(
+                "UNWIND $rows AS row UNWIND row.keys AS key "
+                f"MERGE (k:{L_ENTITY_KEY} {{id: row.id + $sep + key, ns: $ns}}) "
+                "ON CREATE SET k.key = key, k.eid = row.id",
+                {"rows": batch, "ns": ns, "sep": _ENTITY_KEY_SEP},
             )
 
     async def create_edges(
@@ -781,7 +812,7 @@ class CypherPrimitives(CypherRunner):
         return [r["n"] for r in res.rows]
 
     async def entities_matching(self, ns: str, keys: Iterable[str]) -> list[dict]:
-        """Read the entities sharing a match key with some keys, and any entity stored without _keys.
+        """Read the entities sharing a match key with some keys, and any entity stored without known keys, by EntityKey.
 
         @param ns (str): namespace.
         @param keys (Iterable[str]): the match keys, as resolution.lookup_keys derives them.
@@ -789,9 +820,9 @@ class CypherPrimitives(CypherRunner):
         """
         project = " RETURN properties(n) AS n" if self._node_page_maps else " RETURN n"
         res = await self._run(
-            f"MATCH (n:{L_ENTITY}) WHERE n.ns = $ns AND (n._keys IS NULL OR any(k IN n._keys WHERE k IN $keys))"
-            f"{project}",
-            {"ns": ns, "keys": sorted(set(keys))},
+            f"MATCH (k:{L_ENTITY_KEY}) WHERE k.ns = $ns AND k.key IN $keys WITH DISTINCT k.eid AS eid "
+            f"MATCH (n:{L_ENTITY} {{id: eid, ns: $ns}}){project}",
+            {"ns": ns, "keys": sorted({*keys, _UNKEYED})},
         )
         if self._node_page_maps:
             return [graph_properties(r["n"].items(), lambda value: value) for r in res.rows]
@@ -830,6 +861,23 @@ class CypherPrimitives(CypherRunner):
         res = await self._run(f"MATCH (n:{label}) WHERE n.ns IS NOT NULL RETURN n.ns AS ns, count(n) AS n")
         return counts_by_ns(res.rows)
 
+    async def catalog(self, ns: str) -> tuple[list[str], list[str]]:
+        """Read the distinct entity types and current relation types of a namespace, in the database.
+
+        @param ns (str): namespace.
+        @return (tuple[list[str], list[str]]): the entity types, and the current relation types between entities.
+        """
+        entities = await self._run(f"MATCH (n:{L_ENTITY} {{ns: $ns}}) RETURN DISTINCT n.type AS t", {"ns": ns})
+        relations = await self._run(
+            f"MATCH (a:{L_ENTITY} {{ns: $ns}})-[r]->(b:{L_ENTITY} {{ns: $ns}}) "
+            "WHERE r.is_current = true RETURN DISTINCT type(r) AS t",
+            {"ns": ns},
+        )
+        return (
+            [r["t"] for r in entities.rows if r["t"] is not None],
+            [r["t"] for r in relations.rows if r["t"] is not None],
+        )
+
     async def count_edges_by_ns(self, from_label: str, to_label: str, *, current_only: bool = False) -> dict[str, int]:
         """Count the edges between two node labels in each namespace.
 
@@ -859,6 +907,21 @@ class CypherPrimitives(CypherRunner):
                 {"label": label},
             )
         await self._run(f"MERGE (k:{L_EDGE_KEY} {{id:$id, ns:$ns}})", _EDGE_KEYS_DONE)
+
+    async def _backfill_entity_keys(self) -> None:
+        """Write the EntityKey nodes of entities stored before entity keys once, then a marker so later opens skip it.
+
+        @return (None): nothing.
+        """
+        if (await self._run(f"MATCH (k:{L_ENTITY_KEY} {{id:$id, ns:$ns}}) RETURN k.id AS id", _ENTITY_KEYS_DONE)).rows:
+            return
+        await self._run(
+            f"MATCH (n:{L_ENTITY}) WHERE n.id IS NOT NULL AND n.ns IS NOT NULL "
+            "UNWIND coalesce(n._keys, [$unkeyed]) AS key "
+            f"MERGE (k:{L_ENTITY_KEY} {{id: n.id + $sep + key, ns: n.ns}}) ON CREATE SET k.key = key, k.eid = n.id",
+            {"unkeyed": _UNKEYED, "sep": _ENTITY_KEY_SEP},
+        )
+        await self._run(f"MERGE (k:{L_ENTITY_KEY} {{id:$id, ns:$ns}})", _ENTITY_KEYS_DONE)
 
     async def _drop_edge_keys(self, ns: str, ids: list[str]) -> None:
         """Delete the EdgeKey nodes of deleted edges, keeping each one whose source still has an edge with its id.
@@ -890,7 +953,7 @@ class CypherPrimitives(CypherRunner):
             )
 
     async def _detach_delete(self, ns: str, label: str, where: str, params: dict[str, Any], *, counted: bool) -> int:
-        """Detach-delete the matching nodes, then the EdgeKey nodes of the edges they touched.
+        """Detach-delete the matching nodes, then the EdgeKey nodes of the edges they touched and any EntityKey nodes.
 
         @param ns (str): namespace.
         @param label (str): node label.
@@ -902,10 +965,19 @@ class CypherPrimitives(CypherRunner):
         edges = await self._run(
             f"MATCH (n:{label})-[r]-() WHERE {where} AND r.id IS NOT NULL RETURN DISTINCT r.id AS id", params
         )
+        entities = []
+        if label == L_ENTITY:
+            entities = [
+                r["id"] for r in (await self._run(f"MATCH (n:{label}) WHERE {where} RETURN n.id AS id", params)).rows
+            ]
         res = await self._run(
             f"MATCH (n:{label}) WHERE {where} DETACH DELETE n" + (" RETURN count(n) AS n" if counted else ""), params
         )
         await self._drop_edge_keys(ns, [r["id"] for r in edges.rows])
+        for ids in _batches(entities, _WRITE_BATCH):
+            await self._run(
+                f"MATCH (k:{L_ENTITY_KEY}) WHERE k.ns = $ns AND k.eid IN $ids DELETE k", {"ns": ns, "ids": ids}
+            )
         return count_of(res.rows) if counted else 0
 
     async def delete_node(self, ns: str, label: str, id: str) -> None:

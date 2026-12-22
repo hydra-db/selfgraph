@@ -35,7 +35,8 @@ context records by relevance to the query before the budget cuts them; it is `of
 tiers) and source passages (BM25 over chunk text) for a query with no walk and no context: `result.hits` lists
 `{kind, id, score, matched, entity | passage}`, best first, then by id, and `rerank` rescores them. Matching
 splits camelCase words, so `charge card` finds `chargeCard` and `charge_card`. Use it to get ids; use
-`retrieve` for context to answer from. CLI: `selfgraph search QUERY [--type T] [--kind entity|passage]`; MCP:
+`retrieve` for context to answer from. Decisions, preferences, and relations are not search hits, so a search with
+no hits does not mean the graph holds nothing on the topic: `retrieve` returns them. CLI: `selfgraph search QUERY [--type T] [--kind entity|passage]`; MCP:
 `search`.
 
 

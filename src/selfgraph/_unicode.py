@@ -145,3 +145,39 @@ def casefold(text: str) -> str:
     @return (str): the casefolded text.
     """
     return text.translate(_FOLD)
+
+
+def _unfoldings() -> dict[str, list[str]]:
+    """Map each case folding to the lowercase characters that fold to it, other than itself.
+
+    @return (dict[str, list[str]]): the folding to its characters.
+    """
+    found: dict[str, list[str]] = {}
+    for cp, folded in _FOLD.items():
+        char = chr(cp)
+        if lower(char) == char:
+            found.setdefault(folded, []).append(char)
+    return found
+
+
+_UNFOLD = _unfoldings()
+_UNFOLD_WIDTH = max(map(len, _UNFOLD))
+
+
+def unfold(text: str, limit: int) -> set[str] | None:
+    """Every lowercase spelling whose case folding is text, such as straße and strasse for strasse.
+
+    @param text (str): casefolded text.
+    @param limit (int): the most spellings to return.
+    @return (set[str] | None): the spellings, or None when there are more than limit.
+    """
+    ways: list[set[str]] = [{""}] + [set() for _ in text]
+    for i, char in enumerate(text):
+        steps = [(1, char)] if lower(char) == char and casefold(char) == char else []
+        for width in range(1, min(_UNFOLD_WIDTH, len(text) - i) + 1):
+            steps += [(width, c) for c in _UNFOLD.get(text[i : i + width], ())]
+        for width, c in steps:
+            ways[i + width].update(way + c for way in ways[i])
+            if len(ways[i + width]) > limit:
+                return None
+    return ways[-1]

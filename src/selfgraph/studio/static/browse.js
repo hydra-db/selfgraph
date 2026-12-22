@@ -179,6 +179,8 @@ function entity(id) {
   const e = S.ents[id];
   if (!e) return V.append(title("Entity not found"), A("Browse entities", "#/browse"));
   const rs = affected(id).sort(priority);
+  if (S.asOf && !rs.length && !heldAt(e, S.asOf))
+    return V.append(title("Not known yet"), p("This entity was saved after the day you are reading."), A("Browse entities", "#/browse"));
   const past = S.rels
     .filter((r) => !r.is_current && !S.asOf && [r.to_entity, r.from_entity].includes(id))
     .sort(newestFirst);
@@ -232,7 +234,16 @@ function entity(id) {
     );
 }
 
+/** The current uncertified facts only this source backs, which saving a note under its id retires unless the note states them again. */
+function replaced(sourceId) {
+  const versions = new Set(S.versions.filter((v) => v.source_id === sourceId).map((v) => v.id));
+  return S.current.filter(
+    (r) => !r.certified_at && ev(r.id).length && ev(r.id).every((e) => versions.has(e.source_version)),
+  );
+}
+
 function addNote() {
+  if (!writable()) return;
   const text = h("textarea", {
     rows: 7,
     placeholder: "Dev Raman moved to the Platform team on 7 April.",
@@ -243,7 +254,24 @@ function addNote() {
     "aria-label": "Source id",
   });
   const save = async () => {
+    if (!writable()) return void (problem.textContent = "Go back to today to save a note.");
+    if (button.disabled) return;
     if (!text.value.trim() || !source.value.trim()) return text.focus();
+    button.disabled = true;
+    if (await changedSince(S.loadedAt)) await load().catch(() => {});
+    button.disabled = false;
+    const backed = replaced(source.value.trim());
+    if (backed.length && armed !== source.value.trim()) {
+      armed = source.value.trim();
+      idLine.hidden = true;
+      idField.hidden = false;
+      warning.replaceChildren(
+        p("Saving under ", code(armed), " replaces that source. These facts are retired unless the note states them again:"),
+        ...backed.map((r) => div("row", div("triple", ...triple(r)))),
+      );
+      button.replaceChildren("Replace and save");
+      return;
+    }
     button.disabled = true;
     button.textContent = "Saving…";
     try {
@@ -263,7 +291,9 @@ function addNote() {
       problem.textContent = e.message;
     }
   };
+  let armed = "";
   const button = B("Save note", save, "primary");
+  const warning = div("replaces");
   const problem = sub("");
   problem.setAttribute("role", "alert");
   // The source id is a detail most notes never need: shown as one line, opened only to reuse an id.
@@ -278,6 +308,11 @@ function addNote() {
       source.select();
     }, "text"),
   );
+  source.addEventListener("input", () => {
+    armed = "";
+    warning.replaceChildren();
+    button.replaceChildren("Save note", h("kbd", {}, "⌘↵"));
+  });
   text.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
   });
@@ -287,6 +322,7 @@ function addNote() {
     text,
     idLine,
     idField,
+    warning,
     problem,
     div("actions", button),
   );

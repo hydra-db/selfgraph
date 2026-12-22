@@ -52,6 +52,8 @@ You need Python 3.10 or newer. Each project gets its own graph in a local HydraD
 
 It runs on HydraDB, Neo4j, Memgraph, FalkorDB, SQLite, or Kuzu, and needs no vector store.
 
+To see what the agent saves, run [`selfgraph studio`](https://github.com/hydra-db/selfgraph/blob/main/docs/studio.md) in the project folder. It opens the graph in a local web app.
+
 See the [agent guide](https://github.com/hydra-db/selfgraph/blob/main/docs/agents.md) and [every tool](https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md#tools).
 
 ## Use it from code
@@ -207,7 +209,7 @@ await graph.retrieve("which employers")  # seeds Company entities through the sy
 
 ## Backends
 
-HydraDB requires version 0.6.0 or later. See [Run HydraDB locally](docs/quickstart.md#run-hydradb-locally).
+HydraDB requires version 0.6.0 or later. See [Run HydraDB locally](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md#run-hydradb-locally).
 
 ```python
 from selfgraph import CypherStore, FalkorDBStore, HydraDBStore, KuzuStore, Neo4jStore, SQLiteStore
@@ -268,6 +270,10 @@ Then restart the agent. In a virtual environment, use `pip install -U "selfgraph
 ## Documentation
 
 [Agent guide](https://github.com/hydra-db/selfgraph/blob/main/docs/agents.md), [quickstart](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md), [tutorial](https://github.com/hydra-db/selfgraph/blob/main/docs/tutorial/index.md), and [reference](https://github.com/hydra-db/selfgraph/blob/main/docs/reference/index.md).
+
+## Telemetry
+
+SelfGraph sends anonymous usage counts (operation names, timings, error codes) to HydraDB, never graph data, queries or text. Turn it off with `SELFGRAPH_TELEMETRY=false` or `DO_NOT_TRACK=1`. See [usage telemetry](https://github.com/hydra-db/selfgraph/blob/main/docs/telemetry.md) for the exact payload.
 
 ## Contributing
 

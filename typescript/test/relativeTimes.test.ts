@@ -252,7 +252,9 @@ describe("relative times on the CLI and MCP", () => {
       subgraph: { relations: Array<{ id: string }> };
     };
     expect(found.subgraph.relations.map((r) => r.id)).toEqual([rel.id]);
-    expect((await ok("neighbors", { entity_id: "person:ann", known_at: "1d" })).relations).toEqual([]);
+    const hidden = await callTool("neighbors", { entity_id: "person:ann", known_at: "1d" });
+    expect(hidden.isError).toBe(true);
+    expect((hidden.result as { code: string }).code).toBe("not_found");
     const { result, isError } = await callTool("retrieve", { query: "Ann", as_of: "7D" });
     expect(isError).toBe(true);
     expect((result as { error: string }).error).toBe(

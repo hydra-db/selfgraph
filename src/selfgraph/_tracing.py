@@ -4,6 +4,7 @@ import functools
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, TypeVar
 
+from ._telemetry import count_llm, counted
 from .errors import SelfGraphError
 from .models import (
     CodeIndexResult,
@@ -55,6 +56,8 @@ async def traced(
     @param describe (Callable[[T], Attributes] | None): the attributes of its result, counts and tiers only.
     @return (T): the call's result; an error or cancellation sets the span status and its code and is raised unchanged.
     """
+    if name == "selfgraph.llm":
+        call = count_llm(attributes.get("selfgraph.llm.task"), call)
     trace = _api()
     if trace is None:
         return await call
@@ -82,6 +85,7 @@ def traced_method(name: str, describe: Callable[[Any], Attributes]) -> Callable[
     """
 
     def wrap(fn: Any) -> Any:
+        @counted(name.removeprefix("selfgraph."))
         @functools.wraps(fn)
         async def run(self: Any, *args: Any, **kwargs: Any) -> Any:
             namespace = getattr(self, "_c", self).namespace

@@ -185,7 +185,7 @@ function openLink({ from, to, facts }) {
     return why && jump(why.to);
   }
   const row = rs.length === 1 && [...V.querySelectorAll("[data-fact]")].find((e) => e.dataset.fact === rs[0].id);
-  if (!row) return modal(plural(rs.length, "fact"), ...rs.map(fact));
+  if (!row) return modal(plural(rs.length, "fact"), ...rs.map((r) => fact(r)));
   revealRow(row);
   row.querySelector(".verdict-link, .verdict button")?.focus({ preventScroll: true });
   updateGraph({ marked: [from, to] });

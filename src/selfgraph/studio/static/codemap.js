@@ -1,6 +1,5 @@
 const CALLING = new Set(["CALLS", "CONSTRUCTS"]);
 const USING = new Set([...CALLING, "IMPORTS", "EXTENDS", "IMPLEMENTS", "REEXPORTS"]);
-const FOLDERS = 10;
 const FEW = 12;
 const BOX = { w: 204, h: 26, gapX: 56, gapY: 4, chars: 24 };
 const FRAME = { top: 24, pad: 8, gap: 14 };
@@ -9,7 +8,6 @@ const RAIL = 36;
 const COLUMN = 6;
 const WAYS = 3;
 const PARTS = 2;
-let shownFiles = FEW;
 let codeView = null;
 let openColumns = new Set();
 let pinned = [];
@@ -20,33 +18,6 @@ const fileOf = (id) => {
   return path ? "file:" + path : null;
 };
 const baseName = (path) => path.split("/").slice(-2).join("/");
-
-/** The folders of an index, split from the top down while few enough to read, each with the files it stands for. */
-function foldersOf(files) {
-  const under = (path, held) => {
-    const parts = new Map();
-    for (const f of held) {
-      const rest = f.slice(path ? path.length + 1 : 0).split("/");
-      const key = rest.length > 1 ? (path ? path + "/" : "") + rest[0] : path;
-      parts.set(key, [...(parts.get(key) || []), f]);
-    }
-    return [...parts].map(([name, files]) => ({ name, files, whole: name === path }));
-  };
-  let found = [{ name: "", files, whole: false }];
-  for (;;) {
-    const next = [...found].sort((a, b) => b.files.length - a.files.length).find((g) => !g.whole);
-    if (!next) return found;
-    const parts = under(next.name, next.files).sort((a, b) => b.files.length - a.files.length);
-    const rest = found.filter((g) => g !== next);
-    if (rest.length + parts.length <= FOLDERS) found = [...rest, ...parts];
-    else if (rest.length) next.whole = true;
-    else {
-      const small = parts.slice(FOLDERS - 1).flatMap((g) => g.files);
-      found = [...parts.slice(0, FOLDERS - 1), { name: "Other folders", files: small, whole: true }];
-    }
-  }
-}
-
 /** Relations as arrows between nodes, with `end` naming the node each side belongs to and repeats counted once. */
 function arrows(types, end = (id) => id) {
   const found = new Map();
@@ -61,48 +32,6 @@ function arrows(types, end = (id) => id) {
   }
   return [...found.values()];
 }
-
-/** Files whose declarations are mostly one to three letters long, which is bundled code no one reads by name. */
-function minified() {
-  const names = new Map();
-  for (const e of Object.values(S.ents)) {
-    const file = e.properties?.line && fileOf(e.id);
-    if (file) names.set(file, [...(names.get(file) || []), e.name.split(".").at(-1)]);
-  }
-  return new Set(
-    [...names]
-      .filter(([, all]) => all.length > 20 && all.filter((n) => n.length < 4).length * 2 > all.length)
-      .map((x) => x[0]),
-  );
-}
-
-const codeFiles = () =>
-  Object.values(S.ents)
-    .filter((e) => isFile(e) && isCode(e.id))
-    .map((e) => e.name);
-const wholeCodeFiles = (folder) => foldersOf(codeFiles()).find((g) => (g.name || "/") === folder)?.files || [];
-
-/** What one screen of the map holds: the folders of a large index, or the most linked files of a folder or a small one. */
-function wholeCode(folder) {
-  const files = codeFiles();
-  const folders = foldersOf(files);
-  if (!folder && files.length > FLAT && folders.length > 1) {
-    const home = new Map(folders.flatMap((g) => g.files.map((f) => ["file:" + f, "dir:" + g.name])));
-    const end = (id) => home.get(S.ents[id] && isFile(ent(id)) ? id : fileOf(id));
-    const size = new Map(folders.map((g) => ["dir:" + g.name, g.files.length]));
-    return { nodes: [...size.keys()], links: arrows(USING, end), total: size.size, size, end };
-  }
-  const own = new Set((folder ? wholeCodeFiles(folder) : files).map((f) => "file:" + f));
-  const end = (id) => (S.ents[id] && isFile(ent(id)) ? id : fileOf(id));
-  const all = arrows(USING, end).filter((a) => own.has(a.from) && own.has(a.to));
-  const degree = new Map([...own].map((id) => [id, 0]));
-  for (const a of all) for (const id of [a.from, a.to]) degree.set(id, degree.get(id) + 1);
-  const ids = [...own].sort((a, b) => degree.get(b) - degree.get(a) || a.localeCompare(b));
-  const kept = new Set(own.size <= FLAT ? ids : ids.slice(0, shownFiles));
-  const links = all.filter((a) => kept.has(a.from) && kept.has(a.to));
-  return { nodes: [...kept], links, total: own.size, end };
-}
-
 /** An item's own parts: one column beside what it joins outside, or split by call order when nothing outside is linked. */
 function inOrder(own, links, joined) {
   if (joined) return [own, []];
@@ -273,9 +202,7 @@ function fitCode(smooth = false) {
   const { width, height } = canvas.getBoundingClientRect();
   if (!codeView || !width) return;
   const spots = [...codeView.spot.values()];
-  const pad = codeView.blocks
-    ? { x: BLOCK.w / 2 + 14, y: BLOCK.row / 2 + BLOCK.head + 14 }
-    : codeView.whole
+  const pad = codeView.whole
     ? { x: CELL.w / 2 + RAIL, y: CELL.h / 2 + 30 }
     : { x: Math.max(BOX.w / 2 + FRAME.pad + 14, CELL.w / 2 + RAIL), y: BOX.h / 2 + 46 };
   const [xs, ys] = [spots.map((p) => p.x), spots.map((p) => p.y)];
@@ -286,7 +213,7 @@ function fitCode(smooth = false) {
     b: Math.max(...ys) + pad.y,
   };
   const k = Math.min(width / (box.r - box.l), height / (box.b - box.t), 1.25);
-  camera = { k: Math.max(k, codeView.blocks ? 0.72 : codeView.whole ? 0.55 : 0.66) };
+  camera = { k: Math.max(k, codeView.whole ? 0.55 : 0.66) };
   const focus = codeView.spot.get(codeView.focus);
   const place = (low, high, room, at) => {
     const [start, end] = [-low * camera.k, room - high * camera.k];
@@ -326,25 +253,6 @@ function light(lit, near, hot, dim = false) {
     el.classList.toggle("near", near.has(id));
   }
 }
-
-/** One function's callers on the file map: its file outlined, the calling files near, only the arrows those calls back. */
-function lightCallers(id, from) {
-  const end = codeView?.end || ((x) => x);
-  const home = end(id);
-  if (!codeView || !codeView.spot.has(home)) return markCode([]);
-  const near = new Set([home]);
-  for (const f of from.map(end)) if (f && codeView.spot.has(f)) near.add(f);
-  const hot = new Set((codeView.lines || []).filter((l) => l.to === home && near.has(l.from) && l.from !== home));
-  light(new Set([home]), near, hot);
-}
-
-/** Keeps search matches lit on the map, a declaration standing for its file there, and returns how many it shows. */
-function pinCode(ids) {
-  pinned = [...new Set(codeView?.end ? ids.map(codeView.end).filter(Boolean) : ids)];
-  markCode([]);
-  return pinned.filter((id) => codeView?.spot.has(id)).length;
-}
-
 /** A wide invisible stroke over an arrow, so a thin line is easy to point at and opens the lines it stands for. */
 function grip(line) {
   const el = svg("path", { class: "grip", d: line.el.getAttribute("d"), tabindex: -1 });
@@ -378,50 +286,6 @@ ${placeOf(ent(id))}`
   el.onkeydown = (evt) => { if (evt.key === "Enter") jump(to); };
   return el;
 }
-function paintWhole(folder) {
-  if (!folder && blocksFit()) return paintBlocks();
-  const { nodes, links, total, size, end } = wholeCode(folder);
-  const { width } = canvas.getBoundingClientRect();
-  const strong = backbone(links);
-  const most = columnsIn(width);
-  const spot = layers(nodes, links, strong, most);
-  const level = (a) => spot.get(a.from).x === spot.get(a.to).x;
-  const joined = new Set([...strong].filter((a) => !level(a)).flatMap((a) => [a.from, a.to]));
-  for (const a of strong) if (level(a) && joined.has(a.from) && joined.has(a.to)) strong.delete(a);
-  const into = new Map();
-  for (const a of links) into.set(a.to, (into.get(a.to) || 0) + 1);
-  const lines = links.map((a) => {
-    const el = svg("path", {
-      class: "call" + (strong.has(a) ? "" : " quiet") + (spot.get(a.to).x < spot.get(a.from).x ? " back" : ""),
-      d: curve(spot.get(a.from), spot.get(a.to), CELL.w),
-    });
-    return { el, ...a, open: strong.has(a) };
-  });
-  const left = -CELL.w / 2;
-  const sides = docks(links, spot);
-  const dots = nodes.map((id) => {
-    const { x, y } = spot.get(id);
-    const full = id.slice(id.indexOf(":") + 1);
-    const last = full.split("/").at(-1) || "Top folder";
-    const name = last === "__init__.py" || last.startsWith("index.") ? baseName(full) : last;
-    const used = into.get(id) || 0;
-    const note = size ? plural(size.get(id), "file") : used ? `Used by ${used}` : "Not used here";
-    const el = codeNode(
-      id,
-      "box",
-      svg("rect", { x: left, y: -CELL.h / 2, width: CELL.w, height: CELL.h, rx: 4 }),
-      label(left + 12, -3, clip(name, CELL.chars)),
-      label(left + 12, 13, note, "where"),
-      ...ports(CELL.w, sides.get(id)),
-    );
-    el.setAttribute("transform", `translate(${x} ${y})`);
-    return { el, id };
-  });
-  codeView = { whole: true, most, spot, lines, dots, end, folder, rest: size ? 0 : total - nodes.length };
-  const kind = size ? "folder" : "file";
-  showCode(codeView.rest ? `${nodes.length} most linked of ${plural(total, kind)}` : plural(total, kind));
-}
-
 function paintColumns(layout, id) {
   const { spot, heads, more, frames, links } = layout.ways ? stack(layout.ways) : lineUp(layout, id);
   const half = BOX.w / 2;
@@ -503,26 +367,15 @@ function drawCode(count, extra, under) {
   canvas.replaceChildren(arrowHead(), all);
   canvas.classList.remove("lit");
   $("#legend").replaceChildren(h("span", { class: "mapinfo" }, count));
-  const { whole, folder, rest } = codeView;
-  const more = () => {
-    shownFiles += FEW;
-    paintWhole(folder);
-  };
-  $("#code-tools").replaceChildren(
-    ...(rest > 0 ? [B(`Show ${Math.min(FEW, rest)} more`, more)] : []),
-    ...(whole && !folder ? [] : [B("All code", () => jump("#/code"))]),
-    resetButton(() => fitCode(true)),
-  );
+  $("#code-tools").replaceChildren(B("All code", () => jump("#/code")), resetButton(() => fitCode(true)));
   fitCode();
 }
 
-/** Draws the whole index, or one item with what reaches it and what it reaches. */
-function paintCode(id = "", folder = "") {
+/** Draws one item with what reaches it and what it reaches. */
+function paintCode(id) {
   openColumns = new Set();
-  shownFiles = FEW;
   pinned = [];
-  if (id) paintColumns(around(ent(id)), id);
-  else paintWhole(folder);
+  paintColumns(around(ent(id)), id);
 }
 
 let panned = 0;
@@ -564,5 +417,4 @@ new ResizeObserver(() => {
   const { width } = canvas.getBoundingClientRect();
   if (!width || !codeView.whole || codeView.focus || columnsIn(width) === codeView.most) return fitCode();
   if (codeView.memory) updateGraph({ data: { ...graphState.data } });
-  else paintWhole(codeView.folder);
 }).observe(canvas);

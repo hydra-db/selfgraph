@@ -1,0 +1,39 @@
+name: HydraDB node
+description: Start one local HydraDB node for the store tests and wait until it is ready
+inputs:
+  port:
+    description: Host port for Bolt; tests/helpers.py uses 17687 and typescript/test/helpers.ts 17688
+    required: true
+  image:
+    description: The HydraDB image, the version docs/backends.md names
+    default: ghcr.io/hydra-db/hydradb:0.6.0@sha256:dad3ed19f3dd4ceb8d2e304a6e2bcc23259faef107aabbfd04c0d93b9caf5ae7
+  token:
+    description: The development token both test helpers default to
+    default: local-dev-auth-token-32-characters-long
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PORT: ${{ inputs.port }}
+        IMAGE: ${{ inputs.image }}
+        TOKEN: ${{ inputs.token }}
+      run: |
+        dir="$RUNNER_TEMP/hydradb-$PORT"
+        mkdir -p "$dir/data"
+        printf '%s\n' "$TOKEN" > "$dir/auth-token"
+        chmod 600 "$dir/auth-token"
+        sudo chown -R 10001:10001 "$dir"
+        docker run -d --name "hydradb-$PORT" -p "127.0.0.1:$PORT:7687" -p 127.0.0.1::9090 \
+          -v "$dir/data:/data" -v "$dir/auth-token:/run/secrets/auth-token:ro" \
+          -e CLOUD_PROVIDER=local -e LOCAL_PATH=/data -e GRAPH_NAMESPACE=default -e GRAPH_ID=default \
+          -e GRAPH_CELL_ID=cell-0 -e GRAPH_CELLS=cell-0 -e GRAPH_NODE_ID=node-0 \
+          -e GRAPH_ADVERTISED_BOLT_ADDR="127.0.0.1:$PORT" -e GRAPH_BOLT_NODE_ADDRESSES="node-0=127.0.0.1:$PORT" \
+          -e GRAPH_AUTH_TOKEN_FILE=/run/secrets/auth-token -e GRAPH_ALLOW_PLAINTEXT=true "$IMAGE"
+        admin="$(docker port "hydradb-$PORT" 9090/tcp | head -n 1)"
+        for i in $(seq 1 60); do
+          curl -fsS "http://$admin/readyz" >/dev/null 2>&1 && exit 0
+          sleep 1
+        done
+        docker logs --tail 50 "hydradb-$PORT"
+        exit 1

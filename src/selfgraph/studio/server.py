@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import getpass
-import hmac
 import secrets
 import shlex
 import socket
@@ -12,11 +11,12 @@ import webbrowser
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from .. import _ops
 from .._install import _absolute_uri, agent_entries
 from .._serde import L_CHUNK, L_EVIDENCE, L_SOURCE_VERSION, decode_source_version
-from ..errors import ValidationError
+from ..errors import ValidationError, mask_uri
 from ..mcp import server as mcp_server
 from ..runtime import GraphSettings, _switch, check_settings, settings_from_env, to_jsonable
 
@@ -122,14 +122,19 @@ async def _records() -> dict[str, Any]:
 
 
 async def _true_on(time: str) -> dict[str, Any]:
-    """Read the relations that were true at a time in one pass, without the raw call sites of a code index.
+    """Read the relations and preferences true at a time in one pass, without the raw call sites of a code index.
 
     @param time (str): the time, as as_of takes it.
-    @return (dict[str, Any]): the relations.
+    @return (dict[str, Any]): the relations and the preferences.
     """
     graph = await mcp_server._graph_handle()
-    held = await _every_relation(graph, at=await graph._read_at(time, None))
-    return {"relations": [to_jsonable(r) for r in held if r.type != "CALL_SITE"]}
+    at = await graph._read_at(time, None)
+    held = await _every_relation(graph, at=at)
+    preferences = await _ops.preferences_as_of(await graph._reader(), graph.namespace, at)
+    return {
+        "relations": [to_jsonable(r) for r in held if r.type != "CALL_SITE"],
+        "preferences": [to_jsonable(p) for p in preferences],
+    }
 
 
 def _person(project: Path) -> str:
@@ -155,7 +160,7 @@ def _agents(settings: GraphSettings, project: Path) -> dict[str, Any]:
     """
     named = {"store": settings.store, "uri": settings.uri, "database": settings.database}
     given = _absolute_uri({k: v for k, v in named.items() if v}, project)
-    if "@" in given.get("uri", ""):
+    if "uri" in given and mask_uri(given["uri"]) != given["uri"]:
         del given["uri"]
     if settings.namespace != "default":
         given["namespace"] = settings.namespace
@@ -192,35 +197,40 @@ def _foreign_call(headers: Any) -> tuple[int, str] | None:
     return None
 
 
-def build_app(token: str, port: int) -> Any:
+def build_app(token: str) -> Any:
     """Create the Studio web app over the configured MCP tools. Requires selfgraph[mcp].
 
-    @param token (str): the secret the first page load must carry, kept afterwards in a same-site cookie.
-    @param port (int): the port served, which names the cookie.
+    @param token (str): the secret every API call carries as a bearer token, which the page reads from its link.
     @return (Starlette): the app.
     """
     from starlette.applications import Starlette
     from starlette.requests import Request
-    from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
+    from starlette.responses import JSONResponse, Response
     from starlette.routing import Mount, Route
     from starlette.staticfiles import StaticFiles
 
     tools = mcp_server.build_server("selfgraph-studio")
-    cookie, project = f"selfgraph_studio_{port}", Path.cwd()
+    project = Path.cwd()
 
-    def holds_token(value: str | None) -> bool:
-        return hmac.compare_digest((value or "").encode(), token.encode())
+    switching = asyncio.Lock()
+
+    async def stale(request: Request) -> Response | None:
+        shown = request.headers.get("x-selfgraph-namespace")
+        if shown is None:
+            return None
+        current = (await mcp_server._graph_handle()).namespace
+        if unquote(shown) == current:
+            return None
+        return JSONResponse(
+            {"error": f"another Studio tab opened the namespace {current}; reload this page to follow it"}, 409
+        )
 
     async def index(request: Request) -> Response:
-        if holds_token(request.query_params.get("token")):
-            response = RedirectResponse("/", 303)
-            response.set_cookie(cookie, token, httponly=True, samesite="lax")
-            return response
-        if not holds_token(request.cookies.get(cookie)):
-            return PlainTextResponse("Open the link that selfgraph studio printed; it carries the access token.", 401)
         return Response((STATIC / "index.html").read_bytes(), media_type="text/html")
 
     async def meta(request: Request) -> Response:
+        if refused := await stale(request):
+            return refused
         settings = mcp_server._settings or settings_from_env()
         graph = await mcp_server._graph_handle()
         return JSONResponse(
@@ -229,20 +239,33 @@ def build_app(token: str, port: int) -> Any:
                 "store": type(graph.store).__name__,
                 "namespace": settings.namespace,
                 "read_only": bool(_switch(settings.read_only)),
+                "contradiction": "supersede" if graph.tiers["contradiction"] == "llm" else graph.tiers["contradiction"],
                 "person": _person(project),
                 **_agents(settings, project),
             }
         )
 
+    async def generation(request: Request) -> Response:
+        if refused := await stale(request):
+            return refused
+        graph = await mcp_server._graph_handle()
+        return JSONResponse({"generation": await _ops.write_generation(await graph._reader(), graph.namespace)})
+
     async def records(request: Request) -> Response:
         time = (await request.json()).get("as_of") if await request.body() else None
+        if refused := await stale(request):
+            return refused
         return JSONResponse(await (_true_on(time) if time else _records()))
 
     async def tool(request: Request) -> Response:
         body = await request.json()
-        if body["name"] not in _TOOLS:
-            return JSONResponse({"error": f"Studio does not serve the tool {body['name']}"}, 403)
-        result = await tools.call_tool(body["name"], body.get("args") or {})
+        name = body.get("name") if isinstance(body, dict) else None
+        if name not in _TOOLS:
+            return JSONResponse({"error": f"Studio does not serve the tool {name}"}, 403)
+        async with switching:
+            if refused := await stale(request):
+                return refused
+            result = await tools.call_tool(name, body.get("args") or {})
         structured = getattr(result, "structured_content", None)
         if structured is None:
             structured = getattr(result, "structuredContent", None)
@@ -250,6 +273,7 @@ def build_app(token: str, port: int) -> Any:
 
     api = [
         Route("/api/meta", meta, methods=["POST"]),
+        Route("/api/generation", generation, methods=["POST"]),
         Route("/api/records", records, methods=["POST"]),
         Route("/api/tool", tool, methods=["POST"]),
     ]
@@ -259,11 +283,12 @@ def build_app(token: str, port: int) -> Any:
         if scope["type"] != "http":
             return await app(scope, receive, send)
         request = Request(scope)
-        refusal = mcp_server._http_refusal(dict(request.headers), True, None)
-        if refusal is None and scope["path"].startswith("/api/"):
+        api = scope["path"].startswith("/api/")
+        refusal = mcp_server._http_refusal(dict(request.headers), True, token if api else None)
+        if refusal is not None and refusal[0] == 401:
+            refusal = 401, "open the link that selfgraph studio printed"
+        if refusal is None and api:
             refusal = _foreign_call(request.headers)
-            if refusal is None and not holds_token(request.cookies.get(cookie)):
-                refusal = 401, "open the link that selfgraph studio printed"
 
         async def send_with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
@@ -308,13 +333,13 @@ async def _serve(settings: GraphSettings, port: int, open_browser: bool) -> None
     """
     await mcp_server.configure(settings)
     token = secrets.token_urlsafe(24)
-    app = build_app(token, port)
+    app = build_app(token)
     import uvicorn
 
     bound = _listen(port)
     try:
         await mcp_server._graph_handle()
-        link = f"http://{_HOST}:{port}/?token={token}"
+        link = f"http://{_HOST}:{port}/#token={token}"
         print(f"selfgraph studio: {link}", file=sys.stderr, flush=True)
         if open_browser:
             asyncio.get_running_loop().call_later(0.5, webbrowser.open, link)

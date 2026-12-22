@@ -14,6 +14,7 @@ __all__ = ["CHUNKINGS", "Chunk", "Chunking", "chunk_markdown", "chunk_text", "co
 
 Chunking = Literal["tokens", "markdown"]
 CHUNKINGS: tuple[Chunking, ...] = ("tokens", "markdown")
+DEFAULT_CHUNK_SIZE = 512
 
 _log = logging.getLogger("selfgraph")
 
@@ -101,36 +102,57 @@ class Chunk:
     section: str | None = None
 
 
-def _require_count(field: str, value: object, *, minimum: int) -> None:
+def _require_count(field: str, value: object, *, minimum: int, named: bool = False) -> None:
     """Validate a chunking size is an integer no smaller than the minimum.
 
     @param field (str): the parameter name, for the message.
     @param value (object): the value to check.
     @param minimum (int): the smallest accepted value.
+    @param named (bool): name the field on the error, for an option a caller passes by that name.
     @return (None): nothing; raises ValidationError on a non-integer or a value below the minimum.
     """
     _require_int(field, value)
     count = int(value)  # type: ignore[arg-type]
     if count < minimum:
-        raise ValidationError(f"{field} must be at least {minimum}, got {count}")
+        raise ValidationError(f"{field} must be at least {minimum}, got {count}", field=field if named else None)
 
 
-def _sizes(max_tokens: int, overlap_tokens: int | None) -> tuple[int, int]:
+def _sizes(max_tokens: int, overlap_tokens: int | None, names: tuple[str, str] | None = None) -> tuple[int, int]:
     """Validate the chunk size and overlap, defaulting the overlap to min(64, max_tokens // 4).
 
     @param max_tokens (int): the maximum tokens per chunk.
     @param overlap_tokens (int | None): the token overlap, or None for the default.
+    @param names (tuple[str, str] | None): the option names to report and set as the error field, or None for
+        max_tokens and overlap_tokens with no field.
     @return (tuple[int, int]): the size and the overlap.
     """
-    _require_count("max_tokens", max_tokens, minimum=1)
+    size_name, overlap_name = names or ("max_tokens", "overlap_tokens")
+    _require_count(size_name, max_tokens, minimum=1, named=names is not None)
     size = int(max_tokens)
     if overlap_tokens is None:
         overlap_tokens = min(64, size // 4)
-    _require_count("overlap_tokens", overlap_tokens, minimum=0)
+    _require_count(overlap_name, overlap_tokens, minimum=0, named=names is not None)
     overlap = int(overlap_tokens)
     if overlap >= size:
-        raise ValidationError(f"overlap_tokens ({overlap}) must be smaller than max_tokens ({size})")
+        raise ValidationError(
+            f"{overlap_name} ({overlap}) must be smaller than {size_name} ({size})",
+            field=overlap_name if names is not None else None,
+        )
     return size, overlap
+
+
+def chunk_sizes(chunk_size: object = None, chunk_overlap: object = None) -> tuple[int, int] | None:
+    """Validate the chunk_size and chunk_overlap options of a call that stores source text.
+
+    @param chunk_size (object): the maximum tokens per chunk, or None for 512.
+    @param chunk_overlap (object): the token overlap, or None for min(64, chunk_size // 4).
+    @return (tuple[int, int] | None): the size and the overlap, or None when they are the defaults.
+    """
+    if chunk_size is None and chunk_overlap is None:
+        return None
+    size = DEFAULT_CHUNK_SIZE if chunk_size is None else chunk_size
+    sizes = _sizes(size, chunk_overlap, ("chunk_size", "chunk_overlap"))  # type: ignore[arg-type]
+    return None if sizes == _sizes(DEFAULT_CHUNK_SIZE, None) else sizes
 
 
 def require_chunking(chunking: object) -> None:
@@ -143,14 +165,18 @@ def require_chunking(chunking: object) -> None:
         raise ValidationError(f"chunking must be one of {', '.join(CHUNKINGS)}, got {chunking!r}", field="chunking")
 
 
-def chunk_by(text: str, chunking: Chunking) -> list[Chunk]:
-    """Split text with the default sizes of a chunking mode.
+def chunk_by(text: str, chunking: Chunking, sizes: tuple[int, int] | None = None) -> list[Chunk]:
+    """Split text with a chunking mode, at the given sizes or the mode's defaults.
 
     @param text (str): the text to split.
     @param chunking (Chunking): "tokens" for chunk_text, or "markdown" for chunk_markdown.
+    @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
     @return (list[Chunk]): the chunks, in order.
     """
-    return chunk_markdown(text) if chunking == "markdown" else chunk_text(text)
+    split = chunk_markdown if chunking == "markdown" else chunk_text
+    if sizes is None:
+        return split(text)
+    return split(text, max_tokens=sizes[0], overlap_tokens=sizes[1])
 
 
 def chunk_markdown(text: str, *, max_tokens: int = 512, overlap_tokens: int | None = None) -> list[Chunk]:

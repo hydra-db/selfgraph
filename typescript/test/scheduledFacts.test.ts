@@ -116,8 +116,9 @@ function suite(spec: StoreSpec) {
     const listed = async (g: SelfGraph) =>
       (await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.to_entity);
     expect(await listed(g1)).toEqual(["company:acme"]);
-    const count = "MATCH (a)-[r]->(b) WHERE r.ns = $ns RETURN count(*) AS n";
-    const drop = "MATCH (a)-[r]->(b) WHERE r.ns = $ns DELETE r";
+    const rel = spec.name === "hydradb" ? "r:RELATES" : "r";
+    const count = `MATCH (a)-[${rel}]->(b) WHERE r.ns = $ns RETURN count(*) AS n`;
+    const drop = `MATCH (a)-[${rel}]->(b) WHERE r.ns = $ns DELETE r`;
     expect([cypherWrites(count), cypherWrites(drop)]).toEqual([false, true]);
     const token = await ops.writeGeneration(g1.store, ns);
     await g2.runCypher(count, { ns });

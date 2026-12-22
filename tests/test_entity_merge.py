@@ -4,6 +4,7 @@ import pytest
 from helpers import AUTO_COMMIT, cli, cut_store_write, fresh_graph, mcp_session, run
 
 from selfgraph import ConflictError, NotFoundError, ValidationError, preference_id, relation_id
+from selfgraph._serde import L_STEP
 
 ACME, ACME_INC, ADA, GLOBEX = "company:acme", "company:acme-widgets", "person:ada", "company:globex"
 WORKS = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": ACME_INC, "evidence": [{"source_id": "s1", "quote": "q"}]}
@@ -675,3 +676,36 @@ def test_unmerge_leaves_a_retired_preference_stated_again_since_on_the_survivor(
         except ValidationError as exc:
             assert exc.code == "merge_reverted"
         assert (history(g, old), history(g, new)) == (before, whole), f"cut at write {cut}: {writes[cut]}"
+
+
+def _picked(explicit):
+    g = fresh_graph("merge", resolver="exact")
+    for name in ("Acme", "Acme Widgets", "Globex"):
+        run(g.entities.create(name, "Company"))
+    rel = run(g.relations.create(ACME_INC, "PARTNER_OF", GLOBEX))
+    made = run(g.decisions.create("Pick", steps=[rel.id], actor_entity=ACME_INC, **explicit))
+    return g, run(g.entities.merge(ACME, ACME_INC)).merges[0], made.id
+
+
+def _picks(g):
+    decisions = sorted((d.id, [s.relation_id for s in d.steps]) for d in run(g.decisions.list()).items)
+    return decisions, sorted(n["id"] for n in run(g.store.match_nodes(g.namespace, L_STEP)))
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+@pytest.mark.parametrize("explicit", [{"id": "decision:pick"}, {}], ids=["explicit id", "moved id"])
+def test_an_unmerge_cut_off_at_any_write_keeps_the_decision_steps_after_a_retry(monkeypatch, explicit):
+    g, merge, did = _picked(explicit)
+    with cut_store_write(g, monkeypatch) as writes:
+        run(g.entities.unmerge(merge.id))
+    whole = _picks(g)
+    assert whole[0] == [(did, [relation_id(ACME_INC, "PARTNER_OF", GLOBEX)])]
+    for cut in range(len(writes)):
+        g, merge, _ = _picked(explicit)
+        with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
+            run(g.entities.unmerge(merge.id))
+        try:
+            run(g.entities.unmerge(merge.id))
+        except ValidationError as exc:
+            assert exc.code == "merge_reverted"
+        assert _picks(g) == whole, f"cut at write {cut}: {writes[cut]}"

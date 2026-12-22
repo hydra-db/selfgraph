@@ -223,6 +223,7 @@ def git_diff(revisions: str, field: str, cwd: str | None = None) -> str:
     args = [
         "diff",
         "--no-ext-diff",
+        "--ignore-submodules=dirty",
         "--no-textconv",
         "--no-color",
         "--no-renames",

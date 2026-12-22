@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from .._cypher_guard import cypher_timeout_error, timeout_ms
-from .._serde import L_EVIDENCE, LABELS
+from .._serde import LABELS
 from ..errors import (
     SelfGraphError,
     StoreError,
@@ -23,6 +23,7 @@ from ..errors import (
 from ..models import CypherResult, JsonValue, check_options
 from ._cypher import (
     CONNECT_TIMEOUT,
+    LOOKUP_INDEXES,
     READ_TIMEOUT,
     WRITE_COUNTERS,
     AutoCommitStore,
@@ -264,8 +265,8 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
             return None
 
     async def initialize(self) -> None:
-        """Create the FalkorDB graph key and the id and evidence target indexes, then backfill missing edge keys; a
-        read-only store only checks that the graph exists.
+        """Create the FalkorDB graph key and the id, evidence target and entity key indexes, then backfill missing
+        keys; a read-only store only checks that the graph exists.
 
         @return (None): nothing.
         """
@@ -280,13 +281,14 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
                 raise missing_store(f"FalkorDB has no graph {self._graph_name!r}", "database")
             return
         await self._run("CREATE (n:_SgInit) DELETE n")
-        for label, prop in [*((label, "id") for label in LABELS), (L_EVIDENCE, "target_id")]:
+        for label, prop in [*((label, "id") for label in LABELS), *LOOKUP_INDEXES]:
             try:
                 await self._run(f"CREATE INDEX ON :{label}({prop})")
             except StoreError as exc:
                 if str(exc) != f"FalkorDB query failed: Attribute '{prop}' is already indexed":
                     raise
         await self._backfill_edge_keys()
+        await self._backfill_entity_keys()
 
     async def close(self) -> None:
         """Close the underlying connection; later calls fail with StoreError."""

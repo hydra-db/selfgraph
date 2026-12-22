@@ -8,6 +8,7 @@ import re
 import socket
 import sys
 import unicodedata
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote
@@ -362,8 +363,9 @@ WARNING_HINTS: dict[str, str] = {
         "Nothing to fix unless the older stance still holds."
     ),
     "preference_value_changed": (
-        "A preference gave a subject's key a new value, and the preferences with other values stay current. Decide "
-        "which holds; delete the older preference if the new value replaces it."
+        "A preference gave a subject's key a new value, and the preferences with other values stay current; "
+        "retrieve marks them as a conflict, newest first. Decide which holds: delete the older preference if the new "
+        "value replaces it, or ask the user when no tool can delete it."
     ),
     "dropped_off_schema": (
         "In strict mode, `insert.text` dropped an extracted item that breaks the schema or references a "
@@ -466,7 +468,108 @@ WARNING_HINTS: dict[str, str] = {
         "The message counts the masks; the values are not kept anywhere. If a masked span was not secret, ask the "
         "user whether to insert that text with `redact` off."
     ),
+    "quote_not_in_source": (
+        "An evidence quote was not in the text of the source it cites, so it was dropped and the relation was kept. "
+        "Copy the quote word for word from the text and insert it again."
+    ),
 }
+_MCP_WARNING_HINTS: dict[str, str] = {
+    "basic_extraction": (
+        "Text was extracted with the built-in regex extractor, without an LLM. Pass the entities and relations you "
+        "see in the text as `facts` to `insert_text`; nothing is extracted then."
+    ),
+    "ner_extraction": (
+        "Text was extracted with spaCy NER, without an LLM (Python only). Pass the entities and relations you see in "
+        "the text as `facts` to `insert_text`; nothing is extracted then."
+    ),
+    "caseless_script": (
+        "The built-in regex extractor finds names by their capital letters, so it skipped text in a script without "
+        "them, such as Chinese, Japanese, Arabic, or Hindi. Pass the entities and relations you see in the text as "
+        "`facts` to `insert_text`; nothing is extracted then."
+    ),
+    "prompts_ignored": (
+        "`instructions` and `prompts` were ignored, because extraction ran without an LLM. They apply only when the "
+        "server has an LLM; ask the user to configure one, or pass the entities and relations you see in the text as "
+        "`facts` to `insert_text`."
+    ),
+    "redacted": (
+        "Text that looked like a secret, or a `<private>` block, was masked before it was stored or sent to the LLM. "
+        "The message counts the masks; the values are not kept anywhere. The tools cannot turn redaction off; if a "
+        "masked span was not secret, ask the user to restart the server with `--redact false`."
+    ),
+    "relation_reasserted": (
+        "A write recreated a relation a contradiction retired, as its next revision. Nothing to fix if the fact "
+        "holds again."
+    ),
+    "dropped_off_schema": (
+        "In strict mode, an insert dropped an extracted item that breaks the schema or references a dropped one. The "
+        "item was not stored; insert it as facts that match the schema if it matters."
+    ),
+    "merge_self_loop": (
+        "A merge would have joined both ends of a relation, so the relation was dropped. Unmerge it with "
+        "`unmerge_entity` to restore the relation."
+    ),
+    "duplicate_name": (
+        "An entity was renamed to a name another entity of the same type already has, so a lookup by that name finds "
+        "both. Merge them with `merge_entities` if they are one entity, or give one of them another name."
+    ),
+    "source_skipped": (
+        "A sync skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL "
+        "character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its "
+        "sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `globs` to "
+        "leave a file out."
+    ),
+    "source_failed": (
+        "A source could not be synced, so it was left as it is and `remove_missing` retired nothing in that call. The "
+        "message names the source and the failure. Sync again once the cause is fixed."
+    ),
+    "extraction_settings_changed": (
+        "Sync extracted sources whose text had not changed again, because they were last extracted with other "
+        "extraction settings, and what the new extraction no longer yields was retired. Sync a graph with the same "
+        "settings everywhere: pin `extraction` on every host, to `regex` when Python and TypeScript share it, since "
+        "spaCy runs only in Python. After a change you made on purpose, this shows once."
+    ),
+    "source_unchanged": (
+        "The insert made no extraction and no writes, because a current, complete version of its `source_id` already "
+        "holds this exact text, with the same `event_time` and metadata, extracted with the same extraction settings. "
+        "Pass `force` to extract it again."
+    ),
+}
+_CORE_WARNING_HINTS: dict[str, str] = {
+    "contradiction": (
+        "A relation breaks `max_count` against the graph, and both relations stay current. Decide which fact "
+        "holds; the older fact stays current, and the user can restart the server with `--tools write` to retire it."
+    ),
+    "preference_value_changed": (
+        "A preference gave a subject's key a new value, and the preferences with other values stay current; "
+        "retrieve marks them as a conflict, newest first. Decide which holds; the older preference stays current, and "
+        "the user can restart the server with `--tools write` to delete it."
+    ),
+    "entity_merged": (
+        "Entity resolution folded an entity into another. Use the survivor's id. Unmerging needs the write tool "
+        "profile: the user can restart the server with `--tools write` if the two are different things."
+    ),
+    "duplicate_name": (
+        "An entity was renamed to a name another entity of the same type already has, so a lookup by that name finds "
+        "both. Merging needs the write tool profile: the user can restart the server with `--tools write` if they "
+        "are one entity, or give one of them another name."
+    ),
+    "merge_self_loop": (
+        "A merge would have joined both ends of a relation, so the relation was dropped. Restoring the relation needs "
+        "the write tool profile: the user can restart the server with `--tools write`."
+    ),
+}
+
+
+def mcp_warning_hints(tools: str) -> dict[str, str]:
+    """The warning hints an MCP server sends, worded for the tools and arguments its profile serves.
+
+    @param tools (str): the tool profile: core, write, admin, or all.
+    @return (dict[str, str]): the hint by warning code.
+    """
+    return {**WARNING_HINTS, **_MCP_WARNING_HINTS, **(_CORE_WARNING_HINTS if tools == "core" else {})}
+
+
 DOCS_URL = "https://github.com/hydra-db/selfgraph/blob/{ref}/docs/errors.md"
 
 
@@ -612,12 +715,19 @@ class StoreError(SelfGraphError):
     code: ErrorCode = "query_failed"
 
 
-def stored_data_error(props: dict) -> StoreError:
-    """Identify a malformed stored record without exposing its contents."""
+def stored_data_error(props: Mapping[str, Any], field: str = "doc", holds: str | None = None) -> StoreError:
+    """Identify a malformed stored record without exposing its contents.
+
+    @param props (Mapping[str, Any]): the stored record, whose id and namespace the message names.
+    @param field (str): the stored field at fault, or "doc" when the whole document is.
+    @param holds (str | None): the JSON the field should hold, such as "a JSON object", when it is a known field.
+    @return (StoreError): the error, with code invalid_stored_data and the field at fault.
+    """
+    detail = "" if holds is None else f": {field} does not hold {holds}"
     return StoreError(
-        f"stored document {props.get('id')!r} in namespace {props.get('ns')!r} is malformed",
+        f"stored document {props.get('id')!r} in namespace {props.get('ns')!r} is malformed{detail}",
         code="invalid_stored_data",
-        field="doc",
+        field=field,
     )
 
 
@@ -649,31 +759,37 @@ RETYPE_HINT = "use entities.retype to change its type"
 KEY_SOURCES = "api_key in the llm config (or SELFGRAPH_LLM_API_KEY)"
 
 
-def on_path(name: str) -> str | None:
+def on_path(name: str, *, absolute: bool = False) -> str | None:
     """Find an executable in the non-empty PATH entries only.
 
     shutil.which reads an empty entry, such as a trailing colon, as the working folder, so a cloned repo's own
     `./docker` would run; this lookup skips those entries, as the TypeScript SDK does.
 
     @param name (str): the command, such as docker.
+    @param absolute (bool): True to skip relative entries such as `.` too.
     @return (str | None): the path of the first executable file with that name, or None when no entry holds one.
     """
     suffixes = os.environ.get("PATHEXT", ".EXE").split(";") if sys.platform == "win32" else [""]
     for folder in os.environ.get("PATH", os.defpath).split(os.pathsep):
-        for suffix in suffixes if folder else ():
+        for suffix in suffixes if folder and (os.path.isabs(folder) or not absolute) else ():
             path = os.path.join(folder, name + suffix)
             if os.path.isfile(path) and os.access(path, os.X_OK):
                 return path
     return None
 
 
-def pip_command() -> list[str]:
+def pip_command(*, isolated: bool = False) -> list[str]:
     """The command that installs packages into this interpreter, through uv when it is on the path.
 
+    @param isolated (bool): True to find uv only in absolute PATH entries and keep the working folder's uv config and
+        modules out of the install.
     @return (list[str]): the command, before the package specs.
     """
-    uv = on_path("uv")
-    return [uv, "pip", "install", "--python", sys.executable] if uv else [sys.executable, "-m", "pip", "install"]
+    uv = on_path("uv", absolute=True) if isolated else on_path("uv")
+    if uv:
+        return [uv, *(["--no-config"] if isolated else []), "pip", "install", "--python", sys.executable]
+    safe = ["-P"] if isolated and sys.version_info >= (3, 11) else []
+    return [sys.executable, *safe, "-m", "pip", "install"]
 
 
 def install_command(*extras: str) -> str:

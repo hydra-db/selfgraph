@@ -75,6 +75,11 @@ links, and an [MCP error result](mcp.md#errors) carries them as fields.
 
 An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.
 
+For entity content errors in `insert.facts` and the `facts` argument of
+`insert.text`, `field` identifies the zero-based batch entry, for example
+`entities[13]`. The message includes a short preview of its type and name.
+Shape errors can point to a more specific key such as `entities[13].bogus`.
+
 A time takes an ISO 8601 value such as `2024-01-02T03:04:05Z`, `2024-01-02`,
 `2024-01`, or `2024` within years 1 to 9999, and the message says so when a time is at fault.
 
@@ -412,6 +417,10 @@ applied before the retry runs it again.
 
 A stored node or edge is malformed. Repair the document identified by the message in its namespace before reading it again.
 
+A persisted field that holds JSON (a name ending in `_json`) is never read as empty when it does not parse or
+holds the wrong shape: the error names that field, and a write that would replace it fails before touching the
+record. A missing field still takes its default.
+
 #### `graph_closed`
 
 This graph instance has been closed and cannot be reused. Create a new store and graph instance before making another call.
@@ -438,7 +447,7 @@ No store is set, this project has no default SQLite file and has not been migrat
 
 No HydraDB node is running for this project, or another project's node holds its port. Stop the node the message names, if any. Then install Docker or HydraDB's `graph-node` on PATH so SelfGraph starts the node (`start_local` is on unless `--no-start-local` or `SELFGRAPH_START_LOCAL=0` turns it off), or run the start command in the message, then reconnect. Do not switch the store to `sqlite` unless the user asks.
 
-No store is set (or the store is `hydradb` with no URI) and nothing answers on this project's local node port. With `start_local` off SelfGraph only looks for the node; with it on (the default), SelfGraph found neither `graph-node` nor `docker` on PATH, a docker command failed or passed its time limit (the message holds Docker's error), or the node it started did not answer within 60 seconds. Two projects can map to the same port: when the node on the port rejects this project's token, the message says another node or Bolt service holds the port and names the container SelfGraph would have started there. A server on the port that does not prove it holds this project's TLS certificate gets the same kind of message, and SelfGraph does not send it the token. A node that answers but fails every write with an internal error most often has a write lease left by a node that stopped without a clean shutdown (`node.log` names the cause): the message names the `docker stop` command, and the next call deletes the lease and starts the node again. The message holds the Docker command that starts the node with this project's data and token ([the local node](backends.md#the-local-hydradb-node)). `readiness` reports it as unreachable with this message.
+No store is set (or the store is `hydradb` with no URI) and nothing answers on this project's local node port. With `start_local` off SelfGraph only looks for the node; with it on (the default), SelfGraph found neither `graph-node` nor `docker` on PATH, a docker command failed or passed its time limit (the message holds Docker's error; a `docker run` that finds the container name already in use waits for that node instead), the node it started exited before it answered, or it did not answer within 60 seconds. SelfGraph checks the node it started while it waits, so an exit fails at once: for `graph-node` the message gives its exit status and `node.log`, which holds its output; for the Docker container, which `docker run --rm` removes with its output, the message gives the command that runs it in the foreground to show why. When several processes start one project's node at once, they take turns through the project's `node.lock` and end up on one node. Two projects can map to the same port: when the node on the port rejects this project's token, the message says another node or Bolt service holds the port and names the node SelfGraph started there, the `graph-node` pid `node.json` records or the container. A server on the port that does not prove it holds this project's TLS certificate gets the same kind of message, and SelfGraph does not send it the token. Without `start_local` that is the end of it; with it, SelfGraph moves the project to the next free port and starts its node there. A node that answers but fails every write with an internal error most often has a write lease left by a node that stopped without a clean shutdown (`node.log` names the cause): the message names the `docker stop` command, and the next call deletes the lease and starts the node again. The message holds the Docker command that starts the node with this project's data and token ([the local node](backends.md#the-local-hydradb-node)). `readiness` reports it as unreachable with this message.
 
 #### `store_auth_failed`
 
@@ -586,7 +595,8 @@ need exclusive access to the store.
 ## Warning codes
 
 An insert reports a warning with a code instead of failing. The first paragraph
-of each section is the hint the CLI and MCP server show with the warning.
+of each section is the hint the CLI shows with the warning. The MCP server
+adjusts a hint to the tool profile it serves, as [its page](mcp.md) describes.
 
 #### `unknown_entity_type`
 
@@ -646,8 +656,9 @@ message names both ids. Nothing to fix unless the older stance still holds.
 #### `preference_value_changed`
 
 A preference gave a subject's key a new value, and the preferences with other
-values stay current. Decide which holds; delete the older preference if the new
-value replaces it.
+values stay current; retrieve marks them as a conflict, newest first. Decide
+which holds: delete the older preference if the new value replaces it, or ask
+the user when no tool can delete it.
 
 #### `dropped_off_schema`
 
@@ -712,6 +723,13 @@ apart, or merge the rows yourself.
 `insert.facts` adds one per shared id. Rows that are exactly equal fold without
 a warning. A relation's derived id comes from its endpoints and type, so two
 stints at one company need their own ids.
+
+`insert.text` adds one per relation id whose extracted rows give it two
+different `event_time` values or two values for one property. The relation
+keeps the last of each. The id uses the schema's names, so rows written with
+a type alias fold with rows that use the type name. Rows that repeat a
+relation, leave out its `event_time`, or add other properties fold without
+one, since nothing is lost.
 
 #### `extraction_partial_failure`
 
@@ -847,6 +865,22 @@ that text with `redact` off.
 `insert.text`, `insert.sync`, and `insert.facts` give it once per insert, with
 the count of secrets and private blocks masked in the text and in relation
 evidence quotes. See [Redacting secrets](inserting.md#redacting-secrets).
+
+#### `quote_not_in_source`
+
+An evidence quote was not in the text of the source it cites, so it was dropped
+and the relation was kept. Copy the quote word for word from the text and insert
+it again.
+
+`insert.text` and `insert.sync` look for each relation evidence quote that cites
+the inserted text in that text. Case and runs of whitespace are ignored, so a
+quote matches when it differs from the text only in those. A quote that is found
+is stored in the text's own wording, with the chunk that holds it and its start
+and end offsets in the text, whatever offsets were given. When the quote occurs
+more than once, the occurrence that starts nearest the given `start_offset` is
+kept; with only an `end_offset`, the one that ends nearest it; with neither, the
+first. A quote that is not found is dropped with its chunk and offsets, and the
+warning gives the quote and the source id.
 
 ## Warnings and logging
 

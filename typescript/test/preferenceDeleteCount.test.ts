@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { NotFoundError, type SelfGraph } from "../src/index.js";
-import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { forEachStore, freshGraphs, type StoreSpec, storeTimeout } from "./helpers.js";
 
 const POOL = ["kind0:a", "kind1:b", "kind2:c"];
 const SHAPES: Record<string, [number, number, number | null]> = {
@@ -62,30 +62,34 @@ async function expectState(
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "pc");
 
-  it("counts preference versions the same in every delete order and in prune", async () => {
-    for (const [name, shape] of Object.entries(SHAPES)) {
-      for (const gone of SUBSETS) {
-        const [subject, value] = shape;
-        const count = gone.includes(subject) || gone.includes(value) ? AUTHORED : 0;
-        for (const order of permutations(gone)) {
+  it(
+    "counts preference versions the same in every delete order and in prune",
+    async () => {
+      for (const [name, shape] of Object.entries(SHAPES)) {
+        for (const gone of SUBSETS) {
+          const [subject, value] = shape;
+          const count = gone.includes(subject) || gone.includes(value) ? AUTHORED : 0;
+          for (const order of permutations(gone)) {
+            const { g, pid, bystander } = await poolGraph(open, shape);
+            let total = 0;
+            for (const i of order) total += (await g.entities.delete(POOL[i]!)).deleted_preference_versions;
+            expect(total, `${name} ${order.join("")}`).toBe(count);
+            await expectState(g, pid, bystander, shape, gone);
+          }
           const { g, pid, bystander } = await poolGraph(open, shape);
-          let total = 0;
-          for (const i of order) total += (await g.entities.delete(POOL[i]!)).deleted_preference_versions;
-          expect(total, `${name} ${order.join("")}`).toBe(count);
+          const done = await g.maintenance.prune({
+            older_than: later(),
+            types: gone.map((i) => `Kind${i}`),
+            dry_run: false,
+          });
+          expect(done.entity_ids, `${name} ${gone.join("")}`).toEqual(gone.map((i) => POOL[i]!).sort());
+          expect(done.deleted!.deleted_preference_versions, `${name} ${gone.join("")}`).toBe(count);
           await expectState(g, pid, bystander, shape, gone);
         }
-        const { g, pid, bystander } = await poolGraph(open, shape);
-        const done = await g.maintenance.prune({
-          older_than: later(),
-          types: gone.map((i) => `Kind${i}`),
-          dry_run: false,
-        });
-        expect(done.entity_ids, `${name} ${gone.join("")}`).toEqual(gone.map((i) => POOL[i]!).sort());
-        expect(done.deleted!.deleted_preference_versions, `${name} ${gone.join("")}`).toBe(count);
-        await expectState(g, pid, bystander, shape, gone);
       }
-    }
-  });
+    },
+    storeTimeout(spec.name),
+  );
 
   it("counts user updates but not the about cleanup", async () => {
     const first = await poolGraph(open, SHAPES.distinct!);

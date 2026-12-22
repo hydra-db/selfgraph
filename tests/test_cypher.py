@@ -169,6 +169,7 @@ def test_falkordb_initialize_indexes_every_label_id_and_merges_by_index():
 
     from selfgraph import FalkorDBStore
     from selfgraph._serde import LABELS
+    from selfgraph.stores._cypher import LOOKUP_INDEXES
 
     name = unique_ns("sg-index")
     store = FalkorDBStore(host=FALKOR_HOST, port=FALKOR_PORT, graph=name)
@@ -180,7 +181,7 @@ def test_falkordb_initialize_indexes_every_label_id_and_merges_by_index():
         rows = run(store.run_cypher("CALL db.indexes() YIELD label, properties RETURN label, properties")).rows
         assert {(row["label"], prop) for row in rows for prop in row["properties"]} == {
             *((label, "id") for label in LABELS),
-            ("Evidence", "target_id"),
+            *LOOKUP_INDEXES,
         }
         for label in LABELS:
             plan = str(

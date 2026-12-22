@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { fileUrlPath, withRoots } from "../src/code/remote.js";
-import { callTool, close, configure } from "../src/mcp.js";
+import { buildServer, callTool, close, configure } from "../src/mcp.js";
 import { codeRoots, DEFAULT_SETTINGS, settingsFromEnv } from "../src/runtime.js";
 import {
   buildCli,
@@ -281,8 +281,19 @@ function suite(spec: StoreSpec): void {
         uri,
         namespace: uniqueNs("remote_optin"),
         allow_remote_code: allowed,
+        tools: "all",
       });
       try {
+        const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+        const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+        const client = new Client({ name: "test", version: "0" });
+        const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+        await (await buildServer()).connect(serverSide);
+        await client.connect(clientSide);
+        const hints = Object.fromEntries((await client.listTools()).tools.map((t) => [t.name, t.annotations]));
+        await client.close();
+        expect(hints.index_code).toMatchObject({ openWorldHint: true });
+        expect(hints.sync_folder).toMatchObject({ openWorldHint: false });
         const result = await callTool("index_code", { paths: [remote[0]!] });
         expect(result.isError).toBe(true);
         expect(result.result).toMatchObject({ code: "invalid_argument", field: "roots" });

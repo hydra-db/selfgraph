@@ -2843,7 +2843,32 @@ class Resolver {
   }
 
   /**
-   * Resolve every import, base, call, route handler, and client call of the project.
+   * Link the code around each function a file passes or assigns by name to that function with REFERENCES.
+   *
+   * @param f (File): the file.
+   * @return (ResolvedEdge[]): the edges, in document order.
+   */
+  references(f: File): ResolvedEdge[] {
+    const out: ResolvedEdge[] = [];
+    for (const ref of f.model.references ?? []) {
+      const found = this.resolveCall(f, ref.at, ref.name);
+      if (found === null || !FUNC_KINDS.has(found[0].kind)) continue;
+      const holder = this.declAt(f, ref.at);
+      out.push({
+        source_id: f.sid,
+        from_id: holder !== null ? holder.id : f.model.id,
+        type: "REFERENCES",
+        to_id: found[0].id,
+        span: ref.span,
+        excerpt: ref.excerpt,
+        resolution: found[1],
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Resolve every import, base, call, function reference, route handler, and client call of the project.
    *
    * @return (ResolvedEdge[]): the edges, file by file in path order, each in document order.
    */
@@ -2987,6 +3012,7 @@ class Resolver {
           resolution: how,
         });
       }
+      out.push(...this.references(f));
       for (const route of model.routes) {
         const found = route.handler ? this.resolveCall(f, route.at, route.handler) : null;
         const how = found !== null && FUNC_KINDS.has(found[0].kind) ? found[1] : "";

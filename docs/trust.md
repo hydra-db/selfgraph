@@ -31,7 +31,7 @@ report = await graph.readiness()
 | `reachable`, `error` | Whether the store answered, and its error when it did not. An unreachable store is reported, not raised. A store that refuses to read every item (`unsupported_read`) is reported ready and reachable, with that error, no counts, and only the `missing_trgm_index` lint. |
 | `store`, `namespace`, `has_schema` | The store class, the namespace, and whether a schema is set. |
 | `counts` | Entities, current relations, current preferences, decisions, and sources that still have a version not replaced or removed, then `entity_types` and `relation_types`: each type with its count of entities and of current relations, in type order. A placeholder counts under its type. |
-| `lint` | Each problem found, as `{code, count, sample}`, with up to five ids in id order (for `missing_trgm_index`, up to five statements). |
+| `lint` | Each problem found, as `{code, count, sample}`, with up to five ids in id order (for `missing_trgm_index`, up to five statements, and for `similar_namespace`, up to five namespace names). |
 
 | Lint code | Means |
 |-----------|-------|
@@ -39,8 +39,17 @@ report = await graph.readiness()
 | `unsupported_fact` | A current relation has no evidence record. |
 | `stale_decision_step` | A decision has a step whose relation is no longer current. |
 | `type_off_schema` | With a schema, an entity or relation type it does not declare. A placeholder is left out. |
+| `missing_required_property` | With a schema, an entity or current relation lacks a required property. |
+| `property_type_mismatch` | With a schema, a stored property value is not of its declared type. |
+| `endpoint_type_violation` | With a schema, a current relation joins entity types the schema does not allow at that end. |
+| `cardinality_violation` | With a schema, an entity has more current relations of a type than its `max_count`. The sample holds the entity. `min_count` is not checked. |
 | `unresolved_placeholder` | A [placeholder](inserting.md#references-to-entities-not-yet-inserted) that no insert has filled in yet. |
 | `missing_trgm_index` | A display column that a [Postgres store](backends.md#postgres-tables-read-only) finds names in has no pg_trgm index, so each name lookup scans its table. The sample holds the `CREATE INDEX` to run for each column, naming the table and the column. |
+| `similar_namespace` | The namespace holds no entities, and the sample names the namespaces holding data whose names differ from it only by case or by `-`, `_`, `.`, and spaces, such as `Project-A` for `project_a`. |
+
+The four schema codes use the names of the [insert warnings](errors.md#warning-codes) and check
+what is already stored, so you can see what to clean up before you set
+`schema_mode="strict"`. A placeholder is left out of them.
 
 `readiness` reads every item in the namespace and writes nothing. Act on what it
 finds with [prune](maintenance.md#prune) or the typed deletes.
@@ -99,8 +108,13 @@ The first of these that the graph holds covers the term:
 - Once a term matches an entity, a relation type counts only within `depth` hops of it,
   and a passage only when it names that entity. "Where does Smith live?" stays `partial`
   when only Tim has a `LIVES_IN`.
-- A passage must hold every word of the term, and numbers whole: `$2.1 billion` is not
-  covered by `$1.2 billion`.
+- A passage must hold every word of the term, and numbers whole with their sign,
+  currency, and percent marks: `$2.1 billion` is not covered by `$1.2 billion`, nor `5%`
+  by `5`.
+- When the namespace has a decision visible at the time of the query, `decide`,
+  `decided`, and `decision` match the type `Decision`, and a decision's title, summary,
+  and rationale count as one passage. In "What did we decide about billing?", the title
+  "Use Postgres for billing" covers `billing`.
 - A [placeholder](inserting.md#references-to-entities-not-yet-inserted) covers nothing,
   but a path may run through it.
 
@@ -243,6 +257,8 @@ returns no rows. `warnings` names:
   `Big Co`: `match (n:Entity) and filter on n.type = 'Big Co'`.
 
 When the backend rejects the query instead (Kuzu does for an unknown label), the
-same notes are appended to the error. The notes read every entity and relation,
-so they run only for an empty or failed query. `graph.run_cypher` in the SDK
+same notes are appended to the error. On a store with a catalog read the notes
+take the stored types from it and look name literals up by their match keys;
+other stores read every entity and relation. Either way they run only for an
+empty or failed query. `graph.run_cypher` in the SDK
 does not add them.

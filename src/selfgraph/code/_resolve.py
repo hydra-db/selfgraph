@@ -2416,8 +2416,23 @@ class _Resolver:
             )
             f.model.notices.append(CodeNotice(path=f.sid, line=line, code="unresolved_import", message=message))
 
+    def _references(self, f: _File) -> list[ResolvedEdge]:
+        """Link the code around each function a file passes or assigns by name to that function with REFERENCES.
+
+        @param f (_File): the file.
+        @return (list[ResolvedEdge]): the edges, in document order.
+        """
+        out: list[ResolvedEdge] = []
+        for ref in f.model.references:
+            found = self._resolve(f, ref.at, ref.name)
+            if found is not None and found[0].kind in FUNC_KINDS:
+                holder = self._decl_at(f, ref.at)
+                source = holder.id if holder is not None else f.model.id
+                out.append(ResolvedEdge(f.sid, source, "REFERENCES", found[0].id, ref.span, ref.excerpt, found[1]))
+        return out
+
     def edges(self) -> list[ResolvedEdge]:
-        """Resolve every import, base, call, route handler, and client call of the project.
+        """Resolve every import, base, call, function reference, route handler, and client call of the project.
 
         @return (list[ResolvedEdge]): the edges, file by file in path order, each in document order.
         """
@@ -2543,6 +2558,7 @@ class _Resolver:
                 rtype = "CONSTRUCTS" if target.kind in TYPE_KINDS else "CALLS"
                 caller = model.declarations[call.caller].id if call.caller is not None else model.id
                 out.append(ResolvedEdge(f.sid, caller, rtype, target.id, call.span, call.excerpt, how))
+            out.extend(self._references(f))
             for route in model.routes:
                 found = self._resolve(f, route.at, route.handler) if route.handler else None
                 how = found[1] if found is not None and found[0].kind in FUNC_KINDS else ""

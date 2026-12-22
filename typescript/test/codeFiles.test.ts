@@ -1,6 +1,15 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { codeStamps } from "../src/cli.js";
 import { checkRoots, limitsOf, MAX_ROOTS, type Walk, type WalkOptions, walk } from "../src/code/files.js";
 import { ValidationError } from "../src/index.js";
@@ -38,6 +47,148 @@ async function scan(
 }
 
 const fresh = () => mkdtempSync(join(base, "t-"));
+
+/**
+ * Build a repository whose ignore rules above apps/web exclude most of its files.
+ *
+ * @param dir (string): the test folder.
+ * @return (Promise<[string, string]>): the repository root and the apps/web subfolder.
+ */
+async function repo(dir: string): Promise<[string, string]> {
+  const home = join(dir, "home");
+  mkdirSync(join(home, "xdg"), { recursive: true });
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  vi.stubEnv("XDG_CONFIG_HOME", join(home, "xdg"));
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/global-ignore\n");
+  writeFileSync(join(home, "global-ignore"), "*.draft.py\n");
+  const root = join(dir, "repo");
+  mkdirSync(join(root, ".git", "info"), { recursive: true });
+  writeFileSync(join(root, ".git", "info", "exclude"), "local_only.py\n");
+  writeFileSync(join(root, ".gitignore"), "*.gen.py\ngenerated/\napps/web/anchored.py\n");
+  writeFileSync(join(root, ".selfgraphignore"), "secret.py\n");
+  mkdirSync(join(root, "apps"), { recursive: true });
+  writeFileSync(join(root, "apps", ".gitignore"), "mid.py\n");
+  const sub = join(root, "apps", "web");
+  await scan(sub, {
+    "main.py": "",
+    "keep.py": "",
+    "app.gen.py": "",
+    "generated/g.py": "",
+    "local_only.py": "",
+    "secret.py": "",
+    "mid.py": "",
+    "anchored.py": "",
+    "x.draft.py": "",
+  });
+  return [root, sub];
+}
+
+it("applies the ignore rules above a subfolder root", async () => {
+  const [root, sub] = await repo(fresh());
+  try {
+    const out = await scan(sub, {});
+    expect(out.files.map((f) => f.path)).toEqual(["keep.py", "main.py"]);
+    expect([out.ignored, out.notices]).toEqual([7, []]);
+    expect((await scan(root, {})).files.map((f) => f.path)).toEqual(["apps/web/keep.py", "apps/web/main.py"]);
+    expect((await scan(sub, {}, null, { patterns: ["/keep.py"] })).files.map((f) => f.path)).toEqual(["main.py"]);
+    const stamped = [...codeStamps([sub], []).keys()]
+      .filter((path) => !relative(sub, path).startsWith(".."))
+      .map((path) => relative(sub, path).split(sep).join("/"));
+    expect(stamped).not.toContain("generated/g.py");
+    expect(stamped).toContain("main.py");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("indexes nothing under a root an ignore rule above it excludes", async () => {
+  const [root, sub] = await repo(fresh());
+  try {
+    writeFileSync(join(root, ".gitignore"), "/apps/\n");
+    const out = await scan(sub, {});
+    expect([out.files, out.ignored]).toEqual([[], 1]);
+    expect(out.notices.map((n) => [n.path, n.code])).toEqual([["", "ignored_root"]]);
+    const stamps = codeStamps([sub], []);
+    expect([...stamps.keys()].filter((path) => !relative(sub, path).startsWith(".."))).toEqual([]);
+    expect(stamps.has(realpathSync(join(root, ".gitignore")))).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("sees ignore rule edits above the root when polling for watch", async () => {
+  const dir = fresh();
+  const [root, sub] = await repo(dir);
+  const home = join(dir, "home");
+  try {
+    let seen = codeStamps([sub], []);
+    const edits = [
+      () => writeFileSync(join(root, ".gitignore"), "*.gen.py\ngenerated/\napps/web/main.py\n"),
+      () => writeFileSync(join(root, "apps", ".selfgraphignore"), "keep.py\n"),
+      () => rmSync(join(root, "apps", ".selfgraphignore")),
+      () => writeFileSync(join(root, ".git", "info", "exclude"), "local_only.py\nmain.py\n"),
+      () => writeFileSync(join(home, "global-ignore"), "*.draft.py\nkeep.py\n"),
+      () => rmSync(join(root, ".selfgraphignore")),
+      () => writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/other-ignore\n"),
+    ];
+    for (const edit of edits) {
+      edit();
+      const found = codeStamps([sub], []);
+      expect(found).not.toEqual(seen);
+      seen = found;
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+  "reports a .git link into an unreadable folder instead of throwing",
+  async () => {
+    const dir = fresh();
+    const [root, sub] = await repo(dir);
+    mkdirSync(join(dir, "shut"));
+    renameSync(join(root, ".git"), join(dir, "shut", "git"));
+    symlinkSync(join(dir, "shut", "git"), join(root, ".git"));
+    chmodSync(join(dir, "shut"), 0);
+    let out: Walk;
+    try {
+      out = await scan(sub, {});
+    } finally {
+      chmodSync(join(dir, "shut"), 0o755);
+      vi.unstubAllEnvs();
+    }
+    expect(out.files.map((f) => f.path)).toEqual(["keep.py", "local_only.py", "main.py"]);
+    const unread = ["the .git file", "the .git/commondir file", "the .git/config file", ".git/info/exclude"];
+    expect(out.notices.map((n) => [n.path, n.code, n.message])).toEqual(
+      unread.map((name) => ["", "unreadable_ignore_file", `${name} cannot be read; its rules are not applied`]),
+    );
+  },
+);
+
+it("keeps a readable exclude file when the other cannot be read", async () => {
+  const dir = fresh();
+  const [root, sub] = await repo(dir);
+  const home = join(dir, "home");
+  try {
+    writeFileSync(join(root, ".git", "info", "exclude"), `${"#".repeat(70_000)}\n`);
+    let out = await scan(sub, {});
+    expect(out.files.map((f) => f.path)).toEqual(["keep.py", "local_only.py", "main.py"]);
+    expect(out.notices.map((n) => [n.path, n.code, n.message])).toEqual([
+      ["", "unreadable_ignore_file", ".git/info/exclude cannot be read; its rules are not applied"],
+    ]);
+    writeFileSync(join(root, ".git", "info", "exclude"), "local_only.py\n");
+    writeFileSync(join(home, "global-ignore"), `${"#".repeat(70_000)}\n`);
+    out = await scan(sub, {});
+    expect(out.files.map((f) => f.path)).toEqual(["keep.py", "main.py", "x.draft.py"]);
+    expect(out.notices.map((n) => [n.path, n.code, n.message])).toEqual([
+      ["", "unreadable_ignore_file", "the global excludes file cannot be read; its rules are not applied"],
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it("keeps a source folder named like a build folder when a not rule says so", async () => {
   const root = fresh();
