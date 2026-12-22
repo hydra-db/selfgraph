@@ -1091,7 +1091,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    * @param rows (readonly NodeRow[]): [node id, properties] pairs.
    * @param options (UpsertNodeOptions): the extra label, validated only; the generic node table has no second label.
    */
-  override async upsertNodes(
+  async upsertNodes(
     ns: string,
     label: string,
     rows: readonly NodeRow[],
@@ -1138,12 +1138,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    * @param toLabel (string): destination node label.
    * @param rows (readonly EdgeWrite[]): [edge type, source id, destination id, properties] rows.
    */
-  override async createEdges(
-    ns: string,
-    fromLabel: string,
-    toLabel: string,
-    rows: readonly EdgeWrite[],
-  ): Promise<void> {
+  async createEdges(ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]): Promise<void> {
     for (const [, , , props] of rows) requireKeys(props);
     const keyed = rows.map(([type, fromId, toId, props]) => {
       const row = {

@@ -599,7 +599,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     await this.upsertNodes(ns, label, [[id, props]], options);
   }
 
-  override async upsertNodes(
+  async upsertNodes(
     ns: string,
     label: string,
     rows: readonly NodeRow[],
@@ -628,12 +628,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @param toLabel (string): destination node label.
    * @param rows (readonly EdgeWrite[]): (edge type, source id, destination id, properties) rows.
    */
-  override async createEdges(
-    ns: string,
-    fromLabel: string,
-    toLabel: string,
-    rows: readonly EdgeWrite[],
-  ): Promise<void> {
+  async createEdges(ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]): Promise<void> {
     for (const [, , , props] of rows) requireKeys(props);
     await this.atomic(() => {
       const fromOk = this.existing(
