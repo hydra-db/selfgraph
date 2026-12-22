@@ -319,7 +319,6 @@ def _unquote_choices(choices: str) -> str:
 _REQUIRED = "the following arguments are required: "
 _NEGATIVE_NUMBER = re.compile(r"^-\d+$|^-\d*\.\d+$")
 _ARGUMENT_ERROR = re.compile(r"argument (--[\w-]+):")
-_ARGUMENT_VALUE = re.compile(r"^(?:argument --[\w-]+: )?(?:invalid \w+ value|invalid choice):? ?")
 _SHORT_FLAGS = {"--quiet": "-q", "--verbose": "-v"}
 _SETTING_FLAGS = frozenset({"--store", "--schema-mode", "--resolver", "--contradiction", "--level", "--max-tier"})
 
