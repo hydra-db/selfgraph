@@ -311,8 +311,6 @@ def _declaration(t: dict[str, Any], node: Any, text: _Text) -> tuple[str, str, A
     """
     elixir = t.get("elixir")
     if elixir is not None:
-        if node.type != elixir["call"]:
-            return None
         target = node.child_by_field_name("target")
         args = _first_of(node, ("arguments",))
         head = args.named_children[0] if args is not None and args.named_children else None

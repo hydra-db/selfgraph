@@ -315,7 +315,7 @@
       "grammar": {"pypi": "tree-sitter-elixir", "module": "tree_sitter_elixir", "function": "language", "npm": "tree-sitter-elixir", "wasm": "tree-sitter-elixir.wasm", "version": "0.3.5"},
       "resolve": {"split": "\\."},
       "declarations": {},
-      "elixir": {"call": "call", "modules": ["defmodule"], "functions": ["def", "defp", "defmacro"]},
+      "elixir": {"modules": ["defmodule"], "functions": ["def", "defp", "defmacro"]},
       "calls": {"call": null},
       "imports": {},
       "require": {"callees": {"alias": false, "import": false, "require": false, "use": false}, "argument": "arguments", "types": ["alias"]}

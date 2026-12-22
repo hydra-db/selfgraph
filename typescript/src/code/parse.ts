@@ -424,7 +424,6 @@ function definitionHead(t: LanguageSpec, rule: HeadRule, node: Node): [Node | nu
 function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, Node | null] | null {
   const elixir = t.elixir;
   if (elixir !== undefined) {
-    if (node.type !== elixir.call) return null;
     const target = node.childForFieldName("target");
     const args = firstOf(node, ["arguments"]);
     const headNode = args !== null ? (namedChildren(args)[0] ?? null) : null;

@@ -121,7 +121,7 @@ export interface LanguageSpec {
   tables?: string;
   modules?: string;
   declarations?: Record<string, DeclarationSpec>;
-  elixir?: { call: string; modules: string[]; functions: string[] };
+  elixir?: { modules: string[]; functions: string[] };
   calls?: Record<string, CallSpec | null>;
   stubs?: { decorator: string; names: string[] };
   imports?: Record<string, ImportRule>;
