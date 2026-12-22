@@ -3035,21 +3035,21 @@ def followed(direction: object, types: list[str] | None, schema: Schema | None) 
 
 
 def _steps(relations: list[Relation], node: str, direction: str, types: frozenset[str] | None):
-    """Yield the relations a walk may follow from one entity, with the entity each leads to and the way it is walked.
+    """Yield the relations a walk may follow from one entity, with the entity each leads to.
 
     @param relations (list[Relation]): the entity's adjacent relations.
     @param node (str): the entity id.
     @param direction (str): "out" follows relations from the entity, "in" relations to it, "both" either.
     @param types (frozenset[str] | None): the relation types to follow, or None for every type.
-    @return (Iterator[tuple[Relation, str, str]]): each relation, the other entity id, and "out" or "in".
+    @return (Iterator[tuple[Relation, str]]): each relation and the other entity id.
     """
     for rel in relations:
         if types is not None and rel.type not in types:
             continue
         if rel.from_entity == node and direction != "in":
-            yield rel, rel.to_entity, "out"
+            yield rel, rel.to_entity
         elif rel.to_entity == node and direction != "out":
-            yield rel, rel.from_entity, "in"
+            yield rel, rel.from_entity
 
 
 async def _endpoint(graph: SelfGraph, ns: str, eid: str, as_of: AsOf | None = None) -> Entity:
@@ -3131,7 +3131,7 @@ async def _walk(
         adjacency = await _neighbors(graph, ns, level, as_of, direction)
         first: dict[str, Relation] = {}
         for node in level:
-            for rel, other, _ in _steps(adjacency[node], node, direction, types):
+            for rel, other in _steps(adjacency[node], node, direction, types):
                 walked[rel.id] = rel
                 if other not in dist and (other not in first or rel.id < first[other].id):
                     first[other] = rel
@@ -3140,7 +3140,7 @@ async def _walk(
             linked = [
                 (node, rel, other)
                 for node in level
-                for rel, other, _ in _steps(adjacency[node], node, direction, frozenset((kind,)))
+                for rel, other in _steps(adjacency[node], node, direction, frozenset((kind,)))
                 if other not in dist
             ]
             await _load(graph, ns, known, [other for _, _, other in linked])
@@ -3315,7 +3315,7 @@ async def _shortest(
         adjacency = await _neighbors(graph, ns, frontier[side], as_of)
         following = []
         for node in frontier[side]:
-            for rel, nxt, _ in _steps(adjacency[node], node, ways[side], types):
+            for rel, nxt in _steps(adjacency[node], node, ways[side], types):
                 relations[rel.id] = rel
                 if nxt not in seen:
                     seen[nxt] = hops[side]

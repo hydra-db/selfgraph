@@ -3524,24 +3524,24 @@ function followed(
 }
 
 /**
- * Yield the relations a walk may follow from one entity, with the entity each leads to and the way it is walked.
+ * Yield the relations a walk may follow from one entity, with the entity each leads to.
  *
  * @param relations (Relation[]): the entity's adjacent relations.
  * @param node (string): the entity id.
  * @param direction (Direction): "out" follows relations from the entity, "in" relations to it, "both" either.
  * @param types (Set<string> | null): the relation types to follow, or null for every type.
- * @return (Generator<[Relation, string, "out" | "in"]>): each relation, the other entity id, and "out" or "in".
+ * @return (Generator<[Relation, string]>): each relation and the other entity id.
  */
 function* steps(
   relations: Relation[],
   node: string,
   direction: Direction,
   types: Set<string> | null,
-): Generator<[Relation, string, "out" | "in"]> {
+): Generator<[Relation, string]> {
   for (const rel of relations) {
     if (types !== null && !types.has(rel.type)) continue;
-    if (rel.from_entity === node && direction !== "in") yield [rel, rel.to_entity, "out"];
-    else if (rel.to_entity === node && direction !== "out") yield [rel, rel.from_entity, "in"];
+    if (rel.from_entity === node && direction !== "in") yield [rel, rel.to_entity];
+    else if (rel.to_entity === node && direction !== "out") yield [rel, rel.from_entity];
   }
 }
 
