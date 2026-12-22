@@ -14,6 +14,23 @@ async function seed(g: SelfGraph): Promise<void> {
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "ps");
 
+  it("warns when a preference key gets a new value and keeps both current", async () => {
+    const g = open();
+    await seed(g);
+    const first = await g.preferences.create("person:soham", "database", "company:neo4j");
+    const second = await g.preferences.create("person:soham", "database", "company:hydradb");
+    expect(codes(second)).toEqual(["preference_value_changed"]);
+    expect(second.warnings[0]!.message).toContain(first.id);
+    const ids = (await g.preferences.list("person:soham")).items.map((p) => p.id);
+    expect(new Set(ids)).toEqual(new Set([first.id, second.id]));
+    const other = await g.preferences.create("person:soham", "ide", "company:hydradb");
+    const avoided = await g.preferences.create("person:soham", "database", "company:hydradb", {
+      stance: "disinterest",
+    });
+    expect(other.warnings).toEqual([]);
+    expect(codes(avoided)).toEqual(["preference_superseded"]);
+  });
+
   it("marks the current values of a changed preference as a conflict, newest first", async () => {
     const g = open();
     await seed(g);
@@ -144,6 +161,36 @@ function suite(spec: StoreSpec) {
     expect((await g.preferences.list("person:soham")).items.map((p) => p.id)).toEqual([result.preferences[0]!.id]);
     expect(await g.preferences.get(liked.id)).toBeNull();
     expect((await g.insert.facts(flipped)).warnings).toEqual([]);
+  });
+
+  it("writes an older opposite stance that arrives late as history and keeps the newer one current", async () => {
+    const g = open();
+    await seed(g);
+    const pref = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
+    const avoided = await g.insert.facts({
+      preferences: [{ ...pref, stance: "disinterest" as const, event_time: "2026-06-01" }],
+    });
+    const late = await g.insert.facts({ preferences: [{ ...pref, event_time: "2025-01-01" }] });
+    const newest = avoided.preferences[0]!;
+    const liked = late.preferences[0]!;
+    expect(codes(late)).toEqual(["preference_superseded"]);
+    expect(late.warnings[0]!.message.startsWith(`preference ${liked.id} was superseded by ${newest.id}`)).toBe(true);
+    expect(liked.is_current).toBe(false);
+    expect(liked.invalidated_by).toBe(newest.id);
+    expect(liked.invalidated_at).toEqual(newest.event_time);
+    expect((await g.preferences.list("person:soham")).items.map((p) => p.id)).toEqual([newest.id]);
+    expect((await g.retrieve("Soham", { as_of: "2026-09-01" })).context).toContain("avoids Neo4j");
+    const early = (await g.retrieve("Soham", { as_of: "2025-06-01" })).context;
+    expect(early).toContain("prefers Neo4j");
+    expect(early).not.toContain("avoids Neo4j");
+    const created = await g.preferences.create("person:soham", "ide", "company:neo4j", { event_time: "2026-06-01" });
+    const older = await g.preferences.create("person:soham", "ide", "company:neo4j", {
+      stance: "disinterest",
+      event_time: "2025-01-01",
+    });
+    expect(older.is_current).toBe(false);
+    expect(older.invalidated_by).toBe(created.id);
+    expect(codes(older)).toEqual(["preference_superseded"]);
   });
 
   it("correct moves a preference start and resettles the opposite stance", async () => {

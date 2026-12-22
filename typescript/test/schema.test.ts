@@ -317,6 +317,42 @@ describe("renderSchemaCatalog", () => {
 describe("schema through the client", () => {
   const open = freshGraphs(KUZU_SPEC, "schema");
 
+  it("rejects entity and relation writes in strict mode before writing, ahead of a conflict", async () => {
+    const graph = open({ schema: WRITE_SPEC, schema_mode: "strict" });
+    await expect(graph.entities.create("R2", "Robot")).rejects.toThrow(/^entity robot:r2 has unknown type 'Robot'$/);
+    expect(await graph.entities.get("robot:r2")).toBeNull();
+    await expect(graph.entities.create("Jane", "Person")).rejects.toThrow(
+      /^entity person:jane is missing required property 'age'$/,
+    );
+    await expect(graph.entities.create("Jane", "Person", { properties: { age: "old" } })).rejects.toThrow(
+      /property 'age' should be integer/,
+    );
+    const jane = await graph.entities.create("Jane", "Person", { properties: { age: 30 } });
+    await expect(graph.entities.update(jane.id, { remove_properties: ["age"] })).rejects.toThrow(
+      /^entity person:jane is missing required property 'age'$/,
+    );
+    expect((await graph.entities.get(jane.id))?.properties).toEqual({ age: 30 });
+    await expect(graph.entities.create("Jane", "Person")).rejects.toThrow("missing required property 'age'");
+    await graph.entities.create("Acme", "Company");
+    await expect(graph.relations.create("company:acme", "WORKS_AT", "person:jane")).rejects.toThrow(
+      "from entity company:acme is not one of ['Person']",
+    );
+    await expect(graph.relations.create("person:jane", "LIKES", "company:acme")).rejects.toThrow(
+      "has unknown type 'LIKES'",
+    );
+    expect((await graph.relations.list()).items).toEqual([]);
+    const rel = await graph.relations.create("person:jane", "employed by", "company:acme", {
+      properties: { since: 2020 },
+    });
+    await expect(graph.relations.update(rel.id, { set_properties: { since: "2020" } })).rejects.toThrow(
+      `relation ${rel.id} property 'since' should be integer`,
+    );
+    expect((await graph.relations.versions(rel.id)).map((r) => r.revision)).toEqual([1]);
+    await expect(
+      graph.relations.create("person:jane", "WORKS_AT", "company:acme", { id: rel.id, properties: { since: "x" } }),
+    ).rejects.toThrow(new RegExp(`^relation ${rel.id} property 'since' should be integer$`));
+  });
+
   it("warns on stderr for each violation in warn mode and skips write checks in off mode", async () => {
     const { warnings } = await captureWarnings(async () => {
       const graph = open({ schema: WRITE_SPEC });

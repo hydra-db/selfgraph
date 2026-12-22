@@ -128,6 +128,41 @@ await forEachStore("insert.text with facts", (spec) => {
     expect(new Set(chunks.map(([, chunk]) => chunk!.split(":chunk:")[0]))).toEqual(new Set([stored.source_version]));
   });
 
+  it("keeps every part of a version written over several calls with restate off", async () => {
+    const g = open();
+    const worksAt = (...names: string[]): FactsInput => ({
+      entities: [{ type: "Company", name: "Acme" }, ...names.map((n) => ({ type: "Person", name: n }))],
+      relations: names.map((n) => ({
+        from_entity: `person:${n.toLowerCase()}`,
+        type: "WORKS_AT",
+        to_entity: "company:acme",
+      })),
+    });
+    const first = await g.insert.text("v1", {
+      source_id: "doc",
+      facts: worksAt("Ann", "Bob", "Cy", "Dee", "Eve", "Fay"),
+    });
+    const fay = first.relations.find((r) => r.from_entity === "person:fay")!.id;
+    await g.insert.text("v2", { source_id: "doc", facts: worksAt("Ann", "Bob") });
+    await g.insert.text("v2", { source_id: "doc", facts: worksAt("Cy", "Dee") });
+    const last = await g.insert.text("v2", {
+      source_id: "doc",
+      replace_source: true,
+      restate: false,
+      facts: worksAt("Eve"),
+    });
+    expect(last.source_diff!.retired).toEqual([fay]);
+    expect((await g.relations.list()).items.map((r) => r.from_entity).sort()).toEqual([
+      "person:ann",
+      "person:bob",
+      "person:cy",
+      "person:dee",
+      "person:eve",
+    ]);
+    const counts = await Promise.all(first.relations.map(async (r) => (await g.relations.versions(r.id)).length));
+    expect(new Set(counts)).toEqual(new Set([1]));
+  });
+
   it.each([{ facts: FACTS }, { replace_source: true }])("rejects restate off with only %o", async (extra) => {
     const g = open();
     const error = await g.insert
@@ -156,6 +191,20 @@ await forEachStore("insert.text with facts", (spec) => {
     expect(third.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source", "fact_retired_by_source"]);
     expect(await g.preferences.get(first.preferences[0]!.id)).toBeNull();
     expect((await g.decisions.get(first.decisions[0]!.id))!.status).toBe("reversed");
+  });
+
+  it("leaves a hand-written preference or decision current when a source drops it", async () => {
+    const g = open();
+    await g.entities.create("Ann Lee", "Person");
+    await g.entities.create("Mocks", "Practice");
+    const pref = await g.preferences.create("person:ann-lee", "practice", "practice:mocks", { stance: "disinterest" });
+    const dec = await g.decisions.create("Use Stripe", { status: "active" });
+    const stated = { ...MEMORY, decisions: [{ title: "Use Stripe", status: "active" as const }] };
+    await g.insert.text("Ann avoids mocks. Use Stripe.", { source_id: "note", facts: stated });
+    const second = await g.insert.text("Use Adyen.", { source_id: "note", replace_source: true, facts: ADYEN });
+    expect(second.warnings).toEqual([]);
+    expect((await g.preferences.get(pref.id))!.is_current).toBe(true);
+    expect((await g.decisions.get(dec.id))!.status).toBe("active");
   });
 
   it("keeps a preference written by hand after a source retired it", async () => {

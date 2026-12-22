@@ -324,6 +324,33 @@ it("logs a failed sync while watching and keeps going", async () => {
   }
 });
 
+it("retires a file deleted while another failed", async () => {
+  const folder = join(dir, "watch-gone");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "a.md"), "Alice works at Acme.");
+  writeFileSync(join(folder, "b.md"), "Bob knows Carol.");
+  const g = open({ extraction: "regex" });
+  const insert = g.insert as unknown as { tracedText(body: string, ...rest: unknown[]): unknown };
+  const text = insert.tracedText.bind(insert);
+  insert.tracedText = async (body, ...rest) => {
+    if (body.includes("BOOM")) throw new Error("provider 500");
+    return text(body, ...rest);
+  };
+  const lines = watchFolder(g, folder, { glob: [], watch: true, watchInterval: 0.01, removeMissing: true });
+  try {
+    expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
+      "added watch-gone/a.md (1 added, 0 kept, 0 retired)",
+      "added watch-gone/b.md (1 added, 0 kept, 0 retired)",
+    ]);
+    rmSync(join(folder, "b.md"));
+    writeFileSync(join(folder, "a.md"), "BOOM");
+    expect((await lines.next()).value).toBe("failed watch-gone/a.md");
+    expect((await lines.next()).value).toMatch(/^removed watch-gone\/b\.md/);
+  } finally {
+    await lines.return(undefined);
+  }
+});
+
 it.skipIf(ROOT_OR_WINDOWS)("retires a file deleted while its directory was locked", async () => {
   const folder = join(dir, "watch-locked");
   const locked = join(folder, "locked");

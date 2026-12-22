@@ -162,6 +162,176 @@ function suite(spec: StoreSpec) {
     await other?.close();
   });
 
+  it("undated preference restatement keeps strength and event_time", async () => {
+    const g = fresh();
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Soham" },
+        { type: "Company", name: "HydraDB" },
+        { type: "Company", name: "Neo4j" },
+      ],
+    });
+    await g.insert.facts(
+      {
+        preferences: [
+          {
+            subject_entity: "person:soham",
+            key: "database",
+            value_entity: "company:hydradb",
+            strength: 0.9,
+            about_entity: "company:neo4j",
+            event_time: "2020-01-01T00:00:00+00:00",
+          },
+        ],
+      },
+      { source_id: "a" },
+    );
+    await g.insert.facts(
+      {
+        preferences: [
+          {
+            subject_entity: "person:soham",
+            key: "database",
+            value_entity: "company:hydradb",
+          },
+        ],
+      },
+      { source_id: "b" },
+    );
+    const [pref] = (await g.preferences.list()).items;
+    expect([pref!.strength, pref!.about_entity, pref!.revision]).toEqual([0.9, "company:neo4j", 1]);
+    expect(pref!.event_time).toEqual(new Date("2020-01-01T00:00:00+00:00"));
+  });
+
+  it("keeps the fields a restated decision leaves out", async () => {
+    const g = fresh();
+    await g.insert.facts({
+      entities: [
+        { id: "team:core", type: "Team", name: "Core" },
+        { id: "company:hydradb", type: "Company", name: "HydraDB" },
+        { id: "company:neo4j", type: "Company", name: "Neo4j" },
+      ],
+      relations: [
+        { id: "relation:a", from_entity: "team:core", type: "SELECTED", to_entity: "company:hydradb" },
+        { id: "relation:b", from_entity: "team:core", type: "TESTED", to_entity: "company:neo4j" },
+      ],
+    });
+    const title = { title: "Select the graph database", actor_entity: "team:core" };
+    const full = {
+      ...title,
+      steps: ["relation:a", "relation:b"],
+      summary: "embedded wins",
+      rationale: "needs temporal history",
+      outcome_entity: "company:hydradb",
+      alternative_entities: ["company:neo4j"],
+      status: "active" as const,
+      event_time: "2024-03-01T00:00:00Z",
+    };
+    await g.insert.facts({ decisions: [full] }, { source_id: "design" });
+    const [kept] = (await g.insert.facts({ decisions: [title] }, { source_id: "notes" })).decisions;
+    expect(await g.decisions.get(kept!.id)).toEqual(asRead(kept));
+    expect(kept).toMatchObject({
+      summary: "embedded wins",
+      rationale: "needs temporal history",
+      outcome_entity: "company:hydradb",
+      alternative_entities: ["company:neo4j"],
+      status: "active",
+      event_time: new Date("2024-03-01T00:00:00Z"),
+    });
+    expect(kept!.steps.map((s) => s.relation_id)).toEqual(["relation:a", "relation:b"]);
+    const given = {
+      rationale: "no server",
+      outcome_entity: "company:neo4j",
+      status: "reversed" as const,
+      steps: ["relation:b"],
+    };
+    const [changed] = (await g.insert.facts({ decisions: [{ ...title, ...given }] })).decisions;
+    expect(changed).toMatchObject({
+      summary: "embedded wins",
+      rationale: "no server",
+      outcome_entity: "company:neo4j",
+      status: "reversed",
+    });
+    expect(changed!.steps.map((s) => s.relation_id)).toEqual(["relation:b"]);
+    const [dated] = (await g.insert.facts({ decisions: [title] }, { event_time: "2025-01-01T00:00:00Z" })).decisions;
+    expect(dated!.event_time).toEqual(new Date("2025-01-01T00:00:00Z"));
+    expect((await g.insert.facts({ decisions: [{ title: "Fresh" }] })).decisions[0]!.status).toBe("completed");
+  });
+
+  it.each(["stored", "batch", "generated", "generated-other-source"])(
+    "rejects conflicting relation ids before writing (%s)",
+    async (collision) => {
+      const g = fresh();
+      await g.entities.create("Ada", "Person");
+      await g.entities.create("Bob", "Person");
+      const original = { id: "relation:team", from_entity: "person:ada", type: "KNOWS", to_entity: "person:bob" };
+      const conflicting = {
+        ...original,
+        id: collision.startsWith("generated") ? undefined : original.id,
+        to_entity: "person:cy",
+      };
+      if (collision.startsWith("generated")) {
+        original.id = ids.relationId("person:ada", "KNOWS", "person:cy");
+        if (collision === "generated-other-source") original.from_entity = "person:bob";
+      }
+      const stored = collision !== "batch";
+      if (stored) await g.relations.create(original.from_entity, "KNOWS", "person:bob", { id: original.id });
+
+      await expect(
+        g.insert.facts(
+          { entities: [{ type: "Person", name: "Cy" }], relations: stored ? [conflicting] : [original, conflicting] },
+          { source_id: "bad-import" },
+        ),
+      ).rejects.toThrow(/already exists with different endpoints\/type/);
+
+      expect(await g.entities.get("person:cy")).toBeNull();
+      expect(await g.store.matchNodes(g.namespace, "SourceVersion")).toEqual([]);
+      const relation = await g.relations.get(original.id);
+      if (stored) expect(relation?.to_entity).toBe("person:bob");
+      else expect(relation).toBeNull();
+    },
+  );
+
+  it.each(["stored", "batch", "generated"])(
+    "rejects conflicting preference ids before writing (%s)",
+    async (collision) => {
+      const g = fresh();
+      await g.entities.create("Ada", "Person");
+      await g.entities.create("Bob", "Person");
+      await g.entities.create("Tea", "Drink");
+      await g.entities.create("Coffee", "Drink");
+      const original = { id: "preference:fav", subject_entity: "person:ada", key: "drink", value_entity: "drink:tea" };
+      const conflicting = {
+        ...original,
+        id: collision === "generated" ? undefined : original.id,
+        subject_entity: "person:bob",
+        value_entity: "drink:coffee",
+      };
+      if (collision === "generated")
+        original.id = ids.preferenceId("person:bob", "preference", "drink", "drink:coffee");
+      const stored = collision !== "batch";
+      if (stored) await g.preferences.create("person:ada", "drink", "drink:tea", { id: original.id });
+
+      await expect(
+        g.insert.facts(
+          {
+            entities: [{ type: "Person", name: "Cy" }],
+            relations: [{ from_entity: "person:cy", type: "KNOWS", to_entity: "person:ada" }],
+            preferences: stored ? [conflicting] : [original, conflicting],
+          },
+          { source_id: "bad-import" },
+        ),
+      ).rejects.toThrow(/already exists with different subject\/stance\/key\/value/);
+
+      expect(await g.entities.get("person:cy")).toBeNull();
+      expect((await g.relations.list()).items).toEqual([]);
+      expect(await g.store.matchNodes(g.namespace, "SourceVersion")).toEqual([]);
+      const preference = await g.preferences.get(original.id);
+      if (stored) expect([preference?.subject_entity, preference?.value_entity]).toEqual(["person:ada", "drink:tea"]);
+      else expect(preference).toBeNull();
+    },
+  );
+
   it.runIf(spec.name === "kuzu")("batches relation ID preflight reads", async () => {
     const g = fresh();
     await g.entities.create("Ada", "Person");

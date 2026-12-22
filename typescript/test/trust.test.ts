@@ -289,6 +289,17 @@ function suite(spec: StoreSpec): void {
     await expect(g.relations.certify(old.id, { by: "hr" })).rejects.toThrow("only a current relation can be certified");
   });
 
+  it("keeps manual evidence from the same replaced source", async () => {
+    const g = open({ extractor: lineExtractor });
+    await g.insert.facts({ entities: ["ann", "acme"].map((name) => ({ type: "Thing", name })) });
+    const rel = await g.relations.create("thing:ann", "WORKS_AT", "thing:acme", { evidence: [{ source_id: "hr" }] });
+    const result = await g.insert.text("ann KNOWS bob", { source_id: "hr", replace_source: true });
+    expect(result.source_diff!.retired).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    expect((await g.relations.get(rel.id))!.is_current).toBe(true);
+    expect((await g.retrieve("ann acme")).context).toContain("ann -[WORKS_AT]-> acme");
+  });
+
   it("keeps added manual support without quoting replaced text", async () => {
     const g = open({ extractor: lineExtractor });
     const first = await g.insert.text("ann WORKS_AT acme", { source_id: "hr", event_time: utc(2024) });
@@ -470,6 +481,20 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(acme.id))!.is_current).toBe(true);
   });
 
+  it("warns when a write changes a certified relation", async () => {
+    const g = await employment();
+    const rel = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] })).relations[0]!;
+    await g.relations.certify(rel.id, { by: "hr" });
+    const same = await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] });
+    expect(same.warnings).toEqual([]);
+    expect((await g.relations.get(rel.id))!.certified_by).toBe("hr");
+    const changed = await g.insert.facts({
+      relations: [worksAt("person:ann", "company:acme", 2024, { role: "cto" })],
+    });
+    expect(changed.warnings.map((w) => w.code)).toEqual(["certified_dropped"]);
+    expect((await g.relations.get(rel.id))!.certified_at).toBeNull();
+  });
+
   it("warns when an update or delete removes a certified relation", async () => {
     const g = await employment({ contradiction: "supersede" });
     const acme = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2020)] })).relations[0]!;
@@ -493,6 +518,70 @@ function suite(spec: StoreSpec): void {
     await g.relations.certify(acme.id, { by: "hr" });
     expect((await g.entities.delete("company:acme")).warnings.map((w) => w.code)).toEqual(["certified_deleted"]);
     expect((await g.entities.delete("company:globex")).warnings).toEqual([]);
+  });
+
+  it("refuses to rename an endpoint of a certified relation", async () => {
+    const g = await employment();
+    const rel = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] })).relations[0]!;
+    await g.relations.certify(rel.id, { by: "hr" });
+    await expect(g.entities.update("company:acme", { name: "Globex Holdings" })).rejects.toMatchObject({
+      code: "relation_certified",
+      field: "name",
+      message: expect.stringContaining(
+        `relation ${rel.id} is certified, and renaming 'company:acme' to 'Globex Holdings' would change it`,
+      ),
+    });
+    await expect(
+      g.entities.updateMany([
+        { id: "company:globex", name: "Initech" },
+        { id: "person:ann", name: "Bo" },
+      ]),
+    ).rejects.toThrow("renaming 'person:ann'");
+    const names = [];
+    for (const eid of ["company:acme", "company:globex", "person:ann"]) names.push((await g.entities.get(eid))!.name);
+    expect(names).toEqual(["Acme", "Globex", "Ann"]);
+    expect((await g.entities.update("company:acme", { name: "ACME", properties: { hq: "Oslo" } })).name).toBe("ACME");
+    await g.relations.uncertify(rel.id);
+    expect((await g.entities.update("company:acme", { name: "Globex Holdings" })).name).toBe("Globex Holdings");
+  });
+
+  it("ignores support from a replaced version of another source", async () => {
+    const g = open({ extractor: lineExtractor });
+    const rid = (await g.insert.text("ann WORKS_AT acme", { source_id: "hr", event_time: utc(2024) })).relations[0]!.id;
+    await g.insert.text("ann WORKS_AT acme", { source_id: "wiki", event_time: utc(2024) });
+    const replace = { event_time: utc(2025), replace_source: true };
+    const first = await g.insert.text("ann KNOWS bob", { source_id: "hr", ...replace });
+    expect(first.source_diff!.retired).toEqual([]);
+    expect((await g.relations.get(rid))!.is_current).toBe(true);
+    const second = await g.insert.text("ann KNOWS bob", { source_id: "wiki", ...replace });
+    expect(second.source_diff!.retired).toEqual([rid]);
+    expect((await g.relations.versions(rid))[0]!.is_current).toBe(false);
+  });
+
+  it("leaves a dedupe group with a certified relation alone", async () => {
+    const g = open();
+    await g.insert.facts({ entities: ANN_AT_ACME.entities });
+    for (const id of ["relation:a", "relation:b"])
+      await g.relations.create("person:ann", "WORKS_AT", "company:acme", { id });
+    await g.relations.certify("relation:b", { by: "hr" });
+    const plan = await g.maintenance.dedupeRelations({ dry_run: false });
+    expect(plan.groups).toEqual([]);
+    expect(plan.certified.map((c) => [c.survivor, c.duplicates])).toEqual([["relation:a", ["relation:b"]]]);
+    expect((await g.relations.list()).items.map((r) => r.id).sort()).toEqual(["relation:a", "relation:b"]);
+  });
+
+  it("refuses a certified unmerge and keeps a source retirement", async () => {
+    const [g, res] = await merged();
+    const mergeId = res.merges[0]!.id;
+    const rid = res.relations[0]!.id;
+    await g.relations.certify(rid, { by: "hr" });
+    await expect(g.entities.unmerge(mergeId)).rejects.toThrow(`relation ${rid} is certified`);
+    await g.relations.uncertify(rid);
+    const gone = await g.insert.text("ann KNOWS bob", { source_id: "hr", event_time: utc(2025), replace_source: true });
+    expect(gone.source_diff!.retired).toEqual([rid]);
+    const [back] = (await g.entities.unmerge(mergeId)).relations;
+    expect([back!.from_entity, back!.to_entity, back!.is_current]).toEqual(["thing:ann", "thing:acmecorp", false]);
+    expect([back!.invalidated_by, back!.invalidated_at]).toEqual([gone.source_version, utc(2025)]);
   });
 
   it("prunes around certified facts and lists the merges it would lose", async () => {
@@ -536,6 +625,17 @@ function suite(spec: StoreSpec): void {
     const done = await g.maintenance.prune({ older_than: new Date(Date.now() + 30_000), dry_run: false });
     expect([done.entity_ids, done.relation_ids, done.certified]).toEqual([["company:globex"], [], [rid]]);
     expect((await g.relations.get(rid))!.certified_by).toBe("hr");
+  });
+
+  it("lists a relation created after the prune scan", async () => {
+    const g = open();
+    await g.insert.facts({ entities: ANN_AT_ACME.entities });
+    const late: string[] = [];
+    afterScan(g, async () => late.push((await g.relations.create("person:ann", "KNOWS", "company:globex")).id));
+    const done = await g.maintenance.prune({ older_than: new Date(Date.now() + 30_000), dry_run: false });
+    expect([done.entity_ids, done.relation_ids]).toEqual([["company:acme", "company:globex", "person:ann"], late]);
+    expect(done.deleted!.deleted_relation_versions).toBe(1);
+    expect((await g.relations.list()).items).toEqual([]);
   });
 
   it("leaves a dedupe group certified after the scan alone", async () => {

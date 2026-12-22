@@ -62,6 +62,22 @@ async function endpoints(g: ReturnType<typeof graph>): Promise<string[][]> {
   return (await g.relations.list()).items.map((r) => [r.from_entity, r.type, r.to_entity]).sort();
 }
 
+it.each([false, true])(
+  "1566 a retry of a failed entities pass retires the Thing relation it left (replace %s)",
+  async (replace) => {
+    const llm = failingEntities();
+    const g = graph({ llm, extraction: "llm" });
+    const text = "Ann works at Acme.";
+    const first = await g.insert.text(text, { source_id: "doc", replace_source: replace });
+    expect(first.warnings.map((w) => w.code)).toEqual(["extraction_partial_failure"]);
+    expect(await endpoints(g)).toEqual([["thing:ann", "WORKS_AT", "thing:acme"]]);
+    llm.fail = false;
+    const second = await g.insert.text(text, { source_id: "doc", replace_source: replace });
+    expect(second.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
+    expect(await endpoints(g)).toEqual([["person:ann", "WORKS_AT", "company:acme"]]);
+  },
+);
+
 it("1566 a retry of a failed entities pass keeps what another version of the source states", async () => {
   const llm = failingEntities(true);
   const g = graph({ llm, extraction: "llm" });
@@ -165,6 +181,18 @@ async function judgedWrite(operation: string, reply: unknown): Promise<unknown> 
 }
 
 for (const operation of ["facts", "text", "create"]) {
+  it.each([{ retired: "bad" }, { retired: [null] }])(
+    `336 ${operation} rejects verdict %j before writes`,
+    async (reply) => {
+      expect(await judgedWrite(operation, reply)).toMatchObject({
+        name: new ExtractionError("").name,
+        code: "invalid_llm_output",
+        field: "retired",
+        hint: HINTS.invalid_llm_output,
+        message: "LLM client returned an invalid contradiction verdict",
+      });
+    },
+  );
   it.each([
     [new UpstreamError("upstream overloaded"), "UpstreamError: upstream overloaded"],
     [new DOMException("timed out", "TimeoutError"), "TimeoutError: timed out"],

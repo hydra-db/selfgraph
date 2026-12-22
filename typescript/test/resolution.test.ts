@@ -884,6 +884,46 @@ function suite(spec: StoreSpec) {
     ]);
   });
 
+  it("keeps the survivor's values on merge and restores it exactly on unmerge", async () => {
+    const g = open({ resolver: "default" });
+    const keeper = entityId("Person", "Keeper");
+    await seed(g, {
+      type: "Person",
+      name: "Keeper",
+      aliases: ["Absorbed"],
+      external_ids: { hr: "A1" },
+      properties: { team: "red" },
+    });
+    const before = (await g.entities.get(keeper))!;
+    const res = await g.insert.facts({
+      entities: [
+        {
+          type: "Person",
+          name: "Absorbed",
+          aliases: ["Abby"],
+          external_ids: { crm: "C3" },
+          properties: { team: "blue", level: 2 },
+        },
+      ],
+    });
+    const merge = res.merges[0]!;
+    expect([merge.added_aliases, merge.added_external_ids, merge.added_properties]).toEqual([
+      ["Abby"],
+      ["crm"],
+      ["level"],
+    ]);
+    const merged = (await g.entities.get(keeper))!;
+    expect(merged.external_ids).toEqual({ hr: "A1", crm: "C3" });
+    expect(merged.properties).toEqual({ team: "red", level: 2 });
+    const out = await g.entities.unmerge(merge.id);
+    expect([out.survivor!.aliases, out.survivor!.external_ids, out.survivor!.properties]).toEqual([
+      before.aliases,
+      before.external_ids,
+      before.properties,
+    ]);
+    expect([out.entity.aliases, out.entity.external_ids]).toEqual([["Abby"], { crm: "C3" }]);
+  });
+
   it("keeps a merge repeated by many inserts small and unmerges every relation it rewrote", async () => {
     const g = open({ resolver: "default" });
     await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] });

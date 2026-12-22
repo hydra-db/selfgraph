@@ -4,6 +4,7 @@ import { APICallError, LoadAPIKeyError } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { loadTokenizer } from "../src/chunking.js";
 import { maskUri, redactUrls } from "../src/errors.js";
 import {
   assembleExtraction,
@@ -344,6 +345,17 @@ describe("LLM extraction through the AI SDK", () => {
       expect(result.preferences).toEqual([]);
     });
 
+    it("keeps what other preferences wrote", async () => {
+      const { result, stored } = await extractItems("preferences", [
+        { subject_name: "Zed", stance: "preference", key: "food", value_name: "Pizza", strength: 5.0 },
+        { subject_name: "Zed", stance: "preference", key: "drink", value_name: "Tea", strength: 0.5 },
+        { subject_name: "Ann", stance: "preference", key: "food", value_name: "Pizza", strength: 7.0 },
+      ]);
+      expect(stored.entities).toEqual(["company:acme", "person:ann", "thing:tea", "thing:zed"]);
+      expect(stored.preferences).toEqual([["thing:zed", "drink", "thing:tea"]]);
+      expect(result.warnings).toHaveLength(2);
+    });
+
     it("does not let a dropped preference block the one a relation states", async () => {
       const soup = { type: "Food", name: "Soup", aliases: [] };
       const likes = { from_name: "Ann", type: "PREFERS", to_name: "Soup", event_time: null };
@@ -406,6 +418,53 @@ describe("LLM extraction through the AI SDK", () => {
       expect(result.decisions[0]!.steps).toEqual([]);
       expect(result.warnings.map((w) => w.code)).toEqual(Array(4).fill("extraction_partial_failure"));
     }
+  });
+
+  it("preserves source facts when one chunk call fails during replacement", async () => {
+    let calls = 0;
+    let phase = "initial";
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const kind = Object.keys((output as z.ZodObject<z.ZodRawShape>).shape)[0]!;
+        if (kind === "entities")
+          return {
+            entities: [
+              { type: "Person", name: "Jane", aliases: [] },
+              { type: "Company", name: "Acme", aliases: [] },
+              { type: "Company", name: "Globex", aliases: [] },
+            ],
+          } as never;
+        if (kind !== "relations") return { [kind]: [] } as never;
+        calls += 1;
+        if (phase === "partial" && calls === 2) throw new Error("provider timed out");
+        const target = phase === "initial" && calls === 2 ? "Globex" : "Acme";
+        return { relations: [{ from_name: "Jane", type: "WORKS_AT", to_name: target, event_time: null }] } as never;
+      },
+    };
+    const g = open({ llm, resolver: "exact" });
+    const text = "Jane works at Acme and Globex." + " context".repeat(650);
+    expect((await loadTokenizer()).chunkText(text)).toHaveLength(2);
+    const options = { source_id: "doc", replace_source: true };
+    const first = await g.insert.text(text, options);
+    const prior = first.relations.map((r) => r.id).sort();
+    expect(prior).toHaveLength(2);
+    phase = "partial";
+    calls = 0;
+    const result = await g.insert.text(text + " Updated.", options);
+    expect(calls).toBe(2);
+    expect(result.warnings.map((w) => w.code)).toEqual(["extraction_partial_failure"]);
+    expect(result.source_diff!.retired).toEqual([]);
+    expect(result.source_diff!.kept).toEqual(result.relations.map((r) => r.id).sort());
+    expect((await g.relations.list()).items.map((r) => r.id).sort()).toEqual(prior);
+    expect((await g.relations.list({ include_invalidated: true })).items.every((r) => r.is_current)).toBe(true);
+    phase = "complete";
+    calls = 0;
+    const complete = await g.insert.text(text + " Removed Globex.", options);
+    expect(calls).toBe(2);
+    const produced = complete.relations.map((r) => r.id).sort();
+    expect(complete.source_diff!.retired).toEqual(prior.filter((id) => !produced.includes(id)));
+    expect(complete.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
+    expect((await g.relations.list()).items.map((r) => r.id).sort()).toEqual(produced);
   });
 
   it.each([

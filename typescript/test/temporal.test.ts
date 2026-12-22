@@ -1,6 +1,15 @@
 import { expect, it, vi } from "vitest";
 
-import { ConflictError, type EvidenceInput, type Extractor, ids, SelfGraph, ValidationError } from "../src/index.js";
+import {
+  ConflictError,
+  type EvidenceInput,
+  type Extractor,
+  type GraphPrimitives,
+  ids,
+  SelfGraph,
+  StoreError,
+  ValidationError,
+} from "../src/index.js";
 import { missingEntity } from "../src/ops.js";
 import type { ContradictionMode, Schema, SchemaMode } from "../src/schema.js";
 import { asRead, captureWarnings, forEachStore, freshGraphs, type StoreSpec, worksAt } from "./helpers.js";
@@ -226,6 +235,44 @@ function suite(spec: StoreSpec): void {
   const insert = (g: SelfGraph, relations: object[], contradiction?: ContradictionMode) =>
     g.insert.facts({ relations } as never, { contradiction });
 
+  it("supersede resolves a batch in input order and writes an older fact as already invalidated", async () => {
+    const g = await graph("supersede");
+    const result = await insert(g, [annAt("acme", 2020), annAt("globex", 2023)]);
+    expect(result.relations.map((r) => [r.id, r.is_current, r.invalidated_by])).toEqual([
+      [ACME, false, GLOBEX],
+      [GLOBEX, true, null],
+    ]);
+    expect(result.warnings.map((w) => w.code)).toEqual(["relation_superseded"]);
+    const h = await graph("supersede");
+    await insert(h, [annAt("globex", 2023)]);
+    const late = await insert(h, [annAt("acme", 2020)]);
+    expect(late.warnings.map((w) => [w.code, w.message])).toEqual([
+      [
+        "contradiction_out_of_order",
+        `relation ${ACME} is older than current WORKS_AT relation ${GLOBEX} at from entity person:ann, so ${GLOBEX} stays current`,
+      ],
+    ]);
+    expect(late.relations.map((r) => [r.is_current, r.invalidated_at, r.invalidated_by])).toEqual([
+      [false, at(2023), GLOBEX],
+    ]);
+    expect((await h.relations.list()).items.map((r) => r.id)).toEqual([GLOBEX]);
+    expect((await h.relations.list({ include_invalidated: true })).items.map((r) => r.id)).toEqual(
+      [ACME, GLOBEX].sort(),
+    );
+    expect((await insert(h, [annAt("acme", 2020)])).relations.map((r) => [r.id, r.is_current])).toEqual([
+      [ACME, false],
+    ]);
+    const valid = async (year: number) =>
+      new Set((await h.retrieve("Ann", { as_of: at(year) })).subgraph.relations.map((r) => r.id));
+    expect([await valid(2019), await valid(2021), await valid(2024)]).toEqual([
+      new Set(),
+      new Set([ACME]),
+      new Set([GLOBEX]),
+    ]);
+    const older = await h.relations.create("person:ann", "WORKS_AT", "company:initech", { event_time: at(2022) });
+    expect([older.is_current, older.invalidated_by]).toEqual([false, GLOBEX]);
+  });
+
   it("reasserts as the next revision, restates history idempotently, and conflicts on a current create", async () => {
     const g = await graph("supersede");
     await insert(g, [annAt("acme", 2020)]);
@@ -342,6 +389,31 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("source backfill preserves newer versions", async () => {
+    const g = open();
+    const versions = ["Ann lives in Paris.", "Ann lives in Rome.", "Ann lives in Berlin."] as const;
+    const insert = (text: string, year: number) =>
+      g.insert.text(text, { source_id: "note", event_time: at(year), replace_source: true });
+    await insert(versions[0], 2000);
+    await insert(versions[2], 2004);
+    const before = await instant();
+    await insert(versions[1], 2002);
+
+    const quoted = async (options: { as_of?: Date; known_at?: Date } = {}) =>
+      (await g.search("Ann lives", { kinds: ["passage"], ...options })).hits.map((hit) => hit.passage?.text);
+
+    expect(await quoted({ as_of: at(2001) })).toEqual([versions[0]]);
+    expect(await quoted({ as_of: at(2002) })).toEqual([versions[1]]);
+    expect(await quoted({ as_of: at(2003), known_at: before })).toEqual([versions[0]]);
+    expect(await quoted({ as_of: at(2004) })).toEqual([versions[2]]);
+    expect(await quoted()).toEqual([versions[2]]);
+
+    await insert(versions[1], 2002);
+    expect(await quoted({ as_of: at(2003) })).toEqual([versions[1]]);
+    expect(await quoted({ as_of: at(2004) })).toEqual([versions[2]]);
+    expect(await quoted()).toEqual([versions[2]]);
+  });
+
   it("a backfilled source version keeps its relations in event-time order", async () => {
     const g = open();
     const insert = (company: string, year: number) =>
@@ -385,6 +457,35 @@ function suite(spec: StoreSpec): void {
       );
     }
     expect((await g.retrieve("Ann Acme Globex")).context.split("\n")).toContain("SOURCE | " + globex);
+  });
+
+  it("source backfill ends at the next restored version start", async () => {
+    const g = open();
+    const paris = "Ann lives in Paris.";
+    const rome = "Ann lives in Rome.";
+    const berlin = "Ann lives in Berlin.";
+    for (const [text, year] of [
+      [paris, 2000],
+      [rome, 2004],
+      [paris, 2008],
+      [paris, 2008],
+    ] as const) {
+      await g.insert.text(text, { source_id: "note", event_time: at(year), replace_source: true });
+    }
+    expect((await g.retrieve("Ann Paris Rome")).context.split("\n")).toContain("SOURCE | " + paris);
+    const before = await instant();
+    await g.insert.text(berlin, { source_id: "note", event_time: at(2006), replace_source: true });
+    const old = await g.search("Ann lives", { kinds: ["passage"], as_of: at(2007), known_at: before });
+    expect(old.hits.map((hit) => hit.passage?.text)).toEqual([rome]);
+    for (const [year, expected] of [
+      [2001, paris],
+      [2005, rome],
+      [2007, berlin],
+      [2009, paris],
+    ] as const) {
+      const result = await g.search("Ann lives", { kinds: ["passage"], as_of: at(year) });
+      expect(result.hits.map((hit) => hit.passage?.text)).toEqual([expected]);
+    }
   });
 
   it("a restored source version stays replaced before its restore", async () => {
@@ -465,6 +566,35 @@ function suite(spec: StoreSpec): void {
     expect(old!.certifications.map((c) => [c.by, c.until])).toEqual([["alice", current!.created_at]]);
   });
 
+  it("a failed update keeps the certification until one succeeds", async () => {
+    const g = open();
+    await g.insert.facts({ entities: PEOPLE });
+    const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    const certified = await g.relations.certify(rel.id, { by: "alice" });
+    const real = g.store.transaction.bind(g.store);
+    const tooLarge = (tx: GraphPrimitives): GraphPrimitives =>
+      new Proxy(tx, {
+        get: (target, key) => {
+          if (key === "checkEdgeWrites") {
+            return () => {
+              throw new StoreError("value too large");
+            };
+          }
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    const spy = vi
+      .spyOn(g.store, "transaction")
+      .mockImplementation(<T>(fn: (tx: GraphPrimitives) => Promise<T>) => real((tx) => fn(tooLarge(tx))));
+    await expect(g.relations.update(rel.id, { set_properties: { role: "senior" } })).rejects.toThrow("value too large");
+    spy.mockRestore();
+    expect(await g.relations.versions(rel.id)).toEqual([asRead(certified)]);
+    await g.relations.update(rel.id, { set_properties: { role: "senior" } });
+    const [current, old] = await g.relations.versions(rel.id);
+    expect(old!.certifications.map((c) => [c.by, c.until])).toEqual([["alice", current!.created_at]]);
+  });
+
   it("known_at counts only the sources recorded by then", async () => {
     const g = open();
     await g.insert.facts({ entities: PEOPLE });
@@ -479,6 +609,16 @@ function suite(spec: StoreSpec): void {
       (await g.retrieve("Ann", options)).subgraph.relations.map((r) => r.source_count);
     expect(await counts({})).toEqual([2]);
     expect(await counts({ known_at: learned })).toEqual([1]);
+  });
+
+  it("reinserting the same text keeps the version as first stored", async () => {
+    const g = open();
+    await g.insert.facts({ entities: PEOPLE });
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: at(2020) });
+    await g.insert.text("Ann joined Acme.", { source_id: "dated", event_time: at(2020) });
+    await g.insert.text("Ann joined Acme.", { source_id: "dated", event_time: at(2024) });
+    const lines = (await g.retrieve("Ann Acme", { as_of: at(2021) })).context.split("\n");
+    expect(lines).toContain("SOURCE | Ann joined Acme.");
   });
 
   const current = async (g: SelfGraph) =>

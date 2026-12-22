@@ -1,6 +1,6 @@
 import { beforeAll, expect, it } from "vitest";
 
-import { decisionId, type Extraction, relationId, type SelfGraph } from "../src/index.js";
+import { decisionId, type Extraction, relationId, type SelfGraph, ValidationError } from "../src/index.js";
 import { jsonIso } from "../src/internal/time.js";
 import { dumps } from "../src/output.js";
 import { buildCli, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, worksAt } from "./helpers.js";
@@ -104,6 +104,36 @@ function suite(spec: StoreSpec) {
     const empty = employer();
     await empty.insert.facts(out, { placeholders: true });
     expect(dumps(await empty.exportFacts())).toBe(dumps(out));
+  });
+
+  it("starts a new relation with its inserted certifications and leaves a stored one alone", async () => {
+    const g = open();
+    const held = [
+      { by: "ann", at: "2024-01-01T00:00:00Z", until: "2024-02-01T00:00:00Z" },
+      { by: "bob", at: "2024-02-01T00:00:00Z" },
+    ];
+    const rel = { ...ends("t:a", "KNOWS", "t:b"), certifications: held };
+    const entities = [
+      { type: "T", name: "A" },
+      { type: "T", name: "B" },
+    ];
+    await g.insert.facts({ entities, relations: [rel] });
+    const stored = (await g.relations.get(relationId("t:a", "KNOWS", "t:b")))!;
+    expect([stored.certified_by, stored.certified_at?.toISOString()]).toEqual(["bob", "2024-02-01T00:00:00.000Z"]);
+    await g.insert.facts({ relations: [{ ...rel, certifications: held.slice(0, 1) }] });
+    expect((await g.relations.get(stored.id))!.certifications).toEqual(stored.certifications);
+    const blank = g.insert.facts({
+      relations: [{ ...rel, certifications: [{ by: " ", at: "2024-01-01T00:00:00Z" }] }],
+    });
+    await expect(blank).rejects.toThrow(ValidationError);
+    await expect(blank).rejects.toThrow("certification by must be a non-empty string");
+    await expect(g.insert.facts({ relations: [{ ...rel, certifications: [{ by: "ann" }] }] })).rejects.toThrow(
+      "certification at must be a datetime or ISO 8601 text",
+    );
+    const future = [{ by: "ann", at: "2999-01-01T00:00:00Z" }];
+    await expect(g.insert.facts({ relations: [{ ...rel, certifications: future }] })).rejects.toThrow(
+      "certification at must not be in the future",
+    );
   });
 }
 
