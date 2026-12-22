@@ -59,7 +59,7 @@ describe("kuzu write token table", () => {
     );
     await add(path, "first");
     const before = statSync(path).size;
-    for (let i = 0; i < 4; i++) await add(path, `p${i}`);
+    for (let i = 0; i < 8; i++) await add(path, `p${i}`);
     expect(statSync(path).size - before).toBeLessThan(2_000_000);
   });
 

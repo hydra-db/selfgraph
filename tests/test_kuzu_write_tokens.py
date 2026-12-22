@@ -64,7 +64,7 @@ def test_small_writes_do_not_rewrite_the_document_column(tmp_path):
             )
         await _add(path, "first")
         before = os.path.getsize(path)
-        for i in range(4):
+        for i in range(8):
             await _add(path, f"p{i}")
         assert os.path.getsize(path) - before < 2_000_000
 
