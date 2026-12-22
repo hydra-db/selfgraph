@@ -86,7 +86,9 @@ entity once and keeps each one's folded text, token count, and stem counts on th
 graph object (the seed index), so later queries score from memory without reading
 or tokenizing entities. Every write through the SDK stores a new random token in one
 of 16 `WriteGeneration` nodes of the namespace, picked at random so concurrent
-writers rarely touch the same node, in the write's transaction; an auto-commit store
+writers rarely touch the same node, in the write's transaction (Kuzu keeps them in
+a `WriteGeneration` table as `UUID`s, since an update of one row makes it rewrite
+every document of the node table, and it never frees a replaced string); an auto-commit store
 (SQLite, Kuzu, FalkorDB, HydraDB) also stores one before the write, so a write cut
 off partway still changes the tokens. Each query reads those nodes: a change, from
 this process or another one, rebuilds the index. A namespace with no token (written

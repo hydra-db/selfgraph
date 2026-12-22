@@ -51,6 +51,7 @@ export function py(
     | "answerable_passages"
     | "unspaced_scripts"
     | "kuzu_statements"
+    | "kuzu_tokens"
     | "kuzu_cut_update"
     | "kuzu_cut_delete"
     | "kuzu_cut_source_restore"

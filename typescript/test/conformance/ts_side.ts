@@ -146,7 +146,7 @@ import {
   parseOrThrow,
   RelationInput,
 } from "../../src/models.js";
-import { storedSchema, storeSchema } from "../../src/ops.js";
+import { storedSchema, storeSchema, writeGeneration } from "../../src/ops.js";
 import { dumps, summary } from "../../src/output.js";
 import type { EdgeRow, EdgeWrite, GraphPrimitives, NodeRow, Props } from "../../src/protocols.js";
 import { answerKeys, tokenList, tokens } from "../../src/retrieval.js";
@@ -3684,6 +3684,24 @@ export async function cutSourceRestore(
   await store.close();
   await KuzuStore.closeDatabase(path);
   return out;
+}
+
+/**
+ * Read a Kuzu file's write tokens before and after a write, and count those left in the node table.
+ *
+ * @param path (string): the database file.
+ * @param ns (string): namespace.
+ * @return (Promise<[string | null, string | null, unknown]>): the tokens before, the tokens after, and the count.
+ */
+export async function kuzuTokens(path: string, ns: string): Promise<[string | null, string | null, unknown]> {
+  const store = new KuzuStore(path);
+  await using graph = new SelfGraph(store, { namespace: ns });
+  await graph.initialize();
+  const before = await writeGeneration(store, ns);
+  await graph.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+  const after = await writeGeneration(store, ns);
+  const held = await store.runCypher("MATCH (n:N) WHERE n.label = 'WriteGeneration' RETURN count(*) AS n");
+  return [before, after, held.rows[0].n];
 }
 
 /**

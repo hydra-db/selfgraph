@@ -923,9 +923,9 @@ for moving a namespace to another store.
 - Edge keys (`EdgeKey` nodes, Kuzu table `E`) and entity keys (`EntityKey`
   nodes) are not exported; `import_snapshot` writes them again as it writes the
   edges and entities.
-- The namespace's write tokens (`WriteGeneration` nodes, which the seed index
-  checks) are not exported either; every write stores a new one, and
-  `drop_namespace` deletes them. The same holds for `SourceCountWitness` nodes
+- The namespace's write tokens (`WriteGeneration` nodes, a table of that
+  name on Kuzu, which the seed index checks) are not exported either; every write
+  stores a new one, and `drop_namespace` deletes them. The same holds for `SourceCountWitness` nodes
   (see [evidence](resources.md)); a write that finds none counts again.
 - The stored schema travels as a `GraphSchema` node row. A namespace that
   stores only its schema counts as empty. When the importing graph has a schema,
