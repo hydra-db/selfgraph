@@ -1473,11 +1473,8 @@ class _Resolver:
         if current[0] != "sym":
             return None
         sym = current[1]
-        if sym.kind in TYPE_KINDS:
+        if sym.kind in TYPE_KINDS or (sym.kind == "namespace" and sym.file.r.get("lexical_members")):
             found = self._find(sym, seg, args=args)
-            return ("sym", found) if found is not None else None
-        if sym.kind == "namespace" and sym.file.r.get("lexical_members"):
-            found = self._find(sym, seg)
             return ("sym", found) if found is not None else None
         if sym.kind == "namespace" and sym.file.r.get("namespaces"):
             found = self._space(f or sym.file, _dotted(sym.decl.qualified) + "." + seg)
