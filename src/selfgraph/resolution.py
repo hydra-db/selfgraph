@@ -3502,12 +3502,11 @@ def _forward(
 async def _forward_siblings(
     runner: Any,
     ns: str,
-    merge_id: str,
     moved: list[tuple[MergeRewrite, MergeRewrite]],
     restored: dict[str, str],
     handed: set[tuple[str, str]],
-    live: list[dict[str, Any]] | None = None,
-    entries: dict[str, list[dict[str, Any]]] | None = None,
+    live: list[dict[str, Any]],
+    entries: dict[str, list[dict[str, Any]]],
 ) -> None:
     """Update the live merges that share a rewrite with an unmerged one, so unmerging them later replays exactly.
 
@@ -3518,18 +3517,13 @@ async def _forward_siblings(
 
     @param runner (Any): graph runner.
     @param ns (str): namespace.
-    @param merge_id (str): the merge being reverted.
     @param moved (list[tuple[MergeRewrite, MergeRewrite]]): each rewrite the unmerge replayed, with its new location.
     @param restored (dict[str, str]): the relation ids the unmerge deleted, each to the relation it moved them to.
     @param handed (set[tuple[str, str]]): (kind, id) of each object the unmerged merge created and left in place.
-    @param live (list[dict[str, Any]] | None): optional cached live merges.
-    @param entries (dict[str, list[dict[str, Any]]] | None): optional cached entries.
+    @param live (list[dict[str, Any]]): the other live merge records.
+    @param entries (dict[str, list[dict[str, Any]]]): their entry rows.
     @return (None): nothing.
     """
-    if live is None:
-        live = [props for props in await scan_live_merges(runner, ns) if props["id"] != merge_id]
-    if entries is None:
-        entries = await _load_entries(runner, ns, live)
     for props in live:
         sib = _decode_merge(props, entries[props["id"]])
         rewrites = [_forward(rw, moved, restored, handed) for rw in sib.rewrites]
@@ -4031,7 +4025,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     ]
     await _ops.resettle_endpoints(runner, ns, gone, caps, at, in_place=True, back=judged)
     if moved:
-        await _forward_siblings(runner, ns, rec.id, moved, deleted, handed, live=live_merges, entries=live_entries)
+        await _forward_siblings(runner, ns, moved, deleted, handed, live_merges, live_entries)
     newest = [
         await _ops.list_relation_versions(runner, ns, rid, newest_first=True) for rid in {r.id: 0 for r in relations}
     ]

@@ -3883,23 +3883,21 @@ function forward(rw: MergeRewrite, moved: Moved, restored: Map<string, string>, 
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
- * @param mergeId (string): the merge being reverted.
  * @param moved (Moved): each rewrite the unmerge replayed, with its new location.
  * @param restored (Map<string, string>): the relation ids the unmerge deleted, each to the relation it moved them to.
  * @param handed (Set<string>): JSON.stringify([kind, id]) of each object the unmerged merge created and left in place.
+ * @param live (Props[]): the other live merge records.
+ * @param entries (Map<string, Props[]>): their entry rows.
  */
 async function forwardSiblings(
   runner: Runner,
   ns: string,
-  mergeId: string,
   moved: Moved,
   restored: Map<string, string>,
   handed: Set<string>,
-  liveMerges?: Props[] | null,
-  liveEntries?: Map<string, Props[]> | null,
+  live: Props[],
+  entries: Map<string, Props[]>,
 ): Promise<void> {
-  const live = liveMerges ?? (await scanLiveMerges(runner, ns)).filter((props) => props.id !== mergeId);
-  const entries = liveEntries ?? (await loadEntries(runner, ns, live));
   for (const props of live) {
     const own = entries.get(props.id as string) ?? [];
     const sib = decodeMerge(props, own);
@@ -4428,7 +4426,7 @@ export async function unmerge(
   const undid = await ops.retiredBy(runner, ns, undone, new Set(undone.map((edge) => edge.props.id as string)));
   judged.push(...undid.filter((edge) => edge.props.invalidated_known_at === toIso(rec.created_at)));
   await ops.resettleEndpoints(runner, ns, gone, caps, at, true, null, new Set(), false, judged);
-  if (moved.length) await forwardSiblings(runner, ns, rec.id, moved, deleted, handed, liveMerges, liveEntries);
+  if (moved.length) await forwardSiblings(runner, ns, moved, deleted, handed, liveMerges, liveEntries);
   const survivor = (await exists(rec.survivor_id))
     ? await ops.updateEntity(
         runner,
