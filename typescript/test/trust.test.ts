@@ -29,6 +29,7 @@ import {
   runCli,
   SINGLE_EMPLOYER,
   type StoreSpec,
+  storedEntity,
   tempDir,
   tempKuzu,
   worksAt,
@@ -42,22 +43,8 @@ const judge: LLMClient = {
   generate: async <T>(args: { output: z.ZodType<T> }): Promise<T> => args.output.parse({ retired: [1] }),
 };
 
-const entity = (id: string, name: string, type = "Thing"): Entity => ({
-  warnings: [],
-  outcome: null,
-  id,
-  type,
-  name,
-  aliases: [],
-  external_ids: {},
-  properties: {},
-  source_count: 0,
-  created_at: utc(2026),
-  updated_at: utc(2026),
-  relevance: null,
-  relevance_at: null,
-  placeholder: false,
-});
+const entity = (id: string, name: string, type = "Thing"): Entity =>
+  storedEntity({ id, type, name, created_at: utc(2026), updated_at: utc(2026) });
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "trust");

@@ -12,7 +12,7 @@ import {
   type PathResult,
   type Relation,
 } from "../src/index.js";
-import { buildCli, runCli, tempDir } from "./helpers.js";
+import { buildCli, runCli, storedEntity, tempDir } from "./helpers.js";
 
 const T = new Date("2025-01-01T00:00:00Z");
 const FACTS = {
@@ -59,22 +59,8 @@ const PATH_DOT = `digraph {
     "n2" -> "n1" [label="KNOWS"];
 }`;
 
-const entity = (id: string, name: string): Entity => ({
-  warnings: [],
-  outcome: null,
-  id,
-  type: "Thing",
-  name,
-  aliases: [],
-  external_ids: {},
-  properties: {},
-  source_count: 0,
-  created_at: T,
-  updated_at: T,
-  relevance: null,
-  relevance_at: null,
-  placeholder: false,
-});
+const entity = (id: string, name: string): Entity =>
+  storedEntity({ id, type: "Thing", name, created_at: T, updated_at: T });
 
 const relation = (id: string, from: string, type: string, to: string): Relation => ({
   warnings: [],
