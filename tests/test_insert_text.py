@@ -154,6 +154,30 @@ def test_retry_of_a_failed_entities_pass_retires_the_thing_relation_it_left(repl
     assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [("person:ann", "company:acme")]
 
 
+def test_retry_of_a_failed_entities_pass_keeps_what_another_version_of_the_source_states():
+    llm = extracting_llm(
+        [("Person", "Ann"), ("Company", "Acme"), ("Person", "Bo")],
+        [("Ann", "WORKS_AT", "Acme"), ("Ann", "KNOWS", "Bo")],
+    )
+    entities = llm.responses["_EntitiesOut"]
+    llm.responses["_EntitiesOut"] = RuntimeError("entities pass down")
+    g = fresh_graph("retry-thing-append", llm=llm)
+    facts = {
+        "entities": [{"type": "Thing", "name": "Ann"}, {"type": "Thing", "name": "Acme"}],
+        "relations": [{"from_entity": "thing:ann", "type": "WORKS_AT", "to_entity": "thing:acme"}],
+    }
+    run(g.insert.text("Ann was at Acme.", source_id="doc", facts=facts))
+    run(g.insert.text("Ann works at Acme and knows Bo.", source_id="doc"))
+    llm.responses["_EntitiesOut"] = entities
+    second = run(g.insert.text("Ann works at Acme and knows Bo.", source_id="doc"))
+    assert [w.code for w in second.warnings] == ["fact_retired_by_source"]
+    assert sorted((r.from_entity, r.type, r.to_entity) for r in run(g.relations.list()).items) == [
+        ("person:ann", "KNOWS", "person:bo"),
+        ("person:ann", "WORKS_AT", "company:acme"),
+        ("thing:ann", "WORKS_AT", "thing:acme"),
+    ]
+
+
 _AMENDED_BY = {
     "entities": [{"name": "Instrument"}, {"name": "Organization"}],
     "relations": [{"type": "AMENDED_BY", "from": {"types": ["Instrument"]}, "to": {"types": ["Instrument"]}}],
@@ -272,6 +296,47 @@ def _relations_llm(rows):
             },
         }
     )
+
+
+def test_1556_extracted_null_property_clears_the_stored_key_and_warns_when_it_replaces_a_value():
+    rid = _ids.relation_id("person:jane", "WORKS_AT", "company:acme")
+    folded = [
+        (
+            "rows_folded",
+            f"2 relation rows share id {rid!r} and were stored as one; give each row its own id to keep them apart",
+        )
+    ]
+    cases = [
+        ([{"properties": {"role": None}}], {"team": "Platform"}, []),
+        (
+            [{"properties": {"role": "a", "office": "London"}}, {"properties": {"role": None}}],
+            {"team": "Platform", "office": "London"},
+            folded,
+        ),
+        ([{"properties": {"role": None}}, {"properties": {"role": "b"}}], {"team": "Platform", "role": "b"}, folded),
+    ]
+    for rows, expected, warnings in cases:
+        g = fresh_graph("null-props", llm=_relations_llm(rows), resolver="exact")
+        run(
+            g.insert.facts(
+                {
+                    "entities": [{"type": "Person", "name": "Jane"}, {"type": "Company", "name": "Acme"}],
+                    "relations": [
+                        {
+                            "from_entity": "person:jane",
+                            "type": "WORKS_AT",
+                            "to_entity": "company:acme",
+                            "properties": {"role": "x", "team": "Platform"},
+                        }
+                    ],
+                }
+            )
+        )
+        res = run(g.insert.text("Jane works at Acme.", source_id="null-props"))
+        assert [(w.code, w.message) for w in res.warnings] == warnings
+        [rel] = run(g.relations.list()).items
+        assert rel.properties == expected
+        assert rel.revision == 2
 
 
 def test_extracted_relation_with_a_proto_or_control_property_key_or_non_json_value_is_dropped_with_a_warning():
@@ -957,6 +1022,19 @@ def test_issue_342_dropped_decision_writes_nothing_it_named(title, actor):
     assert result.warnings[0].message.startswith("dropped an extracted decision: ")
 
 
+def test_issue_342_dropped_decision_keeps_what_other_items_wrote():
+    rows = [
+        {"title": "", "actor_name": "Newcomer", "steps": [CHOSE, FRESH_STEP]},
+        {"title": "Pick Acme", "actor_name": "Zed", "steps": [FRESH_STEP]},
+    ]
+    result, stored = extract_items("decisions", rows)
+    assert stored["entities"] == ["company:acme", "person:ann", "thing:pizza", "thing:zed"]
+    assert stored["relations"] == [("thing:zed", "CHOSE", "thing:pizza")]
+    assert stored["decisions"] == ["Pick Acme"]
+    assert [len(d.steps) for d in result.decisions] == [1]
+    assert len(result.warnings) == 1
+
+
 def test_extracted_decision_keeps_a_multi_line_rationale_and_drops_other_controls():
     rows = [
         {"title": "Pick Acme", "actor_name": "Ann", "summary": "Ann\tpicked Acme.", "rationale": "Cheap.\r\nFast."},
@@ -986,6 +1064,29 @@ def test_issue_342_dropped_preference_writes_nothing_it_named(row):
     assert stored["preferences"] == []
     assert [e.id for e in result.entities] == ["person:ann", "company:acme"]
     assert result.preferences == []
+
+
+def test_issue_342_dropped_preference_keeps_what_other_items_wrote():
+    rows = [
+        {"subject_name": "Zed", "key": "food", "value_name": "Pizza", "strength": 5.0},
+        {"subject_name": "Zed", "key": "drink", "value_name": "Tea", "strength": 0.5},
+        {"subject_name": "Ann", "key": "food", "value_name": "Pizza", "strength": 7.0},
+    ]
+    result, stored = extract_items("preferences", rows)
+    assert stored["entities"] == ["company:acme", "person:ann", "thing:tea", "thing:zed"]
+    assert stored["preferences"] == [("thing:zed", "drink", "thing:tea")]
+    assert len(result.warnings) == 2
+
+
+def test_issue_342_dropped_preference_does_not_block_the_one_a_relation_states():
+    soup = {"type": "Food", "name": "Soup", "aliases": []}
+    likes = {"from_name": "Ann", "type": "PREFERS", "to_name": "Soup", "event_time": None}
+    row = {"subject_name": "Ann", "key": "taste", "value_name": "Soup", "strength": 9.0}
+    result, stored = extract_items("preferences", [row], entities=(ANN, ACME, soup), relations=[likes])
+    assert stored["preferences"] == [("person:ann", "food", "food:soup")]
+    assert stored["relations"] == []
+    assert len(result.warnings) == 1
+    assert result.warnings[0].message.startswith("dropped an extracted preference: ")
 
 
 class _RotatingLLM:
@@ -1027,6 +1128,20 @@ def test_issue_1296_inserting_the_same_text_again_skips_extraction_unless_forced
     assert llm.calls == 3
     with pytest.raises(ValidationError, match="force"):
         run(g.insert.text(text, source_id="doc1", force="yes"))
+
+
+def test_issue_1296_same_text_is_extracted_when_its_version_is_not_the_only_current_one_to_replace():
+    llm = _RotatingLLM()
+    g = fresh_graph("same-text-replace", llm=llm)
+    run(g.insert.text("Ann works at a company.", source_id="doc1"))
+    firm = run(g.insert.text("Ann works at a firm.", source_id="doc1")).relations[0].id
+    assert run(g.insert.text("Ann works at a company.", source_id="doc1")).warnings[0].code == "source_unchanged"
+    assert llm.calls == 2
+    result = run(g.insert.text("Ann works at a company.", source_id="doc1", replace_source=True))
+    assert llm.calls == 3 and result.source_diff.retired == [firm]
+    assert _employers(g) == ["company:acme", "company:initech"]
+    assert run(g.insert.text("Ann works at a company.", source_id="doc2")).relations
+    assert llm.calls == 4
 
 
 def test_issue_1296_same_text_with_a_new_event_time_or_metadata_is_extracted_again():

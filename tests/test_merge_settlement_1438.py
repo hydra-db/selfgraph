@@ -48,6 +48,35 @@ def test_nested_manual_merges_can_be_unmerged_in_either_order(order):
     ]
 
 
+def test_unmerge_does_not_revive_preference_against_a_later_opposite_stance():
+    g = fresh_graph("merge-later", contradiction="supersede")
+    for name, kind in (("Ann", "Person"), ("Annie", "Person"), ("Anna", "Person"), ("HydraDB", "Database")):
+        run(g.entities.create(name, kind))
+    for person, year, stance in (
+        ("ann", 2020, "preference"),
+        ("annie", 2021, "disinterest"),
+        ("anna", 2022, "preference"),
+    ):
+        run(
+            g.preferences.create(
+                f"person:{person}", "database", "database:hydradb", stance=stance, event_time=f"{year}-01-01"
+            )
+        )
+    first = run(g.entities.merge("person:ann", "person:annie")).merges[0].id
+    assert [p.stance for p in run(g.preferences.list("person:ann")).items] == ["disinterest"]
+    second = run(g.entities.merge("person:ann", "person:anna")).merges[0].id
+    run(g.entities.unmerge(first))
+    run(
+        g.preferences.create(
+            "person:ann", "database", "database:hydradb", stance="disinterest", event_time="2023-01-01"
+        )
+    )
+    run(g.entities.unmerge(second))
+    current = [(p.subject_entity, p.stance) for p in run(g.preferences.list()).items]
+    assert ("person:ann", "disinterest") in current
+    assert ("person:ann", "preference") not in current
+
+
 def stance_graph(name, stated):
     g = fresh_graph(name, contradiction="supersede")
     for person in ("Ann", "Annie", "Anna"):

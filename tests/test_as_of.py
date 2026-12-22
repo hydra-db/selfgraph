@@ -18,6 +18,7 @@ from helpers import (
 )
 
 from selfgraph import EntityInput, Extraction, StoreError, ValidationError, _ops
+from selfgraph._ops import _retired
 from selfgraph._serde import from_iso
 from selfgraph.runtime import to_jsonable
 
@@ -287,6 +288,16 @@ def test_source_backfill_preserves_newer_versions():
     assert quoted() == [versions[2]]
 
 
+def test_restoring_an_older_source_version_does_not_hide_the_newer_version():
+    g = graph()
+    acme, globex = "Ann works at Acme.", "Ann works at Globex."
+    for text, year in ((acme, 2000), (globex, 2004), (acme, 2002)):
+        run(g.insert.text(text, source_id="note", event_time=utc(year), replace_source=True))
+    for year, expected in ((2001, acme), (2003, acme), (2005, globex)):
+        assert "SOURCE | " + expected in run(g.retrieve("Ann Acme Globex", as_of=utc(year))).context.splitlines()
+    assert "SOURCE | " + globex in run(g.retrieve("Ann Acme Globex")).context.splitlines()
+
+
 def test_source_backfill_ends_at_the_next_restored_version_start():
     g = graph()
     paris, rome, berlin = "Ann lives in Paris.", "Ann lives in Rome.", "Ann lives in Berlin."
@@ -300,6 +311,28 @@ def test_source_backfill_ends_at_the_next_restored_version_start():
     for year, expected in ((2001, paris), (2005, rome), (2007, berlin), (2009, paris)):
         result = run(g.search("Ann lives", kinds=["passage"], as_of=utc(year)))
         assert [hit.passage.text for hit in result.hits] == [expected]
+
+
+def test_a_restored_source_version_stays_replaced_before_its_restore():
+    g = graph()
+    run(g.insert.text("Ann works at Acme in Berlin.", source_id="note", event_time=utc(2020)))
+    run(g.insert.text("Ann works at Acme in Paris.", source_id="note", event_time=utc(2021), replace_source=True))
+    before = instant()
+    run(g.insert.text("Ann works at Acme in Berlin.", source_id="note", replace_source=True))
+
+    def quoted(**at):
+        context = run(g.retrieve("Ann Acme Berlin Paris", **at)).context.splitlines()
+        return [
+            line
+            for line in ("Ann works at Acme in Berlin.", "Ann works at Acme in Paris.")
+            if "SOURCE | " + line in context
+        ]
+
+    assert quoted(as_of=utc(2020, 6)) == ["Ann works at Acme in Berlin."]
+    assert quoted(as_of=utc(2022)) == ["Ann works at Acme in Paris."]
+    assert quoted(as_of=utc(2022), known_at=before) == ["Ann works at Acme in Paris."]
+    assert quoted(as_of=utc(2022), known_at=instant()) == ["Ann works at Acme in Paris."]
+    assert quoted(as_of=utc(2099)) == ["Ann works at Acme in Berlin."]
 
 
 def test_known_at_shows_the_certification_in_force_then():
@@ -421,6 +454,27 @@ def test_known_at_keeps_the_retirement_a_late_middle_fact_corrected():
     [new, old] = run(g.relations.versions(acme.id))
     assert (old.invalidated_by, old.invalidated_at) == (initech.id, utc(2024))
     assert (new.invalidated_by, new.invalidated_at, new.revision) == (globex.id, utc(2022), old.revision + 1)
+
+
+def test_a_retirement_revision_tolerates_a_stored_row_without_event_time():
+    edge = {
+        "type": "WORKS_AT",
+        "from_id": "person:ann",
+        "to_id": "company:acme",
+        "props": {
+            "id": "relation:a",
+            "revision": 1,
+            "is_current": False,
+            "created_at": "2020-01-01T00:00:00+00:00",
+            "invalidated_at": "2021-01-01T00:00:00+00:00",
+            "invalidated_by": "relation:b",
+            "invalidated_known_at": "2022-01-01T00:00:00+00:00",
+        },
+    }
+    revised = _retired(edge, "relation:c", utc(2023), utc(2024))
+    assert revised["props"]["event_time"] == edge["props"]["created_at"]
+    assert revised["props"]["created_at"] == "2024-01-01T00:00:00+00:00"
+    assert revised["props"]["revision"] == 2
 
 
 def test_correcting_an_undated_relation_keeps_its_effective_time():
@@ -634,6 +688,16 @@ def test_an_insert_that_restates_a_corrected_start_keeps_the_correction():
     assert state("2022-01-01").event_time == utc(2022)
 
 
+def test_an_insert_keeps_a_start_corrected_on_a_version_after_the_first():
+    g = employment_graph("correct-later-version")
+    row = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme", "event_time": "2022-01-01"}
+    run(g.insert.facts({"relations": [row]}))
+    changed = run(g.insert.facts({"relations": [{**row, "properties": {"role": "cto"}}]})).relations[0]
+    run(g.relations.correct(changed.id, event_time="2025-01-01"))
+    again = run(g.insert.facts({"relations": [row]})).relations[0]
+    assert (again.revision, again.event_time, again.outcome) == (2, utc(2025), "unchanged")
+
+
 def test_correct_targets_a_revision_and_rejects_bad_input(capsys):
     g = employment_graph("correct", contradiction="supersede")
     acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
@@ -737,6 +801,17 @@ def test_end_records_its_evidence_with_the_relation(capsys):
         out = run(srv.end_relation(rel.id, "2021-01-01", [{"source_id": "doc:mail", "quote": "Ann quit"}]))
         assert (out["invalidated_at"], out["source_count"]) == ("2021-01-01T00:00:00Z", 1)
         assert [e.quote for e in run(g2.relations.evidence(rel.id)).items] == ["Ann quit"]
+
+
+def test_unmerge_keeps_the_end_of_a_relation_the_merge_moved():
+    g = employment_graph("end-merge")
+    run(g.entities.create("Annie", "Person"))
+    rel = run(g.relations.create("person:annie", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    run(g.relations.end(rel.id, at="2099-01-01"))
+    merge = run(g.entities.merge("person:ann", "person:annie")).merges[0]
+    run(g.entities.unmerge(merge.id))
+    [back] = run(g.relations.versions(rel.id))
+    assert (back.from_entity, back.invalidated_at, back.invalidated_by) == ("person:annie", utc(2099), None)
 
 
 @pytest.mark.skipif(not (AUTO_COMMIT or SQLITE), reason="a Neo4j or Memgraph transaction writes through its own writer")

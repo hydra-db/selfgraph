@@ -65,6 +65,18 @@ def test_relation_update_adds_evidence_and_never_clears_it():
     assert quotes == [("s1", None), ("s2", "works there")]
 
 
+def test_deletes_cascade_to_evidence():
+    g = fresh_graph("ev")
+    run(g.insert.facts(FACTS, source_id="s1"))
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Bob"}]}, source_id="s1"))
+    run(g.relations.delete(REL))
+    assert len(_records(g)) == 3
+    run(g.insert.facts(FACTS, source_id="s2"))
+    run(g.entities.delete("person:ada"))
+    remaining = {(r["target_id"], r["source_id"]) for r in _records(g)}
+    assert remaining == {("company:acme", "s1"), ("company:acme", "s2"), ("person:bob", "s1")}
+
+
 def test_evidence_cursor_does_not_hide_an_unknown_object():
     g = fresh_graph("ev_cursor")
     for page_fn in (g.entities.evidence, g.relations.evidence):
@@ -302,6 +314,18 @@ def test_a_write_that_adds_many_evidence_records_stores_no_witness_and_the_next_
 
 def _company(name):
     return {"entities": [{"type": "Company", "name": name}]}
+
+
+def test_an_unmerge_of_a_widely_stated_entity_leaves_the_next_insert_counting_only_live_sources():
+    g = fresh_graph("ev")
+    for i in range(17):
+        run(g.insert.facts(_company("Globex"), source_id=f"g{i}"))
+    run(g.insert.facts(_company("Acme"), source_id="a"))
+    run(g.entities.merge("company:acme", "company:globex"))
+    run(g.sources.retire("g3"))
+    run(g.entities.unmerge(run(g.entities.merges("company:acme")).items[0].id))
+    run(g.insert.facts(_company("Globex"), source_id="g100"))
+    assert run(g.entities.get("company:globex")).source_count == 17
 
 
 def test_an_unmerge_leaves_the_next_insert_naming_a_widely_stated_survivor_counting_only_live_sources():
