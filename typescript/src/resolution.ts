@@ -3039,12 +3039,10 @@ async function restoreTaken(
   mergedAt: Date,
 ): Promise<boolean> {
   const original = rw.original.id as string;
-  const relation = rw.kind === "relation";
-  const keep = (type: string) => (relation ? ops.isRelationType(type) : PREFERENCE_EDGE_TYPES.includes(type));
-  let versions = (await runner.listEdgeVersions(ns, original)).filter((e) => keep(e.type));
+  let versions = await storedVersions(runner, ns, rw.kind, original);
   const ends = [absorbedId, ids.profileId(absorbedId)];
   if (original === rw.id) versions = versions.filter((e) => ends.includes(e.from_id) || ends.includes(e.to_id));
-  const decode = relation ? ops.relationOf : ops.preferenceOf;
+  const decode = rw.kind === "relation" ? ops.relationOf : ops.preferenceOf;
   return versions.length > 0 && versions.every((e) => decode(e).created_at > mergedAt);
 }
 

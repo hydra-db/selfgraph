@@ -2710,13 +2710,11 @@ async def _restore_taken(runner: Any, ns: str, rw: MergeRewrite, absorbed_id: st
     @return (bool): True when the original id is taken.
     """
     original = str(rw.original["id"])
-    relation = rw.kind == "relation"
-    keep = _ops._is_relation_type if relation else PREFERENCE_EDGE_TYPES.__contains__
-    versions = [e for e in await runner.list_edge_versions(ns, original) if keep(e["type"])]
+    versions = await _stored_versions(runner, ns, rw.kind, original)
     if original == rw.id:
         ends = {absorbed_id, _ids.profile_id(absorbed_id)}
         versions = [e for e in versions if not ends.isdisjoint((e["from_id"], e["to_id"]))]
-    decode = _ops._relation_of if relation else _ops._preference_of
+    decode = _ops._relation_of if rw.kind == "relation" else _ops._preference_of
     return bool(versions) and min(decode(e).created_at for e in versions) > merged_at
 
 
