@@ -533,13 +533,12 @@ export class PgHydraDBStore implements GraphStore {
   /**
    * Refuse an edge type that Self Graph keeps for its own edges, since reads would hide such relations.
    * @param type (string): the relation type of an edge label or kind.
-   * @return (string): the type; throws StoreError with code graph_unavailable when it is reserved.
+   * @return (void): nothing; throws StoreError with code graph_unavailable when it is reserved.
    */
-  private allowed(type: string): string {
+  private allowed(type: string): void {
     if (EDGE_TYPES.has(type)) {
       throw graphUnavailable(this.graph, `has edges of type ${pyRepr(type)}, which Self Graph reserves; rename it`);
     }
-    return type;
   }
 
   /** Close the connection pool once any first connect has finished; later calls throw StoreError. */

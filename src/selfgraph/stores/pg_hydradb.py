@@ -374,15 +374,14 @@ class PgHydraDBStore:
         await self.initialize()
         return as_input(Schema, self._draft, "schema")
 
-    def _allowed(self, type: str) -> str:
+    def _allowed(self, type: str) -> None:
         """Refuse an edge type that Self Graph keeps for its own edges, since reads would hide such relations.
 
         @param type (str): the relation type of an edge label or kind.
-        @return (str): the type; raises StoreError with code graph_unavailable when it is reserved.
+        @return (None): nothing; raises StoreError with code graph_unavailable when it is reserved.
         """
         if type in EDGE_TYPES:
             raise graph_unavailable(self._graph, f"has edges of type {type!r}, which Self Graph reserves; rename it")
-        return type
 
     async def close(self) -> None:
         """Close the connection pool once any first connect has finished; later calls raise StoreError."""
