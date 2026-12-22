@@ -3,14 +3,6 @@ from helpers import fresh_graph, run
 from selfgraph import Extraction, SelfGraph
 from selfgraph.runtime import to_jsonable
 
-SCHEMA = {
-    "entities": [
-        {"name": "Person", "properties": [{"name": "role", "required": True}]},
-        {"name": "Company"},
-    ],
-    "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"]}, "to": {"types": ["Company"]}}],
-}
-
 
 def test_empty_reads_explain_empty_graph_and_missing_matches():
     graph = fresh_graph("empty-reasons", level="light")
