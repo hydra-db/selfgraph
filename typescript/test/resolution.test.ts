@@ -401,11 +401,10 @@ function suite(spec: StoreSpec) {
   const XENA = entityId("Person", "Xena");
   const ROBERT_XENA = relationId(ROBERT, "KNOWS", XENA);
   const BOB_XENA = relationId(BOB, "KNOWS", XENA);
-  const knows = (from: string, quote?: [string, string]) => ({
+  const knows = (from: string) => ({
     from_entity: from,
     type: "KNOWS",
     to_entity: XENA,
-    ...(quote ? { evidence: [{ source_id: quote[0], quote: quote[1] }] } : {}),
   });
   const seedRobert = (g: SelfGraph) =>
     seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Xena" });

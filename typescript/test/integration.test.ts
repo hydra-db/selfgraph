@@ -1343,11 +1343,10 @@ function suite(spec: StoreSpec) {
     await expect(graph.retrieve("x", { depth: 1.5 })).rejects.toBeInstanceOf(ValidationError);
   });
 
-  const noteGraph = async (eventTimes: Record<string, string> = {}): Promise<SelfGraph> => {
+  const noteGraph = async (): Promise<SelfGraph> => {
     const g = fresh();
     for (const [i, word] of NOTE_WORDS.entries()) {
-      const event_time = eventTimes[word];
-      await g.insert.text(`Ann collects ${word} items.`, { source_id: `note-${i}`, ...(event_time && { event_time }) });
+      await g.insert.text(`Ann collects ${word} items.`, { source_id: `note-${i}` });
     }
     return g;
   };
