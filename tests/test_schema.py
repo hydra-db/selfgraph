@@ -610,6 +610,52 @@ def test_suggest_key_needs_distance_two_and_breaks_ties_by_order():
     assert suggest_key("properties", ["id", "set_properties", "remove_properties"]) == "set_properties"
 
 
+def test_schema_aliases_and_case_canonicalize_types_before_ids_are_derived():
+    spec = {
+        "entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Company"}],
+        "relations": [{"type": "WORKS_AT", "aliases": ["employed by"]}],
+    }
+    g = fresh_graph("canon", schema=spec)
+    res = run(
+        g.insert.facts(
+            {
+                "entities": [{"type": "Human", "name": "Ann"}, {"type": "COMPANY", "name": "Acme"}],
+                "relations": [{"from_entity": "human:ann", "type": "employed by", "to_entity": "company:acme"}],
+                "decisions": [
+                    {
+                        "title": "Join",
+                        "actor_entity": "human:ann",
+                        "steps": [ids.relation_id("human:ann", "EMPLOYED_BY", "company:acme")],
+                    }
+                ],
+            }
+        )
+    )
+    assert [(e.id, e.type) for e in res.entities] == [("person:ann", "Person"), ("company:acme", "Company")]
+    assert [(r.id, r.type) for r in res.relations] == [
+        (ids.relation_id("person:ann", "WORKS_AT", "company:acme"), "WORKS_AT")
+    ]
+    assert res.decisions[0].actor_entity == "person:ann"
+    assert res.warnings == []
+    assert run(g.entities.create("Bea", "person")).id == "person:bea"
+    assert run(g.relations.create("person:bea", "works at", "company:acme")).type == "WORKS_AT"
+
+    g = fresh_graph("sch", schema=SPEC)
+    res = run(
+        g.insert.facts(
+            {
+                "entities": [{"type": "org", "name": "Acme"}, {"type": "Company", "name": "Globex"}],
+                "relations": [
+                    {"from_entity": "company:acme", "type": "PARTNERS", "to_entity": "org:globex"},
+                    {"from_entity": "org:acme", "type": "SUES", "to_entity": "company:globex"},
+                ],
+            }
+        )
+    )
+    assert [e.id for e in res.entities] == ["company:acme", "company:globex"]
+    assert [(r.from_entity, r.to_entity) for r in res.relations] == [("company:acme", "company:globex")] * 2
+
+
 @pytest.mark.parametrize("prefix", ["company", "org", "business"])
 def test_explicit_entity_ids_accept_all_schema_alias_references(prefix):
     g = fresh_graph(

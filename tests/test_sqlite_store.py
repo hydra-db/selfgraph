@@ -596,6 +596,32 @@ def test_sqlite_store_indexed_filters_match_a_full_scan():
     run(store.close())
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root writes a read-only file")
+def test_sqlite_store_reads_a_read_only_file_made_before_the_property_indexes(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+    g = SelfGraph(store=SQLiteStore(path), namespace="sq", llm=extracting_llm([("Company", "Acme"), ("Person", "Ann")]))
+    run(g.insert.sync({"a": "Ann works at Acme.", "b": "Ann joined Acme."}))
+    target = run(g.store.match_nodes("sq", "Evidence"))[0]["target_id"]
+    want = run(g.store.match_nodes("sq", "Evidence", equals={"target_id": target}))
+    entities = run(g.entities.list()).items
+    run(g.close())
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP INDEX nodes_target_id")
+        conn.execute("DROP INDEX nodes_source_id")
+    raw = SQLiteStore(path)
+    assert run(raw.match_nodes("sq", "Evidence", equals={"target_id": target})) == want
+    run(raw.close())
+    os.chmod(path, 0o400)
+    try:
+        g = SelfGraph(store=SQLiteStore(path), namespace="sq")
+        assert run(g.entities.list()).items == entities
+        assert run(g.store.match_nodes("sq", "Evidence", equals={"target_id": target})) == want
+        assert run(g.store.match_nodes("sq", "Evidence", any_of={"source_id": [want[0]["source_id"]]}))
+        run(g.close())
+    finally:
+        os.chmod(path, 0o600)
+
+
 def test_sqlite_find_reads_the_entity_key_table_instead_of_every_entity(tmp_path):
     path = str(tmp_path / "graph.sqlite")
     g = SelfGraph(store=SQLiteStore(path), namespace="sq")

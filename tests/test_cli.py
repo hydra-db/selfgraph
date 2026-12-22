@@ -276,6 +276,31 @@ def test_misspelt_env_warns_and_drop_namespace_refuses(capsys, monkeypatch, tmp_
     )
 
 
+def test_the_migration_message_names_the_kuzu_install_for_a_uv_tool_install_first(capsys, monkeypatch, tmp_path):
+    import importlib.util
+
+    pytest.importorskip("kuzu")
+    app, tool = tmp_path / "app", tmp_path / "tool"
+    (app / ".git").mkdir(parents=True)
+    tool.mkdir()
+    (tool / "uv-receipt.toml").write_text('[tool]\nrequirements = [{ name = "selfgraph", extras = ["mcp"] }]\n')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    for key in ("SELFGRAPH_STORE", "SELFGRAPH_URI"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(app)
+    assert main(["--store", "kuzu", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    capsys.readouterr()
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "kuzu" else real(name, *a))
+    monkeypatch.setattr(sys, "prefix", str(tool))
+    assert main(["entity", "get", "person:ann"]) == 2
+    assert (
+        '; to copy it into HydraDB run uv tool install "selfgraph[mcp,kuzu]" --force, then selfgraph migrate, then '
+        "selfgraph install again for the agents you set up, such as selfgraph install claude; or pass --store kuzu"
+    ) in capsys.readouterr().err
+
+
 def test_no_store_refuses_while_only_the_project_kuzu_file_exists_and_keeps_its_sqlite_file(
     capsys, monkeypatch, tmp_path
 ):
@@ -394,6 +419,28 @@ def test_a_project_started_with_store_hydradb_opens_its_node_beside_the_shared_k
     monkeypatch.chdir(tmp_path / "new")
     assert main(["entity", "get", "person:ann"]) == 2
     assert "error[store_migration_required]" in capsys.readouterr().err
+
+
+def test_a_project_that_started_on_its_node_stays_there_when_its_sqlite_file_appears(capsys, monkeypatch, tmp_path):
+    from selfgraph import runtime
+    from selfgraph.stores import _local
+
+    app = tmp_path / "app"
+    (app / ".git").mkdir(parents=True)
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(tmp_path))
+    for key in ("SELFGRAPH_STORE", "SELFGRAPH_URI"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(app)
+    monkeypatch.setattr(_local, "LocalHydraDBStore", _file_node)
+    assert main(["entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    assert os.path.exists(os.path.join(runtime._default_store_path("hydradb"), "migrated"))
+    assert main(["--store", "sqlite", "entity", "create", "--name", "Zed", "--type", "Person"]) == 0
+    assert os.path.exists(runtime._default_store_path("sqlite"))
+    capsys.readouterr()
+    assert main(["entity", "get", "person:ann"]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["id"] == "person:ann" and "keeps using it" not in err
 
 
 def test_init_names_the_projects_sqlite_file_and_warns_that_database_is_ignored(capsys, monkeypatch, tmp_path):

@@ -15,6 +15,15 @@ def test_entity_id_lowercases_and_hyphenates():
     assert ids.entity_id("Graph Database", "New  York") == "graph-database:new-york"
 
 
+def test_derived_ids_are_deterministic():
+    a = ids.relation_id("person:soham", "WORKS_AT", "company:hydradb")
+    b = ids.relation_id("person:soham", "WORKS_AT", "company:hydradb")
+    assert a == b
+    assert a.startswith("relation:")
+    assert a != ids.relation_id("company:hydradb", "WORKS_AT", "person:soham")
+    assert ids.relation_id("a", "bc", "x") != ids.relation_id("ab", "c", "x")
+
+
 def test_preference_and_decision_ids():
     p = ids.preference_id("person:soham", "preference", "database", "company:hydradb")
     assert p.startswith("preference:")
@@ -63,6 +72,17 @@ def test_explicit_entity_ids_are_canonicalized_like_derived_ones():
             ids.canonical_entity_id(bad)
 
 
+def test_combining_marks_stay_in_derived_ids():
+    names = ["राम", "रीमा", "रोम", "กิน", "กัน", "কাল", "কুল", "கவி", "கவு", "דָּוִד", "דּוֹד"]
+    derived = [ids.entity_id("Person", name) for name in names]
+    assert derived == [f"person:{name}" for name in names]
+    assert ids.entity_id("City", "दिल्ली, भारत") == "city:दिल्ली-भारत"
+    assert ids.entity_id("Company", "टाटा लिमिटेड Ltd") == "company:टाटा-लिमिटेड"
+    assert ids.normalize_rel_type("पिता") == "पिता" != ids.normalize_rel_type("पोता")
+    assert ids.normalize_rel_type("काम करता है!") == "काम_करता_है"
+    assert ids.relation_id("a:b", "पिता", "c:d") != ids.relation_id("a:b", "पोता", "c:d")
+
+
 @pytest.mark.parametrize(
     ("type", "name"),
     [
@@ -77,6 +97,41 @@ def test_a_derived_id_with_a_lowercased_dotted_capital_i_canonicalizes_to_itself
     assert ids.canonical_entity_id(eid) == eid
     assert ids.canonical_entity_id(eid.upper()) == eid
     assert ids.slug(ids.slug(type)) == ids.slug(type)
+
+
+def test_names_without_combining_marks_keep_their_ids():
+    assert ids.entity_id("Person", "Zoe\u0308 A\u030angstro\u0308m") == ids.entity_id("Person", "Zoë Ångström")
+    assert ids.entity_id("Person", "Bob \U0001f600") == "person:bob-\U0001f600"
+    assert ids.entity_id("Person", "Bob \u2764\ufe0f") == "person:bob-\u2764"
+    assert ids.entity_id("Thing", "1\ufe0f\u20e3 first") == "thing:1-first"
+    assert ids.entity_id("Company", "Acme, Inc.") == "company:acme"
+    assert ids.normalize_rel_type("Works-At!!") == "WORKS_AT"
+
+
+def test_sign_percent_and_bang_stay_in_derived_ids():
+    names = ["-5", "5", "\u22125", "-5\u00b0C", "5\u00b0C", "Churn 50%", "Churn 50", "!=", "=", "Yahoo!", "a -1.5"]
+    assert [ids.entity_id("Value", name) for name in names] == [
+        "value:minus-5",
+        "value:5",
+        "value:minus-5",
+        "value:minus-5-\u00b0-c",
+        "value:5-\u00b0-c",
+        "value:churn-50-percent",
+        "value:churn-50",
+        "value:bang-=",
+        "value:=",
+        "value:yahoo-bang",
+        "value:a-minus-1-5",
+    ]
+    hyphens = ["e-mail", "COVID-19", "5-10", "Wi-Fi 6", "x-5", "- 5"]
+    assert [ids.entity_id("Value", name) for name in hyphens] == [
+        "value:e-mail",
+        "value:covid-19",
+        "value:5-10",
+        "value:wi-fi-6",
+        "value:x-5",
+        "value:5",
+    ]
 
 
 def test_sign_percent_and_bang_keep_inserted_names_apart():
@@ -97,6 +152,46 @@ def test_sign_percent_and_bang_keep_inserted_names_apart():
         ("value:minus-5-\u00b0-c", "-5\u00b0C", []),
         ("value:minus-7", "-7", []),
     ]
+
+
+def test_plus_and_sharp_ids_ignore_spacing_and_case():
+    assert {ids.entity_id("Language", name) for name in ["C++", "c ++", "C + +", "C plus plus", "c  PLUS  Plus"]} == {
+        "language:c-plus-plus"
+    }
+    assert {ids.entity_id("Language", name) for name in ["C#", "c #", "C Sharp", "C\u200b#"]} == {"language:c-sharp"}
+    assert ids.entity_id("Service", "Disney+") == ids.entity_id("Service", "Disney Plus")
+
+
+def test_leading_dot_stays_in_derived_ids():
+    names = [".NET", "NET", ".NET Core", "Microsoft .NET", "(.NET)", ".io", "io", "/.config", ".5", "\u200b.NET"]
+    assert [ids.entity_id("Language", name) for name in names] == [
+        "language:dot-net",
+        "language:net",
+        "language:dot-net-core",
+        "language:microsoft-dot-net",
+        "language:dot-net",
+        "language:dot-io",
+        "language:io",
+        "language:dot-config",
+        "language:dot-5",
+        "language:dot-net",
+    ]
+    assert ids.entity_id("Language", ".NET") == ids.entity_id("Language", "Dot NET")
+    kept = ["ASP.NET", "Node.js", "v1.2", "1.5", "foo_.net", ". NET", ".-NET", ".", "...", "..NET", "...Then"]
+    assert [ids.entity_id("Thing", name) for name in kept] == [
+        "thing:asp-net",
+        "thing:node-js",
+        "thing:v1-2",
+        "thing:1-5",
+        "thing:foo_-net",
+        "thing:net",
+        "thing:net",
+        "thing:.",
+        "thing:...",
+        "thing:net",
+        "thing:then",
+    ]
+    assert ids.entity_id("Company", "Acme, Inc.") == "company:acme"
 
 
 def test_leading_dot_rule_runs_after_nfkc():
@@ -171,6 +266,21 @@ def test_symbol_runs_stay_words_of_a_derived_id():
     assert ids.canonical_entity_id("Person:Straße") == ids.entity_id("Person", "STRASSE") == "person:strasse"
 
 
+def test_combining_marks_follow_one_pinned_table():
+    assert [ids._is_mark(ch) for ch in "\u093e\u0301\u0e34\U0001e94a"] == [True] * 4
+    assert [ids._is_mark(ch) for ch in "a \ufe0f\u20e3\U000e0100\u200d"] == [False] * 6
+    assert ids.entity_id("Person", "\u0628\u0898\u062a") == "person:\u0628\u0898\u062a"
+    assert ids.entity_id("Person", "\u0628\u0897\u062a") == "person:\u0628-\u062a"
+    if unicodedata.unidata_version != "15.0.0":
+        pytest.skip("the table is checked against the Unicode 15.0 data of Python 3.12")
+    marks = {
+        cp
+        for cp in range(sys.maxunicode + 1)
+        if unicodedata.category(chr(cp)) in ("Mn", "Mc") and not (0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF)
+    }
+    assert {cp for cp in range(sys.maxunicode + 1) if ids._is_mark(chr(cp))} == marks
+
+
 def test_a_name_made_only_of_format_characters_is_empty():
     for name in ("\u200b", "\u2060", "\ufeff", " \u200b ", "\u200b\u2060", "\u00ad", "\u180b"):
         with pytest.raises(ValidationError, match="entity name cannot be empty"):
@@ -196,6 +306,18 @@ def test_require_identifier_rejects_injection_and_non_identifiers():
     for bad in ("id` RETURN 1 //", "a`b", "a b", "1name", "na.me", "", "n`) DETACH DELETE (m"):
         with pytest.raises(ValidationError):
             ids.require_identifier(bad)
+
+
+@pytest.mark.parametrize("bad_type", [":a", "a:b", "Person:"])
+def test_entity_type_colons_rejected(bad_type):
+    with pytest.raises(ValidationError) as caught:
+        ids.entity_id(bad_type, "X")
+    assert caught.value.code == "invalid_argument"
+    assert caught.value.field == "type"
+    assert (
+        str(caught.value)
+        == f"entity type {bad_type!r} cannot contain ':', which separates an entity id's type and name"
+    )
 
 
 _ID_ALPHABET = [

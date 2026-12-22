@@ -20,6 +20,28 @@ def test_a_kuzu_older_than_0_11_3_is_refused_with_the_upgrade_command(version):
     assert str(raised.value) == f'KuzuStore needs kuzu 0.11.3 or later, found {version}; pip install "kuzu>=0.11.3"'
 
 
+@pytest.mark.parametrize(
+    "version",
+    [
+        "0.11.3",
+        "0.11.3.dev52",
+        "0.11.3-dev.52",
+        "0.11.3rc1",
+        "0.11.4",
+        "0.11.10",
+        "0.12.0",
+        "1.0",
+        "1.0.0",
+        None,
+        "",
+        "unknown",
+        11,
+    ],
+)
+def test_kuzu_0_11_3_or_later_and_an_unreadable_version_are_accepted(version):
+    _check_kuzu_version(version)
+
+
 def test_a_kuzu_store_refuses_an_old_kuzu_before_it_creates_the_database(monkeypatch, tmp_path):
     monkeypatch.setattr(kuzu, "__version__", "0.11.2")
     path = tmp_path / "old" / "graph.kuzu"

@@ -4,6 +4,7 @@ import pytest
 from helpers import extracting_llm, fresh_graph, run
 
 from selfgraph import ValidationError
+from selfgraph._ops import current_versions
 from selfgraph.extraction.chunking import chunk_sizes
 from selfgraph.ids import content_hash, source_version_id, text_version_id
 from selfgraph.insert import _fingerprint
@@ -21,6 +22,16 @@ def stored_chunks(g, sv):
     return run(g.store.child_nodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"))
 
 
+def current(g, source_id):
+    """Read a source's current version ids.
+
+    @param g (SelfGraph): the graph.
+    @param source_id (str): the source id.
+    @return (list[str]): the current version ids.
+    """
+    return run(current_versions(g.store, g.namespace, source_id))
+
+
 def test_default_sizes_keep_the_version_id_and_fingerprint_of_before():
     assert text_version_id("doc", TEXT) == source_version_id("doc", content_hash(TEXT.encode("utf-8")))
     assert chunk_sizes() is None
@@ -34,6 +45,20 @@ def test_default_sizes_keep_the_version_id_and_fingerprint_of_before():
     assert text_version_id("doc", TEXT, (100, 25)) != text_version_id("doc", TEXT, (100, 20))
 
 
+def test_a_new_chunk_size_is_a_version_of_its_own_until_replace_source_retires_the_old():
+    g = fresh_graph("chunk-size")
+    default = run(g.insert.text(TEXT, source_id="doc")).source_version
+    small = run(g.insert.text(TEXT, source_id="doc", chunk_size=16, chunk_overlap=4)).source_version
+    assert small != default
+    assert len(stored_chunks(g, small)) > len(stored_chunks(g, default))
+    assert sorted(current(g, "doc")) == sorted([default, small])
+    again = run(g.insert.text(TEXT, source_id="doc", chunk_size=16, chunk_overlap=4))
+    assert (again.source_version, [w.code for w in again.warnings]) == (small, ["source_unchanged"])
+    assert run(g.insert.text(TEXT, source_id="doc", chunk_size=512)).source_version == default
+    replaced = run(g.insert.text(TEXT, source_id="doc", chunk_size=32, replace_source=True)).source_version
+    assert current(g, "doc") == [replaced]
+
+
 def test_the_llm_extractor_chunks_and_cites_at_the_given_size():
     llm = extracting_llm([("Person", "Ann"), ("City", "Paris")], [("Ann", "VISITED", "Paris")])
     g = fresh_graph("chunk-size-llm", llm=llm, extraction="llm")
@@ -42,6 +67,16 @@ def test_the_llm_extractor_chunks_and_cites_at_the_given_size():
     assert sum(name == "_EntitiesOut" for name, _, _ in llm.calls) == len(stored) > 1
     cited = {e.chunk_id for e in run(g.relations.evidence(result.relations[0].id)).items}
     assert cited and cited <= stored
+
+
+def test_sync_extracts_again_when_the_chunk_size_changes():
+    g = fresh_graph("chunk-size-sync")
+    first = run(g.insert.sync({"doc": TEXT}, chunk_size=16))
+    assert [s.status for s in first.sources] == ["added"]
+    assert [s.status for s in run(g.insert.sync({"doc": TEXT}, chunk_size=16)).sources] == ["unchanged"]
+    moved = run(g.insert.sync({"doc": TEXT}))
+    assert [s.status for s in moved.sources] == ["updated"]
+    assert current(g, "doc") == [text_version_id("doc", TEXT)]
 
 
 @pytest.mark.parametrize(
