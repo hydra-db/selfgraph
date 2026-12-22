@@ -2346,18 +2346,6 @@ const pick = <T, K extends keyof T>(obj: T, keys: readonly K[]): Pick<T, K> =>
   Object.fromEntries(keys.map((k) => [k, obj[k]])) as Pick<T, K>;
 
 /**
- * Merge one stored entity into another as a resolver merge would, so unmerge reverses it.
- *
- * @param runner (Runner): the graph runner.
- * @param ns (string): the namespace.
- * @param survivorId (string): the entity that keeps its id, name, type, and values.
- * @param absorbedId (string): the entity folded into it.
- * @param schema (ParsedSchema | null): the active schema, for type compatibility.
- * @param decision ([number, string]): the confidence and reason the merge record keeps.
- * @param sourceId (string | null): the insert that made the merge, which its record and warnings name.
- * @return (InsertResult): the survivor, what moved onto it, the merge record, and its warnings.
- */
-/**
  * Plan the move of each relation of the absorbed entity with no current version onto the survivor, as retype does.
  *
  * A relation keeps its own id where its derived id is taken, and one that would join the two entities stays behind.
