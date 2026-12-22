@@ -205,7 +205,7 @@ const AGENT_PAGES = new Set(["index.html", "agents.html", "cli.html", "mcp.html"
 const glued = (html) =>
   html
     .split(/(<pre[\s\S]*?<\/pre>)/)
-    .map((part, i) => (i % 2 ? part : part.replace(/(<span class="agent">.*?<\/span>|<code>[^<]*<\/code>)([,.;:)])/g, '<span class="nb">$1$2</span>')))
+    .map((part, i) => (i % 2 ? part : part.replace(/(<span class="agent">.*?<\/span>|<code>[^<]*<\/code>)([,.;:)])/g, '$1&#8288;$2')))
     .join("");
 const marked = (html) =>
   html

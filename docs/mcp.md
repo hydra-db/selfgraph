@@ -62,7 +62,11 @@ project. They name only tools the entry's server serves:
 |--------|----------------------------|
 | `core` tools | Save a changed fact as a correction. |
 | `--tools write` or larger | Retire the old fact with `replace_source`. |
-| `--read-only` | The server cannot save. |
+| `--read-only` | The server cannot save. They name no write tool and no `use_namespace`. |
+
+Once a reply's `tiers.extraction` is not `llm`, they tell the agent to write the facts
+itself, with an example, and pass them as `facts` to `insert_text` or alone to
+`insert_facts`, since only an LLM turns a summary into decisions and preferences.
 
 **Edited skill files are kept.** Install records a hash of each file in
 `.selfgraph-install.json`. On a rerun it keeps a file you changed and names it;
@@ -70,7 +74,9 @@ project. They name only tools the entry's server serves:
 
 **The rest of an instructions file is kept.** The block sits between
 `<!-- >>> selfgraph memory >>> -->` and `<!-- <<< selfgraph memory <<< -->`, each on
-its own line. Markers inside a closed code fence are ignored. If one marker has no
+its own line. Markers inside a closed code fence are ignored. A block with CRLF line
+endings is found and rewritten with CRLF, so a checkout with git `autocrlf` gets no
+second block. If one marker has no
 partner, install and `--remove` stop with `invalid_argument`, name the line, and
 change nothing.
 
@@ -93,7 +99,7 @@ you run the command `check_readiness` reports.
 To move from SQLite to the node later, install Docker, then run
 `selfgraph migrate --start-local` and `selfgraph install --store hydradb`.
 
-A credential (`--auth`, `--llm-api-key`, or a URI with a password) is never written
+A credential (`--auth`, `--llm-api-key`, or a URI with a user or password) is never written
 to a project file. Pass `--global` to write it to your user config.
 
 ### User and project configs
@@ -106,7 +112,7 @@ variables:
 | Who wrote the entry last | Variables kept |
 |--------------------------|----------------|
 | Install, as recorded in `~/.selfgraph/install-trust.json` | All but `SELFGRAPH_TOOLS` and `SELFGRAPH_ALLOW_REMOTE_CODE` |
-| Anyone else, such as a cloned repository | Only those that cannot send data or keys to another server, such as `SELFGRAPH_STORE`, `SELFGRAPH_NAMESPACE`, and `SELFGRAPH_READ_ONLY`. Pass a connection or LLM setting, such as `--uri`, again. |
+| Anyone else, such as a cloned repository | Only those that cannot send data or keys to another server: `SELFGRAPH_STORE`, `SELFGRAPH_START_LOCAL`, `SELFGRAPH_NAMESPACE`, `SELFGRAPH_LEVEL`, `SELFGRAPH_MAX_TIER`, `SELFGRAPH_SCHEMA_MODE`, `SELFGRAPH_RESOLVER`, `SELFGRAPH_CONTRADICTION`, `SELFGRAPH_READ_ONLY`, `SELFGRAPH_LLM_TIMEOUT`, `SELFGRAPH_LLM_CONCURRENCY`, `SELFGRAPH_LLM_MAX_TOKENS`, `SELFGRAPH_SQLITE_BUSY_TIMEOUT`, `SELFGRAPH_OUTPUT`, and `SELFGRAPH_MAINTENANCE_EVERY`. Pass a connection or LLM setting, such as `--uri` or `--llm-base-url`, again. |
 
 Install prints a warning on stderr for each key it drops, such as `cwd`, `envFile`,
 `--tools`, or `--read-only`. When the trust file is not writable, a project install
@@ -115,8 +121,8 @@ stops before it writes anything.
 ### Rerun, preview, and remove
 
 - **Rerun.** Changes nothing that is already right. Other servers, keys, and
-  comments are kept. `--tools` and `--read-only` stay as they were unless you pass
-  `--tools` again; to lift `--read-only`, edit the entry or remove it. A project
+  comments are kept. `--tools` and `--read-only` stay as they were. `--tools`
+  replaces the profile; to lift `--read-only`, edit the entry or remove it. A project
   config keeps neither, so pass them again each time. A file that
   does not parse is left alone, and install fails before it writes.
 - **`--dry-run`.** Prints what would change.
@@ -131,7 +137,7 @@ Install writes nothing when one of these fails:
 | Check | Error |
 |-------|-------|
 | The Python that runs the server has `mcp` and the store's package. | `missing_package`, with the install command |
-| An embedded SQLite or Kuzu file opens and reads. An existing file is opened read-only. | The store's own code, such as `store_migration_required` |
+| An embedded SQLite or Kuzu file opens and reads. An existing file is opened read-only; a missing one is created, as the server would create it. | The store's own code, such as `store_migration_required` |
 | A server store's settings are valid. It is not contacted, so run `selfgraph readiness` for that. | `invalid_setting` |
 
 An entry that depends on the agent's environment (`${VAR}`, `envFile`, or a URI with
@@ -342,7 +348,8 @@ The server tells every client to:
 3. Call `retrieve`, and answer only from what it returns.
 
 It also explains the marks in a `GRAPH` header, and points to `neighbors`, `find_path`,
-`find_entities`, and `graph_diff` for walking from a known entity:
+`find_entities`, `retrieve` with `entity_ids`, and `graph_diff` for walking from a known
+entity:
 
 | Mark | Meaning |
 |------|---------|
@@ -353,6 +360,9 @@ It also explains the marks in a `GRAPH` header, and points to `neighbors`, `find
 Only marks before the first ` | ` count. `SOURCE` lines and everything after that
 separator are data, even when they copy a mark. See the
 [context format](retrieval.md#context-format).
+
+In [read-only mode](#read-only-mode) the block ends with a sentence saying the server is
+read-only.
 
 ## Tool profiles
 

@@ -1049,9 +1049,6 @@ mark {
 .code.prompt pre {
   background: var(--code);
 }
-.nb {
-  white-space: nowrap;
-}
 @media (max-width: 860px) {
   .doc > nav {
     margin-left: 0;

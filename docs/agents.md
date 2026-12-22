@@ -94,7 +94,7 @@ selfgraph code hook install --commits   # index again on each commit
 |----------|------|
 | A function or file by name | `find_entities` |
 | What it calls and imports | `neighbors` |
-| What calls or constructs it, up to 500 | `code_impact` with `entity_id` |
+| What calls, constructs, or references it, up to 500 | `code_impact` with `entity_id` |
 | What your diff can break | `code_impact` with `changes` |
 
 `index_code` and `code_impact` need the [`write` tools](mcp.md#tool-profiles). In a

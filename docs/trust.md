@@ -113,7 +113,7 @@ The first of these that the graph holds covers the term:
   by `5`.
 - When the namespace has a decision visible at the time of the query, `decide`,
   `decided`, and `decision` match the type `Decision`, and a decision's title, summary,
-  and rationale count as one passage. In "What did we decide about billing?", the title
+  and rationale count as one passage, with the decision id as its match. In "What did we decide about billing?", the title
   "Use Postgres for billing" covers `billing`.
 - A [placeholder](inserting.md#references-to-entities-not-yet-inserted) covers nothing,
   but a path may run through it.
@@ -152,7 +152,7 @@ Each entry of `terms` is `{term, status, matches, certified}`:
 | Field | Holds |
 |-------|-------|
 | `status` | `entity`, `type`, `definition`, `relation`, `property`, `passage`, `schema_only`, or `missing` |
-| `matches` | Up to ten matched ids, term names, or chunk ids |
+| `matches` | Up to ten matched ids, term names, chunk ids, or decision ids |
 | `certified` | Whether a certified schema term matched. It says nothing about stored facts ([certification](#certification)). A definition several types declare needs all of them certified. |
 
 With [embedding seeds](retrieval.md#how-it-works), a report with missing terms carries a
@@ -169,7 +169,7 @@ graph [as it was then](retrieval.md#as-of-a-point-in-time) and
 | [SQLite](backends.md#sqlite) | Its own index table |
 | `as_of`, `known_at`, or over 200,000 entities | Every entity and relation, each time |
 | A term still missing | Every quotable passage too |
-| A store that cannot list every row, such as [Postgres](backends.md#postgres-tables-read-only) | Entities whose names hold a word of the question, and those within `depth` hops. The report has `truncated` set, and `as_of` and `known_at` raise `unsupported_read`. |
+| A store that cannot list every row, such as [Postgres](backends.md#postgres-tables-read-only) | Entities whose names hold a word of the question or of `terms`, and those within `depth` hops. The report has `truncated` set, and `as_of` and `known_at` raise `unsupported_read`. |
 
 ## Hubs
 

@@ -197,7 +197,7 @@ A call is linked to a declaration only when the scopes around it determine the t
 | A variable, such as `f = helper` | The declaration, when every assignment in that scope names the same one | `scope` |
 | A parameter, or nothing | Nothing. It stays a call site. | none |
 
-A Python decorator is a call too: `@logged` calls `logged`. Every call keeps its `CALL_SITE` either way.
+A Python decorator is a call too: `@logged` calls `logged`, and `@deco_arg(3)` calls `deco_arg`. Every call keeps its `CALL_SITE` either way.
 
 A call through a receiver resolves when the receiver names a type:
 
@@ -489,8 +489,8 @@ as an f-string, a template with `${...}`, or `methods=METHODS`, gives no endpoin
 - The path is the first string literal, or `value =` or `path =` in a Java annotation.
 - `:name`, `<name>`, `<int:name>`, `{name:[0-9]+}`, and `{name:path}` all become `{name}`,
   so `/users/<int:id>` gives `/users/{id}`.
-- A route that takes every method, such as `http.HandleFunc` without one, has the method
-  `ANY`.
+- A route that takes every method, such as `http.HandleFunc` without one or
+  `@RequestMapping` without `method`, has the method `ANY`.
 
 **Java**
 
