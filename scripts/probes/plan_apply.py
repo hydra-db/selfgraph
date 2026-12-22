@@ -5,24 +5,22 @@ import sys
 from _harness import fresh_graph
 
 
-def install_plan_apply_hook(graph, hook, *, fire_on_call=1):
+def install_plan_apply_hook(graph, hook):
     """Run a coroutine once at a maintenance or judge plan/apply boundary.
 
     A capability reads the store to build its plan, then calls the client write path to apply it. This wraps
-    that write path so the hook runs just before the chosen apply transaction, which is where a concurrent
+    that write path so the hook runs just before the first apply transaction, which is where a concurrent
     delete and recreate of the same id, a cancelled waiter, or a second writer must not corrupt the result.
 
     @param graph (SelfGraph): the graph whose next apply to interleave.
     @param hook (Callable[[], Awaitable]): the coroutine factory to run once at the boundary.
-    @param fire_on_call (int): the 1-based write call to fire before; the first by default.
     @return (Callable[[], None]): restores the original write path.
     """
     original = graph._write
-    state = {"n": 0, "fired": False}
+    state = {"fired": False}
 
     async def wrapped(op, *args, **kwargs):
-        state["n"] += 1
-        if not state["fired"] and state["n"] == fire_on_call:
+        if not state["fired"]:
             state["fired"] = True
             await hook()
         return await original(op, *args, **kwargs)
