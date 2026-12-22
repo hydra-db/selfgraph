@@ -74,6 +74,16 @@ const SCORE_SLACK = 1e-9;
 const DUPLICATE_REASONS = ["external_id", "alias", "similarity"];
 const SCORE_SLICE_MS = 10;
 const GENERATIONAL = new Set(["jr", "sr"]);
+const PREFERENCE_FIELDS = [
+  "subject_entity",
+  "stance",
+  "key",
+  "value_entity",
+  "about_entity",
+  "strength",
+  "properties",
+  "event_time",
+] as const;
 const DETERMINERS = new Set(["the", "a", "an", "this", "that", "these", "those"]);
 const ROMAN = /^x{0,3}(?:ix|iv|v?i{0,3})$/;
 const SYMBOL_WORDS = new Set([
@@ -2457,17 +2467,7 @@ async function retiredPreferenceMoves(
       next = pid;
     }
     taken.add(next);
-    const fields = [
-      "subject_entity",
-      "stance",
-      "key",
-      "value_entity",
-      "about_entity",
-      "strength",
-      "properties",
-      "event_time",
-    ] as const;
-    const original = parseOrThrow(PreferenceInput, { ...pick(p, fields), id: pid }, "preference");
+    const original = parseOrThrow(PreferenceInput, { ...pick(p, PREFERENCE_FIELDS), id: pid }, "preference");
     const rewritten = {
       ...original,
       id: next,
@@ -2750,17 +2750,7 @@ export async function mergeEntities(
     preferences: [...prefs.keys()].sort(comparePy).map((pid) => {
       const p = prefs.get(pid)!;
       const id = ownId(p.id, ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity));
-      const fields = [
-        "subject_entity",
-        "stance",
-        "key",
-        "value_entity",
-        "about_entity",
-        "strength",
-        "properties",
-        "event_time",
-      ] as const;
-      return parseOrThrow(PreferenceInput, { ...pick(p, fields), id }, "preference");
+      return parseOrThrow(PreferenceInput, { ...pick(p, PREFERENCE_FIELDS), id }, "preference");
     }),
     decisions: traces.map((d) => {
       const steps = d.steps.filter(
