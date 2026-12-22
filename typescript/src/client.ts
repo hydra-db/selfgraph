@@ -252,12 +252,6 @@ export class SelfGraph {
   private readonly cypherLimits: readonly [number, number];
 
   /**
-   * A knowledge graph over any GraphStore, initialized lazily on first use.
-   *
-   * @param store (GraphStore): the graph store.
-   * @param options (SelfGraphOptions): the LLM, extraction instructions and prompts, a custom extractor, the namespace, an optional schema, the schema mode, the level that sets every capability's default tier, the max_tier cost cap, per-capability overrides (resolver, contradiction, extraction, seeds, rerank), an embedder for embedding seeds and reranking, and a reranker object that scores context records.
-   */
-  /**
    * Configure a graph and its defaults for inserts and queries.
    *
    * @param store - Backend that holds the graph.
