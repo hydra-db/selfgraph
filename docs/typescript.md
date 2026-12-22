@@ -185,8 +185,8 @@ npm run lint && npm run typecheck && npm run build && npm test
   suites on `LadybugStore`. An unknown name stops the run, and a selected store
   that fails to start fails its suites instead of skipping them.
 - The cross-language conformance test runs when `SELFGRAPH_PY` points at a Python
-  that has `selfgraph` installed. So do the parity tests, which read their expected
-  values from `test/fixtures/generate_parity.py` at run time.
+  that has `selfgraph` installed. `test/fixtures/generate_parity.py` regenerates
+  the parity fixture.
 - `npm run format` applies the Biome fixes that `npm run lint` checks.
 - A `ts-vX.Y.Z` GitHub release whose version matches `package.json` publishes to
   npm.

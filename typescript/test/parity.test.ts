@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import UPPERCASE from "@unicode/unicode-15.0.0/Binary_Property/Uppercase/code-points.mjs";
@@ -47,18 +48,14 @@ import { surrogateKey } from "../src/stores/hydradb.js";
 import { requireStr } from "../src/validate.js";
 import { captureLog, captureWarnings, storedEntity } from "./helpers.js";
 
+const fx = JSON.parse(readFileSync(new URL("./fixtures/parity.json", import.meta.url), "utf8"));
 const PY = process.env.SELFGRAPH_PY;
-const GENERATOR = fileURLToPath(new URL("./fixtures/generate_parity.py", import.meta.url));
-const fx = PY
-  ? JSON.parse(
-      execFileSync(PY, [GENERATOR], {
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    )
-  : {};
-const itWithPython = it.skipIf(!PY);
+
+it.skipIf(!PY)("Python still generates the pinned values", () => {
+  const generator = fileURLToPath(new URL("./fixtures/generate_parity.py", import.meta.url));
+  const options = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] } as const;
+  expect(JSON.parse(execFileSync(PY!, [generator], options))).toEqual(fx);
+});
 
 /**
  * Run a function the way the fixture's Python attempt() did: the value, or {error: <class name>}.
@@ -99,44 +96,41 @@ describe("ids match Python byte for byte", () => {
     expect(slug(slug(type))).toBe(slug(type));
   });
 
-  itWithPython(
-    "slug, entity, relation, preference, decision, evidence, and source ids, with bad input rejected",
-    () => {
-      for (const [input, expected] of Object.entries(fx.slug)) expect(attempt(() => slug(input))).toEqual(expected);
-      for (const [type, name, expected] of fx.entity_id) {
-        expect(
-          attempt(() => entityId(type, name)),
-          `${type} / ${name}`,
-        ).toEqual(expected);
-      }
-      for (const [input, expected] of fx.canonical_entity_id)
-        expect(
-          attempt(() => canonicalEntityId(input)),
-          input,
-        ).toEqual(expected);
-      for (const [from, type, to, expected] of fx.relation_id) expect(relationId(from, type, to)).toBe(expected);
-      for (const [s, k, key, v, expected] of fx.preference_id)
-        expect(attempt(() => preferenceId(s, k, key, v))).toEqual(expected);
-      for (const [actor, title, expected] of fx.decision_id)
-        expect(attempt(() => decisionId(actor, title))).toEqual(expected);
-      for (const [target, ev, expected] of fx.evidence_id) expect(evidenceId(target, ev)).toBe(expected);
-      expect(sourceVersionId("notes", "abc")).toBe(fx.source_version_id);
-      expect(sourceNodeId("notes")).toBe(fx.source_node_id);
-      for (const [text, expected] of fx.source_text_versions)
-        expect(sourceVersionId("notes", contentHash(utf8(normalizeSourceText(text)))), JSON.stringify(text)).toBe(
-          expected,
-        );
-      for (const [text, expected] of Object.entries(fx.content_hash)) expect(contentHash(utf8(text))).toBe(expected);
-      expect([
-        preferenceId("person:jane", "preference", "cafe\u0301", "x:y"),
-        preferenceId("person:jane", "preference", "café", "x:y"),
-        decisionId(null, "Cafe\u0301"),
-        decisionId(null, "Café"),
-      ]).toEqual(fx.nfc_ids);
-    },
-  );
+  it("slug, entity, relation, preference, decision, evidence, and source ids, with bad input rejected", () => {
+    for (const [input, expected] of Object.entries(fx.slug)) expect(attempt(() => slug(input))).toEqual(expected);
+    for (const [type, name, expected] of fx.entity_id) {
+      expect(
+        attempt(() => entityId(type, name)),
+        `${type} / ${name}`,
+      ).toEqual(expected);
+    }
+    for (const [input, expected] of fx.canonical_entity_id)
+      expect(
+        attempt(() => canonicalEntityId(input)),
+        input,
+      ).toEqual(expected);
+    for (const [from, type, to, expected] of fx.relation_id) expect(relationId(from, type, to)).toBe(expected);
+    for (const [s, k, key, v, expected] of fx.preference_id)
+      expect(attempt(() => preferenceId(s, k, key, v))).toEqual(expected);
+    for (const [actor, title, expected] of fx.decision_id)
+      expect(attempt(() => decisionId(actor, title))).toEqual(expected);
+    for (const [target, ev, expected] of fx.evidence_id) expect(evidenceId(target, ev)).toBe(expected);
+    expect(sourceVersionId("notes", "abc")).toBe(fx.source_version_id);
+    expect(sourceNodeId("notes")).toBe(fx.source_node_id);
+    for (const [text, expected] of fx.source_text_versions)
+      expect(sourceVersionId("notes", contentHash(utf8(normalizeSourceText(text)))), JSON.stringify(text)).toBe(
+        expected,
+      );
+    for (const [text, expected] of Object.entries(fx.content_hash)) expect(contentHash(utf8(text))).toBe(expected);
+    expect([
+      preferenceId("person:jane", "preference", "cafe\u0301", "x:y"),
+      preferenceId("person:jane", "preference", "café", "x:y"),
+      decisionId(null, "Cafe\u0301"),
+      decisionId(null, "Café"),
+    ]).toEqual(fx.nfc_ids);
+  });
 
-  itWithPython("drops format characters inside a name before deriving its id", () => {
+  it("drops format characters inside a name before deriving its id", () => {
     expect(FORMAT_RANGES).toBe(fx.format_ranges);
     for (const name of [
       "Ac\u200bme",
@@ -155,12 +149,12 @@ describe("ids match Python byte for byte", () => {
       expect(() => entityId("Person", name), JSON.stringify(name)).toThrow(/entity name cannot be empty/);
   });
 
-  itWithPython("escapes the same invisible characters in context and keeps the same emoji sequences", () => {
+  it("escapes the same invisible characters in context and keeps the same emoji sequences", () => {
     for (const [text, rendered] of fx.context_payload)
       expect(contextPayload(text), JSON.stringify(text)).toBe(rendered);
   });
 
-  itWithPython("relation types, control and surrogate characters, and quoted labels", () => {
+  it("relation types, control and surrogate characters, and quoted labels", () => {
     for (const [input, expected] of Object.entries(fx.normalize_rel_type)) {
       expect(normalizeRelType(input)).toBe(expected);
       expect(normalizeRelType(expected as string), input).toBe(expected);
@@ -185,7 +179,7 @@ describe("ids match Python byte for byte", () => {
 });
 
 describe("json.dumps and datetime parity", () => {
-  itWithPython("dumps sorted and in insertion order, rejects NaN, and reprs floats", () => {
+  it("dumps sorted and in insertion order, rejects NaN, and reprs floats", () => {
     for (const [value, expected] of fx.dumps_sorted) expect(pyJsonDumps(value, { sortKeys: true })).toBe(expected);
     for (const [value, expected] of fx.dumps_default) {
       if (value && typeof value === "object" && "10" in value) continue;
@@ -195,28 +189,25 @@ describe("json.dumps and datetime parity", () => {
     for (const [value, expected] of fx.float_repr) expect(pyFloatRepr(value)).toBe(expected);
   });
 
-  itWithPython(
-    "to_iso, str(), and pydantic JSON round-trip microseconds, and from_iso reads offset-less text as UTC",
-    () => {
-      for (const c of fx.datetimes) {
-        const d = parseIso(c.iso);
-        expect(toIso(d)).toBe(c.iso);
-        if (!c.str.endsWith("+00:00")) continue;
-        expect(pyStrDate(d)).toBe(c.str);
-        expect(jsonIso(d)).toBe(c.pydantic);
-      }
-      for (const [input, expected] of Object.entries(fx.from_iso)) expect(toIso(fromIso(input))).toBe(expected);
-      expect(() => parseIso(" 2024-01-01T00:00:00")).toThrow(RangeError);
-      expect(() => parseIso("2024-01-01T00:00:00 ")).toThrow(RangeError);
-      const d = parseIso("2026-11-06T10:00:00.123456+00:00");
-      d.setTime(d.getTime() + 1000);
-      expect(toIso(d)).toBe("2026-11-06T10:00:01.123000+00:00");
-    },
-  );
+  it("to_iso, str(), and pydantic JSON round-trip microseconds, and from_iso reads offset-less text as UTC", () => {
+    for (const c of fx.datetimes) {
+      const d = parseIso(c.iso);
+      expect(toIso(d)).toBe(c.iso);
+      if (!c.str.endsWith("+00:00")) continue;
+      expect(pyStrDate(d)).toBe(c.str);
+      expect(jsonIso(d)).toBe(c.pydantic);
+    }
+    for (const [input, expected] of Object.entries(fx.from_iso)) expect(toIso(fromIso(input))).toBe(expected);
+    expect(() => parseIso(" 2024-01-01T00:00:00")).toThrow(RangeError);
+    expect(() => parseIso("2024-01-01T00:00:00 ")).toThrow(RangeError);
+    const d = parseIso("2026-11-06T10:00:00.123456+00:00");
+    d.setTime(d.getTime() + 1000);
+    expect(toIso(d)).toBe("2026-11-06T10:00:01.123000+00:00");
+  });
 });
 
 describe("extraction, chunking, and retrieval helpers match Python", () => {
-  itWithPython("character chunking, with code point offsets across emoji", () => {
+  it("character chunking, with code point offsets across emoji", () => {
     expect(chunkByChars(fx.chunks.text, 200, 40)).toEqual(fx.chunks.by_chars);
   });
 
@@ -243,7 +234,7 @@ describe("extraction, chunking, and retrieval helpers match Python", () => {
     expect(chunkByChars(" abcdefghij klm", 8, 0).map((chunk) => chunk.text)).toEqual(["abcdefgh", "ij klm"]);
   });
 
-  itWithPython("token chunking and counting with cl100k_base", async () => {
+  it("token chunking and counting with cl100k_base", async () => {
     const { chunkText, countTokens } = await loadTokenizer();
     expect(chunkText(fx.chunks.text, { max_tokens: 64, overlap_tokens: 8 })).toEqual(fx.chunks.by_tokens);
     const split = chunkText(fx.chunks.split_text, { max_tokens: 7, overlap_tokens: 2 });
@@ -302,26 +293,23 @@ describe("extraction, chunking, and retrieval helpers match Python", () => {
     }
   });
 
-  itWithPython("the regex extractor starts names at the same pinned Unicode 15.0 uppercase letters", () => {
+  it("the regex extractor starts names at the same pinned Unicode 15.0 uppercase letters", () => {
     expect(String.fromCodePoint(...UPPERCASE)).toBe(fx.uppercase);
   });
 
-  itWithPython("the LLM-free regex extractor assembles the same facts", async () => {
+  it("the LLM-free regex extractor assembles the same facts", async () => {
     for (const c of fx.extract) {
       const facts = await new NERExtractor().extract({ text: c.text, media_type: "text/plain", metadata: {} });
       expect(toJsonable(facts), c.text).toEqual(c.facts);
     }
   });
 
-  itWithPython(
-    "assembles relation endpoints by canonical name, flags noise names, and renders context properties",
-    () => {
-      const { entities, relations, facts } = fx.assemble;
-      expect(toJsonable(assembleExtraction(entities, relations, [], []))).toEqual(facts);
-      for (const [name, expected] of Object.entries(fx.noise)) expect(isNoiseName(name), name).toBe(expected);
-      for (const [props, expected] of fx.format_props) expect(formatProps(props)).toBe(expected);
-    },
-  );
+  it("assembles relation endpoints by canonical name, flags noise names, and renders context properties", () => {
+    const { entities, relations, facts } = fx.assemble;
+    expect(toJsonable(assembleExtraction(entities, relations, [], []))).toEqual(facts);
+    for (const [name, expected] of Object.entries(fx.noise)) expect(isNoiseName(name), name).toBe(expected);
+    for (const [props, expected] of fx.format_props) expect(formatProps(props)).toBe(expected);
+  });
 
   it("lenientTime accepts a bare year and drops unparseable text", () => {
     expect(toIso(lenientTime("2021"))).toBe("2021-01-01T00:00:00+00:00");
@@ -340,20 +328,20 @@ describe("extraction, chunking, and retrieval helpers match Python", () => {
     expect(toIso(facts.relations[0]!.event_time)).toBe("2021-01-01T00:00:00+00:00");
   });
 
-  itWithPython("HydraDB 63-bit surrogate keys", () => {
+  it("HydraDB 63-bit surrogate keys", () => {
     for (const [ns, sid, expected] of fx.sk) expect(surrogateKey(ns, sid).toString()).toBe(expected);
   });
 });
 
 describe("MCP run_cypher write guard matches Python", () => {
-  itWithPython("blocks and allows the same queries", () => {
+  it("blocks and allows the same queries", () => {
     const cases = { ...(fx.cypher_blocked as Record<string, boolean>), ...(fx.cypher_fuzz as Record<string, boolean>) };
     expect(Object.keys(cases).length).toBeGreaterThan(1000);
     const mismatches = Object.entries(cases).filter(([q, blocked]) => isBlockedQuery(q) !== blocked);
     expect(mismatches).toEqual([]);
   });
 
-  itWithPython("matches cursor encoding", () => {
+  it("matches cursor encoding", () => {
     for (const [n, c] of Object.entries(fx.cursors as Record<string, string>)) {
       expect(encodeCursor(Number(n))).toBe(c);
       expect(decodeCursor(c)).toBe(Number(n));
@@ -394,7 +382,7 @@ describe("retrieval ranking matches Python (NFKC + casefold tokens, specificity,
     updated_at: o.updated_at ? new Date(o.updated_at as string) : undefined,
   });
 
-  itWithPython("folds and tokenizes like str.casefold() and counts grep hits, skipping short ASCII terms", () => {
+  it("folds and tokenizes like str.casefold() and counts grep hits, skipping short ASCII terms", () => {
     for (const [text, expected] of Object.entries(fx.fold as Record<string, string>))
       expect(fold(text), text).toBe(expected);
     for (const [text, expected] of Object.entries(fx.tokens as Record<string, string[]>)) {
@@ -403,7 +391,7 @@ describe("retrieval ranking matches Python (NFKC + casefold tokens, specificity,
     for (const [terms, text, expected] of fx.grep) expect(grepScore(new Set(terms), text)).toBe(expected);
   });
 
-  itWithPython("damps seed scores by distinct source count", () => {
+  it("damps seed scores by distinct source count", () => {
     const entities = fx.seed_entities.map(revive);
     for (const [query, expected] of Object.entries(fx.seeds as Record<string, Array<[string, number]>>)) {
       const got = selectSeeds(entities, tokens(query), 20).map(([e, sc]) => [e.id, Number(sc.toFixed(12))]);
@@ -411,7 +399,7 @@ describe("retrieval ranking matches Python (NFKC + casefold tokens, specificity,
     }
   });
 
-  itWithPython("ranks by personalized PageRank", () => {
+  it("ranks by personalized PageRank", () => {
     for (const [name, c] of Object.entries(
       fx.ppr as Record<
         string,
@@ -446,7 +434,7 @@ describe("contradiction and as-of rules match Python", () => {
     return out;
   };
 
-  itWithPython("picks the version valid at a point in time and derives max_count caps from the schema", () => {
+  it("picks the version valid at a point in time and derives max_count caps from the schema", () => {
     for (const [name, c] of Object.entries(
       fx.as_of as Record<string, { versions: Array<Record<string, unknown>>; picked: Record<string, number | null> }>,
     )) {
@@ -487,7 +475,7 @@ describe("contradiction and as-of rules match Python", () => {
     );
   });
 
-  itWithPython("resolves conflicts, retirements, and out-of-order facts", () => {
+  it("resolves conflicts, retirements, and out-of-order facts", () => {
     const caps = contradictionCaps(Schema.parse(fx.contradictions.schema));
     for (const [name, c] of Object.entries(
       fx.contradictions.cases as Record<
@@ -516,19 +504,16 @@ describe("contradiction and as-of rules match Python", () => {
 describe("entity resolution scores and decisions match Python", () => {
   const fxr = fx.resolution;
 
-  itWithPython(
-    "scores names, keeps names apart by digit runs and single letters, and derives merge ids identically",
-    () => {
-      for (const [a, b, expected] of fxr.jaro_winkler) expect(jaroWinkler(a, b), `${a} / ${b}`).toBe(expected);
-      for (const [a, b, expected] of fxr.token_jaccard) expect(tokenJaccard(a, b), `${a} / ${b}`).toBe(expected);
-      for (const [a, b, expected] of fxr.name_similarity) expect(nameSimilarity(a, b), `${a} / ${b}`).toBe(expected);
-      for (const [a, b, expected] of fxr.distinct) expect(distinctNames(a, b), `${a} / ${b}`).toBe(expected);
-      for (const [a, b, expected] of fxr.distinct_low) expect(distinctNames(a, b, 0.8), `${a} / ${b}`).toBe(expected);
-      for (const [s, a, expected] of fxr.merge_id) expect(entityMergeId(s, a)).toBe(expected);
-    },
-  );
+  it("scores names, keeps names apart by digit runs and single letters, and derives merge ids identically", () => {
+    for (const [a, b, expected] of fxr.jaro_winkler) expect(jaroWinkler(a, b), `${a} / ${b}`).toBe(expected);
+    for (const [a, b, expected] of fxr.token_jaccard) expect(tokenJaccard(a, b), `${a} / ${b}`).toBe(expected);
+    for (const [a, b, expected] of fxr.name_similarity) expect(nameSimilarity(a, b), `${a} / ${b}`).toBe(expected);
+    for (const [a, b, expected] of fxr.distinct) expect(distinctNames(a, b), `${a} / ${b}`).toBe(expected);
+    for (const [a, b, expected] of fxr.distinct_low) expect(distinctNames(a, b, 0.8), `${a} / ${b}`).toBe(expected);
+    for (const [s, a, expected] of fxr.merge_id) expect(entityMergeId(s, a)).toBe(expected);
+  });
 
-  itWithPython("makes the same DefaultResolver decisions", () => {
+  it("makes the same DefaultResolver decisions", () => {
     const existing = fxr.existing.map(storedEntity);
     for (const [raw, fuzzy, threshold, expected] of fxr.decide) {
       const got = new DefaultResolver({ fuzzy, threshold }).decide(EntityInput.parse(raw), existing);
@@ -538,7 +523,7 @@ describe("entity resolution scores and decisions match Python", () => {
 });
 
 describe("memory maintenance and schema interop match Python", () => {
-  itWithPython("scores relevance identically", () => {
+  it("scores relevance identically", () => {
     for (const [stamps, now, halfLife, signal, expected] of fx.relevance as Array<
       [Array<string | null>, string, number, number, number]
     >) {
@@ -547,7 +532,7 @@ describe("memory maintenance and schema interop match Python", () => {
     }
   });
 
-  itWithPython("maps Neo4j graph schemas both ways", async () => {
+  it("maps Neo4j graph schemas both ways", async () => {
     await captureWarnings(() => {
       for (const c of fx.neo4j_schema as Array<{ input: unknown; schema: unknown; export: unknown }>) {
         const schema = fromNeo4jOntology(c.input);
@@ -635,7 +620,7 @@ function revive<T>(o: Record<string, unknown>): T {
 }
 
 describe("answerability, readiness lint, exports, and Cypher advice match Python", () => {
-  itWithPython("judges answerability identically", () => {
+  it("judges answerability identically", () => {
     const a = fx.answerability;
     const entities = a.entities.map(revive<Entity>);
     const relations = a.relations.map(revive<Relation>);
@@ -645,7 +630,7 @@ describe("answerability, readiness lint, exports, and Cypher advice match Python
     }
   });
 
-  itWithPython("lints identically", () => {
+  it("lints identically", () => {
     const l = fx.lint;
     const args: [Entity[], Relation[], Preference[], DecisionTrace[], Set<string>] = [
       l.entities.map(revive<Entity>),
@@ -658,7 +643,7 @@ describe("answerability, readiness lint, exports, and Cypher advice match Python
     expect(lint(...args, null)).toEqual(l.lint_without_schema);
   });
 
-  itWithPython("exports Ossie ontologies and Obsidian vaults identically", async () => {
+  it("exports Ossie ontologies and Obsidian vaults identically", async () => {
     await captureWarnings(() => {
       for (const [raw, expected] of fx.ossie as Array<[Schema, unknown]>) {
         expect(attempt(() => toOssie(raw))).toEqual(expected);
@@ -675,13 +660,13 @@ describe("answerability, readiness lint, exports, and Cypher advice match Python
     expect(vault).toEqual(o.vault);
   });
 
-  itWithPython("accepts and rejects schema endpoint types identically", () => {
+  it("accepts and rejects schema endpoint types identically", () => {
     for (const [raw, expected] of fx.schema_endpoints as Array<[unknown, boolean]>) {
       expect(Schema.safeParse(raw).success, JSON.stringify(raw)).toBe(expected);
     }
   });
 
-  itWithPython("reads Cypher labels, types, and name literals identically", () => {
+  it("reads Cypher labels, types, and name literals identically", () => {
     for (const [query, expected] of fx.cypher_names as Array<[string, unknown]>) {
       expect(cypherNames(query), query).toEqual(expected);
     }

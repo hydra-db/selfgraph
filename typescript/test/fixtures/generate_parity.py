@@ -1,6 +1,5 @@
 import json
 import re
-import sys
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -1412,7 +1411,7 @@ def main():
         "obsidian": obsidian_case(),
         "cypher_names": [[q, list(cypher_names(q))] for q in CYPHER_NAME_QUERIES],
     }
-    json.dump(out, sys.stdout, ensure_ascii=True, indent=1)
+    print("{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(v)}" for k, v in out.items()) + "\n}")
 
 
 if __name__ == "__main__":
