@@ -50,15 +50,6 @@ def _changes(events):
     return [(e.change, e.record.id, getattr(e.record, "revision", 0)) for e in events]
 
 
-def _ids(records):
-    """The sorted ids and revisions of a list's records.
-
-    @param records (Iterable): the records.
-    @return (list[tuple]): the sorted (id, revision) pairs.
-    """
-    return sorted((r.id, getattr(r, "revision", 0)) for r in records)
-
-
 def test_diff_pages_one_entity_and_reject_foreign_and_malformed_cursors():
     g = employment_graph("diff-paging-entity", contradiction="supersede")
     start, end = _history(g)
