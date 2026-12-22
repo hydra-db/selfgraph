@@ -893,7 +893,7 @@ async function render() {
           ? "changes"
           : "memory";
     document.body.dataset.scope = S.scope;
-    leaveBrain(raw);
+    leaveBrain(S.asOf ? "" : raw);
     workspace(page, raw);
     const reviewing = !["browse", "decisions", "decision", "writes", "source", "entity"].includes(page);
     if (S.asOf && (reviewing || S.scope === "code")) {
