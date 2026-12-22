@@ -6,7 +6,7 @@ import {
   TransientError,
   ValidationError,
 } from "./errors.js";
-import { EmbeddingCache } from "./internal/embeddingCache.js";
+import type { EmbeddingCache } from "./internal/embeddingCache.js";
 import { activeStores, activeWrites, activeWriteWarnings, warnSchema } from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
 import { log } from "./internal/log.js";
@@ -171,21 +171,10 @@ export class GraphAccess {
   constructor(
     readonly store: GraphStore,
     readonly namespace: string,
-    public schema: ParsedSchema | null = null,
-    readonly schemaMode: SchemaMode = "warn",
-    readonly contradiction: ContradictionMode = "warn",
-    readonly tiers: TierSetup = {
-      llm: null,
-      llm_tasks: {},
-      max_tier: "max",
-      seeds: "bm25",
-      strategy: "bfs",
-      embedder: null,
-      rerank_embedder: null,
-      embeddings: new EmbeddingCache(),
-      rerank: "off",
-      reranker: null,
-    },
+    public schema: ParsedSchema | null,
+    readonly schemaMode: SchemaMode,
+    readonly contradiction: ContradictionMode,
+    readonly tiers: TierSetup,
   ) {
     this.schemaUnsaved = schema !== null;
     this.ready = new Lazy(() => this.prepare());
