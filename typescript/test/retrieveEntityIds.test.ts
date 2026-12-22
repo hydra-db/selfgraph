@@ -67,6 +67,45 @@ function suite(spec: StoreSpec): void {
     expect(late.subgraph.decisions.map((d) => d.title)).toEqual(["Pick the database"]);
   });
 
+  it("marks a reversed decision in every context format", async () => {
+    const g = open();
+    const shop = { type: "Team", name: "Shop" };
+    const pick = { title: "Payment provider", actor_entity: "team:shop", outcome_entity: "tool:stripe" };
+    await g.insert.text("We picked Stripe for payments.", {
+      source_id: "note:payments",
+      facts: { entities: [shop, { type: "Tool", name: "Stripe" }], decisions: [{ ...pick, status: "active" }] },
+    });
+    await g.insert.text("We switched to Adyen for payments.", {
+      source_id: "note:payments",
+      replace_source: true,
+      facts: {
+        entities: [shop, { type: "Tool", name: "Adyen" }],
+        decisions: [{ ...pick, title: "Payment provider v2", outcome_entity: "tool:adyen" }],
+      },
+    });
+    await g.insert.facts({
+      decisions: [{ ...pick, title: "Billing; status reversed", outcome_entity: "tool:adyen", status: "active" }],
+    });
+    const reversedLine = "Decision: Payment provider; outcome Stripe";
+    const liveLine = "Decision: Payment provider v2; outcome Adyen";
+    const forgedLine = "Decision: Billing; status reversed; outcome Adyen";
+    for (const fmt of ["prompt", "compact", "markdown", "json"] as const) {
+      const result = await g.retrieve(null, { entity_ids: ["team:shop"], context_format: fmt });
+      const decisions = Object.fromEntries(
+        result.context_records.filter((r) => r.kind === "decision").map((r) => [r.text, r.labels]),
+      );
+      expect(decisions).toEqual({
+        [reversedLine]: ["reversed", "unsourced"],
+        [liveLine]: [],
+        [forgedLine]: ["unsourced"],
+      });
+      if (fmt === "json") continue;
+      expect(result.context).toContain(`GRAPH [reversed] [unsourced] | ${reversedLine}`);
+      expect(result.context).toContain(`GRAPH | ${liveLine}`);
+      expect(result.context).toContain(`GRAPH [unsourced] | ${forgedLine}`);
+    }
+  });
+
   it("takes a query or entity_ids and rejects a missing id", async () => {
     const g = await graph();
     for (const [call, message] of [

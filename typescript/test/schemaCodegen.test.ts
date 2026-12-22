@@ -5,7 +5,86 @@ import ts from "typescript";
 import { expect, it } from "vitest";
 
 import { generateSchemaTypes, KuzuStore, SelfGraph } from "../src/index.js";
-import { tempDir, tempKuzu } from "./helpers.js";
+import { runCli, tempDir, tempKuzu } from "./helpers.js";
+
+const schema = {
+  entities: [{ name: "Person", properties: [{ name: "age", type: "integer", required: true }] }],
+  relations: [{ type: "knows", properties: [{ name: "since-date", type: "datetime" }] }],
+} satisfies Parameters<typeof generateSchemaTypes>[0];
+
+it("generates the TypeScript module from schema JSON without a connection", () => {
+  const dir = tempDir("sg-codegen-");
+  const path = join(dir, "schema.json");
+  writeFileSync(path, JSON.stringify(schema));
+  const source = generateSchemaTypes(schema);
+  expect(source).toMatchInlineSnapshot(`
+    "import { checkGeneratedProperties, type SelfGraph, type Entity, type Relation } from "@hydradb/selfgraph";
+
+    export type PersonProperties = {
+      "age": number;
+    };
+    const _PersonSpecs = [
+      {"name":"age","type":"integer","required":true},
+    ] as const;
+
+    export interface Person {
+      id: string;
+      type: "Person";
+      name: string;
+      properties: PersonProperties;
+    }
+
+    export const Person = {
+      async create(graph: SelfGraph, name: string, properties: PersonProperties): Promise<Entity> {
+        const checked = checkGeneratedProperties("entity", "Person", properties, _PersonSpecs);
+        return graph.entities.create(name, "Person", { properties: checked });
+      },
+      async get(graph: SelfGraph, id: string): Promise<Person | null> {
+        const value = await graph.entities.get(id);
+        if (value === null || value.type !== "Person") return null;
+        const checked = checkGeneratedProperties("entity", id, value.properties, _PersonSpecs);
+        return { id: value.id, type: value.type, name: value.name, properties: checked as PersonProperties };
+      },
+    };
+
+    export type KnowsProperties = {
+      "since-date"?: string | null;
+    };
+    const _KnowsSpecs = [
+      {"name":"since-date","type":"datetime","required":false},
+    ] as const;
+
+    export interface Knows {
+      id: string;
+      type: "KNOWS";
+      from_entity: string;
+      to_entity: string;
+      properties: KnowsProperties;
+    }
+
+    export const Knows = {
+      async create(graph: SelfGraph, from_entity: string, to_entity: string, properties: KnowsProperties): Promise<Relation> {
+        const checked = checkGeneratedProperties("relation", "KNOWS", properties, _KnowsSpecs);
+        return graph.relations.create(from_entity, "KNOWS", to_entity, { properties: checked });
+      },
+      async get(graph: SelfGraph, id: string): Promise<Knows | null> {
+        const value = await graph.relations.get(id);
+        if (value === null || value.type !== "KNOWS") return null;
+        const checked = checkGeneratedProperties("relation", id, value.properties, _KnowsSpecs);
+        return { id: value.id, type: value.type, from_entity: value.from_entity, to_entity: value.to_entity, properties: checked as KnowsProperties };
+      },
+    };
+    "
+  `);
+  for (const input of [path, "-"]) {
+    expect(
+      runCli(["schema", "codegen", input], {
+        input: JSON.stringify(schema),
+        env: { SELFGRAPH_STORE: "kuzu", SELFGRAPH_URI: "/dev/null/unreachable" },
+      }),
+    ).toEqual({ code: 0, err: "", out: source });
+  }
+});
 
 it("type checks generated writes and reads validated models through the graph", async () => {
   const spec = {

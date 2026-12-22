@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 
 import { main } from "../src/cli.js";
-import { DEFAULT_SETTINGS } from "../src/index.js";
+import { DEFAULT_SETTINGS, type SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, tempKuzu, uniqueNs } from "./helpers.js";
 
@@ -25,8 +25,36 @@ const hired = (person: string, company: string, when: string) => ({
   ],
 });
 
+async function staffed(g: SelfGraph): Promise<SelfGraph> {
+  await g.insert.facts(hired("Ann", "Acme", "2024-02-10"));
+  await g.insert.facts(hired("Bob", "Globex", "2024-08-05"));
+  await g.insert.facts(hired("Cy", "Initech", "2024-11-20"));
+  return g;
+}
+
+async function starts(g: SelfGraph, window: Record<string, string>): Promise<string[]> {
+  return (await g.relations.list(window)).items.map((r) => r.from_entity).sort();
+}
+
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "range");
+
+  it("matches the relations valid in a range on every read", async () => {
+    const g = await staffed(open({ schema: SINGLE_EMPLOYER }));
+    expect(await starts(g, Q3)).toEqual(["person:ann", "person:bob"]);
+    expect(await starts(g, { ...Q3, valid_mode: "starts" })).toEqual(["person:bob"]);
+    expect(await starts(g, { valid_from: "2024-07-01" })).toEqual(["person:ann", "person:bob", "person:cy"]);
+    expect(await starts(g, { valid_to: "2024-07-01" })).toEqual(["person:ann"]);
+    const day = { valid_from: "2024-08-05", valid_to: "2024-08-06", valid_mode: "starts" };
+    expect(await starts(g, day)).toEqual(["person:bob"]);
+    expect(await starts(g, { valid_from: "2024-08-06", valid_to: "2024-11-20", valid_mode: "starts" })).toEqual([]);
+    const hits = (await g.search("Acme Globex Initech", Q3)).hits;
+    expect(hits.map((h) => h.id).sort()).toEqual(["company:acme", "company:globex"]);
+    expect((await g.neighbors("company:globex", Q3)).relations.map((r) => r.from_entity)).toEqual(["person:bob"]);
+    expect((await g.neighbors("company:initech", Q3)).relations).toEqual([]);
+    const found = (await g.retrieve("Acme Globex Initech", { ...Q3, valid_mode: "starts" })).subgraph.relations;
+    expect(found.map((r) => r.from_entity)).toEqual(["person:bob"]);
+  });
 
   it("keeps retired relations to what known_at knew with include_invalidated", async () => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
@@ -65,6 +93,34 @@ function suite(spec: StoreSpec) {
     expect(then.map((r) => r.to_entity)).toEqual(["company:acme"]);
     const now = (await g.retrieve("Ann", Q3)).subgraph.relations;
     expect(now.map((r) => r.to_entity).sort()).toEqual(["company:acme", "company:globex"]);
+  });
+
+  it("checks a range on every read", async () => {
+    const g = await staffed(open({ schema: SINGLE_EMPLOYER }));
+    const cases: [Record<string, string>, string, string][] = [
+      [{ as_of: "2024-08-01", ...Q3 }, "as_of", "pass as_of or a valid_from and valid_to range, not both"],
+      [{ valid_mode: "starts" }, "valid_mode", "valid_mode starts needs valid_from or valid_to"],
+      [{ valid_from: "2024-10-01", valid_to: "2024-07-01" }, "valid_to", "valid_from must be before valid_to"],
+      [{ valid_from: "2024-10-01", valid_to: "2024-10-01" }, "valid_to", "valid_from must be before valid_to"],
+      [{ ...Q3, valid_mode: "during" }, "valid_mode", "valid_mode must be overlaps or starts, got 'during'"],
+      [{ valid_from: "soon" }, "valid_from", "invalid valid_from: 'soon' is not an ISO 8601"],
+    ];
+    for (const [bad, field, message] of cases) {
+      for (const call of [
+        () => g.search("Acme", bad),
+        () => g.retrieve("Acme", bad),
+        () => g.neighbors("company:acme", bad),
+      ]) {
+        const err = await call().catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(ValidationError);
+        expect((err as ValidationError).message).toContain(message);
+        expect((err as ValidationError).field).toBe(field);
+      }
+    }
+    await expect(g.relations.list({ valid_mode: "starts" })).rejects.toThrow("valid_mode starts needs");
+    expect(() => g.relations.iterate({ valid_from: "2024-07-01" } as never)).toThrow(
+      "unknown option 'valid_from' for relations.iterate",
+    );
   });
 }
 

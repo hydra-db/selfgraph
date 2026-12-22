@@ -115,6 +115,11 @@ it("does not call an embedded store the default in the docs", () => {
   expect(claims).toEqual([]);
 });
 
+it("names every registered tool in the MCP docs", () => {
+  const doc = read("docs/mcp.md");
+  expect(TOOLS.map((t) => t.name).filter((name) => !doc.includes(`\`${name}\``))).toEqual([]);
+});
+
 it("lists every example in the examples README", () => {
   const readme = read("examples/README.md");
   const files = [

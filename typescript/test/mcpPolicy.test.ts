@@ -234,4 +234,33 @@ describe("MCP write policy", () => {
       }
     }
   });
+
+  it("install memory without an LLM saves decisions and preferences from its example", async () => {
+    const note =
+      "We decided to use Postgres for billing because the team already runs it. Ana prefers short PR descriptions.";
+    for (const tools of [null, "write"]) {
+      const options = { user: false, remove: false, command: "selfgraph", args: ["mcp"], settings: {}, tools };
+      const changes = planInstall(["codex"], { ...options, cwd: project, home: project, readOnly: false });
+      const memory = changes.find((c) => c.shown === "AGENTS.md")!.text!;
+      expect([memory.includes("`tiers.extraction`"), memory.includes("`insert_facts`")]).toEqual([true, true]);
+      const facts = JSON.parse(memory.match(/`(\{.*?\})`/)?.[1] ?? "null");
+      facts.entities.push({ id: "tool:node.js", type: "Tool", name: "Node.js" });
+      facts.preferences.push({ subject_entity: "person:ana", key: "runtime", value_entity: "tool:node.js" });
+      const client = await connect(tools ?? "core", false, { schema: null, schema_mode: DEFAULT_SETTINGS.schema_mode });
+      try {
+        const [, plain] = await client.call("insert_text", { text: note, source_id: "note:plain" });
+        expect((plain.tiers as Record<string, string>).extraction).not.toBe("llm");
+        for (const [tool, args] of [
+          ["insert_text", { text: note, source_id: "note:billing-db", facts }],
+          ["insert_facts", { facts, source_id: "note:billing-facts" }],
+        ] as const) {
+          const [isError, body] = await client.call(tool, args);
+          const counts = body.counts as Record<string, number>;
+          expect([isError, counts?.preferences, counts?.decisions], JSON.stringify(body)).toEqual([false, 2, 1]);
+        }
+      } finally {
+        await client.close();
+      }
+    }
+  });
 });

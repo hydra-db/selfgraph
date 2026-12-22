@@ -1201,6 +1201,26 @@ function suite(spec: StoreSpec) {
     await expect(g.relations.update(dated.id, { event_time: null })).rejects.toThrow(/nothing to update/);
   });
 
+  it("fails every call after close with StoreError, even from a second graph on the store", async () => {
+    const g = fresh();
+    await g.entities.create("Before", "Thing");
+    await g.close();
+    await g.close();
+    for (const call of [() => g.entities.get("thing:before"), () => g.entities.create("After", "Thing")]) {
+      const err = await call().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(StoreError);
+      expect(err).not.toBeInstanceOf(TransientError);
+      expect((err as Error).message).toMatch(/closed/);
+    }
+    await expect(g.initialize()).rejects.toBeInstanceOf(StoreError);
+    const again = new SelfGraph(g.store, { namespace: uniqueNs("closed") });
+    for (const call of [() => again.initialize(), () => again.entities.list()]) {
+      await expect(call()).rejects.toThrow(
+        /^this store is closed because its last SelfGraph closed or close\(\) was called on it; open a new store$/,
+      );
+    }
+  });
+
   it.runIf(spec.name === "memgraph" || spec.name === "neo4j")(
     "reports a Cypher syntax error as StoreError, not TransientError",
     async () => {

@@ -8,8 +8,36 @@ const FACTS: Extraction = {
   relations: [{ from_entity: "person:jane-doe", type: "WORKS_AT", to_entity: "company:acme" }],
 };
 
+/**
+ * The entity id a placeholder_created warning names.
+ *
+ * @param message (string): the warning message.
+ * @return (string): the quoted id.
+ */
+const named = (message: string): string => message.split("'")[1]!;
+
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "ph");
+
+  it("covers every entity reference in facts", async () => {
+    const g = open();
+    const result = await g.insert.facts(
+      {
+        preferences: [{ subject_entity: "person:ann", key: "editor", value_entity: "tool:vim" }],
+        decisions: [
+          {
+            title: "Pick an editor",
+            actor_entity: "person:ann",
+            outcome_entity: "tool:vim",
+            alternative_entities: ["tool:emacs-29"],
+          },
+        ],
+      },
+      { placeholders: true },
+    );
+    expect(result.warnings.map((w) => named(w.message))).toEqual(["person:ann", "tool:vim", "tool:emacs-29"]);
+    expect((await g.entities.get("tool:emacs-29"))!.name).toBe("emacs 29");
+  });
 
   it("still fails on a reference that cannot name an entity", async () => {
     const g = open();

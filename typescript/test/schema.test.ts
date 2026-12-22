@@ -317,6 +317,18 @@ describe("renderSchemaCatalog", () => {
 describe("schema through the client", () => {
   const open = freshGraphs(KUZU_SPEC, "schema");
 
+  it("rejects a bad schema mode and strict mode without a schema everywhere", async () => {
+    const memory = (options: object) => () => new SelfGraph(new KuzuStore(":memory:"), options);
+    expect(memory({ schema_mode: "loud" })).toThrow(/schema_mode/);
+    await expect(open().insert.facts({ entities: [] }, { schema: SPEC, schema_mode: "loud" as never })).rejects.toThrow(
+      /schema_mode/,
+    );
+    const message = /^schema_mode 'strict' needs a schema$/;
+    await expect(memory({ schema_mode: "strict" })().initialize()).rejects.toThrow(message);
+    await expect(open().insert.facts({ entities: [] }, { schema_mode: "strict" })).rejects.toThrow(message);
+    await expect(open().insert.text("Jane met Bob.", { schema_mode: "strict" })).rejects.toThrow(message);
+  });
+
   it("rejects entity and relation writes in strict mode before writing, ahead of a conflict", async () => {
     const graph = open({ schema: WRITE_SPEC, schema_mode: "strict" });
     await expect(graph.entities.create("R2", "Robot")).rejects.toThrow(/^entity robot:r2 has unknown type 'Robot'$/);

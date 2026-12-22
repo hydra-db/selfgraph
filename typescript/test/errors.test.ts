@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import neo4j, { type Driver } from "neo4j-driver";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -22,8 +22,10 @@ import {
   HydraDBStore,
   KuzuStore,
   Neo4jStore,
+  NotFoundError,
   SelfGraph,
-  type StoreError,
+  StoreError,
+  TransientError,
 } from "../src/index.js";
 import { planInstall } from "../src/install.js";
 import { Lazy } from "../src/internal/lazy.js";
@@ -35,7 +37,7 @@ import { decodeEntity } from "../src/serde.js";
 import { queryError } from "../src/stores/bolt.js";
 import { cypherTransient } from "../src/stores/cypher.js";
 import { kuzuError } from "../src/stores/kuzu.js";
-import { freshGraphs, holdKuzuLock, KUZU_SPEC, uniqueNs, withKuzuVersion } from "./helpers.js";
+import { errorLinks, freshGraphs, holdKuzuLock, KUZU_SPEC, uniqueNs, withKuzuVersion } from "./helpers.js";
 import { callProviderMessage } from "./llmServer.js";
 
 const DOCS = readFileSync(new URL("../../docs/errors.md", import.meta.url), "utf8");
@@ -379,6 +381,33 @@ describe("error codes", () => {
       expect(err.code).toBe("query_failed");
       expect(err.message).not.toContain("\x1b");
       expect(err.message).toContain("\\x1b");
+    }
+  });
+
+  it("carries the code, hint, retryability, and both docs links", () => {
+    expect(new NotFoundError("Entity", "person:nobody").toJSON()).toEqual({
+      error: "Entity 'person:nobody' does not exist",
+      error_type: "NotFoundError",
+      code: "not_found",
+      retryable: false,
+      ...errorLinks("not_found"),
+    });
+    expect([new TransientError().retryable, new StoreError().retryable]).toEqual([true, false]);
+    const [guide, section] = new NotFoundError("Entity", "person:nobody").agentGuide.split("#");
+    expect([isAbsolute(guide!), section]).toEqual([true, "not_found"]);
+    expect(readFileSync(guide!, "utf8")).toContain("#### `not_found`");
+  });
+
+  it("reports a value JSON cannot hold with a documented message", async () => {
+    const g = open();
+    class Foo {}
+    const part = DOCS.slice(DOCS.indexOf("\n## Messages\n"));
+    const documented = new Set([...part.matchAll(/^\|.*\| `([^`]+)` \|$/gm)].map((m) => m[1]));
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, new Foo()]) {
+      const error = await g.entities
+        .create("Ada", "Person", { properties: { score: value as never } })
+        .catch((e: Error) => e);
+      expect(documented).toContain((error as Error).message.replace("properties", "<field>"));
     }
   });
 

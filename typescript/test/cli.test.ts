@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFil
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { main } from "../src/cli.js";
+import { buildParser, main } from "../src/cli.js";
 import { buildGraph, SelfGraph } from "../src/client.js";
 import { ValidationError, WARNING_HINTS } from "../src/errors.js";
 import { pyRepr } from "../src/internal/py.js";
@@ -822,6 +822,29 @@ describe("built CLI against Kuzu", () => {
     const rel = cli([...kuzu, ...ns, "relation", "create", "t:a", "KNOWS", "t:b", ...event]);
     expect(rel.out).toMatchObject({ event_time: "2024-01-02T03:04:05Z" });
     expect(cli([...kuzu, ...ns, "retrieve", "A", "--as-of", "2000-01-01"]).code).toBe(0);
+  });
+
+  it("describes every subcommand, words maintenance and entity help, and prints each default once", () => {
+    const program = buildParser();
+    const sub = (name: string) => program.commands.find((c) => c.name() === name)!;
+    for (const group of ["entity", "relation", "preference", "decision"]) {
+      for (const c of sub(group).commands) expect(c.description(), `${group} ${c.name()}`).not.toBe("");
+    }
+    const option = (group: string, action: string, flag: string) =>
+      sub(group)
+        .commands.find((c) => c.name() === action)!
+        .options.find((o) => o.long === flag)!.description;
+    expect(sub("maintenance").description()).toBe("decay (score relevance), prune, or deduplicate relations");
+    expect(option("entity", "list", "--name")).toBe("exact, case-sensitive match on the current name");
+    expect(option("entity", "update", "--type")).toBe(
+      "change the type's case or spacing only; use entity retype for a new type",
+    );
+    expect(option("relation", "update", "--remove")).toContain("ignored if absent");
+    expect(option("entity", "create", "--prop")).toContain("KEY=VALUE, VALUE parsed as JSON");
+    expect(option("preference", "update", "--clear")).toContain("strength, about_entity");
+    const help = sub("retrieve").helpInformation();
+    expect(help).toContain("(default: 3)");
+    expect(help).not.toMatch(/\(default \d+\)/);
   });
 
   it("writes a large result through a pipe in full and exits quietly when the reader closes", () => {
