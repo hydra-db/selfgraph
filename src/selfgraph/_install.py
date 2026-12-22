@@ -283,10 +283,7 @@ def _entry_args(text: str, key: str | None, shown: str = "") -> list[str]:
     """
     args: Any = None
     if key is not None:
-        data = parse_json(text)
-        servers = data.get(key) if isinstance(data, dict) else None
-        entry = servers.get(_SERVER) if isinstance(servers, dict) else None
-        args = entry.get("args") if isinstance(entry, dict) else None
+        args = entry_value(text, key, "args")
     else:
         lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
         headers, _ = _toml_layout(lines, "")
@@ -436,10 +433,7 @@ def _entry_env(text: str, key: str | None) -> dict[str, str]:
     @return (dict[str, str]): each variable name and its value.
     """
     if key is not None:
-        data = parse_json(text)
-        servers = data.get(key) if isinstance(data, dict) else None
-        entry = servers.get(_SERVER) if isinstance(servers, dict) else None
-        env = entry.get("env") if isinstance(entry, dict) else None
+        env = entry_value(text, key, "env")
         return {k: v for k, v in env.items() if isinstance(v, str)} if isinstance(env, dict) else {}
     out: dict[str, str] = {}
     lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
