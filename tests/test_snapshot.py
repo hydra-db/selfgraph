@@ -30,7 +30,6 @@ from selfgraph.cli import main
 from selfgraph.runtime import to_jsonable
 
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
-ANN_GLOBEX = relation_id("person:ann", "WORKS_AT", "company:globex")
 ENTITIES = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
 END = {"kind": "end", "nodes": 0, "edges": 0}
 

@@ -1,12 +1,9 @@
-from pathlib import Path
-
 import pytest
 from helpers import fresh_graph, run
 
 from selfgraph import NotFoundError, ValidationError
 from selfgraph.code._languages import LANGUAGES
 
-FIXTURE = Path(__file__).parent / "fixtures" / "code"
 CALLS = [
     ("a", "b", "CALLS"),
     ("b", "c", "CALLS"),
