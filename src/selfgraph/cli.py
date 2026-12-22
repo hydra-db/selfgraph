@@ -3004,25 +3004,13 @@ def main(argv: list[str] | None = None) -> int:
         command = _command_path(parser, args)
         if isinstance(exc, SelfGraphError):
             print(error_text(exc, command, colored), file=sys.stderr)
-            return 2 if _is_usage_error(exc) else 1
+            return 2 if exc.code in _USAGE_CODES else 1
         if isinstance(exc, FileNotFoundError):
             masked = redact_uris(str(exc), settings.uri, settings.llm_base_url)
             print(f"error: {surface_hint(masked).rstrip()}", file=sys.stderr)
             return 2
         print(error_text(internal_error(exc, settings.uri, settings.llm_base_url), command, colored), file=sys.stderr)
         return 1
-
-
-def _is_usage_error(exc: BaseException) -> bool:
-    """Whether a failed command was given invalid input or settings, which exits with code 2.
-
-    The code decides, not the class: `invalid_setting` is raised as both ValidationError and StoreError, and both must
-    exit 2 so a script telling "fix your settings" from "the server failed" branches on the code.
-
-    @param exc (BaseException): the error that ended the command.
-    @return (bool): True when the command exits 2.
-    """
-    return isinstance(exc, SelfGraphError) and exc.code in _USAGE_CODES
 
 
 if __name__ == "__main__":
