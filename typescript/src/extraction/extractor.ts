@@ -780,7 +780,6 @@ export class LLMExtractor extends WarningSink implements Extractor {
       prompts: parseOrThrow(ExtractionPrompts.nullish(), options.prompts, "prompts"),
       instructions: parseOrThrow(ExtractionInstructions.nullish(), options.instructions, "instructions"),
       call_prompts: parseOrThrow(ExtractionPrompts.nullish(), options.call_prompts, "call prompts"),
-      schema: options.schema,
       call_instructions: parseOrThrow(ExtractionInstructions.nullish(), options.call_instructions, "call instructions"),
     };
     checkPrompts(this.options.prompts);
@@ -981,7 +980,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
       rawPreferences,
       rawDecisions,
       this.warnings,
-      this.options.schema,
+      this.schema,
       lost,
       await this.storedNames(rawEntities, rawRelations, rawDecisions),
     );
