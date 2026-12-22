@@ -474,7 +474,7 @@ def _keep_seed_candidates(
     query_tokens: set[str],
     exact: set[str] | frozenset[str],
     kept: tuple[list[tuple[Entity, tuple[str, list[str]]]], int] | None,
-    query_stems: set[str] | None = None,
+    query_stems: set[str],
 ) -> tuple[list[tuple[Entity, tuple[str, list[str]]]], int] | None:
     """Retain positive-score candidates within the document and full-record budget.
 
@@ -483,13 +483,11 @@ def _keep_seed_candidates(
     @param query_tokens (set[str]): query tokens.
     @param exact (set[str] | frozenset[str]): exact-name query tokens.
     @param kept (tuple | None): candidates and units used, or None after overflow.
-    @param query_stems (set[str] | None): shared query stems, or None to compute for this page.
+    @param query_stems (set[str]): query stems shared across candidate pages.
     @return (tuple | None): bounded candidates and units, or None after overflow.
     """
     if kept is None:
         return None
-    if query_stems is None:
-        query_stems = _stems(query_tokens)
     candidates, units = kept
     for index, entity in enumerate(entities):
         doc = docs[index] if docs is not None else _entity_doc(entity)
@@ -903,7 +901,7 @@ async def _scan_seeds(
     first: list[Entity] = []
     first_docs: list[tuple[str, list[str]]] | None = None
     pages_read = 0
-    query_stems: set[str] | None = None
+    query_stems: set[str] = set()
     terms = query_tokens | exact | accented
     async for page in _entity_pages(graph, ns, as_of, valid, keep, terms):
         stats, docs = _seed_corpus(page, query_tokens, stats, retain=kept is not None)
