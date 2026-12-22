@@ -5,10 +5,10 @@ from contextlib import asynccontextmanager
 from threading import Event
 
 import pytest
-from helpers import make_store, new_graph, run, unique_ns
+from helpers import extracting_llm, make_store, new_graph, run, unique_ns
 
-from selfgraph import Schema, SelfGraph, StoreError, SyncSelfGraph, ValidationError
-from selfgraph.errors import CLOSED_WRITE_MESSAGE
+from selfgraph import Schema, SelfGraph, SQLiteStore, StoreError, SyncSelfGraph, ValidationError
+from selfgraph.errors import CLOSED_MESSAGE, CLOSED_WRITE_MESSAGE
 
 
 def test_namespaces_isolate_reads_and_writes():
@@ -27,6 +27,21 @@ def test_namespaces_isolate_reads_and_writes():
 
     a_list = run(a.entities.list())
     assert all(e.name == "Soham" for e in a_list.items)
+
+
+def test_closing_one_namespace_keeps_a_shared_store_open_until_the_last_graph_closes():
+    store = make_store()
+    work, home = (SelfGraph(store=store, namespace=unique_ns(f"shared-{x}")) for x in ("work", "home"))
+    run(work.entities.create("Ann", "Person"))
+    run(home.entities.create("Bo", "Person"))
+    run(home.close())
+    run(home.close())
+    run(work.entities.create("Cy", "Person"))
+    assert sorted(e.name for e in run(work.entities.list()).items) == ["Ann", "Cy"]
+    run(work.close())
+    with pytest.raises(StoreError) as err:
+        run(SelfGraph(store=store, namespace=work.namespace).entities.list())
+    assert err.value.code == "store_closed"
 
 
 def test_transaction_rolls_back_on_error():
@@ -105,6 +120,34 @@ def test_sync_graph_serializes_calls_from_threads(inside_loop):
             assert second.result().id == entity.id
 
 
+def test_sync_graph_close_waits_for_a_call():
+    g = SyncSelfGraph(store=make_store(), namespace=unique_ns("sync-close"))
+    g.initialize()
+    entity = g.entities.create("Ann", "Person")
+    entered, release = Event(), Event()
+    original = g.store.get_node
+
+    async def delayed(*args, **kwargs):
+        entered.set()
+        await asyncio.to_thread(release.wait)
+        return await original(*args, **kwargs)
+
+    g.store.get_node = delayed
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(g.entities.get, entity.id)
+        try:
+            assert entered.wait(2)
+            closing = pool.submit(g.close)
+            time.sleep(0.05)
+            assert not closing.done()
+        finally:
+            release.set()
+        assert first.result().id == entity.id
+        closing.result()
+    with pytest.raises(StoreError, match="closed"):
+        g.entities.get(entity.id)
+
+
 def _gated(g: SelfGraph) -> tuple[asyncio.Event, asyncio.Event]:
     """Hold every write of g inside its open transaction until the returned gate is set.
 
@@ -124,6 +167,120 @@ def _gated(g: SelfGraph) -> tuple[asyncio.Event, asyncio.Event]:
 
     g.store.transaction = transaction
     return entered, gate
+
+
+def test_close_waits_for_a_running_write():
+    g = new_graph(namespace=unique_ns("close-wait"))
+
+    async def body():
+        entered, gate = _gated(g)
+        write = asyncio.create_task(g.entities.create("Ann", "Person"))
+        await entered.wait()
+        closing = asyncio.create_task(g.close())
+        await asyncio.sleep(0.05)
+        assert not closing.done()
+        gate.set()
+        await closing
+        return await write
+
+    assert run(body()).name == "Ann"
+
+
+def test_close_past_the_wait_fails_the_write_as_graph_closed(monkeypatch):
+    monkeypatch.setattr("selfgraph.client._CLOSE_WAIT", 0.05)
+
+    g = new_graph(namespace=unique_ns("close-late"))
+
+    async def body():
+        entered, gate = _gated(g)
+        write = asyncio.create_task(g.entities.create("Ann", "Person"))
+        await entered.wait()
+        await g.close()
+        gate.set()
+        with pytest.raises(StoreError) as err:
+            await write
+        assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_WRITE_MESSAGE)
+
+    run(body())
+
+
+def test_close_after_cancelling_a_sqlite_write_keeps_the_cancel(tmp_path):
+    async def body():
+        g = SelfGraph(store=SQLiteStore(str(tmp_path / "g.sqlite")))
+        await g.initialize()
+        entered, _ = _gated(g)
+        write = asyncio.create_task(g.entities.create("Ann", "Person"))
+        await entered.wait()
+        write.cancel()
+        await g.close()
+        with pytest.raises(asyncio.CancelledError):
+            await write
+
+    run(body())
+
+
+def _held(owner, name: str) -> tuple[asyncio.Event, asyncio.Event]:
+    """Make owner's async method wait at a gate before it runs.
+
+    @param owner (Any): the object whose method is wrapped.
+    @param name (str): the method's name.
+    @return (tuple[asyncio.Event, asyncio.Event]): the event set once the method is called, and the gate.
+    """
+    entered, gate = asyncio.Event(), asyncio.Event()
+    inner = getattr(owner, name)
+
+    async def held(*args, **kwargs):
+        """Wait at the gate, then run the method. @return (Any): its result."""
+        entered.set()
+        await gate.wait()
+        return await inner(*args, **kwargs)
+
+    setattr(owner, name, held)
+    return entered, gate
+
+
+async def _close_while_held(write, entered: asyncio.Event, gate: asyncio.Event, g: SelfGraph):
+    """Close g while write is held at the gate, check close waits, then open the gate.
+
+    @param write (Awaitable[Any]): the write to start.
+    @param entered (asyncio.Event): set once the write reaches the gate.
+    @param gate (asyncio.Event): holds the write.
+    @param g (SelfGraph): the graph to close.
+    @return (Any): the write's result.
+    """
+    task = asyncio.create_task(write)
+    await entered.wait()
+    closing = asyncio.create_task(g.close())
+    await asyncio.sleep(0.05)
+    assert not closing.done()
+    gate.set()
+    await closing
+    return await task
+
+
+def test_close_waits_for_first_use_initialize():
+    g = SelfGraph(store=make_store(), namespace=unique_ns("close-init"))
+
+    async def body():
+        entered, gate = _held(g.store, "initialize")
+        with pytest.raises(StoreError) as err:
+            await _close_while_held(g.entities.create("Ann", "Person"), entered, gate, g)
+        assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_MESSAGE)
+
+    run(body())
+
+
+def test_close_waits_for_a_text_insert_still_extracting():
+    ns = unique_ns("close-extract")
+    llm = extracting_llm([("Person", "Ann")])
+    g = new_graph(namespace=ns, llm=llm)
+
+    async def body():
+        entered, gate = _held(llm, "generate")
+        return await _close_while_held(g.insert.text("Ann is here."), entered, gate, g)
+
+    assert [e.name for e in run(body()).entities] == ["Ann"]
+    assert [e.name for e in run(new_graph(namespace=ns).entities.list()).items] == ["Ann"]
 
 
 def test_cancelled_close_still_closes_the_store(monkeypatch):

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import random
 import re
@@ -98,6 +99,31 @@ def test_sqlite_store_maps_a_locked_database_to_a_retryable_write_conflict(tmp_p
     run(store.close())
 
 
+def test_sqlite_write_waits_for_another_writer_once_and_names_the_file(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+    g = SelfGraph(store=SQLiteStore(path), namespace="sq")
+    run(g.initialize())
+    holder = _lock(g.store, 200)
+    started = time.monotonic()
+    with pytest.raises(TransientError) as exc:
+        run(g.entities.create("Bob", "Person"))
+    assert time.monotonic() - started < 1
+    assert (exc.value.code, str(exc.value)) == (
+        "write_conflict",
+        f"SQLite database {path!r} is locked by another writer; wait longer with busy_timeout (currently 5 seconds)",
+    )
+    holder.rollback()
+    holder.close()
+    holder = _lock(g.store, 5000)
+    release = threading.Timer(0.1, holder.rollback)
+    release.start()
+    run(g.insert.facts(AB_FACTS))
+    release.join()
+    holder.close()
+    assert run(g.entities.get("t:a")).name == "A"
+    run(g.close())
+
+
 def test_sqlite_relation_inserts_batch_their_endpoint_probes(tmp_path):
     path = str(tmp_path / "graph.sqlite")
     g = SelfGraph(store=SQLiteStore(path), namespace="sq")
@@ -152,6 +178,21 @@ def test_sqlite_busy_timeout_zero_fails_at_once_and_names_the_setting(tmp_path):
     run(g.close())
 
 
+def test_sqlite_busy_timeout_waits_for_a_writer_that_releases_the_file(tmp_path):
+    path = str(tmp_path / "graph.sqlite")
+    g = SelfGraph(store=SQLiteStore(path, busy_timeout=2), namespace="sq")
+    run(g.initialize())
+    holder = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.1, holder.rollback)
+    release.start()
+    run(g.insert.facts(AB_FACTS))
+    release.join()
+    holder.close()
+    assert run(g.entities.get("t:a")).name == "A"
+    run(g.close())
+
+
 def test_a_zero_busy_timeout_fails_fast_opening_a_locked_file(tmp_path):
     path = str(tmp_path / "graph.sqlite")
     store = SQLiteStore(path)
@@ -195,6 +236,33 @@ def test_the_sqlite_busy_timeout_setting_reaches_the_store(tmp_path):
         check_settings(GraphSettings(sqlite_busy_timeout="-1"))
     assert (exc.value.code, exc.value.field) == ("invalid_setting", "sqlite_busy_timeout")
     assert str(exc.value) == "sqlite_busy_timeout must be a non-negative number of seconds, got '-1'"
+
+
+def test_sqlite_store_serializes_writers_on_separate_store_objects_without_warning(tmp_path, caplog):
+    path = str(tmp_path / "graph.sqlite")
+    schema = {
+        "entities": [{"name": "Person"}, {"name": "Company"}],
+        "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}],
+    }
+    graphs = [
+        SelfGraph(store=SQLiteStore(path), namespace="sq", schema=schema, contradiction="supersede") for _ in range(2)
+    ]
+    companies = [{"type": "Company", "name": f"C{i}"} for i in range(8)]
+
+    async def writers():
+        await graphs[0].insert.facts({"entities": [{"type": "Person", "name": "Ann"}, *companies]})
+        await asyncio.gather(
+            *(graphs[i % 2].relations.create("person:ann", "WORKS_AT", f"company:c{i}") for i in range(8)),
+            *(graphs[i % 2].entities.update("person:ann", aliases=[f"ann{i}"]) for i in range(8)),
+        )
+
+    with caplog.at_level(logging.WARNING, logger="selfgraph"):
+        run(writers())
+    assert not [r for r in caplog.records if "isolates writes" in r.getMessage()]
+    assert len(run(graphs[1].relations.list()).items) == 1
+    assert len(run(graphs[1].entities.get("person:ann")).aliases) == 8
+    for g in graphs:
+        run(g.close())
 
 
 def test_sqlite_store_serves_a_read_while_a_large_write_runs(tmp_path):

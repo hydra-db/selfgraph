@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import types
 from pathlib import Path
 
@@ -12,13 +13,16 @@ import pytest
 from helpers import run
 
 import selfgraph
-from selfgraph import FalkorDBStore, Neo4jStore, SelfGraph, StoreError, ValidationError
+from selfgraph import FalkorDBStore, Neo4jStore, SelfGraph, SQLiteStore, StoreError, ValidationError
 from selfgraph.stores.kuzu import KuzuStore
 
 needs_fork = pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 needs_mcp = pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="mcp is not installed")
 needs_kuzu = pytest.mark.skipif(importlib.util.find_spec("kuzu") is None, reason="kuzu is not installed")
 ANN = {"entities": [{"name": "Ann", "type": "Person"}]}
+
+
+BOB = {"entities": [{"name": "Bob", "type": "Person"}]}
 
 
 def _env(tmp_path: Path) -> dict[str, str]:
@@ -49,6 +53,21 @@ def _in_child(work) -> int:
 
 
 @needs_fork
+def test_sqlite_graph_opened_before_fork_reads_and_writes_in_the_child(tmp_path):
+    graph = SelfGraph(SQLiteStore(str(tmp_path / "g.sqlite")))
+    asyncio.new_event_loop().run_until_complete(graph.insert.facts(ANN))
+
+    async def child():
+        assert len((await graph.entities.list()).items) == 1
+        await graph.insert.facts(BOB)
+        await graph.close()
+
+    assert _in_child(child) == 0
+    assert len(run(graph.entities.list()).items) == 2
+    run(graph.close())
+
+
+@needs_fork
 @needs_kuzu
 def test_kuzu_graph_opened_before_fork_fails_fast_in_the_child(tmp_path):
     graph = SelfGraph(KuzuStore(str(tmp_path / "g.kuzu"), buffer_pool_size=128 << 20))
@@ -63,6 +82,32 @@ def test_kuzu_graph_opened_before_fork_fails_fast_in_the_child(tmp_path):
 
     assert _in_child(child) == 0
     assert len(run(graph.entities.list()).items) == 1
+    run(graph.close())
+
+
+def test_one_sqlite_graph_serves_threads_that_each_run_their_own_loop(tmp_path):
+    graph = SelfGraph(SQLiteStore(str(tmp_path / "t.sqlite")))
+    results: list[str] = []
+
+    def work(i: int) -> None:
+        async def go():
+            for j in range(5):
+                await graph.insert.facts({"entities": [{"name": f"P{i}x{j}", "type": "Person"}]})
+                await graph.entities.list()
+
+        try:
+            asyncio.run(go())
+            results.append("ok")
+        except Exception as exc:  # noqa: BLE001
+            results.append(repr(exc))
+
+    threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert results == ["ok"] * 4
+    assert run(graph.entities.list(limit=100)).items.__len__() == 20
     run(graph.close())
 
 

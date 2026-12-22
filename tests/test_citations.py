@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 
@@ -90,6 +91,20 @@ def test_mcp_numbering_continues_across_retrieves_and_resets_on_namespace_switch
         with pytest.raises(ValidationError, match="no numbered retrieve in this session") as caught:
             run(srv.check_citations(f"Ann leads Acme [{last}]."))
         assert caught.value.field is None
+
+
+def test_concurrent_mcp_retrieves_in_one_session_never_share_a_number():
+    with mcp_session(prefix="cite") as srv:
+        run(srv.insert_facts(FACTS))
+
+        async def both():
+            return await asyncio.gather(srv.retrieve("Ann", numbered=True), srv.retrieve("Acme", numbered=True))
+
+        first, second = (r["evidence"] for r in run(both()))
+        assert sorted(r["n"] for r in first + second) == list(range(1, len(first) + len(second) + 1))
+        cited = [next(r["n"] for r in held if "CEO_OF" in r["text"]) for held in (first, second)]
+        report = run(srv.check_citations(f"Ann is CEO of Acme [{cited[0]}]. Ann runs Acme [{cited[1]}]."))
+        assert (report["unknown"], [u["missing"] for u in report["unsupported"]]) == ([], [["runs"]])
 
 
 def test_check_citations_rejects_two_evidence_records_with_one_number_in_either_order():

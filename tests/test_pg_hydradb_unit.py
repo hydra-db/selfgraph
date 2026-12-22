@@ -109,6 +109,26 @@ def test_a_retried_read_gets_its_iterator_inputs_again():
     assert calls == [(["acme"], ["company:acme"]), (["acme"], ["company:acme"])]
 
 
+def test_a_read_that_fails_during_a_reload_joins_it_and_tries_again():
+    calls = []
+
+    async def read(store, ns):
+        calls.append(ns)
+        if len(calls) == 1:
+            store._loading = True
+            raise StoreError("relation does not exist")
+        return "rows"
+
+    store = PgHydraDBStore(URI, graph="work")
+
+    async def reload():
+        store._loading = False
+
+    store._reload = reload
+    assert run(_reloading(read)(store, "ns")) == "rows"
+    assert calls == ["ns", "ns"]
+
+
 class _Catalog:
     VERTICES = [
         {

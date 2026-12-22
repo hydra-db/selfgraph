@@ -135,6 +135,19 @@ def slow_graph(monkeypatch):
     run(srv.close())
 
 
+def test_close_while_opening_closes_the_graph(slow_graph):
+    async def scenario():
+        first = asyncio.ensure_future(srv._graph_handle())
+        await slow_graph.started.wait()
+        await srv.close()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+    run(scenario())
+    assert slow_graph.closed == 1
+    assert srv._graph is None
+
+
 def test_configure_while_opening_closes_the_graph(slow_graph):
     async def scenario():
         first = asyncio.ensure_future(srv._graph_handle())
@@ -144,6 +157,21 @@ def test_configure_while_opening_closes_the_graph(slow_graph):
             await first
 
     run(scenario())
+    assert slow_graph.closed == 1
+
+
+def test_cancelled_first_caller_keeps_the_open_for_the_next_call(slow_graph):
+    async def scenario():
+        first = asyncio.ensure_future(srv._graph_handle())
+        await slow_graph.started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        slow_graph.release.set()
+        return await srv._graph_handle()
+
+    assert run(scenario()) is slow_graph
+    run(srv.close())
     assert slow_graph.closed == 1
 
 

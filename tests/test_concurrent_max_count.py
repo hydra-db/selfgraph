@@ -108,6 +108,24 @@ def test_to_side_max_count_holds_under_concurrent_insert_facts():
 
 
 @concurrent_only
+def test_from_side_max_count_holds_under_concurrent_supersede():
+    g = _seed(FROM_CAP, "from-supersede")
+    companies = [f"company:c{i}" for i in range(4)]
+    run(g.insert.facts({"entities": [{"type": "Company", "name": f"C{i}", "id": c} for i, c in enumerate(companies)]}))
+
+    async def writers():
+        return await asyncio.gather(
+            *(g.relations.create("person:p0", "WORKS_AT", c, id=f"relation:{i}") for i, c in enumerate(companies)),
+            return_exceptions=True,
+        )
+
+    run(writers())
+    current = _current_from(g, "person:p0")
+    assert len(current) == 1, f"from-side max_count 1 left {current} current under concurrent supersede"
+    run(g.close())
+
+
+@concurrent_only
 def test_both_endpoints_capped_hold_under_concurrent_supersede():
     g = _seed(BOTH_CAP, "both-supersede")
 
