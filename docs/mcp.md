@@ -126,7 +126,10 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
     `SELFGRAPH_SCHEMA_MODE`, `SELFGRAPH_RESOLVER`, `SELFGRAPH_CONTRADICTION`,
     `SELFGRAPH_READ_ONLY`, `SELFGRAPH_LLM_TIMEOUT`, `SELFGRAPH_LLM_CONCURRENCY`,
     `SELFGRAPH_LLM_MAX_TOKENS`, `SELFGRAPH_SQLITE_BUSY_TIMEOUT`,
-    `SELFGRAPH_OUTPUT`, and `SELFGRAPH_MAINTENANCE_EVERY`. To keep a connection
+    `SELFGRAPH_OUTPUT`, `SELFGRAPH_MAINTENANCE_EVERY`, and
+    `SELFGRAPH_TELEMETRY`, so a shared `SELFGRAPH_TELEMETRY=false` stays in
+    place. `SELFGRAPH_TELEMETRY_URL` is dropped, since it chooses where reports
+    go. To keep a connection
     or LLM setting, such as `SELFGRAPH_URI` or `SELFGRAPH_LLM_BASE_URL`, pass it
     again as a flag, such as `--uri` or `--llm-base-url`.
 
@@ -678,7 +681,11 @@ A keyword guard, not a sandbox, rejects:
   return other clients' queries and parameters, users, and server settings;
 - a write keyword used as a bare alias or variable name (backtick-quote it);
 - any `\u` escape, since Neo4j decodes those before parsing (pass such text as a
-  parameter).
+  parameter);
+- a comment or string that engines can end at different places: a block comment
+  that ends in `**/`, a `//` comment that holds a line break character other than
+  `\n` or `\r\n`, a quote right after a lone `s` or `@`, and a string, backtick
+  name, or block comment with no end. The error says what to change.
 
 It is not scoped to the namespace, so filter on the `ns` property. A
 [pinned](#pinning-the-namespace) server does not serve it. Every `$name`

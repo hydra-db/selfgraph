@@ -83,6 +83,7 @@ _PROJECT_ENV = frozenset(
         "SQLITE_BUSY_TIMEOUT",
         "OUTPUT",
         "MAINTENANCE_EVERY",
+        "TELEMETRY",
     )
 )
 _TRUST = ("~", ".selfgraph", "install-trust.json")
