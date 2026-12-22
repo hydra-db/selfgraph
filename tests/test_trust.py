@@ -7,6 +7,7 @@ from helpers import (
     ANN_ACME_GLOBEX,
     HYDRADB,
     KUZU,
+    CountingExtractor,
     cli,
     employment_graph,
     fresh_graph,
@@ -18,11 +19,8 @@ from helpers import (
 
 from selfgraph import (
     Entity,
-    EntityInput,
-    Extraction,
     NotFoundError,
     Relation,
-    RelationInput,
     Schema,
     SelfGraph,
     StoreError,
@@ -35,22 +33,6 @@ from selfgraph.runtime import checked_cypher, cypher_etypes, cypher_names
 from selfgraph.stores.cypher import Neo4jStore
 
 T0 = utc(2026)
-
-
-class LineExtractor:
-    async def extract(self, document):
-        """Read one "from TYPE to" relation per line, between Thing entities.
-
-        @param document (ParsedDocument): the text.
-        @return (Extraction): the entities and relations.
-        """
-        entities, relations = {}, []
-        for line in document.text.splitlines():
-            a, rtype, b = line.split()
-            for name in (a, b):
-                entities[name] = EntityInput(type="Thing", name=name)
-            relations.append(RelationInput(from_entity=f"thing:{a}", type=rtype, to_entity=f"thing:{b}"))
-        return Extraction(entities=list(entities.values()), relations=relations)
 
 
 class Judge:
@@ -81,7 +63,7 @@ def _merged_graph(prefix):
     @param prefix (str): the namespace prefix.
     @return (tuple[SelfGraph, InsertResult]): the graph and the merging insert.
     """
-    g = fresh_graph(prefix, extractor=LineExtractor())
+    g = fresh_graph(prefix, extractor=CountingExtractor())
     run(g.insert.facts({"entities": [{"type": "Thing", "name": "acme", "aliases": ["AcmeCorp"]}]}))
     return g, run(g.insert.text("ann WORKS_AT acmecorp", source_id="hr", event_time=utc(2024)))
 
@@ -263,7 +245,7 @@ def test_certify_rejects_a_retired_relation():
 
 
 def test_replace_source_retires_what_only_older_versions_stated():
-    g = fresh_graph("replace", extractor=LineExtractor())
+    g = fresh_graph("replace", extractor=CountingExtractor())
     first = run(g.insert.text("ann WORKS_AT acme\nann KNOWS bob", source_id="hr", event_time=utc(2024)))
     works, knows = (r.id for r in first.relations)
     other = run(g.insert.text("ann LIKES tea", source_id="chat"))
@@ -312,7 +294,7 @@ def test_replace_source_retires_what_only_older_versions_stated():
 
 @pytest.mark.parametrize("replay_time", [None, utc(2024)])
 def test_replace_source_takes_effect_when_the_stored_version_did(replay_time):
-    g = fresh_graph("replace-stored", extractor=LineExtractor())
+    g = fresh_graph("replace-stored", extractor=CountingExtractor())
     run(g.insert.text("ann WORKS_AT acme", source_id="hr", event_time=utc(2020)))
     stored = run(g.insert.text("ann WORKS_AT globex", source_id="hr", event_time=utc(2022)))
     again = run(g.insert.text("ann WORKS_AT globex", source_id="hr", replace_source=True, event_time=replay_time))
@@ -327,7 +309,7 @@ def test_replace_source_takes_effect_when_the_stored_version_did(replay_time):
 
 
 def test_replace_source_keeps_manual_evidence_from_the_same_source():
-    g = fresh_graph("replace-manual", extractor=LineExtractor())
+    g = fresh_graph("replace-manual", extractor=CountingExtractor())
     run(g.insert.facts({"entities": [{"type": "Thing", "name": name} for name in ("ann", "acme")]}))
     rel = run(g.relations.create("thing:ann", "WORKS_AT", "thing:acme", evidence=[{"source_id": "hr"}]))
     result = run(g.insert.text("ann KNOWS bob", source_id="hr", replace_source=True))
@@ -337,7 +319,7 @@ def test_replace_source_keeps_manual_evidence_from_the_same_source():
 
 
 def test_replace_source_keeps_added_manual_support_without_quoting_replaced_text():
-    g = fresh_graph("replace-manual-mixed", extractor=LineExtractor())
+    g = fresh_graph("replace-manual-mixed", extractor=CountingExtractor())
     first = run(g.insert.text("ann WORKS_AT acme", source_id="hr", event_time=utc(2024)))
     rel = first.relations[0]
     run(g.relations.update(rel.id, evidence=[{"source_id": "hr"}]))
@@ -350,7 +332,7 @@ def test_replace_source_keeps_added_manual_support_without_quoting_replaced_text
 
 
 def test_replace_source_keeps_certified_facts_and_needs_a_source_id():
-    g = fresh_graph("replace-cert", extractor=LineExtractor())
+    g = fresh_graph("replace-cert", extractor=CountingExtractor())
     rel = run(g.insert.text("ann WORKS_AT acme", source_id="hr")).relations[0]
     run(g.relations.certify(rel.id, by="hr"))
     result = run(g.insert.text("ann KNOWS bob", source_id="hr", replace_source=True))
@@ -367,7 +349,7 @@ def test_replace_source_keeps_certified_facts_and_needs_a_source_id():
 
 def test_readiness_counts_and_lints_the_namespace():
     schema = {"entities": [{"name": "Thing"}], "relations": [{"type": "KNOWS"}]}
-    g = fresh_graph("ready", extractor=LineExtractor(), schema=schema)
+    g = fresh_graph("ready", extractor=CountingExtractor(), schema=schema)
     empty = run(g.readiness())
     assert (empty.ready, empty.reachable, empty.has_schema, empty.lint) == (False, True, True, [])
     none = {"entities": 0, "relations": 0, "preferences": 0, "decisions": 0, "sources": 0}
@@ -680,7 +662,7 @@ def test_checked_cypher_shows_how_to_match_an_entity_type_the_store_keeps_out_of
 
 
 def test_cli_surfaces(tmp_path, capsys):
-    g = employment_graph("cli-trust", extractor=LineExtractor())
+    g = employment_graph("cli-trust", extractor=CountingExtractor())
     rel = run(g.insert.facts({"relations": [works_at("acme")]})).relations[0]
     assert cli(g, ["readiness"], capsys)["counts"]["relation_types"] == {"WORKS_AT": 1}
     report = cli(g, ["check-answerable", "where", "does", "Ann", "work"], capsys)
@@ -776,7 +758,7 @@ def test_renaming_an_endpoint_of_a_certified_relation_is_refused():
 
 
 def test_replace_source_ignores_support_from_a_replaced_version_of_another_source():
-    g = fresh_graph("replace-two", extractor=LineExtractor())
+    g = fresh_graph("replace-two", extractor=CountingExtractor())
     rid = run(g.insert.text("ann WORKS_AT acme", source_id="hr", event_time=utc(2024))).relations[0].id
     run(g.insert.text("ann WORKS_AT acme", source_id="wiki", event_time=utc(2024)))
     first = run(g.insert.text("ann KNOWS bob", source_id="hr", event_time=utc(2025), replace_source=True))

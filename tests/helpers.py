@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import selfgraph
-from selfgraph import KuzuStore, LadybugStore, Neo4jStore, SelfGraph
+from selfgraph import EntityInput, Extraction, KuzuStore, LadybugStore, Neo4jStore, RelationInput, SelfGraph
 from selfgraph.client import _UNISOLATED_WARNED
 from selfgraph.errors import HINTS, _agent_guide
 
@@ -521,6 +521,26 @@ def relations(g, **filters) -> list:
         return [r async for r in g.relations.iterate(**filters)]
 
     return run(collect())
+
+
+class CountingExtractor:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def extract(self, document):
+        """Count the call and read one "from TYPE to" relation per line, between Thing entities.
+
+        @param document (ParsedDocument): the text.
+        @return (Extraction): the entities and relations.
+        """
+        self.calls += 1
+        entities, relations = {}, []
+        for line in document.text.splitlines():
+            a, rtype, b = line.split()
+            for name in (a, b):
+                entities[name] = EntityInput(type="Thing", name=name)
+            relations.append(RelationInput(from_entity=f"thing:{a}", type=rtype, to_entity=f"thing:{b}"))
+        return Extraction(entities=list(entities.values()), relations=relations)
 
 
 def instant():
