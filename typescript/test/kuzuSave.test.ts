@@ -216,6 +216,46 @@ it("postpones the save during a pinned read and an open raw transaction", async 
   await writer.close();
 });
 
+it("does not let a nested write on another store split the outer write with a save", async () => {
+  const path = tempKuzu("save-nested-");
+  const [outer, inner] = [0, 1].map(() => new SelfGraph(new KuzuStore(path, SMALL)));
+  await inner.entities.create("Ann", "Person");
+  const save = vi.spyOn(internal(outer), "save");
+  await outer.store.transaction(async () => {
+    await outer.entities.create("Bob", "Person");
+    await write(outer, "a");
+    await inner.store.transaction(async () => {});
+    await write(outer, "b");
+    expect(save).not.toHaveBeenCalled();
+  });
+  await write(outer, "c", 1);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect((await inner.readiness()).counts.entities).toBe(11);
+  await outer.close();
+  await inner.close();
+});
+
+it("saves again after a statement that outlives its write", async () => {
+  const graph = new SelfGraph(new KuzuStore(tempKuzu("save-late-"), SMALL));
+  const save = vi.spyOn(internal(graph), "save");
+  let end = () => {};
+  const ended = new Promise<void>((resolve) => {
+    end = resolve;
+  });
+  let late: Promise<unknown> = ended;
+  await graph.store.transaction(async () => {
+    await graph.entities.create("Ann", "Person");
+    late = ended.then(() => graph.readiness());
+  });
+  end();
+  await late;
+  expect(save).not.toHaveBeenCalled();
+  await write(graph, "a");
+  await write(graph, "b", 1);
+  expect(save).toHaveBeenCalled();
+  await graph.close();
+});
+
 it("waits out a short lock, fails one call on a long one, and recovers", async () => {
   const path = tempKuzu("save-locked-");
   const graph = new SelfGraph(new KuzuStore(path, SMALL));

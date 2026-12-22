@@ -259,6 +259,50 @@ def test_a_pinned_read_and_a_raw_transaction_postpone_the_save(tmp_path):
     asyncio.run(check())
 
 
+def test_a_nested_write_on_another_store_does_not_let_a_save_split_the_outer_write(tmp_path):
+    async def check():
+        outer, inner = (SelfGraph(KuzuStore(str(tmp_path / "g.kuzu"), **SMALL)) for _ in range(2))
+        await inner.entities.create("Ann", "Person")
+        async with outer.store.transaction():
+            await outer.entities.create("Bob", "Person")
+            opened = outer.store._db
+            await write(outer, "a")
+            async with inner.store.transaction():
+                pass
+            await write(outer, "b")
+            assert outer.store._db is opened
+        await write(outer, "c", 1)
+        assert outer.store._db is not opened
+        assert (await inner.readiness()).counts["entities"] == 11
+        await outer.close()
+        await inner.close()
+
+    asyncio.run(check())
+
+
+def test_a_statement_that_outlives_its_write_does_not_stop_later_saves(tmp_path):
+    async def check():
+        graph = SelfGraph(KuzuStore(str(tmp_path / "g.kuzu"), **SMALL))
+        ended = asyncio.Event()
+
+        async def late():
+            await ended.wait()
+            await graph.readiness()
+
+        async with graph.store.transaction():
+            await graph.entities.create("Ann", "Person")
+            task = asyncio.create_task(late())
+        ended.set()
+        await task
+        opened = graph.store._db
+        await write(graph, "a")
+        await write(graph, "b", 1)
+        assert graph.store._db is not opened
+        await graph.close()
+
+    asyncio.run(check())
+
+
 def test_a_file_taken_during_a_save_fails_one_call_and_recovers(tmp_path, monkeypatch):
     async def check():
         path = str(tmp_path / "g.kuzu")

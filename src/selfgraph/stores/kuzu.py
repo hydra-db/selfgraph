@@ -237,6 +237,12 @@ def _open_database(kuzu: Any, path: str, options: dict[str, Any], *, fallback: b
         raise _kuzu_error(exc, f"could not open {engine} database {path!r}", path, True, engine) from exc
 
 
+class _Writes(list[tuple[str, dict]]):
+    """The queued writes of one write group, and whether the group ended while a task it started still runs."""
+
+    ended = False
+
+
 class _Saver:
     def __init__(self, path: str, limit: float, reopen: Callable[..., Any]) -> None:
         """Track the write-ahead log of one open Kuzu file, which SelfGraph saves by closing and reopening the database.
@@ -249,7 +255,7 @@ class _Saver:
         @return (None): nothing.
         """
         self.reopen = reopen
-        self.mid_write = False
+        self.writing: set[int] = set()
         self._log = f"{path}.wal"
         self._limit = limit
         self.reset()
@@ -755,10 +761,11 @@ class KuzuStore(AutoCommitStore):
         self._statements += 1
         saver = _SAVERS.get(self._cache_key)
         if saver is not None:
-            if (saver.due() and not saver.mid_write) or saver.closed:
+            if (saver.due() and not saver.writing) or saver.closed:
                 await self._in_thread(lambda: self._save(saver), None, token, state)
-            if self._writes() is not None:
-                saver.mid_write = True
+            writes = self._writes()
+            if writes is not None and not writes.ended:
+                saver.writing.add(id(writes))
         old = self._conn
         if old is not None:
             if self._statements <= _RECONNECT_EVERY or self._leases > 0:
@@ -929,22 +936,24 @@ class KuzuStore(AutoCommitStore):
             if self._pending_writes.get() is not None:
                 yield self
                 return
-            token = self._pending_writes.set([])
+            writes = _Writes()
+            token = self._pending_writes.set(writes)
             try:
                 yield self
             finally:
                 try:
                     await self._flush_writes()
                 finally:
-                    self._pending_writes.reset(token)
+                    writes.ended = True
                     saver = _SAVERS.get(self._cache_key)
                     if saver is not None:
-                        saver.mid_write = False
+                        saver.writing.discard(id(writes))
+                    self._pending_writes.reset(token)
 
-    def _writes(self) -> list[tuple[str, dict]] | None:
+    def _writes(self) -> _Writes | None:
         """The writes the current write group still has to run.
 
-        @return (list[tuple[str, dict]] | None): the queued writes, or None outside a write.
+        @return (_Writes | None): the queued writes, or None outside a write.
         """
         return self._pending_writes.get() if hasattr(self, "_pending_writes") else None
 

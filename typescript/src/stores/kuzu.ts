@@ -171,9 +171,12 @@ export interface EnginePackage {
   readonly checkpointsSafely?: boolean;
 }
 
+/** The queued writes of one write group, and whether the group ended while a promise it started still runs. */
+type Writes = Array<readonly [string, Record<string, unknown>]> & { ended?: boolean };
+
 /** Tracks the write-ahead log of one open Kuzu file, which SelfGraph saves by closing and reopening the database, since a Kuzu checkpoint inside an open session can leave a stale relation index that crashes the next read. */
 class Saver {
-  midWrite = false;
+  readonly writing = new Set<object>();
   closed = false;
   seen = 0;
   skipped = -1;
@@ -710,7 +713,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   protected hold(_path: string): FileHold | undefined {
     return undefined;
   }
-  private readonly pendingWrites = new AsyncLocalStorage<Array<readonly [string, Record<string, unknown>]>>();
+  private readonly pendingWrites = new AsyncLocalStorage<Writes>();
   private statements = 0;
   private leases = 0;
   private raw = false;
@@ -779,10 +782,11 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    */
   private async ready(): Promise<KuzuConnection> {
     const due = SAVERS.get(this.cacheKey);
-    if (due && ((due.due() && !due.midWrite) || due.closed)) await this.save(due);
+    if (due && ((due.due() && !due.writing.size) || due.closed)) await this.save(due);
     const conn = await this.conn.get();
     const saver = SAVERS.get(this.cacheKey);
-    if (saver && this.pendingWrites.getStore()) saver.midWrite = true;
+    const writes = this.pendingWrites.getStore();
+    if (writes && !writes.ended) saver?.writing.add(writes);
     if (++this.statements <= RECONNECT_EVERY || this.closed || this.leases > 0) return conn;
     this.statements = 1;
     if ((this.raw && (await this.inTransaction(conn))) || this.closed) return conn;
@@ -977,15 +981,16 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   override async transaction<T>(fn: (tx: GraphPrimitives) => Promise<T>): Promise<T> {
     return super.transaction(async () => {
       if (this.pendingWrites.getStore()) return fn(this);
-      return this.pendingWrites.run([], async () => {
+      const writes: Writes = [];
+      return this.pendingWrites.run(writes, async () => {
         try {
           return await fn(this);
         } finally {
           try {
             await this.flushWrites();
           } finally {
-            const saver = SAVERS.get(this.cacheKey);
-            if (saver) saver.midWrite = false;
+            writes.ended = true;
+            SAVERS.get(this.cacheKey)?.writing.delete(writes);
           }
         }
       });
