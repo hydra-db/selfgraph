@@ -3566,20 +3566,18 @@ class Contradictions:
         return (effective_time(version), when if written else _NEVER)
 
     def _fact_windows(
-        self,
-        rid: str,
-        retired: Mapping[str, tuple[str, datetime]] | None = None,
+        self, rid: str, retired: Mapping[str, tuple[str, datetime]]
     ) -> list[tuple[datetime, datetime | None]]:
         """Validity intervals of a relation by its recorded revisions and retirements.
 
         @param rid (str): the relation id.
-        @param retired (Mapping[str, tuple[str, datetime]] | None): pending retirements from the current settle run.
+        @param retired (Mapping[str, tuple[str, datetime]]): pending retirements from the current settle run.
         @return (list[tuple[datetime, datetime | None]]): list of (start, end) intervals where the relation was valid.
         """
         versions = self._versions.get(rid)
         if not versions:
             return []
-        item = (retired.get(rid) if retired else None) or self._ended.get(rid)
+        item = retired.get(rid) or self._ended.get(rid)
         check_versions = versions
         if item is not None:
             last = versions[-1]

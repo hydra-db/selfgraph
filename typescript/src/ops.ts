@@ -3626,13 +3626,13 @@ export class Contradictions {
    * Validity intervals of a relation by its recorded revisions and retirements.
    *
    * @param rid (string): the relation id.
-   * @param retired (ReadonlyMap<string, [string, Date]> | undefined): pending retirements from the current settle run.
+   * @param retired (ReadonlyMap<string, [string, Date]>): pending retirements from the current settle run.
    * @return (Array<[Date, Date | null]>): list of [start, end] intervals where the relation was valid.
    */
-  private factWindows(rid: string, retired?: ReadonlyMap<string, [string, Date]>): Array<[Date, Date | null]> {
+  private factWindows(rid: string, retired: ReadonlyMap<string, [string, Date]>): Array<[Date, Date | null]> {
     const versions = this.versions.get(rid);
     if (!versions || versions.length === 0) return [];
-    const item = retired?.get(rid) ?? this.ended.get(rid);
+    const item = retired.get(rid) ?? this.ended.get(rid);
     let checkVersions = versions;
     if (item !== undefined) {
       const last = versions.at(-1)!;
