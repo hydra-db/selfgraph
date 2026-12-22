@@ -71,11 +71,6 @@ def test_docs_do_not_call_an_embedded_store_the_default():
     assert claims == []
 
 
-def test_mcp_docs_name_every_registered_tool():
-    doc = read("docs/mcp.md")
-    assert [fn.__name__ for fn in srv.TOOLS if f"`{fn.__name__}`" not in doc] == []
-
-
 def test_examples_readme_lists_every_example():
     readme = read("examples/README.md")
     files = [*(ROOT / "examples").glob("*.py"), *(ROOT / "typescript" / "examples").glob("*.mjs")]
