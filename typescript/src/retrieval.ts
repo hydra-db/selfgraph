@@ -1691,9 +1691,7 @@ async function traverse(
   if (missing.length) {
     for (const rel of await inducedEdges(store, ns, missing, asOf)) relations.set(rel.id, rel);
   }
-  const hubs = new Set(
-    [...dist.keys()].filter((n) => adjacency.has(n) && (adjacency.get(n)?.length ?? 0) >= HUB_DEGREE),
-  );
+  const hubs = new Set([...dist.keys()].filter((n) => (adjacency.get(n)?.length ?? 0) >= HUB_DEGREE));
   if (detectHubs && missing.length) {
     for (const n of await probeHubs(store, ns, missing, relations, asOf)) hubs.add(n);
   }
