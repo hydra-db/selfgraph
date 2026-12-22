@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ignored, parseRules } from "../src/code/ignore.js";
-import { DATA, LANGUAGES } from "../src/code/languages.js";
+import { LANGUAGES } from "../src/code/languages.js";
 
 /**
  * Parse one ignore file and decide a single path against it.
