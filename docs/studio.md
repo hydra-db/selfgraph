@@ -116,6 +116,9 @@ If someone certified an older fact, Studio removes that certification to retire 
 schema limits both ends of a type, keeping one fact can retire another entity's. Studio lists
 both before you apply.
 
+"Both are true" is for values that do not conflict. Nothing in the graph changes;
+Studio stops asking about that pair in this browser.
+
 ## Changes
 
 Every stored write as a git graph, newest first. Pick one to see its diff: the

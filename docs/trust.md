@@ -1,9 +1,11 @@
 # Answering safely
 
-An agent that answers from a graph needs to know when the graph has no answer.
-`retrieve` always returns whatever its keywords reach, even when that is
-unrelated to the question. The checks on this page tell an agent what the graph
-holds before it answers. None of them calls an LLM.
+`retrieve` returns whatever its keywords reach, even when that has nothing to do
+with the question. Run these checks first. None calls an LLM.
+
+Over MCP: `check_readiness` and `check_answerable`, plus `certify_relation` with the
+[`admin` tools](mcp.md#tool-profiles). In a shell: `selfgraph readiness`,
+`check-answerable`, `relation certify`.
 
 | Check | Answers |
 |-------|---------|
@@ -54,11 +56,9 @@ finds with [prune](maintenance.md#prune) or the typed deletes.
 
 ## Which one do I want: check_answerable or search?
 
-Use `graph.check_answerable` (`graph.checkAnswerable` in TypeScript) before
-answering to check lexical term coverage and connectivity. It reports missing
-terms and a verdict, not ranked hits or a guarantee that a claim is true. Use
-[`graph.search`](retrieval.md#search) to find entities and passages ranked by
-relevance. A high-scoring hit alone does not establish answerability.
+`check_answerable` says which of the question's terms the graph lacks.
+[`search`](retrieval.md#search) ranks entities and passages. A high-scoring hit does
+not mean the graph holds the answer, and `answerable` does not mean a claim is true.
 
 ## check_answerable
 
@@ -67,98 +67,74 @@ report = await graph.check_answerable("where does Ann work")
 report = await graph.check_answerable("...", terms=["Ann", "churn rate"], as_of="2025-06-01", depth=3)
 ```
 
-The question is split into terms. Each run of words that spells a stored
-multi-word name or alias, or a multi-word schema term such as `staff size`, is
-one term, and every other word is its own term.
-Stopwords and filler such as "where", "tell", and "me" are dropped, and so are the
-possessive and contraction endings `'s`, `n't`, `'ll`, `'re`, `'ve`, `'d`, and `'m`, in the
-question and in names and synonyms alike, so "Ann's" is the term `ann` and "Ann's Bakery"
-is one term; "won't" and "can't" stay whole. Accents on Latin letters are dropped
-after stopwords, so `jose` matches `José` and `thé` stays a term. A date word that
-matches nothing is left out of `terms` and `missing`: a year from 1000 to 2999;
-an English month or weekday name or an ordinal such as `3rd` next to a year;
-and a month or weekday name next to an ordinal or a one or two digit number, or
-the other way round. In both cases `of` or `the` may sit between them. So "in
-2025", "in June 2024", "June of 2024", "on March 3rd, 2024" and "the 3rd of
-March" are left out, while "Where does June work?" still reports `june`, "Sun in 2024" keeps
-`sun`, and "Boeing 747", "Windows 95 and 98" and "Apollo 11 in 1969" keep their
-numbers. Numeric dates written with `-` or `/` (such as `2024-03-03`), quarter
-names such as `Q3`, and lists of days joined by "and" are not recognised as
-dates. A word written without spaces in Chinese, Japanese, Thai, Lao, Khmer, or
-Burmese is split at the stored names it holds, written with or without spaces,
-and at question words such as `哪里`, `どこ`, and `ที่ไหน`; the rest between them
-stays one term, with the particles `在是的了吗呢哪谁誰` trimmed from its ends, a lone
-`几` or `何` dropped, a lone hiragana character dropped and, in a word that is not
-all hiragana, its hiragana dropped.
-A word is never cut before a combining mark, and Thai, Lao, Khmer, and Burmese
-question words are dropped only at the end of a word, so `ผ้าไหม` (silk) and
-`ဘာသာ` (language) stay whole. So "张伟在哪里工作？" is the terms `张伟` and `工作`,
-and "田中太郎はどこで働いていますか？" is `田中太郎` and `働`. Such a term is covered by a
-passage when the passage holds its character pairs, as search matches them. A
-one-character term in these scripts, such as `働`, is covered by any pair that holds
-it, except that a lone kanji in a passage with kana must stand alone between
-non-kanji characters: `働` is covered by `働いています`, but `行` is not covered by
-`銀行` (bank). In Chinese text, which has no kana to mark word ends, `住` is still
-covered by `住址` (address). Korean words are compared by character pairs too, so
-`회사에` is covered by a passage that says `회사에서`, but a one-syllable Korean term
-needs that syllable as a word of its own, so `집` (house) is not covered by `집중`
-(focus).
-An agent can pass its own `terms` instead, and each one is checked. At most
-1000 terms of at most 500 characters each are accepted, and `depth` runs from
-1 to 4, as in `neighbors`.
+In TypeScript it is `graph.checkAnswerable`. `terms` replaces the split below with
+your own, at most 1000 of 500 characters each. `depth` runs from 1 to 4.
 
-Each term is matched, in order, against entity names and aliases, then entity
-types, then [definitions](ontology.md#terms), then relation types, then property
-and preference keys. The first kind with a match the graph holds covers the
-term. Schema types, definitions, and relation types match by name, alias, and
-[synonym](ontology.md#terms), so `firm` covers `Company`, but only when the
-graph holds something of that term: an entity of the type or a subtype, an
-entity of a definition's type, or a relation of the type. A term that only an
-unpopulated schema term matches is `schema_only` and counts as missing, so a
-schema alone never makes a question answerable. Matching is lexical. A name or
-alias matches on whole words, ignoring a plain plural ending, so "Ann" does not
-match "Joanne Smith". Types, definitions, relation types, and keys match with the
-[retrieval seeding rules](retrieval.md#how-it-works): a word matches as a word,
-ignoring a plain plural ending, or as a substring when it has three or more
-letters. A type's alias or synonym matches only a term with exactly its words,
-so the synonym `heart attack` covers "heart attacks" but not "heart" or "atta",
-as [synonym seeding](retrieval.md#seeding-tiers) does. A relation type's synonym of
-more than one word matches only when the question or the term holds all its words
-side by side and in order, stopwords included, ignoring a plain plural ending: with
-`used for` on `TREATS` and `used by` on `BOUGHT_BY`, "What is aspirin used for?"
-matches only `TREATS`, and with `chief executive` on `LEADS`, "Who is the executive
-of Ford?" does not match `LEADS`. When some term matches an entity, a relation type covers a term only
-when a walk of at most `depth` hops from a matched entity crosses a relation of
-that type, so "Where does Smith live?" stays `partial` when only Tim has a `LIVES_IN`.
-When the namespace has a decision visible at the time of the query, the words
-`decide`, `decided`, and `decision` also match the type `Decision`. For example,
-in "What did we decide about billing?", the decision title "Use Postgres for
-billing" covers `billing` and the record's type covers `decide`.
+### How a question becomes terms
 
-A term that no entity, type, definition, relation type, or key covers is then
-looked for in the source passages `retrieve` can quote (the current version of
-each source, or the one in effect at `as_of`). A passage covers the term when it
-holds every word of it as a whole word, ignoring a plain plural ending, and every
-number in it with `.` or `,` between digits whole (`$2.1 billion` is not covered by
-`$1.2 billion`). A number's sign, currency mark, and percent mark count as they do
-in [`check_citations`](retrieval.md#citing-the-context), so `-1.2 million`,
-`$1.2 million`, and `5%` are not covered by `1.2 million` and `5`. The title,
-summary, and rationale of each decision `retrieve` can show count as one such passage, with the
-decision id as its match. A term split from the question keeps such a number as one
-word too, so "Did Acme have 250,1 employees?" is not covered by "1,250 employees"
-when `terms` is left out, and "Was revenue €1.2 million?" lists `€1.2` as missing
-against `$1.2 million`. So after
-inserting "Backups run nightly at 02:00 UTC." the question "When do backups
-run?" is `answerable` with both terms covered by that passage. When some term
-matches an entity, only a passage that names a matched entity in the words of
-that term covers a term, so "Tim lives in Paris." leaves "Where does Smith
-live?" `partial`. The terms that
-passages cover connect only when one passage covers them all; when they are
-spread over passages that share none, `connected` is false and the verdict is
-`uncertain`, as for matched entities that do not connect.
-A [placeholder](inserting.md#references-to-entities-not-yet-inserted)
-never covers a term, since its name and type are read from its id, not given by a
-source. A path through one still connects the entities it links.
+| In the question | Becomes |
+|-----------------|---------|
+| Words that spell a stored multi-word name or alias, or a schema term such as `staff size` | One term |
+| Any other word | Its own term |
+| Stopwords and filler: "where", "tell", "me" | Dropped |
+| Endings `'s`, `n't`, `'ll`, `'re`, `'ve`, `'d`, `'m` | Dropped, in names too: "Ann's" is `ann`. "won't" and "can't" stay whole. |
+| Accents on Latin letters | Dropped after stopwords: `jose` matches `José`, and `thé` stays a term |
+| A date word that matches nothing | Left out of `terms` and `missing` |
+
+A date word is a year from 1000 to 2999, a month or weekday name or an ordinal next
+to a year, or a month or weekday name next to a day number. `of` or `the` may sit
+between. "in June 2024" and "the 3rd of March" are left out. "Where does June work?"
+keeps `june`, and "Boeing 747" keeps its number. `2024-03-03`, `Q3`, and lists of days
+are not recognised as dates.
+
+### What covers a term
+
+The first of these that the graph holds covers the term:
+
+1. An entity's name or alias, on whole words: "Ann" does not match "Joanne Smith".
+2. An entity type.
+3. A [definition](ontology.md#terms).
+4. A relation type.
+5. A property or preference key.
+6. A source passage `retrieve` can quote, at `as_of` when set.
+
+- Matching is lexical and ignores a plain plural ending. Kinds 2 to 5 also match part
+  of a word, from three letters, as in [seeding](retrieval.md#how-it-works).
+- [Synonyms](ontology.md#terms) count, so `firm` covers `Company`. A type's synonym must
+  match exactly its words. A relation type's synonym of several words must appear whole
+  and in order: `used for` on `TREATS` matches "What is aspirin used for?".
+- A schema term covers nothing until the graph holds something of it. Until then it is
+  `schema_only`, which counts as missing.
+- Once a term matches an entity, a relation type counts only within `depth` hops of it,
+  and a passage only when it names that entity. "Where does Smith live?" stays `partial`
+  when only Tim has a `LIVES_IN`.
+- A passage must hold every word of the term, and numbers whole with their sign,
+  currency, and percent marks: `$2.1 billion` is not covered by `$1.2 billion`, nor `5%`
+  by `5`.
+- When the namespace has a decision visible at the time of the query, `decide`,
+  `decided`, and `decision` match the type `Decision`, and a decision's title, summary,
+  and rationale count as one passage, with the decision id as its match. In "What did we decide about billing?", the title
+  "Use Postgres for billing" covers `billing`.
+- A [placeholder](inserting.md#references-to-entities-not-yet-inserted) covers nothing,
+  but a path may run through it.
+
+### Languages without spaces
+
+A word in Chinese, Japanese, Thai, Lao, Khmer, or Burmese is split at the stored names
+it holds and at question words such as `哪里`, `どこ`, and `ที่ไหน`. "张伟在哪里工作？"
+gives `张伟` and `工作`, and "田中太郎はどこで働いていますか？" gives `田中太郎` and `働`.
+
+- Particles `在是的了吗呢哪谁誰` are trimmed from the ends of what is left. A lone `几`,
+  `何`, or hiragana character is dropped, and so is the hiragana in a mixed word.
+- Thai, Lao, Khmer, and Burmese question words are dropped only at the end of a word, and
+  no word is cut before a combining mark, so `ผ้าไหม` (silk) stays whole.
+- A passage covers such a term when it holds its character pairs. Korean works the same
+  way: `회사에` is covered by `회사에서`.
+- A one-character term needs any pair that holds it. A lone kanji in text with kana must
+  stand between non-kanji, so `行` is not covered by `銀行`. A one-syllable Korean term
+  needs to be a word of its own.
+
+### Verdicts
 
 | Verdict | When |
 |---------|------|
@@ -167,29 +143,33 @@ source. A path through one still connects the entities it links.
 | `uncertain` | Every term is covered, but matched entities do not connect, or connect only through a hub (`hub_only`), or no one passage covers every term that passages cover. |
 | `not_answerable` | No term is covered, by the graph or by any stored passage. |
 
-Each entry of `terms` is `{term, status, matches, certified}`, where `status` is
-`entity`, `type`, `definition`, `relation`, `property`, `passage`, `schema_only`, or
-`missing`, `matches` lists up to ten matched ids, term names, or chunk ids, and `certified`
-is true when a certified schema term matched: the schema term was reviewed,
-which says nothing about the stored facts (see [Certification](#certification)
-for facts). A definition name that several entity types declare is certified
-only when every one of them certifies it. With [embedding seeds](retrieval.md#how-it-works), a report with
-missing terms carries a `note` that the check is lexical, since `retrieve` may
-still find them by meaning. `as_of` judges the graph as it stood then, with the
-[as_of rules](retrieval.md#as-of-a-point-in-time), and `known_at` judges only what
-it held at that time ([As the graph knew it](retrieval.md#as-the-graph-knew-it)).
-Without `as_of` or `known_at`, the check reads every entity
-and current relation in the namespace once per write to it, and keeps in memory, per graph, each entity's folded
-names, word stems, and phrases with the namespace's entity types, relation types, and property keys. A later check
-then reads only the relations within `depth - 1` hops of the entities the question names, for the same report as a
-full read. The [SQLite store](backends.md#sqlite) reads these from its own table instead. With `as_of` or
-`known_at`, or past 200,000 entities, the check reads every entity and relation. It reads every quotable passage
-when a term is still missing. A store that cannot list every row, such as the
-[Postgres store](backends.md#postgres-tables-read-only), is judged over the
-entities whose names hold a word of the question or of `terms`, found as
-`retrieve` seeds, and the entities within `depth` hops of them. That report has
-`truncated` set to true, since a term only some unread row covers counts as
-missing. Such a store raises `unsupported_read` for `as_of` and `known_at`.
+Passages connect terms only when one passage covers them all.
+
+### The report
+
+Each entry of `terms` is `{term, status, matches, certified}`:
+
+| Field | Holds |
+|-------|-------|
+| `status` | `entity`, `type`, `definition`, `relation`, `property`, `passage`, `schema_only`, or `missing` |
+| `matches` | Up to ten matched ids, term names, chunk ids, or decision ids |
+| `certified` | Whether a certified schema term matched. It says nothing about stored facts ([certification](#certification)). A definition several types declare needs all of them certified. |
+
+With [embedding seeds](retrieval.md#how-it-works), a report with missing terms carries a
+`note`, since `retrieve` may still find them by meaning. `as_of` and `known_at` judge the
+graph [as it was then](retrieval.md#as-of-a-point-in-time) and
+[as it was known](retrieval.md#as-the-graph-knew-it).
+
+### Cost
+
+| Case | Reads |
+|------|-------|
+| First check after a write | Every entity and current relation, then keeps names and types in memory |
+| Later checks | Relations within `depth - 1` hops of the named entities |
+| [SQLite](backends.md#sqlite) | Its own index table |
+| `as_of`, `known_at`, or over 200,000 entities | Every entity and relation, each time |
+| A term still missing | Every quotable passage too |
+| A store that cannot list every row, such as [Postgres](backends.md#postgres-tables-read-only) | Entities whose names hold a word of the question or of `terms`, and those within `depth` hops. The report has `truncated` set, and `as_of` and `known_at` raise `unsupported_read`. |
 
 ## Hubs
 

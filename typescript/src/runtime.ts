@@ -80,6 +80,7 @@ import { parseAuth } from "./stores/bolt.js";
 import { CypherStore, Neo4jStore } from "./stores/cypher.js";
 import { FalkorDBStore } from "./stores/falkordb.js";
 import { HydraDBStore, tenantDatabase } from "./stores/hydradb.js";
+import { CLOUD_URI, HydraDBCloudStore } from "./stores/hydradbCloud.js";
 import { databasePath, KuzuStore, openHere } from "./stores/kuzu.js";
 import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
@@ -179,6 +180,7 @@ const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
   neo4j: TENANT_SETTINGS,
   cypher: TENANT_SETTINGS,
   memgraph: TENANT_SETTINGS,
+  "hydradb-cloud": TENANT_SETTINGS,
   falkordb: TENANT_SETTINGS,
   kuzu: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
   ladybug: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
@@ -1072,6 +1074,18 @@ function falkorStore(uri: string, settings: GraphSettings): GraphStore {
   });
 }
 
+/**
+ * A hosted HydraDB store, which takes the API key as auth.
+ *
+ * @param uri (string): the API address.
+ * @param settings (GraphSettings): the resolved auth and database settings.
+ * @return (GraphStore): the store, not yet connected.
+ */
+function cloudStore(uri: string, settings: GraphSettings): GraphStore {
+  const api_key = typeof settings.auth === "string" ? settings.auth : "";
+  return new HydraDBCloudStore(settings.database ?? "", { api_key, uri });
+}
+
 const SERVER_STORES: Record<string, { address: string; build: (uri: string, settings: GraphSettings) => GraphStore }> =
   {
     neo4j: { address: "a Bolt URI", build: (uri, s) => new Neo4jStore(uri, cypherOptions(s)) },
@@ -1081,6 +1095,7 @@ const SERVER_STORES: Record<string, { address: string; build: (uri: string, sett
       address: "a Bolt URI",
       build: (uri, s) => new HydraDBStore(uri, { ...boltOptions(s), tenant: s.tenant, sub_tenant: s.sub_tenant }),
     },
+    "hydradb-cloud": { address: "an https:// URL", build: cloudStore },
     falkordb: { address: FALKOR_ADDRESS, build: falkorStore },
     postgres: {
       address: "a postgresql:// URI",
@@ -1302,6 +1317,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
   if (kind === "hydradb" && !settings.uri) return localStore(settings, readOnly);
   const server = SERVER_STORES[kind];
   if (server === undefined) throw unknownStore(settings);
+  if (kind === "hydradb-cloud") return cloudStore(settings.uri || CLOUD_URI, settings);
   requireStoreUri(kind, settings.uri);
   if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   return server.build(settings.uri!, settings);
@@ -1666,7 +1682,8 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   }
   const kind = storeKind(settings);
   if (!STORES.includes(kind)) throw unknownStore(settings);
-  if (!FILE_STORES.includes(kind) && (settings.uri || kind !== "hydradb")) requireStoreUri(kind, settings.uri);
+  if (kind === "hydradb-cloud") cloudStore(settings.uri || CLOUD_URI, settings);
+  else if (!FILE_STORES.includes(kind) && (settings.uri || kind !== "hydradb")) requireStoreUri(kind, settings.uri);
   if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   if (kind === "hydradb") tenantDatabase(settings.database, settings.tenant, settings.sub_tenant);
   requireSchemaMode(settings.schema_mode || "warn");

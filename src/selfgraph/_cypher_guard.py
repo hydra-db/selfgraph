@@ -13,13 +13,20 @@ __all__ = [
     "cypher_rows_error",
     "cypher_timeout_error",
     "cypher_writes",
+    "lexical_problem",
     "timeout_ms",
 ]
 
 CYPHER_TIMEOUT = 30.0
 CYPHER_MAX_ROWS = 10_000
 
-_LINE_TERMINATORS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+_ODD_LINE_END = re.compile("[\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+_STRING_PREFIX = re.compile(r"(?:@|(?<![A-Za-z0-9_])[sS])\Z")
+_REFUSED = "run_cypher is read-only and refuses a query that engines can read in different ways: "
+_UNCLOSED = _REFUSED + "close the string, backtick name, or block comment that has no end"
+_STARRED = _REFUSED + "end the block comment with a single '*' before the '/', not with '**/'"
+_LINE_COMMENT = _REFUSED + "end the // comment with \\n or \\r\\n and take other line break characters out of it"
+_PREFIXED = _REFUSED + "remove the s or @ before the quote and join text with + or pass it as a parameter"
 _BLANK = "\x00"
 _KEYWORD = r"(?:CREATE|INSERT|MERGE|DELETE|SET|REMOVE|DROP|COPY|IMPORT)(?!\w)"
 _EXPECTS_VALUE = (
@@ -38,11 +45,32 @@ def blank_lexical_tokens(query: str) -> str:
     @param query (str): the raw Cypher statement.
     @return (str): the query with each lexical token replaced by one NUL character.
     """
+    return _lex(query)[0]
+
+
+def lexical_problem(query: str) -> str | None:
+    """Find a string, quoted identifier, or comment that the supported engines do not all end at the same place.
+
+    @param query (str): the raw Cypher statement.
+    @return (str | None): the error message for the last one, or None when every engine reads the same tokens.
+    """
+    return _lex(query)[1]
+
+
+def _lex(query: str) -> tuple[str, str | None]:
+    """Blank the lexical tokens and note one that engines read differently.
+
+    @param query (str): the raw Cypher statement.
+    @return (tuple[str, str | None]): the blanked query, and the error message for a token whose end is ambiguous.
+    """
     out: list[str] = []
+    problem: str | None = None
     i, n = 0, len(query)
     while i < n:
         ch = query[i]
         if ch in "'\"":
+            if _STRING_PREFIX.search(query[max(0, i - 2) : i]):
+                problem = _PREFIXED
             j = i + 1
             while j < n:
                 if query[j] == "\\":
@@ -74,12 +102,16 @@ def blank_lexical_tokens(query: str) -> str:
             end = query.find("*/", i + 2)
             if end == -1:
                 break
+            if query[i + 2 : end].endswith("*"):
+                problem = _STARRED
             out.append(_BLANK)
             i = end + 2
         elif ch == "/" and i + 1 < n and query[i + 1] == "/":
             j = i + 2
-            while j < n and query[j] not in _LINE_TERMINATORS:
+            while j < n and query[j] not in "\r\n":
                 j += 1
+            if _ODD_LINE_END.search(query[i:j]) or (query[j : j + 1] == "\r" and query[j + 1 : j + 2] != "\n"):
+                problem = _LINE_COMMENT
             out.append(_BLANK)
             i = j
         else:
@@ -87,7 +119,8 @@ def blank_lexical_tokens(query: str) -> str:
             i += 1
     if i < n:
         out.append(query[i:])
-    return "".join(out)
+        problem = _UNCLOSED
+    return "".join(out), problem
 
 
 def cypher_writes(query: str) -> bool:
