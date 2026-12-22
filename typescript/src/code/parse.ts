@@ -1484,7 +1484,6 @@ function tableMapping(language: string, node: Node, text: Text, name: string, ow
     }
   }
   const annotations = namedChildren(node).filter((c) => ["modifiers", "attribute_list"].includes(c.type));
-  let fallback = false;
   let entity: Node | null = null;
   for (const group of annotations) {
     for (const child of namedChildren(group)) {
@@ -1492,7 +1491,6 @@ function tableMapping(language: string, node: Node, text: Text, name: string, ow
       if (language === "java") {
         candidates.push([child, `@Table\\s*\\(\\s*name\\s*=\\s*${literal}\\s*\\)`, "mapped"]);
         if (["@Entity", "@Entity()"].includes(raw)) {
-          fallback = true;
           entity = child;
         }
       } else if (language === "c_sharp") {
@@ -1512,8 +1510,8 @@ function tableMapping(language: string, node: Node, text: Text, name: string, ow
   ).length;
   if (found.length === 1 && declared === 1)
     return { kind: "mapping", name: found[0]![0], value: found[0]![1], span: text.span(found[0]![2]), owner };
-  if (fallback && found.length === 0 && !candidates.some(([c]) => /^@(?:\w+\.)*Table\b/.test(text.node(c)))) {
-    return { kind: "mapping", name, value: "mapped", span: text.span(entity ?? node), owner };
+  if (entity !== null && found.length === 0 && !candidates.some(([c]) => /^@(?:\w+\.)*Table\b/.test(text.node(c)))) {
+    return { kind: "mapping", name, value: "mapped", span: text.span(entity), owner };
   }
   return null;
 }
