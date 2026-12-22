@@ -4629,44 +4629,6 @@ function near(start: Set<string>, adjacency: Map<string, Set<string>>, hops: num
 }
 
 /**
- * Report whether a path of at most depth hops joins two entity sets without passing through a hub.
- *
- * @param start (Set<string>): the entities to walk from.
- * @param goal (Set<string>): the entities to reach.
- * @param adjacency (Map<string, Set<string>>): the undirected neighbours of each entity.
- * @param depth (number): the most hops.
- * @param hubs (ReadonlySet<string>): entities the path may end at but not pass through.
- * @return (boolean): true when goal is reachable.
- */
-function reaches(
-  start: Set<string>,
-  goal: Set<string>,
-  adjacency: Map<string, Set<string>>,
-  depth: number,
-  hubs: ReadonlySet<string>,
-): boolean {
-  for (const node of start) if (goal.has(node)) return true;
-  const seen = new Set(start);
-  let level = [...start];
-  for (let hop = 0; hop < depth; hop++) {
-    if (!level.length) break;
-    const following: string[] = [];
-    for (const node of level) {
-      if (hubs.has(node) && !start.has(node)) continue;
-      for (const other of adjacency.get(node) ?? []) {
-        if (goal.has(other)) return true;
-        if (!seen.has(other)) {
-          seen.add(other);
-          following.push(other);
-        }
-      }
-    }
-    level = following;
-  }
-  return false;
-}
-
-/**
  * Collect the entities at most depth hops from a set of entities, without passing through a hub.
  *
  * @param start (Set<string>): the entities to walk from.

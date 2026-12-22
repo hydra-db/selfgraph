@@ -3870,39 +3870,6 @@ def _near(start: set[str], adjacency: dict[str, set[str]], hops: int) -> set[str
     return seen
 
 
-def _reaches(
-    start: set[str], goal: set[str], adjacency: dict[str, set[str]], depth: int, hubs: Collection[str]
-) -> bool:
-    """Report whether a path of at most depth hops joins two entity sets without passing through a hub.
-
-    @param start (set[str]): the entities to walk from.
-    @param goal (set[str]): the entities to reach.
-    @param adjacency (dict[str, set[str]]): the undirected neighbours of each entity.
-    @param depth (int): the most hops.
-    @param hubs (Collection[str]): entities the path may end at but not pass through.
-    @return (bool): True when goal is reachable.
-    """
-    if start & goal:
-        return True
-    seen = set(start)
-    level = list(start)
-    for _ in range(depth):
-        if not level:
-            break
-        following = []
-        for node in level:
-            if node in hubs and node not in start:
-                continue
-            for other in adjacency.get(node, ()):
-                if other in goal:
-                    return True
-                if other not in seen:
-                    seen.add(other)
-                    following.append(other)
-        level = following
-    return False
-
-
 def _reach_set(start: set[str], adjacency: dict[str, set[str]], depth: int, hubs: Collection[str]) -> set[str]:
     """Collect the entities at most depth hops from a set of entities, without passing through a hub.
 
