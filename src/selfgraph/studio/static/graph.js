@@ -347,20 +347,7 @@ const FAMILY = [
 const familyInk = (type) => FAMILY.find(([, types]) => types.includes(type))?.[0];
 
 /** Draws a memory graph as boxes and arrows: one node with its neighbours, or the most linked ones. */
-/* A narrow screen draws narrower boxes so the names stay readable (about 11px or more on a 390px phone) instead of
-   shrinking the whole picture. The size is swapped for this one drawing; the view keeps the size it was drawn at. */
-function drawMemory(data, opts) {
-  const base = { ...CELL };
-  Object.assign(CELL, opts.cell || {});
-  try {
-    const view = drawSized(data, opts);
-    const cell = { ...CELL };
-    return { ...view, cell, route: (p, q) => route(p, q, cell.w, view.spot, cell.h) };
-  } finally {
-    Object.assign(CELL, base);
-  }
-}
-function drawSized(data, { focus, limit, width, height, box, grip, rank }) {
+function drawMemory(data, { focus, limit, width, height, box, grip, rank }) {
   const names = new Map(data.nodes.map((n) => [n.id, n]));
   const found = focus ? aroundOne(focus, pairs(data.links), limit || ROWS, rank) : mostLinked(data, limit || FLAT, width, height);
   const { spot, notes, rest } = found;
