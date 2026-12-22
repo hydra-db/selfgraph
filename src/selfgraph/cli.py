@@ -875,11 +875,7 @@ async def _export_snapshot(graph, args):
     text = "\n".join(json.dumps(row.model_dump(), sort_keys=True, ensure_ascii=False) for row in rows)
     if args.file in (None, "-"):
         return _Text(text)
-    try:
-        Path(args.file).write_text(f"{text}\n", encoding="utf-8")
-    except OSError as exc:
-        kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
-        raise ValidationError(f"cannot write the snapshot to {args.file!r}: {kind}", field="file") from exc
+    _write_cli_file(args.file, f"{text}\n", "snapshot", "file")
     kinds = [row.kind for row in rows]
     return {"file": args.file, "nodes": kinds.count("node"), "edges": kinds.count("edge")}
 
