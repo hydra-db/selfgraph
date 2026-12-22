@@ -1701,19 +1701,6 @@ async function traverse(
 }
 
 /**
- * Yield consecutive slices of a list, each at most size items long.
- *
- * @param items (readonly T[]): the items to slice.
- * @param size (number): the most items per slice.
- * @return (T[][]): the slices, in order.
- */
-function waves<T>(items: readonly T[], size = NEIGHBOR_PARTS): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
-}
-
-/**
  * Collect the relations whose endpoints both lie among some entities, pairwise paged reads.
  *
  * @param store (GraphPrimitives): the graph reader.
@@ -1729,8 +1716,8 @@ async function inducedEdges(
   asOf: ops.AsOf | null = null,
 ): Promise<Relation[]> {
   const found = new Map<string, Relation>();
-  for (const src of waves(nodes, PAGE)) {
-    for (const dst of waves(nodes, PAGE)) {
+  for (const src of ops.batches(nodes, PAGE)) {
+    for (const dst of ops.batches(nodes, PAGE)) {
       const rows =
         asOf === null
           ? await ops.scan((skip, limit) => ops.listRelations(store, ns, { skip, limit, from_in: src, to_in: dst }))
@@ -1790,7 +1777,7 @@ async function probeHubs(
 async function probeHubsCurrent(store: GraphPrimitives, ns: string, nodes: string[]): Promise<Set<string>> {
   const found = new Set<string>();
   const out = new Map<string, Relation[]>(nodes.map((n) => [n, []]));
-  for (const chunk of waves(nodes, HUB_DEGREE)) {
+  for (const chunk of ops.batches(nodes, HUB_DEGREE)) {
     if (chunk.length === 1) {
       out.set(chunk[0]!, await ops.listRelations(store, ns, { from_entity: chunk[0], skip: 0, limit: HUB_DEGREE }));
       continue;
@@ -1813,7 +1800,7 @@ async function probeHubsCurrent(store: GraphPrimitives, ns: string, nodes: strin
         uncertain.push(n);
       }
     }
-    for (const wave of waves(uncertain)) {
+    for (const wave of ops.batches(uncertain, NEIGHBOR_PARTS)) {
       const probed = await Promise.all(
         wave.map((n) => ops.listRelations(store, ns, { from_entity: n, skip: 0, limit: HUB_DEGREE })),
       );
@@ -1873,7 +1860,7 @@ async function probeIncomingCurrent(
 ): Promise<Set<string>> {
   const found = new Set<string>();
   const degree = (n: string, inc: readonly Relation[]) => (out.get(n)?.length ?? 0) + incomingExtra(n, inc);
-  for (const chunk of waves(nodes, HUB_DEGREE)) {
+  for (const chunk of ops.batches(nodes, HUB_DEGREE)) {
     if (chunk.length === 1) {
       const n = chunk[0]!;
       const inc = await ops.listRelations(store, ns, {
@@ -1893,7 +1880,7 @@ async function probeIncomingCurrent(
       if (degree(n, grouped.get(n) ?? []) >= HUB_DEGREE) found.add(n);
       else if (rows.length === page) uncertain.push(n);
     }
-    for (const wave of waves(uncertain)) {
+    for (const wave of ops.batches(uncertain, NEIGHBOR_PARTS)) {
       const probed = await Promise.all(
         wave.map((n) =>
           ops.listRelations(store, ns, { to_entity: n, skip: 0, limit: incomingLimit(out.get(n) ?? [], n) }),
@@ -1923,7 +1910,7 @@ async function probeHubsAsOf(
   asOf: ops.AsOf,
 ): Promise<Set<string>> {
   const found = new Set<string>();
-  for (const wave of waves(nodes)) {
+  for (const wave of ops.batches(nodes, NEIGHBOR_PARTS)) {
     const flags = await Promise.all(wave.map((n) => degreeAsOf(store, ns, n, asOf)));
     wave.forEach((n, i) => {
       if (flags[i]) found.add(n);
