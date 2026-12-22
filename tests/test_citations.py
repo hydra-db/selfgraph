@@ -44,6 +44,28 @@ def test_numbered_retrieve_numbers_every_record_and_lists_evidence():
             run(g.retrieve("Ann", numbered=bad))
 
 
+def test_citation_number_width_preserves_marks_and_original_spelling():
+    for claim, source, missing in [
+        ("２５％", "２５％", []),
+        ("25%", "２５％", []),
+        ("２５％", "25%", []),
+        ("25％", "25", ["25％"]),
+        ("－25", "25", ["－25"]),
+        ("－２．５％", "-2.5%", []),
+        ("￥１，２００", "¥1,200", []),
+        ("ＵＳＤ ２５", "$25", []),
+        ("２５ ｐｅｒｃｅｎｔ", "25%", []),
+        ("２０２４－０１－０２", "2024-01-02", []),
+        ("２５％", "26%", ["２５"]),
+        ("３．５％", "3.5", ["３．５％"]),
+        ("２５％ and 25", "25", ["２５％"]),
+    ]:
+        evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": f"Growth was {source}."}]
+        report = check_citations(f"Growth was {claim} [1].", evidence)
+        assert report.ok == (not missing), claim
+        assert [u.missing for u in report.unsupported] == ([missing] if missing else []), claim
+
+
 def test_check_citations_reports_unknown_uncited_and_unsupported():
     g = _graph()
     result = run(g.retrieve("Ann Acme engineers", numbered=True))

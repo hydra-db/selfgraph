@@ -135,7 +135,7 @@ export const UNSPACED = new RegExp(
 );
 const FIGURE = new RegExp(
   `(?:(?<![${WORD_CLASS}${MARK_CLASS}])|(?<=${UNSPACED.source}))` +
-    `[${DECIMAL_CLASS}]+(?:[.,][${DECIMAL_CLASS}]+)+` +
+    `[${DECIMAL_CLASS}]+(?:[.,．，][${DECIMAL_CLASS}]+)+` +
     `(?:(?![${WORD_CLASS}${MARK_CLASS}])|(?=${UNSPACED.source}))`,
   "gu",
 );
@@ -4435,7 +4435,7 @@ function dateWords(question: string): Set<string> {
 }
 
 export const DASHES = /[\u2010-\u2015\u2212]/gu;
-const DIGIT_GROUP = new RegExp(`(?<![${DECIMAL_CLASS}])[${DECIMAL_CLASS}]+(?:[-/:][${DECIMAL_CLASS}]+)+`, "gu");
+const DIGIT_GROUP = new RegExp(`(?<![${DECIMAL_CLASS}])[${DECIMAL_CLASS}]+(?:[-/:－／：][${DECIMAL_CLASS}]+)+`, "gu");
 const GROUP_SEARCHES = new Map<string, RegExp>();
 
 export type NumberMarks = readonly [sign: string, mark: string, digits: string, percent: boolean];
@@ -4444,10 +4444,11 @@ export type NumberMarks = readonly [sign: string, mark: string, digits: string, 
  * Find the numbers of a text with their sign, currency mark, and percent mark. A - or minus sign counts only right before a digit or a currency mark and not after a letter or digit. A mark is folded so $ and US$ read as usd, euro as eur, pound as gbp, and percent as %.
  *
  * @param text (string): the text.
- * @return (Array<[number, number, NumberMarks]>): each number's start, end, and its sign, currency mark, digits as written, and whether a percent mark follows.
+ * @return (Array<[number, number, NumberMarks]>): each number's start, end, and its sign, currency mark, digits in narrow form, and whether a percent mark follows.
  */
 export function numberSpans(text: string): Array<[number, number, NumberMarks]> {
-  const lowered = text.replace(DASHES, "-").replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const narrow = text.replace(/[\uff01-\uff5e\uffe0\uffe1\uffe5\uffe6]/gu, (c) => c.normalize("NFKC"));
+  const lowered = narrow.replace(DASHES, "-").replace(/[A-Z]/g, (c) => c.toLowerCase());
   return [...lowered.matchAll(NUMBER)].map((m) => {
     const before = m[2]!.trim();
     const suffix = (m[4] ?? "").trim();
@@ -4475,7 +4476,7 @@ export function numbers(text: string): NumberMarks[] {
  */
 export function unmarked(text: string): string {
   for (const [start, end] of numberSpans(text).reverse()) {
-    text = text.slice(0, start) + text.slice(start, end).replace(/[A-Za-z]/g, " ") + text.slice(end);
+    text = text.slice(0, start) + text.slice(start, end).replace(/[A-Za-zＡ-Ｚａ-ｚ]/g, " ") + text.slice(end);
   }
   return text;
 }

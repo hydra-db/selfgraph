@@ -242,11 +242,11 @@ function missingTerms(
 ): { term: string; key: string | NumberMarks }[] {
   const words = new Set(pool.flatMap((r) => [...r.words]));
   const texts = pool.map((r) => r.text);
-  return keyed.filter(({ term, key }) =>
+  return keyed.filter(({ key }) =>
     typeof key !== "string"
       ? !pool.some((r) => holdsNumbers(r.numbers, [key]))
-      : digitGroups(term)[0] === term
-        ? !texts.some((text) => groupSearch(term).test(text))
+      : digitGroups(key)[0] === key
+        ? !texts.some((text) => groupSearch(key).test(text))
         : !words.has(key) && !(UNSPACED.test(key) && pieces(key, texts)),
   );
 }
@@ -300,10 +300,10 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
       ? [records.reduce((best, r) => (missingTerms(keyed, [r]).length < missingTerms(keyed, [best]).length ? r : best))]
       : records;
     const lacking = missingTerms(keyed, pool);
-    const wordsMissing = lacking.filter(({ key }) => typeof key === "string").map(({ term }) => term);
+    const wordsMissing = new Set(lacking.flatMap(({ key }) => (typeof key === "string" ? [key] : [])));
     const missing = [
       ...new Set(
-        lacking.filter(({ key }) => typeof key === "string" || !wordsMissing.includes(key[2])).map(({ term }) => term),
+        lacking.filter(({ key }) => typeof key === "string" || !wordsMissing.has(key[2])).map(({ term }) => term),
       ),
     ];
     if (missing.length) unsupported.push({ sentence, cited, missing });

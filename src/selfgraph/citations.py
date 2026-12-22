@@ -422,8 +422,8 @@ def _missing(
         if not (
             any(_holds_numbers(record[3], [key]) for record in pool)
             if isinstance(key, tuple)
-            else any(_on_boundary(text, term, figures=False) for text in texts)
-            if _digit_groups(term) == [term]
+            else any(_on_boundary(text, key, figures=False) for text in texts)
+            if _digit_groups(key) == [key]
             else key in words or (_UNSPACED.search(key) and _pieces(key, texts))
         )
     ]
@@ -479,7 +479,7 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
             [min(records, key=lambda r: len(_missing(terms, [r])))] if all(record[0] for record in records) else records
         )
         lacking = _missing(terms, pool)
-        words_missing = [term for term, key in lacking if isinstance(key, str)]
+        words_missing = {key for _, key in lacking if isinstance(key, str)}
         missing = list(
             dict.fromkeys(term for term, key in lacking if isinstance(key, str) or key[2] not in words_missing)
         )

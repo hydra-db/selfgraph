@@ -161,7 +161,7 @@ _CLITIC = LazyPattern(
 )
 _DASHES = str.maketrans(dict.fromkeys(map(chr, (*range(0x2010, 0x2016), 0x2212)), "-"))
 _DIGIT = LazyPattern(f"[{DECIMAL_CLASS}]")
-_DIGIT_GROUP = LazyPattern(rf"(?<![{DECIMAL_CLASS}])[{DECIMAL_CLASS}]+(?:[-/:][{DECIMAL_CLASS}]+)+")
+_DIGIT_GROUP = LazyPattern(rf"(?<![{DECIMAL_CLASS}])[{DECIMAL_CLASS}]+(?:[-/:－／：][{DECIMAL_CLASS}]+)+")
 _ACCENT = re.compile("([a-z\u00df-\u024f\u1e00-\u1eff])[\u0300-\u036f]+")
 _CJK = (
     "\u1100-\u11ff\u3005\u3007\u3021-\u3029\u3038-\u303b\u3041-\u30ff\u3131-\u318e\u31f0-\u31ff"
@@ -180,7 +180,7 @@ _UNSPACED = LazyPattern(
 )
 _FIGURE = LazyPattern(
     rf"(?:(?<![{WORD_CLASS}{MARK_CLASS}])|(?<={_UNSPACED._source}))"
-    rf"[{DECIMAL_CLASS}]+(?:[.,][{DECIMAL_CLASS}]+)+"
+    rf"[{DECIMAL_CLASS}]+(?:[.,．，][{DECIMAL_CLASS}]+)+"
     rf"(?:(?![{WORD_CLASS}{MARK_CLASS}])|(?={_UNSPACED._source}))"
 )
 _CURRENCY = (
@@ -3706,10 +3706,11 @@ def _number_spans(text: str) -> list[tuple[int, int, tuple[str, str, str, bool]]
 
     @param text (str): the text.
     @return (list[tuple[int, int, tuple[str, str, str, bool]]]): each number's start, end, and its sign, currency
-        mark, digits as written, and whether a percent mark follows.
+        mark, digits in narrow form, and whether a percent mark follows.
     """
     found = []
-    for m in _NUMBER.finditer(text.translate(_DASHES).translate(_ASCII_LOWER)):
+    narrow = re.sub(r"[\uff01-\uff5e\uffe0\uffe1\uffe5\uffe6]", lambda m: unicodedata.normalize("NFKC", m[0]), text)
+    for m in _NUMBER.finditer(narrow.translate(_DASHES).translate(_ASCII_LOWER)):
         before, after = m[2].strip(), (m[4] or "").strip()
         after = _MARK_FOLDS.get(after, after)
         mark = _MARK_FOLDS.get(before, before) or ("" if after == "%" else after)
@@ -3733,7 +3734,7 @@ def _unmarked(text: str) -> str:
     @return (str): the text with those words replaced by spaces.
     """
     for start, end, _ in reversed(_number_spans(text)):
-        text = text[:start] + re.sub("[A-Za-z]", " ", text[start:end]) + text[end:]
+        text = text[:start] + re.sub("[A-Za-zＡ-Ｚａ-ｚ]", " ", text[start:end]) + text[end:]
     return text
 
 

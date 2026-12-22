@@ -1,6 +1,32 @@
 import { expect, it } from "vitest";
 import { checkCitations } from "../src/index.js";
 
+it("preserves marks and original spelling across citation number widths", () => {
+  for (const [claim, source, missing] of [
+    ["２５％", "２５％", []],
+    ["25%", "２５％", []],
+    ["２５％", "25%", []],
+    ["25％", "25", ["25％"]],
+    ["－25", "25", ["－25"]],
+    ["－２．５％", "-2.5%", []],
+    ["￥１，２００", "¥1,200", []],
+    ["ＵＳＤ ２５", "$25", []],
+    ["２５ ｐｅｒｃｅｎｔ", "25%", []],
+    ["２０２４－０１－０２", "2024-01-02", []],
+    ["２５％", "26%", ["２５"]],
+    ["３．５％", "3.5", ["３．５％"]],
+    ["２５％ and 25", "25", ["２５％"]],
+  ] as const) {
+    const evidence = [{ n: 1, kind: "passage", id: "p1", text: `Growth was ${source}.` }];
+    const report = checkCitations(`Growth was ${claim} [1].`, evidence);
+    expect(report.ok, claim).toBe(!missing.length);
+    expect(
+      report.unsupported.map((u) => u.missing),
+      claim,
+    ).toEqual(missing.length ? [missing] : []);
+  }
+});
+
 it("checks the sign, currency and percent mark of a number", () => {
   const text = "The temperature was 5C. The price was €1.2M. The rate was 5. The loss was $2.1M.";
   const evidence = [{ n: 1, kind: "passage", id: "p1", text }];
