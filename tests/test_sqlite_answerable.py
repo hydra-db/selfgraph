@@ -1,14 +1,9 @@
 import json
 import sqlite3
 
-from answerable_graphs import fill_graph
 from helpers import run
 
 from selfgraph import SelfGraph, SQLiteStore
-
-
-def _graph(rng, path):
-    return fill_graph(rng, lambda schema: SelfGraph(store=SQLiteStore(path), namespace="ans", schema=schema))
 
 
 def test_sqlite_check_answerable_reads_only_the_entities_a_term_names():
