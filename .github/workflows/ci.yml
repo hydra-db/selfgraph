@@ -130,7 +130,7 @@ jobs:
       - run: uv pip install --system "$(ls dist/*.whl)"
       - run: python -c "import selfgraph; from selfgraph import SelfGraph; print(selfgraph.__version__)"
 
-  pytest:
+  pytest-tests:
     needs: python-build
     runs-on: ubuntu-latest
     strategy:
@@ -493,6 +493,19 @@ jobs:
           PYTHON_RESULT: ${{ needs.backends-python.result }}
           TYPESCRIPT_RESULT: ${{ needs.backends-typescript.result }}
           POSTGRES_RESULT: ${{ needs.postgres.result }}
+
+  pytest:
+    if: always()
+    needs: pytest-tests
+    runs-on: ubuntu-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.pytest-tests.result }}
 
   typescript:
     if: always()
