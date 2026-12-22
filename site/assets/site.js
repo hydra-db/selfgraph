@@ -142,11 +142,11 @@ const edges = new ResizeObserver((seen) => {
   for (const { target } of seen) edge(target);
 });
 function edge(box) {
-  box.parentElement.classList.toggle("more", box.scrollLeft + box.clientWidth < box.scrollWidth - 2);
+  box.closest(".code").classList.toggle("more", box.scrollLeft + box.clientWidth < box.scrollWidth - 2);
 }
-for (const pre of $$(".code pre")) {
-  edges.observe(pre);
-  pre.addEventListener("scroll", () => edge(pre), { passive: true });
+for (const lines of $$(".code pre code")) {
+  edges.observe(lines);
+  lines.addEventListener("scroll", () => edge(lines), { passive: true });
 }
 
 const dialog = $("#ui-search");

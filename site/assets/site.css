@@ -133,6 +133,7 @@ header {
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 kbd {
   width: 21px;
@@ -446,15 +447,17 @@ article blockquote {
 .code pre {
   margin: 0;
   padding: 15px 20px;
-  overflow: auto;
+  overflow: hidden;
   font-size: 13px;
   line-height: 1.6;
   border: 1px solid #ebebe8;
   border-radius: 8px;
-  scrollbar-width: thin;
-  scrollbar-color: #c7c7c3 transparent;
 }
 .code pre code {
+  display: block;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #c7c7c3 transparent;
   padding: 0;
   background: none;
   color: inherit;
@@ -465,7 +468,7 @@ article blockquote {
 .code::after {
   content: "";
   position: absolute;
-  inset: 1px 1px 1px auto;
+  inset: 1px 21px 1px auto;
   width: 56px;
   border-radius: 0 7px 7px 0;
   background: linear-gradient(to left, var(--code) 12%, #f7f7f500);
@@ -521,7 +524,7 @@ article blockquote {
     font-weight: 500;
   }
   .code:has(.copy)::after {
-    inset: 45px 1px 1px auto;
+    inset: 45px 17px 15px auto;
   }
 }
 .pair {
@@ -889,8 +892,8 @@ mark {
 }
 @media (max-width: 860px) {
   .contents {
-    margin: 0 -22px 22px;
-    padding: 0 22px;
+    margin: 0 -19px 22px;
+    padding: 0 19px;
   }
 }
 @media (max-width: 980px) {
@@ -1039,8 +1042,13 @@ mark {
 .code.prompt pre code {
   font: inherit;
 }
-.code:has(.copy) pre {
-  padding-right: 52px;
+@media (hover: hover) {
+  .code:has(.copy) pre {
+    padding-right: 52px;
+  }
+  .code:has(.copy)::after {
+    right: 53px;
+  }
 }
 .copy:hover,
 .copy:focus-visible {
