@@ -4151,7 +4151,7 @@ async def resettle_endpoints(
         allowed = await only([e["props"]["id"] for e in stale])
         drop = {e["props"]["id"] for e in stale if e["props"]["id"] not in allowed} - set(keep)
         stale = [e for e in stale if e["props"]["id"] in allowed]
-    older = _clear_older_pointers(every, found, {e["props"]["id"] for e in moved}) if in_place else []
+    older = _clear_older_pointers(every, found, moved_ids) if in_place else []
     if not stale:
         if older:
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, older)
