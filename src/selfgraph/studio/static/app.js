@@ -763,17 +763,17 @@ async function openGraph(namespace) {
   await boot();
 }
 const panelTabs = [
-  ["review", "review", "Review"],
-  ["browse", "layers", "Browse"],
-  ["writes", "clock", "Changes"],
-  ["code", "code", "Code"],
+  ["review", "Review"],
+  ["browse", "Browse"],
+  ["writes", "Changes"],
+  ["code", "Code"],
 ];
 let activeTab = "review",
   lastRoute = "#/review",
   detailReturn = null,
   changeSelection = "";
 const nav = $("#nav");
-for (const [key, , label] of panelTabs) {
+for (const [key, label] of panelTabs) {
   const a = A([label], url(key));
   a.id = "tab-" + key;
   a.dataset.tab = key;
@@ -850,7 +850,7 @@ function workspace(page, raw) {
     );
   else if (detail)
     trail.replaceChildren(
-      B([icon("back"), panelTabs.find((x) => x[0] === activeTab)[2]], () => jump(detailReturn), "queue-open"),
+      B([icon("back"), panelTabs.find((x) => x[0] === activeTab)[1]], () => jump(detailReturn), "queue-open"),
       page === "source" ? sub("Source version") : "",
     );
   else if (folder) trail.replaceChildren(A([icon("back"), "All code"], "#/code", "queue-open"), sub("Folder"));
