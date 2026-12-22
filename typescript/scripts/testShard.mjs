@@ -4,6 +4,7 @@ import { join } from "node:path";
 const ROOT = new URL("..", import.meta.url).pathname;
 const UNTIMED = 5;
 const WORKERS = 3;
+const SHARED_STATE = /beforeAll\(|^ {2}let /m;
 
 /**
  * Every test file vitest would run, relative to the package.
@@ -23,7 +24,8 @@ function testFiles(dir = "test") {
 
 /**
  * Spread files over shards by recorded duration on the store under test, longest first, onto the lightest shard.
- * A file longer than a shard's fair share per worker is cut into parts that run its tests round robin on different shards.
+ * A file longer than a shard's fair share per worker is cut into parts that run its tests round robin on different shards,
+ * unless its tests share state set up once (a beforeAll or a suite level let).
  *
  * @param files (string[]): the files to spread.
  * @param total (number): the number of shards.
@@ -36,7 +38,8 @@ function shards(files, total) {
   const seconds = (file) => durations[file] ?? UNTIMED;
   const share = files.reduce((sum, file) => sum + seconds(file), 0) / (total * WORKERS);
   const pieces = files.flatMap((file) => {
-    const count = Math.min(total, Math.max(1, Math.ceil(seconds(file) / share)));
+    const whole = SHARED_STATE.test(readFileSync(join(ROOT, file), "utf8"));
+    const count = whole ? 1 : Math.min(total, Math.max(1, Math.ceil(seconds(file) / share)));
     return Array.from({ length: count }, (_, i) => ({
       file,
       part: count > 1 ? `${i + 1}/${count}` : null,
