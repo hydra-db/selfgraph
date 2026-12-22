@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>SelfGraph Studio</title>
+    <link rel="stylesheet" href="studio.css" />
+    <link rel="stylesheet" href="changes.css" />
+    <link rel="icon" href="logo.png" />
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="#/browse"><img src="logo.png" alt="" width="28" height="28" />SelfGraph <span>Studio</span></a>
+      <span class="sep" aria-hidden="true">/</span>
+      <button id="project" title="About this graph"></button>
+      <button id="agents" title="Agents on this graph"></button>
+    </header>
+    <section id="atlas" aria-label="Interactive graph">
+      <svg id="map" role="group" aria-label="Graph"></svg>
+      <div id="log" aria-label="Every write, newest first"></div>
+      <div id="blank" hidden></div>
+      <div id="deck">
+        <div id="deck-bar">
+          <div id="stamp" hidden>
+            <button class="ib" id="earlier" aria-label="Previous change" title="Previous change"></button>
+            <button class="ib" id="later" aria-label="Next change" title="Next change"></button>
+            <strong id="stamp-text"></strong><span id="stamp-note"></span>
+            <button id="now" hidden>Back to today</button>
+          </div>
+          <div id="legend"></div>
+          <div id="code-tools"></div>
+          <div id="graph-tools" hidden>
+            <button id="more" hidden></button><button id="scope"></button><button id="reset" class="fit" title="Reset view" aria-label="Reset view"></button>
+          </div>
+        </div>
+        <div id="time" hidden>
+          <svg id="chart" aria-hidden="true"></svg>
+          <input id="when" type="range" min="0" step="1" aria-label="Read the graph as of" />
+          <div id="tip" hidden></div>
+        </div>
+      </div>
+    </section>
+    <main id="paper">
+      <div id="panel-head">
+        <nav id="nav" role="tablist" aria-label="Workspace"></nav>
+        <button class="ib" id="add" aria-label="Save a note" title="Save a note" hidden></button>
+        <button class="ib" id="refresh" aria-label="Refresh" title="Refresh"></button>
+      </div>
+      <div id="pane" role="tabpanel">
+        <div id="trail"></div>
+        <div id="notice" role="status" hidden></div>
+        <div id="view"><p>Reading the graph…</p></div>
+        <div id="base"></div>
+      </div>
+    </main>
+    <dialog id="sheet"></dialog>
+    <script src="graph.js"></script>
+    <script src="icons.js"></script>
+    <script src="brands.js"></script>
+    <script src="app.js"></script>
+    <script src="dither.js"></script>
+    <script src="agent.js"></script>
+    <script src="code.js"></script>
+    <script src="codemap.js"></script>
+    <script src="codeblocks.js"></script>
+    <script src="brain.js"></script>
+    <script src="motion.js"></script>
+    <script src="map.js"></script>
+    <script src="why.js"></script>
+    <script src="review.js"></script>
+    <script src="browse.js"></script>
+    <script src="commits.js"></script>
+    <script src="time.js"></script>
+    <script src="fade.js"></script>
+    <script src="hint.js"></script>
+  </body>
+</html>

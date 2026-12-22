@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { SelfGraph } from "../src/index.js";
 import { forEachStore, freshGraphs } from "./helpers.js";
 
 const schema = {
@@ -52,6 +53,17 @@ await forEachStore("write warnings", (spec) => {
     expect((await graph.search("unmatched")).reason).toBe("no_matches");
     expect((await graph.retrieve("Ada")).reason).toBeNull();
     expect((await graph.search("Ada")).reason).toBeNull();
+  });
+
+  it("names a namespace that differs from an empty one only by case or separators", async () => {
+    const held = open({});
+    await held.entities.create("Ada", "Person");
+    const empty = new SelfGraph(held.store, { namespace: held.namespace.toUpperCase().replaceAll("_", " ") });
+    expect((await empty.readiness()).lint).toEqual([{ code: "similar_namespace", count: 1, sample: [held.namespace] }]);
+    const result = await empty.retrieve("Ada");
+    expect([result.reason, result.similar]).toEqual(["empty_graph", [held.namespace]]);
+    expect(await held.retrieve("nobody")).not.toHaveProperty("similar");
+    expect((await held.readiness()).lint.map((issue) => issue.code)).not.toContain("similar_namespace");
   });
 
   it("reports the fallback engine and custom extractor in graph and result tiers", async () => {

@@ -123,9 +123,10 @@ async function view(g: SelfGraph, held: Date): Promise<Record<string, unknown>> 
  */
 async function stored(g: SelfGraph): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
-  for (const label of LABELS) counts[label] = (await g.store.countNodesByNs(label)).get(g.namespace) ?? 0;
-  for (const a of LABELS)
-    for (const b of LABELS) counts[`${a}->${b}`] = (await g.store.countEdgesByNs(a, b)).get(g.namespace) ?? 0;
+  for (const label of LABELS) counts[label] = await g.store.countNodesInNs(g.namespace, label);
+  for (const [a, b, , n] of await g.store.countEdgeVersionsInNs(g.namespace)) {
+    counts[`${a}->${b}`] = (counts[`${a}->${b}`] ?? 0) + n;
+  }
   return Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0));
 }
 
@@ -207,7 +208,7 @@ function suite(spec: StoreSpec) {
     expect(await g.exportSnapshot()).toEqual(rows);
     expect((await g.dropNamespace()).nodes).toBe(nodes);
     await g.insert.facts({ entities: [ANN, ACME] });
-    const { WriteGeneration: tokens, ...after } = await stored(g);
+    const { WriteGeneration: tokens, EntityKey: _, ...after } = await stored(g);
     expect(tokens).toBeGreaterThanOrEqual(1);
     expect(after).toEqual({ [L_ENTITY]: 2, [L_SCHEMA]: 1 });
   });
@@ -223,7 +224,7 @@ function suite(spec: StoreSpec) {
     const counts = {
       namespace: g.namespace,
       nodes: Object.entries(held)
-        .filter(([key]) => !key.includes("->") && !["WriteGeneration", "EdgeKey"].includes(key))
+        .filter(([key]) => !key.includes("->") && !["WriteGeneration", "EdgeKey", "EntityKey"].includes(key))
         .reduce((n, [, c]) => n + c, 0),
       entities: held[L_ENTITY],
       relations: 1,

@@ -6,6 +6,7 @@ import {
   L_CHUNK,
   L_EDGE_KEY,
   L_ENTITY,
+  L_ENTITY_KEY,
   L_EVIDENCE,
   L_PROFILE,
   L_SCHEMA,
@@ -27,7 +28,9 @@ import { typeName } from "./validate.js";
 
 const SNAPSHOT_VERSION = 1;
 const DERIVED_LABELS = [L_WRITE_GENERATION, L_SOURCE_COUNT];
-const SNAPSHOT_LABELS = LABELS.filter((label) => label !== L_EDGE_KEY && !DERIVED_LABELS.includes(label));
+const SNAPSHOT_LABELS = LABELS.filter(
+  (label) => label !== L_EDGE_KEY && label !== L_ENTITY_KEY && !DERIVED_LABELS.includes(label),
+);
 const NODE_DECODERS: Readonly<Record<string, (props: Props) => unknown>> = {
   [L_ENTITY]: decodeEntity,
   [L_EVIDENCE]: decodeEvidence,

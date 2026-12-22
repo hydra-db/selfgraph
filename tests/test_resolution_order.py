@@ -100,7 +100,7 @@ def test_931_dotted_corporate_suffixes_fold_like_undotted_ones():
 
 def test_931_dotted_suffix_scan_is_linear_in_the_dotted_run():
     started = time.monotonic()
-    assert entity_id("Company", "a." * 20000 + "!") == "company:" + "-".join(["a"] * 20000)
+    assert entity_id("Company", "a." * 20000 + "!") == "company:" + "-".join(["a"] * 20000) + "-bang"
     assert time.monotonic() - started < 1.0
     for name, eid in [
         ("Acmeb.S.A.", "company:acmeb"),

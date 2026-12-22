@@ -48,6 +48,56 @@ it("484 spells + and # inside and around names", () => {
   expect(entityId("Thing", "\uff0b")).toBe("thing:plus");
 });
 
+it("1434 spells a sign minus, % and ! in derived ids", () => {
+  const names = ["-5", "5", "\u22125", "-5\u00b0C", "5\u00b0C", "Churn 50%", "Churn 50", "!=", "=", "Yahoo!", "a -1.5"];
+  expect(names.map((n) => entityId("Value", n))).toEqual([
+    "value:minus-5",
+    "value:5",
+    "value:minus-5",
+    "value:minus-5-\u00b0-c",
+    "value:5-\u00b0-c",
+    "value:churn-50-percent",
+    "value:churn-50",
+    "value:bang-=",
+    "value:=",
+    "value:yahoo-bang",
+    "value:a-minus-1-5",
+  ]);
+  expect(["e-mail", "COVID-19", "5-10", "Wi-Fi 6", "x-5", "- 5"].map((n) => entityId("Value", n))).toEqual([
+    "value:e-mail",
+    "value:covid-19",
+    "value:5-10",
+    "value:wi-fi-6",
+    "value:x-5",
+    "value:5",
+  ]);
+});
+
+it("1434 keeps inserted names apart that differ by a sign, % or !", async () => {
+  const g = graph();
+  const pairs = [
+    ["-5\u00b0C", "5\u00b0C"],
+    ["Churn 50%", "Churn 50"],
+    ["!=", "="],
+  ];
+  const result = await g.insert.facts({ entities: pairs.flat().map((name) => ({ type: "Value", name })) });
+  expect(result.warnings).toEqual([]);
+  await g.insert.facts({ entities: [{ type: "Value", name: "-7" }] });
+  const later = await g.insert.facts({ entities: [{ type: "Value", name: "7" }] });
+  expect(later.entities.map((e) => e.id)).toEqual(["value:7"]);
+  const stored = (await g.entities.list()).items.map((e) => [e.id, e.name, e.aliases]);
+  expect(stored.sort()).toEqual([
+    ["value:5-\u00b0-c", "5\u00b0C", []],
+    ["value:7", "7", []],
+    ["value:=", "=", []],
+    ["value:bang-=", "!=", []],
+    ["value:churn-50", "Churn 50", []],
+    ["value:churn-50-percent", "Churn 50%", []],
+    ["value:minus-5-\u00b0-c", "-5\u00b0C", []],
+    ["value:minus-7", "-7", []],
+  ]);
+});
+
 it("861 gives compatibility and case variants of a name one id", () => {
   for (const [a, b] of [
     ["\uff21\uff43\uff4d\uff45 Inc.", "Acme Inc."],

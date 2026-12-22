@@ -17,6 +17,7 @@ from .models import (
     Preference,
     Relation,
     SourceVersion,
+    StatusChange,
     Tombstone,
 )
 
@@ -39,6 +40,7 @@ L_TOMBSTONE = "Tombstone"
 L_EMBEDDING = "EntityEmbedding"
 L_SCHEMA = "GraphSchema"
 L_EDGE_KEY = "EdgeKey"
+L_ENTITY_KEY = "EntityKey"
 L_WRITE_GENERATION = "WriteGeneration"
 L_SCHEDULE = "GraphSchedule"
 L_SOURCE_COUNT = "SourceCountWitness"
@@ -71,6 +73,7 @@ LABELS = (
     L_EMBEDDING,
     L_SCHEMA,
     L_EDGE_KEY,
+    L_ENTITY_KEY,
     L_WRITE_GENERATION,
     L_SCHEDULE,
     L_SOURCE_COUNT,
@@ -510,6 +513,7 @@ def encode_trace_props(
     event_time: datetime | None,
     created_at: datetime,
     updated_at: datetime,
+    status_history: list[StatusChange],
 ) -> dict[str, Any]:
     return {
         "id": id,
@@ -524,6 +528,7 @@ def encode_trace_props(
         "event_time": to_iso(event_time),
         "created_at": to_iso(created_at),
         "updated_at": to_iso(updated_at),
+        "status_history_json": _dumps([{"status": c.status, "at": to_iso(c.at)} for c in status_history]),
     }
 
 
@@ -542,6 +547,7 @@ def decode_trace(props: dict[str, Any], steps: list[DecisionStep]) -> DecisionTr
         event_time=from_iso(props.get("event_time")),
         created_at=from_iso(props["created_at"]),
         updated_at=from_iso(props["updated_at"]),
+        status_history=_stored_json(props, "status_history_json", [], list),
     )
 
 

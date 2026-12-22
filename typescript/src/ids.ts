@@ -5,7 +5,7 @@ import { ValidationError } from "./errors.js";
 import { casefold } from "./internal/casefold.js";
 import { FORMAT_CLASS, MARK_CLASS } from "./internal/marks.js";
 import { cpLen, PY_WS_CLASS, pyCollapseWs, pyRepr, pySplit, pyStrip, utf8 } from "./internal/py.js";
-import { ALNUM_CLASS, lower, SYMBOL_CLASS, upper, WORD_CLASS } from "./internal/unicode.js";
+import { ALNUM_CLASS, DECIMAL_CLASS, lower, SYMBOL_CLASS, upper, WORD_CLASS } from "./internal/unicode.js";
 import type { Evidence } from "./models.js";
 import { requireStr } from "./validate.js";
 
@@ -57,7 +57,7 @@ const MARK = new RegExp(`^[${MARK_CLASS}]$`, "u");
 export const FORMAT = new RegExp(`[${FORMAT_CLASS}]`, "gu");
 const PUNCT = new RegExp(`[^${WORD_CLASS}${PY_WS_CLASS}${MARK_CLASS}${SYMBOL_CLASS}]+`, "gu");
 const SYMBOL = new RegExp(`[${SYMBOL_CLASS}]+`, "gu");
-const TRADE_MARKS = /[\u00a9\u00ae\u2120\u2122]/gu;
+export const TRADE_MARKS = /[\u00a9\u00ae\u2120\u2122]/gu;
 const NON_IDENT = new RegExp(`[^${WORD_CLASS}${MARK_CLASS}]+`, "gu");
 const DOTTED = new RegExp(
   `(?:(?<![${WORD_CLASS}${MARK_CLASS}])(?<![a-z]\\.)|(?<=[${WORD_CLASS}${MARK_CLASS}][a-z]\\.))(?:[a-z]\\.)+[a-z]\\.?$`,
@@ -66,7 +66,11 @@ const DOTTED = new RegExp(
 export const SYMBOL_WORDS: readonly (readonly [string, string])[] = [
   ["+", " plus "],
   ["#", " sharp "],
+  ["%", " percent "],
+  ["!", " bang "],
 ];
+const SIGN = new RegExp(`(?<![^${PY_WS_CLASS}])[-\u2212](?=[${DECIMAL_CLASS}])`, "gu");
+export const SIGN_WORD = " minus ";
 const LEADING_DOT = new RegExp(`(?<![${WORD_CLASS}${MARK_CLASS}.])\\.(?=[${ALNUM_CLASS}])`, "gu");
 export const DOT_WORD = " dot ";
 const CAMEL = /(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g;
@@ -179,7 +183,7 @@ export function normalizeSourceText(text: string): string {
  * @param value (string): the text to fold.
  * @return (string): the NFKC-normalized, casefolded text.
  */
-function foldName(value: string): string {
+export function foldName(value: string): string {
   return casefold(value.normalize("NFKC").replaceAll("\u0130", "i")).normalize("NFKC");
 }
 
@@ -227,12 +231,12 @@ export function isOrgType(type: string): boolean {
  * Spell out the symbols a derived id keeps as words, so C++, C#, and C stay three names, and .NET and NET two.
  *
  * @param text (string): the text to spell out.
- * @return (string): the text without trademark marks and NFKC-normalized, with + and #, and a dot that starts a word, replaced by a word set apart by spaces, so the resolver sees the same dots and words as the id rule.
+ * @return (string): the text without trademark marks and NFKC-normalized, with +, #, %, !, a minus sign that starts a word before a digit, and a dot that starts a word, replaced by a word set apart by spaces, so the resolver sees the same dots and words as the id rule.
  */
 export function spellSymbols(text: string): string {
   return SYMBOL_WORDS.reduce(
     (out, [symbol, word]) => out.replaceAll(symbol, word),
-    text.replace(TRADE_MARKS, "").normalize("NFKC").replace(LEADING_DOT, DOT_WORD),
+    text.replace(TRADE_MARKS, "").normalize("NFKC").replace(LEADING_DOT, DOT_WORD).replace(SIGN, SIGN_WORD),
   );
 }
 
@@ -440,6 +444,22 @@ export function sourceNodeId(sourceId: string): string {
 export function sourceVersionId(sourceId: string, contentHashHex: string): string {
   requireStr("source_id", sourceId);
   return tagged("sv", hashParts(sourceId, contentHashHex));
+}
+
+/**
+ * The version id of a source text, the one helper every text insert, check, and extractor builds it with. Text
+ * chunked at the default sizes keeps the id of its text alone; other sizes add the size and overlap to the digest,
+ * so the same text chunked another way is a version of its own.
+ *
+ * @param sourceId (string): the source id.
+ * @param text (string): the source text.
+ * @param sizes ([number, number] | null): the chunk size and overlap from chunkSizes, or null for the defaults.
+ * @return (string): the source version id.
+ */
+export function textVersionId(sourceId: string, text: string, sizes: [number, number] | null = null): string {
+  let digest = contentHash(utf8(text));
+  if (sizes !== null) digest = contentHash(utf8(`${digest}:${sizes[0]}:${sizes[1]}`));
+  return sourceVersionId(sourceId, digest);
 }
 
 /**

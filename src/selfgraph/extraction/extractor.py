@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from datetime import datetime
 from itertools import combinations
 from typing import Any
@@ -252,6 +252,20 @@ def _norm(name: str) -> str:
     return lower(name.strip())
 
 
+def _endpoint_types(schema: Schema | None, rtype: str, side: str) -> list[str]:
+    """List the entity types a schema allows on one side of a relation type.
+
+    @param schema (Schema | None): the schema, or None for none.
+    @param rtype (str): the relation type as extracted, matched with its schema aliases ignoring case.
+    @param side (str): "from" or "to".
+    @return (list[str]): the allowed types, empty when the schema does not name the relation type.
+    """
+    for rel in schema.relations if schema else []:
+        if _norm(rtype) in {_norm(rel.type), *(_norm(a) for a in rel.aliases)}:
+            return (rel.from_ if side == "from" else rel.to).types
+    return []
+
+
 def _is_noise_name(name: str) -> bool:
     """Report whether a name is a bare quantity or phrase fragment rather than an entity.
 
@@ -349,6 +363,8 @@ class LLMExtractor(_WarningSink):
         source_id: str | None = None,
         chunking: Chunking = "tokens",
         llm_tasks: LLMTasks | None = None,
+        sizes: tuple[int, int] | None = None,
+        stored: Callable[[list[str]], Awaitable[list[str]]] | None = None,
     ) -> None:
         check_prompts(prompts)
         check_prompts(call_prompts)
@@ -357,7 +373,8 @@ class LLMExtractor(_WarningSink):
         self._schema = schema
         self._source_id = source_id
         self._chunking = chunking
-        self._schema = schema
+        self._sizes = sizes
+        self._stored = stored
         self._client_prompts = prompts
         self._client_instructions = instructions
         self._call_prompts = call_prompts
@@ -394,7 +411,7 @@ class LLMExtractor(_WarningSink):
 
     async def extract(self, document: ParsedDocument) -> Extraction:
         self._warnings = []
-        chunks = chunk_by(document.text, self._chunking)
+        chunks = chunk_by(document.text, self._chunking, self._sizes)
         if not chunks:
             return Extraction()
 
@@ -419,11 +436,7 @@ class LLMExtractor(_WarningSink):
         concurrency = getattr(self._llm, "concurrency", None)
         chunks_at_once = concurrency if type(concurrency) is int and concurrency > 0 else LLM_CONCURRENCY
         gate = asyncio.Semaphore(chunks_at_once * len(kinds))
-        version = (
-            None
-            if self._source_id is None
-            else _ids.source_version_id(self._source_id, _ids.content_hash(document.text.encode("utf-8")))
-        )
+        version = None if self._source_id is None else _ids.text_version_id(self._source_id, document.text, self._sizes)
 
         def chunk_id(chunk) -> str | None:
             return None if version is None else _ids.chunk_id(version, chunk.index)
@@ -478,8 +491,9 @@ class LLMExtractor(_WarningSink):
 
         failed = len(self._warnings)
         lost: list[list[str]] = []
+        stored = await self._stored_names(raw_entities, raw_relations, raw_decisions)
         facts = self._assemble(
-            raw_entities, raw_relations, raw_preferences, raw_decisions, self._warnings, self._schema, lost
+            raw_entities, raw_relations, raw_preferences, raw_decisions, self._warnings, self._schema, lost, stored
         )
         whole = failed or not all(lost)
         self.held = None if whole else frozenset(_norm(name) for names in lost for name in names)
@@ -498,6 +512,28 @@ class LLMExtractor(_WarningSink):
         )
         return facts
 
+    async def _stored_names(
+        self, entities: list[EntityOut], relations: list[RelationOut], decisions: list[DecisionOut]
+    ) -> frozenset[str]:
+        """Ask which endpoint names the entity pass did not list, on a side the schema allows one type on, are stored.
+
+        @param entities (list[EntityOut]): the extracted entities.
+        @param relations (list[RelationOut]): the extracted relations.
+        @param decisions (list[DecisionOut]): the extracted decisions, whose steps are relations.
+        @return (frozenset[str]): the lowercased names a stored entity has as its name or an alias.
+        """
+        if self._stored is None or self._schema is None:
+            return frozenset()
+        listed = {_norm(name) for ent in entities for name in [ent.name, *(ent.aliases or [])]}
+        ends = [*relations, *(step for dec in decisions for step in dec.steps)]
+        names = {
+            name.strip()
+            for rel in ends
+            for side, name in (("from", rel.from_name), ("to", rel.to_name))
+            if name.strip() and _norm(name) not in listed and len(_endpoint_types(self._schema, rel.type, side)) == 1
+        }
+        return frozenset(map(_norm, await self._stored(sorted(names)))) if names else frozenset()
+
     @staticmethod
     def _assemble(
         raw_entities: list[EntityOut],
@@ -507,6 +543,7 @@ class LLMExtractor(_WarningSink):
         warnings: list[InsertWarning] | None = None,
         schema: Schema | None = None,
         lost: list[list[str]] | None = None,
+        stored: frozenset[str] = frozenset(),
     ) -> Extraction:
         """Resolve extracted names to ids and assemble deduplicated facts, dropping invalid items.
 
@@ -520,6 +557,7 @@ class LLMExtractor(_WarningSink):
         @param schema (Schema | None): endpoint types for resolving ambiguous names, and the types relation ids use.
         @param lost (list[list[str]] | None): receives, per relation, preference, or decision dropped with a warning,
             the names of it that did resolve.
+        @param stored (frozenset[str]): the lowercased names a stored entity has, which keep the Thing fallback.
         @return (Extraction): the assembled facts.
         """
         sink = warnings if warnings is not None else []
@@ -629,12 +667,14 @@ class LLMExtractor(_WarningSink):
             if key not in registry:
                 register(key, EntityInput(type=ent.type, name=ent.name, aliases=[]))
             registry[key].aliases = list(dict.fromkeys([*registry[key].aliases, *clean_aliases]))
+        aliased = stored | {_norm(alias) for ent in registry.values() for alias in ent.aliases}
 
         def resolve(name: str | None, types: list[str] | None = None) -> str | None:
             """Resolve an extracted name to one registered entity id, registering a fallback entity when none match.
 
             @param name (str | None): the extracted name.
-            @param types (list[str] | None): the endpoint types that narrow several matches to one.
+            @param types (list[str] | None): the endpoint types that narrow several matches to one; a fallback takes the
+                only one, unless a listed or stored entity has the name as its name or an alias, and is a Thing else.
             @return (str | None): the entity id, or None when the name is blank, invalid, or matches several types.
             """
             if name is None or not name.strip():
@@ -662,7 +702,8 @@ class LLMExtractor(_WarningSink):
             if ent is None:
                 if key in rejected or noise(name):
                     return None
-                ent = EntityInput(type=_FALLBACK_TYPE, name=name.strip())
+                fallback = types[0] if types is not None and len(types) == 1 and key not in aliased else _FALLBACK_TYPE
+                ent = EntityInput(type=fallback, name=name.strip())
                 if not admit(ent):
                     rejected.add(key)
                     return None
@@ -677,12 +718,6 @@ class LLMExtractor(_WarningSink):
             """
             if any(eid is None and name is not None and _norm(name) in rejected for name, eid in ends):
                 lost.append([name for name, eid in ends if name is not None and eid is not None])
-
-        def endpoint_types(rtype: str, side: str) -> list[str]:
-            for rel in schema.relations if schema else []:
-                if _norm(rtype) in {_norm(rel.type), *(_norm(a) for a in rel.aliases)}:
-                    return (rel.from_ if side == "from" else rel.to).types
-            return []
 
         relations: dict[str, RelationInput] = {}
         rows: dict[str, int] = {}
@@ -730,8 +765,8 @@ class LLMExtractor(_WarningSink):
         promoted: list[PreferenceOut] = []
         promoted_ends: list[tuple[str, str]] = []
         for rel in tagged(raw_relations):
-            from_id = resolve(rel.from_name, endpoint_types(rel.type, "from"))
-            to_id = resolve(rel.to_name, endpoint_types(rel.type, "to"))
+            from_id = resolve(rel.from_name, _endpoint_types(schema, rel.type, "from"))
+            to_id = resolve(rel.to_name, _endpoint_types(schema, rel.type, "to"))
             if from_id and to_id:
                 try:
                     stance = preference_stance_of(_ids.normalize_rel_type(rel.type))
@@ -804,8 +839,8 @@ class LLMExtractor(_WarningSink):
                 continue
             step_ids: list[str] = []
             for step in dec.steps:
-                from_id = resolve(step.from_name, endpoint_types(step.type, "from"))
-                to_id = resolve(step.to_name, endpoint_types(step.type, "to"))
+                from_id = resolve(step.from_name, _endpoint_types(schema, step.type, "from"))
+                to_id = resolve(step.to_name, _endpoint_types(schema, step.type, "to"))
                 if from_id and to_id:
                     try:
                         step_ids.append(add_relation(from_id, step.type, to_id, evidence=dec._evidence))

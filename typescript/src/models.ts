@@ -1,15 +1,16 @@
 import { z } from "zod";
-
 import { ValidationError } from "./errors.js";
 import { canonicalEntityId, entityId, normalizeRelType } from "./ids.js";
 import { comparePy, cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
 import { parseIso, toIso } from "./internal/time.js";
 import { STANCES } from "./labels.js";
+import { Redactor } from "./redact.js";
 import {
   didYouMean,
   isBlank,
   isUnstorable,
   keyHint,
+  PROTO_KEY_ERROR,
   rejectProtoKeys,
   requireCleanJson,
   requireJsonDepth,
@@ -182,6 +183,13 @@ export interface Correction {
   at: Date;
 }
 
+export interface StatusChange {
+  /** The status the decision had before. */
+  status: Status;
+  /** When the new status was written. */
+  at: Date;
+}
+
 export interface Relation {
   /** Warnings this write call raised; empty when the record is read back. */
   warnings: InsertWarning[];
@@ -322,6 +330,8 @@ export interface DecisionTrace {
   created_at: Date;
   /** When the decision was last written. */
   updated_at: Date;
+  /** The statuses the decision had before, oldest first, with when each changed. */
+  status_history: StatusChange[];
 }
 
 export interface InsertWarning {
@@ -638,6 +648,15 @@ export interface DeleteResult {
   restored_relations: number;
 }
 
+export interface SourceEraseResult extends DeleteResult {
+  source_id: string;
+  dry_run: boolean;
+  erased: string[];
+  source_versions: number;
+  passages: number;
+  evidence: number;
+}
+
 export interface DecayResult {
   dry_run: boolean;
   half_life_days: number;
@@ -846,10 +865,11 @@ export const Extraction = z.strictObject({
   relations: z.array(RelationInput).default([]),
   preferences: z.array(PreferenceInput).default([]),
   decisions: z.array(DecisionTraceInput).default([]),
+  extraction_fingerprint: nullable(z.string()),
 });
 export type Extraction = DeepReadonly<z.input<typeof Extraction>>;
 export type ParsedExtraction = z.output<typeof Extraction>;
-export type ExportFacts = Extraction;
+export type ExportFacts = Omit<Extraction, "extraction_fingerprint">;
 export type FactsInput = Omit<Extraction, "relations"> & {
   readonly relations?: ReadonlyArray<
     Omit<RelationInput, "evidence"> & {
@@ -869,7 +889,7 @@ const DIRECT_PROVIDERS = [
   "cohere",
   "perplexity",
 ];
-const KNOWN_PROVIDERS = [
+export const KNOWN_PROVIDERS = [
   ...DIRECT_PROVIDERS,
   "azure",
   "bedrock",
@@ -1088,6 +1108,7 @@ export interface RetrievalResult {
   context_records: ContextRecord[];
   conflicts: RelationConflict[];
   truncated?: boolean;
+  similar?: string[];
 }
 
 export interface UnsupportedSentence {
@@ -1203,8 +1224,13 @@ export interface LintIssue {
     | "unsupported_fact"
     | "stale_decision_step"
     | "type_off_schema"
+    | "missing_required_property"
+    | "property_type_mismatch"
+    | "endpoint_type_violation"
+    | "cardinality_violation"
     | "unresolved_placeholder"
-    | "missing_trgm_index";
+    | "missing_trgm_index"
+    | "similar_namespace";
   count: number;
   sample: string[];
 }
@@ -1330,6 +1356,32 @@ function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path
 }
 
 /**
+ * Locate a facts error without printing the full entity.
+ *
+ * @param error (unknown): the original failure.
+ * @param index (number): zero-based position in the batch.
+ * @param entity (object): supplied entity identity.
+ * @return (ValidationError): the failure with a bounded identity preview.
+ */
+export function entityError(
+  error: unknown,
+  index: number,
+  entity: { type?: unknown; name?: unknown },
+): ValidationError {
+  if (!(error instanceof ValidationError)) throw error;
+  const redactor = new Redactor();
+  const [type, name] = [entity.type, entity.name].map((value) => {
+    const text = typeof value === "string" ? redactor.mask(value)[0] : "?";
+    const chars = Array.from(text);
+    return pyRepr(chars.length > 40 ? `${chars.slice(0, 40).join("")}...` : text);
+  });
+  return new ValidationError(`${error.message} (type=${type}, name=${name})`, {
+    code: error.code,
+    field: `entities[${index}]`,
+  });
+}
+
+/**
  * Parse a value with a zod schema, raising SelfGraph's ValidationError on failure.
  *
  * @param schema (z.ZodType<T>): the schema.
@@ -1340,7 +1392,31 @@ function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path
 export function parseOrThrow<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
   const unknown = unknownKey(schema, value, what);
   if (unknown !== null) throw unknown;
-  const result = schema.safeParse(value);
+  let result: z.ZodSafeParseResult<T>;
+  try {
+    result = schema.safeParse(value);
+  } catch (error) {
+    if (
+      Object.is(schema, Extraction) &&
+      what === "facts" &&
+      error instanceof ValidationError &&
+      error.field == null &&
+      error.message !== PROTO_KEY_ERROR &&
+      isPlainObject(value) &&
+      Array.isArray(value.entities)
+    ) {
+      for (const [i, raw] of value.entities.entries()) {
+        if (!isPlainObject(raw)) continue;
+        try {
+          EntityInput.safeParse(raw);
+        } catch (item) {
+          if (item instanceof ValidationError && item.message === error.message) throw entityError(error, i, raw);
+          break;
+        }
+      }
+    }
+    throw error;
+  }
   if (result.success) return result.data;
   throw validationError(`invalid ${what}`, result.error, value);
 }

@@ -3,6 +3,7 @@ import sys
 import unicodedata
 
 import pytest
+from helpers import fresh_graph, run
 
 from selfgraph import ids
 from selfgraph.errors import ValidationError
@@ -141,6 +142,52 @@ def test_plus_and_sharp_stay_in_derived_ids():
         "language:notepad",
     ]
     assert len(set(derived)) == len(names)
+
+
+def test_sign_percent_and_bang_stay_in_derived_ids():
+    names = ["-5", "5", "\u22125", "-5\u00b0C", "5\u00b0C", "Churn 50%", "Churn 50", "!=", "=", "Yahoo!", "a -1.5"]
+    assert [ids.entity_id("Value", name) for name in names] == [
+        "value:minus-5",
+        "value:5",
+        "value:minus-5",
+        "value:minus-5-\u00b0-c",
+        "value:5-\u00b0-c",
+        "value:churn-50-percent",
+        "value:churn-50",
+        "value:bang-=",
+        "value:=",
+        "value:yahoo-bang",
+        "value:a-minus-1-5",
+    ]
+    hyphens = ["e-mail", "COVID-19", "5-10", "Wi-Fi 6", "x-5", "- 5"]
+    assert [ids.entity_id("Value", name) for name in hyphens] == [
+        "value:e-mail",
+        "value:covid-19",
+        "value:5-10",
+        "value:wi-fi-6",
+        "value:x-5",
+        "value:5",
+    ]
+
+
+def test_sign_percent_and_bang_keep_inserted_names_apart():
+    g = fresh_graph("sign-ids")
+    pairs = [("-5\u00b0C", "5\u00b0C"), ("Churn 50%", "Churn 50"), ("!=", "=")]
+    result = run(g.insert.facts({"entities": [{"type": "Value", "name": n} for pair in pairs for n in pair]}))
+    assert result.warnings == []
+    run(g.insert.facts({"entities": [{"type": "Value", "name": "-7"}]}))
+    later = run(g.insert.facts({"entities": [{"type": "Value", "name": "7"}]}))
+    assert [e.id for e in later.entities] == ["value:7"]
+    assert sorted((e.id, e.name, e.aliases) for e in run(g.entities.list()).items) == [
+        ("value:5-\u00b0-c", "5\u00b0C", []),
+        ("value:7", "7", []),
+        ("value:=", "=", []),
+        ("value:bang-=", "!=", []),
+        ("value:churn-50", "Churn 50", []),
+        ("value:churn-50-percent", "Churn 50%", []),
+        ("value:minus-5-\u00b0-c", "-5\u00b0C", []),
+        ("value:minus-7", "-7", []),
+    ]
 
 
 def test_plus_and_sharp_ids_ignore_spacing_and_case():

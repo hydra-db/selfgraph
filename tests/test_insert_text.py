@@ -28,6 +28,8 @@ from selfgraph.extraction.extractor import (
     LLMExtractor,
     _DecisionsOut,
     _DecOut,
+    _EntitiesOut,
+    _EntityOut,
     _lenient_event_time,
     _PreferencesOut,
     _PrefOut,
@@ -136,6 +138,86 @@ def test_replace_source_preserves_facts_when_one_chunk_call_fails():
     assert set(complete.source_diff.retired) == prior - {r.id for r in complete.relations}
     assert [w.code for w in complete.warnings] == ["fact_retired_by_source"]
     assert {r.id for r in run(g.relations.list()).items} == {r.id for r in complete.relations}
+
+
+@pytest.mark.parametrize("replace_source", [False, True])
+def test_retry_of_a_failed_entities_pass_retires_the_thing_relation_it_left(replace_source):
+    llm = extracting_llm([("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")])
+    entities = llm.responses["_EntitiesOut"]
+    llm.responses["_EntitiesOut"] = RuntimeError("entities pass down")
+    g = fresh_graph(f"retry-thing-{replace_source}", llm=llm)
+    first = run(g.insert.text("Ann works at Acme.", source_id="doc", replace_source=replace_source))
+    assert [w.code for w in first.warnings] == ["extraction_partial_failure"]
+    assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [("thing:ann", "thing:acme")]
+    llm.responses["_EntitiesOut"] = entities
+    second = run(g.insert.text("Ann works at Acme.", source_id="doc", replace_source=replace_source))
+    assert [w.code for w in second.warnings] == ["fact_retired_by_source"]
+    assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [("person:ann", "company:acme")]
+
+
+def test_retry_of_a_failed_entities_pass_keeps_what_another_version_of_the_source_states():
+    llm = extracting_llm(
+        [("Person", "Ann"), ("Company", "Acme"), ("Person", "Bo")],
+        [("Ann", "WORKS_AT", "Acme"), ("Ann", "KNOWS", "Bo")],
+    )
+    entities = llm.responses["_EntitiesOut"]
+    llm.responses["_EntitiesOut"] = RuntimeError("entities pass down")
+    g = fresh_graph("retry-thing-append", llm=llm)
+    facts = {
+        "entities": [{"type": "Thing", "name": "Ann"}, {"type": "Thing", "name": "Acme"}],
+        "relations": [{"from_entity": "thing:ann", "type": "WORKS_AT", "to_entity": "thing:acme"}],
+    }
+    run(g.insert.text("Ann was at Acme.", source_id="doc", facts=facts))
+    run(g.insert.text("Ann works at Acme and knows Bo.", source_id="doc"))
+    llm.responses["_EntitiesOut"] = entities
+    second = run(g.insert.text("Ann works at Acme and knows Bo.", source_id="doc"))
+    assert [w.code for w in second.warnings] == ["fact_retired_by_source"]
+    assert sorted((r.from_entity, r.type, r.to_entity) for r in run(g.relations.list()).items) == [
+        ("person:ann", "KNOWS", "person:bo"),
+        ("person:ann", "WORKS_AT", "company:acme"),
+        ("thing:ann", "WORKS_AT", "thing:acme"),
+    ]
+
+
+_AMENDED_BY = {
+    "entities": [{"name": "Instrument"}, {"name": "Organization"}],
+    "relations": [{"type": "AMENDED_BY", "from": {"types": ["Instrument"]}, "to": {"types": ["Instrument"]}}],
+}
+
+
+@pytest.mark.parametrize("mode", ["warn", "strict"])
+def test_endpoint_the_entity_pass_missed_takes_the_one_type_its_relation_side_allows(mode):
+    llm = extracting_llm([("Instrument", "Safety Rules")], [("Safety Rules", "AMENDED_BY", "First Order")])
+    g = fresh_graph("sole-type", llm=llm, schema=_AMENDED_BY, schema_mode=mode)
+    result = run(g.insert.text("The Safety Rules were amended by the First Order."))
+    assert result.warnings == []
+    assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [
+        ("instrument:safety-rules", "instrument:first-order")
+    ]
+
+
+def test_endpoint_named_by_a_listed_alias_or_a_stored_entity_stays_a_thing_and_folds_into_it():
+    targets = ["First Order", "Order Two", "Third Order", "Cafe Order"]
+    llm = extracting_llm([], [("Safety Rules", "AMENDED_BY", target) for target in targets])
+    llm.responses["_EntitiesOut"] = _EntitiesOut(
+        entities=[
+            _EntityOut(type="Instrument", name="Safety Rules"),
+            _EntityOut(type="Instrument", name="Second Order", aliases=["Order Two"]),
+        ]
+    )
+    g = fresh_graph("sole-type-kept", llm=llm, schema=_AMENDED_BY)
+    stored = [{"type": "Organization", "name": name} for name in ["Third Order", "Café Order"]]
+    run(g.insert.facts({"entities": stored}))
+    result = run(g.insert.text("The Safety Rules were amended by three orders."))
+    assert sorted(w.code for w in result.warnings) == ["endpoint_type_violation", "entity_merged", "entity_merged"]
+    assert sorted((r.from_entity, r.to_entity) for r in run(g.relations.list()).items) == [
+        ("instrument:safety-rules", "instrument:cafe-order"),
+        ("instrument:safety-rules", "instrument:first-order"),
+        ("instrument:safety-rules", "instrument:second-order"),
+        ("instrument:safety-rules", "organization:third-order"),
+    ]
+    assert run(g.entities.get("instrument:order-two")) is None
+    assert run(g.entities.get("instrument:third-order")) is None
 
 
 @pytest.mark.parametrize(
@@ -434,6 +516,23 @@ _SAME_NAME = [
 def test_regex_extraction_keeps_names_that_differ_by_a_number_or_symbol_apart():
     g = fresh_graph("near-miss", extraction="regex")
     for text, ids in _NEAR_MISS + _SAME_NAME:
+        assert [e.id for e in run(g.insert.text(text)).entities] == ids, text
+
+
+def test_regex_extraction_resolves_a_possessive_name_to_the_plain_name():
+    g = fresh_graph("possessive", extraction="regex")
+    for text, ids in [
+        (
+            "Sam Altman's board removed Sam Altman. OpenAI's staff backed OpenAI. The Verge's reporters called The Verge.",
+            ["thing:sam-altman", "thing:openai", "thing:the-verge"],
+        ),
+        (
+            "Sam Altman\u2019s board met. Altman's. Globex hired Altman.",
+            ["thing:sam-altman", "thing:altman", "thing:globex"],
+        ),
+        ("OpenAI's 2023 plan named OpenAI 2023. It's late.", ["thing:openai-2023"]),
+        ("Sam Altman's Board met James' team.", ["thing:sam-altman-s-board", "thing:james"]),
+    ]:
         assert [e.id for e in run(g.insert.text(text)).entities] == ids, text
 
 
@@ -882,9 +981,9 @@ def test_name_resolution_matches_the_linear_scan_on_random_name_sets(seed, monke
         ([("Organization", "Acme"), ("Company", "Acme Ltd")], "ACME Inc", None),
         ([("Company", "Acme Ltd"), ("Organization", "Acme")], "ACME Inc", None),
         ([("Person", "Acme"), ("Company", "Acme")], "Acme Inc", "company:acme"),
-        ([("Person", "Acme!"), ("Company", "Acme Corp")], "Acme", None),
-        ([("Person", "Acme!"), ("Company", "Acme Corp")], "The Acme Inc", "company:acme"),
-        ([("Person", "Acme!"), ("Company", "Acme Corp")], "ACME.", None),
+        ([("Person", "Acme?"), ("Company", "Acme Corp")], "Acme", None),
+        ([("Person", "Acme?"), ("Company", "Acme Corp")], "The Acme Inc", "company:acme"),
+        ([("Person", "Acme?"), ("Company", "Acme Corp")], "ACME.", None),
         ([("Person", "Bob"), ("Place", "Bob")], "BOB.", None),
         ([("Person", "Robert")], "Bob", "thing:bob"),
         ([("Person", "Bob"), ("Person", "Robert")], "BOB.", "person:bob"),
@@ -892,7 +991,7 @@ def test_name_resolution_matches_the_linear_scan_on_random_name_sets(seed, monke
         ([("Place", "Café")], "Café", "place:café"),
         ([("Place", "Café")], "CAFÉ", "place:café"),
         ([("COMPANY", "Acme Corp")], "ACME inc", "company:acme"),
-        ([("Person", "The Acme Inc")], "The Acme Inc!", "person:the-acme-inc"),
+        ([("Person", "The Acme Inc")], "The Acme Inc?", "person:the-acme-inc"),
         ([("Thing", "Acme Inc")], "ACME INC.", "thing:acme-inc"),
         ([], "Acme Inc", "thing:acme-inc"),
     ],

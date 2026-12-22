@@ -5,6 +5,10 @@ indicate they refer to the same thing. It uses entity aliases, the alternate
 names for individual entities. It runs on insert and records reversible merges.
 The [level](tiers.md) `balanced` selects the `default` resolution tier.
 
+Over MCP: `find_entities`, plus `merge_entities`, `unmerge_entity`, and `entity_merges`
+with the [`write` tools](mcp.md#tool-profiles). In a shell: `selfgraph entity find`,
+`merge`, `unmerge`, `merges`.
+
 You may not need it. [Id derivation](resources.md#ids) already collapses "Acme
 Inc", "Acme Corp", and "ACME" into one `company:acme`, with no merge record.
 
@@ -51,7 +55,8 @@ candidate:
 1. Every stored entity of a compatible type, ordered by id.
 2. Then the compatible entities earlier in the same insert, unless the resolver
    sets `within_batch` to false.
-3. For a candidate of type `Thing` (the extraction fallback), also entities of
+3. For a candidate of type `Thing` (the extraction fallback for a name the
+   entity pass did not list, see [With an LLM](inserting.md#with-an-llm)), also entities of
    other types, stored or in the same insert, whose name or eligible alias matches its
    name or an eligible alias, ignoring case. So `thing:robert-johnson` folds into
    `person:robert-johnson`. A typed candidate is never offered a `Thing`.
@@ -63,21 +68,15 @@ whitespace stripping. With a [schema](schema.md), a type is also compatible with
 its `parent` ancestors and descendants. A `Manager` and a `Person` can merge, but
 siblings never do.
 
-With the default resolver (`fuzzy=False`), each insert reads only the stored
-entities that share a folded name, alias, or external id with a candidate. Kuzu
-and HydraDB look them up in a key index. Neo4j, Memgraph, and FalkorDB filter an
-internal `_keys` list on each entity inside the database, which still visits
-every entity of the namespace but returns only the matches. A fuzzy, LLM, or
-custom resolver reads every stored entity once per insert, in id-ordered pages,
-with no cap. A custom resolver is handed every compatible entity, so memory grows
-with their number. The built-in resolvers are handed a shortlist instead: the
-entities that share a folded name, alias, or external id with the candidate,
-plus, for `fuzzy` and `llm`, the same-type entities whose name or an alias could
-reach the lowest similarity the resolver acts on (`threshold`, or the band's low
-bound).
-A name can reach it only when it shares a content word with the candidate or
-enough characters for Jaro-Winkler to get there, so the shortlist never drops a
-merge the full list would make, and similarity is scored only for those names.
+| Resolver | Reads per insert |
+|----------|------------------|
+| Default (`fuzzy=False`) | Stored entities that share a folded name, alias, or external id. Kuzu and HydraDB use a key index; Neo4j, Memgraph, and FalkorDB use indexed `EntityKey` nodes. |
+| Fuzzy, LLM, or custom | Every stored entity once, in pages, with no cap. |
+
+A custom resolver is handed every compatible entity, so memory grows with their number.
+The built-in ones get a shortlist: the entities above, plus same-type entities whose name
+could reach the lowest similarity the resolver acts on. The shortlist never drops a merge
+the full list would make.
 
 ## DefaultResolver
 
@@ -88,7 +87,7 @@ the first signal that fires:
 |--------|------------|--------|
 | The candidate's id equals the entity's id. | 1.0 | `id` |
 | The candidate and the entity share an external id key with the same value. Keys and values are never blank: inserts, `create`, and `update` reject them. | 1.0 | `external_id` |
-| The candidate's name or an eligible alias matches the entity's name or an eligible alias, after NFC normalization and case folding. | 0.95 | `alias` |
+| The candidate's name or an eligible alias matches the entity's name or an eligible alias, after NFKC normalization and case folding. | 0.95 | `alias` |
 | Same type, and the lexical similarity of a candidate name or eligible alias and an entity name or eligible alias reaches `threshold`. Only with `fuzzy=True`. | the best score | `similarity` |
 
 An alias that starts with `the`, `a`, `an`, `this`, `that`, `these`, or
@@ -130,7 +129,7 @@ the same distinguishing tokens (`distinct_names`). Id derivation is unaffected.
 | Digit runs of the case-folded names, each with the letters right after it, must be identical as multisets. | `Employee1` and `Employee2`, `Project 12` and `Project 13`, `Server00` and `Server0`, `GPT-4` and `GPT-4o`, `3rd Avenue` and `3 Avenue` |
 | When both names have single letters, those must match. A single letter is a one-letter word or a lone capital that ends a word after a letter that is not a capital. | `Model A` and `Model B`, `CompanyA` and `CompanyB` (but `John F Kennedy` and `John Kennedy`, or `CompanyA` and `Company A`, can merge) |
 | Generational and regnal suffixes `Jr`, `Sr`, and the Roman numerals `II` to `XXXIX` must match. | `Bobby Tables Jr` and `Bobby Tables`, `Henry Ford II` and `Henry Ford III`, `Henry VII` and `Henry VIII`, `Louis XV` and `Louis XVI` |
-| The `+` and `#` symbols, read as the words `plus` and `sharp`, must match. | `C`, `C++`, and `C#`, `A` and `A+` (but `C++` and `C plus plus` can merge) |
+| The `+`, `#`, `%`, and `!` symbols, read as the words `plus`, `sharp`, `percent`, and `bang`, and a minus sign before a number, read as `minus`, must match. | `C`, `C++`, and `C#`, `A` and `A+`, `-5` and `5`, `Churn 50%` and `Churn 50` (but `C++` and `C plus plus` can merge) |
 | A dot that starts a word, read as the word `dot`, must match. | `.NET` and `NET` (but `.NET` and `Dot NET` can merge) |
 | When both names have several words, every word of the shorter one (of both, at equal length) needs a counterpart in the other. | `Katherine Zorkfuzzy` and `Katherine Zorkdefault` |
 
@@ -264,26 +263,22 @@ absorbed id would fold them, so unmerging restores them too.
 - Moves each rewritten object back between its original endpoints, with the
   current properties and event time, and deletes the redirected one. An object
   that existed before the merge stays, and the original is added beside it.
-- Moves exactly the evidence the merge carried. Each evidence row records the
-  merges whose rewrite wrote it, so a row stated directly, or carried by another
-  merge, stays on the survivor's relation. A survivor relation that still has
-  such evidence, or that another live merge rewrote a different fact onto, is
-  kept, with its `source_count` recounted and its decision steps in place.
-  Decision steps follow relations the unmerge deletes. A moved decision keeps a step list
-  edited after the merge instead of replaying its original steps. A moved relation that a
-  [replaced source](inserting.md#replacing-a-source) retired is written back
-  retired, so an unmerge never brings back a withdrawn fact. One stated by hand
-  after its source withdrew it stays current. A relation that
-  existed before the merge goes back to the revision it had when only the merge
-  wrote after it, nothing certified it, and no other live merge or statement
-  backs it, so one the merge made current again goes back retired. A survivor
-  relation a removed relation retired, by a `max_count` cap or the
-  [LLM judge](schema.md#llm-judged-contradictions), is current again, and so
-  is one the judge retired for a relation whose merge revision is undone.
-  One a contradiction retired comes back current, since the conflict came from
-  the merged identity. Likewise a survivor preference that a moved opposite
-  stance superseded is current again, and one that was retired before
-  `entities.merge` made it current goes back retired unless it was
+- Moves exactly the evidence the merge carried. Evidence stated directly, or carried by
+  another merge, stays on the survivor.
+- Keeps a survivor relation that still has such evidence, or that another live merge
+  rewrote, with its `source_count` recounted.
+- Keeps decision steps on the relations they name. A step list edited after the merge is
+  kept as edited.
+- Puts a relation from before the merge back to its earlier revision, when only the merge
+  wrote after it, nothing certified it, and nothing else backs it. One the merge made
+  current again goes back retired.
+- Never brings back a fact a [replaced source](inserting.md#replacing-a-source) withdrew
+  or [`relations.end`](resources.md#ending-a-relation) ended.
+  One stated by hand after that stays current.
+- Makes current again what the merge retired on the survivor: relations retired by a
+  `max_count` cap, a contradiction, or the [LLM judge](schema.md#llm-judged-contradictions),
+  and preferences superseded by a moved opposite stance.
+- Retires again a preference that only `entities.merge` had made current, unless it was
   stated again after the merge.
 - Moves back a retired relation with the versions and evidence the
   merge carried. What was stated on the survivor since the merge stays there, as
@@ -328,8 +323,10 @@ the survivor, the moved objects, the record, and the `entity_merged` and
 `merge_self_loop` warnings.
 
 The record has reason `manual` and confidence 1.0, so `entities.merges` lists it
-and `unmerge` reverses it. Moved relations are written with contradiction checks
-off, as `unmerge` writes them back.
+and `unmerge` reverses it. With `contradiction="supersede"`, moving facts settles
+capped relation endpoints and opposite preference stances by event time. Unmerge
+restores facts retired by the merge. In other modes, the move leaves contradiction
+checks off; unmerge writes facts back with checks off in every mode.
 
 - Both entities must exist (`NotFoundError`) and differ (`ValidationError`).
 - Their types must be compatible as for a resolver merge: the same, or related
@@ -370,7 +367,7 @@ Each match is `{entity, score, matched}`:
 
 | `matched` | When | `score` |
 |-----------|------|---------|
-| `name` | The name equals the entity's name after NFC normalization and case folding, or derives the entity's id under its type, as an insert that merges into it would: `Acme Incorporated` and `Acme` find `company:acme`. | 1.0 |
+| `name` | The name equals the entity's name after NFKC normalization and case folding, or derives the entity's id under its type, as an insert that merges into it would: `Acme Incorporated` and `Acme` find `company:acme`. | 1.0 |
 | `alias` | It equals one of the entity's aliases the same way. | 1.0 |
 | `name` or `alias` | They are equal only once accents on Latin letters are dropped: `Jose Muller` finds `José Müller`. | 0.95 |
 | `similarity` | Only with `fuzzy`: the lexical similarity of the names reaches 0.92 and `distinct_names` keeps them together. | the similarity |

@@ -1,5 +1,6 @@
 import { ValidationError } from "../errors.js";
 import { canonicalId } from "../ids.js";
+import { countMethods } from "../internal/telemetry.js";
 import {
   type DateTimeInput,
   DEFAULT_STATUS,
@@ -188,3 +189,5 @@ export class Decisions extends Resource {
     return this.graph.write((tx, ns) => ops.deleteTrace(tx, ns, id));
   }
 }
+
+countMethods(Decisions, "decisions");

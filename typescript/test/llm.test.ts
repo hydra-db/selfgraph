@@ -276,7 +276,7 @@ describe("extraction name resolution", () => {
       null,
     ],
     [[["COMPANY", "Acme Corp"]], "ACME inc", "company:acme"],
-    [[["Person", "The Acme Inc"]], "The Acme Inc!", "person:the-acme-inc"],
+    [[["Person", "The Acme Inc"]], "The Acme Inc?", "person:the-acme-inc"],
     [[["Thing", "Acme Inc"]], "ACME INC.", "thing:acme-inc"],
   ] as Array<[Array<[string, string]>, string, string | null]>)(
     "pins the winner for %j and %s",

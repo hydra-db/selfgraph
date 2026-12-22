@@ -213,23 +213,60 @@ def _git_file(path: str, limit: int = _IGNORE_FILE_BYTES) -> str | None:
     return data.decode("utf-8", "replace")
 
 
-def _git_rules(root: str) -> list[Rule]:
+_GIT_FAILED = frozenset(
+    {
+        "the .git file",
+        "the .git/commondir file",
+        "the XDG git config file",
+        "the ~/.gitconfig file",
+        "the .git/config file",
+        "the global excludes file",
+        ".git/info/exclude",
+    }
+)
+
+
+def _git_rules(root: str) -> tuple[list[Rule], list[str], list[str]]:
     """Read a repository's global excludes file (core.excludesFile, else git's default) and info/exclude into rules.
 
     @param root (str): the repository root.
-    @return (list[Rule]): the rules, the global ones first; raises OSError when a file git reads cannot be read.
+    @return (tuple[list[Rule], list[str], list[str]]): the rules that could be read, the global ones first; the
+        name of each file git reads that could not be read, whose rules alone are dropped; and the path of each
+        file the rules depend on, whether it exists or not.
     """
+    failed: list[str] = []
+    depends: list[str] = []
     gitdir = os.path.join(root, ".git")
     if not os.path.isdir(gitdir):
-        gitdir = os.path.join(root, (_git_file(gitdir) or "").strip().removeprefix("gitdir:").strip())
-    common = os.path.join(gitdir, (_git_file(os.path.join(gitdir, "commondir")) or ".").strip())
+        depends.append(gitdir)
+        try:
+            gitdir = os.path.join(root, (_git_file(gitdir) or "").strip().removeprefix("gitdir:").strip())
+        except OSError:
+            failed.append("the .git file")
+            gitdir = os.path.join(root, ".git")
+    depends.append(os.path.join(gitdir, "commondir"))
+    try:
+        common = os.path.join(gitdir, (_git_file(os.path.join(gitdir, "commondir")) or ".").strip())
+    except OSError:
+        failed.append("the .git/commondir file")
+        common = gitdir
     home = os.path.expanduser("~")
     xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
     excludes = os.path.join(xdg, "git", "ignore")
-    configs = (os.path.join(xdg, "git", "config"), os.path.join(home, ".gitconfig"), os.path.join(common, "config"))
-    for config in configs:
+    configs = (
+        (os.path.join(xdg, "git", "config"), "the XDG git config file"),
+        (os.path.join(home, ".gitconfig"), "the ~/.gitconfig file"),
+        (os.path.join(common, "config"), "the .git/config file"),
+    )
+    for config, name in configs:
+        depends.append(config)
+        try:
+            text = _git_file(config, _GIT_CONFIG_BYTES) or ""
+        except OSError:
+            failed.append(name)
+            continue
         section = ""
-        for raw in (_git_file(config, _GIT_CONFIG_BYTES) or "").split("\n"):
+        for raw in text.split("\n"):
             line = raw.strip()
             if line.startswith("["):
                 section = line[1 : line.find("]")].strip().lower()
@@ -239,36 +276,42 @@ def _git_rules(root: str) -> list[Rule]:
                 value = value[1:].partition('"')[0] if value.startswith('"') else re.split("[#;]", value)[0].strip()
                 value = os.path.join(home, value[2:]) if value.startswith("~/") else value
                 excludes = value or excludes
-    return [
-        *parse_rules(_git_file(excludes) or "", ""),
-        *parse_rules(_git_file(os.path.join(common, "info", "exclude")) or "", ""),
-    ]
+    rules: list[Rule] = []
+    for path, name in (
+        (excludes, "the global excludes file"),
+        (os.path.join(common, "info", "exclude"), ".git/info/exclude"),
+    ):
+        depends.append(path)
+        try:
+            rules += parse_rules(_git_file(path) or "", "")
+        except OSError:
+            failed.append(name)
+    return rules, failed, depends
 
 
-def outer_rules(folder: str) -> tuple[str, list[Rule], bool, list[str]]:
+def outer_rules(folder: str) -> tuple[str, list[Rule], bool, list[str], list[str]]:
     """Read the ignore rules git applies to a folder from above it, up to its repository root and git's own files.
 
     @param folder (str): the folder.
-    @return (tuple[str, list[Rule], bool, list[str]]): the folder's path relative to the repository root ("" outside a
-        repository or at its root); the global excludes, info/exclude, and ancestor ignore file rules with bases
-        relative to that root; whether the folder or a directory above it is ignored; and the ignore files that could
-        not be read.
+    @return (tuple[str, list[Rule], bool, list[str], list[str]]): the folder's path relative to the repository root
+        ("" outside a repository or at its root); the global excludes, info/exclude, and ancestor ignore file rules
+        with bases relative to that root; whether the folder or a directory above it is ignored; the ignore files
+        that could not be read; and the path of each file the rules depend on, whether it exists or not.
     """
     real = os.path.realpath(folder)
     root = real
     while not os.path.lexists(os.path.join(root, ".git")):
         if os.path.dirname(root) == root:
-            return "", [], False, []
+            return "", [], False, [], []
         root = os.path.dirname(root)
     lead = os.path.relpath(real, root).replace(os.sep, "/") if real != root else ""
-    failed: list[str] = []
-    try:
-        rules = _git_rules(root)
-    except OSError:
-        rules = []
-        failed.append("a git exclude or config file")
+    rules, failed, depends = _git_rules(root)
+    parts = lead.split("/") if lead else []
+    for depth in range(len(parts)):
+        directory = os.path.join(root, *parts[:depth])
+        depends += [os.path.join(directory, name) for name in IGNORE_FILES]
     rel = ""
-    for part in lead.split("/") if lead else []:
+    for part in parts:
         directory = os.path.join(root, rel)
         names = [name for name in IGNORE_FILES if os.path.lexists(os.path.join(directory, name))]
         found, bad = ignore_rules(directory, rel, names)
@@ -276,8 +319,8 @@ def outer_rules(folder: str) -> tuple[str, list[Rule], bool, list[str]]:
         failed += [os.path.join(rel, name).replace(os.sep, "/") for name in bad]
         rel = f"{rel}/{part}" if rel else part
         if ignored(rules, rel, True):
-            return lead, rules, True, failed
-    return lead, rules, False, failed
+            return lead, rules, True, failed, depends
+    return lead, rules, False, failed, depends
 
 
 def _skip(out: Walk, path: str, reason: str, message: str) -> None:
@@ -311,15 +354,16 @@ def walk(
     @return (Walk): the files in path order, the skipped files with reasons, the notices, and the ignored count.
     """
     out = Walk()
-    extra = parse_rules("\n".join(patterns), "")
 
-    def visit(index: int, directory: str, rel: str, rules: list[Rule]) -> None:
+    def visit(index: int, directory: str, rel: str, rules: list[Rule], at: str, extra: list[Rule]) -> None:
         """Walk one directory of a root, applying its ignore files before the extra patterns.
 
         @param index (int): the root's position.
         @param directory (str): the directory path.
         @param rel (str): the directory's path relative to the root.
         @param rules (list[Rule]): the ignore rules in force, the extra patterns last.
+        @param at (str): the root's path relative to its repository root, with a trailing slash, or "" outside one.
+        @param extra (list[Rule]): the extra patterns, based at the root.
         @return (None): nothing; adds to the walk.
         """
         prefix = prefixes[index]
@@ -330,7 +374,7 @@ def walk(
                 CodeNotice(path=prefix + rel, code="unreadable_directory", message="the directory cannot be read")
             )
             return
-        found, failed = ignore_rules(directory, rel, names)
+        found, failed = ignore_rules(directory, (at + rel).rstrip("/"), names)
         local = [*rules[: len(rules) - len(extra)], *found, *extra]
         for name in failed:
             out.notices.append(
@@ -355,11 +399,11 @@ def walk(
                 _skip(out, prefix + child, "unreadable", "the entry cannot be inspected")
                 continue
             is_dir = stat.S_ISDIR(info.st_mode)
-            if is_link(info) or name.startswith(".") or ignored(local, child, is_dir):
+            if is_link(info) or name.startswith(".") or ignored(local, at + child, is_dir):
                 out.ignored += 1
                 continue
             if is_dir:
-                visit(index, path, child, local)
+                visit(index, path, child, local, at, extra)
                 continue
             if not stat.S_ISREG(info.st_mode):
                 continue
@@ -426,7 +470,30 @@ def walk(
             out.files.append(SourceFile(root=index, path=child, source_id=source_id, language=lang["id"], text=text))
 
     for index, root in enumerate(roots):
-        visit(index, root, "", [*SKIPPED_RULES, *extra])
+        lead, outer, excluded, unread, _depends = outer_rules(root)
+        prefix = prefixes[index]
+        for name in unread:
+            out.notices.append(
+                CodeNotice(
+                    path=prefix.rstrip("/") if name in _GIT_FAILED else prefix + name,
+                    code="unreadable_ignore_file",
+                    message=f"{name} cannot be read; its rules are not applied"
+                    if name in _GIT_FAILED
+                    else "the ignore file above this root cannot be read; its rules are not applied",
+                )
+            )
+        if excluded:
+            out.ignored += 1
+            out.notices.append(
+                CodeNotice(
+                    path=prefix.rstrip("/"),
+                    code="ignored_root",
+                    message="an ignore rule above this root excludes it; nothing under it is indexed",
+                )
+            )
+            continue
+        extra = parse_rules("\n".join(patterns), lead)
+        visit(index, root, "", [*SKIPPED_RULES, *outer, *extra], lead + "/" if lead else "", extra)
     _headers(out.files, available)
     return out
 

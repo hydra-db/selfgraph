@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 import pytest
 from helpers import (
@@ -111,7 +112,7 @@ def test_backdated_facts_show_on_the_valid_time_axis():
     assert (early.seeds, early.subgraph.entities, early.subgraph.relations, early.context) == ([], [], [], "")
 
 
-def test_backdated_preferences_name_their_entities_and_decisions_need_visible_entities():
+def test_backdated_preferences_and_decisions_name_their_entities():
     g = fresh_graph("asof")
     t2020 = utc(2020)
     create_entities(g, "Person:Jane Q Doe", "Company:Acme", "Tool:Python", "Tool:Rust")
@@ -121,8 +122,32 @@ def test_backdated_preferences_name_their_entities_and_decisions_need_visible_en
     result = run(g.retrieve("Jane", as_of=utc(2021)))
     assert "GRAPH [unsourced] | Jane Q Doe prefers Python (tool)" in result.context.splitlines()
     assert "tool:python" not in result.context
-    assert result.subgraph.decisions == []
+    assert [d.title for d in result.subgraph.decisions] == ["Pick Rust"]
     assert [d.title for d in run(g.retrieve("Jane")).subgraph.decisions] == ["Pick Rust"]
+
+
+def test_backdated_decisions_make_named_entities_visible_as_of_their_event_time():
+    g = fresh_graph("backdateddecision")
+    learned = instant()
+    event_time = utc(2026, 11)
+    create_entities(g, "Person:Ana", "Tool:Postgres", "Tool:MySQL")
+    run(
+        g.decisions.create(
+            "Use Postgres for billing",
+            actor_entity="person:ana",
+            outcome_entity="tool:postgres",
+            alternative_entities=["tool:mysql"],
+            event_time=event_time,
+        )
+    )
+
+    historical = run(g.retrieve("Ana Postgres", as_of=utc(2026, 11, 15)))
+    assert {e.id for e in historical.subgraph.entities} == {"person:ana", "tool:mysql", "tool:postgres"}
+    assert run(g.entities.get("tool:mysql", as_of=utc(2026, 11, 15))) is not None
+    assert [d.title for d in historical.subgraph.decisions] == ["Use Postgres for billing"]
+    assert "GRAPH [unsourced] | Decision: Use Postgres for billing" in historical.context
+    assert run(g.entities.get("tool:mysql", as_of=utc(2026, 11, 15), known_at=learned)) is None
+    assert run(g.retrieve("Ana Postgres", as_of=utc(2026, 11, 15), known_at=learned)).subgraph.decisions == []
 
 
 def test_decision_steps_need_visible_endpoints():
@@ -138,6 +163,34 @@ def test_decision_steps_need_visible_endpoints():
     assert [d.id for d in run(g.retrieve("Ada", k=1)).subgraph.decisions] == [decision.id]
     run(g.relations.update(future.id, event_time=utc(2022)))
     assert [d.id for d in run(g.retrieve("Ada", k=1, as_of=utc(2025))).subgraph.decisions] == [decision.id]
+
+
+def test_backdated_decisions_do_not_make_future_step_endpoints_visible():
+    g = fresh_graph("asofdecisionsteps")
+    create_entities(g, "Person:Ada", "Person:Cy", "Person:Dee")
+    future = run(g.relations.create("person:cy", "KNOWS", "person:dee", event_time=utc(2030)))
+    run(g.decisions.create("Choose supplier", actor_entity="person:ada", steps=[future.id], event_time=utc(2020)))
+
+    result = run(g.retrieve("Ada", as_of=utc(2025)))
+    assert {entity.id for entity in result.subgraph.entities} == {"person:ada"}
+    assert run(g.entities.get("person:cy", as_of=utc(2025))) is None
+    assert run(g.entities.get("person:dee", as_of=utc(2025))) is None
+    assert result.subgraph.decisions == []
+
+
+def test_backdated_decision_does_not_expose_entity_created_after_known_at():
+    g = fresh_graph("asofdecisionknown")
+    create_entities(g, "Person:Ada")
+    decision = run(g.decisions.create("Choose supplier", actor_entity="person:ada", event_time=utc(2020)))
+    learned = instant()
+    create_entities(g, "Company:Acme")
+    run(g.decisions.update(decision.id, outcome_entity="company:acme"))
+
+    historical = run(g.retrieve("Ada Acme", as_of=utc(2025), known_at=learned))
+    assert "company:acme" not in {entity.id for entity in historical.subgraph.entities}
+    assert historical.subgraph.decisions == []
+    assert run(g.entities.get("company:acme", as_of=utc(2025), known_at=learned)) is None
+    assert run(g.entities.get("company:acme", as_of=utc(2025), known_at=instant())) is not None
 
 
 def test_preferences_and_decisions_are_read_as_of():
@@ -680,7 +733,7 @@ def test_point_reads_take_as_of_and_known_at_like_retrieve(capsys):
     assert run(g.entities.get("person:ann", as_of=first)).properties == {"title": "Engineer"}
     assert run(g.entities.get("person:ann", as_of=second)).properties == {"title": "CTO"}
     assert run(g.entities.get("person:ann", known_at=first)).properties == {"title": "Engineer"}
-    assert run(g.entities.get("person:ann", as_of=utc(2021))) is None
+    assert run(g.entities.get("person:ann", as_of=utc(2021))) is not None
     assert run(g.entities.get("person:ann", as_of=utc(2023))).properties == {"title": "Engineer"}
     assert run(g.entities.get("person:zed", as_of=utc(2021))).id == "person:zed"
     assert run(g.entities.get("person:zed", as_of=utc(2019))) is None
@@ -691,7 +744,7 @@ def test_point_reads_take_as_of_and_known_at_like_retrieve(capsys):
     assert run(g.preferences.get(pref.id, as_of=utc(2023))).id == pref.id
     assert run(g.decisions.get(zed.id, as_of=utc(2021))).id == zed.id
     assert run(g.decisions.get(zed.id, as_of=utc(2019))) is None
-    assert run(g.decisions.get(ann.id, as_of=utc(2021))) is None
+    assert run(g.decisions.get(ann.id, as_of=utc(2021))).id == ann.id
     assert run(g.decisions.get(ann.id, as_of=utc(2023))).id == ann.id
     assert run(g.decisions.get(ann.id)).id == ann.id
     with pytest.raises(ValidationError, match="invalid as_of"):
@@ -740,6 +793,26 @@ def test_entity_get_before_it_existed_does_not_suggest_its_own_id(capsys):
 
 def _employers(g, when, **at):
     return [r.to_entity for r in run(g.neighbors("person:ann", as_of=when, **at)).relations]
+
+
+def test_a_backfilled_source_version_keeps_its_relations_in_event_time_order():
+    g = fresh_graph("asof")
+
+    def note(company, year):
+        facts = {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": company}]}
+        facts["relations"] = [works_at(company.lower())]
+        text = f"Ann works at {company}."
+        return run(g.insert.text(text, source_id="hr", event_time=utc(year), replace_source=True, facts=facts))
+
+    note("Initech", 1990)
+    note("Globex", 2004)
+    assert note("Acme", 2000).warnings == []
+    assert [_employers(g, w) for w in (utc(1995), utc(2001), utc(2005), None)] == [
+        ["company:initech"],
+        ["company:acme"],
+        ["company:globex"],
+        ["company:globex"],
+    ]
 
 
 def test_correct_moves_a_start_and_retires_the_rival_from_the_new_time():
@@ -828,6 +901,93 @@ def test_correct_targets_a_revision_and_rejects_bad_input(capsys):
         assert (out["relation"]["event_time"], out["changed"]) == ("2021-01-01T00:00:00Z", [])
 
 
+def test_end_retires_a_relation_with_no_successor_and_reads_after_the_end_skip_it():
+    g = employment_graph("end", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    ended = run(g.relations.end(acme.id, at="2022-01-01"))
+    assert (ended.revision, ended.is_current, ended.invalidated_at, ended.invalidated_by) == (1, False, utc(2022), None)
+    as_of = [[r.to_entity for r in run(g.relations.list(as_of=f"{y}-06-01")).items] for y in (2021, 2023)]
+    assert as_of == [["company:acme"], []]
+    for start, rows in (("2021-01-01", ["company:acme"]), ("2023-01-01", [])):
+        page = run(g.relations.list(from_entity="person:ann", valid_from=start, valid_to=start[:4] + "-12-31"))
+        assert [r.to_entity for r in page.items] == rows
+    assert run(g.retrieve("where does Ann work", as_of="2023-06-01")).subgraph.relations == []
+    later = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2024-01-01"))
+    assert later.is_current
+    assert [(v.revision, v.invalidated_at) for v in run(g.relations.versions(acme.id))] == [(1, utc(2022))]
+    fact = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme", "event_time": "2025-01-01"}
+    back = run(g.insert.facts({"relations": [fact]})).relations[0]
+    assert (back.revision, back.is_current) == (2, True)
+    assert run(g.relations.versions(later.id))[0].invalidated_by == acme.id
+
+
+def test_end_needs_a_time_after_the_start_and_a_current_relation(capsys):
+    g = employment_graph("end-bad")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    with pytest.raises(ValidationError) as err:
+        run(g.relations.end(acme.id, at="2020-01-01"))
+    assert (err.value.field, str(err.value)) == (
+        "at",
+        f"relation {acme.id} took effect at 2020-01-01T00:00:00Z, so it can only end after that",
+    )
+    out = cli(g, ["relation", "end", acme.id, "--at", "2021-01-01"], capsys)
+    assert (out["invalidated_at"], out["invalidated_by"]) == ("2021-01-01T00:00:00Z", None)
+    with pytest.raises(ValidationError) as err:
+        run(g.relations.end(acme.id))
+    assert (err.value.code, str(err.value)) == (
+        "relation_invalidated",
+        f"relation {acme.id} ended at 2021-01-01T00:00:00Z; create it again to reassert it",
+    )
+    with mcp_session("end") as srv:
+        g2 = run(srv._graph_handle())
+        run(g2.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}))
+        rel = run(g2.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+        out = run(srv.end_relation(rel.id, "2099-01-01"))
+        assert out["invalidated_at"] == "2099-01-01T00:00:00Z"
+        assert [r.id for r in run(g2.relations.list()).items] == [rel.id]
+        assert run(g2.relations.list(as_of="2100-01-01")).items == []
+
+
+def test_end_records_its_evidence_with_the_relation(capsys):
+    g = employment_graph("end-evidence")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    errors = []
+    for write in (g.relations.update, partial(g.relations.end, at="2022-01-01")):
+        with pytest.raises(ValidationError) as err:
+            run(write(acme.id, evidence=[{"quote": "left Acme"}]))
+        errors.append((err.value.code, err.value.field, str(err.value)))
+    assert errors[0] == errors[1]
+    assert run(g.relations.get(acme.id)).is_current
+    cv = {"source_id": "doc:cv", "quote": "left Acme in 2022"}
+    ended = run(g.relations.end(acme.id, at="2022-01-01", evidence=[cv]))
+    assert (ended.invalidated_at, ended.source_count) == (utc(2022), 1)
+    evidence = run(g.relations.evidence(acme.id)).items
+    assert [(e.source_id, e.source_version, e.quote) for e in evidence] == [("doc:cv", "doc:cv:manual", cv["quote"])]
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2023-01-01"))
+    note = '{"source_id": "doc:note", "quote": "left Globex"}'
+    out = cli(g, ["relation", "end", globex.id, "--at", "2024-01-01", "--evidence", note], capsys)
+    assert (out["invalidated_at"], out["source_count"]) == ("2024-01-01T00:00:00Z", 1)
+    assert [e.source_id for e in run(g.relations.evidence(globex.id)).items] == ["doc:note"]
+    with mcp_session("end-evidence") as srv:
+        g2 = run(srv._graph_handle())
+        run(g2.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}))
+        rel = run(g2.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+        out = run(srv.end_relation(rel.id, "2021-01-01", [{"source_id": "doc:mail", "quote": "Ann quit"}]))
+        assert (out["invalidated_at"], out["source_count"]) == ("2021-01-01T00:00:00Z", 1)
+        assert [e.quote for e in run(g2.relations.evidence(rel.id)).items] == ["Ann quit"]
+
+
+def test_unmerge_keeps_the_end_of_a_relation_the_merge_moved():
+    g = employment_graph("end-merge")
+    run(g.entities.create("Annie", "Person"))
+    rel = run(g.relations.create("person:annie", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    run(g.relations.end(rel.id, at="2099-01-01"))
+    merge = run(g.entities.merge("person:ann", "person:annie")).merges[0]
+    run(g.entities.unmerge(merge.id))
+    [back] = run(g.relations.versions(rel.id))
+    assert (back.from_entity, back.invalidated_at, back.invalidated_by) == ("person:annie", utc(2099), None)
+
+
 @pytest.mark.skipif(not (AUTO_COMMIT or SQLITE), reason="a Neo4j or Memgraph transaction writes through its own writer")
 def test_correct_again_with_the_same_time_finishes_one_cut_off_before_settling(monkeypatch):
     g = employment_graph("correct-cut", contradiction="supersede")
@@ -893,3 +1053,22 @@ def test_correct_refuses_a_start_at_or_after_the_next_revision_or_the_end():
         run(g.relations.correct(acme.id, event_time="2030-01-01"))
     assert [_employers(g, f"{y}-06-01") for y in (2021, 2031)] == [["company:acme"], ["company:globex"]]
     assert not any(v.corrections for v in run(g.relations.versions(acme.id)))
+
+
+def test_a_decision_reads_with_the_status_stored_at_known_at():
+    g = graph()
+    hire = {"decisions": [{"title": "Hire", "actor_entity": "person:ann", "status": "active"}]}
+    [dec] = run(g.insert.facts(hire, source_id="note")).decisions
+    times = [instant()]
+    run(g.sources.retire("note"))
+    times.append(instant())
+    run(g.decisions.update(dec.id, status="completed"))
+    times.append(instant())
+    run(g.decisions.update(dec.id, status="reversed"))
+    assert [c.status for c in run(g.decisions.get(dec.id)).status_history] == ["active", "reversed", "completed"]
+    assert [run(g.decisions.get(dec.id, known_at=t)).status for t in times] == ["active", "reversed", "completed"]
+    assert run(g.decisions.get(dec.id, as_of=times[0])).status == "active"
+    old = run(g.retrieve("Ann Hire", known_at=times[0]))
+    assert [(d.id, d.status) for d in old.subgraph.decisions] == [(dec.id, "active")]
+    assert "[reversed]" not in old.context
+    assert "[reversed]" in run(g.retrieve("Ann Hire", known_at=times[1])).context

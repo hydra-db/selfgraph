@@ -10,6 +10,7 @@ import {
   type InsertWarning,
   insertWarning,
   type JsonObject,
+  type LintIssue,
   optInt,
   optString,
   type ParsedExtraction,
@@ -965,6 +966,71 @@ export function validateAgainstSchema(
     }
   }
   return warnings;
+}
+
+/**
+ * Find the stored entities and current relations that break a schema, by the insert warning they would raise.
+ *
+ * @param entities (readonly Entity[]): every entity; placeholders are left out.
+ * @param relations (readonly Relation[]): every current relation.
+ * @param schema (ParsedSchema): the schema.
+ * @return (Array<[LintIssue["code"], string[]]>): missing_required_property, property_type_mismatch, endpoint_type_violation, and cardinality_violation, each with the entity or relation ids that break it; for cardinality, the entities over a max_count.
+ */
+export function schemaViolations(
+  entities: readonly Entity[],
+  relations: readonly Relation[],
+  schema: ParsedSchema,
+): Array<[LintIssue["code"], string[]]> {
+  const index = entityIndex(schema);
+  const declared = relationIndex(schema);
+  const found = new Map<string, string[]>([
+    ["missing_required_property", []],
+    ["property_type_mismatch", []],
+    ["endpoint_type_violation", []],
+    ["cardinality_violation", []],
+  ]);
+  const types = new Map<string, string>();
+  for (const ent of entities) {
+    if (ent.placeholder) continue;
+    types.set(ent.id, canonicalEntityType(ent.type, schema));
+    const matched = index.get(types.get(ent.id)!);
+    const specs = matched === undefined ? [] : propertySpecs(matched, index);
+    for (const code of new Set(checkProperties("entity", ent.id, ent.properties, specs).map((w) => w.code)))
+      found.get(code)!.push(ent.id);
+  }
+  const counts = new Map<string, { eid: string; n: number; limit: number }>();
+  for (const rel of relations) {
+    const matched = declared.get(normalizeRelType(canonicalRelationType(rel.type, schema)));
+    if (matched === undefined) continue;
+    let broken = false;
+    const sides: Array<[string, ParsedEndpoint, string]> = [
+      ["from", matched.from, rel.from_entity],
+      ["to", matched.to, rel.to_entity],
+    ];
+    for (const [side, endpoint, eid] of sides) {
+      const type = types.get(eid);
+      if (endpoint.types.length && type !== undefined) {
+        const end = index.get(type);
+        const names = end === undefined ? [type] : [...lineage(end, index)].map((t) => t.name);
+        const allowed = new Set(endpoint.types.map((t) => canonicalEntityType(t, schema)));
+        broken ||= !names.some((name) => allowed.has(name));
+      }
+      if (endpoint.max_count !== null && type !== undefined) {
+        const key = `${normalizeRelType(matched.type)}\x1f${side}\x1f${eid}`;
+        const seen = counts.get(key);
+        counts.set(key, { eid, n: (seen?.n ?? 0) + 1, limit: endpoint.max_count });
+      }
+    }
+    if (broken) found.get("endpoint_type_violation")!.push(rel.id);
+    for (const code of new Set(
+      checkProperties("relation", rel.id, rel.properties, matched.properties).map((w) => w.code),
+    ))
+      found.get(code)!.push(rel.id);
+  }
+  found.set("cardinality_violation", [
+    ...new Set([...counts.values()].filter(({ n, limit }) => n > limit).map(({ eid }) => eid)),
+  ]);
+  return [...found] as Array<[LintIssue["code"], string[]]>;
 }
 
 /**

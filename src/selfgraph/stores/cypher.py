@@ -15,6 +15,7 @@ from ..errors import SelfGraphError, StoreError, TransientError, mask_uri
 from ..ids import content_hash
 from ..models import CypherResult, JsonValue
 from ._cypher import (
+    LOOKUP_INDEXES,
     READ_TIMEOUT,
     CypherPrimitives,
     bolt_driver,
@@ -33,6 +34,11 @@ _INIT_RETRIES = 5
 _INIT_BASE_DELAY = 0.05
 _SHOW_CONSTRAINTS = ("SHOW CONSTRAINTS", "SHOW CONSTRAINT INFO")
 _KEY = ["id", "ns"]
+_NEO4J_INDEXES = (
+    "CREATE RANGE INDEX selfgraph_evidence_ns_target_id IF NOT EXISTS FOR (n:Evidence) ON (n.ns, n.target_id)",
+    "CREATE RANGE INDEX selfgraph_entitykey_ns_key IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.key)",
+    "CREATE RANGE INDEX selfgraph_entitykey_ns_eid IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.eid)",
+)
 
 _log = logging.getLogger("selfgraph")
 
@@ -316,7 +322,7 @@ class CypherStore(CypherPrimitives):
         return None
 
     async def initialize(self) -> None:
-        """Create constraints, indexes, and missing edge keys; a read-only store checks only that the server answers."""
+        """Create constraints, indexes, and missing edge and entity keys; a read-only store only pings the server."""
         self._require_open()
         self._memgraph = False
         if self._read_only:
@@ -350,22 +356,21 @@ class CypherStore(CypherPrimitives):
         if getattr(self, "_memgraph", False):
             await self._initialize_indexes()
         else:
-            for attempt in range(_INIT_RETRIES):
-                try:
-                    await self._run(
-                        "CREATE RANGE INDEX selfgraph_evidence_ns_target_id IF NOT EXISTS "
-                        "FOR (n:Evidence) ON (n.ns, n.target_id)"
-                    )
-                    break
-                except StoreError as exc:
-                    if _lost_schema_race(exc):
+            for query in _NEO4J_INDEXES:
+                for attempt in range(_INIT_RETRIES):
+                    try:
+                        await self._run(query)
                         break
-                    if not isinstance(exc, TransientError) or attempt == _INIT_RETRIES - 1:
-                        raise
-                    await asyncio.sleep(_INIT_BASE_DELAY * 2**attempt)
+                    except StoreError as exc:
+                        if _lost_schema_race(exc):
+                            break
+                        if not isinstance(exc, TransientError) or attempt == _INIT_RETRIES - 1:
+                            raise
+                        await asyncio.sleep(_INIT_BASE_DELAY * 2**attempt)
         for attempt in range(_INIT_RETRIES):
             try:
                 await self._backfill_edge_keys()
+                await self._backfill_entity_keys()
                 break
             except TransientError:
                 if attempt == _INIT_RETRIES - 1:
@@ -375,7 +380,7 @@ class CypherStore(CypherPrimitives):
     async def _initialize_indexes(self) -> None:
         """Create missing Memgraph lookup indexes, retrying exclusive-access conflicts.
 
-        @return (None): None after plain label, id and evidence target lookup indexes exist.
+        @return (None): None after plain label, id, evidence target and entity key lookup indexes exist.
         """
         for attempt in range(_INIT_RETRIES):
             try:
@@ -386,7 +391,7 @@ class CypherStore(CypherPrimitives):
                     if isinstance(row.get("label"), str)
                     and row["label"] in LABELS
                     and row.get("index type") == "label+property"
-                    for prop in ("id", "target_id")
+                    for prop in ("id", *(name for _, name in LOOKUP_INDEXES))
                     if row.get("property") in (prop, [prop])
                 }
                 labeled = {
@@ -397,7 +402,7 @@ class CypherStore(CypherPrimitives):
                 for label in LABELS:
                     if label not in labeled:
                         await self._run(f"CREATE INDEX ON :{label}")
-                for label, prop in [*((label, "id") for label in LABELS), ("Evidence", "target_id")]:
+                for label, prop in [*((label, "id") for label in LABELS), *LOOKUP_INDEXES]:
                     if (label, prop) not in indexed:
                         await self._run(f"CREATE INDEX ON :{label}({prop})")
                 rows = (await self._run("SHOW INDEX INFO")).rows

@@ -2,7 +2,7 @@ import asyncio
 import time
 
 import pytest
-from helpers import HYDRADB, fresh_graph, make_store, run, skip_without_cypher
+from helpers import HYDRADB, fresh_graph, make_store, rows_cypher, run, skip_without_cypher
 
 from selfgraph import SelfGraph, StoreError, ValidationError
 
@@ -41,12 +41,13 @@ def test_slow_query_hits_timeout_and_frees_the_store():
 
 def test_row_cap_raises_and_defaults_to_the_graph_option():
     g = fresh_graph("cypher-rows", cypher_max_rows=10)
+    ten, eleven = rows_cypher(g, 10), rows_cypher(g, 11)
 
     async def main():
-        fits = await g.run_cypher("UNWIND range(1, 10) AS i RETURN i")
+        fits = await g.run_cypher(*ten)
         with pytest.raises(StoreError) as over:
-            await g.run_cypher("UNWIND range(1, 11) AS i RETURN i")
-        raised = await g.run_cypher("UNWIND range(1, 11) AS i RETURN i", max_rows=11, timeout=1e300)
+            await g.run_cypher(*eleven)
+        raised = await g.run_cypher(*eleven, max_rows=11, timeout=1e300)
         return fits, over.value, raised
 
     fits, over, raised = run(main())

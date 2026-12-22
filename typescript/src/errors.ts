@@ -139,7 +139,7 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   preference_superseded:
     "An opposite stance on the same subject, key, and value retired a preference. The message names both ids. Nothing to fix unless the older stance still holds.",
   preference_value_changed:
-    "A preference gave a subject's key a new value, and the preferences with other values stay current. Decide which holds; delete the older preference if the new value replaces it.",
+    "A preference gave a subject's key a new value, and the preferences with other values stay current; retrieve marks them as a conflict, newest first. Decide which holds: delete the older preference if the new value replaces it, or ask the user when no tool can delete it.",
   dropped_off_schema:
     "In strict mode, `insert.text` dropped an extracted item that breaks the schema or references a dropped one. The item was not stored; insert it as facts that match the schema if it matters.",
   entity_merged:
@@ -188,6 +188,8 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
     "A user config file that holds a credential can be read by other users on this machine. Run `chmod 600` on the file the warning names.",
   redacted:
     "Text that looked like a secret, or a `<private>` block, was masked before it was stored or sent to the LLM. The message counts the masks; the values are not kept anywhere. If a masked span was not secret, ask the user whether to insert that text with `redact` off.",
+  quote_not_in_source:
+    "An evidence quote was not in the text of the source it cites, so it was dropped and the relation was kept. Copy the quote word for word from the text and insert it again.",
 };
 const MCP_WARNING_HINTS: Readonly<Record<string, string>> = {
   basic_extraction:
@@ -221,7 +223,7 @@ const CORE_WARNING_HINTS: Readonly<Record<string, string>> = {
   contradiction:
     "A relation breaks `max_count` against the graph, and both relations stay current. Decide which fact holds; the older fact stays current, and the user can restart the server with `--tools write` to retire it.",
   preference_value_changed:
-    "A preference gave a subject's key a new value, and the preferences with other values stay current. Decide which holds; the older preference stays current, and the user can restart the server with `--tools write` to delete it.",
+    "A preference gave a subject's key a new value, and the preferences with other values stay current; retrieve marks them as a conflict, newest first. Decide which holds; the older preference stays current, and the user can restart the server with `--tools write` to delete it.",
   entity_merged:
     "Entity resolution folded an entity into another. Use the survivor's id. Unmerging needs the write tool profile: the user can restart the server with `--tools write` if the two are different things.",
   duplicate_name:

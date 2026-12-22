@@ -522,6 +522,7 @@ def test_a_static_member_access_resolves_to_the_static_definition_not_a_subclass
     assert resolved(g) == {
         "CALLS function:m.ts:use method:m.ts:base.run scope",
         "EXTENDS class:m.ts:worker class:m.ts:base scope",
+        "REFERENCES function:m.ts:use method:m.ts:base.run scope",
     }
 
 
@@ -529,7 +530,10 @@ def test_a_self_copy_preserves_a_variables_known_binding(tmp_path):
     (tmp_path / "m.ts").write_text(SELF_COPY, encoding="utf-8")
     g = fresh_graph("code-self-copy")
     run(g.code.index(str(tmp_path)))
-    assert resolved(g) == {"CALLS function:m.ts:use function:m.ts:helper scope"}
+    assert resolved(g) == {
+        "CALLS function:m.ts:use function:m.ts:helper scope",
+        "REFERENCES function:m.ts:use function:m.ts:helper scope",
+    }
 
 
 def test_a_default_import_follows_a_re_exported_default(tmp_path):

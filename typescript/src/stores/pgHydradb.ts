@@ -34,7 +34,7 @@ import { markPartial } from "../retrieval.js";
 import { asSchema, type ParsedSchema } from "../schema.js";
 import { encodeEntityProps, encodeRelationProps } from "../serde.js";
 import { draftTables, words } from "../tables.js";
-import { checkOptions, keysOf } from "../validate.js";
+import { checkOptions, keysOf, requireArgStr } from "../validate.js";
 
 const EPOCH = new Date(Date.UTC(1970, 0, 1));
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
@@ -333,6 +333,8 @@ export class PgHydraDBStore implements GraphStore {
    */
   constructor(uri: string, options: PgHydraDBStoreOptions) {
     checkOptions("PgHydraDBStore", options, OPTION_KEYS);
+    requireArgStr("PgHydraDBStore", "uri", uri);
+    requireArgStr("PgHydraDBStore", "graph", options?.graph);
     requireEncodedUserinfo(uri);
     this.uri = new SecretStr(uri);
     this.graph = options.graph;

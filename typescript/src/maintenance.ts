@@ -51,6 +51,7 @@ import {
   type ParsedSchema,
   relationIndex,
   type SchemaSubject,
+  schemaViolations,
 } from "./schema.js";
 import { decodeEntity, decodeEvidence, encodeEntityProps, relevanceProps } from "./serde.js";
 
@@ -1251,14 +1252,14 @@ function referenced(
 /**
  * Find what makes a graph a weak source of answers, without changing it.
  *
- * orphan_entity: an entity no current relation, preference, decision, or live merge record references; a merge survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not declare. unresolved_placeholder: a placeholder entity that no insert has filled in yet.
+ * orphan_entity: an entity no current relation, preference, decision, or live merge record references; a merge survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not declare. missing_required_property, property_type_mismatch, endpoint_type_violation, and cardinality_violation: with a schema, a stored entity or current relation that the insert warning of that code would name, counting current relations against max_count only. unresolved_placeholder: a placeholder entity that no insert has filled in yet.
  *
  * @param entities (Entity[]): every entity.
  * @param relations (Relation[]): every current relation.
  * @param preferences (Preference[]): every current preference.
  * @param decisions (DecisionTrace[]): every decision.
  * @param supported (ReadonlySet<string>): the ids that have at least one evidence record.
- * @param schema (ParsedSchema | null): the schema, or null to skip the type check.
+ * @param schema (ParsedSchema | null): the schema, or null to skip the schema checks.
  * @param merged (Iterable<string>): the entity ids a live merge record references.
  * @return (LintIssue[]): each problem found, with its count and the first ids in id order.
  */
@@ -1288,6 +1289,7 @@ export function lint(
         .filter((r) => !declared.has(normalizeRelType(canonicalRelationType(r.type, schema))))
         .map((r) => r.id),
     ];
+    found.push(...schemaViolations(entities, relations, schema));
   }
   found.push(["unresolved_placeholder", entities.filter((e) => e.placeholder).map((e) => e.id)]);
   return issues(found);
@@ -1313,6 +1315,17 @@ function issues(found: Array<[LintIssue["code"], string[]]>): LintIssue[] {
  */
 export async function indexLint(runner: GraphPrimitives): Promise<LintIssue[]> {
   return issues([["missing_trgm_index", (await runner.missingNameIndexes?.()) ?? []]]);
+}
+
+/**
+ * Lint an empty namespace: the namespaces holding data whose names differ from it only by case or separators.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @return (LintIssue[]): a similar_namespace issue whose sample holds their names, or none.
+ */
+export async function namespaceLint(runner: GraphPrimitives, ns: string): Promise<LintIssue[]> {
+  return issues([["similar_namespace", ops.similarNamespaces(ns, await ops.listNamespaces(runner))]]);
 }
 
 /**

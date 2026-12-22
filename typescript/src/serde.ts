@@ -14,6 +14,7 @@ import {
   type SourceVersion,
   type Stance,
   Status,
+  type StatusChange,
   type Tombstone,
 } from "./models.js";
 import type { Props } from "./protocols.js";
@@ -336,6 +337,7 @@ export function encodeTraceProps(args: {
   event_time: Date | null;
   created_at: Date;
   updated_at: Date;
+  status_history: StatusChange[];
 }): Props {
   return {
     id: args.id,
@@ -350,6 +352,7 @@ export function encodeTraceProps(args: {
     event_time: toIso(args.event_time),
     created_at: toIso(args.created_at),
     updated_at: toIso(args.updated_at),
+    status_history_json: dumps(args.status_history.map((c) => ({ status: c.status, at: toIso(c.at) }))),
   };
 }
 
@@ -370,6 +373,9 @@ export function decodeTrace(props: Props, steps: DecisionStep[]): DecisionTrace 
       event_time: fromIso(props.event_time),
       created_at: date(props.created_at),
       updated_at: date(props.updated_at),
+      status_history: loadsStored<Array<{ status: string; at: string }>>(props, "status_history_json", [], "array").map(
+        (c) => ({ status: Status.parse(c.status), at: date(c.at) }),
+      ),
     };
   } catch (exc) {
     if (exc instanceof StoreError) throw exc;

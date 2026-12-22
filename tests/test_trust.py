@@ -501,6 +501,45 @@ def test_readiness_counts_and_lints_the_namespace():
     assert "unsupported_fact" in {i.code for i in run(g.readiness()).lint}
 
 
+def test_readiness_lints_stored_facts_that_break_a_schema_added_later():
+    g = fresh_graph("ready-schema")
+    facts = {
+        "entities": [
+            {"type": "Person", "name": "Ann", "properties": {"age": "unknown"}},
+            {"type": "Person", "name": "Bob"},
+            {"type": "Company", "name": "Acme"},
+            {"type": "Company", "name": "Globex"},
+        ],
+        "relations": [
+            {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"},
+            {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:globex"},
+            {"from_entity": "company:acme", "type": "WORKS_AT", "to_entity": "person:bob"},
+            {"from_entity": "person:cy", "type": "WORKS_AT", "to_entity": "company:acme"},
+            {"from_entity": "person:cy", "type": "WORKS_AT", "to_entity": "company:globex"},
+        ],
+    }
+    inserted = run(g.insert.facts(facts, source_id="crm", placeholders=True)).relations
+    wrong_way = next(r.id for r in inserted if r.from_entity == "company:acme")
+    schema = {
+        "entities": [
+            {"name": "Person", "properties": [{"name": "age", "type": "integer", "required": True}]},
+            {"name": "Company"},
+        ],
+        "relations": [
+            {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}
+        ],
+    }
+    strict = SelfGraph(g.store, namespace=g.namespace, schema=schema, schema_mode="strict")
+    assert {i.code: (i.count, i.sample) for i in run(strict.readiness()).lint} == {
+        "missing_required_property": (1, ["person:bob"]),
+        "property_type_mismatch": (1, ["person:ann"]),
+        "endpoint_type_violation": (1, [wrong_way]),
+        "cardinality_violation": (1, ["person:ann"]),
+        "unresolved_placeholder": (1, ["person:cy"]),
+    }
+    assert [i.code for i in run(g.readiness()).lint] == ["unresolved_placeholder"]
+
+
 def test_readiness_reports_an_unreachable_store():
     g = SelfGraph(Neo4jStore("bolt://127.0.0.1:1", auth=("neo4j", "x")))
     report = run(g.readiness())
@@ -751,7 +790,7 @@ def test_checked_cypher_shows_how_to_match_an_entity_type_the_store_keeps_out_of
     kept_out = ["Person", "Big Co"] if KUZU else ["Big Co"] if HYDRADB else []
     for etype in ("Person", "Big Co"):
         try:
-            notes = run(checked_cypher(g, f"MATCH (n:`{etype}`) WHERE n.ns = 'none' RETURN count(*) AS c", None))
+            notes = run(checked_cypher(g, f"MATCH (n:`{etype}`) WHERE n.ns = 'none' RETURN n.name AS name", None))
             text = " ".join(notes.warnings)
         except StoreError as exc:
             text = str(exc)
@@ -1351,6 +1390,21 @@ def test_check_answerable_checks_the_sign_currency_and_percent_mark_of_a_number(
         ("Was the low -$5?", ["-$5"]),
     ):
         assert run(marked.check_answerable(question)).missing == missing, question
+
+
+def test_check_answerable_reads_a_currency_mark_spaced_from_its_number():
+    facts = {"entities": [{"name": "Acme", "type": "Company"}]}
+    for record, term, missing in (
+        ("Acme charges € 25.", "$ 25", ["$ 25"]),
+        ("Acme charges €25.", "$ 25", ["$ 25"]),
+        ("Acme charges $ 25.", "$25", []),
+        ("Acme charges $ 25.", "USD 25", []),
+        ("Acme charges € 25.", "25", []),
+        ("Acme charges £ 25.", "¥ 25", ["¥ 25"]),
+    ):
+        g = fresh_graph("trust")
+        run(g.insert.text(record, source_id="d1", facts=facts))
+        assert run(g.check_answerable("Acme", terms=["Acme", term])).missing == missing, (record, term)
 
 
 def test_check_answerable_keeps_a_number_whole_in_a_question_without_terms():

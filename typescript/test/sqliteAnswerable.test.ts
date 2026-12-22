@@ -21,7 +21,7 @@ it.skipIf(sqlite === undefined)("reads the answer-key index for the full scan's 
     delete store.answerCandidates;
     await g.close();
     const db = new sqlite.DatabaseSync(path);
-    db.exec("DROP TABLE entity_terms_v3");
+    db.exec("DROP TABLE entity_terms_v4");
     db.close();
     const reopened = new SelfGraph(new SQLiteStore(path), { namespace: "ans", schema: g.schema ?? undefined });
     expect(await answerReports(reopened, random(trial + 100))).toEqual(indexed);
@@ -113,16 +113,16 @@ it.skipIf(sqlite === undefined)("sees on checkAnswerable the entities an older S
   expect((await sameAsFullScan(path, true)).slice(0, 3)).toEqual(["answerable", "answerable", "answerable"]);
   expect((await sameAsFullScan(path)).slice(0, 3)).toEqual(["answerable", "answerable", "answerable"]);
   const db = new sqlite.DatabaseSync(path);
-  expect(db.prepare("SELECT count(*) AS n FROM entity_terms_v3_dirty").get()!.n).toBe(0);
-  expect(db.prepare("SELECT count(*) AS n FROM entity_terms_v3 WHERE id = 'person:zorblax'").get()!.n).toBeGreaterThan(
+  expect(db.prepare("SELECT count(*) AS n FROM entity_terms_v4_dirty").get()!.n).toBe(0);
+  expect(db.prepare("SELECT count(*) AS n FROM entity_terms_v4 WHERE id = 'person:zorblax'").get()!.n).toBeGreaterThan(
     0,
   );
   db.close();
   oldWriter(path, "Plimby", [
-    "entity_terms_v3_insert",
-    "entity_terms_v3_update",
-    "entity_terms_v3_delete",
-    "entity_terms_v3_dirty",
+    "entity_terms_v4_insert",
+    "entity_terms_v4_update",
+    "entity_terms_v4_delete",
+    "entity_terms_v4_dirty",
   ]);
   expect((await sameAsFullScan(path)).slice(3)).toEqual([
     "answerable",
@@ -156,20 +156,55 @@ async function unspacedReports(path: string): Promise<AnswerabilityReport[]> {
 
 it.skipIf(sqlite === undefined)("splits unspaced questions at names on checkAnswerable like a full scan", async () => {
   const path = join(dir, "unspaced.sqlite");
-  const expected = UNSPACED_CASES.map(([, , terms]) => terms);
+  const expected = UNSPACED_CASES.map(([, , terms]) => terms.map((t) => t.normalize("NFKC")));
   const first = await unspacedReports(path);
   expect(first.map((r) => r.terms.map((t) => t.term))).toEqual(expected);
   expect(first.map((r) => r.verdict)).toEqual(["partial", "partial", "partial"]);
   let db = new sqlite.DatabaseSync(path);
-  db.exec("DELETE FROM entity_terms_v3 WHERE key LIKE 'head:%'");
-  db.exec("ALTER TABLE entity_terms_v3 RENAME TO entity_terms");
-  db.exec("ALTER TABLE entity_terms_v3_dirty RENAME TO entity_terms_dirty");
+  db.exec("DELETE FROM entity_terms_v4 WHERE key LIKE 'head:%'");
+  db.exec("ALTER TABLE entity_terms_v4 RENAME TO entity_terms");
+  db.exec("ALTER TABLE entity_terms_v4_dirty RENAME TO entity_terms_dirty");
   db.close();
   expect((await unspacedReports(path)).map((r) => r.terms.map((t) => t.term))).toEqual(expected);
   db = new sqlite.DatabaseSync(path);
   const names = db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'entity_terms%'").all();
   db.close();
   expect(new Set(names.map((r) => r.name))).toEqual(
-    new Set(["", "_id", "_dirty", "_insert", "_update", "_delete"].map((part) => `entity_terms_v3${part}`)),
+    new Set(["", "_id", "_dirty", "_insert", "_update", "_delete"].map((part) => `entity_terms_v4${part}`)),
   );
 });
+
+it.skipIf(sqlite === undefined)(
+  "folds full-width letters like entity ids in search, retrieve, and checkAnswerable",
+  async () => {
+    const path = join(dir, "wide.sqlite");
+    let g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
+    await g.insert.facts({
+      entities: [
+        { name: "Ｈｙｄｒａ Ｌａｂｓ", type: "Company" },
+        { name: "Orbit Works", type: "Company" },
+        { name: "Ann", type: "Person" },
+      ],
+      relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: { name: "Hydra Labs", type: "Company" } }],
+    });
+    const cases = [
+      ["Hydra Labs", "company:hydra-labs"],
+      ["hydra", "company:hydra-labs"],
+      ["Ｏｒｂｉｔ", "company:orbit-works"],
+    ];
+    for (const [query, eid] of cases) {
+      expect((await g.search(query)).hits.map((h) => h.id)).toEqual([eid]);
+      expect((await g.retrieve(`who works at ${query}`)).seeds.map((s) => s.id)).toContain(eid);
+      expect((await g.checkAnswerable(`who works at ${query}`, { terms: [query] })).verdict).toBe("answerable");
+    }
+    await g.close();
+    const db = new sqlite.DatabaseSync(path);
+    db.exec("UPDATE entity_terms_v4 SET key = REPLACE(REPLACE(key, 'hydra', 'ｈｙｄｒａ'), 'labs', 'ｌａｂｓ')");
+    db.exec("ALTER TABLE entity_terms_v4 RENAME TO entity_terms_v3");
+    db.close();
+    g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
+    const report = await g.checkAnswerable("who works at Hydra Labs", { terms: ["Hydra Labs"] });
+    await g.close();
+    expect(report.verdict).toBe("answerable");
+  },
+);

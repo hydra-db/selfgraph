@@ -46,7 +46,7 @@ from .models import (
     RenameTypeResult,
     RetypeResult,
 )
-from .schema import Schema, _relation_index, canonical_entity_type, canonical_relation_type
+from .schema import Schema, _relation_index, canonical_entity_type, canonical_relation_type, schema_violations
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _MS = timedelta(milliseconds=1)
@@ -1080,14 +1080,17 @@ def lint(
     survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current
     relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer
     current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not
-    declare. unresolved_placeholder: a placeholder entity that no insert has filled in yet.
+    declare. missing_required_property, property_type_mismatch, endpoint_type_violation, and cardinality_violation:
+    with a schema, a stored entity or current relation that the insert warning of that code would name, counting
+    current relations against max_count only. unresolved_placeholder: a placeholder entity that no insert has filled in
+    yet.
 
     @param entities (list[Entity]): every entity.
     @param relations (list[Relation]): every current relation.
     @param preferences (list[Preference]): every current preference.
     @param decisions (list[DecisionTrace]): every decision.
     @param supported (set[str]): the ids that have at least one evidence record.
-    @param schema (Schema | None): the schema, or None to skip the type check.
+    @param schema (Schema | None): the schema, or None to skip the schema checks.
     @param merged (Iterable[str]): the entity ids a live merge record references.
     @return (list[LintIssue]): each problem found, with its count and the first ids in id order.
     """
@@ -1106,6 +1109,7 @@ def lint(
             *(e.id for e in entities if not e.placeholder and canonical_entity_type(e.type, schema) not in names),
             *(r.id for r in relations if normalize_rel_type(canonical_relation_type(r.type, schema)) not in declared),
         ]
+        found.update(schema_violations(entities, relations, schema))
     found["unresolved_placeholder"] = [e.id for e in entities if e.placeholder]
     return _issues(found)
 
@@ -1178,6 +1182,16 @@ async def index_lint(runner: Any) -> list[LintIssue]:
     missing = getattr(runner, "missing_name_indexes", None)
     statements = [] if missing is None else await missing()
     return _issues({"missing_trgm_index": statements})
+
+
+async def namespace_lint(runner: Any, ns: str) -> list[LintIssue]:
+    """Lint an empty namespace: the namespaces holding data whose names differ from it only by case or separators.
+
+    @param runner (Any): graph runner.
+    @param ns (str): the namespace.
+    @return (list[LintIssue]): a similar_namespace issue whose sample holds their names, or none.
+    """
+    return _issues({"similar_namespace": _ops.similar_namespaces(ns, await _ops.list_namespaces(runner))})
 
 
 async def migrate_attributes(

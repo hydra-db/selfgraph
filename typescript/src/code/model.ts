@@ -66,6 +66,13 @@ export interface Request {
   excerpt: string;
 }
 
+export interface Reference {
+  name: string;
+  at: number;
+  span: Span;
+  excerpt: string;
+}
+
 export interface SourceFile {
   root: number;
   path: string;
@@ -85,6 +92,7 @@ export interface FileModel {
   comprehensions?: [number, number][];
   routes: Route[];
   requests: Request[];
+  references?: Reference[];
   notices: CodeNotice[];
   id: string;
 }

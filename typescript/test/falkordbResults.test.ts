@@ -2,6 +2,7 @@ import { FalkorDB } from "falkordb";
 import { expect, it } from "vitest";
 import { FalkorDBStore } from "../src/index.js";
 import { LABELS } from "../src/labels.js";
+import { LOOKUP_INDEXES } from "../src/stores/cypherPrimitives.js";
 import { forEachStore, freshGraphs, uniqueNs } from "./helpers.js";
 
 await forEachStore("Cypher results", (spec) => {
@@ -48,7 +49,8 @@ await forEachStore("Cypher results", (spec) => {
       await store.initialize();
       const { rows } = await store.runCypher("CALL db.indexes() YIELD label, properties RETURN label, properties");
       const indexed = rows.flatMap((row) => (row.properties as string[]).map((prop) => `${row.label}.${prop}`));
-      expect(indexed.sort()).toEqual([...LABELS.map((label) => `${label}.id`), "Evidence.target_id"].sort());
+      const lookups = LOOKUP_INDEXES.map(([label, prop]) => `${label}.${prop}`);
+      expect(indexed.sort()).toEqual([...LABELS.map((label) => `${label}.id`), ...lookups].sort());
       for (const label of LABELS) {
         const plan = await graph.explain(`UNWIND $rows AS row MERGE (n:${label} {id: row.id, ns: $ns})`, {
           params: { rows: [], ns: "x" },

@@ -180,6 +180,24 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("reads a currency mark spaced from its number", async () => {
+    const facts = { entities: [{ name: "Acme", type: "Company" }] };
+    for (const [record, term, missing] of [
+      ["Acme charges € 25.", "$ 25", ["$ 25"]],
+      ["Acme charges €25.", "$ 25", ["$ 25"]],
+      ["Acme charges $ 25.", "$25", []],
+      ["Acme charges $ 25.", "USD 25", []],
+      ["Acme charges € 25.", "25", []],
+      ["Acme charges £ 25.", "¥ 25", ["¥ 25"]],
+    ] as const) {
+      const g = open();
+      await g.insert.text(record, { source_id: "d1", facts });
+      expect((await g.checkAnswerable("Acme", { terms: ["Acme", term] })).missing, `${record} ${term}`).toEqual(
+        missing,
+      );
+    }
+  });
+
   it("keeps a number whole in a question without terms", async () => {
     const g = open();
     const none = { entities: [], relations: [] };
@@ -645,6 +663,43 @@ function suite(spec: StoreSpec): void {
     expect((await g.readiness()).lint.map((i) => i.code)).toContain("unsupported_fact");
   });
 
+  it("lints stored facts that break a schema added later", async () => {
+    const g = open();
+    const facts = {
+      entities: [
+        { type: "Person", name: "Ann", properties: { age: "unknown" } },
+        { type: "Person", name: "Bob" },
+        { type: "Company", name: "Acme" },
+        { type: "Company", name: "Globex" },
+      ],
+      relations: [
+        { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" },
+        { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:globex" },
+        { from_entity: "company:acme", type: "WORKS_AT", to_entity: "person:bob" },
+        { from_entity: "person:cy", type: "WORKS_AT", to_entity: "company:acme" },
+        { from_entity: "person:cy", type: "WORKS_AT", to_entity: "company:globex" },
+      ],
+    };
+    const inserted = (await g.insert.facts(facts, { source_id: "crm", placeholders: true })).relations;
+    const wrongWay = inserted.find((r) => r.from_entity === "company:acme")!.id;
+    const schema = {
+      entities: [
+        { name: "Person", properties: [{ name: "age", type: "integer" as const, required: true }] },
+        { name: "Company" },
+      ],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } }],
+    };
+    const strict = new SelfGraph(g.store, { namespace: g.namespace, schema, schema_mode: "strict" });
+    expect(Object.fromEntries((await strict.readiness()).lint.map((i) => [i.code, [i.count, i.sample]]))).toEqual({
+      missing_required_property: [1, ["person:bob"]],
+      property_type_mismatch: [1, ["person:ann"]],
+      endpoint_type_violation: [1, [wrongWay]],
+      cardinality_violation: [1, ["person:ann"]],
+      unresolved_placeholder: [1, ["person:cy"]],
+    });
+    expect((await g.readiness()).lint.map((i) => i.code)).toEqual(["unresolved_placeholder"]);
+  });
+
   it("excludes scheduled decisions from readiness counts before their event time", async () => {
     const g = open();
     const alice = await g.entities.create("Alice", "Person");
@@ -1029,7 +1084,7 @@ function suite(spec: StoreSpec): void {
       let text: string;
       try {
         text = (
-          await checkedCypher(g, `MATCH (n:\`${etype}\`) WHERE n.ns = 'none' RETURN count(*) AS c`)
+          await checkedCypher(g, `MATCH (n:\`${etype}\`) WHERE n.ns = 'none' RETURN n.name AS name`)
         ).warnings.join(" ");
       } catch (exc) {
         if (!(exc instanceof StoreError)) throw exc;

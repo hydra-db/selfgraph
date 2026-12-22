@@ -21,6 +21,7 @@ export function py(
     | "kuzu_isolation"
     | "exit_codes"
     | "cli_usage_errors"
+    | "graph_views"
     | "hydradb_versions"
     | "local_node"
     | "code_hooks"
@@ -62,6 +63,7 @@ export function py(
     | "kuzu_read_only"
     | "stored_schema"
     | "token_chunks"
+    | "node_port_order"
     | "sqlite_files"
     | "sqlite_busy_timeout",
   store: string,
@@ -103,6 +105,7 @@ const MASKED: Record<string, string> = {
   invalidated_known_at: "<ts>",
   reverted_at: "<ts>",
   deleted_at: "<ts>",
+  at: "<ts>",
   since: "<ts>",
   until: "<ts>",
   ns: "<ns>",

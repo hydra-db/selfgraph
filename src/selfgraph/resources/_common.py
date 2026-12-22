@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import inspect
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from .._ops import _require_int
+from .._telemetry import counted
 from .._unicode import lower
 from ..errors import ValidationError
 from ..ids import _has_control, type_name
@@ -150,6 +152,17 @@ def page_limit(limit: Any) -> int:
 class Resource:
     def __init__(self, client: SelfGraph) -> None:
         self._c = client
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Count each public async method of a resource as resource.method in the usage report.
+
+        @param kwargs (Any): passed to the base class.
+        @return (None): the methods are wrapped in place.
+        """
+        super().__init_subclass__(**kwargs)
+        for name, fn in list(vars(cls).items()):
+            if not name.startswith("_") and inspect.iscoroutinefunction(fn):
+                setattr(cls, name, counted(f"{cls.__name__.lower()}.{name}")(fn))
 
     def _type_warnings(self, kind: str, new: str, declared: bool, field: str) -> list[InsertWarning]:
         """Check a new type against the schema: warn when it is not declared, or fail in strict mode.

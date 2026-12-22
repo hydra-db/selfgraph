@@ -12,6 +12,7 @@ __all__ = [
     "Binding",
     "Route",
     "Request",
+    "Reference",
     "SourceFile",
     "FileModel",
     "ProjectModel",
@@ -93,6 +94,14 @@ class Request:
 
 
 @dataclass
+class Reference:
+    name: str
+    at: int
+    span: Span
+    excerpt: str
+
+
+@dataclass
 class SourceFile:
     root: int
     path: str
@@ -113,6 +122,7 @@ class FileModel:
     comprehensions: list[tuple[int, int]] = field(default_factory=list)
     routes: list[Route] = field(default_factory=list)
     requests: list[Request] = field(default_factory=list)
+    references: list[Reference] = field(default_factory=list)
     notices: list[CodeNotice] = field(default_factory=list)
     id: str = ""
 

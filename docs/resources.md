@@ -3,6 +3,10 @@
 `graph.entities`, `graph.relations`, `graph.preferences`, and `graph.decisions`
 each offer `create`, `get`, `list`, `iterate`, `update`, and `delete`.
 
+Over MCP, with the [`write` tools](mcp.md#tool-profiles): `create_relation`,
+`update_entity`, and [the rest](mcp.md#tools). In a shell: `selfgraph entity`,
+`relation`, `preference`, `decision`.
+
 Rules shared by all four:
 
 | Call | Behaviour |
@@ -114,7 +118,9 @@ A derived entity id slugs both the type and name:
   so full-width, ligature, and case variants (`Ａｃｍｅ`, `Straße`, `STRASSE`,
   `İstanbul`) share one form;
 - whitespace runs turned into one hyphen;
-- `+` and `#` spelled out as the words `plus` and `sharp`;
+- `+`, `#`, `%`, and `!` spelled out as the words `plus`, `sharp`, `percent`,
+  and `bang`, and a minus sign (`-` or `−`) at the start of a word and before a
+  digit spelled out as `minus`;
 - a single dot that starts a word, before a letter or a digit, spelled out as
   the word `dot`;
 - each run of symbols and emoji kept as a word of its own, except the marks
@@ -132,8 +138,13 @@ gives `language:net`. A dot inside a word is dropped as before, so `ASP.NET`
 gives `language:asp-net` and `Node.js` gives `language:node-js`. A dot after
 another dot, as in `..NET` or `...Then`, is dropped too. The dot rule runs after
 NFKC, so the full-width `．NET` also gives `language:dot-net`, and `…NET`, which
-NFKC turns into `...NET`, gives `language:net`. A name with nothing else left
-keeps its punctuation (`person:!!!`).
+NFKC turns into `...NET`, gives `language:net`. `-5` and `−5` give
+`value:minus-5` and `5` gives `value:5`, `-5°C` gives `temperature:minus-5-°-c`,
+`Churn 50%` gives `metric:churn-50-percent`, `!=` gives `operator:bang-=`, and
+`Yahoo!` gives `company:yahoo-bang`. A hyphen inside a word or between numbers
+is dropped as before, so `COVID-19` gives `thing:covid-19` and `5-10` gives
+`thing:5-10`. A decimal point inside a number is dropped too, so `1.5` and `1-5`
+share an id. A name with nothing else left keeps its punctuation (`person:...`).
 
 **Migration.** A graph written before names were NFKC-normalized and casefolded
 holds `Straße` under `person:straße` and `Bob 😀` under `person:bob`, and keeps
@@ -153,6 +164,12 @@ In the same way, a graph written before a word-leading dot was spelled out holds
 `entities.get(entity_id("Language", ".NET"))` now looks for `language:dot-net`
 and finds nothing, while an insert still lands on the old entity by name in every
 mode but `exact`.
+
+A graph written before a minus sign, `%`, and `!` were spelled out holds `-5°C`
+under `temperature:5-°-c` and `!=` under `operator:=`, and keeps those ids, with
+any name that shared the id, such as `5°C`, stored as an alias. An insert of
+`-5°C` still lands on the old entity by name in every mode but `exact`, while
+`entity_id("Temperature", "-5°C")` now gives `temperature:minus-5-°-c`.
 
 Both SDKs take what counts as a letter, a digit, a symbol, or a combining mark,
 and the lowercase, uppercase, and case-folding mappings, from fixed tables of
@@ -210,7 +227,7 @@ are reserved in any case and raise `ValidationError`:
 
 - entity types `Entity`, `Profile`, `DecisionTrace`, `DecisionStep`, `Source`,
   `SourceVersion`, `Chunk`, `Evidence`, `EntityMerge`, `EntityMergeEntry`,
-  `Tombstone`, `EntityEmbedding`, and `EdgeKey`;
+  `Tombstone`, `EntityEmbedding`, `EdgeKey`, and `EntityKey`;
 - entity id prefixes `relation:`, `preference:`, `decision:`, `decisionstep:`, `profile:`,
   `source:`, `sv:`, `evidence:`, `entitymerge:`, `tombstone:`, and `entityembedding:`.
 
@@ -405,6 +422,38 @@ fixed.changed    # ids whose validity changed, such as the Acme relation
   `event_time`, which keeps no versions, so it matches
   `decisions.update(id, event_time=)`.
 
+### Ending a relation
+
+A relation can stop being true with nothing replacing it, such as a board seat
+someone left or a contract that expired. `end(id, at=T)` retires its current
+version at T, keeping its history:
+
+```python
+seat = await graph.relations.create("person:ann", "BOARD_MEMBER_OF", "org:acme", event_time="2001-03-01")
+ended = await graph.relations.end(
+    seat.id, at="2004-03-01", evidence=[{"source_id": "doc:filing", "quote": "Ann resigned from the board"}]
+)
+ended.invalidated_at   # 2004-03-01, with no invalidated_by
+```
+
+- `evidence` takes the same records as `update`, such as the quote saying it
+  ended. They are added to the relation's evidence, listed by
+  `relations.evidence(id)`, and counted in the ended version's `source_count`.
+- `as_of` and range reads (`valid_from`, `valid_to`) after T, and `retrieve`
+  with `as_of`, no longer return it. Reads before T still do.
+- It no longer holds a [max_count](schema.md#contradictions) slot, so a later
+  relation at that endpoint retires nothing. The relations it retired stay
+  retired.
+- `at` defaults to now. A T in the future keeps the relation current until then.
+  A T at or before the version's start fails with `invalid_argument` and
+  `field="at"`. Ending a retired relation fails with `relation_invalidated`.
+- Inserting it again with a later `event_time` makes it current again as the
+  next revision. One with an earlier `event_time` restates history and leaves it
+  ended.
+- `unmerge` moves an ended relation back ended.
+- TypeScript: `graph.relations.end(id, { at, evidence })`. CLI:
+  `selfgraph relation end ID [--at T] [--evidence JSON]`. MCP: `end_relation` (write profile).
+
 ## Preferences
 
 A preference records that a subject prefers or avoids a value entity along a key.
@@ -441,7 +490,10 @@ changed mind is a new preference. When a preference is created or upserted:
   write still states it (see [replacing a source](inserting.md#replacing-a-source)).
 - Current preferences with the same stance and key but another value stay
   current, and the new one carries a `preference_value_changed` warning naming
-  them. Delete the older one if the new value replaces it.
+  them. `retrieve` marks them as a [conflict](retrieval.md#conflicting-facts).
+  Delete the older one if the new value replaces it. A [replaced
+  source](inserting.md#replacing-a-source) that retires the older value in the
+  same write gives no such warning.
 
 The warnings are on the returned preference (or the insert result) and the
 `selfgraph` logger.
@@ -481,6 +533,10 @@ await graph.decisions.create(
   it keeps, or through its actor, outcome, or an alternative entity it reaches.
   A reversed decision is still collected, and its context line carries the
   `[reversed]` header mark.
+- Each status change, by an update or a [source that stops stating
+  it](inserting.md#replacing-a-source), appends the old status and when the new
+  one was written to `status_history`, oldest first. `as_of` and `known_at`
+  reads before a change show the status it replaced.
 - `status` defaults to `"completed"`.
 - `summary` and `rationale` are free text and may hold tabs and line breaks.
   Any other control character, or an unpaired surrogate, raises
@@ -499,8 +555,8 @@ await graph.decisions.create(
 ## Sources
 
 Every `source_id` an insert or a sync wrote is a source. `graph.sources` lists
-them, reads one, and retires one, whether it came in as text, as facts, or as a
-synced file.
+them, reads one, retires one, and erases one, whether it came in as text, as
+facts, or as a synced file.
 
 ```python
 page = await graph.sources.list(limit=50)
@@ -509,6 +565,10 @@ print(crm.source_version, crm.entities, crm.relations)
 
 result = await graph.sources.retire("crm-export-2024")
 print(result.source_diff.retired, result.warnings)
+
+plan = await graph.sources.erase("crm-export-2024", dry_run=True)
+print(plan.erased, plan.passages)
+await graph.sources.erase("crm-export-2024")
 ```
 
 - A `SourceInfo` holds the source node `id`, the `source_id`, its
@@ -526,8 +586,41 @@ print(result.source_diff.retired, result.warnings)
   `warnings` carries one `fact_retired_by_source` per retired fact. Retiring a
   retired source changes nothing and returns an empty result. An unknown
   `source_id` raises `NotFoundError`.
+- `erase` removes a source for good. It retires the source first, so shared
+  facts drop it from `source_count`, then deletes every relation, preference,
+  and decision whose evidence all comes from this source, with all their
+  versions, and every entity whose evidence all comes from it and that no kept
+  relation, preference, or decision references. A decision that uses a deleted
+  relation as a step goes with it, as in `relations.delete`, and is listed in
+  `erased`. A relation that a deleted one had superseded under `max_count`
+  comes back from its own start, as in `relations.delete`, and counts in
+  `restored_relations`. An entity made with `entities.create` is never deleted, even when
+  this source was its only mention: erase removes only what the source wrote,
+  so the entity stays with `source_count` 0. Merging a created entity into
+  another keeps the survivor the same way. Every merge record that moved this
+  source's evidence is deleted too, so a later `unmerge` of it raises
+  `NotFoundError` instead of bringing back what the source wrote; the merge
+  stays in place. An entity or relation that stays loses the property values
+  and aliases only this source stated, in every version and in the entity's
+  earlier property sets: a property goes back to the newest value another
+  source states for it, or is dropped when none does, and a value written
+  later by hand or by another source stays. Each evidence record keeps the
+  values its source stated, which is how erase tells them apart. Then it deletes
+  the source's evidence, passages, versions, and the source itself, so `as_of`
+  and `search` no longer see them. The
+  `SourceEraseResult` carries the `DeleteResult` counts, `erased` (the ids of
+  the facts deleted), `source_versions`, `passages`, and `evidence`. With
+  `dry_run=True` it fills `erased` and those three counts and writes nothing.
+  An unknown `source_id` raises `NotFoundError`. Tombstones of the deleted
+  entities and relations stay, as for any delete, with each relation's versions
+  but without their properties. On SQLite the erased text also leaves the
+  database file once the graph is closed; see [backends](backends.md).
 - TypeScript takes the same calls: `graph.sources.list({ limit })`,
-  `graph.sources.get(id)`, and `graph.sources.retire(id, { at })`.
+  `graph.sources.get(id)`, `graph.sources.retire(id, { at })`, and
+  `graph.sources.erase(id, { dry_run })`.
+- The CLI has `selfgraph source list`, `source get ID`, `source retire ID`, and
+  `source erase ID --yes` ([CLI](cli.md#commands)). The MCP server has
+  `list_sources`, `get_source`, and `forget_source` ([MCP](mcp.md#tools)).
 
 ## Listing and iterating
 

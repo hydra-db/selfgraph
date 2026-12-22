@@ -16,6 +16,7 @@ export const L_TOMBSTONE = "Tombstone";
 export const L_EMBEDDING = "EntityEmbedding";
 export const L_SCHEMA = "GraphSchema";
 export const L_EDGE_KEY = "EdgeKey";
+export const L_ENTITY_KEY = "EntityKey";
 export const L_WRITE_GENERATION = "WriteGeneration";
 export const L_SCHEDULE = "GraphSchedule";
 export const L_SOURCE_COUNT = "SourceCountWitness";
@@ -47,6 +48,7 @@ export const LABELS: readonly string[] = [
   L_EMBEDDING,
   L_SCHEMA,
   L_EDGE_KEY,
+  L_ENTITY_KEY,
   L_WRITE_GENERATION,
   L_SCHEDULE,
   L_SOURCE_COUNT,

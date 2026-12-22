@@ -33,6 +33,128 @@ function client(
   };
 }
 
+function failingEntities(knows = false): LLMClient & { fail: boolean } {
+  const llm = client(
+    {},
+    {},
+    [
+      { type: "Person", name: "Ann", aliases: [] },
+      { type: "Company", name: "Acme", aliases: [] },
+      { type: "Person", name: "Bo", aliases: [] },
+    ],
+    [
+      { from_name: "Ann", type: "WORKS_AT", to_name: "Acme", properties: {}, event_time: null },
+      ...(knows ? [{ from_name: "Ann", type: "KNOWS", to_name: "Bo", properties: {}, event_time: null }] : []),
+    ],
+  );
+  const generate = llm.generate.bind(llm);
+  return Object.assign(llm, {
+    fail: true,
+    async generate(args: Parameters<LLMClient["generate"]>[0]) {
+      if (this.fail && "entities" in (args.output as unknown as { shape: object }).shape) {
+        throw new Error("entities pass down");
+      }
+      return generate(args);
+    },
+  });
+}
+
+async function endpoints(g: ReturnType<typeof graph>): Promise<string[][]> {
+  return (await g.relations.list()).items.map((r) => [r.from_entity, r.type, r.to_entity]).sort();
+}
+
+it.each([false, true])(
+  "1566 a retry of a failed entities pass retires the Thing relation it left (replace %s)",
+  async (replace) => {
+    const llm = failingEntities();
+    const g = graph({ llm, extraction: "llm" });
+    const text = "Ann works at Acme.";
+    const first = await g.insert.text(text, { source_id: "doc", replace_source: replace });
+    expect(first.warnings.map((w) => w.code)).toEqual(["extraction_partial_failure"]);
+    expect(await endpoints(g)).toEqual([["thing:ann", "WORKS_AT", "thing:acme"]]);
+    llm.fail = false;
+    const second = await g.insert.text(text, { source_id: "doc", replace_source: replace });
+    expect(second.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
+    expect(await endpoints(g)).toEqual([["person:ann", "WORKS_AT", "company:acme"]]);
+  },
+);
+
+it("1566 a retry of a failed entities pass keeps what another version of the source states", async () => {
+  const llm = failingEntities(true);
+  const g = graph({ llm, extraction: "llm" });
+  const facts = {
+    entities: [
+      { type: "Thing", name: "Ann" },
+      { type: "Thing", name: "Acme" },
+    ],
+    relations: [{ from_entity: "thing:ann", type: "WORKS_AT", to_entity: "thing:acme" }],
+  };
+  await g.insert.text("Ann was at Acme.", { source_id: "doc", facts });
+  await g.insert.text("Ann works at Acme and knows Bo.", { source_id: "doc" });
+  llm.fail = false;
+  const second = await g.insert.text("Ann works at Acme and knows Bo.", { source_id: "doc" });
+  expect(second.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
+  expect(await endpoints(g)).toEqual([
+    ["person:ann", "KNOWS", "person:bo"],
+    ["person:ann", "WORKS_AT", "company:acme"],
+    ["thing:ann", "WORKS_AT", "thing:acme"],
+  ]);
+});
+
+const AMENDED_BY = {
+  entities: [{ name: "Instrument" }, { name: "Organization" }],
+  relations: [{ type: "AMENDED_BY", from: { types: ["Instrument"] }, to: { types: ["Instrument"] } }],
+};
+
+function amending(listed: unknown[], target: string): LLMClient {
+  return client({}, {}, listed, [
+    { from_name: "Safety Rules", type: "AMENDED_BY", to_name: target, properties: {}, event_time: null },
+  ]);
+}
+
+async function amendments(g: ReturnType<typeof graph>): Promise<string[][]> {
+  return (await g.relations.list()).items.map((r) => [r.from_entity, r.to_entity]);
+}
+
+it.each(["warn", "strict"] as const)(
+  "1527 an endpoint the entity pass missed takes the one type its relation side allows (%s)",
+  async (mode) => {
+    const llm = amending([{ type: "Instrument", name: "Safety Rules", aliases: [] }], "First Order");
+    const g = graph({ llm, extraction: "llm", schema: AMENDED_BY, schema_mode: mode });
+    const result = await g.insert.text("The Safety Rules were amended by the First Order.");
+    expect(result.warnings).toEqual([]);
+    expect(await amendments(g)).toEqual([["instrument:safety-rules", "instrument:first-order"]]);
+  },
+);
+
+it("1527 an endpoint named by a listed alias or a stored entity stays a Thing and folds into it", async () => {
+  const listed = [
+    { type: "Instrument", name: "Safety Rules", aliases: [] },
+    { type: "Instrument", name: "Second Order", aliases: ["Order Two"] },
+  ];
+  const relations = ["First Order", "Order Two", "Third Order", "Cafe Order"].map((target) => ({
+    from_name: "Safety Rules",
+    type: "AMENDED_BY",
+    to_name: target,
+    properties: {},
+    event_time: null,
+  }));
+  const g = graph({ llm: client({}, {}, listed, relations), extraction: "llm", schema: AMENDED_BY });
+  const stored = ["Third Order", "Café Order"].map((name) => ({ type: "Organization", name }));
+  await g.insert.facts({ entities: stored });
+  const result = await g.insert.text("The Safety Rules were amended by three orders.");
+  const codes = ["endpoint_type_violation", "entity_merged", "entity_merged"];
+  expect(result.warnings.map((w) => w.code).sort()).toEqual(codes);
+  expect((await amendments(g)).sort()).toEqual([
+    ["instrument:safety-rules", "instrument:cafe-order"],
+    ["instrument:safety-rules", "instrument:first-order"],
+    ["instrument:safety-rules", "instrument:second-order"],
+    ["instrument:safety-rules", "organization:third-order"],
+  ]);
+  expect(await g.entities.get("instrument:order-two")).toBeNull();
+  expect(await g.entities.get("instrument:third-order")).toBeNull();
+});
+
 it.each(["", "   "])("339 drops empty extracted property %j", async (key) => {
   const g = graph({ llm: client({}, { [key]: "bad", since: 2020 }), extraction: "llm" });
   const result = await g.insert.text("A knows C.");

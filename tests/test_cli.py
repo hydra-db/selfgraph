@@ -58,6 +58,23 @@ def test_insert_facts_then_read(capsys, tmp_path):
         assert {"id": "company:hydradb"} in cli(g, ["query", query], capsys)["rows"]
 
 
+def test_source_commands_list_get_retire_and_erase(capsys):
+    g = fresh_graph("cli-sources")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}]}, source_id="crm"))
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Bob"}]}, source_id="wiki"))
+    assert [s["source_id"] for s in cli(g, ["source", "list"], capsys)["items"]] == ["crm", "wiki"]
+    assert cli(g, ["source", "get", "crm"], capsys)["entities"] == 1
+    with pytest.raises(SelfGraphError, match="Source 'nope' does not exist"):
+        cli(g, ["source", "get", "nope"], capsys)
+    with pytest.raises(ValidationError, match="source erase needs --yes"):
+        cli(g, ["source", "erase", "crm"], capsys)
+    plan = cli(g, ["source", "erase", "crm", "--dry-run"], capsys)
+    assert (plan["dry_run"], plan["erased"], plan["deleted_entities"]) == (True, ["person:ann"], 0)
+    assert cli(g, ["source", "retire", "wiki", "--at", "2024-01-01"], capsys)["source_id"] == "wiki"
+    assert cli(g, ["source", "erase", "crm", "--yes"], capsys)["deleted_entities"] == 1
+    assert [s["source_id"] for s in cli(g, ["source", "list"], capsys)["items"]] == ["wiki"]
+
+
 def test_entity_create_parses_props_and_aliases(capsys):
     g = new_graph()
     argv = ["entity", "create", "--name", "A", "--type", "T", "--id", "t:a", "--alias", "Ay"]
@@ -916,6 +933,18 @@ def test_a_non_utf8_stdin_schema_reports_a_coded_error_under_surrogateescape():
     assert "error[invalid_argument]: cannot read '-': not valid UTF-8" in err
     assert "field: path" in err
     assert "Traceback" not in err
+
+
+def test_a_stderr_closed_at_start_still_runs_the_command(monkeypatch, capsys):
+    monkeypatch.setenv("SELFGRAPH_TELEMETRY", "false")
+    monkeypatch.setattr(sys, "stderr", None)
+    try:
+        assert main(["version"]) == 0
+        assert sys.stderr.name == os.devnull
+    finally:
+        if sys.stderr is not None:
+            sys.stderr.close()
+    assert json.loads(capsys.readouterr().out) == {"selfgraph": selfgraph.__version__}
 
 
 def test_a_piped_stdout_is_utf8_when_the_locale_encoding_is_not(tmp_path):

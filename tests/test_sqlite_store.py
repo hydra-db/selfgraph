@@ -42,6 +42,19 @@ def test_sqlite_store_writes_a_file_with_synchronous_normal_in_wal_mode(tmp_path
     run(g.close())
 
 
+def test_sqlite_erase_leaves_no_erased_text_in_the_closed_files(tmp_path):
+    path = tmp_path / "graph.sqlite"
+    secret = "PATIENT-HIV-POSITIVE-7731"
+    g = SelfGraph(store=SQLiteStore(str(path)), namespace="sq")
+    run(g.initialize())
+    run(g.insert.text(f"Medical note: {secret}. Keep private. " * 200, source_id="note-1"))
+    for i in range(50):
+        run(g.insert.text(f"Public doc {i} about Paris. " * 40, source_id=f"p{i}"))
+    run(g.sources.erase("note-1"))
+    run(g.close())
+    assert not [f.name for f in tmp_path.iterdir() if secret.encode() in f.read_bytes()]
+
+
 def test_sqlite_store_rolls_back_a_failed_transaction_and_refuses_cypher():
     store = SQLiteStore(":memory:")
     run(store.initialize())
@@ -753,6 +766,25 @@ def test_sqlite_search_and_retrieve_read_each_new_evidence_record_of_a_named_ent
     assert reads["search", 400] == reads["search", 270]
     grown = [b - a for a, b in zip(reads["retrieve", 270], reads["retrieve", 400], strict=True)]
     assert grown[0] == grown[1] > 0
+    run(g.close())
+
+
+def test_sqlite_retrieve_reads_each_chunk_behind_a_named_entity_once(tmp_path):
+    g = SelfGraph(store=SQLiteStore(str(tmp_path / "chunks.sqlite")), namespace="chunks")
+    for i in range(40):
+        run(g.insert.text(f"Person {i} Lee works at Acme. Person {i} Lee likes topic {i}.", source_id=f"note-{i}"))
+    real, seen = g.store.match_nodes, []
+
+    async def counted(ns, label, *args, **kwargs):
+        found = await real(ns, label, *args, **kwargs)
+        if label == "Chunk":
+            seen.extend(row["id"] for row in found)
+        return found
+
+    g.store.match_nodes = counted
+    result = run(g.retrieve("Who works at Acme?"))
+    assert "works at Acme" in result.context
+    assert len(seen) == len(set(seen)) >= 40
     run(g.close())
 
 

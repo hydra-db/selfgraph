@@ -28,6 +28,7 @@ import * as ops from "../src/ops.js";
 import { HUB_DEGREE } from "../src/retrieval.js";
 import { boltError, openDriver, parseAuth, queryError } from "../src/stores/bolt.js";
 import { uniqueLabels } from "../src/stores/cypher.js";
+import { MAX_WRITE_BYTES } from "../src/stores/hydradb.js";
 import { kuzuError } from "../src/stores/kuzu.js";
 import {
   ANN_AT_ACME,
@@ -1480,6 +1481,28 @@ function suite(spec: StoreSpec) {
     }
   });
 
+  it("resolves a possessive name to the plain name without an LLM", async () => {
+    const cases: [string, string[]][] = [
+      [
+        "Sam Altman's board removed Sam Altman. OpenAI's staff backed OpenAI. The Verge's reporters called The Verge.",
+        ["thing:sam-altman", "thing:openai", "thing:the-verge"],
+      ],
+      [
+        "Sam Altman\u2019s board met. Altman's. Globex hired Altman.",
+        ["thing:sam-altman", "thing:altman", "thing:globex"],
+      ],
+      ["OpenAI's 2023 plan named OpenAI 2023. It's late.", ["thing:openai-2023"]],
+      ["Sam Altman's Board met James' team.", ["thing:sam-altman-s-board", "thing:james"]],
+    ];
+    for (const [text, expected] of cases) {
+      const res = await graph.insert.text(text, { source_id: "possessive" });
+      expect(
+        res.entities.map((e) => e.id),
+        text,
+      ).toEqual(expected);
+    }
+  });
+
   it("warns when the regex pass skipped text in a script without capitals", async () => {
     for (const [text, names] of [
       ["马云创立了阿里巴巴。", []],
@@ -1749,6 +1772,41 @@ function suite(spec: StoreSpec) {
         const found = await g.retrieve("where does Wei Lee 123 live", { strategy, budget_tokens: budget });
         expect(found.seeds.map((s) => s.id)).toEqual(["person:wei-lee-123", "city:city-123"]);
         expect(found.context.split("\n")[0]).toBe("GRAPH [unsourced] | Wei Lee 123 -[LIVES_IN]-> Oslo");
+      }
+    }
+  });
+
+  it("keeps the relation the question names on a hub", async () => {
+    const g = fresh();
+    const atlas = { id: "project:atlas", type: "Project", name: "Atlas" };
+    await g.insert.facts({
+      entities: [
+        atlas,
+        { id: "tool:npm", type: "Tool", name: "npm" },
+        { id: "person:carol", type: "Person", name: "Carol" },
+      ],
+      relations: [
+        { from_entity: "project:atlas", type: "USES", to_entity: "tool:npm" },
+        { from_entity: "person:carol", type: "ON_CALL_FOR", to_entity: "project:atlas" },
+      ],
+    });
+    const features = Array.from({ length: 250 }, (_, i) => ({
+      id: `feature:f${i}`,
+      type: "Feature",
+      name: `Feature ${i}`,
+    }));
+    const has = features.map((f) => ({ from_entity: "project:atlas", type: "HAS_FEATURE", to_entity: f.id }));
+    await g.insert.facts({ entities: [atlas, ...features], relations: has });
+    const asked = [
+      ["Which package manager does Atlas use?", "Atlas -[USES]-> npm"],
+      ["Who is on call for Atlas?", "Carol -[ON_CALL_FOR]-> Atlas"],
+    ];
+    for (const strategy of ["bfs", "dfs"] as const) {
+      for (const [question, answer] of asked) {
+        for (const limits of [{}, { max_nodes: 1000 }]) {
+          const found = await g.retrieve(question, { strategy, ...limits });
+          expect(found.context.split("\n")[0]).toContain(answer);
+        }
       }
     }
   });
@@ -2252,7 +2310,7 @@ function suite(spec: StoreSpec) {
     "rejects an update over HydraDB's message limit before retiring the current version",
     async () => {
       const g = fresh();
-      const blob = "x".repeat(1_100_000);
+      const blob = "x".repeat(MAX_WRITE_BYTES + 1);
       await g.entities.create("Ann", "Person");
       await g.entities.create("Beta", "Company");
       const rel = await g.relations.create("person:ann", "WORKS_AT", "company:beta");
@@ -2271,7 +2329,7 @@ function suite(spec: StoreSpec) {
       await g.entities.create("Ann", "Person");
       await g.entities.create("Beta", "Company");
       const rel = await g.relations.create("person:ann", `LINKS_${"X".repeat(20_000)}`, "company:beta");
-      const blob = "x".repeat(1_010_000);
+      const blob = "x".repeat(MAX_WRITE_BYTES - 10_000);
       await expect(g.relations.update(rel.id, { set_properties: { blob } })).rejects.toThrow(/Bolt message/);
       expect(await g.relations.get(rel.id)).toMatchObject({ revision: 1, properties: {} });
     },
@@ -2279,12 +2337,13 @@ function suite(spec: StoreSpec) {
 
   it.runIf(spec.name === "hydradb")("writes every entity of an insert larger than one HydraDB message", async () => {
     const g = fresh();
-    const blob = "x".repeat(700_000);
+    const size = Math.floor(MAX_WRITE_BYTES / 2) + 100_000;
+    const blob = "x".repeat(size);
     await g.insert.facts({ entities: [0, 1].map((i) => ({ type: "Doc", name: `Doc ${i}`, properties: { blob } })) });
     const docs = (await g.entities.list()).items.map((e) => [e.name, String(e.properties.blob).length]);
     expect(docs).toEqual([
-      ["Doc 0", 700_000],
-      ["Doc 1", 700_000],
+      ["Doc 0", size],
+      ["Doc 1", size],
     ]);
   });
 

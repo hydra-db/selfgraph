@@ -8,6 +8,7 @@ import { sleep } from "../internal/time.js";
 import { L_EDGE_KEY, LABELS } from "../labels.js";
 import { type CypherResult, type JsonValue, SecretStr } from "../models.js";
 import type { GraphPrimitives, GraphStore, Props } from "../protocols.js";
+import { requireArgStr } from "../validate.js";
 import {
   type BoltDriverConfig,
   type BoltStoreOptions,
@@ -20,11 +21,16 @@ import {
   syntaxDetail,
   toBoltParams,
 } from "./bolt.js";
-import { CypherPrimitives, checkReadTimeout, READ_TIMEOUT, within } from "./cypherPrimitives.js";
+import { CypherPrimitives, checkReadTimeout, LOOKUP_INDEXES, READ_TIMEOUT, within } from "./cypherPrimitives.js";
 
 const INIT_ATTEMPTS = 5;
 const INIT_BASE_DELAY_MS = 50;
 const SHOW_CONSTRAINTS = ["SHOW CONSTRAINTS", "SHOW CONSTRAINT INFO"];
+const NEO4J_INDEXES = [
+  "CREATE RANGE INDEX selfgraph_evidence_ns_target_id IF NOT EXISTS FOR (n:Evidence) ON (n.ns, n.target_id)",
+  "CREATE RANGE INDEX selfgraph_entitykey_ns_key IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.key)",
+  "CREATE RANGE INDEX selfgraph_entitykey_ns_eid IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.eid)",
+];
 
 const SYNTAX_MARKERS = ["syntaxerror", "parsing error"];
 const HYDRADB_HINT = "; if this is a HydraDB server use store 'hydradb'";
@@ -203,6 +209,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
    */
   constructor(uri: string, options: CypherStoreOptions = {}) {
     super();
+    requireArgStr(new.target.name, "uri", uri);
     const { auth, database, read_only = false, read_timeout = READ_TIMEOUT, ...config } = options;
     this.readTimeout = checkReadTimeout(read_timeout);
     const withQuietNotifications: BoltDriverConfig = {
@@ -346,10 +353,11 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
       }
     }
     if (this.memgraph) await this.initializeIndexes();
-    else await this.initializeEvidenceIndex();
+    else for (const query of NEO4J_INDEXES) await this.initializeIndex(query);
     for (let attempt = 0; ; attempt++) {
       try {
         await this.backfillEdgeKeys();
+        await this.backfillEntityKeys();
         return;
       } catch (exc) {
         if (!(exc instanceof TransientError) || attempt === INIT_ATTEMPTS - 1) throw exc;
@@ -359,16 +367,14 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
   }
 
   /**
-   * Create the Neo4j evidence lookup index, retrying transient conflicts.
+   * Create one Neo4j lookup index, retrying transient conflicts.
+   * @param query (string): the index statement.
    * @return (Promise<void>): resolves once the index exists, also when another client created it first.
    */
-  private async initializeEvidenceIndex(): Promise<void> {
+  private async initializeIndex(query: string): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       try {
-        await this._run(
-          "CREATE RANGE INDEX selfgraph_evidence_ns_target_id IF NOT EXISTS " +
-            "FOR (n:Evidence) ON (n.ns, n.target_id)",
-        );
+        await this._run(query);
         return;
       } catch (exc) {
         if (lostSchemaRace(exc)) return;
@@ -379,7 +385,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
   }
 
   /**
-   * Create missing Memgraph node id indexes, retrying exclusive-access conflicts.
+   * Create missing Memgraph node id, evidence target and entity key indexes, retrying exclusive-access conflicts.
    * @return (Promise<void>): resolves after every fixed label has a lookup index.
    */
   private async initializeIndexes(): Promise<void> {
@@ -410,7 +416,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
         for (const label of LABELS) {
           if (!labeled.has(label)) await this._run(`CREATE INDEX ON :${label}`);
         }
-        const indexes = [...LABELS.map((label) => [label, "id"]), ["Evidence", "target_id"]];
+        const indexes = [...LABELS.map((label) => [label, "id"]), ...LOOKUP_INDEXES];
         for (const [label, prop] of indexes) {
           if (!indexed.has(`${label}:${prop}`)) await this._run(`CREATE INDEX ON :${label}(${prop})`);
         }

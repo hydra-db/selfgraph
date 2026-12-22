@@ -238,10 +238,9 @@ async def _stored(store, ns):
     @param ns (str): namespace.
     @return (dict[str, int]): the nonzero counts by label or label pair.
     """
-    counts = {label: (await store.count_nodes_by_ns(label)).get(ns, 0) for label in LABELS}
-    for a in LABELS:
-        for b in LABELS:
-            counts[f"{a}->{b}"] = (await store.count_edges_by_ns(a, b)).get(ns, 0)
+    counts = {label: await store.count_nodes_in_ns(ns, label) for label in LABELS}
+    for (a, b, _current), n in (await store.count_edge_versions_in_ns(ns)).items():
+        counts[f"{a}->{b}"] = counts.get(f"{a}->{b}", 0) + n
     return {key: n for key, n in counts.items() if n}
 
 
@@ -271,6 +270,7 @@ def test_drop_namespace_deletes_a_populated_graph_and_leaves_other_namespaces(ca
     run(g.insert.facts({"entities": ENTITIES}))
     held = run(_stored(g.store, g.namespace))
     assert held.pop("WriteGeneration") >= 1
+    held.pop("EntityKey", None)
     assert held == {L_ENTITY: 2, L_SCHEMA: 1}
     with pytest.raises(ValidationError, match="^drop-namespace needs --yes to drop the namespace") as err:
         cli(g, ["drop-namespace"], capsys)
@@ -286,7 +286,9 @@ def test_drop_namespace_dry_run_counts_each_kind_and_writes_nothing(capsys, monk
     held = run(_stored(g.store, g.namespace))
     counts = {
         "namespace": g.namespace,
-        "nodes": sum(n for key, n in held.items() if "->" not in key and key not in ("WriteGeneration", "EdgeKey")),
+        "nodes": sum(
+            n for key, n in held.items() if "->" not in key and key not in ("WriteGeneration", "EdgeKey", "EntityKey")
+        ),
         "entities": held[L_ENTITY],
         "relations": 1,
         "relation_history": held[f"{L_ENTITY}->{L_ENTITY}"] - 1,

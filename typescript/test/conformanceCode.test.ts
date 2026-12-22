@@ -67,6 +67,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       "IMPLEMENTS scope": 3,
       "IMPORTS path": 15,
       "REEXPORTS path": 3,
+      "REFERENCES scope": 1,
     });
   });
 

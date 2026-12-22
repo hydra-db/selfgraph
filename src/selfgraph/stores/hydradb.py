@@ -45,6 +45,7 @@ _MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 _MAX_WRITE_BYTES = _MAX_MESSAGE_BYTES - 64 * 1024
 _WRITE_BATCH = 1000
 _DELETE_BATCH = 1024
+_COUNT_PAGE = 4096
 _DROP_LABEL_BATCH = 4
 _TRANSIENT_MARKERS = ("snapshot", "epoch", "transient", "serializ", "conflict", "lock")
 _PROTOCOL_MARKERS = ("protocol version", "unsupported protocol")
@@ -703,6 +704,15 @@ class HydraDBStore(AutoCommitStore):
         """
         await self._exec(_INIT_WRITE, {"rows": [{"id": _INIT_ID}]})
 
+    async def _wait_for_start(self, exc: StoreError, since: float) -> None:
+        """Wait before retrying a lease failure while the server starts, or raise the failure when it is not that.
+
+        @param exc (StoreError): the lease failure.
+        @param since (float): the event loop time of this write's first lease failure.
+        @return (None): nothing; this store raises exc.
+        """
+        raise exc
+
     async def _pass_lease(self, token: str, holder: str) -> bool:
         """Renew or free the lease this write holds, unless another writer has taken it over.
 
@@ -740,15 +750,20 @@ class HydraDBStore(AutoCommitStore):
         @return (AsyncIterator[None]): held, and renewed, until the write finishes.
         """
         token, loop = secrets.token_hex(16), asyncio.get_running_loop()
-        deadline = loop.time() + _WRITE_WAIT
+        deadline, since = loop.time() + _WRITE_WAIT, None
         self._lease_lost = False
         while True:
             started = loop.time()
-            lease = await self._lease()
-            if self._lease_free(lease, loop.time()) and await self._set_lease(
-                (lease["fence"] if lease else 0) + 1, token
-            ):
-                break
+            try:
+                lease = await self._lease()
+                if self._lease_free(lease, loop.time()) and await self._set_lease(
+                    (lease["fence"] if lease else 0) + 1, token
+                ):
+                    break
+            except StoreError as exc:
+                since = loop.time() if since is None else since
+                await self._wait_for_start(exc, since)
+                continue
             if loop.time() >= deadline:
                 raise TransientError(
                     f"HydraDB database {self._database} is locked by another writer", code="write_conflict"
@@ -1204,24 +1219,29 @@ class HydraDBStore(AutoCommitStore):
         return {r["ns"]: r["c"] for r in res.rows if r["ns"] is not None}
 
     async def count_edges_by_ns(self, from_label: str, to_label: str, *, current_only: bool = False) -> dict[str, int]:
-        """Count the edges between two node labels in each namespace with one grouped count.
+        """Count the edges between two node labels in each namespace, walking the edge id index a page at a time.
 
         @param from_label (str): source node label.
         @param to_label (str): destination node label.
         @param current_only (bool): count only current versions.
         @return (dict[str, int]): the count per namespace, for namespaces holding any.
         """
-        where = [_same("r", "fl", "from_label"), _same("r", "tl", "to_label")]
-        params: dict[str, Any] = {"from_label": from_label, "to_label": to_label}
-        if current_only:
-            where.append(_same("r", "is_current", "current"))
-            params["current"] = True
-        res = await self._run(
-            f"MATCH (:{from_label})-[r:{_EDGE}]->(:{to_label}) WHERE {' AND '.join(where)}"
-            " RETURN r.ns AS ns, count(*) AS c",
-            params,
-        )
-        return {r["ns"]: r["c"] for r in res.rows if r["ns"] is not None}
+        counts: dict[str, int] = {}
+        after = -1
+        while True:
+            res = await self._run(
+                f"MATCH ()-[r:{_EDGE}]->() WHERE r.id > $after RETURN r.id AS iid, r.ns AS ns, r.fl AS fl, r.tl AS tl, "
+                "r.is_current AS active ORDER BY r.id LIMIT $limit",
+                {"after": after, "limit": _COUNT_PAGE},
+            )
+            for row in res.rows:
+                if row["ns"] is None or (row["fl"], row["tl"]) != (from_label, to_label):
+                    continue
+                if not current_only or row["active"] is True:
+                    counts[row["ns"]] = counts.get(row["ns"], 0) + 1
+            if len(res.rows) < _COUNT_PAGE:
+                return counts
+            after = res.rows[-1]["iid"]
 
     async def delete_node(self, ns: str, label: str, id: str) -> None:
         await self._run(f"MATCH (n:{label} {{id: $iid}}) DETACH DELETE n", {"iid": _sk(ns, id)})

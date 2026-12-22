@@ -70,13 +70,19 @@ function clean(name: string): string {
 }
 
 /**
- * Return the cleaned name in a capitalised run without its leading sentence openers, or "" when none is left.
+ * Return the cleaned name in a capitalised run without leading sentence openers or a possessive 's that ends it.
  *
  * @param match (RegExpMatchArray): a match of the capitalised-run pattern.
  * @return (string): the name, or "" when the run is only openers, a pronoun, a weekday, or a month.
  */
 function nameOf(match: RegExpMatchArray): string {
   const lead = pySplit(match[1]!).map(clean);
+  const words = pySplit(match[0]);
+  const last = lead.length - 1;
+  if (lead[last]!.endsWith("'s")) {
+    lead[last] = lead[last]!.slice(0, -2);
+    words[last] = lead[last]!;
+  }
   const opener = (word: string) => {
     const tail = Array.from(word).slice(1).join("");
     return OPENERS.has(lower(word)) && tail === lower(tail);
@@ -85,7 +91,7 @@ function nameOf(match: RegExpMatchArray): string {
   while (skip < lead.length && opener(lead[skip]!)) skip++;
   const rest = lead.slice(skip);
   if (rest.length === 0 || (rest.length === 1 && ALONE.has(lower(rest[0]!)))) return "";
-  return clean(pySplit(match[0]).slice(skip).join(" "));
+  return clean(words.slice(skip).join(" "));
 }
 
 /**

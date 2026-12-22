@@ -68,6 +68,28 @@ describe("built CLI against Kuzu", () => {
     for (const name of names) cli([...kuzu, ...ns, "entity", "create", "--name", name, "--type", "T"]);
   };
 
+  it("lists, gets, retires, and erases a source with the source commands", () => {
+    const ns = [...kuzu, "--namespace", "cli_sources"];
+    const out = (...args: string[]) => cli([...ns, ...args]).out as Record<string, unknown>;
+    for (const [source, name] of [
+      ["crm", "Ann"],
+      ["wiki", "Bob"],
+    ]) {
+      const input = JSON.stringify({ entities: [{ type: "Person", name }] });
+      expect(cli([...ns, "insert", "facts", "-", "--source-id", source!], { input }).code).toBe(0);
+    }
+    const listed = () => (out("source", "list").items as Array<{ source_id: string }>).map((s) => s.source_id);
+    expect(listed()).toEqual(["crm", "wiki"]);
+    expect(out("source", "get", "crm").entities).toBe(1);
+    expect(cli([...ns, "source", "get", "nope"]).err).toMatch(/^error\[not_found\]: Source 'nope' does not exist/);
+    expect(cli([...ns, "source", "erase", "crm"]).err).toMatch(/^error\[invalid_argument\]: source erase needs --yes/);
+    const plan = out("source", "erase", "crm", "--dry-run");
+    expect([plan.dry_run, plan.erased, plan.deleted_entities]).toEqual([true, ["person:ann"], 0]);
+    expect(out("source", "retire", "wiki", "--at", "2024-01-01").source_id).toBe("wiki");
+    expect(out("source", "erase", "crm", "--yes").deleted_entities).toBe(1);
+    expect(listed()).toEqual(["wiki"]);
+  });
+
   it("reads one entity as of a time with entity get --as-of", () => {
     const ns = ["--namespace", "cli_point_as_of"];
     seed(ns, "A");
@@ -883,6 +905,14 @@ describe("built CLI against Kuzu", () => {
     expect(versions.map((v) => v.revision)).toEqual([1, 2]);
     const updated = cli([...ns, "relation", "update", id, "--prop", "v=3", "--remove-prop", "w"]);
     expect(updated.out).toMatchObject({ properties: { v: 3 } });
+    const note = '{"source_id": "doc-2", "quote": "A no longer knows B"}';
+    expect(cli([...ns, "relation", "end", id, "--evidence", note]).out).toMatchObject({
+      is_current: false,
+      invalidated_by: null,
+      source_count: 4,
+    });
+    const endEv = cli([...ns, "relation", "evidence", id]).out as EvidencePage;
+    expect(endEv.items.map((e) => e.quote)).toContain("A no longer knows B");
     const retrieved = cli([...ns, "retrieve", "who", "knows", "B", "--k", "5"]).out as { query: string };
     expect(retrieved.query).toBe("who knows B");
     const context = cli([...ns, "retrieve", "A", "--context-only"]);

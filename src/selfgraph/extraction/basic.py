@@ -243,19 +243,22 @@ def _clean(name: str) -> str:
 
 
 def _name(match: re.Match[str]) -> str:
-    """Return the cleaned name in a capitalised run without its leading sentence openers, or "" when none is left.
+    """Return the cleaned name in a capitalised run without leading sentence openers or a possessive 's that ends it.
 
     @param match (re.Match[str]): a match of the capitalised-run pattern.
     @return (str): the name, or "" when the run is only openers, a pronoun, a weekday, or a month.
     """
     lead = [_clean(word) for word in match.group(1).split()]
+    words = match.group(0).split()
+    if lead[-1].endswith("'s"):
+        lead[-1] = words[len(lead) - 1] = lead[-1][:-2]
     skip = 0
     while skip < len(lead) and lower(lead[skip]) in _OPENERS and lead[skip][1:] == lower(lead[skip][1:]):
         skip += 1
     rest = lead[skip:]
     if not rest or (len(rest) == 1 and lower(rest[0]) in _ALONE):
         return ""
-    return _clean(" ".join(match.group(0).split()[skip:]))
+    return _clean(" ".join(words[skip:]))
 
 
 def _regex_extract(text: str):

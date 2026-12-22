@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { available } from "../src/code/parse.js";
 import { DEFAULT_SETTINGS, type ImpactResult, NotFoundError, type SelfGraph, ValidationError } from "../src/index.js";
+import { comparePy } from "../src/internal/py.js";
 import { buildServer, callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
@@ -51,6 +52,17 @@ const CONSTRUCTED = [
     "class:svc.java:repo",
   ],
 ] as const;
+const PASSED = [
+  [
+    "app.py",
+    "import asyncio\nimport functools\n\n\ndef helper(x):\n    return x + 1\n\n\ndef direct():\n    return helper(1)\n\n\ndef by_map(xs):\n    return list(map(helper, xs))\n\n\ndef by_partial():\n    return functools.partial(helper, 1)()\n\n\nasync def by_thread():\n    return await asyncio.to_thread(helper, 1)\n\n\ndef by_key(xs):\n    return sorted(xs, key=helper)\n\n\nalias = helper\n",
+  ],
+  [
+    "util.ts",
+    "export function helper(x: number): number {\n  return x + 1;\n}\n\nexport function direct(): number {\n  return helper(1);\n}\n\nexport function byMap(xs: number[]): number[] {\n  return xs.map(helper);\n}\n\nexport function byThen(p: Promise<number>): Promise<number> {\n  return p.then(helper);\n}\n\nexport function byTimer(): void {\n  setTimeout(helper, 10, 1);\n}\n\nmodule.exports = helper;\n",
+  ],
+] as const;
+const PASSED_GRAMMARS = available("python") && available("typescript");
 const CTOR_BASE = tempDir("sg-impact-ctor-");
 const GRAMMARS = available("python") && available("java");
 
@@ -81,6 +93,33 @@ function suite(spec: StoreSpec): void {
       ]);
       expect((await g.code.impact(ctor, { types: ["CALLS"] })).reached).toEqual([]);
     }
+  });
+
+  it.runIf(PASSED_GRAMMARS)("reaches callers that pass a function as a value", async () => {
+    const dir = mkdtempSync(join(CTOR_BASE, "passed"));
+    for (const [path, text] of PASSED) writeFileSync(join(dir, path), text);
+    const g = open();
+    await g.code.index(dir, { languages: ["python", "typescript"] });
+    const walked = async (id: string) =>
+      (await g.code.impact(id)).reached.map((r) => [r.entity.id, r.via.type]).sort((a, b) => comparePy(a[0]!, b[0]!));
+    expect(await walked("function:app.py:helper")).toEqual([
+      ["file:app.py", "REFERENCES"],
+      ["function:app.py:by_key", "REFERENCES"],
+      ["function:app.py:by_map", "REFERENCES"],
+      ["function:app.py:by_partial", "REFERENCES"],
+      ["function:app.py:by_thread", "REFERENCES"],
+      ["function:app.py:direct", "CALLS"],
+    ]);
+    expect(await walked("function:util.ts:helper")).toEqual([
+      ["file:util.ts", "REFERENCES"],
+      ["function:util.ts:bymap", "REFERENCES"],
+      ["function:util.ts:bythen", "REFERENCES"],
+      ["function:util.ts:bytimer", "REFERENCES"],
+      ["function:util.ts:direct", "CALLS"],
+    ]);
+    expect(ids(await g.code.impact("function:util.ts:helper", { types: ["CALLS"] }))).toEqual([
+      "function:util.ts:direct",
+    ]);
   });
 
   it("follows calls past four hops both ways", async () => {

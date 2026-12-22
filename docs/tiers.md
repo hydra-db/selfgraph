@@ -1,7 +1,7 @@
 # Tiers
 
-Every capability is a ladder of tiers, from light to powerful. One option,
-`level`, sets them all. You can still set any one capability yourself.
+Each capability runs at a tier. Higher tiers cost more. One option, `level`,
+sets them all, and you can set any one yourself.
 
 The default level is `balanced`. Its default tiers are free and deterministic.
 See the [naming glossary](naming.md) for level and tier names.
@@ -22,7 +22,7 @@ print(graph.tiers)
 
 ## Ladders
 
-Tiers run light to powerful.
+Cheapest tier first.
 
 | Capability | Tiers | Set with |
 |------------|-------|----------|
@@ -175,10 +175,3 @@ it in `invalidated_by`.
 
 The MCP server reads the same settings. The CLI and MCP server take no
 `embedder`, so `embeddings` seeding and reranking are SDK-only.
-
-## Not built yet
-
-These rungs are planned and do not exist: ontology-guided extraction,
-community traversal, evolving entity summaries, text-to-Cypher
-and text-to-SQL modules, OWL and RDF interop, and resolving text mentions to
-database records.

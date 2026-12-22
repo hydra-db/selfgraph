@@ -15,6 +15,7 @@ from ._serde import (
     L_CHUNK,
     L_EDGE_KEY,
     L_ENTITY,
+    L_ENTITY_KEY,
     L_EVIDENCE,
     L_PROFILE,
     L_SCHEMA,
@@ -40,7 +41,7 @@ from .protocols import GraphPrimitives
 
 SNAPSHOT_VERSION = 1
 _DERIVED_LABELS = (L_WRITE_GENERATION, L_SOURCE_COUNT)
-_SNAPSHOT_LABELS = tuple(label for label in LABELS if label not in (L_EDGE_KEY, *_DERIVED_LABELS))
+_SNAPSHOT_LABELS = tuple(label for label in LABELS if label not in (L_EDGE_KEY, L_ENTITY_KEY, *_DERIVED_LABELS))
 _NODE_DECODERS = {
     L_ENTITY: decode_entity,
     L_EVIDENCE: decode_evidence,

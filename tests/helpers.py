@@ -190,6 +190,27 @@ def fresh_graph(prefix: str = "test", **kwargs) -> SelfGraph:
     return new_graph(namespace=unique_ns(prefix), **kwargs)
 
 
+def rows_cypher(graph: SelfGraph, count: int, column: str = "i") -> tuple[str, dict[str, Any]]:
+    """Return a read Cypher statement and its params that give exactly `count` rows on the test store.
+
+    HydraDB runs only MATCH ... RETURN, with no UNWIND over a literal list and no bare RETURN, so there the rows
+    come from `count` entities seeded in a namespace of their own on the graph's store; elsewhere UNWIND makes them.
+
+    @param graph (SelfGraph): a graph whose store the statement runs on.
+    @param count (int): the number of rows.
+    @param column (str): the name of the one column each row has.
+    @return (tuple[str, dict[str, Any]]): the statement and its params.
+    """
+    if not HYDRADB:
+        return f"UNWIND range(1, {count}) AS {column} RETURN {column}", {}
+    rows = SelfGraph(store=graph.store, namespace=unique_ns("rows"))
+    try:
+        run(rows.insert.facts({"entities": [{"name": f"Row {i}", "type": "Row"} for i in range(1, count + 1)]}))
+    finally:
+        run(rows.close())
+    return f"MATCH (n:Entity) WHERE n.ns = $ns RETURN n.name AS {column}", {"ns": rows.namespace}
+
+
 def employment_graph(prefix: str = "test", **kwargs) -> SelfGraph:
     g = fresh_graph(prefix, schema=WORKS_AT_SPEC, **kwargs)
     run(g.insert.facts({"entities": ANN_ACME_GLOBEX}))

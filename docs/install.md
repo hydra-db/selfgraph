@@ -68,7 +68,6 @@ that process. See [Run HydraDB locally](quickstart.md#run-hydradb-locally).
 For TypeScript, run `npm install @hydradb/selfgraph`. See
 [TypeScript](typescript.md#install) for its optional packages.
 
-
 ## Enable extraction after setup
 
 `selfgraph install` merges new settings into the existing server environment.
@@ -89,7 +88,9 @@ The project config stores the variable name, never its value. Without `--api-key
 entry names no key variable and the provider's own one, such as `OPENAI_API_KEY`, is used.
 Pass agent names after the model to select entries, or `--global` to update existing user
 entries. `--dry-run` also skips package installation. Package installation uses the active interpreter or the
-server's package environment. Rerunning install preserves the capability launch arguments.
+server's package environment. Rerunning install keeps the tool profile of a `--global` entry; a
+project entry keeps only `enabled` and its safe `SELFGRAPH_*` settings, with a warning for each item dropped
+([MCP](mcp.md#quick-setup)).
 
 For a manual install, `--llm-api-key-env MY_KEY` writes
 `SELFGRAPH_LLM_API_KEY_ENV=MY_KEY` to the entry. At startup, the runtime reads the named

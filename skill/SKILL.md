@@ -70,7 +70,7 @@ await graph.insert.text(text, source_id="note", facts={"entities": [...], "relat
 
 Nothing is extracted. The text is still stored as the source, so passages, citations, and
 `replace_source` keep working. Evidence that names no `source_id` cites the call's, so
-`{"quote": "..."}` is enough. CLI `selfgraph insert text TEXT --facts FILE`. The facts shape is in `references/writing.md`.
+`{"quote": "..."}` is enough. Copy each quote word for word from the text: a quote the text does not hold is dropped with a `quote_not_in_source` warning. CLI `selfgraph insert text TEXT --facts FILE`. The facts shape is in `references/writing.md`.
 
 ## Load details when needed
 

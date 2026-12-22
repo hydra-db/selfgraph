@@ -900,6 +900,14 @@ describe("unknown keys and options", () => {
 
   it("rejects them on every input and options bag with the location and a close suggestion", async () => {
     const g = open();
+    const facts = (relation: object) =>
+      g.insert.facts({
+        entities: [
+          { type: "T", name: "a" },
+          { type: "T", name: "b" },
+        ],
+        relations: [relation],
+      } as never);
     const cases: Array<[() => unknown, string]> = [
       [() => asSchema({ edges: [] } as never), "unknown key 'edges' in schema; did you mean 'relations'?"],
       [
@@ -934,6 +942,10 @@ describe("unknown keys and options", () => {
         () => g.insert.facts({}, { sourse_id: "s" } as never),
         "unknown option 'sourse_id' for insert.facts; did you mean 'source_id'?",
       ],
+      [
+        () => g.insert.text("x", { source: "notes" } as never),
+        "unknown option 'source' for insert.text; did you mean 'source_id'?",
+      ],
       [() => g.entities.create("A", "T", { evidence: [] } as never), "unknown option 'evidence' for entities.create"],
       [() => g.entities.list({ limt: 5 } as never), "unknown option 'limt' for entities.list; did you mean 'limit'?"],
       [
@@ -944,6 +956,18 @@ describe("unknown keys and options", () => {
       [
         () => g.insert.text("Jane met Bob.", { instructions: { relatoins: "x" } as never }),
         "unknown key 'relatoins' in instructions; did you mean 'relations'?",
+      ],
+      [
+        () => facts({ subject: "t:a", type: "R", to_entity: "t:b" }),
+        "unknown key 'subject' in facts.relations[0]; did you mean 'from_entity'?",
+      ],
+      [
+        () => facts({ from_entity: "t:a", predicate: "R", to_entity: "t:b" }),
+        "unknown key 'predicate' in facts.relations[0]; did you mean 'type'?",
+      ],
+      [
+        () => facts({ from_entity: "t:a", type: "R", object: "t:b" }),
+        "unknown key 'object' in facts.relations[0]; did you mean 'to_entity'?",
       ],
       [() => g.maintenance.prune({ min_relevance: -1 }), "min_relevance must be between 0 and 1, got -1"],
     ];

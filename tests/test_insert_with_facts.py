@@ -1,9 +1,10 @@
 import json
 
 import pytest
-from helpers import fresh_graph, json_file, kuzu_main, mcp_session, run
+from helpers import extracting_llm, fresh_graph, json_file, kuzu_main, mcp_session, run
 
-from selfgraph import ValidationError
+from selfgraph import Extraction, ValidationError
+from selfgraph import ids as _ids
 
 TEXT = "Ann Lee leads the Payments team at Acme. In March, Bob Diaz joined Payments."
 QUOTE = "Ann Lee leads the Payments team"
@@ -29,6 +30,57 @@ def test_text_with_facts_stores_the_source_without_extracting():
     retrieved = run(g.retrieve("who leads payments", numbered=True))
     assert retrieved.context.splitlines()[0] == f"SOURCE #1 | {TEXT}"
     assert [record.kind for record in retrieved.evidence][0] == "passage"
+
+
+def test_extract_writes_nothing_and_its_facts_store_as_insert_text_would():
+    llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
+    g = fresh_graph("extract-only", llm=llm)
+    facts = run(g.insert.extract(TEXT, source_id="doc1"))
+    assert [(e.type, e.name) for e in facts.entities] == [("Person", "Ann Lee"), ("Team", "Payments")]
+    assert run(g.entities.list()).items == [] and run(g.sources.list()).items == []
+    calls = len(llm.calls)
+    stored = run(g.insert.text(TEXT, source_id="doc1", facts=json.loads(facts.model_dump_json())))
+    assert len(llm.calls) == calls
+    direct = fresh_graph("extract-direct", llm=llm)
+    extracted = run(direct.insert.text(TEXT, source_id="doc1"))
+    assert [r.id for r in stored.relations] == [r.id for r in extracted.relations]
+    assert evidence_of(g, stored.relations[0].id) == evidence_of(direct, extracted.relations[0].id)
+
+
+def test_extract_chunks_at_the_sizes_insert_text_stores():
+    llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
+    text = " ".join([TEXT] * 12)
+    g = fresh_graph("extract-sizes", llm=llm)
+    facts = run(g.insert.extract(text, source_id="doc1", chunk_size=32, chunk_overlap=8))
+    stored = run(g.insert.text(text, source_id="doc1", facts=facts, chunk_size=32, chunk_overlap=8))
+    direct = fresh_graph("extract-sizes-direct", llm=llm)
+    extracted = run(direct.insert.text(text, source_id="doc1", chunk_size=32, chunk_overlap=8))
+
+    def cited(graph, result):
+        return sorted(
+            (ev.source_version, ev.chunk_id) for ev in run(graph.relations.evidence(result.relations[0].id)).items
+        )
+
+    assert cited(g, stored) == cited(direct, extracted)
+    assert {chunk.rsplit(":chunk:", 1)[0] for _, chunk in cited(g, stored)} == {stored.source_version}
+
+
+def test_extracted_facts_stored_with_their_text_leave_a_sync_of_it_unchanged():
+    llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
+    text = " ".join([TEXT] * 12)
+    g = fresh_graph("extract-sync", llm=llm)
+    for sid, extra in (("doc1", {}), ("doc2", {"instructions": {"relations": "Only payments teams."}})):
+        facts = run(g.insert.extract(text, source_id=sid, chunk_size=32, **extra))
+        stored = run(g.insert.text(text, source_id=sid, facts=json.loads(facts.model_dump_json()), chunk_size=32))
+        assert stored.tiers.get("extraction") == ("llm" if sid == "doc1" else None)
+    calls = len(llm.calls)
+    again = run(g.insert.text(text, source_id="doc1", chunk_size=32))
+    assert [w.code for w in again.warnings] == ["source_unchanged"]
+    synced = run(g.insert.sync({"doc1": text}, chunk_size=32))
+    assert [(s.source_id, s.status) for s in synced.sources] == [("doc1", "unchanged")]
+    assert len(llm.calls) == calls
+    synced = run(g.insert.sync({"doc2": text}, chunk_size=32))
+    assert [(s.source_id, s.status) for s in synced.sources] == [("doc2", "updated")]
 
 
 def test_facts_evidence_takes_the_call_source_id_unless_it_names_one():
@@ -92,6 +144,37 @@ def test_replace_source_back_to_an_older_text_retires_what_the_facts_no_longer_s
     ]
     assert run(g.relations.get(y)) is None
     assert {rid: run(g.relations.get(rid)).source_count for rid in (x, w)} == {x: 1, w: 1}
+
+
+def works_at(*names):
+    people = [{"type": "Person", "name": n} for n in names]
+    relations = [{"from_entity": f"person:{n.lower()}", "type": "WORKS_AT", "to_entity": "company:acme"} for n in names]
+    return {"entities": [{"type": "Company", "name": "Acme"}, *people], "relations": relations}
+
+
+def test_a_version_written_over_several_calls_keeps_every_part_with_restate_off():
+    g = fresh_graph("replace-parts")
+    first = run(g.insert.text("v1", source_id="doc", facts=works_at("Ann", "Bob", "Cy", "Dee", "Eve", "Fay")))
+    fay = next(r.id for r in first.relations if r.from_entity == "person:fay")
+    run(g.insert.text("v2", source_id="doc", facts=works_at("Ann", "Bob")))
+    run(g.insert.text("v2", source_id="doc", facts=works_at("Cy", "Dee")))
+    last = run(g.insert.text("v2", source_id="doc", replace_source=True, restate=False, facts=works_at("Eve")))
+    assert last.source_diff.retired == [fay]
+    current = sorted(r.from_entity for r in run(g.relations.list()).items)
+    assert current == ["person:ann", "person:bob", "person:cy", "person:dee", "person:eve"]
+    assert {len(run(g.relations.versions(r.id))) for r in first.relations} == {1}
+
+
+@pytest.mark.parametrize("extra", [{"facts": FACTS}, {"replace_source": True}])
+def test_restate_off_needs_replace_source_and_facts(extra):
+    g = fresh_graph("restate-guard")
+    with pytest.raises(ValidationError) as caught:
+        run(g.insert.text(TEXT, source_id="doc1", restate=False, **extra))
+    assert (caught.value.code, caught.value.field) == ("invalid_argument", "restate")
+    assert str(caught.value) == (
+        "restate needs replace_source and facts: it finishes a version written over several insert.text calls"
+    )
+    assert run(g.entities.list()).items == []
 
 
 MEMORY = {
@@ -266,6 +349,12 @@ def test_cli_and_mcp_take_facts_with_the_text(tmp_path, capsys):
         result = run(server.insert_text(TEXT, source_id="doc1", facts=FACTS))
         [relation_id] = result["relations"]
         assert run(server.get_relation(relation_id))["type"] == "LEADS"
+        with pytest.raises(ValidationError) as caught:
+            run(server.insert_text(TEXT, source_id="doc1", facts=FACTS, restate=False))
+        assert (caught.value.field, str(caught.value)) == (
+            "restate",
+            "restate needs replace_source and facts: it finishes a version written over several insert.text calls",
+        )
 
 
 def test_a_source_that_drops_a_hand_written_preference_or_decision_leaves_it_current():
@@ -341,3 +430,108 @@ def test_a_relation_created_by_hand_refuses_a_nul_quote_but_keeps_a_control_char
     ok = [{"source_id": "s", "quote": "a\x07b"}]
     kept = run(g.relations.create("person:ann-lee", "LEADS", "team:payments", evidence=ok))
     assert [ev.quote for ev in run(g.relations.evidence(kept.id)).items] == ["a\x07b"]
+
+
+INVENTED = "The heap dump proves a cache leak in module X with 99% certainty."
+
+
+def with_evidence(*evidence):
+    return {**FACTS, "relations": [{**FACTS["relations"][0], "evidence": list(evidence)}]}
+
+
+def located(graph, relation_id):
+    rows = run(graph.relations.evidence(relation_id)).items
+    return sorted(
+        ((ev.source_id, ev.quote, ev.chunk_id, ev.start_offset, ev.end_offset) for ev in rows),
+        key=lambda row: (row[0], row[3] if row[3] is not None else -1),
+    )
+
+
+def test_a_quote_the_text_does_not_hold_is_dropped_with_a_warning_and_the_relation_kept():
+    g = fresh_graph("quote-missing")
+    made_up = {"quote": INVENTED, "start_offset": 5000, "end_offset": 5063}
+    facts = with_evidence(made_up, {**made_up, "source_id": "other"})
+    message = f"quote {INVENTED!r} is not in the text of source 'doc1'; the relation was stored without it"
+    for _ in range(2):
+        result = run(g.insert.text(TEXT, source_id="doc1", facts=facts))
+        assert [(w.code, w.source_id, w.message) for w in result.warnings] == [("quote_not_in_source", "doc1", message)]
+        [relation] = result.relations
+        assert located(g, relation.id) == [
+            ("doc1", None, None, None, None),
+            ("other", INVENTED, None, 5000, 5063),
+        ]
+    given = run(g.insert.facts(with_evidence({"quote": INVENTED}), source_id="doc2"))
+    assert given.warnings == []
+    assert ("doc2", INVENTED, None, None, None) in located(g, given.relations[0].id)
+
+
+@pytest.mark.parametrize(
+    ("text", "quote", "start", "found", "at"),
+    [
+        (TEXT, "ann lee  LEADS\nthe payments TEAM", None, QUOTE, 0),
+        (TEXT, QUOTE, 40, QUOTE, 0),
+        ("Bob Diaz joined Payments. Later, Bob Diaz joined Payments.", "Bob Diaz joined Payments", 30, None, 33),
+        ("Bob Diaz joined Payments. Later, Bob Diaz joined Payments.", "Bob Diaz joined Payments", None, None, 0),
+        ("\U0001f680 Ann Lee leads the Payments team.", QUOTE, None, QUOTE, 2),
+        ("Ann Lee lives on Hauptstraße in Berlin.", "HAUPTSTRASSE", None, "Hauptstraße", 17),
+    ],
+)
+def test_a_quote_the_text_holds_is_stored_in_its_wording_at_its_offsets(text, quote, start, found, at):
+    g = fresh_graph("quote-found")
+    result = run(g.insert.text(text, source_id="doc1", facts=with_evidence({"quote": quote, "start_offset": start})))
+    assert result.warnings == []
+    [(_, stored, chunk, begin, end)] = located(g, result.relations[0].id)
+    assert stored == text[begin:end] == (found or quote)
+    assert (begin, chunk) == (at, _ids.chunk_id(result.source_version, 0))
+
+
+@pytest.mark.parametrize(("end", "at"), [(58, 33), (20, 0)])
+def test_a_repeated_quote_given_only_an_end_offset_takes_the_occurrence_ending_nearest_it(end, at):
+    text = "Bob Diaz joined Payments. Later, Bob Diaz joined Payments."
+    g = fresh_graph("quote-end")
+    facts = with_evidence({"quote": "bob diaz joined payments", "end_offset": end})
+    result = run(g.insert.text(text, source_id="doc1", facts=facts))
+    assert result.warnings == []
+    [(_, stored, _, begin, stop)] = located(g, result.relations[0].id)
+    assert (stored, begin, stop) == ("Bob Diaz joined Payments", at, at + 24)
+
+
+def test_a_quote_takes_the_chunk_that_holds_it_and_none_when_it_spans_two():
+    text = "# Team\nAnn Lee leads Payments.\n\n# Hires\nBob Diaz joined Payments.\n"
+    later, across = "Bob Diaz joined Payments", "Ann Lee leads Payments.\n\n# Hires"
+    g = fresh_graph("quote-chunks")
+    facts = with_evidence({"quote": later}, {"quote": across})
+    result = run(g.insert.text(text, source_id="doc1", facts=facts, chunking="markdown"))
+    assert located(g, result.relations[0].id) == [
+        ("doc1", across, None, 7, 39),
+        ("doc1", later, _ids.chunk_id(result.source_version, 1), 40, 64),
+    ]
+
+
+@pytest.mark.parametrize("extracted", [False, True])
+def test_a_quote_takes_a_chunk_of_the_version_stored_at_a_custom_chunk_size(extracted):
+    class Quoting:
+        async def extract(self, document):
+            return Extraction.model_validate(with_evidence({"source_id": "doc1", "quote": "Bob Diaz joined Payments"}))
+
+    text = "The team met again. " * 40 + "Bob Diaz joined Payments."
+    g = fresh_graph(f"quote-sizes-{extracted}", **({"extractor": Quoting()} if extracted else {}))
+    facts = None if extracted else with_evidence({"quote": "Bob Diaz joined Payments"})
+    result = run(g.insert.text(text, source_id="doc1", facts=facts, chunk_size=32))
+    sv = result.source_version
+    rows = run(g.store.child_nodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"))
+    holding = [row["id"] for row in rows if "Bob Diaz joined Payments" in row["text"]]
+    assert located(g, result.relations[0].id)[0][2] == holding[0] != _ids.chunk_id(sv, 0)
+
+
+def test_sync_and_the_mcp_insert_text_tool_report_a_quote_the_text_does_not_hold():
+    class Quoting:
+        async def extract(self, document):
+            return Extraction.model_validate(with_evidence({"source_id": "notes.md", "quote": INVENTED}))
+
+    g = fresh_graph("quote-sync", extractor=Quoting())
+    synced = run(g.insert.sync({"notes.md": TEXT}))
+    assert [(w.code, w.source_id) for w in synced.warnings] == [("quote_not_in_source", "notes.md")]
+    with mcp_session() as server:
+        result = run(server.insert_text(TEXT, source_id="doc1", facts=with_evidence({"quote": INVENTED})))
+        assert [w["code"] for w in result["warnings"]] == ["quote_not_in_source"]

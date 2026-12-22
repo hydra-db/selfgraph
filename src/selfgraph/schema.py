@@ -879,13 +879,13 @@ def _is_iso_time(text: str) -> bool:
 
 
 def _check_properties(
-    kind: str, ref: str, properties: dict[str, object], specs: list[PropertySpec]
+    kind: str, ref: str, properties: Mapping[str, object], specs: list[PropertySpec]
 ) -> list[InsertWarning]:
     """Check an instance's properties against its declared property specs.
 
     @param kind (str): the object kind for messages.
     @param ref (str): the instance identifier for messages.
-    @param properties (dict[str, object]): the instance properties.
+    @param properties (Mapping[str, object]): the instance properties.
     @param specs (list[PropertySpec]): the declared specs.
     @return (list[InsertWarning]): the warnings.
     """
@@ -1001,6 +1001,63 @@ def validate_against_schema(
                             )
                         )
     return warnings
+
+
+def schema_violations(
+    entities: Sequence[Entity], relations: Sequence[Relation], schema: Schema
+) -> dict[str, list[str]]:
+    """Find the stored entities and current relations that break a schema, by the insert warning they would raise.
+
+    @param entities (Sequence[Entity]): every entity; placeholders are left out.
+    @param relations (Sequence[Relation]): every current relation.
+    @param schema (Schema): the schema.
+    @return (dict[str, list[str]]): missing_required_property, property_type_mismatch, endpoint_type_violation, and
+        cardinality_violation, each with the entity or relation ids that break it; for cardinality, the entities over
+        a max_count.
+    """
+    index = _entity_index(schema)
+    declared = _relation_index(schema)
+    found: dict[str, list[str]] = {
+        "missing_required_property": [],
+        "property_type_mismatch": [],
+        "endpoint_type_violation": [],
+        "cardinality_violation": [],
+    }
+    types: dict[str, str] = {}
+    for ent in entities:
+        if ent.placeholder:
+            continue
+        types[ent.id] = canonical_entity_type(ent.type, schema)
+        matched = index.get(types[ent.id])
+        specs = _property_specs(matched, index) if matched is not None else []
+        for code in dict.fromkeys(w.code for w in _check_properties("entity", ent.id, ent.properties, specs)):
+            found[code].append(ent.id)
+    counts: Counter[tuple[str, str, str]] = Counter()
+    limits: dict[tuple[str, str, str], int] = {}
+    for rel in relations:
+        matched_rel = declared.get(normalize_rel_type(canonical_relation_type(rel.type, schema)))
+        if matched_rel is None:
+            continue
+        broken = False
+        for side, endpoint, eid in (
+            ("from", matched_rel.from_, rel.from_entity),
+            ("to", matched_rel.to, rel.to_entity),
+        ):
+            if endpoint.types and eid in types:
+                end = index.get(types[eid])
+                names = {t.name for t in _lineage(end, index)} if end is not None else {types[eid]}
+                broken = broken or not names & {canonical_entity_type(t, schema) for t in endpoint.types}
+            if endpoint.max_count is not None and eid in types:
+                key = (normalize_rel_type(matched_rel.type), side, eid)
+                counts[key] += 1
+                limits[key] = endpoint.max_count
+        if broken:
+            found["endpoint_type_violation"].append(rel.id)
+        warnings = _check_properties("relation", rel.id, rel.properties, matched_rel.properties)
+        for code in dict.fromkeys(w.code for w in warnings):
+            found[code].append(rel.id)
+    found["cardinality_violation"] = sorted({key[2] for key, n in counts.items() if n > limits[key]})
+    return found
 
 
 async def _merged_facts(runner: Any, ns: str, facts: Extraction, schema: Schema) -> Extraction:

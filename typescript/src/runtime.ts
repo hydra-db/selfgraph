@@ -5,6 +5,7 @@ import {
   type Dirent,
   existsSync,
   fstatSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -12,7 +13,7 @@ import {
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SelfGraph } from "./client.js";
 import { ignoreRules, outerRules } from "./code/files.js";
 import { ignored, type Rule } from "./code/ignore.js";
@@ -44,6 +45,7 @@ import { ANY, DIRS, Glob, literal, NAME_STAR, PATH_STAR, type Token } from "./in
 import { log } from "./internal/log.js";
 import { isMissing, packageRequire } from "./internal/optional.js";
 import { comparePy, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pySplit, pyStrip } from "./internal/py.js";
+import { telemetryEnabled, telemetryUrl } from "./internal/telemetry.js";
 import { EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES } from "./labels.js";
 import { checkLlmTasks, type LLMTasks } from "./llm/tasks.js";
 import { scanEntities, scanRelations } from "./maintenance.js";
@@ -132,6 +134,8 @@ export interface GraphSettings {
   start_local: boolean | string | null;
   redact?: boolean | string | readonly string[] | null;
   sqlite_busy_timeout: number | string | null;
+  telemetry: boolean | string | null;
+  telemetry_url: string | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
@@ -166,6 +170,8 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   start_local: null,
   redact: null,
   sqlite_busy_timeout: null,
+  telemetry: null,
+  telemetry_url: null,
 });
 
 type IgnorableSetting = "auth" | "database" | "sqlite_busy_timeout" | "tenant" | "sub_tenant";
@@ -1251,6 +1257,33 @@ function requireStoreFile(path: string, readOnly: boolean): void {
 }
 
 /**
+ * Create the missing folders from ~/.selfgraph down to a default store 0700, and a new default SQLite file 0600.
+ *
+ * @param path (string): the default store path, under ~/.selfgraph.
+ * @param kind (string): hydradb when the path is the store's folder, else the embedded store kind it names a file for.
+ * @return (void): nothing; leaves an existing folder or file as it is, and paths outside ~/.selfgraph alone.
+ */
+export function privateDefault(path: string, kind: string): void {
+  const top = join(homedir(), ".selfgraph");
+  const rel = relative(top, kind === "hydradb" ? path : dirname(path));
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return;
+  const parts = rel ? rel.split(sep) : [];
+  try {
+    for (let depth = 0; depth <= parts.length; depth++) {
+      const step = join(top, ...parts.slice(0, depth));
+      try {
+        mkdirSync(step, 0o700);
+      } catch (exc) {
+        if ((exc as NodeJS.ErrnoException).code !== "EEXIST") throw exc;
+      }
+    }
+    if (kind === "sqlite") closeSync(openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600));
+  } catch {
+    return;
+  }
+}
+
+/**
  * Construct the store the settings name without connecting; unnamed, HydraDB: the server at the URI, else this project's local node.
  *
  * @param settings (GraphSettings): the resolved store configuration.
@@ -1270,6 +1303,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
       );
     }
     requireStoreFile(path, readOnly);
+    if (!settings.uri && !readOnly) privateDefault(path, kind);
     return readOnly && path !== ":memory:" && !openHere(path)
       ? new Embedded(path, { read_only: true })
       : new Embedded(path);
@@ -1277,6 +1311,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
   if (kind === "sqlite") {
     const path = settings.uri || defaultStorePath(kind);
     requireStoreFile(path, readOnly);
+    if (!settings.uri && !readOnly) privateDefault(path, kind);
     return new SQLiteStore(path, { read_only: readOnly, busyTimeout: sqliteBusyTimeout(settings.sqlite_busy_timeout) });
   }
   if (kind === "hydradb" && !settings.uri) return localStore(settings, readOnly);
@@ -1344,6 +1379,7 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
   }
   const folder = defaultStorePath("hydradb");
   requireStoreFile(folder, readOnly);
+  if (!readOnly) privateDefault(folder, "hydradb");
   const local = new LocalHydraDBStore(
     folder,
     settings.database,
@@ -1453,13 +1489,22 @@ export function switchSetting(value: boolean | string | null, field = "read_only
 }
 
 /**
- * Parse start_local, which is on unless set off.
+ * Parse start_local, which is on unless set off, or "volume" to keep a new local store in a Docker volume.
  *
  * @param value (boolean | string | null): the setting, or null for the default.
- * @return (boolean): whether SelfGraph may start this project's local node.
+ * @return (boolean | "volume"): whether SelfGraph may start this project's local node, or "volume".
  */
-export function startLocalSetting(value: boolean | string | null): boolean {
-  return value == null ? true : switchSetting(value, "start_local");
+export function startLocalSetting(value: boolean | string | null): boolean | "volume" {
+  if (value == null) return true;
+  if (typeof value === "string" && pyStrip(value).toLowerCase() === "volume") return "volume";
+  try {
+    return switchSetting(value, "start_local");
+  } catch {
+    throw new ValidationError(
+      `start_local must be true, false, or volume (1, true, yes, on, 0, false, no, off, volume), got ${pyRepr(value)}`,
+      { code: "invalid_setting", field: "start_local" },
+    );
+  }
 }
 
 /**
@@ -1618,6 +1663,15 @@ const unknownStore = (settings: GraphSettings) =>
  * @param settings (GraphSettings): the resolved settings.
  * @return (GraphSettings): the settings with the schema, instructions, and prompts parsed.
  */
+export type Reporting = { telemetry?: boolean | null; telemetry_url?: string | null };
+
+/** The telemetry options of a graph built from these settings. @return (Reporting): telemetry and telemetry_url. */
+export function reporting(settings: GraphSettings): Reporting {
+  const telemetry =
+    settings.telemetry == null || settings.telemetry === "" ? null : switchSetting(settings.telemetry, "telemetry");
+  return { telemetry, telemetry_url: settings.telemetry_url };
+}
+
 export function checkSettings(settings: GraphSettings): GraphSettings {
   requireNamespace(settings.namespace ?? DEFAULT_SETTINGS.namespace);
   if (settings.uri != null && !pyStrip(settings.uri)) {
@@ -1647,6 +1701,8 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   const start_local = startLocalSetting(settings.start_local);
   const tools = toolsSetting(settings.tools);
   const redact = redactSetting(settings.redact ?? null);
+  const telemetry = reporting(settings).telemetry ?? null;
+  telemetryUrl(telemetryEnabled(telemetry), settings.telemetry_url);
   const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
   const llm = buildLlm(settings);
   if (llm === null && !Object.keys(tasks).length) {
@@ -1681,5 +1737,6 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
     tools,
     llm_tasks: tasks,
     redact,
+    telemetry,
   };
 }

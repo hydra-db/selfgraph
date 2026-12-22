@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { type GraphStore, HydraDBStore, SelfGraph, StoreError, TransientError } from "../src/index.js";
 import { comparePy, pyStr } from "../src/internal/py.js";
-import { independentReads, listEntities, preferencesAbout } from "../src/ops.js";
+import { independentReads, listEntities, listNamespaces, preferencesAbout } from "../src/ops.js";
 import type { GraphPrimitives, Props } from "../src/protocols.js";
 import { encodeEntityProps } from "../src/serde.js";
 import { surrogateKey } from "../src/stores/hydradb.js";
@@ -63,7 +63,9 @@ function suite(spec: StoreSpec) {
         passages: 1,
       });
       expect(calls.filter((q) => q.includes("DETACH DELETE"))).toHaveLength(1);
-      expect(calls.length).toBeLessThanOrEqual(5);
+      const scans = calls.filter((q) => q.includes(" AS kind "));
+      expect(scans.length).toBe(Math.ceil((scans.join(" ").split(" AS kind ").length - 1) / 4));
+      expect(calls.length).toBe(scans.length + 1);
       expect(await store.countNodesInNs(ns, "_SgEntityKey")).toBe(0);
       expect(await store.countNodesInNs(ns, "Archive")).toBe(1);
       expect(await store.countNodesInNs(other, "Source")).toBe(1);
@@ -144,59 +146,62 @@ function suite(spec: StoreSpec) {
     }
   });
 
-  it.runIf(spec.name === "hydradb")("counts per namespace reading one row per namespace, not per node", async () => {
-    const store = spec.make() as HydraDBStore;
-    const [first, second] = [uniqueNs("count"), uniqueNs("count_other")];
-    const nodes: Record<string, string[]> = { [first]: ["x:a", "x:b", "x:c"], [second]: ["x:a", "x:b"] };
-    const edges: Record<string, Array<[string, string, string, boolean]>> = {
-      [first]: [
-        ["r1", "x:a", "x:b", true],
-        ["r2", "x:a", "x:c", false],
-      ],
-      [second]: [["r1", "x:a", "x:b", true]],
-    };
-    const raw = store as unknown as { _run: (...args: unknown[]) => Promise<{ rows: unknown[] }> };
-    const runQuery = raw._run;
-    const rowsRead: number[] = [];
-    try {
-      await store.initialize();
-      for (const [ns, names] of Object.entries(nodes)) {
-        for (const node of names) await store.upsertNode(ns, "Source", node, props(ns, node));
-        await store.upsertNode(ns, "Profile", "p:one", props(ns, "p:one"));
-      }
-      for (const [ns, rows] of Object.entries(edges)) {
-        for (const [id, source, target, current] of rows) {
-          const edge = { id, ns, revision: 1, is_current: current };
-          expect(await store.createEdge(ns, "LINK", "Source", source, "Source", target, edge)).toBe(true);
-        }
-      }
-      const linked = { id: "r3", ns: first, revision: 1, is_current: true };
-      expect(await store.createEdge(first, "LINK", "Profile", "p:one", "Source", "x:a", linked)).toBe(true);
-
-      raw._run = async function (...args) {
-        const res = await runQuery.apply(this, args);
-        rowsRead.push(res.rows.length);
-        return res;
+  it.runIf(spec.name === "hydradb")(
+    "counts nodes per namespace reading one row per namespace, and only the asked edges",
+    async () => {
+      const store = spec.make() as HydraDBStore;
+      const [first, second] = [uniqueNs("count"), uniqueNs("count_other")];
+      const nodes: Record<string, string[]> = { [first]: ["x:a", "x:b", "x:c"], [second]: ["x:a", "x:b"] };
+      const edges: Record<string, Array<[string, string, string, boolean]>> = {
+        [first]: [
+          ["r1", "x:a", "x:b", true],
+          ["r2", "x:a", "x:c", false],
+        ],
+        [second]: [["r1", "x:a", "x:b", true]],
       };
-      const sources = await store.countNodesByNs("Source");
-      const every = await store.countEdgesByNs("Source", "Source");
-      raw._run = runQuery;
-      expect([sources.get(first), sources.get(second)]).toEqual([3, 2]);
-      expect([every.get(first), every.get(second)]).toEqual([2, 1]);
-      expect(rowsRead).toEqual([sources.size, every.size]);
-      const current = await store.countEdgesByNs("Source", "Source", { current_only: true });
-      expect([current.get(first), current.get(second)]).toEqual([1, 1]);
-      expect((await store.countNodesByNs("Profile")).get(first)).toBe(1);
-      expect((await store.countEdgesByNs("Profile", "Source")).get(first)).toBe(1);
-    } finally {
-      raw._run = runQuery;
-      for (const [ns, names] of Object.entries(nodes)) {
-        for (const node of names) await store.deleteNode(ns, "Source", node);
-        await store.deleteNode(ns, "Profile", "p:one");
+      const raw = store as unknown as { _run: (...args: unknown[]) => Promise<{ rows: unknown[] }> };
+      const runQuery = raw._run;
+      const rowsRead: number[] = [];
+      try {
+        await store.initialize();
+        for (const [ns, names] of Object.entries(nodes)) {
+          for (const node of names) await store.upsertNode(ns, "Source", node, props(ns, node));
+          await store.upsertNode(ns, "Profile", "p:one", props(ns, "p:one"));
+        }
+        for (const [ns, rows] of Object.entries(edges)) {
+          for (const [id, source, target, current] of rows) {
+            const edge = { id, ns, revision: 1, is_current: current };
+            expect(await store.createEdge(ns, "LINK", "Source", source, "Source", target, edge)).toBe(true);
+          }
+        }
+        const linked = { id: "r3", ns: first, revision: 1, is_current: true };
+        expect(await store.createEdge(first, "LINK", "Profile", "p:one", "Source", "x:a", linked)).toBe(true);
+
+        raw._run = async function (...args) {
+          const res = await runQuery.apply(this, args);
+          rowsRead.push(res.rows.length);
+          return res;
+        };
+        const sources = await store.countNodesByNs("Source");
+        raw._run = runQuery;
+        const every = await store.countEdgesByNs("Source", "Source");
+        expect([sources.get(first), sources.get(second)]).toEqual([3, 2]);
+        expect(rowsRead).toEqual([sources.size]);
+        expect([every.get(first), every.get(second)]).toEqual([2, 1]);
+        const current = await store.countEdgesByNs("Source", "Source", { current_only: true });
+        expect([current.get(first), current.get(second)]).toEqual([1, 1]);
+        expect((await store.countNodesByNs("Profile")).get(first)).toBe(1);
+        expect((await store.countEdgesByNs("Profile", "Source")).get(first)).toBe(1);
+      } finally {
+        raw._run = runQuery;
+        for (const [ns, names] of Object.entries(nodes)) {
+          for (const node of names) await store.deleteNode(ns, "Source", node);
+          await store.deleteNode(ns, "Profile", "p:one");
+        }
+        await store.close();
       }
-      await store.close();
-    }
-  });
+    },
+  );
 
   it.runIf(spec.name === "hydradb")("keeps parallel versions and namespace isolation in point reads", async () => {
     const store = spec.make();
@@ -1053,16 +1058,17 @@ await other.close();`;
 await forEachStore("HydraDB write queue", suite);
 
 describe("namespace edge counts", () => {
-  it("use filter predicates and labelled endpoints, never edge property equality", async () => {
+  it("walk edge ids and never use edge property equality", async () => {
     const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
+    const edges = [
+      { iid: 1, ns: "work", fl: "Entity", tl: "Entity", active: true },
+      { iid: 2, ns: "work", fl: "Entity", tl: "Entity", active: null },
+      { iid: 3, ns: null, fl: "Entity", tl: "Entity", active: true },
+      { iid: 4, ns: "work", fl: "Entity", tl: "Source", active: true },
+    ];
     const results = [
-      {
-        rows: [
-          { ns: "work", c: 5 },
-          { ns: null, c: 9 },
-        ],
-      },
-      { rows: [{ ns: "work", c: 2 }] },
+      { rows: edges },
+      { rows: edges },
       {
         rows: [
           { fl: "Entity", tl: "Entity", active: true, n: 1 },
@@ -1083,9 +1089,8 @@ describe("namespace edge counts", () => {
       const every = await store.countEdgesByNs("Entity", "Entity");
       const current = await store.countEdgesByNs("Entity", "Entity", { current_only: true });
       const versions = await store.countEdgeVersionsInNs("work");
-      expect(every.get("work")).toBe(5);
-      expect(every.size).toBe(1);
-      expect(current.get("work")).toBe(2);
+      expect([...every]).toEqual([["work", 2]]);
+      expect([...current]).toEqual([["work", 1]]);
       expect(versions).toEqual([
         ["Entity", "Entity", true, 1],
         ["Entity", "Entity", false, 4],
@@ -1096,16 +1101,60 @@ describe("namespace edge counts", () => {
     const relPropEquality = /\br\.`?[A-Za-z_][A-Za-z0-9_]*`?\s*=/;
     for (const { query } of calls) expect(query).not.toMatch(relPropEquality);
     const [every, current, versions] = calls.map((call) => call.query);
-    expect(every).toContain("MATCH (:Entity)-[r:RELATES]->(:Entity)");
-    expect(every).toContain("NOT r.`fl` <> $from_label");
-    expect(every).toContain("NOT r.`tl` <> $to_label");
-    expect(every).not.toContain("is_current");
-    expect(calls[0]!.params).toEqual({ from_label: "Entity", to_label: "Entity" });
-    expect(current).toContain("NOT r.`is_current` <> $current");
-    expect(calls[1]!.params?.current).toBe(true);
+    for (const query of [every, current]) {
+      expect(query).toContain("MATCH ()-[r:RELATES]->() WHERE r.id > $after");
+      expect(query).toContain("ORDER BY r.id LIMIT $limit");
+    }
+    expect(calls[0]!.params).toEqual({ after: -1, limit: 4096 });
+    expect(calls[1]!.params).toEqual({ after: -1, limit: 4096 });
     expect(versions).toContain("MATCH (a)-[r:RELATES {ns: $ns}]->()");
     expect(versions).toContain("a.ns = $ns");
     expect(calls[2]!.params).toEqual({ ns: "work" });
+  });
+
+  it("lists namespaces paging the edge count on a server that times out a full edge read", async () => {
+    const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
+    const budget = 4096;
+    const nodes: Record<string, { ns: string; c: number }[]> = {
+      Entity: [
+        { ns: "a", c: 6000 },
+        { ns: "b", c: 3000 },
+      ],
+      Source: [{ ns: "c", c: 1 }],
+      DecisionTrace: [],
+    };
+    const edges = Array.from({ length: 5000 }, (_, i) => ({
+      iid: i * 3 + 2,
+      ns: i < 10 ? "b" : i === 20 ? null : "a",
+      fl: "Entity",
+      tl: i % 50 === 1 ? "Source" : "Entity",
+      active: i % 4 !== 3,
+    }));
+    const driver = store as unknown as {
+      exec: (query: string, params?: Record<string, unknown>) => Promise<{ rows: unknown[] }>;
+    };
+    driver.exec = async (query, params) => {
+      if (!query.includes("-[r:RELATES]->")) return { rows: nodes[/MATCH \(n:(\w+)\)/.exec(query)![1]!]! };
+      let rows = edges;
+      if (query.includes("$after")) {
+        const after = Number(params!.after);
+        rows = rows.filter((r) => r.iid > after).slice(0, Number(params!.limit));
+      }
+      if (rows.length > budget) {
+        throw new StoreError("HydraDB query failed: cypher_edge_metadata exceeded query timeout after 29999 ms");
+      }
+      return { rows };
+    };
+    const wanted = (ns: string) => edges.filter((e) => e.ns === ns && e.tl === "Entity" && e.active).length;
+    try {
+      expect(await listNamespaces(store)).toEqual([
+        { namespace: "a", entities: 6000, relations: wanted("a") },
+        { namespace: "b", entities: 3000, relations: wanted("b") },
+        { namespace: "c", entities: 0, relations: 0 },
+      ]);
+    } finally {
+      await store.close();
+    }
   });
 });
 describe("property IN lists", () => {

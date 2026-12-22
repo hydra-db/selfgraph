@@ -33,7 +33,7 @@ import {
 } from "../protocols.js";
 import { lookupKeys } from "../resolution.js";
 import { decodeEntity } from "../serde.js";
-import { hasSurrogate } from "../validate.js";
+import { hasSurrogate, requireArgStr } from "../validate.js";
 import {
   type BoltStoreOptions,
   boltFailure,
@@ -79,9 +79,10 @@ const SERVER_VERSION =
 
 const jitter = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, Math.random() * HANDSHAKE_JITTER_MS));
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
-const MAX_WRITE_BYTES = MAX_MESSAGE_BYTES - 64 * 1024;
+export const MAX_WRITE_BYTES = MAX_MESSAGE_BYTES - 64 * 1024;
 const WRITE_BATCH = 1000;
 const DELETE_BATCH = 1024;
+const COUNT_PAGE = 4096;
 const DROP_LABEL_BATCH = 4;
 const TRANSIENT_MARKERS = ["snapshot", "epoch", "transient", "serializ", "conflict", "lock"];
 const OTHER_ENGINE_MARKERS = [
@@ -719,7 +720,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   readonly typeMatch = "match (n:Entity) and filter on n.type = '{}'";
   readonly typeLabel = LABEL_KEY;
   protected driver: Driver;
-  private readonly uri: SecretStr;
+  protected uri: SecretStr;
   private readonly database: string;
   private readonly hasAuth: boolean;
   private queued: QueuedWrite[] = [];
@@ -743,6 +744,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
    */
   constructor(uri: string, options: HydraDBStoreOptions = {}) {
     super();
+    requireArgStr(new.target.name, "uri", uri);
     const { auth, database, tenant, sub_tenant, ...config } = options;
     this.database = tenantDatabase(database, tenant, sub_tenant) || "default";
     this.driver = hiddenDriver(this, uri, auth, config);
@@ -943,6 +945,17 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Wait before retrying a lease failure while the server starts, or throw the failure when it is not that.
+   *
+   * @param exc (unknown): the lease failure.
+   * @param _since (number): the monotonic time in milliseconds of this write's first lease failure.
+   * @return (Promise<void>): never resolves on this store, which throws exc.
+   */
+  protected async waitForStart(exc: unknown, _since: number): Promise<void> {
+    throw exc;
+  }
+
+  /**
    * Hold the database's write lease for one write, so writers in other processes or store objects wait their turn.
    *
    * @param fn (() => Promise<T>): the write.
@@ -951,13 +964,20 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   override async holdWriters<T>(fn: () => Promise<T>): Promise<T> {
     const token = randomBytes(16).toString("hex");
     const deadline = performance.now() + WRITE_WAIT_MS;
+    let since: number | null = null;
     this.leaseLost = false;
     for (;;) {
       const started = performance.now();
-      const lease = await this.lease();
-      if (this.leaseFree(lease, performance.now()) && (await this.setLease((lease?.fence ?? 0) + 1, token))) {
-        this.leaseUntil = started + this.leaseMs;
-        break;
+      try {
+        const lease = await this.lease();
+        if (this.leaseFree(lease, performance.now()) && (await this.setLease((lease?.fence ?? 0) + 1, token))) {
+          this.leaseUntil = started + this.leaseMs;
+          break;
+        }
+      } catch (exc) {
+        since ??= performance.now();
+        await this.waitForStart(exc, since);
+        continue;
       }
       if (performance.now() >= deadline) {
         throw new TransientError(`HydraDB database ${this.database} is locked by another writer`, {
@@ -1519,7 +1539,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Count the edges between two node labels in each namespace with one grouped count.
+   * Count the edges between two node labels in each namespace, walking the edge id index a page at a time.
    *
    * @param fromLabel (string): the source node label.
    * @param toLabel (string): the destination node label.
@@ -1531,17 +1551,21 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     toLabel: string,
     options: CountEdgesOptions = {},
   ): Promise<Map<string, number>> {
-    const where = [same("r", "fl", "from_label"), same("r", "tl", "to_label")];
-    const params: Props = { from_label: fromLabel, to_label: toLabel };
-    if (options.current_only) {
-      where.push(same("r", "is_current", "current"));
-      params.current = true;
+    const counts = new Map<string, number>();
+    let after: unknown = -1;
+    while (true) {
+      const res = await this._run(
+        `MATCH ()-[r:${EDGE}]->() WHERE r.id > $after RETURN r.id AS iid, r.ns AS ns, r.fl AS fl, r.tl AS tl, ` +
+          "r.is_current AS active ORDER BY r.id LIMIT $limit",
+        { after, limit: COUNT_PAGE },
+      );
+      for (const { ns, fl, tl, active } of res.rows) {
+        if (ns == null || fl !== fromLabel || tl !== toLabel) continue;
+        if (!options.current_only || active === true) counts.set(ns as string, (counts.get(ns as string) ?? 0) + 1);
+      }
+      if (res.rows.length < COUNT_PAGE) return counts;
+      after = res.rows.at(-1)!.iid;
     }
-    const res = await this._run(
-      `MATCH (:${fromLabel})-[r:${EDGE}]->(:${toLabel}) WHERE ${where.join(" AND ")} RETURN r.ns AS ns, count(*) AS c`,
-      params,
-    );
-    return perNamespace(res.rows);
   }
 
   /** Count nodes of one label in a namespace. */

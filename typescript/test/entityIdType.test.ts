@@ -5,6 +5,29 @@ import { forEachStore, freshGraphs } from "./helpers.js";
 
 await forEachStore("semantic entity ids", (spec) => {
   const open = freshGraphs(spec, "id_type");
+  it("locates entity content errors in a facts batch", async () => {
+    const graph = open();
+    const first = { type: "Person", name: "Ann" };
+    for (const bad of [
+      { type: "Source", name: "Bob" },
+      { type: "Person", name: "Bob", id: "company:bob" },
+      { type: "Person", name: "Bob", aliases: ["B\x07"] },
+      { type: "Person", name: "Bob", external_ids: { "k\x07": "v" } },
+      { type: "Person", name: "" },
+    ]) {
+      await expect(graph.insert.facts({ entities: [first, bad] })).rejects.toMatchObject({
+        code: "invalid_argument",
+        field: "entities[1]",
+        message: expect.stringContaining(`(type='${bad.type}', name='${bad.name}')`),
+      });
+    }
+    const facts = { entities: [first, { type: "Person", name: `B\x07${"x".repeat(50)}` }] };
+    await expect(graph.insert.text("Text", { facts })).rejects.toMatchObject({
+      field: "entities[1]",
+      message: `entity name cannot contain control or surrogate characters (type='Person', name='B\\x07${"x".repeat(38)}...')`,
+    });
+  });
+
   it("derives omitted entity types from semantic ids", async () => {
     for (const [id, name, type, expectedId] of [
       ["person:jane", "Jane", "person", "person:jane"],

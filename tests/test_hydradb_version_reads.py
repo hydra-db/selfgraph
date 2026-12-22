@@ -454,12 +454,18 @@ def test_property_in_lists_dedupe_and_batch_inside_the_index_alternative_limit(m
     asyncio.run(go())
 
 
-def test_namespace_edge_counts_use_filter_predicates_and_labeled_endpoints(monkeypatch):
+def test_namespace_edge_counts_walk_edge_ids_and_never_use_edge_property_equality(monkeypatch):
     async def go():
         store = HydraDBStore("bolt://127.0.0.1:1", auth=("neo4j", "unused"))
+        edges = [
+            {"iid": 1, "ns": "work", "fl": "Entity", "tl": "Entity", "active": True},
+            {"iid": 2, "ns": "work", "fl": "Entity", "tl": "Entity", "active": None},
+            {"iid": 3, "ns": None, "fl": "Entity", "tl": "Entity", "active": True},
+            {"iid": 4, "ns": "work", "fl": "Entity", "tl": "Source", "active": True},
+        ]
         results = [
-            CypherResult(rows=[{"ns": "work", "c": 5}, {"ns": None, "c": 9}]),
-            CypherResult(rows=[{"ns": "work", "c": 2}]),
+            CypherResult(rows=edges),
+            CypherResult(rows=edges),
             CypherResult(
                 rows=[
                     {"fl": "Entity", "tl": "Entity", "active": True, "n": 1},
@@ -475,20 +481,16 @@ def test_namespace_edge_counts_use_filter_predicates_and_labeled_endpoints(monke
             versions = await store.count_edge_versions_in_ns("work")
         finally:
             await store.close()
-        assert every == {"work": 5}
-        assert current == {"work": 2}
+        assert every == {"work": 2}
+        assert current == {"work": 1}
         assert versions == {("Entity", "Entity", True): 1, ("Entity", "Entity", False): 4}
         calls = execute.await_args_list
         every_q, current_q, versions_q = (call.args[0] for call in calls)
         for query in (every_q, current_q, versions_q):
             assert re.search(r"\br\.`?[A-Za-z_][A-Za-z0-9_]*`?\s*=", query) is None
-        assert "MATCH (:Entity)-[r:RELATES]->(:Entity)" in every_q
-        assert "NOT r.`fl` <> $from_label" in every_q and "NOT r.`tl` <> $to_label" in every_q
-        assert "is_current" not in every_q
-        assert calls[0].args[1] == {"from_label": "Entity", "to_label": "Entity"}
-        assert "MATCH (:Entity)-[r:RELATES]->(:Entity)" in current_q
-        assert "NOT r.`is_current` <> $current" in current_q
-        assert calls[1].args[1]["current"] is True
+        for query in (every_q, current_q):
+            assert "MATCH ()-[r:RELATES]->() WHERE r.id > $after" in query and "ORDER BY r.id LIMIT $limit" in query
+        assert calls[0].args[1] == calls[1].args[1] == {"after": -1, "limit": 4096}
         assert "MATCH (a)-[r:RELATES {ns: $ns}]->()" in versions_q and "a.ns = $ns" in versions_q
         assert calls[2].args[1] == {"ns": "work"}
 

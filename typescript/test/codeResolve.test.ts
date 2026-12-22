@@ -762,6 +762,7 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     expect((await resolved(g)).sort()).toEqual([
       "CALLS function:m.ts:use method:m.ts:base.run scope",
       "EXTENDS class:m.ts:worker class:m.ts:base scope",
+      "REFERENCES function:m.ts:use method:m.ts:base.run scope",
     ]);
   });
 
@@ -769,7 +770,10 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     writeFileSync(join(selfcopy, "m.ts"), SELF_COPY);
     const g = open();
     await g.code.index(selfcopy);
-    expect(await resolved(g)).toEqual(["CALLS function:m.ts:use function:m.ts:helper scope"]);
+    expect((await resolved(g)).sort()).toEqual([
+      "CALLS function:m.ts:use function:m.ts:helper scope",
+      "REFERENCES function:m.ts:use function:m.ts:helper scope",
+    ]);
   });
 
   it("follows a re-exported default from a default import", async () => {

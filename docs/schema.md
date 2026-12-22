@@ -1,7 +1,12 @@
 # Schema
 
-A schema describes the entity and relation types you expect. It is optional. It
-does two things:
+A schema describes the entity and relation types you expect. It is
+optional.
+
+Over MCP: `get_schema` with the [`write` tools](mcp.md#tool-profiles), `suggest_schema`
+and `draft_schema_from_tables` with `admin`. In a shell: `selfgraph schema`.
+
+It does two things:
 
 - Its catalogs go into the LLM prompt, so `insert.text` prefers your types.
 - Every write is checked against it: `insert.text`, `insert.facts`, entity and
@@ -82,7 +87,11 @@ module when the schema changes.
 ## Defining one
 
 Pass a `Schema`, or a dictionary with the same shape, to the graph or to one
-insert. The [naming glossary](naming.md) lists the keys for each surface.
+insert. When writing a schema by hand, use objects in both lists. Each entry
+in `entities` needs a `name`, such as `{"name": "Company"}`. Each entry in
+`relations` needs a `type`, such as `{"type": "WORKS_AT"}`. A bare string
+such as `"Company"` fails validation. The [naming glossary](naming.md) lists
+the keys for each surface.
 
 ```json
 {

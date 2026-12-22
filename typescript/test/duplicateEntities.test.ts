@@ -389,7 +389,7 @@ it("serves maintenance_duplicate_entities as a read-only MCP tool", async () => 
   await client.connect(clientSide);
   try {
     const tool = (await client.listTools()).tools.find((t) => t.name === "maintenance_duplicate_entities");
-    expect(tool!.annotations).toEqual({ readOnlyHint: true });
+    expect(tool!.annotations).toEqual({ readOnlyHint: true, openWorldHint: false });
     expect((tool!.inputSchema.properties as Record<string, { default?: unknown }>).max_comparisons!.default).toBe(
       1_000_000,
     );

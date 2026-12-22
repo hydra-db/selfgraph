@@ -191,6 +191,23 @@ jobs:
           path: typescript/dist/
           retention-days: 7
 
+  docs-site:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
   typescript-tests:
     needs: typescript-build
     runs-on: ubuntu-latest
@@ -282,7 +299,7 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        store: [neo4j, memgraph, falkordb, sqlite, ladybug]
+        store: [neo4j, memgraph, falkordb, sqlite, ladybug, hydradb]
         shard: [1, 2, 3, 4]
     services:
       neo4j:
@@ -326,7 +343,15 @@ jobs:
       - if: matrix.store == 'memgraph'
         run: |
           for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/7688) 2>/dev/null && break; sleep 2; done
+      - if: matrix.store == 'hydradb'
+        uses: ./.github/actions/hydradb
+        with:
+          port: "17687"
       - run: pytest --test-shard ${{ matrix.shard }}/4
+      - if: failure() && matrix.store == 'hydradb'
+        run: |
+          docker inspect --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' hydradb-17687
+          docker logs --tail 200 hydradb-17687
 
   backends-typescript:
     needs: [python-build, typescript-build]
@@ -334,7 +359,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        store: [neo4j, memgraph, falkordb, sqlite, ladybug]
+        store: [neo4j, memgraph, falkordb, sqlite, ladybug, hydradb]
         shard: [1, 2]
     services:
       neo4j:
@@ -384,11 +409,19 @@ jobs:
         with:
           name: typescript-dist
           path: typescript/dist
+      - if: matrix.store == 'hydradb'
+        uses: ./.github/actions/hydradb
+        with:
+          port: "17688"
       - run: npm test -- --shard ${{ matrix.shard }}/2
         working-directory: typescript
         env:
           SELFGRAPH_TEST_PREBUILT: "1"
           SELFGRAPH_PY: python
+      - if: failure() && matrix.store == 'hydradb'
+        run: |
+          docker inspect --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' hydradb-17688
+          docker logs --tail 200 hydradb-17688
 
   postgres:
     needs: [python-build]

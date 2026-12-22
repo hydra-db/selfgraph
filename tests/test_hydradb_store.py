@@ -451,7 +451,7 @@ def test_a_write_stalled_past_its_lease_refuses_its_writes_after_a_takeover(monk
     assert run(go()) == ("write_conflict", [True, False])
 
 
-def test_counts_by_namespace_read_one_row_per_namespace_and_only_the_asked_edges():
+def test_counts_by_namespace_read_one_row_per_namespace_of_nodes_and_only_the_asked_edges():
     store = make_store()
     first, second = unique_ns("count"), unique_ns("count_other")
     nodes = {first: ("x:a", "x:b", "x:c"), second: ("x:a", "x:b")}
@@ -481,12 +481,12 @@ def test_counts_by_namespace_read_one_row_per_namespace_and_only_the_asked_edges
             store._run = recording
             try:
                 sources = await store.count_nodes_by_ns("Source")
-                every = await store.count_edges_by_ns("Source", "Source")
             finally:
                 store._run = run_query
+            every = await store.count_edges_by_ns("Source", "Source")
             assert (sources[first], sources[second]) == (3, 2)
+            assert rows_read == [len(sources)]
             assert (every[first], every[second]) == (2, 1)
-            assert rows_read == [len(sources), len(every)]
             current = await store.count_edges_by_ns("Source", "Source", current_only=True)
             assert (current[first], current[second]) == (1, 1)
             assert (await store.count_nodes_by_ns("Profile"))[first] == 1
@@ -842,7 +842,9 @@ def test_drop_batches_labels_and_preserves_foreign_nodes(monkeypatch):
     assert sum("DETACH DELETE" in q for q in calls) == 1
     assert write_generation
     assert deletes and set(deletes[0][: len(write_generation)]) == write_generation
-    assert len(calls) <= 5
+    scans = [q for q in calls if " AS kind " in q]
+    assert len(scans) == (sum(q.count(" AS kind ") for q in scans) + 3) // 4
+    assert len(calls) == len(scans) + 1
     assert run(store.count_nodes_in_ns(ns, "_SgEntityKey")) == 0
     assert run(store.count_nodes_in_ns(ns, "Archive")) == 1
     assert run(store.count_nodes_in_ns(other, "Source")) == 1

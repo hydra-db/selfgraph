@@ -3432,7 +3432,7 @@
   " MERGE": true,
   " \u0085  SHOWSHOW  x  DELETE  // DELETE\nRETURN /* open": true,
   "  RETURN \u017fetCOPY": false,
-  "  // x\u2028  WITH 'unterminated": false,
+  "  // x\u2028  WITH 'unterminated": true,
   "  \u017fet DETACH": true,
   "USE n.setmatch  \t 'CREATE'\t  CREATE  INSERT;": true,
   " \u212aeep CALL": true,
@@ -3701,7 +3701,7 @@
   "  n.set": true,
   "(`CREATE`) $create/* CREATE */  WHERE 'unterminatedMATCH  \"DELETE\"  \u00e9CREATE": true,
   " _CREATE": true,
-  "  // x\u2028": false,
+  "  // x\u2028": true,
   "\"unterm\u001c create\u212aeep  [1,2]": true,
   " n.set": true,
   "  WITHas  INSERTn.set": true,
@@ -3857,7 +3857,7 @@
   "  MATCH\u212aeep  \u017fet \u001c": true,
   "  \u212aeep [1,2] \\\\u\\\\uLOAD/* CREATE */": true,
   "CALLRETURNOPTIONALTERMINATE{create: 1}": true,
-  " EXPLAIN 'unterminated  match \u017fet  // x\u2028\t 'unterminated  'unterminated`bt``x`": false,
+  " EXPLAIN 'unterminated  match \u017fet  // x\u2028\t 'unterminated  'unterminated`bt``x`": true,
   "BEGIN 'it\\'s' EXPLAIN UNION  WHERE SET'CREATE'": true,
   "as match_CREATE as  AS  'it\\'s'; \t FOREACH": true,
   " \\\\uDELETERETURN `bt``x`{create: 1}  ascreateAS$create": true,
@@ -3924,7 +3924,7 @@
   "(n)  ;  WHERE COPY": true,
   "  n.x = 1 \u0085 'it\\'s'\u0085": true,
   "  EXPLAIN  MATCH  as OPTIONAL as (n:Label)(n:Label) /* CREATE */TERMINATE": true,
-  "MATCH\"untermUSE": false,
+  "MATCH\"untermUSE": true,
   "EXPLAIN\t RETURN  \n  TERMINATE  MATCH": true,
   " -->$createUSE": true,
   "  WHERE": true,
@@ -4021,7 +4021,7 @@
   "OPTIONAL\\u0043REATE (`CREATE`)DELETE \\": true,
   " 'CREATE'AS": true,
   "  :CreateCREATEDELETE": false,
-  "  EXPLAIN EXPLAINas'unterminated  CREATE\u00e9": false,
+  "  EXPLAIN EXPLAINas'unterminated  CREATE\u00e9": true,
   "  /* CREATE */ \"DELETE\"RETURN /* open  MERGEMATCH\\u0043REATEDETACH  (n)": true,
   "  /* CREATE */$create 'it\\'s'EXPLAIN": false,
   "match  OPTIONAL  \\\\u-->": true,
@@ -4095,7 +4095,7 @@
   "WHERE \t": true,
   "as// DELETE\n": true,
   "  \\ \\  // x\u2029CREATE SET  CALLCOPY": true,
-  " RETURN /* open": false,
+  " RETURN /* open": true,
   " 'it\\'s'  --> INSERT INSERT  DELETE\\u0043REATE'it\\'s'  LOAD": true,
   " (n)  \u212aeep  \u00e9CREATE \\ SET": true,
   "  create  ;   \u0085  match": true,
@@ -4547,7 +4547,7 @@
    "strasse"
   ],
   "\u01c5 \u01c6 \u01c4": [
-   "\u01c6"
+   "dz"
   ],
   "\u03a3\u038a\u03a3\u03a5\u03a6\u039f\u03a3 \u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2 \u03c2": [
    "\u03c3",
@@ -4587,7 +4587,7 @@
    "\u0e34\u0e19"
   ],
   "\uff26\uff55\uff4c\uff4c": [
-   "\uff46\uff55\uff4c\uff4c"
+   "full"
   ],
   "\u0939\u093f\u0928\u094d\u0926\u0940": [
    "\u0939\u093f\u0928\u094d\u0926\u0940"
@@ -4638,15 +4638,15 @@
  },
  "fold": {
   "Stra\u00dfe STRASSE": "strasse strasse",
-  "\u01c5 \u01c6 \u01c4": "\u01c6 \u01c6 \u01c6",
+  "\u01c5 \u01c6 \u01c4": "d\u017e d\u017e d\u017e",
   "\u03a3\u038a\u03a3\u03a5\u03a6\u039f\u03a3 \u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2 \u03c2": "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c3 \u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c3 \u03c3",
   "\uab70\uab71 \u13f8 \u13f0": "\u13a0\u13a1 \u13f0 \u13f0",
-  "\u0130stanbul \u0131": "i\u0307stanbul \u0131",
+  "\u0130stanbul \u0131": "istanbul \u0131",
   "\ufb03 \ufb01 \ufb00": "ffi fi ff",
   "Caf\u00e9 Cafe\u0301": "caf\u00e9 caf\u00e9",
   "\u4e16\u754c \u6771\u4eac\u30bf\u30ef\u30fc": "\u4e16\u754c \u6771\u4eac\u30bf\u30ef\u30fc",
   "\u0930\u0940\u092e\u093e \u0915\u0939\u093e\u0901 \u0930\u0939\u0924\u0940 \u0939\u0948? \u0e01\u0e34\u0e19_\u0e01\u0e31\u0e19 \u2764\ufe0f": "\u0930\u0940\u092e\u093e \u0915\u0939\u093e\u0901 \u0930\u0939\u0924\u0940 \u0939\u0948? \u0e01\u0e34\u0e19_\u0e01\u0e31\u0e19 \u2764\ufe0f",
-  "\uff26\uff55\uff4c\uff4c": "\uff46\uff55\uff4c\uff4c",
+  "\uff26\uff55\uff4c\uff4c": "full",
   "\u0939\u093f\u0928\u094d\u0926\u0940": "\u0939\u093f\u0928\u094d\u0926\u0940",
   "n x y Z 3 a_b c-d": "n x y z 3 a_b c-d",
   "K Kelvin\u212a \u00c5\u212b": "k kelvink \u00e5\u00e5",
@@ -6684,7 +6684,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6728,7 +6729,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6737,7 +6739,8 @@
     "entities": [],
     "relations": [],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6797,7 +6800,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6841,7 +6845,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6851,7 +6856,7 @@
      {
       "id": null,
       "type": "Thing",
-      "name": "Acme's",
+      "name": "Acme",
       "aliases": [],
       "external_ids": {},
       "properties": {}
@@ -6902,7 +6907,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -6997,7 +7003,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7075,7 +7082,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7162,7 +7170,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7215,7 +7224,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7335,7 +7345,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7405,7 +7416,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7577,7 +7589,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7629,7 +7642,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7732,7 +7746,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7802,7 +7817,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7820,7 +7836,8 @@
     ],
     "relations": [],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7846,7 +7863,8 @@
     ],
     "relations": [],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -7916,7 +7934,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -8002,7 +8021,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -8088,7 +8108,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   },
   {
@@ -8174,7 +8195,8 @@
      }
     ],
     "preferences": [],
-    "decisions": []
+    "decisions": [],
+    "extraction_fingerprint": null
    }
   }
  ],
@@ -8250,7 +8272,8 @@
     }
    ],
    "preferences": [],
-   "decisions": []
+   "decisions": [],
+   "extraction_fingerprint": null
   }
  },
  "as_of": {
@@ -9899,7 +9922,7 @@
    [
     "\u0130stanbul",
     "istanbul",
-    0.0
+    1.0
    ],
    [
     "\u03a3\u038a\u03a3\u03a5\u03a6\u039f\u03a3",
@@ -9996,7 +10019,7 @@
    [
     "\u0130stanbul",
     "istanbul",
-    0.9666666666666666
+    1.0
    ],
    [
     "\u03a3\u038a\u03a3\u03a5\u03a6\u039f\u03a3",

@@ -1,6 +1,10 @@
 # Inserting
 
-There are two ways to write to the graph:
+Write text and let SelfGraph extract the facts, or write the facts yourself.
+
+Over MCP: `insert_text` and `insert_facts`, plus `sync_folder` with the [`write`
+tools](mcp.md#tool-profiles). In a shell: `selfgraph insert text`, `insert facts`,
+`sync`.
 
 - `insert.text` extracts entities and relations from text.
 - `insert.facts` writes a graph you already have.
@@ -14,27 +18,21 @@ same input twice gives the same graph. If a later insert names a stored entity
 another way, such as `Acme, Inc.` after `Acme`, the stored name stays and the new
 form becomes an alias.
 
-Each entity, relation, preference, and decision in the result has an `outcome`:
-`"created"`, `"updated"` (a stored record changed, a relation or preference
-got a new revision, or the insert retired it), or `"unchanged"`. `outcomes`
-counts them per kind, with all four kinds present even when zero, and `status`
-sums up the insert the same way: `"created"` for a source with no current
-version before (or, with no `source_id`, an insert that only created records),
-`"unchanged"` when the source's version was already current and no record
-changed, else `"updated"`. An insert counts only what it wrote once it held the
-write lock, so of two writers inserting the same facts at once only the first
-reports them created. `entities.create`, `entities.update`, `entities.merge`
-(which also sets `status` and `outcomes`), `entities.unmerge`, `entities.retype`,
-`relations.create`, `relations.update`, `relations.certify`,
-`relations.uncertify`, and the other resource writes set `outcome` on the
-records they return. Deletes and `sources.retire` return counts and ids, not
-records, so they have no `outcome`.
-
 ```python
 facts = {"entities": [{"name": "Acme", "type": "Company"}]}
 result = await graph.insert.facts(facts, source_id="crm")
 print(result.status, result.outcomes["entities"])  # created {'created': 1, 'updated': 0, 'unchanged': 0}
 ```
+
+| Field | `"created"` | `"unchanged"` | `"updated"` |
+|-------|-------------|---------------|-------------|
+| `outcome`, on each record | New | Nothing changed | Changed, got a new revision, or was retired |
+| `status`, for the insert | The source had no current version, or with no `source_id`, only new records | The version was already current and no record changed | Anything else |
+
+`outcomes` counts the records per kind. When two writers insert the same facts at once,
+only the first reports them created. Resource writes such as `entities.create` and
+`relations.update` set `outcome` too. Deletes and `sources.retire` return counts and ids
+instead.
 
 Property and external-id maps reject the key `__proto__` at any nesting depth,
 including inside arrays, with a `ValidationError` in both SDKs. This also applies
@@ -56,6 +54,7 @@ result = await graph.insert.text(
 | `metadata` | Fields attached to the source. |
 | `replace_source` | The text is the new content of `source_id`. See [Replacing a source](#replacing-a-source). |
 | `chunking` | `"tokens"` (default) or `"markdown"`. See [Chunking](#chunking). |
+| `chunk_size`, `chunk_overlap` | Tokens per chunk and tokens consecutive chunks share, 512 and `min(64, chunk_size // 4)` by default. See [Chunk size](#chunk-size). |
 | `redact` | Masks secrets and `<private>` blocks first. See [Redacting secrets](#redacting-secrets). |
 | `force` | Extracts the text again even when `source_id` already holds it. See [Inserting the same text again](#inserting-the-same-text-again). |
 
@@ -81,24 +80,30 @@ out of extraction even when `llm=` is set, and `"llm"` requires one. The result'
 
 ### Inserting the same text again
 
-A retry, or a script that saves the same note twice, costs nothing. When a
-current version of `source_id` already holds exactly this text (line endings
-and a leading BOM aside, after [redaction](#redacting-secrets)), is complete,
-was stored with the same `event_time` and `metadata` (a date and its ISO text
-are the same time, and key order does not matter), and was extracted with the
-same extraction settings (extractor, model, prompts, instructions, schema, and
-chunking), `insert.text` makes no extraction and no writes. The result names
-that `source_version`, lists no facts, and carries a
-[`source_unchanged`](errors.md#source_unchanged) warning. With
-`replace_source`, the version must be the source's only current one, as in
-[`insert.sync`](#keeping-a-folder-in-sync), and `source_diff` lists every
-current relation of the source as kept. Pass `force=True` to extract it
-again: what the new extraction yields is added next to what the version already
-holds. A new `event_time` or `metadata` extracts the text again, so the new
-facts carry that event time and a custom extractor sees that metadata. The
-version keeps the `event_time` and metadata it was first stored with, so later
-inserts with the new values extract again too. Text given with `facts` is always
-written.
+Saving the same note twice costs nothing. `insert.text` makes no extraction and no writes
+when a current version of `source_id` is complete and has the same:
+
+- text, after [redaction](#redacting-secrets), ignoring line endings and a leading BOM;
+- `event_time` and `metadata`;
+- extractor, model, prompts, instructions, schema, and chunking.
+
+The result names that `source_version`, lists no facts, and carries a
+[`source_unchanged`](errors.md#source_unchanged) warning. With `replace_source`, the
+version must also be the source's only current one, as in
+[`insert.sync`](#keeping-a-folder-in-sync), and `source_diff` lists every current relation
+as kept.
+
+- `force=True` extracts again and adds what is new to the version.
+- A new `event_time` or `metadata` extracts again, but the version keeps the values it was
+  first stored with, so later inserts with the new values extract again too.
+- Text given with `facts` is always written.
+
+A retry of a version left incomplete by a failed chunk is a restatement of that
+version, with or without `replace_source`: once no chunk fails, what only the
+failed attempt produced and the retry does not produce again is retired with a
+[`fact_retired_by_source`](errors.md#fact_retired_by_source) warning, such as a
+relation between the `Thing` stand-ins a failed entities call left. Facts
+another version of the source or another source states stay current.
 
 ### Replacing a source
 
@@ -130,6 +135,11 @@ print(result.source_diff)  # kept, added, and retired relation ids
   `certified_kept` warning.
 - The older versions are marked replaced, so retrieval stops quoting their
   passages, except when reading `as_of` a time before the replacement.
+- A version whose `event_time` is before a version already stored is a
+  backfill: it takes its place in event-time order, for relations as for
+  passages. The newest version's relations stay current, with no warning. A
+  relation only the backfill states ends where the next version starts, and one
+  only the version it cuts short stated now ends where the backfill starts.
 - Every entity and relation the older versions supported is recounted, so a
   source whose new text no longer states a fact stops counting in its
   `source_count`. Its evidence records stay. Text extracted again unchanged
@@ -155,24 +165,18 @@ print(result.source_diff)  # kept, added, and retired relation ids
   that endpoint ended, and `as_of` never reads two values at a `max_count`
   endpoint.
 
-- A preference or decision the insert stated records the source version as
-  evidence. One that only older versions stated, and that the new text no
-  longer yields, is retired the same way: a preference stops being current,
-  and a decision is marked `reversed`, whether it was `active` or
-  `completed`. Each adds a `fact_retired_by_source` warning. One with evidence
-  from another current source stays as it is, and one written without a source
-  (by `preferences.create`, `decisions.create`, or an insert with no
-  `source_id`) is never touched, even after a source states it too. That
-  holds for a preference written by hand again after a source retired it. A
-  preference whose opposite stance had superseded it comes back as current
-  when that stance is retired this way and a current source or a hand write
-  still states it. A hand edit, such as `preferences.update` or
-  `decisions.update`, records no evidence, so it does not keep one a source
-  stated. A retired preference the new text states again is current again. A
-  decision its sources reversed this way that the new text states again is
-  `completed` again, or takes the `status` the text gives, so reverting a note
-  restores it. A decision last reversed by hand keeps `reversed` unless the
-  text gives a `status`.
+- A preference or decision that only older versions stated is retired the same way, with
+  a `fact_retired_by_source` warning. A preference stops being current, and a decision is
+  marked `reversed`.
+  - One backed by another current source stays.
+  - One written without a source is never touched, even after a source states it too.
+  - A hand edit, such as `preferences.update`, records no evidence, so it does not keep one
+    a source stated.
+  - When a stance is retired this way, the opposite one it had superseded is current again
+    if a current source or a hand write still states it.
+  - Stating one again brings it back: the preference is current, and the decision is
+    `completed` or takes the `status` given. A decision reversed by hand stays `reversed`
+    unless the text gives a `status`.
 
 `replace_source` needs a `source_id`.
 
@@ -346,6 +350,12 @@ SelfGraph derives every entity ID. Set an explicit `id`, `properties`, or
 
 The relation pass and decision steps use `from_entity`, `type`, and `to_entity`.
 SelfGraph resolves the names to entity IDs. See the [naming glossary](naming.md).
+A name the entity pass did not list becomes an entity of type `Thing`, or of
+the one type the [schema](schema.md) allows on that side of the relation when it
+allows exactly one and no entity listed in the text or stored in the namespace
+has that name or alias, ignoring case. A `Thing` can then fold into such an entity (see
+[resolution](resolution.md#which-entities-are-resolved)). Each unlisted name on
+such a side costs one `entities.find` lookup before the facts are written.
 
 Text longer than one chunk logs `extracting chunk 3/12` at INFO on the
 `selfgraph` logger. The CLI prints these lines on stderr.
@@ -713,8 +723,74 @@ schema mode a fact outside the schema is rejected rather than dropped.
 raises `invalid_argument` on the `facts` field. The CLI takes `insert text TEXT
 --facts FILE`, and the MCP `insert_text` tool takes `facts`.
 
+To keep each write small, a version's facts can go over several calls with the
+same text. Pass `replace_source=True` with `restate=False` on the last call
+only: it retires what older versions stated and keeps what the earlier calls of
+this version wrote, so their relations get no extra versions. Without
+`restate=False`, that last call restates the source and retires what the earlier
+calls wrote. Leave `restate` on when a call restates a whole source, or the facts
+it drops stay current. `restate=False` without `replace_source` and `facts`
+raises `invalid_argument` on the `restate` field. The CLI takes `--no-restate`,
+and the MCP `insert_text` tool takes `restate`.
+
+```python
+parts = [{"entities": facts["entities"]}, {"relations": facts["relations"]}]
+for i, part in enumerate(parts):
+    last = i == len(parts) - 1
+    await graph.insert.text(text, source_id="trial", facts=part, replace_source=last, restate=not last)
+```
+
 Relation evidence that names no `source_id` cites the call's `source_id`, in
-`insert.text` and `insert.facts`, so `{"quote": "..."}` is enough.
+`insert.text` and `insert.facts`, so `{"quote": "..."}` is enough. In
+`insert.text`, a quote that cites the text must be in it: case and whitespace
+may differ, and the stored quote and offsets are taken from the text. A quote
+the text does not hold is dropped, the relation is kept, and the insert returns
+a [`quote_not_in_source`](errors.md#quote_not_in_source) warning.
+
+### Extracting without writing
+
+`insert.extract` runs the graph's extraction, with its LLM, prompts,
+instructions, and schema, on one text and writes nothing. It returns the facts
+`insert.text` would have stored, which you can cache as JSON and pass back
+with `facts`. This lets many texts be extracted at once while one writer stores
+them:
+
+```python
+import asyncio
+
+docs = {"note-1": "Jane Doe works at Acme.", "note-2": "Bob Diaz works at Globex."}
+facts = await asyncio.gather(*(graph.insert.extract(text, source_id=sid) for sid, text in docs.items()))
+for (sid, text), found in zip(docs.items(), facts):
+    await graph.insert.text(text, source_id=sid, facts=found)
+```
+
+```typescript
+const docs: Array<[string, string]> = [
+  ["note-1", "Jane Doe works at Acme."],
+  ["note-2", "Bob Diaz works at Globex."],
+];
+const facts = await Promise.all(docs.map(([sid, text]) => graph.insert.extract(text, { source_id: sid })));
+for (const [i, [sid, text]] of docs.entries()) {
+  await graph.insert.text(text, { source_id: sid, facts: facts[i] });
+}
+```
+
+`insert.extract` takes `source_id`, `instructions`, `prompts`, `schema`,
+`chunking`, `chunk_size`, `chunk_overlap`, and `redact`, as `insert.text` does.
+Pass the same text, `source_id`, `chunking`, `chunk_size`, and `chunk_overlap`
+to `insert.text`, since extracted evidence cites the chunks of that source
+version. A failed chunk is logged at WARNING and its
+facts are missing, and a failure of every call raises `ExtractionError`, as in
+[When extraction fails](#when-extraction-fails).
+
+The facts carry the `extraction_fingerprint` of the settings that produced them,
+or `None` when a chunk failed. When `insert.text` stores them and the
+fingerprint matches its own extraction settings, the version records it as if
+`insert.text` had extracted the text, so a later `insert.text` or `sync` of the
+same text is unchanged and makes no LLM calls. Facts extracted with other
+settings, such as call `instructions`, or with a failed chunk, are stored with
+no fingerprint, and the next `insert.text` or `sync` of the text extracts it
+again.
 
 ### References to entities not yet inserted
 
@@ -857,6 +933,25 @@ off the content-addressed version, so syncing or inserting the same text again
 with the other chunking overwrites chunks by index and leaves any extra ones. Give
 it another `source_id` instead.
 
+### Chunk size
+
+`insert.text` and `insert.sync` take `chunk_size` and `chunk_overlap`
+(`chunk_size` and `chunk_overlap` in TypeScript too, `--chunk-size` and
+`--chunk-overlap` on `insert text` and `sync`). They follow the rules of
+`max_tokens` and `overlap_tokens` above, and a value out of range raises
+`ValidationError` naming the option. They apply to the stored chunks and to the
+chunks LLM extraction sends, with either `chunking`.
+
+At the default sizes the version id is the digest of the text alone, as before.
+Any other size adds the size and overlap to it, so the same text chunked another
+way is a version of its own, with its own chunks, and both sizes are part of the
+extraction settings that decide whether [the same text](#inserting-the-same-text-again)
+is extracted again. Inserting a source at a new size without `replace_source`
+keeps the version at the old size current next to the new one, and retrieval sees
+both. With `replace_source=True` the new version retires the old one, as any new
+text would. `insert.sync` always replaces, so a sync at a new size extracts every
+source again and leaves one current version each.
+
 ## Unknown keys
 
 Facts and their items, a schema, `instructions`, and `prompts` reject any key
@@ -866,6 +961,9 @@ closest valid key (see [Errors](errors.md#messages)):
 ```text
 unknown key 'nmae' in facts.entities[0]; did you mean 'name'?
 ```
+
+Triple names from other tools get the matching key: `subject`, `predicate`, and
+`object` on a relation suggest `from_entity`, `type`, and `to_entity`.
 
 Use `graph.content.upsert_text(text)` to extract and upsert text and
 `graph.content.upsert_facts(facts)` for idempotent ready-fact upserts in either SDK.

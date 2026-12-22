@@ -1294,6 +1294,12 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
       const span = text.span(node);
       comprehensions.set(`${span.start}:${span.end}`, [span.start, span.end]);
     }
+    const ref = one("reference");
+    if (ref !== null) {
+      const [line, quote] = lineOf(text, ref);
+      model.references?.push({ name: text.node(ref), at: text.span(ref).start, span: line, excerpt: quote });
+      continue;
+    }
     const body = one("route.class");
     if (body !== null) {
       classes.add(`${text.span(body).start}:${text.span(body).end}`);
@@ -1643,6 +1649,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
       comprehensions: [],
       routes: [],
       requests: [],
+      references: [],
       notices: [],
       id: "",
     };
