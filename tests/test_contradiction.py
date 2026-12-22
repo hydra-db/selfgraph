@@ -888,13 +888,6 @@ def capped_graph(from_max, to_max):
     return g
 
 
-def retirements(g):
-    return {
-        r.id: (r.is_current, r.invalidated_by, r.invalidated_at)
-        for r in run(g.relations.list(include_invalidated=True, limit=100)).items
-    }
-
-
 @pytest.mark.parametrize("how", ["insert", "create"])
 def test_a_later_displacement_at_one_end_keeps_a_parallel_relations_earlier_retirement(how):
     g = capped_graph(2, 1)
