@@ -1413,15 +1413,10 @@ export const TOOLS: Tool[] = [
         return result;
       };
       const result = await (a.numbered ? inEvidenceTurn(held, fetch) : fetch());
-      if (a.format === "mermaid") {
-        const diagram = subgraphMermaid(result.subgraph);
-        if (a.include_subgraph) return { ...result, diagram };
-        const { subgraph: _subgraph, context_records: _records, ...rest } = result;
-        return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })), diagram };
-      }
-      if (a.include_subgraph) return result;
+      const diagram = a.format === "mermaid" ? { diagram: subgraphMermaid(result.subgraph) } : {};
+      if (a.include_subgraph) return { ...result, ...diagram };
       const { subgraph: _subgraph, context_records: _records, ...rest } = result;
-      return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })) };
+      return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })), ...diagram };
     },
   }),
   tool({
