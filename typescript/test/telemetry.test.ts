@@ -1,13 +1,13 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { buildGraph, SelfGraph } from "../src/client.js";
 import { Code } from "../src/code/index.js";
-import { ValidationError } from "../src/errors.js";
+import { SelfGraphError, ValidationError } from "../src/errors.js";
 import { Insert } from "../src/insert.js";
 import {
   countLlm,
@@ -19,6 +19,7 @@ import {
   OPERATIONS,
   STORES,
   state,
+  telemetryUrl,
   UsageReporter,
 } from "../src/internal/telemetry.js";
 import { traced } from "../src/internal/tracing.js";
@@ -178,6 +179,26 @@ it("is on by default and reports every v2 field", async () => {
   expect(stderr).toBe(`${NOTICE}\n`);
 });
 
+it.each(["option", "env", "do_not_track"])("turns off without a worker or a request (%s)", async (off) => {
+  if (off === "env") vi.stubEnv("SELFGRAPH_TELEMETRY", "false");
+  if (off === "do_not_track") vi.stubEnv("DO_NOT_TRACK", "1");
+  const timer = vi.spyOn(globalThis, "setInterval");
+  const graph = newGraph(off === "option" ? { telemetry: false } : {});
+  await use(graph);
+  await graph.close();
+  expect(reports).toEqual([]);
+  expect(timer).not.toHaveBeenCalled();
+  expect(existsSync(join(home, ".selfgraph", "telemetry.json"))).toBe(false);
+});
+
+it("lets DO_NOT_TRACK override an explicit true", async () => {
+  vi.stubEnv("DO_NOT_TRACK", "true");
+  const graph = newGraph({ telemetry: true });
+  await graph.search("Ada");
+  await graph.close();
+  expect(reports).toEqual([]);
+});
+
 it("prints the notice once per machine on stderr and keeps the install id", async () => {
   for (let session = 0; session < 2; session++) {
     state.identity = null;
@@ -191,6 +212,57 @@ it("prints the notice once per machine on stderr and keeps the install id", asyn
   expect(reports[1]!.install_id).toBe(reports[0]!.install_id);
 });
 
+it("falls back to a process install id when the home is not writable", async () => {
+  const blocked = join(home, "file");
+  writeFileSync(blocked, "");
+  vi.stubEnv("HOME", blocked);
+  for (let session = 0; session < 2; session++) {
+    state.identity = null;
+    const graph = newGraph();
+    await graph.search("Ada");
+    await graph.close();
+  }
+  expect(reports).toHaveLength(2);
+  for (const report of reports) expect(report.install_id).toMatch(HEX32);
+  expect(reports[0]!.install_id).not.toBe(reports[1]!.install_id);
+  expect(stderr).toBe(`${NOTICE}\n${NOTICE}\n`);
+});
+
+it("keeps graph calls working when the home directory cannot be resolved", async () => {
+  vi.mocked(homedir).mockImplementationOnce(() => {
+    throw new Error("no home directory");
+  });
+  const graph = newGraph();
+  await graph.search("Ada");
+  await graph.close();
+  expect(reports).toHaveLength(1);
+  expect(reports[0]!.install_id).toMatch(HEX32);
+  expect(existsSync(join(home, ".selfgraph"))).toBe(false);
+});
+
+it("carries no private data", async () => {
+  const graph = newGraph({ namespace: PRIVATE });
+  await graph.insert.facts({ entities: [{ type: "Person", name: PRIVATE }] });
+  await graph.search(PRIVATE);
+  await expect(graph.runCypher(`MATCH (n:${PRIVATE}) DELETE n`)).rejects.toBeInstanceOf(SelfGraphError);
+  await graph.close();
+  expect(reports).toHaveLength(1);
+  expect(JSON.stringify(reports)).not.toContain(PRIVATE);
+  expect(Object.keys(reports[0]!.errors as object)).toEqual(["run_cypher"]);
+});
+
+it.each([[503, 202], [429, 202], [400], [302]])(
+  "retries only transient failures with the same report id (%s)",
+  async (...responses) => {
+    statuses.push(...responses);
+    const reporter = new UsageReporter(url);
+    await expect(reporter.measure("retrieve", fakeGraph(), async () => 42)).resolves.toBe(42);
+    await reporter.close();
+    expect(reports).toHaveLength(responses.length);
+    expect(reports.every((report) => JSON.stringify(report) === JSON.stringify(reports[0]))).toBe(true);
+  },
+);
+
 it("does not fail graph operations when the receiver rejects reports", async () => {
   statuses.push(503, 503);
   const reporter = new UsageReporter(url);
@@ -198,6 +270,39 @@ it("does not fail graph operations when the receiver rejects reports", async () 
   await expect(reporter.measure("retrieve", fakeGraph(), async () => result)).resolves.toBe(result);
   await expect(reporter.close()).resolves.toBeUndefined();
   expect(reports).toHaveLength(2);
+});
+
+it("bounds shutdown when the receiver never answers", async () => {
+  server.removeAllListeners("request");
+  server.on("request", (req) => {
+    req.resume();
+  });
+  const reporter = new UsageReporter(url);
+  await expect(reporter.measure("retrieve", fakeGraph(), async () => 42)).resolves.toBe(42);
+  const started = performance.now();
+  await reporter.close();
+  expect(performance.now() - started).toBeLessThan(4000);
+});
+
+it("periodic batches do not repeat completed counts", async () => {
+  vi.useFakeTimers();
+  try {
+    const reporter = new UsageReporter(url);
+    const post = vi
+      .spyOn(reporter as unknown as { post(payload: string): Promise<number> }, "post")
+      .mockResolvedValue(202);
+    await reporter.measure("retrieve", fakeGraph(), async () => 42);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await reporter.measure("search", fakeGraph(), async () => 42);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await reporter.close();
+    const batches = post.mock.calls.map(([body]) => JSON.parse(body));
+    expect(batches.map((batch) => Object.keys(batch.operations))).toEqual([["retrieve"], ["search"]]);
+    expect(batches.map((batch) => batch.reason)).toEqual(["interval", "interval"]);
+    expect(batches[1].period_start_unix_ms).toBe(batches[0].sent_at_unix_ms);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("counts nested operations once and LLM calls by task", async () => {
@@ -216,6 +321,25 @@ it("counts nested operations once and LLM calls by task", async () => {
   await reporter.close();
   expect(Object.keys(report.operations)).toEqual(["insert.text"]);
   expect(report.llm).toEqual({ extraction: [1, 0], resolution: [1, 1] });
+});
+
+it("counts an LLM failure in the period it finishes", async () => {
+  const reporter = new UsageReporter(url);
+  let fail: () => void = () => {};
+  const gate = new Promise<void>((_resolve, reject) => {
+    fail = () => reject(new Error(PRIVATE));
+  });
+  const pending = reporter.measure("insert.text", fakeGraph(), () =>
+    expect(countLlm("extraction", () => gate)).rejects.toThrow(PRIVATE),
+  );
+  await reporter.measure("search", fakeGraph(), async () => 1);
+  const before = JSON.parse(reporter.payload("interval")!);
+  fail();
+  await pending;
+  const after = JSON.parse(reporter.payload("shutdown")!);
+  await reporter.close();
+  expect(before.llm).toEqual({});
+  expect(after.llm).toEqual({ extraction: [1, 1] });
 });
 
 it.skipIf(!process.getBuiltinModule?.("node:sqlite")).each([
@@ -344,4 +468,10 @@ it("passes CLI, environment and MCP settings through", async () => {
   expect(report.mcp_tools).toEqual({ search: 2, use_namespace: 1 });
   expect(report.namespaces).toBe(2);
   expect(JSON.stringify(reports)).not.toContain(PRIVATE);
+});
+
+it("defaults to the hosted receiver", () => {
+  expect(telemetryUrl(true, null)).toBe("https://telemetry.hydradb.com/v1/selfgraph-usage");
+  expect(telemetryUrl(true, "https://example.com/r")).toBe("https://example.com/r");
+  expect(telemetryUrl(false, null)).toBeNull();
 });
