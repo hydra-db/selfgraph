@@ -1371,17 +1371,6 @@ async def _traverse(
     return dist, _within(relations.values(), dist), hubs
 
 
-def _waves(nodes: list[str], size: int = _NEIGHBOR_PARTS) -> Iterable[list[str]]:
-    """Yield consecutive slices of a list, each at most size items long.
-
-    @param nodes (list[str]): the items to slice.
-    @param size (int): the most items per slice.
-    @return (Iterable[list[str]]): the slices, in order.
-    """
-    for start in range(0, len(nodes), size):
-        yield nodes[start : start + size]
-
-
 async def _induced(graph: SelfGraph, ns: str, nodes: list[str], as_of: AsOf | None = None) -> list[Relation]:
     """Collect the relations whose endpoints both lie among some entities, pairwise paged reads.
 
@@ -1455,7 +1444,7 @@ async def _probe_hubs_current(graph: SelfGraph, ns: str, nodes: list[str]) -> se
     """
     found: set[str] = set()
     out: dict[str, list[Relation]] = {n: [] for n in nodes}
-    for chunk in _waves(nodes, HUB_DEGREE):
+    for chunk in _ops._batches(nodes, HUB_DEGREE):
         if len(chunk) == 1:
             out[chunk[0]] = await _ops.list_relations(
                 graph.store, ns, from_entity=chunk[0], type=None, to_entity=None, skip=0, limit=HUB_DEGREE
@@ -1476,7 +1465,7 @@ async def _probe_hubs_current(graph: SelfGraph, ns: str, nodes: list[str]) -> se
                 out[n] = grouped[n]
             else:
                 uncertain.append(n)
-        for wave in _waves(uncertain):
+        for wave in _ops._batches(uncertain, _NEIGHBOR_PARTS):
             probed = await asyncio.gather(
                 *(
                     _ops.list_relations(
@@ -1524,7 +1513,7 @@ async def _probe_incoming_current(
         """
         return sum(1 for r in inc if r.from_entity != node)
 
-    for chunk in _waves(nodes, HUB_DEGREE):
+    for chunk in _ops._batches(nodes, HUB_DEGREE):
         if len(chunk) == 1:
             n = chunk[0]
             inc = await _ops.list_relations(
@@ -1544,7 +1533,7 @@ async def _probe_incoming_current(
                 found.add(n)
             elif len(rows) == page:
                 uncertain.append(n)
-        for wave in _waves(uncertain):
+        for wave in _ops._batches(uncertain, _NEIGHBOR_PARTS):
             probed = await asyncio.gather(
                 *(
                     _ops.list_relations(
@@ -1575,7 +1564,7 @@ async def _probe_hubs_as_of(graph: SelfGraph, ns: str, nodes: list[str], as_of: 
     @return (set[str]): the nodes with at least HUB_DEGREE incident relations valid at as_of.
     """
     found: set[str] = set()
-    for wave in _waves(nodes):
+    for wave in _ops._batches(nodes, _NEIGHBOR_PARTS):
         flags = await asyncio.gather(*(_degree_as_of(graph, ns, n, as_of) for n in wave))
         found.update(n for n, hit in zip(wave, flags, strict=False) if hit)
     return found
