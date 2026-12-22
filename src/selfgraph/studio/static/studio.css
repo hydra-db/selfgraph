@@ -2084,9 +2084,6 @@ body:not([data-scope="code"]) #code-tools {
 #map #arrow path {
   fill: #96968f;
 }
-#map #arrow-hot path {
-  fill: var(--hot);
-}
 #map text {
   fill: var(--ink);
   font-size: 12px;

@@ -115,20 +115,18 @@ const label = (x, y, text, cls = "") => svg("text", { x, y, class: cls }, text);
 
 function arrowHead() {
   const defs = svg("defs");
-  for (const id of ["arrow", "arrow-hot"]) {
-    const marker = svg("marker", {
-      id,
-      viewBox: "0 0 8 8",
-      refX: 7,
-      refY: 4,
-      markerWidth: 7,
-      markerHeight: 7,
-      markerUnits: "userSpaceOnUse",
-      orient: "auto",
-    });
-    marker.append(svg("path", { d: "M0 0.5L8 4L0 7.5z" }));
-    defs.append(marker);
-  }
+  const marker = svg("marker", {
+    id: "arrow",
+    viewBox: "0 0 8 8",
+    refX: 7,
+    refY: 4,
+    markerWidth: 7,
+    markerHeight: 7,
+    markerUnits: "userSpaceOnUse",
+    orient: "auto",
+  });
+  marker.append(svg("path", { d: "M0 0.5L8 4L0 7.5z" }));
+  defs.append(marker);
   return defs;
 }
 

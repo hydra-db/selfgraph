@@ -389,20 +389,18 @@ function momentCanvas() {
   if (!el) {
     el = svg("svg", { id: "moment", "aria-hidden": "true" });
     const defs = svg("defs");
-    for (const [id, cls] of [["moment-tip", ""], ["moment-tip-add", "add"], ["moment-tip-hot", "hot"]]) {
-      const marker = svg("marker", {
-        id,
-        viewBox: "0 0 8 8",
-        refX: 7,
-        refY: 4,
-        markerWidth: 7,
-        markerHeight: 7,
-        markerUnits: "userSpaceOnUse",
-        orient: "auto",
-      });
-      marker.append(svg("path", { d: "M0 0.5L8 4L0 7.5z", class: cls }));
-      defs.append(marker);
-    }
+    const marker = svg("marker", {
+      id: "moment-tip",
+      viewBox: "0 0 8 8",
+      refX: 7,
+      refY: 4,
+      markerWidth: 7,
+      markerHeight: 7,
+      markerUnits: "userSpaceOnUse",
+      orient: "auto",
+    });
+    marker.append(svg("path", { d: "M0 0.5L8 4L0 7.5z" }));
+    defs.append(marker);
     el.append(defs);
     $("#log").before(el);
   }
