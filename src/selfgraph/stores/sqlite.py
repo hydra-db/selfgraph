@@ -596,14 +596,7 @@ class SQLiteStore(AutoCommitStore):
         @param ids (list[str]): candidate node ids.
         @return (set[str]): the ids that exist.
         """
-        ids = list(dict.fromkeys(ids))
-        found: set[str] = set()
-        for i in range(0, len(ids), _BATCH):
-            batch = ids[i : i + _BATCH]
-            sql = f"SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN ({_marks(batch)})"
-            rows = await self._rows(sql, [ns, label, *batch])
-            found.update(r["id"] for r in rows)
-        return found
+        return await self._off(self._existing_nodes, ns, label, ids)
 
     async def upsert_node(self, ns: str, label: str, id: str, props: dict, *, extra_label: str | None = None) -> None:
         await self.upsert_nodes(ns, label, [(id, props)], extra_label=extra_label)

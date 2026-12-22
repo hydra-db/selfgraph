@@ -575,12 +575,16 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   async nodesExist(ns: string, label: string, ids: readonly string[]): Promise<Set<string>> {
+    return this.retry(() => this.existing(ns, label, ids));
+  }
+
+  private existing(ns: string, label: string, ids: readonly string[]): Set<string> {
     const unique = [...new Set(ids)];
     const found = new Set<string>();
     for (let i = 0; i < unique.length; i += BATCH) {
       const batch = unique.slice(i, i + BATCH);
       const sql = `SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN (${marks(batch)})`;
-      for (const row of await this.read(sql, [ns, label, ...batch])) found.add(row.id as string);
+      for (const row of this.rows(sql, [ns, label, ...batch])) found.add(row.id as string);
     }
     return found;
   }
@@ -632,24 +636,13 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   ): Promise<void> {
     for (const [, , , props] of rows) requireKeys(props);
     await this.atomic(() => {
-      const existing = (label: string, ids: readonly string[]): Set<string> => {
-        const found = new Set<string>();
-        for (let i = 0; i < ids.length; i += BATCH) {
-          const batch = [...new Set(ids.slice(i, i + BATCH))];
-          for (const row of this.rows(`SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN (${marks(batch)})`, [
-            ns,
-            label,
-            ...batch,
-          ]))
-            found.add(row.id as string);
-        }
-        return found;
-      };
-      const fromOk = existing(
+      const fromOk = this.existing(
+        ns,
         fromLabel,
         rows.map(([, fromId]) => fromId),
       );
-      const toOk = existing(
+      const toOk = this.existing(
+        ns,
         toLabel,
         rows.map(([, , toId]) => toId),
       );
