@@ -694,17 +694,6 @@ dialog .source {
 .files .text {
   font-size: 13px;
 }
-.files .text:before {
-  content: "";
-  display: inline-block;
-  width: 10px;
-  height: 12px;
-  margin-right: 6px;
-  vertical-align: -1.5px;
-  background: var(--faint);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 12'%3E%3Cpath d='M1.5.5h4.6l2.4 2.4v8.6h-7z M6 .5v2.6h2.5' fill='none' stroke='black' stroke-width='1' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 12'%3E%3Cpath d='M1.5.5h4.6l2.4 2.4v8.6h-7z M6 .5v2.6h2.5' fill='none' stroke='black' stroke-width='1' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-}
 .callout > div {
   min-width: 0;
 }
@@ -2440,21 +2429,6 @@ dialog textarea {
 .tag.hot {
   color: var(--hot);
 }
-.tag.on::before,
-.tag.hot::before {
-  content: "";
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 1px;
-  background: #1f9a63;
-}
-.tag.hot::before {
-  background: #ff5719;
-}
-.tag.on::before {
-  box-shadow: 0 0 0 3px #1f9a6322;
-}
 
 /* Code words in running text: mono, no grey chip. */
 code {
@@ -3027,18 +3001,6 @@ a.go {
   border-bottom: 1px solid var(--rule);
   font-size: 14px;
 }
-.pick .led {
-  width: 6px;
-  height: 6px;
-  border-radius: 1px;
-  flex: none;
-  align-self: center;
-  background: #c9c9c5;
-}
-.pick.chosen .led {
-  background: #1f9a63;
-  box-shadow: 0 0 0 3px #1f9a6322;
-}
 .pick.chosen a {
   font-weight: 600;
 }
@@ -3270,9 +3232,6 @@ a.verdict-link {
 /* Evidence inside a quote is marked by ink and weight against a muted sentence, not a highlighter wash. */
 mark { background: none; border-radius: 0; color: var(--ink); font-weight: 600; }
 #view .choice p { color: var(--muted); }
-/* A tag is a coloured word; the square beside it said the same thing twice. Queue marks keep their squares. */
-.tag.on::before, .tag.hot::before { content: none; }
-.pick .led { display: none; }
 .pick.chosen a { font-weight: 600; }
 /* Source text sits on the page under a rule, not in a grey well. */
 .source, dialog .source { background: none; padding: 12px 0 0; border-radius: 0; border-top: 1px solid var(--rule); }
@@ -3292,8 +3251,6 @@ mark { background: none; border-radius: 0; color: var(--ink); font-weight: 600; 
 .info-lines p { margin: 0 0 8px; font-size: 14px; line-height: 1.5; }
 /* Long names step down one size. */
 #view .title h1.long, .title h1.long { font-size: 22px; line-height: 1.2; letter-spacing: -0.01em; }
-/* A source is named by its id; the generic page glyph before it said nothing the id doesn't. */
-.files .text:before { content: none; display: none; }
 /* Without the square, the word carries the state: orange for what needs you, green for live. */
 #view a.tag.hot, #view .tag.hot { color: var(--hot); }
 #view a.tag.on, #view .tag.on { color: var(--leaf); }

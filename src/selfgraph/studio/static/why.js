@@ -103,8 +103,8 @@ function decisionView(id) {
     h("blockquote", { class: "why" }, d.rationale || d.summary || "No reason was saved."),
     div(
       "picks",
-      d.outcome_entity && div("pick chosen", h("i", { class: "led" }), link(d.outcome_entity), sub("Chose")),
-      ...d.alternative_entities.map((x) => div("pick passed", h("i", { class: "led" }), link(x), sub("Passed over"))),
+      d.outcome_entity && div("pick chosen", link(d.outcome_entity), sub("Chose")),
+      ...d.alternative_entities.map((x) => div("pick passed", link(x), sub("Passed over"))),
     ),
     d.actor_entity ? div("by", sub("Decided by ", link(d.actor_entity))) : "",
     d.steps.length > 0 ? div("facts", bar("Based on"), ...d.steps.map(step)) : "",
