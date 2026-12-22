@@ -2,11 +2,12 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-
 import { context, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { z } from "zod";
+import type { LLMClient } from "../src/index.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
 
 const FACTS = {
@@ -15,6 +16,13 @@ const FACTS = {
     { type: "Company", name: "Acme" },
   ],
   relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" }],
+};
+
+const EMPTY_LLM: LLMClient = {
+  async generate({ output }) {
+    const kind = Object.keys((output as z.ZodObject<z.ZodRawShape>).shape)[0]!;
+    return { [kind]: [] } as never;
+  },
 };
 
 const exporter = new InMemorySpanExporter();
@@ -71,6 +79,32 @@ function suite(spec: StoreSpec): void {
         "selfgraph.tier.rerank": "off",
       },
     ]);
+  });
+
+  it("nests text and LLM spans under sync without text in attributes", async () => {
+    const g = open({ llm: EMPTY_LLM });
+    await g.insert.sync({ doc: "Ann works at Acme in Paris." });
+    const spans = exporter.getFinishedSpans();
+    const byName = new Map(spans.map((s) => [s.name, s]));
+    const text = byName.get("selfgraph.insert.text")!;
+    const sync = byName.get("selfgraph.insert.sync")!;
+    expect(text.parentSpanContext?.spanId).toBe(sync.spanContext().spanId);
+    const llm = spans.filter((s) => s.name === "selfgraph.llm");
+    expect(llm.length).toBeGreaterThan(0);
+    expect(new Set(llm.map((s) => s.attributes["selfgraph.llm.task"]))).toEqual(new Set(["extraction"]));
+    expect(llm.every((s) => s.parentSpanContext?.spanId === text.spanContext().spanId)).toBe(true);
+    expect({ ...sync.attributes }).toEqual({
+      "selfgraph.namespace": g.namespace,
+      "selfgraph.sources": 1,
+      "selfgraph.sources.added": 1,
+      "selfgraph.sources.updated": 0,
+      "selfgraph.sources.unchanged": 0,
+      "selfgraph.sources.removed": 0,
+      "selfgraph.warnings": 0,
+    });
+    expect(text.attributes["selfgraph.tier.extraction"]).toBe("llm");
+    const values = spans.flatMap((s) => Object.values(s.attributes));
+    expect(values.some((v) => typeof v === "string" && (v.includes("Ann") || v.includes("Paris")))).toBe(false);
   });
 }
 

@@ -87,6 +87,24 @@ function suite(spec: StoreSpec): void {
     expect(JSON.stringify(await g.diff("2000-01-01"))).not.toContain(secret);
   });
 
+  it("keeps an entity entities.create made and drops the merges that moved the source", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Bob", "Person");
+    await g.insert.facts({ entities: PEOPLE.slice(0, 2), relations: [WORKS] }, { source_id: "crm" });
+    await g.insert.facts({ entities: [{ type: "Person", name: "Robert" }] }, { source_id: "crm" });
+    const merge = (await g.entities.merge("person:bob", "person:robert")).merges[0]!.id;
+
+    const done = await g.sources.erase("crm");
+    expect(done.erased).toEqual([relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity), "company:acme"].sort());
+    const kept = await Promise.all(["person:ann", "person:bob"].map((eid) => g.entities.get(eid)));
+    expect(kept.map((e) => e!.source_count)).toEqual([0, 0]);
+    expect(await g.entities.get("company:acme")).toBeNull();
+    expect((await g.entities.merges("person:bob")).items).toEqual([]);
+    await expect(g.entities.unmerge(merge)).rejects.toThrow("does not exist");
+    expect(await g.entities.get("person:robert")).toBeNull();
+  });
+
   it("keeps a preference context and previews the decisions an erase takes", async () => {
     const g = open();
     await g.insert.facts({ entities: PEOPLE, relations: [ADVISES] }, { source_id: "crm" });

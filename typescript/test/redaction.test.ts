@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { buildGraph } from "../src/client.js";
-import { type FactsInput, type SelfGraph, ValidationError } from "../src/index.js";
+import { type FactsInput, type LLMClient, type SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { PATTERNS, redactor } from "../src/redact.js";
 import { checkSettings, DEFAULT_SETTINGS, type GraphSettings } from "../src/runtime.js";
@@ -38,6 +38,30 @@ async function stored(g: SelfGraph): Promise<unknown[]> {
   return (await g.exportSnapshot()).slice(1, -1);
 }
 
+/** An LLM that records every prompt and reads Ann WORKS_AT Acme. @return (LLMClient & { users: string[] }): the client. */
+function recordingLlm(): LLMClient & { users: string[] } {
+  const llm = {
+    users: [] as string[],
+    async generate({ system, user, output }: { system: string; user: string; output: unknown }) {
+      llm.users.push(system + user);
+      const [field] = Object.keys((output as { shape: object }).shape);
+      if (field === "entities") {
+        return {
+          entities: [
+            { type: "Person", name: "Ann", aliases: [] },
+            { type: "Company", name: "Acme", aliases: [] },
+          ],
+        } as never;
+      }
+      if (field === "relations") {
+        return { relations: [{ from_name: "Ann", type: "WORKS_AT", to_name: "Acme", properties: {} }] } as never;
+      }
+      return { [field as string]: [] } as never;
+    },
+  };
+  return llm;
+}
+
 /** Run the CLI in process and capture what it prints. @param argv (string[]): the arguments. @return (Promise<[number, string]>): the exit code and stdout. */
 async function cli(argv: string[]): Promise<[number, string]> {
   const out: string[] = [];
@@ -60,6 +84,14 @@ it("masks the shared cases the Python SDK masks, with the same pattern list", ()
     expect([c.name, ...rules.mask(c.text)]).toEqual([c.name, c.redacted, c.secrets, c.private]);
     expect(rules.mask(c.redacted)).toEqual([c.redacted, 0, 0]);
   }
+});
+
+it("lets extra patterns reuse a group name", () => {
+  expect(redactor([String.raw`(?<v>ACME-\d+)`, String.raw`(?<v>CORP-\d+)`])!.mask("ACME-1 and CORP-2")).toEqual([
+    "[redacted] and [redacted]",
+    2,
+    0,
+  ]);
 });
 
 it("reads the redact setting as words and JSON lists", () => {
@@ -92,6 +124,24 @@ it("reads the redact setting as words and JSON lists", () => {
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "redact");
 
+  it("sync masks secrets before the LLM, the store, and history see them", async () => {
+    const llm = recordingLlm();
+    const g = open({ llm });
+    const first = await g.insert.sync({ "deploy.md": NOTE });
+    expect(first.warnings.filter((w) => w.code === "redacted").map((w) => [w.source_id, w.message])).toEqual([
+      ["deploy.md", "masked 1 secret and 1 private block before the text was stored or sent to the LLM"],
+    ]);
+    expect(llm.users.length).toBeGreaterThan(0);
+    expect(llm.users.some(leaks)).toBe(false);
+    expect(llm.users.some((u) => u.includes("OPENAI_API_KEY=[redacted]") && u.includes("[private]"))).toBe(true);
+    expect(leaks(await stored(g))).toBe(false);
+    const again = await g.insert.sync({ "deploy.md": NOTE });
+    expect(again.sources.map((s) => [s.status, s.source_version])).toEqual([
+      ["unchanged", first.sources[0]?.source_version],
+    ]);
+    expect(leaks((await g.retrieve("staging job OPENAI_API_KEY")).context)).toBe(false);
+  });
+
   it("insert.text masks the text and the quotes of given facts, and insert.facts masks quotes", async () => {
     const g = open();
     const text = `${NOTE}\n${QUOTE}.`;
@@ -106,6 +156,45 @@ function suite(spec: StoreSpec): void {
     const facts = await g.insert.facts(FACTS, { source_id: "doc" });
     expect(facts.warnings.map((w) => w.code)).toEqual(["redacted"]);
     expect(leaks(await stored(g))).toBe(false);
+  });
+
+  it("relation create and update mask evidence quotes with the graph setting", async () => {
+    const g = open();
+    await g.insert.facts(ENTITIES);
+    const rel = await g.relations.create("person:ann", "KNOWS", "company:acme", {
+      evidence: [{ source_id: "s", quote: QUOTE }],
+    });
+    await g.relations.update(rel.id, { evidence: [{ source_id: "s", quote: `Bearer ${KEY}` }] });
+    await g.relations.updateMany([{ id: rel.id, evidence: [{ source_id: "s", quote: `<private>${KEY}</private>` }] }]);
+    const quotes = (await g.relations.evidence(rel.id)).items.map((ev) => ev.quote).sort();
+    expect(quotes).toEqual(["Ann uses token=[redacted] at Acme", "Bearer [redacted]", "[private]"]);
+    expect(leaks(await stored(g))).toBe(false);
+    const off = open({ redact: false });
+    await off.insert.facts(ENTITIES);
+    await off.relations.create("person:ann", "KNOWS", "company:acme", { evidence: [{ source_id: "s", quote: QUOTE }] });
+    expect(leaks(await stored(off))).toBe(true);
+  });
+
+  it("takes redact false or extra patterns per call and on the graph", async () => {
+    const g = open();
+    const kept = await g.insert.text(NOTE, { source_id: "raw", redact: false });
+    expect(kept.warnings.filter((w) => w.code === "redacted")).toEqual([]);
+    expect(leaks(await stored(g))).toBe(true);
+    const off = open({ redact: false });
+    await off.insert.facts(FACTS, { source_id: "doc" });
+    expect(leaks(await stored(off))).toBe(true);
+    const masked = await off.insert.text("Ticket ACME-123456 is open.", {
+      source_id: "t",
+      redact: [String.raw`\bACME-[0-9]{6}\b`],
+    });
+    expect(masked.warnings.filter((w) => w.code === "redacted").map((w) => w.message)).toEqual([
+      "masked 1 secret and 0 private blocks before the text was stored or sent to the LLM",
+    ]);
+    expect(JSON.stringify(await stored(off))).not.toContain("ACME-123456");
+    const extra = open({ redact: [String.raw`\bACME-[0-9]{6}\b`] });
+    await extra.insert.sync({ "t.md": `Ticket ACME-654321 and ${KEY}.` });
+    const rows = await stored(extra);
+    expect(JSON.stringify(rows).includes("ACME-654321") || leaks(rows)).toBe(false);
   });
 
   it.each([
@@ -126,6 +215,14 @@ function suite(spec: StoreSpec): void {
       expect([(error as ValidationError).message, (error as ValidationError).field]).toEqual([message, "redact"]);
     }
     expect(await stored(g)).toEqual([]);
+  });
+
+  it("a custom LLM sees masked text only", async () => {
+    const llm = recordingLlm();
+    const g = open({ llm });
+    await g.insert.text(NOTE, { source_id: "note" });
+    expect(llm.users.length).toBeGreaterThan(0);
+    expect(llm.users.some(leaks)).toBe(false);
   });
 }
 

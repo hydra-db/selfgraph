@@ -98,6 +98,28 @@ function conceptLlm(): LLMClient & { calls: number } {
   return llm;
 }
 
+const KEY = "sk-proj-FAKEfakeFAKEfake0000notreal";
+const leaks = (text: string) => text.includes("FAKEfake") || text.includes("Elm Street");
+
+/**
+ * An LLM that records every prompt and reads the concept "keys" from any text.
+ *
+ * @return (LLMClient & { users: string[] }): the client.
+ */
+function recordingLlm(): LLMClient & { users: string[] } {
+  const llm = {
+    users: [] as string[],
+    async generate({ system, user, output }: { system: string; user: string; output: unknown }) {
+      llm.users.push(system + user);
+      const fields = (output as { shape: Record<string, unknown> }).shape;
+      if ("entities" in fields) return { entities: [{ type: "Concept", name: "keys", aliases: [] }] } as never;
+      if ("relations" in fields) return { relations: [] } as never;
+      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
+    },
+  };
+  return llm;
+}
+
 const statuses = (result: SyncResult) => result.sources.map((s) => [s.source_id, s.status]);
 const links = async (g: SelfGraph, type: string) =>
   (await g.relations.list({ type })).items.map((r) => [r.from_entity, r.to_entity]).sort();
@@ -255,6 +277,32 @@ function suite(spec: StoreSpec): void {
         [`commit:${web}`, "file:web/m.py"],
       ].sort(),
     );
+  });
+
+  it("masks messages and pull requests like insert.text", async () => {
+    const [root] = repo();
+    writeFileSync(join(root, "notes.txt"), "a\n");
+    git(root, ["add", "."]);
+    git(root, ["commit", "-qm", `Rotate ${KEY}\n\nset token=${KEY}`]);
+    const sha = git(root, ["rev-parse", "HEAD"]);
+    const llm = recordingLlm();
+    const g = await indexed(open({ llm }));
+    const pull = { number: 3, title: `Use ${KEY}`, body: "<private>Elm Street</private>" };
+    const result = await g.code.commits(root, { pull_request: pull });
+    const redacted = result.warnings
+      .filter((w) => w.code === "redacted")
+      .map((w) => [w.source_id, w.message])
+      .sort();
+    expect(redacted).toEqual([
+      [`commit:${sha}`, "masked 2 secrets and 0 private blocks before the text was stored or sent to the LLM"],
+      ["pullrequest:3", "masked 1 secret and 1 private block before the text was stored or sent to the LLM"],
+    ]);
+    expect((await g.entities.get(`commit:${sha}`))?.name).toBe("Rotate [redacted]");
+    expect((await g.entities.get("pullrequest:3"))?.name).toBe("Use [redacted]");
+    expect(llm.users.length).toBeGreaterThan(0);
+    expect(llm.users.some(leaks)).toBe(false);
+    const rows = (await g.exportSnapshot()).filter((row) => (row as { kind?: string }).kind !== "snapshot");
+    expect(leaks(JSON.stringify(rows))).toBe(false);
   });
 }
 

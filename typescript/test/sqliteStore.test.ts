@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
@@ -376,6 +386,21 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       cwd.mockRestore();
       vi.unstubAllEnvs();
     }
+  });
+
+  it("leaves no erased text in the files once the graph is closed", async () => {
+    const folder = join(dir, "erase");
+    const secret = "PATIENT-HIV-POSITIVE-7731";
+    const g = new SelfGraph(new SQLiteStore(join(folder, "graph.sqlite")), { namespace: "sq" });
+    await g.initialize();
+    await g.insert.text(`Medical note: ${secret}. Keep private. `.repeat(200), { source_id: "note-1" });
+    for (let i = 0; i < 50; i++) {
+      await g.insert.text(`Public doc ${i} about Paris. `.repeat(40), { source_id: `p${i}` });
+    }
+    await g.sources.erase("note-1");
+    await g.close();
+    const holding = readdirSync(folder).filter((name) => readFileSync(join(folder, name)).includes(secret));
+    expect(holding).toEqual([]);
   });
 
   it("reads many edge ids at once like one read per id", async () => {

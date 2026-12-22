@@ -853,6 +853,33 @@ describe("built CLI against Kuzu", () => {
 });
 
 describe("CLI settings", () => {
+  it("lets a given LLM key ignore both key variables", async () => {
+    const env = {
+      SELFGRAPH_LLM_API_KEY: "sk-fake-env",
+      SELFGRAPH_LLM_API_KEY_ENV: "NOPE_UNSET",
+      MY_KEY: "sk-fake-named",
+    };
+    const pick = (s: GraphSettings) => [s.llm_api_key, s.llm_api_key_env];
+    expect(pick(settingsFromEnv({}, env))).toEqual(["sk-fake-env", "NOPE_UNSET"]);
+    expect(pick(settingsFromEnv({ llm_api_key: "sk-fake-flag" }, env))).toEqual(["sk-fake-flag", null]);
+    expect(pick(settingsFromEnv({ llm_api_key_env: "MY_KEY" }, env))).toEqual([null, "MY_KEY"]);
+    expect(pick(settingsFromEnv({ llm_api_key: "sk-fake-flag", llm_api_key_env: "MY_KEY" }, env))).toEqual([
+      "sk-fake-flag",
+      "MY_KEY",
+    ]);
+    const llm = { store: "kuzu", uri: join(dir, "key.kuzu"), llm_provider: "openai", llm_model: "gpt-4o-mini" };
+    vi.stubEnv("SELFGRAPH_LLM_API_KEY_ENV", "NOPE_UNSET");
+    try {
+      await SelfGraph.fromEnv({ ...llm, llm_api_key: "sk-fake-flag" }).close();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const flags = ["--store", "kuzu", "--uri", llm.uri, "--llm-provider", "openai", "--llm-model", "gpt-4o-mini"];
+    expect(cli([...flags, "--llm-api-key", "sk-fake-flag", "entity", "list"], { env }).code).toBe(0);
+    const res = cli([...flags, "entity", "list"], { env });
+    expect(res.code).toBe(1);
+    expect(res.err).toContain("NOPE_UNSET, named by --llm-api-key-env (or SELFGRAPH_LLM_API_KEY_ENV)");
+  });
   it("rejects a malformed escape in FalkorDB URL credentials without quoting them", () => {
     for (const userinfo of ["default:100%", "u:%ff", "u%zz:p", "u:%e2%82"]) {
       let caught: unknown;
