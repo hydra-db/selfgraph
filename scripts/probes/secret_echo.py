@@ -2,13 +2,11 @@
 import argparse
 import asyncio
 import io
-import os
 import sys
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, "src"))
+import _harness  # noqa: F401
 
 DEAD_URI = "bolt://127.0.0.1:1"
 
