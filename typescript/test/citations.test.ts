@@ -102,6 +102,35 @@ it("prints numbered evidence and checks an answer file against it", () => {
   expect(report.unsupported).toEqual([{ sentence: "Globex did too [1].", cited: [1], missing: ["Globex"] }]);
 });
 
+it("continues MCP numbering across retrieves and resets it on a namespace switch", async () => {
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-cite-mcp-"), namespace: uniqueNs("cite") });
+  type Evidence = { evidence: Array<{ n: number; text: string }> };
+  await callTool("insert_facts", { facts: FACTS });
+  const first = ((await callTool("retrieve", { query: "Ann", numbered: true })).result as Evidence).evidence;
+  const second = ((await callTool("retrieve", { query: "Acme", numbered: true })).result as Evidence).evidence;
+  expect("evidence" in ((await callTool("retrieve", { query: "Acme" })).result as object)).toBe(false);
+  expect([...first, ...second].map((r) => r.n)).toEqual([...first, ...second].map((_, i) => i + 1));
+  const last = second.find((r) => r.text.includes("CEO_OF"))!.n;
+  const checked = () => callTool("check_citations", { answer: `Ann is CEO of Acme [${last}].` });
+  const leads = await callTool("check_citations", {
+    answer: `Ann is CEO of Acme [${last}]. Ann leads Acme [${last}].`,
+  });
+  expect((leads.result as { unsupported: unknown }).unsupported).toEqual([
+    { sentence: `Ann leads Acme [${last}].`, cited: [last], missing: ["leads"] },
+  ]);
+  expect(await checked()).toMatchObject({ result: { ok: true } });
+  await callTool("use_namespace", { namespace: uniqueNs("cite-other") });
+  const failed = await checked();
+  expect(failed).toMatchObject({
+    isError: true,
+    result: {
+      code: "invalid_argument",
+      error: "no numbered retrieve in this session; call retrieve with numbered true first",
+    },
+  });
+  expect("field" in (failed.result as object)).toBe(false);
+});
+
 it("never gives concurrent MCP retrieves in one session the same number", async () => {
   await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-cite-race-"), namespace: uniqueNs("cite") });
   type Evidence = { evidence: Array<{ n: number; text: string }> };

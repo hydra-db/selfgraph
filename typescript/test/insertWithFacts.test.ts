@@ -112,6 +112,32 @@ await forEachStore("insert.text with facts", (spec) => {
     expect(new Set(chunks.map(([, chunk]) => chunk!.split(":chunk:")[0]))).toEqual(new Set([stored.source_version]));
   });
 
+  it("1801 extracted facts stored with their text leave a sync of it unchanged", async () => {
+    const llm = leadsLlm();
+    const text = Array(12).fill(TEXT).join(" ");
+    const g = open({ llm, extraction: "llm" });
+    for (const [sid, extra] of [
+      ["doc1", {}],
+      ["doc2", { instructions: { relations: "Only payments teams." } }],
+    ] as const) {
+      const facts = await g.insert.extract(text, { source_id: sid, chunk_size: 32, ...extra });
+      const stored = await g.insert.text(text, {
+        source_id: sid,
+        facts: JSON.parse(JSON.stringify(facts)),
+        chunk_size: 32,
+      });
+      expect(stored.tiers.extraction ?? null).toBe(sid === "doc1" ? "llm" : null);
+    }
+    const calls = llm.calls;
+    const again = await g.insert.text(text, { source_id: "doc1", chunk_size: 32 });
+    expect(again.warnings.map((w) => w.code)).toEqual(["source_unchanged"]);
+    let synced = await g.insert.sync({ doc1: text }, { chunk_size: 32 });
+    expect(synced.sources.map((s) => [s.source_id, s.status])).toEqual([["doc1", "unchanged"]]);
+    expect(llm.calls).toBe(calls);
+    synced = await g.insert.sync({ doc2: text }, { chunk_size: 32 });
+    expect(synced.sources.map((s) => [s.source_id, s.status])).toEqual([["doc2", "updated"]]);
+  });
+
   it("keeps every part of a version written over several calls with restate off", async () => {
     const g = open();
     const worksAt = (...names: string[]): FactsInput => ({
@@ -320,6 +346,19 @@ await forEachStore("insert.text with facts", (spec) => {
     expect(result.warnings).toEqual([]);
     const [[, stored, , begin, stop]] = (await located(g, result.relations[0]!.id)) as [Located];
     expect([stored, begin, stop]).toEqual(["Bob Diaz joined Payments", at, at + 24]);
+  });
+
+  it("gives a quote the chunk that holds it and none when it spans two", async () => {
+    const g = open();
+    const text = "# Team\nAnn Lee leads Payments.\n\n# Hires\nBob Diaz joined Payments.\n";
+    const later = "Bob Diaz joined Payments";
+    const across = "Ann Lee leads Payments.\n\n# Hires";
+    const facts = withEvidence({ quote: later }, { quote: across });
+    const result = await g.insert.text(text, { source_id: "doc1", facts, chunking: "markdown" });
+    expect(await located(g, result.relations[0]!.id)).toEqual([
+      ["doc1", across, null, 7, 39],
+      ["doc1", later, ids.chunkId(result.source_version!, 1), 40, 64],
+    ]);
   });
 
   it("reports a quote the text does not hold from sync", async () => {

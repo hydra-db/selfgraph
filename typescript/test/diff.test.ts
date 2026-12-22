@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { diffTimeline } from "../src/index.js";
+import { diffTimeline, HydraDBStore, KuzuStore, StoreError, ValidationError } from "../src/index.js";
+import { epochMicros } from "../src/internal/time.js";
 import { CypherPrimitives } from "../src/stores/cypherPrimitives.js";
+
 import { ANN_AT_ACME, forEachStore, freshGraphs, instant, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
 
 function suite(spec: StoreSpec): void {
@@ -99,6 +101,28 @@ function suite(spec: StoreSpec): void {
     expect([later.relations_certified, later.relations_uncertified]).toEqual([[], []]);
   });
 
+  it("reports known-time revisions and exact boundaries without writes", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Acme", "Company");
+    const first = await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: "2000-01-01" });
+    const second = await g.relations.update(first.id, { set_properties: { role: "cto" } });
+    const diff = await g.diff("1999-01-01", second.created_at);
+    expect(diff.relations_added.map((r) => [r.id, r.revision])).toEqual([[first.id, 1]]);
+    expect(diff.relations_revised.map((r) => [r.id, r.revision])).toEqual([[first.id, 2]]);
+    expect(diff.entities_created.map((e) => e.id)).toEqual(["company:acme", "person:ann"]);
+    expect(diff.limitations).toEqual(["Entity edits are not visible.", "Event time corrections are not visible."]);
+    const boundary = await g.diff(first.created_at, second.created_at);
+    expect(boundary.relations_added).toEqual([]);
+    expect(boundary.relations_revised.map((r) => r.revision)).toEqual([2]);
+    expect((await g.diff(second.created_at, second.created_at)).relations_revised).toEqual([]);
+    expect(await open().diff("1999-01-01", "2100-01-01")).toMatchObject({ entities_created: [], relations_added: [] });
+    await expect(g.diff("bad")).rejects.toThrow(ValidationError);
+    await expect(g.diff("2026-01-02", "2026-01-01")).rejects.toThrow("until must be at or after since");
+    await g.close();
+    await expect(g.diff("1999-01-01")).rejects.toThrow(StoreError);
+  });
+
   it.each([
     ["company:acme", "company:globex"],
     ["company:globex", "company:acme"],
@@ -117,6 +141,88 @@ function suite(spec: StoreSpec): void {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps the history of a deleted relation", async () => {
+    const g = open();
+    for (const [name, type] of [
+      ["Ann", "Person"],
+      ["Bo", "Person"],
+      ["Acme", "Company"],
+    ]) {
+      await g.entities.create(name!, type!);
+    }
+    const start = await instant();
+    const knows = await g.relations.create("person:ann", "KNOWS", "person:bo");
+    await g.relations.update(knows.id, { set_properties: { since: "2019" } });
+    const works = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    const edited = await instant();
+    await g.relations.delete(knows.id);
+    await g.entities.delete("company:acme");
+    const end = await instant();
+    const d = await g.diff(start, end);
+    const pairs = (rs: { id: string; revision: number }[]) => rs.map((r) => [r.id, r.revision]);
+    expect(pairs(d.relations_added)).toEqual(
+      [
+        [knows.id, 1],
+        [works.id, 1],
+      ].sort(),
+    );
+    expect(d.relations_revised.map((r) => [r.id, r.revision, r.properties])).toEqual([
+      [knows.id, 2, { since: "2019" }],
+    ]);
+    expect(d.relations_deleted.map((t) => t.id).sort()).toEqual([knows.id, works.id].sort());
+    expect(diffTimeline(d).map((e) => e.change)).toEqual([
+      "relation_added",
+      "relation_revised",
+      "relation_added",
+      "relation_deleted",
+      "entity_deleted",
+      "relation_deleted",
+    ]);
+    const before = await g.diff(start, edited);
+    expect(pairs(before.relations_revised)).toEqual([[knows.id, 2]]);
+    expect(before.relations_deleted).toEqual([]);
+    const after = await g.diff(edited, end);
+    expect([after.relations_added, after.relations_revised]).toEqual([[], []]);
+    const bo = await g.diff(start, end, { entity: "person:bo" });
+    expect(pairs([...bo.relations_added, ...bo.relations_revised])).toEqual([
+      [knows.id, 1],
+      [knows.id, 2],
+    ]);
+    const again = await g.relations.create("person:ann", "KNOWS", "person:bo");
+    expect(again.id).toBe(knows.id);
+    const all = await g.diff(start);
+    expect(all.relations_added.filter((r) => r.id === knows.id).map((r) => r.revision)).toEqual([1, 1]);
+  });
+
+  it("reports a preference retired by its opposite stance", async () => {
+    const g = open();
+    await g.entities.create("Jane", "Person");
+    await g.entities.create("Postgres", "Tool");
+    const old = await g.preferences.create("person:jane", "database", "tool:postgres");
+    const start = await instant();
+    const now = await g.preferences.create("person:jane", "database", "tool:postgres", { stance: "disinterest" });
+    const end = await instant();
+    const d = await g.diff(start, end);
+    expect(d.preferences_retired.map((p) => [p.id, p.revision, p.invalidated_by])).toEqual([[old.id, 1, now.id]]);
+    expect(d.preferences_added.map((p) => p.id)).toEqual([now.id]);
+    const ended = d.preferences_retired[0]!.invalidated_known_at!;
+    expect(diffTimeline(d).map((e) => [e.change, e.record.id, epochMicros(e.at)])).toEqual([
+      ["preference_added", now.id, epochMicros(now.created_at)],
+      ["preference_retired", old.id, epochMicros(ended)],
+    ]);
+    const postgres = await g.diff(start, end, { entity: "tool:postgres" });
+    expect(postgres.preferences_retired.map((p) => p.id)).toEqual([old.id]);
+    expect((await g.diff(start, end, { entity: "person:nobody" })).preferences_retired).toEqual([]);
+    const first = await g.diff(start, end, { limit: 1 });
+    const second = await g.diff(start, end, { cursor: first.next_cursor, limit: 1 });
+    expect(second.preferences_retired.map((p) => p.id)).toEqual([old.id]);
+    expect((await g.diff(end)).preferences_retired).toEqual([]);
+    await g.preferences.create("person:jane", "database", "tool:postgres");
+    const later = await g.diff(end);
+    expect(later.preferences_retired.map((p) => p.id)).toEqual([now.id]);
+    expect(later.preferences_revised.map((p) => [p.id, p.revision])).toEqual([[old.id, 2]]);
   });
 
   it("reports deleted, pruned, and deduped entities and relations", async () => {
@@ -181,4 +287,25 @@ it("orders Bolt edge pages by relation id and revision", async () => {
   const store = new Capture();
   await store.matchEdges("test", { from_label: "Entity", current_only: false, skip: 500, limit: 500 });
   expect(store.query).toContain("ORDER BY r.id, r.revision, from_e, to_e, t SKIP $skip LIMIT $limit");
+});
+
+it("orders document-backed edge pages by id and revision", async () => {
+  const stores = [new KuzuStore(":memory:"), new HydraDBStore("bolt://localhost:17687", { auth: ["neo4j", "test"] })];
+  for (const store of stores) {
+    const capture = vi.spyOn(store as unknown as { _run: (query: string) => Promise<unknown> }, "_run");
+    capture.mockResolvedValue({ columns: [], rows: [], counters: {}, warnings: [] });
+    try {
+      await store.matchEdges("test", { from_label: "Entity", skip: 500, limit: 500 });
+      const query = capture.mock.calls.at(-1)![0];
+      if (store instanceof KuzuStore) {
+        expect(query).toContain("ORDER BY r.sid, r.revision, a.id, b.id, r.etype SKIP 500 LIMIT 500");
+      } else {
+        expect(query).toContain("ORDER BY r.`k_RELATES_Entity_");
+        expect(query).toContain("SKIP $skip LIMIT $limit");
+      }
+    } finally {
+      capture.mockRestore();
+      await store.close();
+    }
+  }
 });

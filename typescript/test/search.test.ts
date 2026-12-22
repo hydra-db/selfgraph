@@ -200,6 +200,18 @@ function suite(spec: StoreSpec): void {
     expect([...cached].every(([key, doc]) => passageDocs.get(key) === doc)).toBe(true);
     vi.restoreAllMocks();
   });
+
+  it("search validates its arguments", async () => {
+    const g = open();
+    const cases: Array<[string, object, string]> = [
+      [" ", {}, "query cannot be empty"],
+      ["a", { kinds: [] }, "kinds must name at least one kind"],
+      ["a", { kinds: ["edge"] }, "kinds must be entity or passage, got 'edge'"],
+      ["a", { types: [] }, "types must name at least one type"],
+      ["a", { k: 0 }, "k must be >= 1, got 0"],
+    ];
+    for (const [query, options, message] of cases) await expect(g.search(query, options)).rejects.toThrow(message);
+  });
 }
 
 await forEachStore("search", suite);

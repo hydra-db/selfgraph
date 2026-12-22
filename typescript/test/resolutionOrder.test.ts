@@ -55,6 +55,30 @@ function suite(spec: StoreSpec) {
     expect(await clusters(g)).toEqual([["Microsft", "Micrsft"], ["Mikrosft"]]);
   });
 
+  it("931: bridges merge each pair as it joins", async () => {
+    const g = open({ resolver: "fuzzy" });
+    const seed = [
+      { type: "Company", name: "Microsft", external_ids: { duns: "1" } },
+      { type: "Company", name: "Micrsft" },
+      { type: "Company", name: "Mikrosft", external_ids: { duns: "2" } },
+    ];
+    await g.insert.facts({ entities: seed }, { resolver: "exact" });
+    const entities = [
+      { type: "Company", name: "Zeta One", aliases: ["Micrsft"] },
+      { type: "Company", name: "Quux Two", aliases: ["Mikrosft"] },
+    ];
+    const result = await g.insert.facts({ entities }, { source_id: "s1" });
+    const bridge = result.merges.at(-1)!;
+    expect(result.merges.map((m) => [m.absorbed_id, m.survivor_id])).toEqual([
+      ["company:zeta-one", "company:microsft"],
+      ["company:quux-two", "company:mikrosft"],
+      ["company:micrsft", "company:microsft"],
+    ]);
+    expect([bridge.reason, bridge.confidence, bridge.source_id]).toEqual(["alias", 0.95, "s1"]);
+    expect([...new Set(result.warnings.map((w) => w.source_id))]).toEqual(["s1"]);
+    expect(await clusters(g)).toEqual([["Microsft", "Micrsft"], ["Mikrosft"]]);
+  });
+
   it("931: the dotted suffix scan is linear in the dotted run", () => {
     /** A new length on each run, so a retry cannot read the id that the cache kept from a failed run. */
     const n = 100000 + dottedRuns++;

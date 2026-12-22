@@ -15,7 +15,17 @@ import {
 } from "../src/extraction/extractor.js";
 import { render } from "../src/extraction/prompts.js";
 import * as idsModule from "../src/ids.js";
-import { buildLlmClient, ExtractionError, ids, LLMConfig, PromptTemplateError, SecretStr } from "../src/index.js";
+import {
+  buildLlmClient,
+  ExtractionError,
+  ids,
+  KuzuStore,
+  LLMConfig,
+  PromptTemplateError,
+  SecretStr,
+  SelfGraph,
+  ValidationError,
+} from "../src/index.js";
 import { fatalError, summarizeError } from "../src/llm/index.js";
 import type { InsertWarning } from "../src/models.js";
 import type { LLMClient } from "../src/protocols.js";
@@ -726,6 +736,31 @@ describe("LLM extraction through the AI SDK", () => {
     expect(() => new LLMExtractor(llm, { call_prompts: bogus })).toThrow(message);
     const ok = { entities: { system: "s", user: '{instructions} {text} {"json": 1}', version: "v1" } };
     expect(() => new LLMExtractor(llm, { prompts: ok })).not.toThrow();
+  });
+
+  it("rejects an unknown provider, config key, or llm shape when built, and checks a client's output", async () => {
+    for (const [config, error] of [
+      [{ provider: "nonesuch", model: "x" }, /^unknown LLM provider 'nonesuch': use a supported provider/],
+      [{ provider: "opnai", model: "x" }, /; did you mean 'openai'\?$/],
+      [{ provider: "nope", model: "x" }, /^(?!.*did you mean).*$/s],
+      [{ provider: "openai", model: "m", concurrency: 0 }, ValidationError],
+      [{ provider: "openai", model: "m", timeout: 0 }, ValidationError],
+      [{ provider: "openai", model: "m", apikey: "k" }, "unknown key 'apikey' in llm config; did you mean 'api_key'?"],
+    ] as const) {
+      expect(() => buildLlmClient(config as never)).toThrow(error);
+    }
+    expect(buildLlmClient({ provider: "openai", model: "m" })).toMatchObject({ concurrency: 4 });
+    expect(() => new SelfGraph(new KuzuStore(":memory:"), { llm: { provider: "nope", model: "x" } })).toThrow(
+      ValidationError,
+    );
+    expect(buildLlmClient({ provider: "custom", model: "m", base_url: "http://localhost:1" })).toBeDefined();
+    const unknownShape = () => new SelfGraph(new KuzuStore(":memory:"), { llm: { chat() {} } });
+    expect(unknownShape).toThrow(ValidationError);
+    expect(unknownShape).toThrow(/AI SDK language model/);
+    const partial = { generate: async () => ({ entities: [] }) } as unknown as LLMClient;
+    await expect(open({ llm: partial }).insert.text("Soham chose HydraDB.")).rejects.toThrow(
+      /LLM client returned an invalid result for the relations pass: relations: field required/,
+    );
   });
 
   it("extracts up to llm concurrency chunks at once and merges them in chunk order", async () => {

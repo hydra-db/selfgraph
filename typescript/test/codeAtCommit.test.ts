@@ -2,11 +2,29 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { gitDiff } from "../src/code/changes.js";
 import type { FileModel, ProjectModel, ResolvedEdge, SourceFile } from "../src/code/model.js";
-import { type ImpactResult, NotFoundError, type SelfGraph, ValidationError } from "../src/index.js";
-import { codeFacts, forEachStore, freshGraphs, type StoreSpec, tempDir } from "./helpers.js";
+import {
+  DEFAULT_SETTINGS,
+  type ImpactResult,
+  KuzuStore,
+  NotFoundError,
+  SelfGraph,
+  ValidationError,
+} from "../src/index.js";
+import { callTool, close, configure } from "../src/mcp.js";
+import {
+  buildCli,
+  codeFacts,
+  forEachStore,
+  freshGraphs,
+  runCli,
+  type StoreSpec,
+  tempDir,
+  tempKuzu,
+  uniqueNs,
+} from "./helpers.js";
 
 vi.mock("../src/code/parse.js", async (original) => {
   const real = await original<typeof import("../src/code/parse.js")>();
@@ -432,5 +450,46 @@ function suite(spec: StoreSpec): void {
     expect(existsSync(marker)).toBe(false);
   });
 }
+
+describe("at_commit from the CLI and MCP", () => {
+  beforeAll(buildCli);
+  afterAll(close);
+
+  it("takes --at-commit and at_commit", async () => {
+    const [repo, shas] = history();
+    const uri = tempKuzu("sg-at-commit-db-");
+    const namespace = uniqueNs("ac");
+    const g = new SelfGraph(new KuzuStore(uri), { namespace });
+    await stamped(g, CALLED, shas[0]!);
+    await stamped(g, INLINED, shas[1]!);
+    await g.close();
+    await KuzuStore.closeDatabase(uri);
+    const cli = (args: string[]) =>
+      runCli(["--store", "kuzu", "--uri", uri, "--namespace", namespace, ...args], { cwd: repo });
+    expect((cli(["code", "impact", TOTAL, "--at-commit", shas[2]!.slice(0, 10)]).out as ImpactResult).reached).toEqual(
+      [],
+    );
+    const near = cli(["neighbors", TOTAL, "--direction", "in", "--type", "CALLS", "--at-commit", shas[0]!]).out as {
+      neighbors: Array<{ entity: { id: string } }>;
+    };
+    expect(near.neighbors.map((n) => n.entity.id)).toEqual(["function:stats.py:avg"]);
+    expect(calls(cli(["retrieve", "--entity", TOTAL, "--at-commit", shas[0]!]).out as never)).toEqual([
+      ["function:stats.py:avg", TOTAL],
+    ]);
+    await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace, tools: "all" });
+    process.chdir(repo);
+    const impact = await callTool("code_impact", { entity_id: TOTAL, at_commit: shas[0] });
+    expect(callers(impact.result as ImpactResult)).toEqual(["function:stats.py:avg"]);
+    const walked = await callTool("neighbors", {
+      entity_id: TOTAL,
+      direction: "in",
+      types: ["CALLS"],
+      at_commit: shas[2],
+    });
+    expect((walked.result as { neighbors: unknown[] }).neighbors).toEqual([]);
+    const found = await callTool("retrieve", { entity_ids: [TOTAL], at_commit: shas[0], include_subgraph: true });
+    expect(calls(found.result as never)).toEqual([["function:stats.py:avg", TOTAL]]);
+  });
+});
 
 await forEachStore("code at commit", suite);

@@ -6,6 +6,7 @@ import {
   type Extractor,
   type GraphPrimitives,
   ids,
+  NotFoundError,
   SelfGraph,
   StoreError,
   ValidationError,
@@ -264,6 +265,25 @@ function suite(spec: StoreSpec): void {
     ]);
     const older = await h.relations.create("person:ann", "WORKS_AT", "company:initech", { event_time: at(2022) });
     expect([older.is_current, older.invalidated_by]).toEqual([false, GLOBEX]);
+  });
+
+  it("decision steps may name a retired relation and versions of an unknown id throw", async () => {
+    const g = await graph("supersede");
+    await insert(g, [annAt("acme", 2020), annAt("globex", 2023)]);
+    const decision = { title: "Joined Acme", actor_entity: "person:ann", steps: [ACME] };
+    const [dec] = (await g.insert.facts({ decisions: [decision] } as never, { contradiction: "off" })).decisions;
+    expect(dec?.steps.map((s) => [s.relation_id, s.to_entity])).toEqual([[ACME, "company:acme"]]);
+    const created = await g.decisions.create("Left Acme", { steps: [ACME, GLOBEX], actor_entity: "person:ann" });
+    expect(created.steps.map((s) => s.relation_id)).toEqual([ACME, GLOBEX]);
+    const ghost = "decision step references unknown relation 'relation:ghost'";
+    await expect(g.insert.facts({ decisions: [{ ...decision, steps: ["relation:ghost"] }] } as never)).rejects.toThrow(
+      ghost,
+    );
+    await expect(
+      g.decisions.create("Joined Acme", { steps: ["relation:ghost"], actor_entity: "person:ann" }),
+    ).rejects.toThrow(ghost);
+    await expect(g.relations.versions("relation:ghost")).rejects.toThrow(NotFoundError);
+    await expect(g.preferences.versions("preference:ghost")).rejects.toThrow("'preference:ghost' does not exist");
   });
 
   it("reasserts as the next revision, restates history idempotently, and conflicts on a current create", async () => {
@@ -943,6 +963,17 @@ function suite(spec: StoreSpec): void {
     );
   });
 
+  it("rejects an invalid as_of and a closed graph", async () => {
+    const g = await graph();
+    await expect(g.retrieve("Ann", { as_of: 5 as never })).rejects.toThrow("as_of must be a datetime, got number");
+    await expect(g.retrieve("Ann", { as_of: "2024-01-01T00:00:00" })).resolves.toBeTruthy();
+    await expect(g.retrieve("Ann", { as_of: "yesterday" })).rejects.toThrow(/invalid as_of/);
+    await expect(g.retrieve("Ann", { as_of: "2024-01-01T00:00:00Z" })).resolves.toBeTruthy();
+    await g.close();
+    await expect(g.retrieve("Ann", { as_of: new Date() })).rejects.toMatchObject({ code: "graph_closed" });
+    await expect(g.retrieve("Ann", { as_of: "nope" })).rejects.toThrow(ValidationError);
+  });
+
   const employers = async (g: SelfGraph, when: string, knownAt?: Date) =>
     (await g.neighbors("person:ann", { as_of: when, ...(knownAt ? { known_at: knownAt } : {}) })).relations.map(
       (r) => r.to_entity,
@@ -973,6 +1004,26 @@ function suite(spec: StoreSpec): void {
       ["company:acme"],
     ]);
     expect((await g.relations.get(ACME))!.is_current).toBe(true);
+  });
+
+  it("end needs a time after the start and a current relation", async () => {
+    const g = await graph();
+    await insert(g, [annAt("acme", 2020)]);
+    const early = await g.relations.end(ACME, { at: "2020-01-01" }).catch((exc: unknown) => exc);
+    expect([(early as ValidationError).field, (early as ValidationError).message]).toEqual([
+      "at",
+      `relation ${ACME} took effect at 2020-01-01T00:00:00Z, so it can only end after that`,
+    ]);
+    await g.relations.end(ACME, { at: "2021-01-01" });
+    const again = await g.relations.end(ACME).catch((exc: unknown) => exc);
+    expect([(again as ValidationError).code, (again as ValidationError).message]).toEqual([
+      "relation_invalidated",
+      `relation ${ACME} ended at 2021-01-01T00:00:00Z; create it again to reassert it`,
+    ]);
+    await insert(g, [annAt("globex", 2020)]);
+    await g.relations.end(GLOBEX, { at: "2099-01-01" });
+    expect(await currentIds(g)).toEqual([GLOBEX]);
+    expect((await g.relations.list({ as_of: "2100-01-01" })).items).toEqual([]);
   });
 
   it("end records its evidence with the relation", async () => {

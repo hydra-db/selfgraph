@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 
 import {
+  DefaultResolver,
   decisionId,
   EntityInput,
   type Extraction,
@@ -12,15 +13,25 @@ import {
   LLMResolver,
   NotFoundError,
   preferenceId,
+  type ResolutionDecision,
   relationId,
   SelfGraph,
+  settingsFromEnv,
   ValidationError,
 } from "../src/index.js";
 import { comparePy, pySplitLines } from "../src/internal/py.js";
 import { distinctNames, lookupKeys, nameSimilarity } from "../src/resolution.js";
 import { CypherPrimitives } from "../src/stores/cypherPrimitives.js";
 import { surrogateKey } from "../src/stores/hydradb.js";
-import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, storedEntity, worksAt } from "./helpers.js";
+import {
+  forEachStore,
+  freshGraphs,
+  SINGLE_EMPLOYER,
+  type StoreSpec,
+  storedEntity,
+  stubStore,
+  worksAt,
+} from "./helpers.js";
 
 const IBM = entityId("Company", "International Business Machines");
 const BIG_BLUE = entityId("Company", "Big Blue");
@@ -199,6 +210,39 @@ class Gullible implements LLMClient {
     return args.output.parse({ same: lines.some((line) => line.startsWith(`Mention B: Person '${name}'`)) });
   }
 }
+
+describe("DefaultResolver", () => {
+  it("type-gates similarity, matches a candidate alias against target aliases, and breaks the tie by id", () => {
+    const stored = [
+      storedEntity({ id: "company:jonathan-smith", type: "Company", name: "Jonathan Smith" }),
+      storedEntity({ id: "person:jane3", type: "Person", name: "Jane" }),
+      storedEntity({ id: "person:jane", type: "Person", name: "Jane Doe", aliases: ["Jane"] }),
+      storedEntity({ id: "person:jd", type: "Person", name: "J D", aliases: ["JD"] }),
+    ];
+    const decide = (name: string, aliases: string[], fuzzy = false) =>
+      new DefaultResolver({ fuzzy }).decide(input({ type: "Person", name, aliases }), stored).target_id;
+    expect(decide("Jonathon Smith", [], true)).toBeNull();
+    expect(decide("Janie", ["Jane"])).toBe("person:jane");
+    expect(decide("Jay", ["Jd"])).toBe("person:jd");
+    expect(decide("Jay", ["jd"])).toBeNull();
+  });
+
+  it("validates its arguments, reads the env setting, and merges lexical matches without asking the LLM", async () => {
+    expect(() => new DefaultResolver({ threshold: 0 })).toThrow(ValidationError);
+    expect(() => new DefaultResolver({ threshold: 1.5 })).toThrow(ValidationError);
+    expect(() => new LLMResolver(new FakeLLM(true), { band: [0.9, 0.8] })).toThrow(ValidationError);
+    const store = stubStore({});
+    expect(() => new SelfGraph(store, { resolver: "fuzzier" as never })).toThrow(/one of exact, default, fuzzy, llm/);
+    expect(() => new SelfGraph(store, { resolver: {} as never })).toThrow(ValidationError);
+    expect(() => new SelfGraph(store, { resolver: "llm" })).toThrow(/needs an LLM/);
+    expect(settingsFromEnv({}, { SELFGRAPH_RESOLVER: "fuzzy" }).resolver).toBe("fuzzy");
+    expect(settingsFromEnv({ resolver: "exact" }, { SELFGRAPH_RESOLVER: "default" }).resolver).toBe("exact");
+    const fake = new FakeLLM(false);
+    const stored = [storedEntity({ id: "person:robert", type: "Person", name: "Robert", aliases: ["Bob"] })];
+    const decision = await new LLMResolver(fake).resolve(input({ type: "Person", name: "Bob" }), stored);
+    expect([decision.reason, fake.calls]).toEqual(["alias", []]);
+  });
+});
 
 describe("LLMResolver prompt", () => {
   const FORGERIES = ["candidate alias", "stored alias"].flatMap((where) =>
@@ -2052,6 +2096,45 @@ function suite(spec: StoreSpec) {
     } finally {
       await session.close();
     }
+  });
+
+  it("offers a custom resolver only type-compatible candidates and checks its decision", async () => {
+    const seen: Record<string, string[]> = {};
+    const recorder = {
+      resolve: async (candidate: EntityInput, existing: readonly { id: string }[]): Promise<ResolutionDecision> => {
+        seen[candidate.name] = existing.map((e) => e.id);
+        return { target_id: null, confidence: 0, reason: "no_match" };
+      },
+    };
+    const g = open();
+    await seed(
+      g,
+      { type: "Person", name: "Ann" },
+      { type: "Person", name: "Zed" },
+      { type: "Company", name: "Acme" },
+      { type: "Company", name: "Ray" },
+      { type: "Thing", name: "Box" },
+    );
+    const two = [
+      { type: "Person", name: "Ray" },
+      { type: "Thing", name: "ann" },
+    ];
+    await g.insert.facts({ entities: two }, { resolver: recorder });
+    expect(seen).toEqual({ Ray: ["person:ann", "person:zed"], ann: ["person:ann", "thing:box"] });
+    const picky = (decision: ResolutionDecision) => ({ resolve: async () => decision });
+    const decide = (name: string, decision: ResolutionDecision) =>
+      g.insert.facts({ entities: [{ type: "Person", name }] }, { resolver: picky(decision) });
+    await decide("Bob", { target_id: null });
+    expect(await g.entities.get("person:bob")).not.toBeNull();
+    for (const [field, decision] of [
+      ["confidence", { target_id: "person:ann", reason: "x" }],
+      ["reason", { target_id: "person:ann", confidence: 1 }],
+    ] as const) {
+      await expect(decide("Cy", decision)).rejects.toThrow(`is missing ${field}`);
+    }
+    await expect(decide("Ada", { target_id: "person:nobody", confidence: 1, reason: "w" })).rejects.toThrow(
+      /not one of the compatible entities/,
+    );
   });
 
   it.each([null, { same: "false" }, { same: 1 }])("rejects invalid resolver replies: %j", async (reply) => {

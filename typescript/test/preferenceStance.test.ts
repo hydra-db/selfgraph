@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-
 import type { SelfGraph } from "../src/index.js";
+import { ConflictError, ValidationError } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const codes = (pref: { warnings: { code: string }[] }) => pref.warnings.map((w) => w.code);
@@ -13,6 +13,34 @@ async function seed(g: SelfGraph): Promise<void> {
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "ps");
+
+  it("supersedes a preference with its opposite stance and reasserts it when created again", async () => {
+    const g = open();
+    await seed(g);
+    const liked = await g.preferences.create("person:soham", "database", "company:neo4j", {
+      event_time: "2025-01-01",
+    });
+    const avoided = await g.preferences.create("person:soham", "database", "company:neo4j", { stance: "disinterest" });
+    expect(codes(avoided)).toEqual(["preference_superseded"]);
+    expect(avoided.warnings[0]!.message).toContain(liked.id);
+    expect((await g.preferences.list("person:soham")).items.map((p) => p.id)).toEqual([avoided.id]);
+    expect(await g.preferences.get(liked.id)).toBeNull();
+    expect((await g.preferences.versions(liked.id))[0]!.invalidated_by).toBe(avoided.id);
+    const now = (await g.retrieve("Soham")).context;
+    expect(now).toContain("avoids Neo4j");
+    expect(now).not.toContain("prefers Neo4j");
+    expect((await g.retrieve("Soham", { as_of: "2025-06-01" })).context).toContain("prefers Neo4j");
+    const update = g.preferences.update(liked.id, { strength: 0.5 });
+    await expect(update).rejects.toBeInstanceOf(ValidationError);
+    await expect(update).rejects.toMatchObject({ code: "preference_invalidated" });
+    const again = await g.preferences.create("person:soham", "database", "company:neo4j");
+    expect(again.revision).toBe(2);
+    expect(codes(again)).toEqual(["preference_superseded"]);
+    expect((await g.preferences.list("person:soham")).items.map((p) => p.id)).toEqual([liked.id]);
+    await expect(g.preferences.create("person:soham", "database", "company:neo4j")).rejects.toBeInstanceOf(
+      ConflictError,
+    );
+  });
 
   it("warns when a preference key gets a new value and keeps both current", async () => {
     const g = open();

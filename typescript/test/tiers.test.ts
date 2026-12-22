@@ -13,6 +13,7 @@ import {
   ids,
   type LLMClient,
   type Schema,
+  SelfGraph,
   StoreError,
   ValidationError,
 } from "../src/index.js";
@@ -24,6 +25,8 @@ import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempKuzu, 
 const STEM_PAIRS: [string, string][] = JSON.parse(
   readFileSync(new URL("../../tests/fixtures/stem_cases.json", import.meta.url), "utf8"),
 );
+
+const GLOBEX = ids.relationId("person:ann", "WORKS_AT", "company:globex");
 const ANN_ACME_GLOBEX = [
   { type: "Person", name: "Ann" },
   { type: "Company", name: "Acme" },
@@ -86,6 +89,44 @@ function suite(spec: StoreSpec): void {
     expect(result.entities.map((entity) => entity.name)).toEqual(["Ann"]);
     expect(entities).toHaveBeenCalledTimes(1);
     expect(defaultModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes separate judge and resolution overrides", async () => {
+    const judge = new Judge();
+    const same: LLMClient["generate"] = async ({ output }) => output.parse({ same: true });
+    const resolver = vi.fn(same);
+    const defaultModel = new Judge();
+    const g = open({
+      llm: defaultModel,
+      resolver: "llm",
+      llm_tasks: { resolution: { model: { generate: resolver } }, contradiction: { enabled: true, model: judge } },
+    });
+    await g.insert.facts({
+      entities: [...ANN_ACME_GLOBEX, { type: "Person", name: "John Smith" }],
+      relations: [annAt("acme", 2020)],
+    });
+    const result = await g.insert.facts(
+      { entities: [{ type: "Person", name: "Jon Smyth" }], relations: [annAt("globex", 2022)] },
+      { resolver: "llm" },
+    );
+    expect(result.merges.map((merge) => merge.reason)).toEqual(["llm"]);
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(judge.prompts).toHaveLength(1);
+    expect((await g.relations.list()).items.map((relation) => relation.id)).toEqual([GLOBEX]);
+    expect(defaultModel.prompts).toEqual([]);
+  });
+
+  it("rejects a task model without a provider", async () => {
+    const llm = { provider: "openai", model: "gpt-4o-mini", api_key: "sk-graph" };
+    const failure = await (async () =>
+      open({ llm, llm_tasks: { entities: { model: { model: "small" } as never } } }).insert.text(
+        "Ada met Bob.",
+      ))().catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(ValidationError);
+    expect([(failure as ValidationError).code, (failure as ValidationError).field]).toEqual([
+      "invalid_argument",
+      "provider",
+    ]);
   });
 
   it("lets task models inherit the graph key and base_url for the same provider", async () => {
@@ -241,6 +282,16 @@ function suite(spec: StoreSpec): void {
     expect(() => open({ level: "heavy" as never })).toThrow(ValidationError);
   });
 
+  it("an LLM turns on extraction only and an explicit option wins", () => {
+    const g = open({ llm: new Judge() });
+    expect(g.tiers.extraction).toBe("llm");
+    expect([g.tiers.resolution, g.tiers.contradiction]).toEqual(["default", "warn"]);
+    expect(open({ llm: new Judge(), extraction: "regex" }).tiers.extraction).toBe("regex");
+    expect(open({ extraction: "spacy" }).tiers.extraction).toBe("regex");
+    expect(open({ level: "light", resolver: "fuzzy" }).tiers.resolution).toBe("fuzzy");
+    expect(open({ extractor: { extract: async () => ({}) } }).tiers.extraction).toBe("custom");
+  });
+
   it("LLM judge prompt escapes stored text and leaves ordinary values readable", async () => {
     const judge = new Judge([]);
     const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
@@ -296,6 +347,56 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("which employers are there", { seeds: "bm25" })).seeds).toEqual([]);
     expect((await open().retrieve("which employers")).tiers.seeds).toBe("bm25");
     await expect(g.retrieve("x", { seeds: "embeddings" })).rejects.toThrow(/seeds 'embeddings' needs an embedder/);
+  });
+
+  it("embedding seeding fuses with BM25 and embeds each entity once", async () => {
+    const embedder = new FakeEmbedder();
+    const g = open({ embedder, seeds: "embeddings" });
+    await g.insert.facts({
+      entities: [
+        { type: "Animal", name: "Cat" },
+        { type: "Animal", name: "Dog" },
+      ],
+    });
+    const found = await g.retrieve("feline");
+    expect(found.tiers.seeds).toBe("embeddings");
+    expect(found.seeds.map((s) => s.id)).toEqual(["animal:cat"]);
+    expect(found.seeds[0]!.score).toBeCloseTo(1 / 61);
+    expect((await g.retrieve("feline", { seeds: "bm25" })).seeds).toEqual([]);
+    const calls = embedder.calls.length;
+    await g.retrieve("feline");
+    expect(embedder.calls).toHaveLength(calls + 1);
+    expect(embedder.calls.at(-1)).toEqual(["feline"]);
+    expect(() => open({ embedder: {} as never })).toThrow(/embedder must have an embed method/);
+  });
+
+  it("embedding seeding stores vectors and re-embeds only changed text", async () => {
+    const first = new FakeEmbedder();
+    const g = open({ embedder: first, seeds: "embeddings" });
+    const reopen = (embedder: FakeEmbedder): SelfGraph =>
+      new SelfGraph(g.store, { namespace: g.namespace, embedder, seeds: "embeddings" });
+    await g.insert.facts({
+      entities: [
+        { type: "Animal", name: "Cat" },
+        { type: "Animal", name: "Dog" },
+      ],
+    });
+    await g.retrieve("feline");
+    expect(first.calls.slice(1).flat().sort()).toEqual(["Cat Animal", "Dog Animal"]);
+    const second = new FakeEmbedder();
+    expect((await reopen(second).retrieve("feline")).seeds.map((s) => s.id)).toEqual(["animal:cat"]);
+    expect(second.calls).toEqual([["feline"]]);
+    await g.entities.update("animal:dog", { aliases: ["Hound"] });
+    const third = new FakeEmbedder();
+    await reopen(third).retrieve("feline");
+    expect(third.calls).toEqual([["feline"], ["Dog Animal Hound"]]);
+    third.model = "other/model";
+    third.calls.length = 0;
+    await reopen(third).retrieve("feline");
+    expect(third.calls.slice(1).flat().sort()).toEqual(["Cat Animal", "Dog Animal Hound"]);
+    await g.entities.delete("animal:cat");
+    expect(await g.store.getNode(g.namespace, "EntityEmbedding", ids.embeddingId("animal:cat"))).toBeNull();
+    expect(await g.store.getNode(g.namespace, "EntityEmbedding", ids.embeddingId("animal:dog"))).not.toBeNull();
   });
 
   it("embedding seeding keeps vectors in memory when the store refuses them", async () => {
@@ -456,6 +557,11 @@ function suite(spec: StoreSpec): void {
       const report = await g.checkAnswerable(question!);
       expect([report.verdict, report.terms.map((t) => t.matches)]).toEqual(["answerable", [[matched]]]);
     }
+  });
+
+  it("fromTables drafts types, properties, relations, and mappings", async () => {
+    expect(() => fromTables([{}])).toThrow(/each table needs a name/);
+    expect(() => fromTables({} as never)).toThrow(/tables must be a list of table mappings/);
   });
 }
 

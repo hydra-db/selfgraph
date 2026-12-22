@@ -14,6 +14,8 @@ const PEOPLE: Array<[string, string, string[]]> = [
 
 const found = (matches: EntityMatch[]) => matches.map((m) => [m.entity.id, m.score, m.matched]);
 
+const ids = (matches: EntityMatch[]) => matches.map((m) => m.entity.id);
+
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "find");
   const graph = async (options: SelfGraphOptions = {}): Promise<SelfGraph> => {
@@ -60,6 +62,36 @@ function suite(spec: StoreSpec): void {
       const scanned = await findEntities(store, g.namespace, name, { type: null, fuzzy: false, limit: 10 });
       expect(found(scanned)).toEqual(found(await g.entities.find(name)));
     }
+  });
+
+  it("matches an external id exactly by system and id", async () => {
+    const g = await graph();
+    await g.entities.update("person:ann-lee", { external_ids: { crm: "42", github: "ann" } });
+    await g.entities.update("company:ann", { external_ids: { crm: "42" } });
+    await g.entities.update("person:ann", { external_ids: { crm: "420" } });
+    const crm = (id: string, options = {}) => g.entities.find(null, { external_id: { crm: id }, ...options });
+    expect(found(await crm("42"))).toEqual([
+      ["company:ann", 1, "external_id"],
+      ["person:ann-lee", 1, "external_id"],
+    ]);
+    expect(ids(await crm("42", { type: "Person" }))).toEqual(["person:ann-lee"]);
+    expect(ids(await crm("42", { limit: 1 }))).toEqual(["company:ann"]);
+    expect(await g.entities.find(null, { external_id: { CRM: "42" } })).toEqual([]);
+    expect(await crm("4")).toEqual([]);
+    expect(await g.entities.find(null, { external_id: { github: "Ann" } })).toEqual([]);
+    expect(await g.entities.find(null, { external_id: { constructor: "x" } })).toEqual([]);
+    await g.entities.update("company:ann", { external_ids: { crm: "99" } });
+    expect(ids(await crm("42"))).toEqual(["person:ann-lee"]);
+    await g.entities.delete("person:ann-lee");
+    expect(await crm("42")).toEqual([]);
+    const store = Object.assign(Object.create(g.store), { entitiesMatching: undefined });
+    const scanned = await findEntities(store, g.namespace, null, {
+      type: null,
+      fuzzy: false,
+      limit: 10,
+      external_id: ["crm", "99"],
+    });
+    expect(found(scanned)).toEqual(found(await crm("99")));
   });
 
   it("validates its arguments", async () => {

@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-
 import { describe, expect, it } from "vitest";
+import { assignIds, fileFacts } from "../src/code/facts.js";
+import type { ProjectModel } from "../src/code/model.js";
 import { available, parseFile } from "../src/code/parse.js";
+import { resolve } from "../src/code/resolve.js";
 import { freshGraphs, KUZU_SPEC } from "./helpers.js";
 
 const ENDPOINTS = fileURLToPath(new URL("../../tests/fixtures/code-endpoints", import.meta.url));
@@ -135,6 +137,64 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
       "GET /known/a",
       "GET /private/body",
       "GET /public/status",
+    ]);
+  });
+
+  it("writes path parameters with a pattern as slots that client calls reach", async () => {
+    const sources: [string, string, string][] = [
+      [
+        "Items.java",
+        "java",
+        '@RestController\nclass Items {\n  @GetMapping("/items/{id:[0-9]+}")\n  String get(String id) { return ""; }\n}\n',
+      ],
+      ["main.go", "go", 'package main\n\nfunc main() {\n\tr.HandleFunc("/orders/{id:[0-9]+}", h).Methods("PUT")\n}\n'],
+      [
+        "users.py",
+        "python",
+        '@app.get("/users/{user_id:int}")\ndef user(user_id: int):\n    return {}\n\n\n' +
+          '@app.get("/files/{file_path:path}")\ndef read(file_path: str):\n    return {}\n',
+      ],
+      [
+        "client.ts",
+        "typescript",
+        'export async function load() {\n  await fetch("/items/42");\n' +
+          '  await fetch("/orders/7", { method: "PUT" });\n  await fetch("/users/3");\n}\n',
+      ],
+    ];
+    const models = await Promise.all(
+      sources.map(([path, language, text]) => parseFile({ root: 0, path, source_id: path, language, text })),
+    );
+    expect(models.flatMap((m) => m.routes.map((r) => r.path)).sort()).toEqual([
+      "/files/{file_path}",
+      "/items/{id}",
+      "/orders/{id}",
+      "/users/{user_id}",
+    ]);
+    const project: ProjectModel = { roots: ["/r"], files: models };
+    assignIds(project);
+    const client = fileFacts(models[models.length - 1]!, resolve(project)).relations;
+    expect(
+      client
+        .filter((r) => r.type === "REQUESTS")
+        .map((r) => r.to_entity)
+        .sort(),
+    ).toEqual(["endpoint:get-/items/{id}", "endpoint:get-/users/{user_id}", "endpoint:put-/orders/{id}"]);
+  });
+
+  it("reads net/http method constants chained in a Go route's Methods", async () => {
+    const text =
+      'package main\n\nimport (\n\t"net/http"\n\n\t"github.com/gorilla/mux"\n)\n\n' +
+      "func h(w http.ResponseWriter, r *http.Request) {}\n\nfunc main() {\n\tr := mux.NewRouter()\n" +
+      '\tr.HandleFunc("/a", h).Methods(http.MethodGet)\n' +
+      '\tr.HandleFunc("/b", h).Methods(http.MethodPost, http.MethodPut)\n' +
+      '\tr.HandleFunc("/c", h).Methods("DELETE")\n' +
+      '\tr.HandleFunc("/d", h).Methods(http.MethodFetch)\n}\n';
+    const model = await parseFile({ root: 0, path: "main.go", source_id: "main.go", language: "go", text });
+    expect(model.routes.map((r) => [r.method, r.path])).toEqual([
+      ["GET", "/a"],
+      ["POST", "/b"],
+      ["PUT", "/b"],
+      ["DELETE", "/c"],
     ]);
   });
 

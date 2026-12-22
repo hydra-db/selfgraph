@@ -53,7 +53,7 @@ const PY = process.env.SELFGRAPH_PY;
 
 it.skipIf(!PY)("Python still generates the pinned values", () => {
   const generator = fileURLToPath(new URL("./fixtures/generate_parity.py", import.meta.url));
-  const options = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] } as const;
+  const options = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 } as const;
   expect(JSON.parse(execFileSync(PY!, [generator], options))).toEqual(fx);
 });
 

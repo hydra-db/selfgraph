@@ -21,6 +21,13 @@ const NAV_FACTS = {
 const reached = (result: NeighborsResult) => result.neighbors.map((n) => [n.entity.id, n.distance]);
 const steps = (result: PathResult) => result.steps.map((s) => [s.relation.id, s.direction, s.entity.id]);
 
+async function instant(): Promise<Date> {
+  await new Promise((r) => setTimeout(r, 10));
+  const stamp = new Date();
+  await new Promise((r) => setTimeout(r, 10));
+  return stamp;
+}
+
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "nav");
   const graph = async (options = {}): Promise<SelfGraph> => {
@@ -67,6 +74,34 @@ function suite(spec: StoreSpec): void {
       expect([result.found, result.steps]).toEqual([false, []]);
     }
     expect((await g.findPath("thing:e", "thing:f", { direction: "in" })).found).toBe(true);
+  });
+
+  it("walks the relations valid at as_of", async () => {
+    const g = open({
+      schema: {
+        entities: [{ name: "Person" }, { name: "Company" }],
+        relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
+      },
+      contradiction: "supersede",
+    });
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Company", name: "Acme" },
+        { type: "Company", name: "Globex" },
+      ],
+    });
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    const before = await instant();
+    await g.relations.create("person:ann", "WORKS_AT", "company:globex");
+    const after = await instant();
+    expect(reached(await g.neighbors("person:ann", { as_of: before }))).toEqual([["company:acme", 1]]);
+    expect(reached(await g.neighbors("person:ann", { as_of: after }))).toEqual([["company:globex", 1]]);
+    expect(reached(await g.neighbors("person:ann"))).toEqual([["company:globex", 1]]);
+    expect(reached(await g.neighbors("person:ann", { known_at: before }))).toEqual([["company:acme", 1]]);
+    expect((await g.findPath("person:ann", "company:acme", { as_of: before })).found).toBe(true);
+    expect((await g.findPath("person:ann", "company:acme", { as_of: after })).found).toBe(false);
+    expect((await g.findPath("person:ann", "company:acme")).found).toBe(false);
   });
 
   it("validates its arguments", async () => {

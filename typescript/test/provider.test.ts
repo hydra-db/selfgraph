@@ -45,6 +45,16 @@ it("uses one provider for extraction, embedding seeds, and reranking", async () 
   }
 });
 
+it("reports which option must supply the provider capabilities", () => {
+  expect(() => new SelfGraph(new KuzuStore(""), { provider: {} as Provider })).toThrow(
+    expect.objectContaining({
+      code: "invalid_argument",
+      field: "provider",
+      message: "provider must have generate, embed, and rerank methods",
+    }),
+  );
+});
+
 it("makes the provider reranker available without switching it on", async () => {
   for (const options of [{}, { level: "balanced" as const }, { seeds: "embeddings" as const }]) {
     const provider = new StubProvider();

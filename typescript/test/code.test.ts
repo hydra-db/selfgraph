@@ -1,10 +1,12 @@
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, it } from "vitest";
 
 import { available } from "../src/code/parse.js";
 import type { Relation, SelfGraph } from "../src/index.js";
-import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { forEachStore, freshGraphs, type StoreSpec, tempDir } from "./helpers.js";
 
 const FIXTURE = fileURLToPath(new URL("../../tests/fixtures/code", import.meta.url));
 const BY_LANGUAGE: Record<string, string[]> = {
@@ -60,6 +62,8 @@ async function relations(
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "code");
+
+  const dir = tempDir(`sg-code-${spec.name}-`);
 
   it("reads and resolves Julia definitions, macros, and includes", async () => {
     const g = open();
@@ -153,6 +157,29 @@ function suite(spec: StoreSpec): void {
       await expect(g.code.index(FIXTURE, { limits })).rejects.toThrow(message);
     }
     expect((await entityIds(g)).size).toBe(0);
+  });
+
+  it("joins several roots into one graph with prefixed paths", async () => {
+    const [first, second] = [join(dir, "a", "app"), join(dir, "b", "tools")];
+    for (const [root, name] of [
+      [first, "main"],
+      [second, "cli"],
+    ] as const) {
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, `${name}.py`), `def ${name}():\n    return 1\n`);
+    }
+    const g = open();
+    const result = await g.code.index([first, second]);
+    expect(result.roots).toEqual([realpathSync(first), realpathSync(second)]);
+    expect(result.files.map((f) => f.path)).toEqual(["app/main.py", "tools/cli.py"]);
+    const ids = await entityIds(g);
+    expect(ids.has("function:app/main.py:main") && ids.has("function:tools/cli.py:cli")).toBe(true);
+    await expect(g.code.index(first, { languages: ["pyton"] })).rejects.toThrow(
+      "unknown language 'pyton'; did you mean 'python'",
+    );
+    await expect(g.code.index(first, { languages: "python" as never })).rejects.toThrow(
+      "languages must be a list of strings, got str",
+    );
   });
 }
 

@@ -2,12 +2,18 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { type DuplicateEntitiesOptions, type EntityInput, type SelfGraph, ValidationError } from "../src/index.js";
+import {
+  DEFAULT_SETTINGS,
+  type DuplicateEntitiesOptions,
+  type EntityInput,
+  type SelfGraph,
+  ValidationError,
+} from "../src/index.js";
 import { comparePy } from "../src/internal/py.js";
-import { close } from "../src/mcp.js";
+import { buildServer, callTool, close, configure } from "../src/mcp.js";
 import { entityTypeKey } from "../src/ops.js";
 import { DefaultResolver } from "../src/resolution.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
+import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
 const PEOPLE = [
   { type: "Person", name: "Ada Lovelace", external_ids: { crm: "1" } },
@@ -203,6 +209,8 @@ function suite(spec: StoreSpec) {
 await forEachStore("maintenance.duplicateEntities", suite);
 
 const dir = tempDir("sg-dupes-cli-");
+
+const uri = tempKuzu("sg-dupes-mcp-");
 beforeAll(buildCli);
 afterAll(close);
 
@@ -220,4 +228,34 @@ it("lists duplicate entities from the CLI", () => {
   const bounded = runCli([...kuzu, "maintenance", "duplicate-entities", "--max-comparisons", "10"], { env });
   expect(bounded.code).not.toBe(0);
   expect(bounded.err).toContain("scan_too_large");
+});
+
+it("serves maintenance_duplicate_entities as a read-only MCP tool", async () => {
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: "mcp_dupes", tools: "all" });
+  expect((await callTool("insert_facts", { facts: { entities: PEOPLE }, resolver: "exact" })).isError).toBe(false);
+  const { result } = await callTool("maintenance_duplicate_entities", { type: "Person", limit: 1 });
+  expect(result).toEqual([{ entities: ADA, reason: "external_id", confidence: 1 }]);
+  const bounded = await callTool("maintenance_duplicate_entities", { max_comparisons: 5 });
+  expect(bounded.isError).toBe(true);
+  expect(bounded.result).toMatchObject({ code: "scan_too_large", field: "max_comparisons" });
+  expect((await callTool("maintenance_duplicate_entities", { max_comparisons: null })).result).toHaveLength(2);
+  const aborted = await callTool("maintenance_duplicate_entities", {}, new Set(), undefined, AbortSignal.abort());
+  expect(aborted.isError).toBe(true);
+  expect(JSON.stringify(aborted.result)).toContain("aborted");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const [server, client] = [await buildServer(), new Client({ name: "test", version: "0" })];
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+  try {
+    const tool = (await client.listTools()).tools.find((t) => t.name === "maintenance_duplicate_entities");
+    expect(tool!.annotations).toEqual({ readOnlyHint: true, openWorldHint: false });
+    expect((tool!.inputSchema.properties as Record<string, { default?: unknown }>).max_comparisons!.default).toBe(
+      1_000_000,
+    );
+    expect(tool!.description).toContain("scan_too_large");
+  } finally {
+    await client.close();
+  }
 });

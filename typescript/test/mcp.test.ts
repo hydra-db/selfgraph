@@ -15,12 +15,14 @@ import {
   buildServer,
   callTool,
   close,
+  compact,
   configure as configureServer,
   isBlockedQuery,
   runStdio,
   TOOLS,
 } from "../src/mcp.js";
 import { DecisionTraceInput, EntityInput, PreferenceInput, RelationInput } from "../src/models.js";
+import { DEFAULT_PAGE_LIMIT } from "../src/resources/common.js";
 import { checkSettings } from "../src/runtime.js";
 import { A_KNOWS_B, ANN_AT_ACME, errorLinks, SINGLE_EMPLOYER, stubStore, tempKuzu, uniqueNs } from "./helpers.js";
 
@@ -227,6 +229,22 @@ it("retrieve sends context and seed ids, and the subgraph only on request", asyn
   });
   const steps = await mcpOk<PathResult>("find_path", { from_id: "t:a", to_id: "t:b" });
   expect(path).toEqual({ diagram: neighborsMermaid(steps), truncated: false });
+});
+
+it("graph_diff pages by default", async () => {
+  await configure({ namespace: "mcp_diff_page" });
+  const people = Array.from({ length: DEFAULT_PAGE_LIMIT + 5 }, (_, i) => ({ type: "Person", name: `P${i}` }));
+  await mcpOk("insert_facts", { facts: { entities: people } });
+  type Page = { entities_created: unknown[]; next_cursor: string | null };
+  let first: Page | undefined;
+  for (const args of [{ since: "2000-01-01" }, { since: "2000-01-01", limit: null }]) {
+    first = await mcpOk<Page>("graph_diff", args);
+    expect(first.entities_created).toHaveLength(DEFAULT_PAGE_LIMIT);
+    expect(first.next_cursor).toBeTruthy();
+  }
+  const rest = await mcpOk<Page>("graph_diff", { since: "2000-01-01", cursor: first!.next_cursor });
+  expect(rest.entities_created).toHaveLength(5);
+  expect(rest.next_cursor).toBeNull();
 });
 
 describe("MCP run_cypher guard", () => {
@@ -963,6 +981,22 @@ describe("MCP tools over Kuzu", () => {
     expect(await mcpOk("get_relation", { id: rel!.id, as_of: "2000-01-01" })).toBeNull();
   });
 
+  it("takes a resolver on insert and unmerges by id", async () => {
+    await configure({ namespace: "mcp_resolution" });
+    await mcpOk("insert_facts", { facts: { entities: [{ type: "Person", name: "Robert", aliases: ["Bob"] }] } });
+    const res = await mcpOk<{ merges: string[]; warnings: Array<{ code: string }> }>("insert_facts", {
+      facts: { entities: [{ type: "Person", name: "Bob" }] },
+      resolver: "default",
+    });
+    expect(res.warnings.map((w) => w.code)).toEqual(["entity_merged"]);
+    const merges = await mcpOk<{ items: Array<{ id: string }> }>("entity_merges", { id: "person:robert" });
+    expect(merges.items.map((m) => m.id)).toEqual(res.merges);
+    const out = await mcpOk<{ entity: { id: string } }>("unmerge_entity", { merge_id: res.merges[0]! });
+    expect(out.entity.id).toBe("person:bob");
+    const moved = await mcpOk<{ entity: { id: string } }>("retype_entity", { id: "person:bob", type: "City" });
+    expect(moved.entity.id).toBe("city:bob");
+  });
+
   it("puts the object in result for the tools that can return null, found or not, as the Python server does", async () => {
     await configure({ namespace: "mcp_395", schema: { entities: [{ name: "T" }] } });
     await mcpOk("insert_facts", { facts: A_KNOWS_B });
@@ -1013,6 +1047,34 @@ describe("MCP tools over Kuzu", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it("sends compact JSON without null or empty fields", async () => {
+    await configure({ namespace: uniqueNs("mcp_compact") });
+    await mcpOk("insert_facts", { facts: A_KNOWS_B });
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const server = await buildServer();
+    const client = new Client({ name: "test", version: "0" });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    try {
+      const res = await client.callTool({ name: "get_entity", arguments: { id: "t:a" } });
+      const text = (res.content as Array<{ text: string }>)[0]!.text;
+      for (const part of ["\n", ": ", "null", "[]", "{}"]) expect(text).not.toContain(part);
+      expect(res.structuredContent).toEqual({ result: JSON.parse(text) });
+      expect(JSON.parse(text)).toMatchObject({ id: "t:a" });
+      expect("aliases" in JSON.parse(text)).toBe(false);
+      const cypher = await client.callTool({ name: "run_cypher", arguments: { query: "RETURN null AS x" } });
+      const rows = JSON.parse((cypher.content as Array<{ text: string }>)[0]!.text).rows;
+      expect([(cypher.structuredContent as { rows: unknown }).rows, rows]).toEqual([[{ x: null }], [{ x: null }]]);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    const value = { a: null, b: [], c: {}, d: { e: null, f: [{}] }, g: [null, 0, false, ""], h: { i: {} } };
+    expect(compact(value)).toEqual({ d: { f: [{}] }, g: [null, 0, false, ""] });
   });
 
   it("serves the schema through get_schema in either format, and null without one", async () => {

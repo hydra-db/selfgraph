@@ -58,6 +58,42 @@ it("a malformed escape in a uri password keeps errors coded", () => {
   expect([rejected.code, rejected.message]).toEqual(["store_auth_failed", "Postgres rejected the login: password ***"]);
 });
 
+it("a seed limit below one is refused with its field", () => {
+  for (const seedLimit of [0, -1, 1.5]) {
+    expect(() => new PgHydraDBStore("postgresql://reader:pw@h/db", { graph: "work", seedLimit })).toThrow(
+      expect.objectContaining({ field: "seed_limit", message: `seed_limit must be an integer >= 1, got ${seedLimit}` }),
+    );
+  }
+});
+
+it("a pool size below one is refused with its field", () => {
+  for (const poolSize of [0, -1, 1.5]) {
+    expect(() => new PgHydraDBStore("postgresql://reader:pw@h/db", { graph: "work", poolSize })).toThrow(
+      expect.objectContaining({ field: "pool_size", message: `pool_size must be an integer >= 1, got ${poolSize}` }),
+    );
+  }
+});
+
+it("a statement timeout that is not a positive number of seconds is refused with its field", () => {
+  const cases: [unknown, string][] = [
+    [0, "0"],
+    [-5, "-5"],
+    [true, "True"],
+    ["10", "'10'"],
+    [Number.POSITIVE_INFINITY, "inf"],
+    [Number.NaN, "nan"],
+  ];
+  for (const [statementTimeout, shown] of cases) {
+    const options = { graph: "work", statementTimeout: statementTimeout as number };
+    expect(() => new PgHydraDBStore("postgresql://reader:pw@h/db", options)).toThrow(
+      expect.objectContaining({
+        field: "statement_timeout",
+        message: `statement_timeout must be a positive number of seconds, got ${shown}`,
+      }),
+    );
+  }
+});
+
 it("a host that accepts the connection but never answers fails initialize at the connect timeout", async () => {
   const silent = createServer(() => {});
   await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));

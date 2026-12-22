@@ -23,6 +23,7 @@ import {
 import { pyRepr } from "../src/internal/py.js";
 import { childEdgeId, L_EVIDENCE, L_MERGE, LABELS } from "../src/labels.js";
 import { type CypherResult, Extraction, parseOrThrow } from "../src/models.js";
+import * as ops from "../src/ops.js";
 import { HUB_DEGREE } from "../src/retrieval.js";
 import { boltError, openDriver, parseAuth, queryError } from "../src/stores/bolt.js";
 import { uniqueLabels } from "../src/stores/cypher.js";
@@ -616,6 +617,42 @@ function suite(spec: StoreSpec) {
     expect(await graph.relations.get(acme.id)).toBeNull();
     expect(await graph.relations.get(globex.id)).toBeNull();
     expect(await graph.relations.deleteMany([])).toEqual(NO_DELETES);
+  });
+
+  it("updateMany checks a repeated id before a field and reports fields in order", async () => {
+    const g = fresh();
+    for (const [name, type] of [
+      ["Order Ann", "Person"],
+      ["Order Acme", "Company"],
+      ["Order Globex", "Company"],
+    ] as const) {
+      await g.entities.create(name, type);
+    }
+    const one = await g.relations.create("person:order-ann", "WORKS_AT", "company:order-acme");
+    const two = await g.relations.create("person:order-ann", "WORKS_AT", "company:order-globex");
+    let repeated: ValidationError | undefined;
+    try {
+      await g.relations.updateMany([
+        { id: one.id, set_properties: { x: 1 } },
+        { id: one.id, event_time: "bad" },
+      ]);
+    } catch (caught) {
+      repeated = caught as ValidationError;
+    }
+    expect(repeated).toBeInstanceOf(ValidationError);
+    expect(repeated!.field).toBe("id");
+    expect(repeated!.message).toContain("more than once");
+    let badProps: ValidationError | undefined;
+    try {
+      await g.relations.updateMany([
+        { id: one.id, set_properties: "bad" as never },
+        { id: two.id, event_time: "bad" },
+      ]);
+    } catch (caught) {
+      badProps = caught as ValidationError;
+    }
+    expect(badProps!.message).toContain("set_properties must be a mapping");
+    expect((await g.relations.get(one.id))!.revision).toBe(1);
   });
 
   it("versions relations, merging properties and skipping no-op updates", async () => {
@@ -1815,6 +1852,22 @@ function suite(spec: StoreSpec) {
     for (const word of NOTE_WORDS) {
       const found = passages((await g.retrieve(`Ann ${word}`, { strategy })).context);
       expect(found[0]).toBe(`SOURCE | Ann collects ${word} items.`);
+    }
+  });
+
+  it("keeps distinct passages when many sources repeat one text", async () => {
+    const g = fresh();
+    const others = NOTE_WORDS.slice(1, 6);
+    for (let i = 0; i < 20; i++) await g.insert.text("Ann collects zebra items.", { source_id: `copy-${i}` });
+    for (const word of others) await g.insert.text(`Ann collects ${word} items.`, { source_id: `other-${word}` });
+    const batches = ops.batches;
+    const spy = vi.spyOn(ops, "batches").mockImplementation((items) => batches(items, 4));
+    try {
+      const found = passages((await g.retrieve("Ann zebra")).context);
+      expect(found[0]).toBe("SOURCE | Ann collects zebra items.");
+      expect(found.slice(1).sort()).toEqual(others.map((word) => `SOURCE | Ann collects ${word} items.`).sort());
+    } finally {
+      spy.mockRestore();
     }
   });
 

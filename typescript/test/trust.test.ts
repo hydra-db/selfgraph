@@ -54,6 +54,22 @@ function suite(spec: StoreSpec): void {
     return g;
   };
 
+  it("judges answerability now and as of a past time", async () => {
+    const g = await employment();
+    await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] });
+    expect((await g.checkAnswerable("where does Ann work")).verdict).toBe("answerable");
+    expect((await g.checkAnswerable("x", { terms: ["Ann", "Globex"] })).verdict).toBe("uncertain");
+    expect((await g.checkAnswerable("Ann", { as_of: "2000-01-01" })).verdict).toBe("not_answerable");
+    for (const [options, message] of [
+      [{ terms: [] }, "terms must be a non-empty list"],
+      [{ terms: ["ok", " "] }, "terms must be a non-empty list"],
+      [{ depth: 0 }, "depth must be between 1 and 4, got 0"],
+    ] as const) {
+      await expect(g.checkAnswerable("Ann", options)).rejects.toThrow(message);
+    }
+    await expect(g.checkAnswerable("  ")).rejects.toThrow("question must be a non-empty string");
+  });
+
   it("keeps a number whole in a question without terms", async () => {
     const g = open();
     const none = { entities: [], relations: [] };
@@ -946,6 +962,28 @@ describe("agent trust over the CLI and MCP", () => {
     const written = cli(["export", "obsidian", vault]).out as { notes: number; directory: string };
     expect(written.directory).toBe(vault);
     expect(readFileSync(join(vault, "Ann.md"), "utf8").startsWith("---\n")).toBe(true);
+  });
+
+  it("serves the trust tools and instructions over MCP", async () => {
+    await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-trust-mcp-") });
+    try {
+      await callTool("insert_facts", { facts: { entities: [{ type: "Person", name: "Ann" }] } });
+      expect(((await callTool("check_readiness", {})).result as { ready: boolean }).ready).toBe(true);
+      const report = (await callTool("check_answerable", { question: "Ann churn" })).result as { verdict: string };
+      expect(report.verdict).toBe("partial");
+      expect(
+        ((await callTool("retrieve", { query: "Ann", skip_hubs: true })).result as { hubs: string[] }).hubs,
+      ).toEqual([]);
+      const past = { known_at: "2000-01-01T00:00:00Z" };
+      const early = (await callTool("retrieve", { query: "Ann", ...past, include_subgraph: true })).result as {
+        subgraph: { entities: [] };
+      };
+      expect(early.subgraph.entities).toEqual([]);
+      const unknown = (await callTool("check_answerable", { question: "Ann", ...past })).result as { verdict: string };
+      expect(unknown.verdict).toBe("not_answerable");
+    } finally {
+      await close();
+    }
   });
 
   it("uses the same safe context in raw CLI and JSON without rewriting stored values", () => {

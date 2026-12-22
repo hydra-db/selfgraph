@@ -60,6 +60,13 @@ const MEMBERS = [
   ["CALLS", "function:ts/app.ts:main", "function:ts/lib/helpers.ts:helper", "import"],
   ["CALLS", "method:ts/lib/widget.ts:widget.run", "method:ts/lib/widget.ts:widget.render", "member"],
 ];
+
+const JAVA =
+  "class Base {\n  void ping() {}\n}\n\nclass Box extends Base {\n  void a() {\n    b();\n    ping();\n  }\n\n  void b() {}\n}\n";
+
+const SUPER =
+  "class A {\n  hi(): number {\n    return 1;\n  }\n}\n\nclass B extends A {\n  constructor() {\n    super();\n  }\n\n" +
+  "  hi(): number {\n    return super.hi() + this.hi();\n  }\n}\n";
 const HERITAGE =
   "interface Store {\n  open(): void;\n  close(): void;\n}\n\nclass Base {\n  open(): void {}\n}\n\n" +
   "class Disk extends Base implements Store {\n  open(): void {\n    super.open();\n  }\n\n" +
@@ -306,6 +313,8 @@ describe.skipIf(!available("cpp") || !available("c"))("C++ call resolution", () 
 
 describe.skipIf(!available("python") || !available("typescript"))("code call resolution in scope", () => {
   const open = freshGraphs(ownKuzu(), "code_scope");
+
+  const inline = tempDir("sg-code-members-");
   const heritage = tempDir("sg-code-super-");
   const configs = tempDir("sg-code-configs-");
   const statics = tempDir("sg-code-static-");
@@ -556,6 +565,32 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     ]);
   });
 
+  it("follows a re-exported default from a default import", async () => {
+    const defaults = tempDir("sg-code-default-");
+    const files = {
+      "Button.ts": "export default function Button() {}\nexport class Panel {}\n",
+      "index.ts": 'export { default } from "./Button";\n',
+      "star.ts": 'export * from "./Button";\n',
+      "named.ts": 'export { Panel as default } from "./Button";\n',
+      "local.ts": "function make() {}\nexport { make as default };\n",
+      "use.ts":
+        'import Button from "./index";\nimport Panel from "./named";\nimport make from "./local";\n' +
+        'import Missing from "./star";\n' +
+        "export function use() {\n  Button();\n  make();\n  Missing();\n  return new Panel();\n}\n",
+      "enc.py": "def default(value):\n    return value\n",
+      "use.py": "from enc import default\n\n\ndef dump():\n    return default(1)\n",
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(defaults, name), text);
+    const g = open();
+    await g.code.index(defaults);
+    expect((await resolved(g)).filter((edge) => edge.startsWith("C")).sort()).toEqual([
+      "CALLS function:use.py:dump function:enc.py:default import",
+      "CALLS function:use.ts:use function:button.ts:button import",
+      "CALLS function:use.ts:use function:local.ts:make import",
+      "CONSTRUCTS function:use.ts:use class:button.ts:panel import",
+    ]);
+  });
+
   it("follows class bases for super calls and never the interfaces a class implements", async () => {
     writeFileSync(join(heritage, "store.ts"), HERITAGE);
     const g = open();
@@ -587,6 +622,25 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
       lines: [9],
       resolution: "scope",
     });
+  });
+
+  it.skipIf(!available("java"))("resolves implicit members and super calls through the enclosing class", async () => {
+    writeFileSync(join(inline, "Box.java"), JAVA);
+    writeFileSync(join(inline, "sup.ts"), SUPER);
+    const g = open();
+    await g.code.index(inline);
+    const resolved = (await relations(g))
+      .filter((r) => "resolution" in r.properties)
+      .map((r) => [r.type, r.from_entity, r.to_entity, r.properties.resolution].join(" "));
+    expect(resolved.sort()).toEqual([
+      "CALLS method:box.java:box.a method:box.java:base.ping member",
+      "CALLS method:box.java:box.a method:box.java:box.b member",
+      "CALLS method:sup.ts:b.hi method:sup.ts:a.hi member",
+      "CALLS method:sup.ts:b.hi method:sup.ts:b.hi member",
+      "CONSTRUCTS method:sup.ts:b.constructor class:sup.ts:a member",
+      "EXTENDS class:box.java:box class:box.java:base scope",
+      "EXTENDS class:sup.ts:b class:sup.ts:a scope",
+    ]);
   });
 
   it("keeps calls on a local name that hides a function as call sites", async () => {

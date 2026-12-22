@@ -1,6 +1,19 @@
 import { expect, it } from "vitest";
-import type { Embedder, LLMClient, Reranker } from "../src/index.js";
+import type { Embedder, LLMClient, Reranker, SelfGraph, SelfGraphOptions } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+
+const LINKS = [
+  ["WORKS_AT", "company:acme"],
+  ["LIVES_IN", "city:paris"],
+  ["LIKES", "fruit:mango"],
+];
+
+const PLACES = [
+  { type: "Person", name: "Ann" },
+  { type: "Company", name: "Acme" },
+  { type: "City", name: "Paris" },
+  { type: "Fruit", name: "Mango" },
+];
 
 const judge: LLMClient = { generate: async <T>(args: { output: { parse(v: unknown): T } }) => args.output.parse({}) };
 
@@ -17,8 +30,19 @@ const reranker = (scores: number[] | null = null): Reranker => ({
   score: async (_query, texts) => scores ?? texts.map((t) => t.length),
 });
 
+const body = (line: string): string => line.slice(line.indexOf(" | ") + 3);
+
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "rerank");
+
+  const places = async (options: SelfGraphOptions = {}): Promise<SelfGraph> => {
+    const g = open(options);
+    await g.insert.facts({ entities: PLACES });
+    await g.insert.facts({
+      relations: LINKS.map(([t, e]) => ({ from_entity: "person:ann", type: t!, to_entity: e! })),
+    });
+    return g;
+  };
 
   it("levels pick the rerank tier and the cap lowers it", async () => {
     expect(open({ level: "light" }).tiers.rerank).toBe("off");
@@ -32,6 +56,23 @@ function suite(spec: StoreSpec): void {
     expect(() => open({ reranker: {} as Reranker })).toThrow("reranker must have a score method, got object");
     await expect(open().retrieve("Ann", { rerank: "best" as "off" })).rejects.toThrow(
       "rerank must be one of off, lexical, embeddings, got 'best'",
+    );
+  });
+
+  it("embeddings and a custom reranker order the records", async () => {
+    const embedder = new FakeEmbedder();
+    const g = await places({ embedder });
+    const order = (await g.retrieve("mango")).context.split("\n").map(body);
+    const lines = (await g.retrieve("mango", { rerank: "embeddings" })).context.split("\n");
+    expect(lines.slice(0, 2)).toEqual(["GRAPH [unsourced] | Ann -[LIKES]-> Mango", "GRAPH | Mango [Fruit]"]);
+    expect(embedder.calls).toEqual([["mango"], order]);
+    const custom = (await (await places({ reranker: reranker() })).retrieve("Ann")).context.split("\n");
+    expect(custom).toEqual([...custom].sort((a, b) => body(b).length - body(a).length));
+    await expect((await places({ reranker: reranker([1]) })).retrieve("Ann")).rejects.toThrow(
+      "reranker returned 1 scores for 7 records",
+    );
+    await expect((await places({ reranker: reranker(Array(7).fill(Number.NaN)) })).retrieve("Ann")).rejects.toThrow(
+      "reranker scores must be finite numbers",
     );
   });
 }

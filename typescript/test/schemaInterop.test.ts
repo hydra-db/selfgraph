@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { fromNeo4jOntology, toNeo4jOntology, type ValidationError } from "../src/index.js";
+import { fromNeo4jOntology, toNeo4jOntology, ValidationError } from "../src/index.js";
 import { asSchema, Schema } from "../src/schema.js";
 import { captureWarnings } from "./helpers.js";
 
@@ -36,6 +36,37 @@ const NEO4J = {
   ],
   additional_node_types: false,
   indexes: [],
+};
+
+const CANONICAL = {
+  node_types: [
+    {
+      label: "Person",
+      description: "A human",
+      aliases: ["Human"],
+      properties: [
+        { name: "name", type: "STRING", description: "full name" },
+        { name: "born", type: "ZONED_DATETIME", description: "" },
+        { name: "age", type: "INTEGER", description: "" },
+        { name: "score", type: "FLOAT", description: "" },
+        { name: "active", type: "BOOLEAN", description: "" },
+      ],
+    },
+    { label: "Company", description: "", properties: [] },
+  ],
+  relationship_types: [
+    { label: "WORKS_FOR", description: "", properties: [{ name: "role", type: "STRING", description: "" }] },
+    { label: "KNOWS", description: "", properties: [] },
+  ],
+  patterns: [
+    ["Person", "WORKS_FOR", "Company"],
+    ["Person", "WORKS_FOR", "Person"],
+    ["Person", "KNOWS", "Person"],
+  ],
+  constraints: [
+    { type: "EXISTENCE", property_names: ["name"], node_type: "Person" },
+    { type: "EXISTENCE", property_names: ["role"], relationship_type: "WORKS_FOR" },
+  ],
 };
 
 const personNode = (body: Record<string, unknown> = {}): Record<string, unknown> => ({ label: "Person", ...body });
@@ -143,6 +174,16 @@ describe("Neo4j graph schema interop", () => {
     }
   });
 
+  it("round-trips the mapped subset", async () => {
+    const { result: schema, warnings } = await captureWarnings(() => {
+      const parsed = fromNeo4jOntology(CANONICAL);
+      expect(toNeo4jOntology(parsed)).toEqual(CANONICAL);
+      return parsed;
+    });
+    expect(warnings).toEqual([]);
+    expect(fromNeo4jOntology(toNeo4jOntology(schema))).toEqual(schema);
+  });
+
   it("warns on export about fields without a Neo4j counterpart", async () => {
     const schema = Schema.parse({
       name: "s",
@@ -211,5 +252,59 @@ describe("Neo4j graph schema interop", () => {
         expect(named, `${key} was lost without being named`).toContain(key);
       }
     }
+  });
+
+  it("rejects malformed input on import and export", () => {
+    for (const bad of [
+      [],
+      { node_types: "Person" },
+      { node_types: [{ description: "no label" }] },
+      { node_types: [{ label: "P", properties: [{ type: "STRING" }] }] },
+      { patterns: [["A", "R"]] },
+      { node_types: [{ label: "P", aliases: "x" }] },
+    ]) {
+      expect(() => fromNeo4jOntology(bad), JSON.stringify(bad)).toThrow(ValidationError);
+    }
+    for (const bad of [null, [], { entity_types: [] }]) {
+      expect(() => toNeo4jOntology(bad as never), JSON.stringify(bad)).toThrow(ValidationError);
+    }
+  });
+
+  it("rejects non-list constraint property_names", () => {
+    for (const [bad, name] of [
+      [1, "number"],
+      [true, "boolean"],
+      [1.5, "number"],
+      ["age", "string"],
+    ] as const) {
+      let err: unknown;
+      try {
+        fromNeo4jOntology({
+          node_types: ["Person"],
+          constraints: [{ type: "EXISTENCE", node_type: "Person", property_names: bad }],
+        });
+        expect.unreachable(`property_names ${String(JSON.stringify(bad))} should have been rejected`);
+      } catch (e) {
+        err = e;
+      }
+      expect((err as Error).message).toBe(`constraints[0].property_names must be a list, got ${name}`);
+      expect((err as ValidationError).field).toBe("property_names");
+    }
+  });
+
+  it("reads camelCase keys and exports a raw schema object", () => {
+    const schema = fromNeo4jOntology({
+      nodeTypes: [{ label: "Person", properties: [{ name: "age", type: "INTEGER" }] }],
+      relationshipTypes: [{ label: "KNOWS" }],
+      patterns: [["Person", "KNOWS", "Person"]],
+      constraints: [{ type: "EXISTENCE", nodeType: "Person", propertyNames: ["age"] }],
+    });
+    expect(schema.entities.map((e) => [e.name, e.properties[0]?.required])).toEqual([["Person", true]]);
+    expect(schema.relations.map((r) => [r.type, r.from.types, r.to.types])).toEqual([
+      ["KNOWS", ["Person"], ["Person"]],
+    ]);
+    expect(toNeo4jOntology({ entities: [{ name: "Person" }] }).node_types).toEqual([
+      { label: "Person", description: "", properties: [] },
+    ]);
   });
 });
