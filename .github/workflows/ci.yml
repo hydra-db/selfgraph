@@ -218,7 +218,7 @@ jobs:
       fail-fast: false
       matrix:
         node-version: ["20", "22", "24"]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: typescript
@@ -240,7 +240,10 @@ jobs:
         run: npm run lint
       - if: matrix.shard == 1
         run: npm run typecheck
-      - run: npm test -- $(node scripts/testShard.mjs --shard "$SHARD/2")
+      - run: |
+          SELFGRAPH_TEST_PARTS="$(node scripts/testShard.mjs --shard "$SHARD/3" --parts)"
+          export SELFGRAPH_TEST_PARTS
+          node scripts/testShard.mjs --shard "$SHARD/3" | xargs npm test --
         env:
           SELFGRAPH_TEST_STORES: kuzu
           SELFGRAPH_TEST_PREBUILT: "1"
@@ -281,7 +284,7 @@ jobs:
           name: typescript-dist
           path: typescript/dist
       - run: uv pip install --system "$(ls dist/*.whl)[tokenizer,kuzu,code]"
-      - run: npm test -- $(node scripts/testShard.mjs --python-pairs)
+      - run: node scripts/testShard.mjs --python-pairs | xargs npm test --
         working-directory: typescript
         env:
           SELFGRAPH_TEST_STORES: kuzu
@@ -305,14 +308,16 @@ jobs:
           - { store: falkordb, shard: 1, shards: 3 }
           - { store: falkordb, shard: 2, shards: 3 }
           - { store: falkordb, shard: 3, shards: 3 }
-          - { store: hydradb, shard: 1, shards: 8 }
-          - { store: hydradb, shard: 2, shards: 8 }
-          - { store: hydradb, shard: 3, shards: 8 }
-          - { store: hydradb, shard: 4, shards: 8 }
-          - { store: hydradb, shard: 5, shards: 8 }
-          - { store: hydradb, shard: 6, shards: 8 }
-          - { store: hydradb, shard: 7, shards: 8 }
-          - { store: hydradb, shard: 8, shards: 8 }
+          - { store: hydradb, shard: 1, shards: 10 }
+          - { store: hydradb, shard: 2, shards: 10 }
+          - { store: hydradb, shard: 3, shards: 10 }
+          - { store: hydradb, shard: 4, shards: 10 }
+          - { store: hydradb, shard: 5, shards: 10 }
+          - { store: hydradb, shard: 6, shards: 10 }
+          - { store: hydradb, shard: 7, shards: 10 }
+          - { store: hydradb, shard: 8, shards: 10 }
+          - { store: hydradb, shard: 9, shards: 10 }
+          - { store: hydradb, shard: 10, shards: 10 }
           - { store: sqlite, shard: 1, shards: 2, workers: "-n auto --dist worksteal" }
           - { store: sqlite, shard: 2, shards: 2, workers: "-n auto --dist worksteal" }
           - { store: ladybug, shard: 1, shards: 2, workers: "-n auto --dist worksteal" }
@@ -368,12 +373,13 @@ jobs:
         shard: [1, 2]
         shards: [2]
         include:
-          - { store: hydradb, shard: 1, shards: 6 }
-          - { store: hydradb, shard: 2, shards: 6 }
-          - { store: hydradb, shard: 3, shards: 6 }
-          - { store: hydradb, shard: 4, shards: 6 }
-          - { store: hydradb, shard: 5, shards: 6 }
-          - { store: hydradb, shard: 6, shards: 6 }
+          - { store: hydradb, shard: 1, shards: 7 }
+          - { store: hydradb, shard: 2, shards: 7 }
+          - { store: hydradb, shard: 3, shards: 7 }
+          - { store: hydradb, shard: 4, shards: 7 }
+          - { store: hydradb, shard: 5, shards: 7 }
+          - { store: hydradb, shard: 6, shards: 7 }
+          - { store: hydradb, shard: 7, shards: 7 }
     env:
       SELFGRAPH_TEST_STORES: ${{ matrix.store }}
       SG_NEO4J_PASSWORD: testpassword123
@@ -410,7 +416,10 @@ jobs:
         uses: ./.github/actions/hydradb
         with:
           port: "17688"
-      - run: npm test -- $(node scripts/testShard.mjs --store-only --shard "$SHARD/$SHARDS")
+      - run: |
+          SELFGRAPH_TEST_PARTS="$(node scripts/testShard.mjs --store-only --shard "$SHARD/$SHARDS" --parts)"
+          export SELFGRAPH_TEST_PARTS
+          node scripts/testShard.mjs --store-only --shard "$SHARD/$SHARDS" | xargs npm test --
         working-directory: typescript
         env:
           SELFGRAPH_TEST_PREBUILT: "1"

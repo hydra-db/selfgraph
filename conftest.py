@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+from collections import Counter
 
 import pytest
 
@@ -126,18 +127,38 @@ def pytest_addoption(parser):
     parser.addoption("--store-tests-only", action="store_true", help="deselect the files no backend changes")
 
 
+def _seconds(items):
+    """Estimate each test's duration: a store's own per-file times split evenly over the file's tests, else the recorded per-test times.
+
+    @param items (list): the collected tests.
+    @return (dict): nodeid to its estimated seconds.
+    """
+    path = os.path.join(_ROOT, "tests", f"durations.{TEST_STORE}.json")
+    if not os.path.exists(path):
+        return {item.nodeid: DURATIONS.get(item.nodeid, _UNTIMED) for item in items}
+    with open(path, encoding="utf-8") as file:
+        per_file = json.load(file)
+    counts = Counter(item.nodeid.split("::")[0] for item in items)
+    return {
+        item.nodeid: per_file.get(name, _UNTIMED * counts[name]) / counts[name]
+        for item in items
+        for name in [item.nodeid.split("::")[0]]
+    }
+
+
 def _shard_of(items, total):
-    """Spread tests over shards by their recorded duration, longest first, onto the lightest shard.
+    """Spread tests over shards by their estimated duration, longest first, onto the lightest shard.
 
     @param items (list): the collected tests.
     @param total (int): the number of shards.
     @return (dict): nodeid to its shard, from 0.
     """
+    seconds = _seconds(items)
     loads = [0.0] * total
     shards = {}
-    for item in sorted(items, key=lambda item: (-DURATIONS.get(item.nodeid, _UNTIMED), item.nodeid)):
+    for item in sorted(items, key=lambda item: (-seconds[item.nodeid], item.nodeid)):
         shard = min(range(total), key=lambda index: (loads[index], index))
-        loads[shard] += DURATIONS.get(item.nodeid, _UNTIMED)
+        loads[shard] += seconds[item.nodeid]
         shards[item.nodeid] = shard
     return shards
 

@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const UNTIMED = 5;
+const WORKERS = 3;
 
 /**
  * Every test file vitest would run, relative to the package.
@@ -22,22 +23,33 @@ function testFiles(dir = "test") {
 
 /**
  * Spread files over shards by recorded duration on the store under test, longest first, onto the lightest shard.
+ * A file longer than a shard's fair share per worker is cut into parts that run its tests round robin on different shards.
  *
  * @param files (string[]): the files to spread.
  * @param total (number): the number of shards.
- * @return (string[][]): the files of each shard.
+ * @return (Array<Array<{ file: string; part: string | null }>>): each shard's files, with the part of each cut file.
  */
 function shards(files, total) {
   const read = (name) => JSON.parse(readFileSync(join(ROOT, `test/${name}`), "utf8"));
   const own = `durations.${process.env.SELFGRAPH_TEST_STORES}.json`;
   const durations = { ...read("durations.json"), ...(existsSync(join(ROOT, `test/${own}`)) ? read(own) : {}) };
   const seconds = (file) => durations[file] ?? UNTIMED;
+  const share = files.reduce((sum, file) => sum + seconds(file), 0) / (total * WORKERS);
+  const pieces = files.flatMap((file) => {
+    const count = Math.min(total, Math.max(1, Math.ceil(seconds(file) / share)));
+    return Array.from({ length: count }, (_, i) => ({
+      file,
+      part: count > 1 ? `${i + 1}/${count}` : null,
+      seconds: seconds(file) / count,
+    }));
+  });
   const loads = Array(total).fill(0);
   const out = Array.from({ length: total }, () => []);
-  for (const file of [...files].sort((a, b) => seconds(b) - seconds(a) || a.localeCompare(b))) {
-    const lightest = loads.indexOf(Math.min(...loads));
-    loads[lightest] += seconds(file);
-    out[lightest].push(file);
+  for (const piece of pieces.sort((a, b) => b.seconds - a.seconds || a.file.localeCompare(b.file))) {
+    const open = loads.map((load, i) => [load, i]).filter(([, i]) => !out[i].some((p) => p.file === piece.file));
+    const [, lightest] = open.reduce((best, next) => (next[0] < best[0] ? next : best));
+    loads[lightest] += piece.seconds;
+    out[lightest].push({ file: piece.file, part: piece.part });
   }
   return out;
 }
@@ -53,4 +65,9 @@ if (args.includes("--store-only")) files = files.filter((file) => !noStore.has(f
 if (args.includes("--python-pairs")) {
   files = files.filter((file) => readFileSync(join(ROOT, file), "utf8").includes("conformance/helpers"));
 }
-process.stdout.write(`${shards(files, total)[index - 1].join("\n")}\n`);
+const mine = shards(files, total)[index - 1];
+if (args.includes("--parts")) {
+  process.stdout.write(`${JSON.stringify(Object.fromEntries(mine.filter((p) => p.part).map((p) => [p.file, p.part])))}\n`);
+} else {
+  process.stdout.write(`${mine.map((p) => p.file).join("\n")}\n`);
+}
