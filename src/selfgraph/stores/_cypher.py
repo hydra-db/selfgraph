@@ -145,10 +145,8 @@ def bolt_driver(uri: str, auth: Any, *, store: str = "the store", **kwargs: Any)
     @return (Any): the driver.
     """
     auth = bolt_auth(auth)
-    try:
-        from neo4j import AsyncGraphDatabase
-    except ImportError as exc:  # pragma: no cover
-        raise StoreError("the 'neo4j' Bolt driver is required; pip install neo4j", code="missing_package") from exc
+    from neo4j import AsyncGraphDatabase
+
     require_encoded_userinfo(uri)
     scheme = split_scheme(uri)[0]
     if scheme and scheme.lower() not in _BOLT_SCHEMES:
