@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { HINTS, WARNING_HINTS } from "../src/errors.js";
 import {
+  buildGraph,
   DEFAULT_SETTINGS,
   type GraphSettings,
   KuzuStore,
@@ -165,6 +166,21 @@ it("insert_facts takes placeholders and list_entities filters on them", async ()
     mcpOk<{ items: { id: string }[] }>("list_entities", { placeholder }).then((p) => p.items.map((e) => e.id));
   expect(await listed(true)).toEqual(["person:jane-doe"]);
   expect(await listed(false)).toEqual(["company:acme"]);
+});
+
+it("graph_diff keeps proto and nested source metadata keys", async () => {
+  const namespace = "mcp_diff_proto";
+  const text = '{"__proto__":"literal","nested":[{"__proto__":{"kept":true},"sibling":"kept"}]}';
+  await close();
+  const g = buildGraph({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace });
+  try {
+    await g.insert.text("Ann works at Acme.", { source_id: "proto", metadata: JSON.parse(text) });
+  } finally {
+    await g.close();
+  }
+  await configure({ namespace });
+  const result = await mcpOk<{ source_versions_added: { metadata: unknown }[] }>("graph_diff", { since: "1900-01-01" });
+  expect(result.source_versions_added.map((v) => JSON.stringify(v.metadata))).toEqual([text]);
 });
 
 it("retrieve sends context and seed ids, and the subgraph only on request", async () => {

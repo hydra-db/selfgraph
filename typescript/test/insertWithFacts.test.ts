@@ -20,6 +20,8 @@ const FACTS: FactsInput = {
   ],
 };
 
+const NUL_QUOTE_MESSAGE = "evidence quote cannot contain NUL or unpaired surrogate characters";
+
 const MEMORY: FactsInput = {
   entities: [
     { type: "Person", name: "Ann Lee" },
@@ -211,6 +213,26 @@ await forEachStore("insert.text with facts", (spec) => {
     expect((await g.entities.list()).items).toEqual([]);
   });
 
+  it.each(["a\x00b", "a\ud800b"])(
+    "refuses an evidence quote with NUL or a lone surrogate before any write",
+    async (quote) => {
+      const g = open();
+      const relation = { ...FACTS.relations![0]!, evidence: [{ quote }] };
+      const facts = { ...FACTS, relations: [relation] } as FactsInput;
+      for (const call of [
+        () => g.insert.text(TEXT, { source_id: "doc1", facts }),
+        () => g.insert.facts(facts, { source_id: "doc2" }),
+      ]) {
+        const error = await call().catch((exc: unknown) => exc);
+        expect(error).toBeInstanceOf(ValidationError);
+        expect((error as ValidationError).message).toBe(NUL_QUOTE_MESSAGE);
+        expect((error as ValidationError).code).toBe("invalid_argument");
+      }
+      expect((await g.entities.list()).items).toEqual([]);
+      expect((await g.relations.list()).items).toEqual([]);
+    },
+  );
+
   it("drops a quote the text does not hold with a warning and keeps the relation", async () => {
     const g = open();
     const madeUp = { quote: INVENTED, start_offset: 5000, end_offset: 5063 };
@@ -272,6 +294,20 @@ await forEachStore("insert.text with facts", (spec) => {
     const g = open({ extractor: { extract: async () => quoting as never } });
     const synced = await g.insert.sync({ "notes.md": TEXT });
     expect(synced.warnings.map((w) => [w.code, w.source_id])).toEqual([["quote_not_in_source", "notes.md"]]);
+  });
+
+  it("refuses a NUL quote on a relation created by hand but keeps a control character", async () => {
+    const g = open();
+    await g.insert.facts({ entities: FACTS.entities });
+    const error = await g.relations
+      .create("person:ann-lee", "LEADS", "team:payments", { evidence: [{ source_id: "s", quote: "a\x00b" }] })
+      .catch((exc: unknown) => exc);
+    expect(error).toBeInstanceOf(ValidationError);
+    expect((error as ValidationError).message).toBe(NUL_QUOTE_MESSAGE);
+    const kept = await g.relations.create("person:ann-lee", "LEADS", "team:payments", {
+      evidence: [{ source_id: "s", quote: "a\x07b" }],
+    });
+    expect((await g.relations.evidence(kept.id)).items.map((ev) => ev.quote)).toEqual(["a\x07b"]);
   });
 });
 

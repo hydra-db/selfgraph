@@ -23,6 +23,16 @@ describe("validation parity", () => {
     expect([hasControl(text), hasSurrogate(text), isUnstorable(text)]).toEqual([control, surrogate, unstorable]);
   });
 
+  it("matches the character checks to code point ranges", () => {
+    for (let cp = 0; cp < 0x110000; cp++) {
+      const ch = String.fromCodePoint(cp);
+      const lone = cp >= 0xd800 && cp <= 0xdfff;
+      expect(hasControl(ch), cp.toString(16)).toBe(cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || lone);
+      expect(hasSurrogate(ch), cp.toString(16)).toBe(lone);
+      expect(isUnstorable(ch), cp.toString(16)).toBe(cp === 0 || lone);
+    }
+  });
+
   it.each([
     [Number.NaN, "nan"],
     [Number.POSITIVE_INFINITY, "inf"],

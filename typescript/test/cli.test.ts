@@ -341,6 +341,21 @@ describe("built CLI against Kuzu", () => {
     expect(existsSync(join(base, "missing.md"))).toBe(false);
   });
 
+  it("keeps proto and nested source metadata keys in diff JSON", async () => {
+    const namespace = "cli_diff_proto";
+    const text = '{"__proto__":"literal","nested":[{"__proto__":{"kept":true},"sibling":"kept"}]}';
+    const g = buildGraph({ ...DEFAULT_SETTINGS, store: "kuzu", uri: kuzu[3]!, namespace });
+    try {
+      await g.insert.text("Ann works at Acme.", { source_id: "proto", metadata: JSON.parse(text) });
+    } finally {
+      await g.close();
+    }
+    const json = cli([...kuzu, "--namespace", namespace, "diff", "--since", "1900-01-01", "--json"]);
+    expect(json.code).toBe(0);
+    const versions = (json.out as { source_versions_added: { metadata: unknown }[] }).source_versions_added;
+    expect(versions.map((v) => JSON.stringify(v.metadata))).toEqual([text]);
+  });
+
   it("prints init, the version, and help, warning only about flags kuzu ignores", () => {
     const ok = cli(["--store", "kuzu", "init"], { env: { HOME: join(dir, "home") } });
     expect(ok.code).toBe(0);

@@ -77,4 +77,9 @@ describe("kuzu run_cypher values", () => {
     expect((error as StoreError).code).toBe("inexact_value");
     expect((error as StoreError).message).toBe(UNREADABLE);
   });
+
+  it("keeps a column named __proto__ as a column", async () => {
+    const rows = (await store.runCypher("RETURN {a: 1} AS __proto__")).rows;
+    expect(Object.keys(rows[0]!)).toEqual(["__proto__"]);
+  });
 });

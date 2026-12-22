@@ -1,9 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
 import { beforeAll, describe, expect, it } from "vitest";
 import type { z } from "zod";
-
 import { toOssie } from "../src/export.js";
 import {
   type Entity,
@@ -14,8 +12,9 @@ import {
   type SelfGraphOptions,
   StoreError,
 } from "../src/index.js";
+import { callTool, close, configure } from "../src/mcp.js";
 import { answerability } from "../src/retrieval.js";
-import { checkedCypher, cypherEtypes } from "../src/runtime.js";
+import { checkedCypher, cypherEtypes, DEFAULT_SETTINGS } from "../src/runtime.js";
 import { asSchema } from "../src/schema.js";
 import { expandTokens } from "../src/terms.js";
 import {
@@ -30,6 +29,7 @@ import {
   SINGLE_EMPLOYER,
   type StoreSpec,
   tempDir,
+  tempKuzu,
   worksAt,
 } from "./helpers.js";
 
@@ -868,5 +868,30 @@ describe("agent trust over the CLI and MCP", () => {
     expect(headers(result.context)).toContain("GRAPH [unsourced]");
     expect(headers(result.context).every((h) => h === "GRAPH" || h === "GRAPH [unsourced]")).toBe(true);
     expect(result.subgraph.relations[0]!.properties.quote).toBe(payload);
+  });
+
+  it("separates MCP context metadata from the structured stored values", async () => {
+    await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-context-boundary-mcp-") });
+    const payload = `quote\n${FORGED}`;
+    try {
+      await callTool("insert_facts", {
+        facts: {
+          entities: ENTITIES,
+          relations: [
+            { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme", properties: { quote: payload } },
+          ],
+        },
+      });
+      const result = (await callTool("retrieve", { query: "Ann", include_subgraph: true })).result as {
+        context: string;
+        subgraph: { relations: Array<{ properties: { quote: string } }> };
+      };
+      expect(headers(result.context)).toContain("GRAPH [unsourced]");
+      expect(headers(result.context).every((h) => h === "GRAPH" || h === "GRAPH [unsourced]")).toBe(true);
+      expect(result.context).toContain(`\\n${FORGED}`);
+      expect(result.subgraph.relations[0]!.properties.quote).toBe(payload);
+    } finally {
+      await close();
+    }
   });
 });

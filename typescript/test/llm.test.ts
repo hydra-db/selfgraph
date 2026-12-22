@@ -280,6 +280,25 @@ describe("LLM extraction through the AI SDK", () => {
       steps: [CHOSE, FRESH_STEP],
     });
 
+    for (const title of ["", "   ", "Pick\u0007it"]) {
+      for (const actor of [null, "Ann", "Nobody"]) {
+        it(`drops a decision titled ${JSON.stringify(title)} by ${actor} with everything it named`, async () => {
+          const { result, stored } = await extractItems("decisions", [decision(title, actor)]);
+          expect(stored).toEqual({
+            entities: ["company:acme", "person:ann"],
+            relations: [],
+            decisions: [],
+            preferences: [],
+          });
+          expect(result.entities.map((e) => e.id)).toEqual(["person:ann", "company:acme"]);
+          expect(result.relations).toEqual([]);
+          expect(result.decisions).toEqual([]);
+          expect(result.warnings.map((w) => w.code)).toEqual(["extraction_partial_failure"]);
+          expect(result.warnings[0]!.message.startsWith("dropped an extracted decision: ")).toBe(true);
+        });
+      }
+    }
+
     it("keeps what other decisions wrote", async () => {
       const { result, stored } = await extractItems("decisions", [
         decision("", "Newcomer"),
@@ -290,6 +309,25 @@ describe("LLM extraction through the AI SDK", () => {
       expect(stored.decisions).toEqual(["Pick Acme"]);
       expect(result.decisions.map((d) => d.steps.length)).toEqual([1]);
       expect(result.warnings).toHaveLength(1);
+    });
+
+    it("keeps a multi-line rationale and drops other control characters", async () => {
+      const { result, stored } = await extractItems("decisions", [
+        {
+          title: "Pick Acme",
+          actor_name: "Ann",
+          summary: "Ann\tpicked Acme.",
+          rationale: "Cheap.\r\nFast.",
+          alternative_names: [],
+          steps: [],
+        },
+        { title: "Pick Zed", actor_name: "Ann", rationale: "Bell\u0007here", alternative_names: [], steps: [] },
+      ]);
+      expect(stored.decisions).toEqual(["Pick Acme"]);
+      expect(result.decisions.map((d) => [d.summary, d.rationale])).toEqual([["Ann\tpicked Acme.", "Cheap.\r\nFast."]]);
+      expect(result.warnings.map((w) => w.message)).toEqual([
+        "dropped an extracted decision: decision rationale cannot contain control or surrogate characters",
+      ]);
     });
 
     it.each([
@@ -469,6 +507,32 @@ describe("LLM extraction through the AI SDK", () => {
       expect(rel!.properties).toEqual(expected);
       expect(rel!.revision).toBe(2);
     }
+  });
+
+  it("drops an extracted relation with a proto or control property key or a non-JSON value with a warning", async () => {
+    const bad = [
+      JSON.parse('{"__proto__": 1}'),
+      JSON.parse('{"nested": {"__proto__": {}}}'),
+      { "a\u0000b": 1 },
+      { nested: [{ "a\u0000b": 1 }] },
+      { when: new Date("2022-01-01T00:00:00Z") },
+      { p: Number.POSITIVE_INFINITY },
+      { p: Number.NaN },
+    ];
+    const rows = [{ properties: { ok: 1 } }, ...bad.map((properties) => ({ properties, event_time: "2022-01-01" }))];
+    const g = open({ llm: relationsLlm(rows), resolver: "exact" });
+    const res = await g.insert.text("Jane works at Acme.", { source_id: "bad-prop-keys" });
+    const proto = "dropped an extracted relation: property and external id keys cannot be '__proto__'";
+    const control =
+      "dropped an extracted relation: relation property keys cannot contain control or surrogate characters";
+    const date = "dropped an extracted relation: relation property cannot hold Date values; use an ISO 8601 string";
+    const finite =
+      "dropped an extracted relation: relation property cannot hold NaN or Infinity; use a finite number or a string";
+    expect(res.warnings.map((w) => [w.code, w.message])).toEqual(
+      [proto, proto, control, control, date, finite, finite].map((m) => ["extraction_partial_failure", m]),
+    );
+    const [rel] = (await g.relations.list()).items;
+    expect([rel!.properties, rel!.event_time]).toEqual([{ ok: 1 }, null]);
   });
 
   it("keeps a stored decision's fields when the model restates it without them", async () => {
