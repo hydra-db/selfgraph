@@ -308,14 +308,13 @@ def _entry_args(text: str, key: str | None, shown: str = "") -> list[str]:
 
 
 def _entry_store(text: str, key: str | None) -> str:
-    """Name the store an entry resolves to: --store and --uri in its args override its env.
+    """Name the store an entry resolves to: --store in its args overrides its env.
 
     @param text (str): the config text.
     @param key (str | None): the object that holds the servers, or None for a TOML file.
     @return (str): the lowercase store name.
     """
-    found = entry_settings(text, key)
-    return store_kind(GraphSettings(store=found.get("store") or None, uri=found.get("uri") or None))
+    return store_kind(GraphSettings(store=entry_settings(text, key).get("store") or None))
 
 
 _ARG_SETTINGS = ("store", "uri", "database", "tenant", "sub_tenant", "namespace")
