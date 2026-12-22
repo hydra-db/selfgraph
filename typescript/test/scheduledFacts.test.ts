@@ -236,6 +236,25 @@ function timed(spec: StoreSpec) {
     expect([kept.strength, kept.properties]).toEqual([0.7, { cup: "big" }]);
   });
 
+  it("merges keep the relation and preference a scheduled fact displaces until its time", async () => {
+    const at = ahead();
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    await g.insert.facts({ ...ANN_AT_ACME, relations: [] });
+    await g.entities.create("Annie", "Person");
+    await g.insert.facts({ relations: [worksAt("person:annie", "company:acme", 2020)] });
+    await g.insert.facts({ relations: [{ ...worksAt("person:annie", "company:globex"), event_time: at }] });
+    await g.preferences.create("person:annie", "employer", "company:acme");
+    await g.preferences.create("person:annie", "employer", "company:acme", { stance: "disinterest", event_time: at });
+    await g.entities.merge("person:ann", "person:annie");
+    const shown = async () => [
+      (await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.to_entity),
+      (await g.preferences.list("person:ann")).items.map((p) => p.stance),
+    ];
+    expect(await shown()).toEqual([["company:acme"], ["preference"]]);
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(at.getTime() + 2 * 3_600_000) });
+    expect(await shown()).toEqual([["company:globex"], ["disinterest"]]);
+  });
+
   it("takes facts scheduled on many days into effect on their day and clears passed months", async () => {
     const day = 86_400_000;
     const start = new Date((Math.floor(now().getTime() / day) + 1) * day + 12 * 3_600_000);

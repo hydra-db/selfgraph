@@ -11,6 +11,7 @@ import {
   type LLMClient,
   LLMResolver,
   NotFoundError,
+  preferenceId,
   relationId,
   SelfGraph,
   ValidationError,
@@ -22,6 +23,7 @@ import { surrogateKey } from "../src/stores/hydradb.js";
 import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, storedEntity, worksAt } from "./helpers.js";
 
 const IBM = entityId("Company", "International Business Machines");
+const BIG_BLUE = entityId("Company", "Big Blue");
 const ADA = entityId("Person", "Ada");
 const CYPHER: Record<string, boolean> = { neo4j: true, memgraph: true, falkordb: true };
 const IBM_SEED = { type: "Company", name: "International Business Machines", external_ids: { ticker: "IBM" } };
@@ -246,6 +248,35 @@ describe("LLMResolver prompt", () => {
 const BOB = entityId("Person", "Bob");
 const ROBERT = entityId("Person", "Robert");
 const TOOL = entityId("Tool", "Hammer");
+const RICH: Extraction = {
+  entities: [
+    { type: "Person", name: "Bob" },
+    { type: "Tool", name: "Hammer" },
+  ],
+  relations: [
+    {
+      from_entity: BOB,
+      type: "USES",
+      to_entity: TOOL,
+      properties: { since: 2020 },
+      event_time: "2024-02-01T00:00:00+00:00",
+    },
+    { from_entity: ADA, type: "KNOWS", to_entity: BOB },
+  ],
+  preferences: [
+    { subject_entity: BOB, key: "tool", value_entity: TOOL, strength: 0.5 },
+    { subject_entity: ADA, key: "friend", value_entity: BOB, about_entity: BOB },
+  ],
+  decisions: [
+    {
+      title: "Pick a hammer",
+      actor_entity: BOB,
+      outcome_entity: TOOL,
+      alternative_entities: [BOB, ADA],
+      steps: [relationId(BOB, "USES", TOOL)],
+    },
+  ],
+};
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "res");
@@ -384,10 +415,256 @@ function suite(spec: StoreSpec) {
     expect(nameSimilarity("Acme\u2120", "Acme")).toBe(1);
   });
 
+  it("restores decision steps dropped as self-loops on unmerge", async () => {
+    const ridLoop1 = relationId(BIG_BLUE, "OWNS", IBM);
+    const ridLoop2 = relationId(BIG_BLUE, "PARENT_OF", IBM);
+    const ridBob = relationId(BOB, "WORKS_AT", IBM);
+    const batch = {
+      entities: [
+        IBM_SEED,
+        { type: "Company", name: "Big Blue", external_ids: { ticker: "IBM" } },
+        { type: "Person", name: "Robert", aliases: ["Bob"] },
+        { type: "Person", name: "Bob" },
+      ],
+      relations: [
+        { from_entity: BIG_BLUE, type: "OWNS", to_entity: IBM },
+        { from_entity: BIG_BLUE, type: "PARENT_OF", to_entity: IBM },
+        { from_entity: BOB, type: "WORKS_AT", to_entity: IBM },
+      ],
+      decisions: [{ title: "acquisition", steps: [ridLoop1, ridLoop2, ridBob] }],
+    };
+
+    const g2 = open({ resolver: "fuzzy" });
+    const res2 = await g2.insert.facts(batch);
+    const mergeBob2 = res2.merges.find((m) => m.absorbed_id === BOB)!;
+    const mergeBB2 = res2.merges.find((m) => m.absorbed_id === BIG_BLUE)!;
+    const [dec2] = res2.decisions;
+    const restored3 = await g2.entities.unmerge(mergeBob2.id);
+    expect((await g2.decisions.get(dec2!.id))!.steps.map((s) => s.relation_id)).toEqual([ridBob]);
+    expect(restored3.decisions[0]!.steps.map((s) => s.relation_id)).toEqual([ridBob]);
+
+    const restored4 = await g2.entities.unmerge(mergeBB2.id);
+    expect((await g2.decisions.get(dec2!.id))!.steps.map((s) => s.relation_id)).toEqual([ridLoop1, ridLoop2, ridBob]);
+    expect(restored4.decisions[0]!.steps.map((s) => s.relation_id)).toEqual([ridLoop1, ridLoop2, ridBob]);
+  });
+
+  const JANE = entityId("Person", "Jane Doe");
+  const JD = entityId("Person", "JD");
+  const JANE_DOES = entityId("Person", "Jane Does");
+  const relationSet = async (g: SelfGraph) =>
+    (await g.relations.list({ limit: 100 })).items.map((r) => [r.from_entity, r.type, r.to_entity]).sort();
+
+  for (const order of [
+    [0, 1],
+    [1, 0],
+  ]) {
+    it(`restores the exact relations when chained merges are unmerged in order ${order}`, async () => {
+      const g = open({ resolver: "fuzzy" });
+      await seed(g, { type: "Person", name: "Jane Doe", aliases: ["JD"] });
+      const res = await g.insert.facts({
+        entities: [
+          { type: "Person", name: "JD" },
+          { type: "Person", name: "Jane Does" },
+        ],
+        relations: [{ from_entity: JD, type: "KNOWS", to_entity: JANE_DOES }],
+      });
+      expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id])).toEqual([
+        [JD, JANE],
+        [JANE_DOES, JANE],
+      ]);
+      expect(await relationSet(g)).toEqual([]);
+      for (const merge of (await g.entities.merges(JANE)).items) {
+        expect(
+          merge.rewrites.map((rw) => [rw.kind, rw.dropped, rw.original.from_entity, rw.original.to_entity]),
+        ).toEqual([["relation", true, JD, JANE_DOES]]);
+      }
+      for (const i of order) {
+        const out = await g.entities.unmerge(res.merges[i]!.id);
+        expect(out.entity.created_at).toEqual(res.created_at);
+        expect(out.entity.updated_at).toEqual(res.created_at);
+      }
+      expect(await relationSet(g)).toEqual([[JD, "KNOWS", JANE_DOES]]);
+      expect(await ids(g)).toEqual([JANE, JANE_DOES, JD]);
+    });
+  }
+
+  it("restores a step for a relation dropped by a later merge", async () => {
+    const g = open({ resolver: "fuzzy" });
+    await seed(g, { type: "Person", name: "Jane Doe", aliases: ["JD"] });
+    const rid = relationId(JD, "KNOWS", JANE_DOES);
+    const res = await g.insert.facts({
+      entities: [
+        { type: "Person", name: "JD" },
+        { type: "Person", name: "Jane Does" },
+      ],
+      relations: [{ from_entity: JD, type: "KNOWS", to_entity: JANE_DOES }],
+      decisions: [{ title: "knows", steps: [rid] }],
+    });
+    const [dec] = res.decisions;
+    const mergeJd = res.merges.find((m) => m.absorbed_id === JD)!;
+    const mergeJdDoes = res.merges.find((m) => m.absorbed_id === JANE_DOES)!;
+    const currentId = relationId(JD, "KNOWS", JANE);
+    expect((await g.decisions.get(dec!.id))!.steps.map((s) => s.relation_id)).toEqual([]);
+
+    const restored = await g.entities.unmerge(mergeJd.id);
+    expect((await g.decisions.get(dec!.id))!.steps.map((s) => s.relation_id)).toEqual([currentId]);
+    expect(restored.decisions[0]!.steps.map((s) => s.relation_id)).toEqual([currentId]);
+
+    await g.entities.unmerge(mergeJdDoes.id);
+    expect((await g.decisions.get(dec!.id))!.steps.map((s) => s.relation_id)).toEqual([rid]);
+  });
+
+  it("keeps a relation another source asserted on the survivor when a merge is unmerged", async () => {
+    const g = open({ resolver: "default" });
+    const xena = entityId("Person", "Xena");
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Xena" });
+    const res = await g.insert.facts(
+      {
+        entities: [{ type: "Person", name: "Bob" }],
+        relations: [{ from_entity: BOB, type: "KNOWS", to_entity: xena }],
+      },
+      { source_id: "s1" },
+    );
+    await g.insert.facts({ relations: [{ from_entity: ROBERT, type: "KNOWS", to_entity: xena }] }, { source_id: "s2" });
+    await g.entities.unmerge(res.merges[0]!.id);
+    const kept = await g.relations.get(relationId(ROBERT, "KNOWS", xena));
+    expect(kept?.source_count).toBe(1);
+    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id);
+    expect(await sources(kept!.id)).toEqual(["s2"]);
+    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual(["s1"]);
+  });
+
+  it("splits the survivor evidence by merge when one merge is unmerged", async () => {
+    const g = open({ resolver: "default" });
+    const bobby = entityId("Person", "Bobby");
+    const xena = entityId("Person", "Xena");
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob", "Bobby"] }, { type: "Person", name: "Xena" });
+    const merges = new Map<string, string>();
+    for (const [name, id, source] of [
+      ["Bob", BOB, "s1"],
+      ["Bobby", bobby, "s2"],
+    ] as const) {
+      const res = await g.insert.facts(
+        {
+          entities: [{ type: "Person", name }],
+          relations: [{ from_entity: id, type: "KNOWS", to_entity: xena }],
+        },
+        { source_id: source },
+      );
+      merges.set(id, res.merges[0]!.id);
+    }
+    await g.insert.facts({ relations: [{ from_entity: ROBERT, type: "KNOWS", to_entity: xena }] }, { source_id: "s3" });
+    await g.entities.unmerge(merges.get(BOB)!);
+    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id).sort();
+    const survivor = relationId(ROBERT, "KNOWS", xena);
+    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual(["s1"]);
+    expect(await sources(survivor)).toEqual(["s2", "s3"]);
+    expect((await g.relations.get(survivor))?.source_count).toBe(2);
+  });
+
+  it("carries no evidence from another merge when the unmerged merge has no source", async () => {
+    const g = open({ resolver: "default" });
+    const bobby = entityId("Person", "Bobby");
+    const xena = entityId("Person", "Xena");
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob", "Bobby"] }, { type: "Person", name: "Xena" });
+    const first = await g.insert.facts({
+      entities: [{ type: "Person", name: "Bob" }],
+      relations: [{ from_entity: BOB, type: "KNOWS", to_entity: xena }],
+    });
+    await g.insert.facts(
+      {
+        entities: [{ type: "Person", name: "Bobby" }],
+        relations: [{ from_entity: bobby, type: "KNOWS", to_entity: xena }],
+      },
+      { source_id: "s2" },
+    );
+    await g.entities.unmerge(first.merges[0]!.id);
+    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id);
+    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual([]);
+    expect(await sources(relationId(ROBERT, "KNOWS", xena))).toEqual(["s2"]);
+  });
+
+  it("keeps a source another live merge still backs", async () => {
+    const g = open({ resolver: "default" });
+    const bobby = entityId("Person", "Bobby");
+    const xena = entityId("Person", "Xena");
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob", "Bobby"] }, { type: "Person", name: "Xena" });
+    const first = await g.insert.facts(
+      {
+        entities: [{ type: "Person", name: "Bob" }],
+        relations: [{ from_entity: BOB, type: "KNOWS", to_entity: xena }],
+      },
+      { source_id: "s1" },
+    );
+    await g.insert.facts(
+      {
+        entities: [{ type: "Person", name: "Bobby" }],
+        relations: [{ from_entity: bobby, type: "KNOWS", to_entity: xena }],
+      },
+      { source_id: "s1" },
+    );
+    await g.entities.unmerge(first.merges[0]!.id);
+    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id);
+    const survivor = relationId(ROBERT, "KNOWS", xena);
+    expect(await sources(survivor)).toEqual(["s1"]);
+    expect((await g.relations.get(survivor))?.source_count).toBe(1);
+    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual(["s1"]);
+  });
+
+  for (const directFirst of [true, false]) {
+    it(`keeps a source the survivor stated directly (${directFirst ? "before" : "in the same insert as"} the merge)`, async () => {
+      const g = open({ resolver: "default" });
+      const xena = entityId("Person", "Xena");
+      await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Xena" });
+      const direct = { from_entity: ROBERT, type: "KNOWS", to_entity: xena };
+      const merged = { from_entity: BOB, type: "KNOWS", to_entity: xena };
+      const entities = [{ type: "Person", name: "Bob" }];
+      if (directFirst) await g.insert.facts({ relations: [direct] }, { source_id: "s1" });
+      const relations = directFirst ? [merged] : [merged, direct];
+      const [merge] = (await g.insert.facts({ entities, relations }, { source_id: "s1" })).merges;
+      await g.entities.unmerge(merge!.id);
+      const survivor = relationId(ROBERT, "KNOWS", xena);
+      expect((await g.relations.evidence(survivor)).items.map((e) => e.source_id)).toEqual(["s1"]);
+      expect((await g.relations.get(survivor))?.source_count).toBe(1);
+      const back = relationId(BOB, "KNOWS", xena);
+      expect((await g.relations.get(back))?.source_count).toBe(1);
+      expect((await g.relations.evidence(back)).items.map((e) => e.source_id)).toEqual(["s1"]);
+    });
+  }
+
   for (const order of [
     ["bob", "bobby"],
     ["bobby", "bob"],
   ] as const) {
+    it(`drops a source only another reverted merge backed (${order.join(" then ")})`, async () => {
+      const g = open({ resolver: "default" });
+      const bobby = entityId("Person", "Bobby");
+      const xena = entityId("Person", "Xena");
+      await seed(g, { type: "Person", name: "Robert", aliases: ["Bob", "Bobby"] }, { type: "Person", name: "Xena" });
+      await g.insert.facts(
+        { relations: [{ from_entity: ROBERT, type: "KNOWS", to_entity: xena }] },
+        { source_id: "d" },
+      );
+      const first = await g.insert.facts(
+        {
+          entities: [{ type: "Person", name: "Bob" }],
+          relations: [{ from_entity: BOB, type: "KNOWS", to_entity: xena }],
+        },
+        { source_id: "shared" },
+      );
+      const second = await g.insert.facts(
+        {
+          entities: [{ type: "Person", name: "Bobby" }],
+          relations: [{ from_entity: bobby, type: "KNOWS", to_entity: xena }],
+        },
+        { source_id: "shared" },
+      );
+      const merges = { bob: first.merges[0]!, bobby: second.merges[0]! };
+      for (const name of order) await g.entities.unmerge(merges[name].id);
+      const survivor = relationId(ROBERT, "KNOWS", xena);
+      expect((await g.relations.evidence(survivor)).items.map((e) => e.source_id)).toEqual(["d"]);
+      expect((await g.relations.get(survivor))?.source_count).toBe(1);
+    });
     it(`leaves each merge from a separate insert its own evidence (${order.join(" then ")})`, async () => {
       const g = open({ resolver: "default" });
       const bobby = entityId("Person", "Bobby");
@@ -462,10 +739,11 @@ function suite(spec: StoreSpec) {
   const XENA = entityId("Person", "Xena");
   const ROBERT_XENA = relationId(ROBERT, "KNOWS", XENA);
   const BOB_XENA = relationId(BOB, "KNOWS", XENA);
-  const knows = (from: string) => ({
+  const knows = (from: string, quote?: [string, string]) => ({
     from_entity: from,
     type: "KNOWS",
     to_entity: XENA,
+    ...(quote ? { evidence: [{ source_id: quote[0], quote: quote[1] }] } : {}),
   });
   const seedRobert = (g: SelfGraph) =>
     seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Xena" });
@@ -483,6 +761,47 @@ function suite(spec: StoreSpec) {
     const evidence = (await g.relations.evidence(rid)).items.map((e) => [e.source_id, e.quote ?? null]);
     return [evidence.sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))), rel.source_count];
   };
+
+  it.each([false, true])("keeps a relation its merge source restated unchanged (decision=%s)", async (decision) => {
+    const g = open({ resolver: "default" });
+    await seedRobert(g);
+    const merge = await mergeBob(g, "s1");
+    const later = await g.insert.facts(
+      { relations: [knows(ROBERT)], ...(decision ? { decisions: [{ title: "later", steps: [ROBERT_XENA] }] } : {}) },
+      { source_id: "s1" },
+    );
+    await g.entities.unmerge(merge.id);
+    expect(await stored(g, ROBERT_XENA)).toEqual([[["s1", null]], 1]);
+    expect(await stored(g, BOB_XENA)).toEqual([[["s1", null]], 1]);
+    if (decision) {
+      const steps = (await g.decisions.get(later.decisions[0]!.id))!.steps.map((step) => step.relation_id);
+      expect(steps).toEqual([ROBERT_XENA]);
+    }
+  });
+
+  it.each(["before", "same insert"])(
+    "leaves the survivor's quote and moves only the merge's own row (%s)",
+    async (when) => {
+      const g = open({ resolver: "default" });
+      await seedRobert(g);
+      const quoted = knows(ROBERT, ["s1", "prior"]);
+      if (when === "before") await g.insert.facts({ relations: [quoted] }, { source_id: "s1" });
+      const merge = await mergeBob(g, "s1", when === "before" ? [knows(BOB)] : [knows(BOB), quoted]);
+      await g.entities.unmerge(merge.id);
+      expect(await stored(g, ROBERT_XENA)).toEqual([[["s1", "prior"]], 1]);
+      expect(await stored(g, BOB_XENA)).toEqual([[["s1", null]], 1]);
+    },
+  );
+
+  it("keeps what a repeated merge's source stated directly", async () => {
+    const g = open({ resolver: "default" });
+    await seedRobert(g);
+    const merge = await mergeBob(g, "s1");
+    expect((await mergeBob(g, "s2", [knows(ROBERT)])).id).toBe(merge.id);
+    await g.entities.unmerge(merge.id);
+    expect(await stored(g, ROBERT_XENA)).toEqual([[["s2", null]], 1]);
+    expect(await stored(g, BOB_XENA)).toEqual([[["s1", null]], 1]);
+  });
 
   it.each([
     ["bob", "rob"],
@@ -512,6 +831,112 @@ function suite(spec: StoreSpec) {
     const left = (await g.relations.list()).items.map((r) => [r.from_entity, r.to_entity]);
     expect(left).toEqual([[BOB, rob]]);
     expect(await stored(g, relationId(BOB, "KNOWS", rob))).toEqual([[["s1", null]], 1]);
+  });
+
+  it("restores a relation inserted with an explicit id", async () => {
+    const g = open({ resolver: "default" });
+    await seedRobert(g);
+    const merge = await mergeBob(g, "s1", [{ id: "relation:custom", ...knows(BOB) }]);
+    expect((await g.relations.get("relation:custom"))!.from_entity).toBe(ROBERT);
+    await g.entities.unmerge(merge.id);
+    const restored = (await g.relations.get("relation:custom"))!;
+    expect([restored.from_entity, restored.to_entity]).toEqual([BOB, XENA]);
+    expect(await stored(g, "relation:custom")).toEqual([[["s1", null]], 1]);
+    expect((await g.relations.list()).items.map((r) => r.id)).toEqual(["relation:custom"]);
+  });
+
+  const orders = (items: string[]): string[][] =>
+    items.length <= 1
+      ? [items]
+      : items.flatMap((x, i) => orders(items.filter((_, j) => j !== i)).map((o) => [x, ...o]));
+
+  it.each(orders(["bob", "rob", "robby"]))(
+    "keeps each original a repeated merge redirected onto one relation (%s, %s, %s)",
+    async (...order) => {
+      const g = open({ resolver: "default" });
+      const rob = entityId("Person", "Rob");
+      const robby = entityId("Person", "Robby");
+      await seed(
+        g,
+        { type: "Person", name: "Robert", aliases: ["Bob"] },
+        { type: "Person", name: "Rhonda", aliases: ["Rob", "Robby"] },
+      );
+      const names = new Map([
+        [BOB, "bob"],
+        [rob, "rob"],
+        [robby, "robby"],
+      ]);
+      const merges = new Map<string, string>();
+      for (const [name, eid, sourceId] of [
+        ["Rob", rob, "s1"],
+        ["Robby", robby, "s2"],
+      ] as const) {
+        const rel = {
+          from_entity: BOB,
+          type: "KNOWS",
+          to_entity: eid,
+          evidence: [{ source_id: sourceId, quote: name }],
+        };
+        const res = await g.insert.facts(
+          {
+            entities: [
+              { type: "Person", name: "Bob" },
+              { type: "Person", name },
+            ],
+            relations: [rel],
+          },
+          { source_id: sourceId },
+        );
+        for (const m of res.merges) merges.set(names.get(m.absorbed_id)!, m.id);
+      }
+      for (const name of order) await g.entities.unmerge(merges.get(name)!);
+      const left = (await g.relations.list()).items.map((r) => [r.from_entity, r.to_entity]).sort();
+      expect(left).toEqual([
+        [BOB, rob],
+        [BOB, robby],
+      ]);
+      expect(await stored(g, relationId(BOB, "KNOWS", rob))).toEqual([[["s1", "Rob"]], 1]);
+      expect(await stored(g, relationId(BOB, "KNOWS", robby))).toEqual([[["s2", "Robby"]], 1]);
+    },
+  );
+
+  it("returns each restored relation once, as stored", async () => {
+    const g = open({ resolver: "default" });
+    const rhonda = entityId("Person", "Rhonda");
+    await seed(
+      g,
+      { type: "Person", name: "Robert", aliases: ["Bob"] },
+      { type: "Person", name: "Rhonda", aliases: ["Rob", "Robby", "Robban"] },
+    );
+    let bobMerge = "";
+    for (const [name, sourceId] of [
+      ["Rob", "s1"],
+      ["Robby", "s2"],
+      ["Robban", "s3"],
+    ] as const) {
+      const res = await g.insert.facts(
+        {
+          entities: [
+            { type: "Person", name: "Bob" },
+            { type: "Person", name },
+          ],
+          relations: [{ from_entity: BOB, type: "KNOWS", to_entity: entityId("Person", name) }],
+        },
+        { source_id: sourceId },
+      );
+      bobMerge = res.merges.find((m) => m.absorbed_id === BOB)!.id;
+    }
+    const result = await g.entities.unmerge(bobMerge);
+    const back = relationId(BOB, "KNOWS", rhonda);
+    expect(result.relations.map((r) => [r.id, r.source_count])).toEqual([[back, 3]]);
+    expect(await stored(g, back)).toEqual([
+      [
+        ["s1", null],
+        ["s2", null],
+        ["s3", null],
+      ],
+      3,
+    ]);
   });
 
   it.each([
@@ -577,6 +1002,32 @@ function suite(spec: StoreSpec) {
     expect(await sources(survivor)).toEqual([]);
     expect((await g.relations.get(survivor))?.source_count).toBe(0);
     expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual(["s1"]);
+  });
+
+  it("keeps the relation another live merge rewrote onto when one merge is unmerged", async () => {
+    const g = open({ resolver: "default" });
+    const bobby = entityId("Person", "Bobby");
+    const xena = entityId("Person", "Xena");
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob", "Bobby"] }, { type: "Person", name: "Xena" });
+    const res = await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Bob" },
+        { type: "Person", name: "Bobby" },
+      ],
+      relations: [BOB, bobby].map((from_entity) => ({ from_entity, type: "KNOWS", to_entity: xena })),
+    });
+    const merges = new Map(res.merges.map((m) => [m.absorbed_id, m]));
+    const ends = async () => (await relationSet(g)).map(([from, , to]) => [from, to]);
+    await g.entities.unmerge(merges.get(BOB)!.id);
+    expect(await ends()).toEqual([
+      [BOB, xena],
+      [ROBERT, xena],
+    ]);
+    await g.entities.unmerge(merges.get(bobby)!.id);
+    expect(await ends()).toEqual([
+      [BOB, xena],
+      [bobby, xena],
+    ]);
   });
 
   it.each(UNMERGE_ROWS)("unmerge matches the no-merge replay: $name ($reverse)", async (row) => {
@@ -777,6 +1228,22 @@ function suite(spec: StoreSpec) {
     expect(seen.true![1]).toEqual(seen.true![0]);
   });
 
+  it("keeps the revision another live merge wrote until that merge is unmerged", async () => {
+    const g = open({ resolver: "default" });
+    await seed(g, ROBERT_BOBS, person("Xena"));
+    await g.insert.facts({ relations: [link(ROBERT_ID, { event_time: Y2020 })] }, { source_id: "seed" });
+    const facts = {
+      entities: [person("Bob"), person("Bobby")],
+      relations: [link(BOB_ID, { event_time: Y2021 }), link(BOBBY_ID, { event_time: Y2021 })],
+    } as Extraction;
+    const { merges } = await g.insert.facts(facts, { source_id: "s2" });
+    const before = await versions(g, ROBERT_XENA);
+    await g.entities.unmerge(merges[0]!.id);
+    expect(await versions(g, ROBERT_XENA)).toEqual(before);
+    await g.entities.unmerge(merges[1]!.id);
+    expect(await versions(g, ROBERT_XENA)).toEqual([[1, false]]);
+  });
+
   it("fuzzy mode keeps numbered, lettered, suffixed, and different-word names apart", async () => {
     const g = open({ resolver: "fuzzy" });
     const names = [...[1, 2, 3, 4, 5].map((i) => `Employee${i}`), ...[0, 1, 2, 3, 4].map((i) => `Server0${i}`)];
@@ -814,6 +1281,69 @@ function suite(spec: StoreSpec) {
     await expect(g.insert.text("Ada met Bob.", { resolver: "llm" })).rejects.toThrow(/needs an LLM/);
   });
 
+  it("rewrites references in relations, preferences, and decisions, and round-trips the merge through unmerge", async () => {
+    const g = open({ resolver: "default" });
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Ada" });
+    await g.insert.facts({ relations: [{ from_entity: ADA, type: "KNOWS", to_entity: ROBERT }] });
+    const res = await g.insert.facts(RICH, { source_id: "doc-1" });
+    expect(await ids(g)).not.toContain(BOB);
+    expect(res.relations.map((r) => [r.from_entity, r.to_entity])).toEqual([
+      [ROBERT, TOOL],
+      [ADA, ROBERT],
+    ]);
+    expect(res.relations[0]!.properties).toEqual({ since: 2020 });
+    expect(res.preferences.map((p) => [p.subject_entity, p.value_entity, p.about_entity])).toEqual([
+      [ROBERT, TOOL, null],
+      [ADA, ROBERT, ROBERT],
+    ]);
+    expect(res.preferences[0]!.id).toBe(preferenceId(ROBERT, "preference", "tool", TOOL));
+    const [dec] = res.decisions;
+    expect(dec!.id).toBe(decisionId(ROBERT, "Pick a hammer"));
+    expect([dec!.actor_entity, dec!.outcome_entity, dec!.alternative_entities]).toEqual([ROBERT, TOOL, [ROBERT, ADA]]);
+    expect(dec!.steps.map((s) => s.relation_id)).toEqual([relationId(ROBERT, "USES", TOOL)]);
+    expect(res.merges[0]!.rewrites.map((r) => r.kind).sort()).toEqual([
+      "decision",
+      "preference",
+      "preference",
+      "relation",
+      "relation",
+    ]);
+    const [merge] = res.merges;
+    expect(merge!.added_aliases).toEqual([]);
+    const knows = relationId(ADA, "KNOWS", ROBERT);
+    expect(merge!.rewrites.filter((r) => r.id === knows).map((r) => r.existed)).toEqual([true]);
+
+    const out = await g.entities.unmerge(merge!.id);
+    expect([out.entity.id, out.entity.name]).toEqual([BOB, "Bob"]);
+    expect(out.merge.reverted_at).not.toBeNull();
+    expect(out.survivor!.aliases).toEqual(["Bob"]);
+    expect((await g.entities.evidence(BOB)).items).toHaveLength(1);
+
+    const usesBack = relationId(BOB, "USES", TOOL);
+    const rel = (await g.relations.get(usesBack))!;
+    expect(rel.properties).toEqual({ since: 2020 });
+    expect(rel.event_time).toEqual(new Date("2024-02-01T00:00:00Z"));
+    expect(await g.relations.get(relationId(ROBERT, "USES", TOOL))).toBeNull();
+    expect((await g.relations.evidence(usesBack)).items).toHaveLength(1);
+    expect(await g.relations.get(knows)).not.toBeNull();
+    expect(await g.relations.get(relationId(ADA, "KNOWS", BOB))).not.toBeNull();
+
+    const prefs = new Map((await g.preferences.list(null, { limit: 100 })).items.map((p) => [p.id, p]));
+    expect(prefs.get(preferenceId(BOB, "preference", "tool", TOOL))?.strength).toBe(0.5);
+    expect(prefs.has(preferenceId(ROBERT, "preference", "tool", TOOL))).toBe(false);
+    expect(prefs.get(preferenceId(ADA, "preference", "friend", BOB))?.about_entity).toBe(BOB);
+
+    expect(await g.decisions.get(decisionId(ROBERT, "Pick a hammer"))).toBeNull();
+    const restoredDec = (await g.decisions.get(decisionId(BOB, "Pick a hammer")))!;
+    expect([restoredDec.actor_entity, restoredDec.alternative_entities]).toEqual([BOB, [BOB, ADA]]);
+    expect(restoredDec.steps.map((s) => s.relation_id)).toEqual([usesBack]);
+
+    const [record] = (await g.entities.merges(ROBERT)).items;
+    expect(record!.reverted_at).not.toBeNull();
+    await expect(g.entities.unmerge(merge!.id)).rejects.toThrow(/already reverted at \S+Z$/);
+    await expect(g.entities.unmerge("entitymerge:missing")).rejects.toThrow(NotFoundError);
+  });
+
   const mergeWithReferences = async (g: SelfGraph, facts: Extraction) => {
     await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Ada" });
     const res = await g.insert.facts(
@@ -829,6 +1359,60 @@ function suite(spec: StoreSpec) {
     return res.merges[0]!;
   };
 
+  it("skips preferences and decisions removed with a deleted entity on unmerge", async () => {
+    const g = open({ resolver: "default" });
+    const merge = await mergeWithReferences(g, {
+      preferences: [{ subject_entity: BOB, key: "tool", value_entity: TOOL }],
+      decisions: [{ title: "Pick a hammer", actor_entity: BOB, outcome_entity: TOOL }],
+    });
+    await g.entities.delete(TOOL);
+
+    const out = await g.entities.unmerge(merge.id);
+    expect(out.merge.reverted_at).not.toBeNull();
+    expect(await g.entities.get(BOB)).not.toBeNull();
+    expect([out.preferences, out.decisions]).toEqual([[], []]);
+    expect((await g.preferences.list(null, { limit: 100 })).items).toEqual([]);
+    expect((await g.decisions.list({ limit: 100 })).items).toEqual([]);
+  });
+
+  it("does not report a relation to a deleted entity as restored on unmerge", async () => {
+    const g = open({ resolver: "default" });
+    const merge = await mergeWithReferences(g, { relations: [{ from_entity: BOB, type: "USES", to_entity: TOOL }] });
+    await g.entities.delete(TOOL);
+
+    const out = await g.entities.unmerge(merge.id);
+    expect(out.merge.reverted_at).not.toBeNull();
+    expect(out.relations).toEqual([]);
+    expect(await g.relations.get(relationId(BOB, "USES", TOOL))).toBeNull();
+  });
+
+  it("skips a decision whose step relation was deleted on unmerge", async () => {
+    const g = open({ resolver: "default" });
+    const merge = await mergeWithReferences(g, {
+      relations: [{ from_entity: BOB, type: "USES", to_entity: TOOL }],
+      decisions: [{ title: "Pick a hammer", actor_entity: BOB, steps: [relationId(BOB, "USES", TOOL)] }],
+    });
+    await g.entities.delete(TOOL);
+
+    const out = await g.entities.unmerge(merge.id);
+    expect(out.merge.reverted_at).not.toBeNull();
+    expect(out.decisions).toEqual([]);
+    expect((await g.decisions.list({ limit: 100 })).items).toEqual([]);
+  });
+
+  it("skips a preference whose subject was deleted on unmerge", async () => {
+    const g = open({ resolver: "default" });
+    const merge = await mergeWithReferences(g, {
+      preferences: [{ subject_entity: ADA, key: "friend", value_entity: BOB, about_entity: BOB }],
+    });
+    await g.entities.delete(ADA);
+
+    const out = await g.entities.unmerge(merge.id);
+    expect(out.merge.reverted_at).not.toBeNull();
+    expect(out.preferences).toEqual([]);
+    expect(await g.entities.get(BOB)).not.toBeNull();
+  });
+
   it("restores a kept decision and preference without the deleted reference on unmerge", async () => {
     const g = open({ resolver: "default" });
     const merge = await mergeWithReferences(g, {
@@ -843,6 +1427,38 @@ function suite(spec: StoreSpec) {
     expect([pref!.subject_entity, pref!.value_entity, pref!.about_entity]).toEqual([BOB, ADA, null]);
     const [dec] = out.decisions;
     expect([dec!.actor_entity, dec!.alternative_entities]).toEqual([BOB, [ADA]]);
+  });
+
+  it("brings back the survivor preference the merge superseded on unmerge", async () => {
+    const g = open({ resolver: "default" });
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Tool", name: "Hammer" });
+    const kept = await g.preferences.create(ROBERT, "tool", TOOL);
+    const pref = { subject_entity: BOB, stance: "disinterest" as const, key: "tool", value_entity: TOOL };
+    const res = await g.insert.facts({ entities: [{ type: "Person", name: "Bob" }], preferences: [pref] });
+    expect(res.warnings.map((w) => w.code)).toContain("preference_superseded");
+    expect(await g.preferences.get(kept.id)).toBeNull();
+
+    const manual = open({ contradiction: "supersede" });
+    await seed(
+      manual,
+      { type: "Person", name: "Ann" },
+      { type: "Person", name: "Annie" },
+      { type: "Tool", name: "Hammer" },
+    );
+    await manual.preferences.create("person:ann", "tool", TOOL, { event_time: "2020-01-01" });
+    await manual.preferences.create("person:annie", "tool", TOOL, { stance: "disinterest", event_time: "2021-01-01" });
+    await manual.entities.merge("person:ann", "person:annie");
+    expect((await manual.preferences.list("person:ann")).items.map((p) => p.stance)).toEqual(["disinterest"]);
+
+    await g.entities.unmerge(res.merges[0]!.id);
+
+    const back = await g.preferences.get(kept.id);
+    expect([back?.revision, back?.is_current, back?.invalidated_by]).toEqual([kept.revision, true, null]);
+    const current = (await g.preferences.list({ limit: 100 })).items.map((p) => [p.subject_entity, p.stance]);
+    expect(current.sort()).toEqual([
+      [BOB, "disinterest"],
+      [ROBERT, "preference"],
+    ]);
   });
 
   it.each([
@@ -882,6 +1498,122 @@ function suite(spec: StoreSpec) {
       ["person:anna", "preference"],
       ["person:annie", "disinterest"],
     ]);
+  });
+
+  it("preserves a later opposite stance when unmerging chained manual merges", async () => {
+    const g = open({ contradiction: "supersede" });
+    await seed(g, ...["Ann", "Annie", "Anna"].map((name) => ({ type: "Person", name })), {
+      type: "Database",
+      name: "HydraDB",
+    });
+    for (const [person, year, stance] of [
+      ["ann", "2020", "preference"],
+      ["annie", "2021", "disinterest"],
+      ["anna", "2022", "preference"],
+    ] as const) {
+      await g.preferences.create(`person:${person}`, "database", "database:hydradb", {
+        stance,
+        event_time: `${year}-01-01`,
+      });
+    }
+    const first = (await g.entities.merge("person:ann", "person:annie")).merges[0]!.id;
+    expect((await g.preferences.list("person:ann")).items.map((p) => p.stance)).toEqual(["disinterest"]);
+    const second = (await g.entities.merge("person:ann", "person:anna")).merges[0]!.id;
+    await g.entities.unmerge(first);
+    await g.preferences.create("person:ann", "database", "database:hydradb", {
+      stance: "disinterest",
+      event_time: "2023-01-01",
+    });
+    await g.entities.unmerge(second);
+    const current = (await g.preferences.list()).items.map((p) => [p.subject_entity, p.stance]);
+    expect(current).toContainEqual(["person:ann", "disinterest"]);
+    expect(current).not.toContainEqual(["person:ann", "preference"]);
+  });
+
+  const stanceGraph = async (stated: ReadonlyArray<readonly [string, string, "preference" | "disinterest"]>) => {
+    const g = open({ contradiction: "supersede" });
+    await seed(g, ...["Ann", "Annie", "Anna"].map((name) => ({ type: "Person", name })), {
+      type: "Database",
+      name: "HydraDB",
+    });
+    for (const [person, year, stance] of stated)
+      await g.preferences.create(`person:${person}`, "database", "database:hydradb", {
+        stance,
+        event_time: `${year}-01-01`,
+      });
+    return g;
+  };
+  const currentStances = async (g: SelfGraph) =>
+    (await g.preferences.list()).items.map((p) => [p.subject_entity, p.stance]).sort();
+
+  it("restores a stance the manual merge retired without moving it", async () => {
+    const g = await stanceGraph([
+      ["ann", "2020", "preference"],
+      ["ann", "2021", "disinterest"],
+      ["annie", "2022", "preference"],
+    ]);
+    const before = await currentStances(g);
+    const merged = await g.entities.merge("person:ann", "person:annie");
+    expect(await currentStances(g)).toEqual([["person:ann", "preference"]]);
+    await g.entities.unmerge(merged.merges[0]!.id);
+    expect(await currentStances(g)).toEqual(before);
+    expect(before).toEqual([
+      ["person:ann", "disinterest"],
+      ["person:annie", "preference"],
+    ]);
+  });
+
+  it("restores the stance an earlier manual merge moved when the later one is undone", async () => {
+    const g = await stanceGraph([
+      ["ann", "2020", "preference"],
+      ["annie", "2021", "disinterest"],
+      ["anna", "2022", "preference"],
+    ]);
+    await g.entities.merge("person:ann", "person:annie");
+    const between = await currentStances(g);
+    const second = (await g.entities.merge("person:ann", "person:anna")).merges[0]!.id;
+    await g.entities.unmerge(second);
+    expect(await currentStances(g)).toEqual(between);
+    expect(between).toEqual([
+      ["person:ann", "disinterest"],
+      ["person:anna", "preference"],
+    ]);
+  });
+
+  it("returns preferences as stored after manual merge settlement", async () => {
+    const g = await stanceGraph([
+      ["ann", "2022", "preference"],
+      ["annie", "2020", "disinterest"],
+    ]);
+    const merged = await g.entities.merge("person:ann", "person:annie");
+    const [moved] = merged.preferences;
+    expect([moved!.stance, moved!.is_current]).toEqual(["disinterest", false]);
+    expect(moved!.invalidated_by).toBe((await g.preferences.list("person:ann")).items[0]!.id);
+    expect(moved!.invalidated_at).not.toBeNull();
+  });
+
+  it("restores a retired merge relation on unmerge without superseding", async () => {
+    const g = open({ resolver: "default", contradiction: "supersede", schema: SINGLE_EMPLOYER });
+    const [acme, globex, initech] = ["Acme", "Globex", "Initech"].map((n) => entityId("Company", n));
+    await seed(
+      g,
+      { type: "Person", name: "Robert", aliases: ["Bob"] },
+      ...["Acme", "Globex", "Initech"].map((name) => ({ type: "Company", name })),
+    );
+    await g.insert.facts({ relations: [worksAt(ROBERT, acme!, 2020)] });
+    const res = await g.insert.facts({
+      entities: [{ type: "Person", name: "Bob" }],
+      relations: [worksAt(BOB, globex!, 2021)],
+    });
+    const [merge] = res.merges;
+    await g.insert.facts({ relations: [worksAt(ROBERT, initech!, 2022)] });
+
+    await g.entities.unmerge(merge!.id);
+    const current = (await g.relations.list()).items.map((r) => r.id).sort();
+    expect(current).toEqual([relationId(BOB, "WORKS_AT", globex!), relationId(ROBERT, "WORKS_AT", initech!)].sort());
+    const listed = (await g.relations.list({ include_invalidated: true })).items.map((r) => r.id).sort();
+    expect(listed).toEqual([...current, relationId(ROBERT, "WORKS_AT", acme!)].sort());
+    await expect(g.relations.versions(relationId(ROBERT, "WORKS_AT", globex!))).rejects.toThrow("does not exist");
   });
 
   it("keeps the survivor's values on merge and restores it exactly on unmerge", async () => {
@@ -924,6 +1656,46 @@ function suite(spec: StoreSpec) {
     expect([out.entity.aliases, out.entity.external_ids]).toEqual([["Abby"], { crm: "C3" }]);
   });
 
+  it("keeps one record across repeated inserts of the same merge and restores every merged source", async () => {
+    const g = open({ resolver: "default" });
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Ada" });
+    const facts: Extraction = {
+      entities: [{ type: "Person", name: "Bob", aliases: ["Bobby"] }],
+      relations: [{ from_entity: ADA, type: "KNOWS", to_entity: BOB }],
+    };
+    const merges = [];
+    for (const [i, source] of ["s1", "s2", "s1"].entries()) {
+      merges.push(
+        (
+          await g.insert.facts(
+            { ...facts, relations: [{ ...facts.relations![0]!, properties: { revision: i } }] },
+            { source_id: source },
+          )
+        ).merges[0]!,
+      );
+    }
+    const last = merges[2]!;
+    expect(new Set(merges.map((m) => m.id)).size).toBe(1);
+    expect([last.added_aliases, last.rewrites.map((r) => r.existed)]).toEqual([["Bobby"], [false]]);
+    expect([last.source_id, last.source_ids]).toEqual(["s1", ["s1", "s2"]]);
+    expect(last.rewrites[0]!.original.properties).toEqual({ revision: 0 });
+    expect((await g.entities.merges(ROBERT)).items).toHaveLength(1);
+    const redirected = relationId(ADA, "KNOWS", ROBERT);
+    expect((await g.relations.get(redirected))!.properties).toEqual({ revision: 2 });
+    expect(new Set((await g.relations.evidence(redirected)).items.map((e) => e.source_id))).toEqual(
+      new Set(["s1", "s2"]),
+    );
+    const out = await g.entities.unmerge(last.id);
+    expect([out.entity.id, out.entity.source_count]).toEqual([BOB, 2]);
+    expect(out.relations).toHaveLength(1);
+    const restored = out.relations[0]!;
+    expect(restored.properties).toEqual({ revision: 2 });
+    expect(new Set((await g.relations.evidence(restored.id)).items.map((e) => e.source_id))).toEqual(
+      new Set(["s1", "s2"]),
+    );
+    expect((await g.entities.get(ROBERT))!.aliases).toEqual(["Bob"]);
+  });
+
   it("keeps a merge repeated by many inserts small and unmerges every relation it rewrote", async () => {
     const g = open({ resolver: "default" });
     await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] });
@@ -948,6 +1720,45 @@ function suite(spec: StoreSpec) {
     const visited = (await g.relations.list({ type: "VISITED", limit: 200 })).items;
     expect(new Set(visited.map((r) => r.from_entity))).toEqual(new Set([BOB]));
   });
+
+  for (const reverseFirst of [false, true]) {
+    it(`keeps both reciprocal self-loop rewrites, reverse first: ${reverseFirst}`, async () => {
+      const g = open({ resolver: "default" });
+      await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] });
+      const pairs: Array<readonly [string, string]> = [
+        [BOB, ROBERT],
+        [ROBERT, BOB],
+      ];
+      if (reverseFirst) pairs.reverse();
+      const mergeIds: string[] = [];
+      for (const [i, [source, target]] of [...pairs, ...pairs].entries()) {
+        const result = await g.insert.facts(
+          {
+            entities: [{ type: "Person", name: "Bob" }],
+            relations: [{ from_entity: source, type: "KNOWS", to_entity: target, properties: { revision: i } }],
+          },
+          { source_id: `s${i % 2}` },
+        );
+        mergeIds.push(result.merges[0]!.id);
+      }
+      const page = await g.entities.merges(ROBERT);
+      expect(page.items).toHaveLength(1);
+      const record = page.items[0]!;
+      expect(new Set(mergeIds).size).toBe(1);
+      expect(record.source_ids).toEqual(["s0", "s1"]);
+      expect(record.rewrites).toHaveLength(2);
+      expect(record.rewrites.every((r) => r.kind === "relation" && r.dropped)).toBe(true);
+      expect(new Set(record.rewrites.map((r) => r.id)).size).toBe(1);
+      expect(record.rewrites.map((r) => r.original.properties)).toEqual([{ revision: 0 }, { revision: 1 }]);
+      expect((await g.relations.list()).items).toEqual([]);
+      const out = await g.entities.unmerge(record.id);
+      const expected = [relationId(BOB, "KNOWS", ROBERT), relationId(ROBERT, "KNOWS", BOB)].sort();
+      expect(out.relations.map((r) => r.id).sort()).toEqual(expected);
+      expect((await g.relations.list()).items.map((r) => r.id).sort()).toEqual(expected);
+      expect(out.entity.source_count).toBe(2);
+      expect(new Set((await g.entities.evidence(BOB)).items.map((e) => e.source_id))).toEqual(new Set(["s0", "s1"]));
+    });
+  }
 
   it("drops merge records with a deleted survivor, or a deleted absorbed id so a later merge starts fresh", async () => {
     const gone = open({ resolver: "default" });
