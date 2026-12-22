@@ -94,7 +94,6 @@ _PROPERTY_INDEXES = tuple(
 _SCHEMA_NAMES = frozenset(re.findall(r"EXISTS (\w+)", " ".join((*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA))))
 _READONLY = "attempt to write a readonly database"
 _BATCH = 500
-_BUSY_MS = 5000
 _NO_CYPHER = "the sqlite store cannot run Cypher; it has no Cypher engine, so read through the typed calls"
 
 
@@ -158,7 +157,7 @@ def _nodes_from(indexed: frozenset[str], equals: dict | None, any_of: dict | Non
     return "nodes n INDEXED BY nodes_label"
 
 
-def _while_locked(call: Callable[[], Any], timeout_ms: int = _BUSY_MS) -> Any:
+def _while_locked(call: Callable[[], Any], timeout_ms: int) -> Any:
     """Run a call, retrying it after a short random pause while the file is locked, until the busy timeout runs out.
 
     @param call (Callable[[], Any]): the work, which may raise a locked error at once instead of waiting.

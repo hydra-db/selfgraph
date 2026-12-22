@@ -100,7 +100,6 @@ const SCHEMA_NAMES = Array.from(
 );
 const READONLY = "attempt to write a readonly database";
 const BATCH = 500;
-const BUSY_MS = 5000;
 const MAX_BACKOFF_MS = 100;
 const NO_CYPHER = "the sqlite store cannot run Cypher; it has no Cypher engine, so read through the typed calls";
 const NO_SQLITE = `SQLiteStore needs node:sqlite, built into Node 22.13 and later; upgrade Node to use it, or ${STORE_KUZU_HINT}`;
@@ -196,7 +195,7 @@ function secondsText(seconds: number): string {
  * @param timeoutMs (number): how long to keep retrying, in milliseconds.
  * @return (T): its result.
  */
-function whileLocked<T>(call: () => T, timeoutMs: number = BUSY_MS): T {
+function whileLocked<T>(call: () => T, timeoutMs: number): T {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
