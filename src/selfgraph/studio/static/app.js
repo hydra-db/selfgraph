@@ -158,7 +158,6 @@ const V = $("#view"),
   val = (c, r) => ent(other(c, r)).name;
 let busy = false,
   epoch = 0,
-  receipt = "",
   selection = new Set(),
   selectedNoise = "",
   noiseFilter = "Flagged",

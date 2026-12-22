@@ -374,7 +374,6 @@ function writes(key) {
 /* The graph as it stood at the selected write, drawn above the log. It is rebuilt from the times the store keeps:
    a fact holds from its created_at until it is retired (invalidated_known_at) or deleted (deleted_at), and a merge
    undone in thought puts a fact back on the entity it was first saved against. Nothing here reads today's graph as the past. */
-const MOMENT_FADE = 140;
 const MOMENT_RAIL = 36;
 
 /** Scrolls only the log so the selected row stays visible, never the page. */
