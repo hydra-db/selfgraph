@@ -13,7 +13,7 @@ from ..ids import _has_control
 from ..models import CodeNotice
 from ._languages import DATA, LANGUAGES, tables
 from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Reference, Request, Route, SourceFile, Span
-from ._resolve import clean_type, shape_type
+from ._resolve import _norm, clean_type, shape_type
 
 __all__ = ["available", "parse_file"]
 
@@ -468,23 +468,6 @@ def _specifier(raw: str) -> str:
     return spec
 
 
-def _normpath(path: str) -> str:
-    """Collapse "." and ".." segments of a relative slash-separated path.
-
-    @param path (str): the path.
-    @return (str): the normalized path, "." when nothing is left.
-    """
-    parts: list[str] = []
-    for part in path.split("/"):
-        if part in ("", "."):
-            continue
-        if part == ".." and parts and parts[-1] != "..":
-            parts.pop()
-        else:
-            parts.append(part)
-    return "/".join(parts) or "."
-
-
 def _module_name(directory: str, spec: str, relative: bool) -> str:
     """Name the module an import refers to: the specifier, or for a relative one the path it leads to from the file.
 
@@ -496,12 +479,12 @@ def _module_name(directory: str, spec: str, relative: bool) -> str:
     if not relative:
         return spec
     if spec.startswith(("./", "../")):
-        return _normpath(directory + "/" + spec)
+        return _norm(directory + "/" + spec) or "."
     if spec.startswith("."):
         dots = len(spec) - len(spec.lstrip("."))
         rest = spec[dots:].replace(".", "/")
-        return _normpath(directory + "/" + "../" * (dots - 1) + rest)
-    return _normpath(directory + "/" + spec)
+        return _norm(directory + "/" + "../" * (dots - 1) + rest) or "."
+    return _norm(directory + "/" + spec) or "."
 
 
 def _import_nodes(rule: dict[str, Any], node: Any) -> list[Any]:

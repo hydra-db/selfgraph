@@ -235,7 +235,7 @@ export function shapeType(text: string): [string, string][] {
  * @param path (string): the path.
  * @return (string): the normalized path, "" for the root itself.
  */
-function norm(path: string): string {
+export function norm(path: string): string {
   const parts: string[] = [];
   for (const part of path.split("/")) {
     if (part === "" || part === ".") continue;

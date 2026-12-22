@@ -16,7 +16,7 @@ import {
 } from "./languages.js";
 import type { Binding, FileModel, Request, Route, SourceFile, Span } from "./model.js";
 import { QUERIES } from "./queries.js";
-import { cleanType, shapeType } from "./resolve.js";
+import { cleanType, norm, shapeType } from "./resolve.js";
 
 type TreeSitter = typeof import("web-tree-sitter");
 
@@ -565,22 +565,6 @@ function specifier(raw: string): string {
 }
 
 /**
- * Collapse "." and ".." segments of a relative slash-separated path.
- *
- * @param path (string): the path.
- * @return (string): the normalized path, "." when nothing is left.
- */
-function normpath(path: string): string {
-  const parts: string[] = [];
-  for (const part of path.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === ".." && parts.length && parts[parts.length - 1] !== "..") parts.pop();
-    else parts.push(part);
-  }
-  return parts.join("/") || ".";
-}
-
-/**
  * Name the module an import refers to: the specifier, or for a relative one the path it leads to from the file.
  *
  * @param directory (string): the importing file's directory, relative to its root.
@@ -590,13 +574,13 @@ function normpath(path: string): string {
  */
 function moduleName(directory: string, spec: string, relative: boolean): string {
   if (!relative) return spec;
-  if (spec.startsWith("./") || spec.startsWith("../")) return normpath(`${directory}/${spec}`);
+  if (spec.startsWith("./") || spec.startsWith("../")) return norm(`${directory}/${spec}`) || ".";
   if (spec.startsWith(".")) {
     const dots = spec.length - spec.replace(/^\.+/, "").length;
     const rest = spec.slice(dots).replaceAll(".", "/");
-    return normpath(`${directory}/${"../".repeat(dots - 1)}${rest}`);
+    return norm(`${directory}/${"../".repeat(dots - 1)}${rest}`) || ".";
   }
-  return normpath(`${directory}/${spec}`);
+  return norm(`${directory}/${spec}`) || ".";
 }
 
 /**
