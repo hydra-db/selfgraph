@@ -15,7 +15,7 @@ async function project(...files: [string, string, string][]): Promise<ProjectMod
   const models = [];
   for (const [language, path, text] of files)
     models.push(await parseFile({ root: 0, path, source_id: path, language, text }));
-  const out: ProjectModel = { roots: ["/r"], names: ["r"], files: models };
+  const out: ProjectModel = { roots: ["/r"], files: models };
   assignIds(out);
   return out;
 }

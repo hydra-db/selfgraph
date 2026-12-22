@@ -2161,7 +2161,7 @@ def code_facts():
     @return (list[dict]): each file's facts, in project order.
     """
     files = [parse_file(SourceFile(0, path, path, language_for(path)["id"], text)) for path, text in CODE_FACTS_FILES]
-    assign_ids(ProjectModel(["/r"], ["r"], files))
+    assign_ids(ProjectModel(["/r"], files))
     first = files[0]
     edges = [
         ResolvedEdge(first.source.source_id, first.id, "CALLS", "function:x", c.span, c.excerpt, "scope")
@@ -2174,7 +2174,7 @@ def code_facts():
         parse_file(SourceFile(0, path, path, language_for(path)["id"], Path(root, path).read_text()))
         for path in sorted(os.listdir(root))
     ]
-    project = ProjectModel(["/r"], ["r"], mapped)
+    project = ProjectModel(["/r"], mapped)
     assign_ids(project)
     resolved = resolve(project)
     return [file_facts(f, edges if f is first else []) for f in files] + [

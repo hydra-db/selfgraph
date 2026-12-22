@@ -27,7 +27,7 @@ for (const fixture of cases) {
         parseFile({ root: 0, path, source_id: path, language: path.endsWith(".ts") ? "typescript" : "python", text }),
       ),
     );
-    const project = { roots: ["/quality"], names: [""], files };
+    const project = { roots: ["/quality"], files };
     assignIds(project);
     const edges = resolve(project);
     expect(edges).toEqual(paired[fixture.name]);

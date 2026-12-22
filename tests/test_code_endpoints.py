@@ -61,7 +61,7 @@ def test_fetch_reads_a_quoted_method_key_and_leaves_computed_or_shorthand_keys_u
     text += 'function remove() { fetch("/orders/7", { "method": "DELETE" }); }\napp.delete("/orders/:id", drop);\n'
     path = "a.ts" if language == "typescript" else "a.js"
     model = parse_file(SourceFile(0, path, path, language, text))
-    project = ProjectModel(["/r"], ["r"], [model])
+    project = ProjectModel(["/r"], [model])
     assign_ids(project)
     requested = {
         r["from_entity"].rpartition(":")[2]: r["to_entity"]
@@ -98,7 +98,7 @@ def test_routes_expose_their_handlers_through_endpoints_with_templated_paths():
 def test_route_evidence_quotes_the_registration_line_and_slices_back_out_of_the_text():
     text = "s = '\U0001f600'\n\nclass Api:\n    @app.route('/café/<name>', methods=('POST',))  \n    def post(self):\n        pass\n"
     model = parse_file(SourceFile(0, "api.py", "api.py", "python", text))
-    project = ProjectModel(["/r"], ["r"], [model])
+    project = ProjectModel(["/r"], [model])
     assign_ids(project)
     facts = file_facts(model, resolve(project))
     [exposes] = [r for r in facts["relations"] if r["type"] == "EXPOSES"]
@@ -339,7 +339,7 @@ def test_path_parameters_written_with_a_pattern_become_slots_that_client_calls_r
         "/orders/{id}",
         "/users/{user_id}",
     ]
-    project = ProjectModel(["/r"], ["r"], models)
+    project = ProjectModel(["/r"], models)
     assign_ids(project)
     resolved = resolve(project)
     client = file_facts(models[-1], resolved)["relations"]

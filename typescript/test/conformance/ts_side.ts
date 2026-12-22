@@ -2415,7 +2415,7 @@ export async function codeFacts(): Promise<FileFacts[]> {
   for (const [path, text] of CODE_FACTS_FILES) {
     files.push(await parseFile({ root: 0, path, source_id: path, language: languageFor(path)!.id, text }));
   }
-  assignIds({ roots: ["/r"], names: ["r"], files });
+  assignIds({ roots: ["/r"], files });
   const first = files[0]!;
   const edges = first.calls.map((c) => ({
     source_id: first.source.source_id,
@@ -2438,7 +2438,7 @@ export async function codeFacts(): Promise<FileFacts[]> {
         text: readFileSync(join(root, path), "utf8"),
       }),
     );
-  const project = { roots: ["/r"], names: ["r"], files: mapped };
+  const project = { roots: ["/r"], files: mapped };
   assignIds(project);
   const resolved = resolve(project);
   return [

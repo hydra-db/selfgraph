@@ -17,7 +17,7 @@ def project(*files):
     for language, path, text in files:
         pytest.importorskip(LANGUAGES[language]["grammar"]["module"])
         models.append(parse_file(SourceFile(0, path, path, language, text)))
-    out = ProjectModel(["/r"], ["r"], models)
+    out = ProjectModel(["/r"], models)
     assign_ids(out)
     return out
 
