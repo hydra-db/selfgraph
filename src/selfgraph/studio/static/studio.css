@@ -103,7 +103,6 @@ nav,
 .tabs,
 .triple,
 .wordlist label,
-form,
 .delta,
 .callout {
   display: flex;
@@ -464,7 +463,6 @@ mark {
   align-items: center;
 }
 .sources .text,
-.note .text,
 .fact > .text,
 .past .text {
   font-size: 13px;
@@ -484,23 +482,16 @@ mark {
 .triple a {
   font-weight: 500;
 }
-.warn,
 .drop {
   color: #a13921 !important;
 }
 .keep {
   color: var(--leaf);
 }
-.event > .sub,
 .past > .sub {
   margin-bottom: 6px;
   font-size: 12px;
 }
-.event .sources {
-  gap: 16px;
-  margin-top: 8px;
-}
-.event .sources a,
 .merge .btn {
   font-size: 13px;
 }
@@ -590,16 +581,6 @@ mark {
 .delta svg {
   margin-top: 3px;
 }
-.compare .drop,
-.compare .keep {
-  font:
-    12px / 1.6 ui-monospace,
-    Menlo,
-    monospace;
-  overflow-wrap: anywhere;
-  margin: 6px 0;
-}
-.raw,
 .source {
   background: var(--stone);
   font-size: 13px;
@@ -622,18 +603,6 @@ summary {
 details {
   margin-top: 12px;
   padding: 9px 0;
-}
-form input {
-  background: white;
-  min-width: 0;
-  flex: 1;
-  border: 1px solid var(--edge);
-  border-radius: 8px;
-  padding: 10px;
-  font-size: 13px;
-}
-form {
-  margin-top: 20px;
 }
 .file {
   padding: 4px 0;
@@ -839,12 +808,6 @@ dialog .source {
 #view .more a {
   font-size: 14px;
 }
-.event .sources a {
-  font-weight: 500;
-}
-.event .sources .warn {
-  color: var(--hot);
-}
 .fact .triple {
   margin-top: 0;
 }
@@ -862,12 +825,6 @@ dialog .source {
     margin-top: 16px;
   }
 }
-.event .triple {
-  display: block;
-}
-.event .triple div {
-  margin: 6px 0 9px;
-}
 .mergefocus {
   font-weight: 500;
   overflow-wrap: anywhere;
@@ -880,10 +837,6 @@ dialog .source {
 }
 .inspect p {
   white-space: normal;
-}
-.row.event .triple code {
-  display: inline-block;
-  margin: 2px 4px 2px 0;
 }
 .row.rewrite {
   display: flex;
@@ -971,25 +924,14 @@ dialog .source {
   color: var(--ink);
 }
 #view .row[data-fact],
-#view .row[data-fact] a:not(.act),
-#view .row.note button {
+#view .row[data-fact] a:not(.act) {
   position: relative;
 }
-#view .event.in-graph,
-#view .fact.in-graph,
-#view .note.in-graph {
+#view .fact.in-graph {
   background: #f6f6f4;
   box-shadow:
     12px 0 #f6f6f4,
     -12px 0 #f6f6f4;
-}
-#view .map-links {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  margin-top: 10px;
-  color: var(--muted);
-  font-size: 13px;
 }
 @media (max-height: 820px) {
   #panel-head {
@@ -1261,14 +1203,12 @@ dialog textarea,
   color: var(--ink);
 }
 .filter::placeholder,
-dialog textarea::placeholder,
-form input::placeholder {
+dialog textarea::placeholder {
   color: #70706d;
 }
 .filter:focus-visible,
 dialog textarea:focus-visible,
-.field input:focus-visible,
-form input:focus-visible {
+.field input:focus-visible {
   outline: none;
   border-color: #777775;
   box-shadow: 0 0 0 3px #24242314;
@@ -1571,11 +1511,6 @@ dialog textarea {
 dialog [role="alert"] {
   color: #a13921;
   margin-top: 10px;
-}
-.row.info {
-  display: grid;
-  grid-template-columns: 110px 1fr;
-  padding: 10px 0;
 }
 .delta > svg {
   margin-top: 3px;
@@ -1978,12 +1913,6 @@ button:disabled {
   font-size: 16px;
   line-height: 1.5;
 }
-.row.part {
-  display: grid;
-  grid-template-columns: 110px 1fr;
-  gap: 4px 16px;
-  align-items: baseline;
-}
 .step-fact + .step-fact {
   margin-top: 8px;
 }
@@ -2007,8 +1936,7 @@ summary .sub {
   display: inline;
   margin-left: 8px;
 }
-.claim .tag,
-.what .tag {
+.claim .tag {
   margin-left: 8px;
 }
 #map {
@@ -2546,34 +2474,10 @@ dialog .title > button {
 dialog .title > button:hover {
   background: #0000000a;
 }
-.info-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  column-gap: 24px;
-  border-top: 1px solid var(--rule);
-  margin-top: 14px;
-}
-.info-grid .row.info {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--rule);
-}
-.info-grid .row.info.wide {
-  grid-column: 1 / -1;
-}
-.info-grid .row.info .sub {
-  font-size: 12px;
-}
 dialog textarea {
   resize: none;
   field-sizing: content;
   min-height: 120px;
-}
-.info-grid .row.info:last-child {
-  border-bottom: 1px solid var(--rule);
 }
 
 /* Tags: words with an LED, not pills. Green = live / connected, orange = needs you, plain = a note. */
@@ -2691,14 +2595,6 @@ header {
 }
 .row.agent .sub {
   grid-row: auto;
-}
-.agent-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-}
-.agent-head .sub {
-  font-size: 12px;
 }
 .row.agent > .sub:empty {
   display: none;
