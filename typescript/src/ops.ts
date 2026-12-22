@@ -6317,18 +6317,6 @@ function insertedCertifications(rel: ParsedRelationInput): Props {
 }
 
 /**
- * Mark the current version of a relation as verified by someone, in place, or clear the mark when by is null.
- *
- * @param runner (Runner): the graph runner.
- * @param ns (string): the namespace.
- * @param rid (string): the relation id.
- * @param by (string | null): who verified it, or null to remove the certification.
- * @param at (Date): when it was certified.
- * @param mode (string): the endpoint contradiction mode.
- * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): schema endpoint limits.
- * @return (Relation): the stored version after certification and settlement.
- */
-/**
  * Read the version a certification marks: the current one, else the newest while its retirement is ahead.
  *
  * @param runner (Runner): the graph runner.
@@ -6363,6 +6351,18 @@ async function validNow(runner: Runner, ns: string, current: Relation | Preferen
   return edges.find((e) => revisionOf(e) === shown.revision)!;
 }
 
+/**
+ * Mark the current version of a relation as verified by someone, in place, or clear the mark when by is null.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rid (string): the relation id.
+ * @param by (string | null): who verified it, or null to remove the certification.
+ * @param at (Date): when it was certified.
+ * @param mode (string): the endpoint contradiction mode.
+ * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): schema endpoint limits.
+ * @return (Relation): the stored version after certification and settlement.
+ */
 export async function certifyRelation(
   runner: Runner,
   ns: string,
