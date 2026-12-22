@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -266,6 +266,35 @@ describe("built CLI against Kuzu", () => {
     expect(summary.out).toContain("2 preferences added, 0 revised, 1 retired, ");
   });
 
+  it("refuses a non-empty export directory unless forced and removes only its own stale notes", () => {
+    const ns = ["--namespace", "cli_export_force"];
+    seed(ns, "Ann", "Bob");
+    const vault = join(dir, "vault");
+    mkdirSync(vault);
+    writeFileSync(join(vault, "Ann.md"), "my notes");
+    const manifest = join(vault, ".selfgraph-export.json");
+
+    const refused = cli([...kuzu, ...ns, "export", "obsidian", vault]);
+
+    expect(refused.code).toBe(2);
+    expect(refused.err).toContain(
+      `error[invalid_argument]: cannot write the vault to ${pyRepr(vault)}: the directory is not empty; pass --force to write into it`,
+    );
+    expect(refused.err).toContain("field: directory");
+    expect(readFileSync(join(vault, "Ann.md"), "utf8")).toBe("my notes");
+    const forced = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+    expect(forced.out).toEqual({ directory: vault, notes: 2, removed: 0 });
+    expect(JSON.parse(readFileSync(manifest, "utf8"))).toEqual({ notes: ["Ann.md", "Bob.md"] });
+    writeFileSync(join(vault, "Mine.md"), "hand written");
+    writeFileSync(join(dir, "outside.md"), "outside");
+    writeFileSync(manifest, '{"notes": ["Ann.md", "Bob.md", "Mine2.md", "../outside.md"]}');
+    cli([...kuzu, ...ns, "entity", "delete", "t:bob"]);
+
+    expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toMatchObject({ removed: 1 });
+    expect(readdirSync(vault).sort()).toEqual([".selfgraph-export.json", "Ann.md", "Mine.md"]);
+    expect(readFileSync(join(dir, "outside.md"), "utf8")).toBe("outside");
+  });
+
   it("creates a missing export directory for an empty namespace", () => {
     const vault = join(dir, "new", "vault");
 
@@ -288,6 +317,28 @@ describe("built CLI against Kuzu", () => {
 
     expect(result.out).toMatchObject({ removed: 0 });
     expect(readFileSync(join(outside, "secret.md"), "utf8")).toBe("secret");
+  });
+
+  it.each(["Ann.md", ".selfgraph-export.json", "dangling"])("refuses an export when %s links out", (planted) => {
+    const ns = ["--namespace", `cli_export_escape_${planted.replace(/\W/g, "_")}`];
+    seed(ns, "Ann");
+    const base = join(dir, `escape-${planted}`);
+    const outside = join(base, "outside.txt");
+    const vault = join(base, "vault");
+    mkdirSync(vault, { recursive: true });
+    writeFileSync(outside, "precious");
+    const name = planted === "dangling" ? "Ann.md" : planted;
+    symlinkSync(planted === "dangling" ? join(base, "missing.md") : outside, join(vault, name));
+
+    const result = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+
+    expect(result.code).toBe(2);
+    expect(result.err).toContain(
+      `error[invalid_argument]: cannot write the vault to ${pyRepr(vault)}: ${pyRepr(name)} resolves outside it`,
+    );
+    expect(result.err).toContain("field: directory");
+    expect(readFileSync(outside, "utf8")).toBe("precious");
+    expect(existsSync(join(base, "missing.md"))).toBe(false);
   });
 
   it("prints init, the version, and help, warning only about flags kuzu ignores", () => {

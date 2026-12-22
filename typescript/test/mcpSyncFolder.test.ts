@@ -213,6 +213,21 @@ function outerRepo(name: string): [string, string] {
   return [home, repo];
 }
 
+it("applies the repository ignore rules above the synced folder", async () => {
+  const [home, repo] = outerRepo("outer");
+  writeFileSync(join(home, ".gitconfig"), '[user]\n\tname = x\n[core]\n\texcludesFile = "~/global-ignore"\n');
+  writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_outer") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
+  try {
+    const out = (await callTool("sync_folder", { directory: "notes" })).result as Synced;
+    expect(out.sources.map((s) => s.source_id)).toEqual(["notes/a.md"]);
+  } finally {
+    cwd.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
 it("reads the default global excludes file and skips a folder under an ignored directory", () => {
   const [home, repo] = outerRepo("outer-default");
   writeFileSync(join(home, "xdg", "git", "ignore"), "*.draft.md\n");
@@ -221,6 +236,20 @@ it("reads the default global excludes file and skips a folder under an ignored d
     writeFileSync(join(repo, ".gitignore"), "/notes/\n");
     expect([...scanFolder(join(repo, "notes", "private"), [globPattern("**/*.md")]).found.keys()]).toEqual([]);
     expect([...scanFolder(repo, [globPattern("**/*.md")]).found.keys()]).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("stays strict when one exclude file cannot be read", () => {
+  const [home, repo] = outerRepo("outer-strict");
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/global-ignore\n");
+  writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
+  writeFileSync(join(repo, ".git", "info", "exclude"), `${"#".repeat(70_000)}\n`);
+  try {
+    const scan = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
+    expect(scan.found.size).toBe(0);
+    expect(scan.unreadable).toEqual([["", ".git/info/exclude above it is a link, over 64 KiB, or cannot be read"]]);
   } finally {
     vi.unstubAllEnvs();
   }
@@ -259,6 +288,46 @@ it("treats a dangling global excludes link as absent", () => {
     expect([...scan.found.keys()].sort()).toEqual(["a.md", "plan.draft.md"]);
     expect(scan.unreadable).toEqual([]);
   } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("reads a git config over 64 KiB and fails closed over 4 MiB", () => {
+  const [home, repo] = outerRepo("outer-big-config");
+  let branches = "";
+  for (let i = 0; i < 2000; i++) branches += `[branch "f${i}"]\n\tremote = origin\n\tmerge = refs/heads/f${i}\n`;
+  writeFileSync(join(repo, ".git", "config"), `${branches}[core]\n\texcludesFile = ~/global-ignore\n`);
+  writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
+  try {
+    const scan = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
+    expect([[...scan.found.keys()].sort(), scan.unreadable]).toEqual([["a.md"], []]);
+    writeFileSync(join(home, ".gitconfig"), `${"#".repeat(4 << 20)}\n`);
+    expect(scanFolder(join(repo, "notes"), [globPattern("**/*.md")]).found.size).toBe(0);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("warns and retires nothing when the synced folder is ignored", async () => {
+  const [, repo] = outerRepo("outer-ignored-dir");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_ignored_dir") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
+  try {
+    await callTool("sync_folder", { directory: "notes" });
+    writeFileSync(join(repo, ".gitignore"), "/notes/\n");
+    const out = (await callTool("sync_folder", { directory: "notes", remove_missing: true })).result as Synced;
+    writeFileSync(join(repo, ".gitignore"), "notes/private/\n*.secret.md\n");
+    const again = (await callTool("sync_folder", { directory: "notes" })).result as Synced;
+    expect(out.sources).toEqual([]);
+    expect(out.warnings.map((w) => [w.code, w.message])).toEqual([
+      ["source_skipped", "notes/ was skipped: an ignore rule above it excludes it"],
+    ]);
+    expect(again.sources.map((s) => [s.source_id, s.status])).toEqual([
+      ["notes/a.md", "unchanged"],
+      ["notes/plan.draft.md", "unchanged"],
+    ]);
+  } finally {
+    cwd.mockRestore();
     vi.unstubAllEnvs();
   }
 });

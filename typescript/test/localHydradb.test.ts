@@ -711,6 +711,44 @@ it.skipIf(!openssl)("names the started node in the error for a node that rejects
   await store.close();
 });
 
+/**
+ * The store_not_started message for a server on the project's port that does not prove its certificate.
+ *
+ * @param port (number): the port.
+ * @return (string): the message.
+ */
+function notThisNode(port: number): string {
+  return (
+    `a server on bolt://127.0.0.1:${port} did not prove with this project's TLS certificate that it is this ` +
+    "project's HydraDB node, so SelfGraph did not send it the project's token; another project's node or another " +
+    `service holds port ${port}: stop it (a node SelfGraph started with docker is the container ` +
+    `selfgraph-hydradb-${port}), then retry`
+  );
+}
+
+it.skipIf(!openssl)("never sends a Bolt message to a server without the project's certificate", async () => {
+  vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+  const folder = defaultStorePath("hydradb");
+  nodeToken(folder);
+  const other = projectCert(join(tempDir("selfgraph-other-"), "other.hydradb"));
+  for (const [makeCert, serverFolder] of [
+    [false, null],
+    [true, null],
+    [true, other],
+  ] as const) {
+    if (makeCert) projectCert(folder);
+    const { server, port, seen } = await boltServer(serverFolder);
+    const raised = await ensureNode(folder, port).catch((exc: unknown) => exc);
+    server.close();
+    expect([(raised as StoreError).code, (raised as StoreError).field, (raised as StoreError).message]).toEqual([
+      "store_not_started",
+      "store",
+      notThisNode(port),
+    ]);
+    expect(seen.some((first) => first.subarray(0, 4).toString("hex") === "6060b017")).toBe(false);
+  }
+});
+
 it.skipIf(!openssl)("speaks Bolt to the local node only over TLS with the project's certificate", async () => {
   const { server, seen } = await boltServer();
   server.close();

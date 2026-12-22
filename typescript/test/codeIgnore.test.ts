@@ -104,6 +104,17 @@ describe("code ignore rules", () => {
     expect(parseRules("[z-a]\n[a--b]\n/\n!\n", "")).toEqual([]);
     expect(verdict("[z-a]\nx", "x")).toBe(true);
   });
+
+  it("applies nested rules below their base, and the last match wins", () => {
+    const rules = [...parseRules("*.tmp", ""), ...parseRules("!keep.tmp\n/top.txt", "pkg")];
+    expect(ignored(rules, "a.tmp", false)).toBe(true);
+    expect(ignored(rules, "pkg/keep.tmp", false)).toBe(false);
+    expect(ignored(rules, "keep.tmp", false)).toBe(true);
+    expect(ignored(rules, "pkg/top.txt", false)).toBe(true);
+    expect(ignored(rules, "pkg/sub/top.txt", false)).toBe(false);
+    expect(ignored(rules, "top.txt", false)).toBe(false);
+    expect(ignored(rules, "pkgx/keep.tmp", false)).toBe(true);
+  });
 });
 
 describe("code language table", () => {

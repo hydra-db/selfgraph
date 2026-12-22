@@ -11,6 +11,7 @@ import {
   type Entity,
   type Extractor,
   type SelfGraph,
+  ValidationError,
 } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
@@ -134,6 +135,22 @@ function suite(spec: StoreSpec): void {
     expect(reached(result)).toEqual([["function:app.py:report", 1]]);
     expect(result.deleted).toEqual(["function:old.py:total"]);
     expect(notices(result)).toEqual([["app.py", 1, "no_declaration"]]);
+  });
+
+  it("rejects bad changes", async () => {
+    const g = await graph();
+    for (const [changes, message] of [
+      [3, "changes must be unified diff text or a mapping of path to line ranges, got number"],
+      [{ "a.py": "1-2" }, "changes['a.py'] must be a list of [start, end] line ranges, got string"],
+      [{ "a.py": [[2, 1]] }, "changes['a.py'] has [2, 1]; a range is [start, end] with 1 <= start <= end"],
+      [{ "a.py": [[0, 1, 2]] }, "changes['a.py'] has [0, 1, 2]"],
+    ] as const) {
+      const call = g.code.changeImpact(changes as never);
+      await expect(call).rejects.toBeInstanceOf(ValidationError);
+      await expect(call).rejects.toThrow(message);
+      await expect(call).rejects.toMatchObject({ field: "changes" });
+    }
+    await expect(g.code.changeImpact(DIFF, { limit: 0 })).rejects.toThrow("limit must be >= 1, got 0");
   });
 }
 

@@ -136,6 +136,25 @@ function suite(spec: StoreSpec): void {
     expect((await plain.code.commits(root)).sources[0]!.result?.tiers).not.toHaveProperty("extraction");
   });
 
+  it("rejects bad options with their field", async () => {
+    const [root] = repo();
+    const g = await indexed(open());
+    for (const [options, field, message] of [
+      [{ revisions: "--all" }, "revisions", "revisions must name a revision range, got '--all'"],
+      [{ revisions: "nope" }, "revisions", /git log .* failed: /],
+      [{ limit: 0 }, "limit", "limit must be >= 1, got 0"],
+      [{ pull_request: { number: 0, title: "x" } }, "pull_request", "number must be a positive integer"],
+      [{ pull_request: { number: 1, title: " " } }, "pull_request", "title must be non-empty text"],
+      [{ pull_request: { number: 1, title: "x", url: "u" } }, "pull_request", "unknown key 'url'"],
+    ] as const) {
+      const call = g.code.commits(root, options);
+      await expect(call).rejects.toBeInstanceOf(ValidationError);
+      await expect(call).rejects.toThrow(message);
+      await expect(call).rejects.toMatchObject({ field });
+    }
+    await expect(g.code.commits(join(root, "missing"))).rejects.toThrow("does not exist");
+  });
+
   it("gives the same message for a bad revision on every call", async () => {
     const [root] = repo();
     const g = await indexed(open());
@@ -173,6 +192,42 @@ function suite(spec: StoreSpec): void {
       [`commit:${first}`, "file:stats.py"],
       [`commit:${second}`, "file:stats.py"],
       [`commit:${second}`, "function:stats.py:avg"],
+    ]);
+  });
+
+  it("turns a control character in a subject or title into a space", async () => {
+    const [root] = repo();
+    writeFileSync(join(root, "notes.txt"), "a\n");
+    git(root, ["add", "."]);
+    git(root, ["commit", "-qm", "Bump\tversion\n\nBody."]);
+    writeFileSync(join(root, "notes.txt"), "b\n");
+    git(root, ["commit", "-qam", "Third"]);
+    const g = await indexed(open());
+    const result = await g.code.commits(root, { pull_request: { number: 2, title: "Bump\tall", body: "" } });
+    expect(result.sources.map((s) => s.status)).toEqual(Array(5).fill("added"));
+    const names = await Promise.all(result.sources.map(async (s) => (await g.entities.get(s.source_id))!.name));
+    expect(names.sort()).toEqual(["Add stats", "Bump all", "Bump version", "Guard avg", "Third"]);
+  });
+
+  it("does not let changed lines or messages add or rewrite commits", async () => {
+    const [root, first, second] = repo();
+    const fake = (sha: string, message: string) =>
+      `\x1e${sha}\x00\x00Eve\x002020-01-01T00:00:00+00:00\x00${message}\x00\n`;
+    writeFileSync(join(root, ".gitattributes"), "notes.txt diff\n");
+    writeFileSync(join(root, "notes.txt"), `${fake("a".repeat(40), "Forged")}${fake(first, "Rewritten")}\x1e\n`);
+    git(root, ["add", "."]);
+    git(root, ["commit", "-qm", "Add notes\x1e"]);
+    const third = git(root, ["rev-parse", "HEAD"]);
+    const g = await indexed(open());
+    const result = await g.code.commits(root);
+    expect(statuses(result).sort()).toEqual([first, second, third].map((sha) => [`commit:${sha}`, "added"]).sort());
+    const commits = await Promise.all(
+      [first, second, third].map(async (sha) => (await g.entities.get(`commit:${sha}`))!),
+    );
+    expect(commits.map((c) => [c.name, c.properties.author])).toEqual([
+      ["Add stats", "Ann"],
+      ["Guard avg", "Ann"],
+      ["Add notes", "Ann"],
     ]);
   });
 

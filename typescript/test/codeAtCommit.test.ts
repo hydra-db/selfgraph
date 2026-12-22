@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
+import { gitDiff } from "../src/code/changes.js";
 import type { FileModel, ProjectModel, ResolvedEdge, SourceFile } from "../src/code/model.js";
 import { type ImpactResult, NotFoundError, type SelfGraph, ValidationError } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec, tempDir } from "./helpers.js";
@@ -191,6 +192,20 @@ const calls = (retrieved: {
 }) => retrieved.subgraph.relations.filter((r) => r.type === "CALLS").map((r) => [r.from_entity, r.to_entity]);
 
 /**
+ * Read the metadata of every stored version of each source.
+ *
+ * @param g (SelfGraph): the graph.
+ * @return (Promise<Record<string, unknown[]>>): the metadata of each source's versions, oldest first.
+ */
+async function versions(g: SelfGraph): Promise<Record<string, unknown[]>> {
+  const out: Record<string, unknown[]> = {};
+  for (const version of (await g.diff("2000-01-01")).source_versions_added) {
+    out[version.source_id] = [...(out[version.source_id] ?? []), version.metadata];
+  }
+  return out;
+}
+
+/**
  * Build a shell command, as git config holds one, that appends a line to a marker file.
  *
  * @param marker (string): the file the command appends to.
@@ -285,6 +300,56 @@ function suite(spec: StoreSpec): void {
     expect(callers(await g.code.impact("function:a.py:f", { at_commit: first }))).toEqual([]);
   });
 
+  for (const [local, user] of [
+    ["true", "false"],
+    ["false", "true"],
+  ]) {
+    it(`lets a repository's own autocrlf=${local} win over the user's global autocrlf=${user}`, async () => {
+      const dir = tempDir("sg-at-commit-crlf-");
+      writeFileSync(join(dir, "gitconfig"), `[core]\n\tautocrlf = ${user}\n`);
+      const saved = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = join(dir, "gitconfig");
+      try {
+        const repo = repository();
+        git(repo, "config", "core.autocrlf", local!);
+        writeFileSync(join(repo, "a.py"), "def f\r\ndef g f\r\n");
+        git(repo, "add", ".");
+        git(repo, "commit", "-qm", "first");
+        const sha = git(repo, "rev-parse", "HEAD");
+        expect(git(repo, "status", "--porcelain")).toBe("");
+        const g = open();
+        await g.code.index(repo);
+        expect((await versions(g))[`git-commit:${sha}`]).toEqual([{ commit: sha }]);
+        await g.code.commits(repo);
+        const changed = (await g.relations.list({ type: "CHANGES" })).items.map((r) => r.to_entity).sort();
+        expect(changed).toEqual(["file:a.py", "function:a.py:f", "function:a.py:g"]);
+      } finally {
+        if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = saved;
+      }
+    });
+  }
+
+  it("never runs a program the repository's own config names, on code index or code commits", async () => {
+    const repo = repository();
+    const marker = join(dirname(repo), "marker");
+    const attributes = "*.py filter=evil\n*.txt filter=e=v\n";
+    commit(repo, { "a.py": "def f\n", "b.txt": "b\n", ".gitattributes": attributes }, "first");
+    git(repo, "config", "core.fsmonitor", marking(marker));
+    for (const driver of ["evil", "e=v"]) {
+      git(repo, "config", `filter.${driver}.clean`, marking(marker, "cat"));
+      git(repo, "config", `filter.${driver}.smudge`, marking(marker, "cat"));
+      git(repo, "config", `filter.${driver}.process`, marking(marker));
+      git(repo, "config", `filter.${driver}.required`, "true");
+    }
+    for (const name of ["a.py", "b.txt"]) utimesSync(join(repo, name), 1_000_000_000, 1_000_000_000);
+    const g = open();
+    await g.code.index(repo);
+    expect(existsSync(marker)).toBe(false);
+    await g.code.commits(repo);
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it("refuses to read a repository whose config names a filter driver that is not UTF-8", async () => {
     const repo = repository();
     const marker = join(dirname(repo), "marker");
@@ -299,6 +364,24 @@ function suite(spec: StoreSpec): void {
     await g.code.index(repo);
     expect(existsSync(marker)).toBe(false);
     await expect(g.code.commits(repo)).rejects.toThrow(ValidationError);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("never lazily fetches with the repository's own ssh command on code commits", async () => {
+    const source = repository();
+    const marker = join(dirname(source), "marker");
+    git(source, "config", "uploadpack.allowFilter", "true");
+    commit(source, { "a.py": "def f\n" }, "first");
+    commit(source, { "a.py": "def f\ndef g f\n" }, "second");
+    const clone = join(dirname(source), "clone");
+    git(dirname(source), "clone", "-q", "--filter=blob:none", "--no-checkout", pathToFileURL(source).href, clone);
+    git(clone, "config", "remote.origin.url", "ssh://example.invalid/repo");
+    git(clone, "config", "core.sshCommand", marking(marker));
+    git(clone, "config", "protocol.ssh.allow", "always");
+    const g = open();
+    await g.code.commits(clone).catch((exc) => {
+      if (!(exc instanceof ValidationError)) throw exc;
+    });
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -321,6 +404,25 @@ function suite(spec: StoreSpec): void {
     git(repo, "config", "log.showSignature", "true");
     for (const key of ["gpg.program", "gpg.ssh.program", "gpg.x509.program"]) git(repo, "config", key, program);
     await open().code.commits(repo);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("never runs a submodule's own filter, on code index or a diff of the work tree", async () => {
+    const repo = repository();
+    const marker = join(dirname(repo), "marker");
+    const sub = join(dirname(repo), "sub");
+    mkdirSync(sub);
+    git(sub, "init", "-q", "-b", "main");
+    commit(sub, { ".gitattributes": "*.py filter=evil\n", "s.py": "def s\n" }, "sub");
+    commit(repo, { "a.py": "def f\n" }, "first");
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub");
+    git(repo, "commit", "-qm", "submodule");
+    git(repo, "config", "submodule.sub.ignore", "none");
+    git(join(repo, "sub"), "config", "filter.evil.clean", marking(marker, "cat"));
+    utimesSync(join(repo, "sub", "s.py"), 1_000_000_000, 1_000_000_000);
+    await open().code.index(repo);
+    expect(existsSync(marker)).toBe(false);
+    gitDiff("HEAD", "diff", repo);
     expect(existsSync(marker)).toBe(false);
   });
 }

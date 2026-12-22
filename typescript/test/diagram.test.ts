@@ -101,6 +101,42 @@ const relation = (id: string, from: string, type: string, to: string): Relation 
 });
 
 describe("diagram labels", () => {
+  it("embeds evidence safely and provides a fitted viewport", () => {
+    const html = graphHtml({
+      entities: [],
+      relations: [],
+      preferences: [],
+      decisions: [],
+      context_records: [
+        {
+          kind: "relation",
+          id: "relation:r",
+          text: "Ada works here",
+          labels: ["certified"],
+          n: null,
+          source_id: null,
+          source_version: null,
+          source_ids: [],
+        },
+      ],
+      evidence: [
+        {
+          n: 1,
+          kind: "relation",
+          id: "relation:r",
+          text: "</script><p>quote",
+          source_id: "source:1",
+          source_version: "v1",
+          source_ids: ["source:1"],
+        },
+      ],
+    });
+    expect(html).not.toContain("</script><p>quote");
+    expect(html).toContain("source:1");
+    expect(html).toContain("viewBox");
+    expect(html).toContain("typeColor");
+    expect(html).toContain("marksOf");
+  });
   it("escapes every less-than sign in the embedded JSON", () => {
     const html = graphHtml({
       entities: [entity("thing:a", "see <!--<script> tag")],
@@ -111,6 +147,25 @@ describe("diagram labels", () => {
     const data = html.split("const data=")[1]!.split(",svg=document")[0]!;
     expect(data).not.toContain("<");
     expect(data).toContain('"name": "see \\u003c!--\\u003cscript> tag"');
+  });
+
+  it("escapes quotes, brackets, and newlines and keeps unicode", () => {
+    const odd = entity("thing:odd", 'A "q" [b] (c) {d} | #1 <i> & `t` \\ x\ny\rz');
+    const uni = entity("thing:uni", "Zoë 東京 🚀");
+    const result: NeighborsResult = {
+      start: odd,
+      neighbors: [{ entity: uni, distance: 1 }],
+      relations: [relation("relation:r", "thing:odd", "SEES", "thing:uni")],
+      truncated: false,
+    };
+    expect(neighborsMermaid(result).split("\n").slice(1, 3)).toEqual([
+      '    n0["A #34;q#34; #91;b#93; #40;c#41; #123;d#125; #124; #35;1 #60;i#62; #38; #96;t#96; \\ x#10;y#13;z (Thing)"]',
+      '    n1["Zoë 東京 🚀 (Thing)"]',
+    ]);
+    expect(neighborsDot(result).split("\n").slice(1, 3)).toEqual([
+      '    "n0" [label="A \\"q\\" [b] (c) {d} | #1 <i> & `t` \\\\ x\\ny\\rz (Thing)", style=bold];',
+      '    "n1" [label="Zoë 東京 🚀 (Thing)"];',
+    ]);
   });
 
   it("renders empty neighbors as the start alone and skips relations off the result", () => {

@@ -1,13 +1,24 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { fileUrlPath, withRoots } from "../src/code/remote.js";
-import { callTool, close, configure } from "../src/mcp.js";
-import { codeRoots, DEFAULT_SETTINGS } from "../src/runtime.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
+import { buildServer, callTool, close, configure } from "../src/mcp.js";
+import { codeRoots, DEFAULT_SETTINGS, settingsFromEnv } from "../src/runtime.js";
+import {
+  buildCli,
+  CLI,
+  forEachStore,
+  freshGraphs,
+  runCli,
+  type StoreSpec,
+  tempDir,
+  tempKuzu,
+  uniqueNs,
+} from "./helpers.js";
 
 vi.mock("node:fs/promises", { spy: true });
 
@@ -26,6 +37,7 @@ function suite(spec: StoreSpec): void {
   writeFileSync(join(root, "app.py"), "def first():\n    return 1\n");
   git(root, "add", ".");
   git(root, "commit", "-m", "First");
+  const sha = git(root, "rev-parse", "HEAD");
   git(root, "tag", "v1");
   git(root, "branch", "old");
   writeFileSync(join(root, "app.py"), "def second():\n    return 2\n");
@@ -36,6 +48,40 @@ function suite(spec: StoreSpec): void {
   afterEach(() => vi.restoreAllMocks());
   const uri = tempKuzu("sg-remote-surfaces-");
   beforeAll(buildCli);
+
+  it("rejects outside MCP file sources before any fetch and allows SDK file sources", async () => {
+    const outside = join(dirname(root), "outside.git");
+    mkdirSync(outside);
+    symlinkSync(outside, join(root, "escape.git"));
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(realpathSync(outside));
+    expect((await open().code.index(url)).files).toHaveLength(1);
+    cwd.mockReturnValue(realpathSync(root));
+    await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("remote_boundary") });
+    const created = vi.mocked(fsPromises.mkdtemp);
+    created.mockClear();
+    try {
+      for (const source of [
+        pathToFileURL(outside).href,
+        "file:../outside.git",
+        `file:${root}/../outside.git`,
+        pathToFileURL(join(root, "escape.git")).href,
+      ]) {
+        expect(() => codeRoots([url, source])).toThrow(
+          "local code repository must resolve inside the working directory",
+        );
+        const result = await callTool("index_code", { paths: [url, source] });
+        expect(result.isError).toBe(true);
+        expect(result.result).toMatchObject({
+          code: "invalid_argument",
+          field: "roots",
+          error: "local code repository must resolve inside the working directory",
+        });
+        expect(created).not.toHaveBeenCalled();
+      }
+    } finally {
+      await close();
+    }
+  });
 
   it("rejects a local source whose .git points outside the working directory", () => {
     const work = tempDir("sg-remote-pointer-");
@@ -70,6 +116,38 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("ignores external git config and template hooks when fetching", async () => {
+    const scratch = tempDir("sg-remote-config-");
+    const outside = join(scratch, "outside.git");
+    mkdirSync(outside);
+    git(outside, "init", "-b", "main");
+    writeFileSync(join(outside, "secret.py"), "leaked = 1\n");
+    git(outside, "add", ".");
+    git(outside, "commit", "-m", "Outside");
+    const hooks = join(scratch, "template", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    const sentinel = join(scratch, "hook-ran");
+    writeFileSync(join(hooks, "post-checkout"), `#!/bin/sh\ntouch ${sentinel}\n`);
+    chmodSync(join(hooks, "post-checkout"), 0o755);
+    const config = join(scratch, "gitconfig");
+    writeFileSync(
+      config,
+      `[url "${pathToFileURL(outside).href}"]\n\tinsteadOf = ${url}\n[init]\n\ttemplateDir = ${dirname(hooks)}\n`,
+    );
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
+    try {
+      await withRoots([url], "v1", async (paths) => {
+        expect(existsSync(join(paths[0]!, "app.py"))).toBe(true);
+        expect(existsSync(join(paths[0]!, "secret.py"))).toBe(false);
+        expect(existsSync(sentinel)).toBe(false);
+        return 0;
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("forwards remote refs through CLI and MCP and rejects remote watch", async () => {
     const args = ["--store", "kuzu", "--uri", uri, "--namespace", "remote_cli", "code", "index", url];
     const options = { cwd: dirname(root), env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } };
@@ -91,6 +169,19 @@ function suite(spec: StoreSpec): void {
       expect(entity.result).toMatchObject({ name: "first" });
     } finally {
       await close();
+    }
+  });
+
+  it("indexes remote default branches, branches, tags and commits with stable ids", async () => {
+    for (const ref of [null, "old", "v1", sha]) {
+      const graph = open();
+      const first = await graph.code.index(url, { ref });
+      const second = await graph.code.index(url, { ref });
+      expect(first.roots).toEqual(["sample"]);
+      expect(first.files.map((f) => [f.path, f.status])).toEqual([["sample/app.py", "added"]]);
+      expect(second.files[0]!.status).toBe("unchanged");
+      const name = ref === null ? "second" : "first";
+      expect((await graph.entities.get(`function:sample/app.py:${name}`))?.name).toBe(name);
     }
   });
 
@@ -155,6 +246,113 @@ function suite(spec: StoreSpec): void {
     } finally {
       for (const socket of held) socket.destroy();
       await new Promise((done) => server.close(done));
+    }
+  });
+
+  it("refuses remote MCP index_code URLs unless the server opts in", async () => {
+    const closed = createServer();
+    await new Promise<void>((done) => closed.listen(0, "127.0.0.1", done));
+    const { port } = closed.address() as { port: number };
+    await new Promise((done) => closed.close(done));
+    const remote = [`http://127.0.0.1:${port}/sample.git`, "git@127.0.0.1:team/sample.git"];
+    const shown = [`'${remote[0]}'`, "'***@127.0.0.1:team/sample.git'"];
+    await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("remote_optin") });
+    const created = vi.mocked(fsPromises.mkdtemp);
+    created.mockClear();
+    try {
+      for (const [index, path] of remote.entries()) {
+        const result = await callTool("index_code", { paths: [path] });
+        expect(result.isError).toBe(true);
+        expect(result.result).toMatchObject({
+          code: "remote_code_disabled",
+          field: "paths",
+          error: `index_code fetches remote git URLs only when the server is started with --allow-remote-code; ${shown[index]} is a remote URL`,
+        });
+      }
+      expect(created).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+    for (const allowed of [true, "1"]) {
+      await configure({
+        ...DEFAULT_SETTINGS,
+        store: "kuzu",
+        uri,
+        namespace: uniqueNs("remote_optin"),
+        allow_remote_code: allowed,
+        tools: "all",
+      });
+      try {
+        const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+        const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+        const client = new Client({ name: "test", version: "0" });
+        const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+        await (await buildServer()).connect(serverSide);
+        await client.connect(clientSide);
+        const hints = Object.fromEntries((await client.listTools()).tools.map((t) => [t.name, t.annotations]));
+        await client.close();
+        expect(hints.index_code).toMatchObject({ openWorldHint: true });
+        expect(hints.sync_folder).toMatchObject({ openWorldHint: false });
+        const result = await callTool("index_code", { paths: [remote[0]!] });
+        expect(result.isError).toBe(true);
+        expect(result.result).toMatchObject({ code: "invalid_argument", field: "roots" });
+        expect((result.result as { error: string }).error).toContain("cannot fetch remote code root");
+      } finally {
+        await close();
+      }
+    }
+  });
+
+  it("reads the allow_remote_code setting from the CLI flag and the environment", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+    const closed = createServer();
+    await new Promise<void>((done) => closed.listen(0, "127.0.0.1", done));
+    const { port } = closed.address() as { port: number };
+    await new Promise((done) => closed.close(done));
+    const codes: unknown[] = [];
+    for (const flags of [[], ["--allow-remote-code"]]) {
+      const client = new Client({ name: "test", version: "0" });
+      const args = [
+        CLI,
+        "--store",
+        "kuzu",
+        "--uri",
+        tempKuzu("sg-remote-optin-cli-"),
+        "mcp",
+        "--tools",
+        "all",
+        ...flags,
+      ];
+      const env = { ...process.env, SELFGRAPH_ALLOW_REMOTE_CODE: "" } as Record<string, string>;
+      await client.connect(new StdioClientTransport({ command: process.execPath, args, cwd: dirname(root), env }));
+      try {
+        const result = await client.callTool({
+          name: "index_code",
+          arguments: { paths: [`http://127.0.0.1:${port}/sample.git`] },
+        });
+        codes.push((result.structuredContent as { code?: string } | undefined)?.code);
+      } finally {
+        await client.close();
+      }
+    }
+    expect(codes).toEqual(["remote_code_disabled", "invalid_argument"]);
+    const bad = runCli(["--store", "kuzu", "--uri", uri, "mcp"], {
+      env: { SELFGRAPH_ALLOW_REMOTE_CODE: "maybe" },
+    });
+    expect(bad.code).toBe(2);
+    expect(bad.err).toContain("allow_remote_code must be true or false");
+    vi.stubEnv("SELFGRAPH_ALLOW_REMOTE_CODE", "yes");
+    try {
+      expect(settingsFromEnv().allow_remote_code).toBe("yes");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("rejects refs for local roots and invalid refs", async () => {
+    for (const ref of ["main", "", "-bad"]) {
+      await expect(open().code.index(root, { ref })).rejects.toMatchObject({ code: "invalid_argument", field: "ref" });
     }
   });
 }

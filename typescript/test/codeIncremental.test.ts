@@ -1,13 +1,14 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, sep } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { watchCode } from "../src/cli.js";
+import * as files from "../src/code/files.js";
 import { available } from "../src/code/parse.js";
 import type { CodeIndexResult } from "../src/index.js";
-import { close } from "../src/mcp.js";
-import { buildCli, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir } from "./helpers.js";
+import { callTool, close, configure } from "../src/mcp.js";
+import { DEFAULT_SETTINGS } from "../src/runtime.js";
+import { buildCli, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
 /**
  * Write a small source tree.
@@ -27,6 +28,7 @@ function tree(root: string, files: Record<string, string>): string {
 describe.skipIf(!available("python"))("incremental code index", () => {
   const open = freshGraphs(KUZU_SPEC, "code_incremental");
   const dir = tempDir("sg-code-incremental-");
+  const uri = tempKuzu("sg-code-mcp-");
   afterAll(close);
   beforeAll(buildCli);
 
@@ -62,6 +64,20 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     });
   });
 
+  it("rejects a linked watch root before reading its ignore rules", async () => {
+    const target = tree(join(dir, "target"), { "outside.py": "x = 1\n" });
+    const link = join(dir, "link");
+    symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+    const rules = vi.spyOn(files, "ignoreRules");
+    try {
+      const lines = watchCode(open(), [link], { language: [], ignore: [], watch: true });
+      await expect(lines.next()).rejects.toThrow("must be a directory, not a file or a symbolic link");
+      expect(rules).not.toHaveBeenCalled();
+    } finally {
+      rules.mockRestore();
+    }
+  });
+
   it("runs the code index command once, watches, and rejects a bad limit", async () => {
     const root = tree(join(dir, "cli"), { "a.py": "def a():\n    pass\n", "b.py": "def b():\n    pass\n" });
     const kuzu = ["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", "cli_code"];
@@ -84,5 +100,33 @@ describe.skipIf(!available("python"))("incremental code index", () => {
       2,
       cliError("invalid_argument", "--limit-files expects an integer, got 'x'", "selfgraph code index", "limit_files"),
     ]);
+  });
+  it("reads only inside the MCP server's working directory", async () => {
+    const root = realpathSync(tree(join(dir, "project"), { "src/a.py": "def a():\n    pass\n" }));
+    await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_code") });
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+    try {
+      const { result } = await callTool("index_code", { paths: ["src"] });
+      expect(result).toMatchObject({
+        roots: [join(root, "src")],
+        counts: { added: 1, updated: 0, unchanged: 0, removed: 0 },
+        changed: [{ path: "a.py", status: "added", entities: 2, relations: 1 }],
+      });
+      expect(((await callTool("index_code", {})).result as { counts: { removed: number } }).counts.removed).toBe(1);
+      for (const outside of ["..", dir, "src/../.."]) {
+        const { result: refused, isError } = await callTool("index_code", { paths: [outside] });
+        expect([isError, (refused as { error: string }).error]).toEqual([
+          true,
+          `index_code reads only directories inside the server's working directory; '${outside}' is outside it`,
+        ]);
+      }
+      for (const base of [homedir(), sep]) {
+        cwd.mockReturnValue(base);
+        const { result: refused } = await callTool("index_code", {});
+        expect((refused as { error: string }).error).toContain("which is the home or filesystem root here");
+      }
+    } finally {
+      cwd.mockRestore();
+    }
   });
 });
