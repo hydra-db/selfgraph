@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -48,7 +48,6 @@ from .models import (
 )
 from .schema import Schema, _relation_index, canonical_entity_type, canonical_relation_type, schema_violations
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _MS = timedelta(milliseconds=1)
 _DAY_MS = 86_400_000
 _SCALE = 1_000_000
@@ -61,7 +60,7 @@ def epoch_ms(dt: datetime) -> int:
     @param dt (datetime): the datetime.
     @return (int): milliseconds since 1970-01-01T00:00:00Z.
     """
-    return (aware(dt) - _EPOCH) // _MS
+    return (aware(dt) - _ops._EPOCH) // _MS
 
 
 def latest(timestamps: Iterable[datetime | None]) -> datetime:
