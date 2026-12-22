@@ -885,7 +885,7 @@ async function scanSeeds(
   let entries = index === null ? null : await seedIndex(store, ns, index);
   if (entries !== null && (asOf === null || entries[0]?.[5] !== null)) {
     if (asOf !== null) {
-      entries = await indexAt(store, ns, entries, asOf, valid, keep, queryTokens, exact);
+      entries = await indexAt(store, ns, entries, asOf, valid ?? [], keep, queryTokens, exact);
       keep = null;
     }
     const found = await live(store, ns, indexScores(entries, queryTokens, exact, keep), asOf, k);
@@ -999,7 +999,7 @@ export function seedDocument(entity: Entity, history: ops.PropertyVersion[] | nu
  * @param ns (string): the namespace.
  * @param entries (SeedDoc[]): the namespace's seeding documents, from seedIndex.
  * @param asOf (AsOf): the valid time, and the time the graph knew it by.
- * @param valid (Preference[] | null): the preference versions valid at asOf.
+ * @param valid (Preference[]): the preference versions valid at asOf.
  * @param keep (((e: Entity) => boolean) | null): keep only the entities it accepts, or null for all.
  * @param queryTokens (Set<string>): the content tokens from the query.
  * @param exact (Set<string>): short query tokens that seed an entity whose whole name equals one.
@@ -1010,13 +1010,12 @@ async function indexAt(
   ns: string,
   entries: SeedDoc[],
   asOf: ops.AsOf,
-  valid: Preference[] | null,
+  valid: Preference[],
   keep: ((e: Entity) => boolean) | null,
   queryTokens: Set<string>,
   exact: Set<string>,
 ): Promise<SeedDoc[]> {
   const kept = keep === null ? entries : entries.filter(([entity]) => keep(entity));
-  if (valid === null) return kept;
   const visible = await visibleAt(
     store,
     ns,
