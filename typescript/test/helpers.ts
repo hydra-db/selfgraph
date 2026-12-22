@@ -417,6 +417,34 @@ export function cannedLlm(
   return llm;
 }
 
+/**
+ * Read a file path, then one "name line end_line callee..." declaration per line, as code.index states them.
+ *
+ * @param text (string): the file description.
+ * @return (object): the File, its declarations, CONTAINS from their owners, and CALLS to the callees.
+ */
+export function codeFacts(text: string) {
+  const [path, ...rows] = text.split("\n").filter(Boolean) as [string, ...string[]];
+  const fileId = `file:${path}`;
+  const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
+    { id: fileId, type: "File", name: path, properties: { path } },
+  ];
+  const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
+  for (const row of rows) {
+    const [name, line, end, ...callees] = row.split(" ") as [string, string, string, ...string[]];
+    const eid = `function:${path}:${name}`;
+    const properties = { path, line: Number(line), end_line: Number(end) };
+    entities.push({ id: eid, type: "Function", name, properties });
+    const owner = name.includes(".") ? `function:${path}:${name.slice(0, name.lastIndexOf("."))}` : fileId;
+    relations.push({ from_entity: owner, type: "CONTAINS", to_entity: eid });
+    for (const callee of callees) {
+      const target = callee.includes(":") ? callee : `function:${path}:${callee}`;
+      relations.push({ from_entity: eid, type: "CALLS", to_entity: target });
+    }
+  }
+  return { entities, relations };
+}
+
 export const SINGLE_EMPLOYER: Schema = {
   entities: [{ name: "Person" }, { name: "Company" }],
   relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
