@@ -554,8 +554,6 @@ def _chunk_by_chars(text: str, *, size: int, overlap: int) -> list[Chunk]:
     @param overlap (int): the character overlap between consecutive chunks.
     @return (list[Chunk]): the chunks, in order.
     """
-    size = max(1, size)
-    overlap = max(0, min(overlap, size - 1))
     chunks: list[Chunk] = []
     start = len(text) - len(text.lstrip())
     n = len(text)
@@ -568,10 +566,8 @@ def _chunk_by_chars(text: str, *, size: int, overlap: int) -> list[Chunk]:
                 cut -= 1
             if cut > start:
                 end = cut
-        piece = text[start:end]
-        if piece.strip():
-            chunks.append(Chunk(index=index, text=piece, start_offset=start, end_offset=end))
-            index += 1
+        chunks.append(Chunk(index=index, text=text[start:end], start_offset=start, end_offset=end))
+        index += 1
         if end >= n:
             break
         nxt = max(end - overlap, start + 1)

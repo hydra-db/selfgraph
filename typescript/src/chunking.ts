@@ -636,15 +636,13 @@ function charBounds(enc: Encoder, tokens: number[], cps: string[]): number[] {
  * Split text into overlapping chunks sized by characters, starting and ending each on a word boundary.
  *
  * @param text (string): the text to split.
- * @param sizeIn (number): the maximum characters per chunk.
- * @param overlapIn (number): the character overlap between consecutive chunks.
+ * @param size (number): the maximum characters per chunk.
+ * @param overlap (number): the character overlap between consecutive chunks.
  * @return (Chunk[]): the chunks, in order.
  */
-export function chunkByChars(text: string, sizeIn: number, overlapIn: number): Chunk[] {
+export function chunkByChars(text: string, size: number, overlap: number): Chunk[] {
   const cps = Array.from(text);
   const space = cps.map((ch) => WS_CHAR.test(ch));
-  const size = Math.max(1, sizeIn);
-  const overlap = Math.max(0, Math.min(overlapIn, size - 1));
   const chunks: Chunk[] = [];
   const n = cps.length;
   let start = 0;
@@ -657,11 +655,8 @@ export function chunkByChars(text: string, sizeIn: number, overlapIn: number): C
       while (cut > start && !space[cut]) cut--;
       if (cut > start) end = cut;
     }
-    const piece = cps.slice(start, end).join("");
-    if (pyStrip(piece)) {
-      chunks.push({ index, text: piece, start_offset: start, end_offset: end });
-      index++;
-    }
+    chunks.push({ index, text: cps.slice(start, end).join(""), start_offset: start, end_offset: end });
+    index++;
     if (end >= n) break;
     let next = Math.max(end - overlap, start + 1);
     while (next < end && !space[next - 1]) next++;
