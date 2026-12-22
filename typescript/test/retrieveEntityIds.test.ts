@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { NotFoundError, type SelfGraph, ValidationError } from "../src/index.js";
 import { close } from "../src/mcp.js";
-import { buildCli, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { buildCli, forEachStore, freshGraphs, instant, type StoreSpec } from "./helpers.js";
 
 const FACTS = {
   entities: [
@@ -17,13 +17,6 @@ const FACTS = {
     { id: "relation:owns", from_entity: "team:core", type: "OWNS", to_entity: "service:auth" },
   ],
 };
-
-async function instant(): Promise<Date> {
-  await new Promise((r) => setTimeout(r, 10));
-  const stamp = new Date();
-  await new Promise((r) => setTimeout(r, 10));
-  return stamp;
-}
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "by_ids");

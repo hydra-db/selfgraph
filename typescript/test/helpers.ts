@@ -315,6 +315,18 @@ export async function rowsCypher(
  */
 export const storeTimeout = (store: string, ms = 120_000): number => (store === "hydradb" ? 1_200_000 : ms);
 
+/**
+ * Take the current time with a gap on both sides, so writes before and after it have other timestamps.
+ *
+ * @return (Promise<Date>): the time.
+ */
+export async function instant(): Promise<Date> {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stamp = new Date();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return stamp;
+}
+
 export function uniqueNs(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }

@@ -12,7 +12,7 @@ import {
 } from "../src/index.js";
 import { missingEntity } from "../src/ops.js";
 import type { ContradictionMode, Schema, SchemaMode } from "../src/schema.js";
-import { asRead, captureWarnings, forEachStore, freshGraphs, type StoreSpec, worksAt } from "./helpers.js";
+import { asRead, captureWarnings, forEachStore, freshGraphs, instant, type StoreSpec, worksAt } from "./helpers.js";
 
 const SPEC: Schema = {
   entities: [{ name: "Person" }, { name: "Company" }],
@@ -35,13 +35,6 @@ const annAt = (company: string, year?: number, properties?: Record<string, unkno
   worksAt("person:ann", `company:${company}`, year, properties);
 
 const at = (year: number): Date => new Date(Date.UTC(year, 0, 1));
-
-async function instant(): Promise<Date> {
-  await new Promise((r) => setTimeout(r, 10));
-  const stamp = new Date();
-  await new Promise((r) => setTimeout(r, 10));
-  return stamp;
-}
 
 /**
  * Replace source "note" with text stating one WORKS_AT relation of Ann, or none.

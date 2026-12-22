@@ -32,6 +32,7 @@ import {
   cliError,
   forEachStore,
   freshGraphs,
+  instant,
   runCli,
   SINGLE_EMPLOYER,
   type StoreSpec,
@@ -70,13 +71,6 @@ const ANN_ACME = relationId("person:ann", "WORKS_AT", "company:acme");
 const ANN_GLOBEX = relationId("person:ann", "WORKS_AT", "company:globex");
 const ANN = { type: "Person", name: "Ann" };
 const ACME = { type: "Company", name: "Acme" };
-
-async function instant(): Promise<Date> {
-  await new Promise((r) => setTimeout(r, 10));
-  const stamp = new Date();
-  await new Promise((r) => setTimeout(r, 10));
-  return stamp;
-}
 
 /**
  * Fill a graph with a source passage, a retired relation version, and a merge, then take a time after all of it.

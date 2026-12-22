@@ -1,14 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { diffTimeline } from "../src/index.js";
 import { CypherPrimitives } from "../src/stores/cypherPrimitives.js";
-import { ANN_AT_ACME, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
-
-async function instant(): Promise<Date> {
-  await new Promise((r) => setTimeout(r, 10));
-  const stamp = new Date();
-  await new Promise((r) => setTimeout(r, 10));
-  return stamp;
-}
+import { ANN_AT_ACME, forEachStore, freshGraphs, instant, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "diff");

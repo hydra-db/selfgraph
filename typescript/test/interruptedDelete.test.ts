@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { NotFoundError, type SelfGraph } from "../src/index.js";
 import { L_ENTITY } from "../src/labels.js";
 import { bury, nodesById, relationVersions } from "../src/ops.js";
-import { countStoreWrites, forEachStore, freshGraphs } from "./helpers.js";
+import { countStoreWrites, forEachStore, freshGraphs, instant } from "./helpers.js";
 
 const OPERATIONS: Record<string, (g: SelfGraph) => Promise<unknown>> = {
   entities_delete: (g) => g.entities.delete("person:ann"),
@@ -10,13 +10,6 @@ const OPERATIONS: Record<string, (g: SelfGraph) => Promise<unknown>> = {
   prune_orphaned: (g) => g.maintenance.prune({ orphaned: true, dry_run: false }),
   dedupe_relations: (g) => g.maintenance.dedupeRelations({ dry_run: false }),
 };
-
-async function instant(): Promise<Date> {
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  const stamp = new Date();
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  return stamp;
-}
 
 await forEachStore("interrupted delete (#1569)", (spec) => {
   const open = freshGraphs(spec, "interrupted-delete");
