@@ -117,6 +117,15 @@ function suite(spec: StoreSpec): void {
     expect(used.filter((id) => !modules.has(id))).toEqual([]);
   });
 
+  it("derives the same ids in two namespaces", async () => {
+    const [first, second] = [open(), open()];
+    await first.code.index(FIXTURE);
+    await second.code.index(FIXTURE);
+    expect(await entityIds(first)).toEqual(await entityIds(second));
+    const ids = async (g: SelfGraph) => new Set((await relations(g)).map((r) => r.id));
+    expect(await ids(first)).toEqual(await ids(second));
+  });
+
   it("skips or notices bad files with reasons", async () => {
     const g = open();
     const result = await g.code.index(FIXTURE);

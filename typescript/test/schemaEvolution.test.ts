@@ -45,6 +45,27 @@ await forEachStore("schema evolution", (spec) => {
     expect((await g.entities.retype("lead:dee", "Customer")).entity.id).toBe("customer:dee");
   });
 
+  it("migrates entities stored under a type that became an alias", async () => {
+    const old = open({ schema: { entities: [{ name: "Person" }] } });
+    await old.entities.create("Ann", "Person");
+    await old.entities.create("Bob", "Person");
+    const g = new SelfGraph(old.store, {
+      namespace: old.namespace,
+      schema: { entities: [{ name: "Employee", aliases: ["Person"] }] },
+    });
+    expect((await g.entities.list({ type: "Employee" })).items.map((e) => e.id)).toEqual(["person:ann", "person:bob"]);
+    for (const type of ["Employee", "Person"]) {
+      expect((await g.maintenance.migrateAttributes(type, "default", { key: "email", value: "x" })).entities).toBe(2);
+    }
+    const applied = await g.maintenance.migrateAttributes("Person", "default", {
+      key: "email",
+      value: "x",
+      dry_run: false,
+    });
+    expect(applied.entities).toBe(2);
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ email: "x" });
+  });
+
   it("matches relations stored under a type that became an alias in every relation type filter", async () => {
     const old = open({ schema: { relations: [{ type: "EMPLOYED_BY" }] } });
     const people = ["Ann", "Bob"].map((name) => ({ name, type: "Person" }));

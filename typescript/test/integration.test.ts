@@ -135,6 +135,27 @@ function suite(spec: StoreSpec) {
   const ns = uniqueNs(`ts_${spec.name}`);
   const fresh = freshGraphs(spec, "fresh");
 
+  it("rejects a blank external id value so unrelated entities never merge", async () => {
+    const g = fresh();
+    const ann = await g.entities.create("Ann Lee", "Person");
+    for (const bad of [{ crm: "" }, { crm: "  " }]) {
+      for (const call of [
+        () => g.entities.create("Bob Stone", "Person", { external_ids: bad }),
+        () => g.entities.update(ann.id, { external_ids: bad }),
+        () => g.insert.facts({ entities: [{ name: "Bob Stone", type: "Person", external_ids: bad }] }),
+      ]) {
+        await expect(call()).rejects.toMatchObject({
+          message: "external_ids values cannot be empty or whitespace",
+          code: "invalid_argument",
+          field: "external_ids",
+        });
+      }
+    }
+    const stored = (await g.entities.list()).items.map((e) => [e.id, e.aliases, e.external_ids]);
+    expect(stored).toEqual([[ann.id, [], {}]]);
+    expect((await g.entities.merges(ann.id)).items).toEqual([]);
+  });
+
   it("rejects proto keys before writes without rejecting other keys", async () => {
     const g = fresh();
     for (const properties of [JSON.parse('{"__proto__":"x"}'), JSON.parse('{"nested":[{"__proto__":"x"}]}')]) {
@@ -382,6 +403,72 @@ function suite(spec: StoreSpec) {
     await expect(g.decisions.update("decision:nope", { status: "weird" as never })).rejects.toBeInstanceOf(
       NotFoundError,
     );
+  });
+
+  const dottedCapitalI = [
+    ["İ\u0327", "Person"],
+    ["Ada", "İ\u0327"],
+  ];
+  it.each(dottedCapitalI)("finds a dotted capital I and cedilla entity by its id: %s / %s", async (name, type) => {
+    const g = fresh();
+    const e = await g.entities.create(name, type);
+    expect((await g.entities.get(e.id))!.id).toBe(e.id);
+    expect((await g.entities.update(e.id, { properties: { k: 1 } })).properties).toEqual({ k: 1 });
+    const rel = await g.relations.create(e.id, "KNOWS", e.id);
+    expect([rel.from_entity, rel.to_entity]).toEqual([e.id, e.id]);
+    expect((await g.insert.facts({ entities: [{ type, name }] })).entities.map((x) => x.id)).toEqual([e.id]);
+    expect((await g.entities.delete(e.id)).deleted_entities).toBe(1);
+    expect(await g.entities.get(e.id)).toBeNull();
+  });
+
+  it("canonicalizes explicit entity ids on every input path", async () => {
+    const g = fresh();
+    expect((await g.entities.create("X", "T", { id: "T:X" })).id).toBe("t:x");
+    await expect(g.entities.create("X", "T", { id: "t:X" })).rejects.toThrow(ConflictError);
+    expect((await g.entities.get("T:x"))!.id).toBe("t:x");
+    expect((await g.entities.update("T:X", { properties: { k: 1 } })).properties).toEqual({ k: 1 });
+    expect((await g.entities.evidence("T:X")).items).toEqual([]);
+    expect((await g.entities.merges("T:X")).items).toEqual([]);
+    await g.entities.create("Y", "T", { id: "t:y" });
+    const rel = await g.relations.create("T:X", "KNOWS", "T:Y");
+    expect([rel.from_entity, rel.to_entity]).toEqual(["t:x", "t:y"]);
+    expect((await g.relations.list({ from_entity: "T:X" })).items.map((r) => r.id)).toEqual([rel.id]);
+    const pref = await g.preferences.create("T:X", "likes", "T:Y", { about_entity: "T:Y" });
+    expect([pref.subject_entity, pref.value_entity, pref.about_entity]).toEqual(["t:x", "t:y", "t:y"]);
+    expect((await g.preferences.list("T:X")).items.map((p) => p.id)).toEqual([pref.id]);
+    const dec = await g.decisions.create("Pick", {
+      steps: [rel.id],
+      actor_entity: "T:X",
+      alternative_entities: ["T:Y"],
+    });
+    expect([dec.actor_entity, dec.alternative_entities]).toEqual(["t:x", ["t:y"]]);
+    expect((await g.decisions.list({ actor_entity: "T:X" })).items.map((d) => d.id)).toEqual([dec.id]);
+    const res = await g.insert.facts({
+      entities: [{ id: "Person:Jane Doe", type: "Person", name: "Jane Doe" }],
+      relations: [{ from_entity: "PERSON:Jane Doe", type: "KNOWS", to_entity: "T:X" }],
+    });
+    expect(res.entities.map((e) => e.id)).toEqual(["person:jane-doe"]);
+    expect(res.relations.map((r) => [r.from_entity, r.to_entity])).toEqual([["person:jane-doe", "t:x"]]);
+    expect((await g.entities.delete("T:X")).deleted_entities).toBe(1);
+    expect(await g.entities.get("t:x")).toBeNull();
+    const once = { subject_entity: "person:jane-doe", key: "database", value_entity: "database:hydradb" };
+    const result = await g.insert.facts({
+      entities: FACTS.entities,
+      preferences: [once, { ...once, strength: 0.5 }, { ...once, strength: 0.7 }],
+    });
+    expect(result.preferences.map((p) => [p.id, p.strength])).toEqual([
+      [ids.preferenceId("person:jane-doe", "preference", "database", "database:hydradb"), 0.7],
+    ]);
+  });
+
+  it("reads back and reinserts a type with a digit before a letter", async () => {
+    const g = fresh();
+    await g.insert.facts({ entities: ["App", "Cluster"].map((name) => ({ type: "Thing", name })) });
+    const rel = await g.relations.create("thing:app", "uses k8s", "thing:cluster");
+    expect(rel.type).toBe("USES_K8_S");
+    expect((await g.relations.list({ type: rel.type })).items.map((r) => r.id)).toEqual([rel.id]);
+    const facts = { relations: [{ from_entity: "thing:app", type: "uses k8s", to_entity: "thing:cluster" }] };
+    expect((await g.insert.facts(facts)).relations.map((r) => r.id)).toEqual([rel.id]);
   });
 
   it("creates, conflicts on, reads, pages, merges updates, and deletes entities", async () => {

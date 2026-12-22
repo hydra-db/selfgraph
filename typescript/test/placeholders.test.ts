@@ -49,6 +49,19 @@ function suite(spec: StoreSpec) {
     expect((await g.relations.list({ to_entity: "person:carl" })).items).toHaveLength(1);
     await expect(g.entities.create("Carl", "Person")).rejects.toBeInstanceOf(ConflictError);
   });
+
+  it("never lets resolution merge a real entity into a placeholder", async () => {
+    const g = open({ resolver: "fuzzy" });
+    const knows = { relations: [{ from_entity: "person:ann-lee", type: "KNOWS", to_entity: "company:acme" }] };
+    await g.insert.facts({ ...knows, entities: [{ type: "Company", name: "Acme" }] }, { placeholders: true });
+    const near = { entities: [{ type: "Person", name: "Ann Leee" }] };
+    expect((await g.insert.facts(near)).merges).toEqual([]);
+    expect((await g.entities.get("person:ann-lee"))!.placeholder).toBe(true);
+    expect((await g.entities.get("person:ann-leee"))!.placeholder).toBe(false);
+    const real = open({ resolver: "fuzzy" });
+    await real.insert.facts({ entities: [{ type: "Person", name: "Ann Lee" }] });
+    expect((await real.insert.facts(near)).merges.map((m) => m.survivor_id)).toEqual(["person:ann-lee"]);
+  });
 }
 
 await forEachStore("placeholder entities", suite);

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
@@ -22,6 +22,10 @@ const WRITE = `const lb = require("@ladybugdb/core");
   await conn.close();
   await db.close();
 })();`;
+const SPEC = {
+  entities: [{ name: "Person" }, { name: "Company" }],
+  relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
+};
 
 /**
  * Run the CLI with stdout and stderr captured.
@@ -46,6 +50,25 @@ async function cli(argv: string[]): Promise<{ code: number; out: string; err: st
   } finally {
     out.mockRestore();
     err.mockRestore();
+  }
+}
+
+/**
+ * Read every namespace of a store as snapshot rows.
+ *
+ * @param store (KuzuStore): the store, closed on return.
+ * @return (Promise<Record<string, unknown[]>>): the rows per namespace.
+ */
+async function snapshots(store: KuzuStore): Promise<Record<string, unknown[]>> {
+  const g = new SelfGraph(store);
+  try {
+    const rows: Record<string, unknown[]> = {};
+    for (const info of await g.namespaces()) {
+      rows[info.namespace] = await new SelfGraph(store, { namespace: info.namespace }).exportSnapshot();
+    }
+    return rows;
+  } finally {
+    await g.close();
   }
 }
 
@@ -88,6 +111,56 @@ describe.skipIf(ladybug === undefined)("LadybugStore", () => {
       vi.unstubAllEnvs();
       await KuzuStore.closeDatabase(join(dir, "cli.lbug"));
     }
+  });
+
+  it("migrates a Kuzu graph with its history into a new LadybugDB file", async () => {
+    const [kuzu, target] = [join(dir, "graph.kuzu"), join(dir, "graph.lbug")];
+    const g = new SelfGraph(new KuzuStore(kuzu), { namespace: "team", schema: SPEC, contradiction: "supersede" });
+    const people = [
+      { type: "Person", name: "Ann" },
+      { type: "Company", name: "Acme" },
+    ];
+    const worksAt = (company: string, year: number) => ({
+      from_entity: "person:ann",
+      type: "WORKS_AT",
+      to_entity: `company:${company}`,
+      event_time: `${year}-01-01T00:00:00+00:00`,
+    });
+    await g.insert.text("Ann works at Acme since 2020.", {
+      source_id: "cv",
+      facts: { entities: people, relations: [worksAt("acme", 2020)] },
+    });
+    await g.insert.facts({
+      entities: [
+        { type: "Company", name: "Globex" },
+        { type: "Person", name: "Annie" },
+      ],
+      relations: [worksAt("globex", 2021)],
+    });
+    await g.entities.merge("person:ann", "person:annie");
+    const other = new SelfGraph(new KuzuStore(kuzu), { namespace: "other" });
+    await other.insert.facts({ entities: people });
+    await other.close();
+    await g.close();
+    const before = await snapshots(new KuzuStore(kuzu));
+    await KuzuStore.closeDatabase(kuzu);
+    const done = await cli(["migrate", "--from", kuzu, "--to-store", "ladybug", "--to", target]);
+    expect(done.code).toBe(0);
+    const copied = JSON.parse(done.out);
+    expect([copied.from, copied.to]).toEqual([kuzu, target]);
+    expect(copied.namespaces.map((n: { namespace: string; edges: number }) => [n.namespace, n.edges])).toEqual([
+      ["other", 0],
+      ["team", 4],
+    ]);
+    const after = await snapshots(new LadybugStore(target));
+    expect(Object.keys(after).sort()).toEqual(["other", "team"]);
+    expect(after).toEqual(before);
+    await KuzuStore.closeDatabase(target);
+    expect(readdirSync(dir).filter((f) => f.includes(".migrating"))).toEqual([]);
+    const again = await cli(["migrate", "--from", kuzu, "--to-store", "ladybug", "--to", target]);
+    expect(again.code).toBe(2);
+    expect(again.err).toContain(`cannot migrate into '${target}': it already holds data`);
+    expect(again.err).toContain("field: to");
   });
 
   it("refuses reads once another process wrote a file it opened read-only", async () => {

@@ -1265,6 +1265,25 @@ function suite(spec: StoreSpec) {
     expect(yes.calls).toEqual([]);
   });
 
+  it("derives one id for Acme Inc, Acme Corp, and ACME and never repeats the name as an alias", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Company", name: "Acme Inc" },
+        { type: "Company", name: "Acme Corp" },
+        { type: "Company", name: "ACME" },
+        { type: "Company", name: "Acme", aliases: ["acme inc", "Acme Inc ", "Acme Corp"] },
+      ],
+    });
+    const [acme] = (await g.entities.list()).items;
+    expect([acme!.id, acme!.name, acme!.aliases]).toEqual(["company:acme", "Acme Inc", ["Acme Corp", "ACME", "Acme"]]);
+    const updated = await g.entities.update(acme!.id, { name: "Acme Corp", aliases: ["ACME INC"] });
+    expect(updated.aliases).toEqual(["ACME", "Acme", "ACME INC"]);
+    expect((await g.entities.create("Globex", "Company", { aliases: ["globex", "Globex Ltd"] })).aliases).toEqual([
+      "Globex Ltd",
+    ]);
+  });
+
   it("merges on an alias keeping the survivor's type, and lets a per-call resolver override the graph", async () => {
     let g = open({ resolver: "default" });
     await seed(g, { type: "Person", name: "Robert Smith", aliases: ["Bob Smith", "Bob"] });

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { assignIds, fileFacts, MAX_ID_BYTES } from "../src/code/facts.js";
+import { assignIds, type FileFacts, fileFacts, MAX_ID_BYTES } from "../src/code/facts.js";
 import type { ProjectModel } from "../src/code/model.js";
 import { parseFile } from "../src/code/parse.js";
 import { contentHash } from "../src/ids.js";
@@ -20,6 +20,27 @@ async function project(...files: [string, string, string][]): Promise<ProjectMod
   return out;
 }
 
+/**
+ * List a file's relations as tuples.
+ *
+ * @param facts (FileFacts): the file's facts.
+ * @return (unknown[][]): the from id, type, to id, and properties of each relation.
+ */
+function relations(facts: FileFacts): unknown[][] {
+  return facts.relations.map((r) => [r.from_entity, r.type, r.to_entity, r.properties]);
+}
+
+it("lowercases ids and numbers names that collide by case", async () => {
+  const out = await project(
+    ["python", "a.py", "x = 1\n"],
+    ["python", "A.py", "class Run:\n    pass\ndef run(): pass\n"],
+  );
+  expect(out.files.map((f) => f.id)).toEqual(["file:a.py#2", "file:a.py"]);
+  expect(out.files[1]!.declarations.map((d) => d.id)).toEqual(["class:a.py:run", "function:a.py:run"]);
+  const twin = (await project(["python", "m.py", "def Go(): pass\ndef go(): pass\ndef GO(): pass\n"])).files[0]!;
+  expect(twin.declarations.map((d) => d.id)).toEqual(["function:m.py:go", "function:m.py:go#2", "function:m.py:go#3"]);
+});
+
 it("shortens ids over the size limit and ends them in a digest of the whole", async () => {
   const path = `${"\u00e9".repeat(600)}.py`;
   const model = (await project(["python", path, "def f(): pass\n"])).files[0]!;
@@ -28,6 +49,25 @@ it("shortens ids over the size limit and ends them in a digest of the whole", as
   expect(model.id).toBe(`file:${"\u00e9".repeat(484)}~${contentHash(raw)}`);
   expect(utf8(model.id).length).toBeLessThanOrEqual(MAX_ID_BYTES);
   expect(model.declarations[0]!.id.endsWith(`~${contentHash(utf8(`function:${path}:f`))}`)).toBe(true);
+});
+
+it("scopes module ids by language, with TypeScript sharing JavaScript modules", async () => {
+  const out = await project(
+    ["python", "a.py", "import lib\n"],
+    ["typescript", "b.ts", 'import x from "lib";\n'],
+    ["javascript", "c.js", 'const y = require("lib");\n'],
+  );
+  expect(out.files.map((f) => f.modules.map((m) => m.id))).toEqual([
+    ["module:python:lib"],
+    ["module:javascript:lib"],
+    ["module:javascript:lib"],
+  ]);
+  expect(fileFacts(out.files[1]!, []).entities[1]).toEqual({
+    id: "module:javascript:lib",
+    type: "Module",
+    name: "lib",
+    properties: { language: "javascript", relative: false },
+  });
 });
 
 it("quotes evidence that slices back out of the file text", async () => {
@@ -40,4 +80,37 @@ it("quotes evidence that slices back out of the file text", async () => {
     expect(points.slice(item.start_offset, item.end_offset).join("")).toBe(item.quote);
     expect(item.end_offset - item.start_offset).toBe(cpLen(item.quote));
   }
+});
+
+it("gives resolved edges their resolution and changes the digest with the text or the facts", async () => {
+  const model = (await project(["python", "m.py", "def f():\n    g()\n    g()\n"])).files[0]!;
+  const edges = model.calls.map((c) => ({
+    source_id: "m.py",
+    from_id: "function:m.py:f",
+    type: "CALLS",
+    to_id: "function:m.py:g",
+    span: c.span,
+    excerpt: c.excerpt,
+    resolution: "scope",
+  }));
+  const facts = fileFacts(model, edges);
+  expect(relations(facts).at(-1)).toEqual([
+    "function:m.py:f",
+    "CALLS",
+    "function:m.py:g",
+    { lines: [2, 3], resolution: "scope" },
+  ]);
+  const plain = fileFacts(model, []).entities[0]!.properties.digest;
+  expect(plain).not.toBe(facts.entities[0]!.properties.digest);
+  expect(fileFacts(model, []).entities[0]!.properties.digest).toBe(plain);
+  const [one, two] = await Promise.all(
+    ["x = 1\n", "x = 2\n"].map(async (text) => fileFacts((await project(["python", "m.py", text])).files[0]!, [])),
+  );
+  const digests = [one!, two!].map((f) => {
+    const { digest, ...rest } = f.entities[0]!.properties;
+    f.entities[0]!.properties = rest;
+    return digest;
+  });
+  expect(one).toEqual(two);
+  expect(digests[0]).not.toBe(digests[1]);
 });
