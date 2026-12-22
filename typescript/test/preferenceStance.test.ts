@@ -59,6 +59,181 @@ function suite(spec: StoreSpec) {
     expect(codes(avoided)).toEqual(["preference_superseded"]);
   });
 
+  it("warns only of values still current when a replaced source changes a preference value", async () => {
+    const g = open();
+    await seed(g);
+    await g.entities.create("Kuzu", "Company");
+    const old = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
+    const update = (text: string, value: string) =>
+      g.insert.text(text, {
+        source_id: "note:soham",
+        facts: { preferences: [{ ...old, value_entity: value }] },
+        replace_source: true,
+      });
+    await g.insert.text("note one", { source_id: "note:soham", facts: { preferences: [old] } });
+    const changed = await update("note two", "company:hydradb");
+    expect(changed.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
+    expect((await g.preferences.list("person:soham")).items.map((p) => p.value_entity)).toEqual(["company:hydradb"]);
+    const kept = await g.preferences.create("person:soham", "database", "company:kuzu");
+    const again = await update("note three", "company:neo4j");
+    expect(again.warnings.map((w) => w.code).sort()).toEqual(["fact_retired_by_source", "preference_value_changed"]);
+    const warning = again.warnings.find((w) => w.code === "preference_value_changed")!;
+    expect(warning.message).toContain(kept.id);
+    expect(warning.message).not.toContain(changed.preferences[0]!.id);
+  });
+
+  it("marks the current values of a changed preference as a conflict, newest first", async () => {
+    const g = open();
+    await seed(g);
+    const newer = await g.preferences.create("person:soham", "database", "company:hydradb", {
+      event_time: "2026-12-01",
+    });
+    const older = await g.preferences.create("person:soham", "database", "company:neo4j", { event_time: "2026-11-01" });
+    await g.preferences.create("person:soham", "editor", "company:neo4j");
+    const result = await g.retrieve("Soham");
+    const marked = result.context_records.filter((r) => r.labels.includes("conflict")).map((r) => [r.id, r.text]);
+    expect(marked).toEqual([
+      [newer.id, "Soham prefers HydraDB (database, since 2026-12-01)"],
+      [older.id, "Soham prefers Neo4j (database, since 2026-11-01)"],
+    ]);
+    expect(result.context).toContain(
+      "GRAPH [conflict] [unsourced] | Soham prefers HydraDB (database, since 2026-12-01)",
+    );
+    expect(result.conflicts).toEqual([
+      { endpoint: "person:soham", side: "from", type: "PREFERS:database", relations: [newer.id, older.id].sort() },
+    ]);
+    const past = await g.retrieve("Soham", { as_of: "2026-11-15" });
+    expect(past.conflicts).toEqual([]);
+    expect(past.context).toContain("Soham prefers Neo4j (database)");
+    await g.preferences.create("person:soham", "ide", "company:hydradb", { event_time: "1960-01-01" });
+    await g.preferences.create("person:soham", "ide", "company:neo4j", { event_time: "1965-01-01" });
+    const lines = (await g.retrieve("Soham")).context_records.filter((r) => r.kind === "preference").map((r) => r.text);
+    expect(lines.slice(0, 4).map((t) => t.split(" (")[1]!.slice(0, 3))).toEqual(["dat", "dat", "ide", "ide"]);
+    expect(lines[2]).toContain("since 1965-01-01");
+    expect(lines[3]).toContain("since 1960-01-01");
+  });
+
+  it("seeds retrieve from decision text and preference keys written as facts", async () => {
+    const g = open();
+    for (const [name, type] of [
+      ["Postgres", "Tool"],
+      ["MySQL", "Tool"],
+      ["Ana", "Person"],
+      ["bun", "Tool"],
+    ] as const)
+      await g.entities.create(name, type);
+    await g.insert.facts({
+      decisions: [
+        {
+          title: "Use Postgres for billing",
+          rationale: "The billing team already runs it.",
+          outcome_entity: "tool:postgres",
+          alternative_entities: ["tool:mysql"],
+        },
+      ],
+      preferences: [{ subject_entity: "person:ana", key: "package_manager", value_entity: "tool:bun" }],
+    });
+    const billing = await g.retrieve("what did we decide for billing");
+    expect(billing.reason).toBeNull();
+    expect(billing.context).toContain("Decision: Use Postgres for billing");
+    const manager = await g.retrieve("what package manager");
+    expect(manager.reason).toBeNull();
+    expect(manager.context).toContain("Ana prefers bun (package_manager)");
+    const report = await g.checkAnswerable("what did we decide for billing");
+    expect(report.missing).not.toContain("billing");
+    expect(report.verdict).not.toBe("not_answerable");
+  });
+
+  it("matches decision terms only for visible decisions in checkAnswerable", async () => {
+    const g = open();
+    const question = "What did we decide about billing?";
+    await g.decisions.create("Use Postgres for billing", { event_time: "2099-01-01" });
+    expect((await g.checkAnswerable(question)).missing).toEqual(["decide", "billing"]);
+    expect((await g.checkAnswerable(question, { as_of: "2099-01-01" })).verdict).toBe("answerable");
+
+    const current = await g.decisions.create("Pick a database", { rationale: "Postgres runs billing reliably" });
+    for (const text of [question, "What is the billing decision?", "What was decided about billing?"]) {
+      const report = await g.checkAnswerable(text);
+      expect([report.verdict, report.missing]).toEqual(["answerable", []]);
+      expect(report.terms.filter((t) => t.status === "type").map((t) => t.matches)).toEqual([["Decision"]]);
+    }
+    const terms = ["DECIDED", "decisions", "indecision", "shipping decision"];
+    expect((await g.checkAnswerable("x", { terms })).missing).toEqual(["indecision", "shipping decision"]);
+    expect((await g.checkAnswerable("What did we decide about shipping?")).missing).toEqual(["shipping"]);
+    await g.decisions.delete(current.id);
+    expect((await g.checkAnswerable(question)).missing).toEqual(["decide", "billing"]);
+  });
+
+  it("collects unlinked decisions and skips records not yet in effect when seeding from records", async () => {
+    const g = open();
+    await g.entities.create("Ana", "Person");
+    await g.entities.create("bun", "Tool");
+    await g.insert.facts({ decisions: [{ title: "Deploy on Fridays" }] });
+    expect((await g.retrieve("deploy fridays")).context).toContain("Decision: Deploy on Fridays");
+    const later = { subject_entity: "person:ana", key: "package_manager", value_entity: "tool:bun" };
+    await g.insert.facts({ preferences: [{ ...later, event_time: "2099-01-01" }] });
+    await g.insert.facts({ decisions: [{ title: "Move billing", event_time: "2099-01-01" }] });
+    expect((await g.retrieve("what package manager")).reason).toBe("no_seeds_matched");
+    expect((await g.checkAnswerable("what about billing")).missing).toContain("billing");
+  });
+
+  it("reads a decision summary when seeding from records and in checkAnswerable", async () => {
+    const g = open();
+    await g.insert.facts({ decisions: [{ title: "Pick a DB", summary: "Postgres runs billing" }] });
+    expect((await g.retrieve("billing")).context).toContain("Decision: Pick a DB; summary Postgres runs billing");
+    expect((await g.checkAnswerable("billing")).verdict).toBe("answerable");
+  });
+
+  it("skips a stem most decisions hold and stops at k when seeding from records", async () => {
+    const g = open();
+    await g.entities.create("Postgres", "Tool");
+    const common = Array.from({ length: 40 }, (_, i) => ({
+      title: `Topic ${i}`,
+      rationale: "We decided this in the weekly sync.",
+    }));
+    await g.insert.facts({
+      decisions: [...common, { title: "Use Postgres for billing", outcome_entity: "tool:postgres" }],
+    });
+    const result = await g.retrieve("what did we decide about Postgres");
+    expect(result.context_records.filter((r) => r.kind === "decision").map((r) => r.text)).toEqual([
+      "Decision: Use Postgres for billing; outcome Postgres",
+    ]);
+    const sync = await g.retrieve("weekly sync", { k: 3 });
+    expect(sync.context_records.filter((r) => r.kind === "decision")).toHaveLength(3);
+  });
+
+  it("sorts a newer value from insert facts above an older value from a note", async () => {
+    const g = open();
+    await seed(g);
+    const noted = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
+    await g.insert.text("note", { source_id: "note:soham", facts: { preferences: [noted] }, event_time: "2026-11-01" });
+    await g.insert.facts({ preferences: [{ ...noted, value_entity: "company:hydradb", event_time: "2026-12-01" }] });
+    const lines = (await g.retrieve("Soham")).context_records
+      .filter((r) => r.kind === "preference")
+      .map((r) => [r.text, r.labels]);
+    expect(lines).toEqual([
+      ["Soham prefers HydraDB (database, since 2026-12-01)", ["conflict", "unsourced"]],
+      ["Soham prefers Neo4j (database, since 2026-11-01)", ["conflict"]],
+    ]);
+  });
+
+  it("does not mark a value that replaced another as a conflict over a range", async () => {
+    const g = open();
+    await seed(g);
+    const old = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
+    await g.insert.text("v1", { source_id: "note:s", facts: { preferences: [old] }, event_time: "2026-01-01" });
+    const changed = await g.insert.text("v2", {
+      source_id: "note:s",
+      facts: { preferences: [{ ...old, value_entity: "company:hydradb", id: "preference:soham db choice" }] },
+      event_time: "2026-02-01",
+      replace_source: true,
+    });
+    expect(changed.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
+    const ranged = await g.retrieve("Soham", { valid_from: "2026-01-01", valid_to: "2026-03-01" });
+    expect(ranged.context).toContain("Soham prefers Neo4j (database)");
+    expect(ranged.conflicts).toEqual([]);
+  });
+
   it("supersedes an opposite stance on insert and warns once", async () => {
     const g = open();
     await seed(g);

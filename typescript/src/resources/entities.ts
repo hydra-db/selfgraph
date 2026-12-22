@@ -1,6 +1,7 @@
 import { ValidationError } from "../errors.js";
 import { canonicalEntityId, entityId } from "../ids.js";
 import { pyRepr } from "../internal/py.js";
+import { countMethods } from "../internal/telemetry.js";
 import { upcoming } from "../internal/time.js";
 import { retypeEntity } from "../maintenance.js";
 import type {
@@ -19,7 +20,7 @@ import { insertWarning } from "../models.js";
 import * as ops from "../ops.js";
 import { findEntities, listMerges, mergeEntities, unmerge } from "../resolution.js";
 import { entityAt } from "../retrieval.js";
-import { aliasRefs, canonicalEntityRef, canonicalEntityType } from "../schema.js";
+import { aliasRefs, canonicalEntityRef, canonicalEntityType, entityTypeSpellings } from "../schema.js";
 import {
   checkOptions,
   keysOf,
@@ -129,6 +130,7 @@ export class Entities extends Resource {
           name: options.name,
           ...window,
           canonical,
+          spellings: (type: string): string[] => entityTypeSpellings(type, schema),
           placeholder: options.placeholder,
         }),
     );
@@ -217,9 +219,24 @@ export class Entities extends Resource {
    * @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and the entity_merged and merge_self_loop warnings.
    */
   async merge(survivorId: string, absorbedId: string): Promise<InsertResult> {
+    const settle = this.graph.contradiction === "supersede";
     return this.graph.write(async (tx, ns) => {
       const since = upcoming();
-      return ops.insertOutcomes(await mergeEntities(tx, ns, survivorId, absorbedId, this.graph.schema), [], since);
+      return ops.insertOutcomes(
+        await mergeEntities(
+          tx,
+          ns,
+          survivorId,
+          absorbedId,
+          this.graph.schema,
+          undefined,
+          null,
+          settle ? "supersede" : "off",
+          settle ? this.graph.caps() : null,
+        ),
+        [],
+        since,
+      );
     });
   }
 
@@ -400,3 +417,5 @@ export class Entities extends Resource {
     return this.graph.write((tx, ns) => ops.deleteEntities(tx, ns, eids, this.graph.caps()));
   }
 }
+
+countMethods(Entities, "entities");

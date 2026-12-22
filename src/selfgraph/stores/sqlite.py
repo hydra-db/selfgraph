@@ -17,7 +17,7 @@ from functools import partial
 from typing import Any
 
 from .._serde import L_ENTITY
-from ..errors import StoreError, TransientError, mask_uri, split_scheme
+from ..errors import StoreError, TransientError, mask_uri, split_scheme, stored_data_error
 from ..ids import quote_label, require_identifier
 from ..models import CypherResult, JsonValue
 from ..retrieval import answer_keys
@@ -46,38 +46,38 @@ _KEY_SCHEMA = (
     "BEGIN DELETE FROM entity_keys WHERE ns = old.ns AND id = old.id; END",
 )
 _DIRTY = (
-    "INSERT INTO entity_terms_v3_dirty(ns, id) SELECT {0}.ns, {0}.id WHERE NOT EXISTS "
-    "(SELECT 1 FROM entity_terms_v3_dirty WHERE ns = {0}.ns AND id = {0}.id);"
+    "INSERT INTO entity_terms_v4_dirty(ns, id) SELECT {0}.ns, {0}.id WHERE NOT EXISTS "
+    "(SELECT 1 FROM entity_terms_v4_dirty WHERE ns = {0}.ns AND id = {0}.id);"
 )
 _TERMS = (
     *(
         f"DROP TABLE IF EXISTS {name}{part}"
-        for name in ("entity_terms", "entity_terms_v2", "entity_terms_v3")
+        for name in ("entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v4")
         for part in ("", "_dirty")
     ),
     *(
         f"DROP TRIGGER IF EXISTS {name}_{event}"
-        for name in ("entity_terms", "entity_terms_v2", "entity_terms_v3")
+        for name in ("entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v4")
         for event in ("insert", "update", "delete")
     ),
-    "CREATE TABLE entity_terms_v3(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) "
+    "CREATE TABLE entity_terms_v4(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) "
     "WITHOUT ROWID",
-    "CREATE INDEX entity_terms_v3_id ON entity_terms_v3(ns, id)",
-    "CREATE TABLE entity_terms_v3_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
-    f"CREATE TRIGGER entity_terms_v3_insert AFTER INSERT ON nodes WHEN NEW.label = '{L_ENTITY}' "
+    "CREATE INDEX entity_terms_v4_id ON entity_terms_v4(ns, id)",
+    "CREATE TABLE entity_terms_v4_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
+    f"CREATE TRIGGER entity_terms_v4_insert AFTER INSERT ON nodes WHEN NEW.label = '{L_ENTITY}' "
     f"BEGIN {_DIRTY.format('NEW')} END",
-    f"CREATE TRIGGER entity_terms_v3_update AFTER UPDATE ON nodes WHEN OLD.label = '{L_ENTITY}' OR NEW.label = "
+    f"CREATE TRIGGER entity_terms_v4_update AFTER UPDATE ON nodes WHEN OLD.label = '{L_ENTITY}' OR NEW.label = "
     f"'{L_ENTITY}' BEGIN {_DIRTY.format('OLD')} {_DIRTY.format('NEW')} END",
-    f"CREATE TRIGGER entity_terms_v3_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_ENTITY}' "
+    f"CREATE TRIGGER entity_terms_v4_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_ENTITY}' "
     f"BEGIN {_DIRTY.format('OLD')} END",
 )
 _TERM_NAMES = frozenset(
     {
-        "entity_terms_v3",
-        "entity_terms_v3_dirty",
-        "entity_terms_v3_insert",
-        "entity_terms_v3_update",
-        "entity_terms_v3_delete",
+        "entity_terms_v4",
+        "entity_terms_v4_dirty",
+        "entity_terms_v4_insert",
+        "entity_terms_v4_update",
+        "entity_terms_v4_delete",
     }
 )
 _KEYS_OF = (
@@ -201,7 +201,7 @@ def _connect(path: str, read_only: bool = False, busy_ms: int = 5000) -> sqlite3
     @param path (str): the database file, or ":memory:".
     @param read_only (bool): open an existing file read-only, so SQLite refuses every write.
     @param busy_ms (int): how long a writer waits for the file lock, in milliseconds.
-    @return (sqlite3.Connection): the connection, in WAL mode with synchronous NORMAL for a file opened to write.
+    @return (sqlite3.Connection): the connection; a file opened to write uses WAL, synchronous NORMAL, secure_delete.
     """
     target = pathlib.Path(path).as_uri() + "?mode=ro" if read_only else path
     conn = sqlite3.connect(target, isolation_level=None, check_same_thread=False, uri=read_only)
@@ -209,6 +209,7 @@ def _connect(path: str, read_only: bool = False, busy_ms: int = 5000) -> sqlite3
     if path != ":memory:" and not read_only:
         _while_locked(lambda: conn.execute("PRAGMA journal_mode = WAL"), busy_ms)
         conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA secure_delete = ON")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -513,7 +514,7 @@ class SQLiteStore(AutoCommitStore):
         self._drop_terms(ns, [id])
         names = [props.get("name"), *(props.get("aliases") or [])]
         for key in sorted(answer_keys(n for n in names if isinstance(n, str))):
-            self._execute("INSERT INTO entity_terms_v3(ns, key, id) VALUES (?, ?, ?)", (ns, key, id))
+            self._execute("INSERT INTO entity_terms_v4(ns, key, id) VALUES (?, ?, ?)", (ns, key, id))
 
     def _drop_terms(self, ns: str, ids: list[str]) -> None:
         """Delete some entities' rows from the answer-key table and its table of changed entities.
@@ -522,7 +523,7 @@ class SQLiteStore(AutoCommitStore):
         @param ids (list[str]): entity ids, at most one batch.
         @return (None): nothing.
         """
-        for table in ("entity_terms_v3", "entity_terms_v3_dirty"):
+        for table in ("entity_terms_v4", "entity_terms_v4_dirty"):
             self._execute(f"DELETE FROM {table} WHERE ns = ? AND id IN ({_marks(ids)})", [ns, *ids])
 
     def _refresh_terms(self, ns: str) -> bool:
@@ -531,16 +532,24 @@ class SQLiteStore(AutoCommitStore):
         @param ns (str): namespace.
         @return (bool): False when changed entities remain because the file is read-only or locked.
         """
-        if not self._fetch("SELECT 1 AS x FROM entity_terms_v3_dirty WHERE ns = ? LIMIT 1", (ns,)):
+        if not self._fetch("SELECT 1 AS x FROM entity_terms_v4_dirty WHERE ns = ? LIMIT 1", (ns,)):
             return True
         try:
             with self._atomic():
                 for row in self._fetch(
-                    "SELECT d.id AS id, n.doc AS doc FROM entity_terms_v3_dirty d LEFT JOIN nodes n "
+                    "SELECT d.id AS id, n.doc AS doc FROM entity_terms_v4_dirty d LEFT JOIN nodes n "
                     "ON n.ns = d.ns AND n.id = d.id AND n.label = ? WHERE d.ns = ?",
                     (L_ENTITY, ns),
                 ):
-                    props = {} if row["doc"] is None else json.loads(row["doc"])
+                    if row["doc"] is None:
+                        props = {}
+                    else:
+                        try:
+                            props = json.loads(row["doc"])
+                        except json.JSONDecodeError:
+                            raise stored_data_error({"id": row["id"], "ns": ns}) from None
+                        if not isinstance(props, dict):
+                            raise stored_data_error({"id": row["id"], "ns": ns})
                     if self._keyed:
                         self._write_keys(ns, row["id"], props)
                     if row["doc"] is None:
@@ -812,7 +821,7 @@ class SQLiteStore(AutoCommitStore):
             held = f" GROUP BY t.id HAVING count(DISTINCT t.key) = {len(set(batch))}" if every else ""
             sql = (
                 f"{_NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND n.id IN "
-                f"(SELECT t.id FROM entity_terms_v3 t WHERE t.ns = ? AND t.key IN ({_marks(batch)}){held})"
+                f"(SELECT t.id FROM entity_terms_v4 t WHERE t.ns = ? AND t.key IN ({_marks(batch)}){held})"
             )
             found += docs(await self._rows(sql, [ns, L_ENTITY, ns, *batch]))
         return found
@@ -886,6 +895,27 @@ class SQLiteStore(AutoCommitStore):
             (ns,),
         )
         return {(r["fl"], r["tl"], bool(r["active"])): r["n"] for r in rows}
+
+    async def catalog(self, ns: str) -> tuple[list[str], list[str]]:
+        """Read the distinct entity types and current relation types of a namespace, in the database.
+
+        @param ns (str): namespace.
+        @return (tuple[list[str], list[str]]): the entity types, and the current relation types between entities.
+        """
+        entities = await self._rows(
+            "SELECT DISTINCT CASE WHEN json_valid(doc) THEN json_extract(doc, '$.type') END AS t "
+            "FROM nodes WHERE ns = ? AND label = ?",
+            (ns, L_ENTITY),
+        )
+        relations = await self._rows(
+            f"SELECT DISTINCT r.etype AS t FROM {_JOIN} WHERE r.ns = ? AND a.label = ? AND b.label = ? "
+            "AND r.is_current = 1",
+            (ns, L_ENTITY, L_ENTITY),
+        )
+        return (
+            [r["t"] for r in entities if isinstance(r["t"], str)],
+            [r["t"] for r in relations if r["t"] is not None],
+        )
 
     async def count_nodes_by_ns(self, label: str) -> dict[str, int]:
         """Count the nodes of a label in each namespace.

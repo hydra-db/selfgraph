@@ -476,6 +476,38 @@ def test_a_noop_write_keeps_retired_equal_time_history():
         assert {rid: run(g.relations.versions(rid)) for rid in rids} == before
 
 
+@pytest.mark.parametrize(
+    "companies",
+    list(itertools.permutations(("acme", "globex", "initech"))),
+    ids=lambda companies: "-".join(companies),
+)
+def test_deleting_the_newest_equal_time_relation_restores_the_later_write(companies):
+    g = graph(contradiction="supersede")
+    rids = [ids.relation_id("person:ann", "WORKS_AT", f"company:{company}") for company in companies]
+    for company in companies:
+        insert(g, works_at(company, 2023))
+    assert run(g.relations.delete(rids[2])).restored_relations == 1
+    assert run(collect(g.relations.iterate(from_entity="person:ann"))) == [rids[1]]
+    first = run(g.relations.versions(rids[0]))[0]
+    assert (first.is_current, first.invalidated_by, first.invalidated_at) == (False, rids[1], utc(2023))
+    restored = run(g.relations.versions(rids[1]))[0]
+    assert (restored.revision, restored.is_current, restored.event_time) == (2, True, utc(2023))
+    assert run(g.relations.delete(rids[1])).restored_relations == 1
+    assert run(collect(g.relations.iterate(from_entity="person:ann"))) == [rids[0]]
+
+
+def test_deleting_an_intermediate_relation_keeps_original_write_order():
+    for companies in itertools.permutations(("acme", "globex", "initech", "hooli")):
+        g = graph(contradiction="supersede")
+        run(g.insert.facts({"entities": [{"type": "Company", "name": "Hooli"}]}))
+        rids = [ids.relation_id("person:ann", "WORKS_AT", f"company:{company}") for company in companies]
+        for company in companies:
+            insert(g, works_at(company, 2023))
+        assert run(g.relations.delete(rids[1])).restored_relations == 0
+        assert run(g.relations.delete(rids[3])).restored_relations == 1
+        assert run(collect(g.relations.iterate(from_entity="person:ann"))) == [rids[2]]
+
+
 def test_a_supersede_reinsert_enforces_the_cap_on_existing_duplicates():
     g = graph()
     insert(g, works_at("acme"))
@@ -1158,15 +1190,15 @@ def test_source_restating_a_relation_before_its_retirement_leaves_it_retired(sch
     _note(g, "globex", 1, event_time=utc(2020, 6))
     res = _note(g, "acme", 2, event_time=utc(2019, 1))
     assert [(r.id, r.is_current) for r in res.relations] == [(ACME, False)]
-    assert _current(g) == []
+    assert _current(g) == [GLOBEX]
 
 
 def test_replaced_source_brings_back_only_the_displaced_relations_it_states():
     g = fresh_graph("contra", schema=SPEC, contradiction="supersede")
     _note(g, "acme", 0, event_time=utc(2020, 3))
     res = _note(g, "globex", 1, event_time=utc(2020, 1))
-    assert [(r.id, r.is_current) for r in res.relations] == [(GLOBEX, True)]
-    assert _current(g) == [GLOBEX]
+    assert [(r.id, r.is_current) for r in res.relations] == [(GLOBEX, False)]
+    assert _current(g) == [ACME]
 
     g = fresh_graph("contra", schema=SPEC, contradiction="supersede")
     _note(g, "acme", 0)

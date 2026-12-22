@@ -15,6 +15,7 @@ vi.mock("../src/mcp.js", async (original) => ({
 }));
 
 const MCP_ONLY = ["read_only", "pin_namespace", "allow_remote_code", "tools"];
+const HYDRADB_ONLY = ["tenant", "sub_tenant"];
 const NOT_SETTINGS = [
   "llm",
   "extractor",
@@ -79,7 +80,7 @@ describe("graph settings surfaces", () => {
     expect(option, `GraphSettings.${key} has no CLI flag; add ${flag}`).toBeDefined();
     const value = option!.argChoices?.[0] ?? "1";
     const given = option!.isBoolean() ? [flag] : [flag, value];
-    const store = key === "store" ? [] : ["--store", "neo4j"];
+    const store = key === "store" ? [] : ["--store", HYDRADB_ONLY.includes(key) ? "hydradb" : "neo4j"];
     for (const command of MCP_ONLY.includes(key) ? [["mcp"]] : [["init"], ["mcp"]]) {
       const settings = await reached([...store, ...command, ...given]);
       expect(settings[key as keyof GraphSettings], `${command} ${flag}`).toBe(option!.isBoolean() ? true : value);

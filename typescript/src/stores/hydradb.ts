@@ -4,10 +4,18 @@ import { randomBytes } from "node:crypto";
 import { blake2b } from "@noble/hashes/blake2.js";
 import type { Driver, Session } from "neo4j-driver";
 
-import { errorMessage, OTHER_ENGINE_HINT, SelfGraphError, StoreError, TOKEN_HINT, TransientError } from "../errors.js";
+import {
+  errorMessage,
+  OTHER_ENGINE_HINT,
+  SelfGraphError,
+  StoreError,
+  TOKEN_HINT,
+  TransientError,
+  ValidationError,
+} from "../errors.js";
 import { comparePy, pyJsonDumps, pyRepr, pyStr, utf8 } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
-import { L_ENTITY, L_EVIDENCE, L_MERGE } from "../labels.js";
+import { L_ENTITY, L_EVIDENCE, L_MERGE, LABELS } from "../labels.js";
 import { type CypherResult, type CypherRow, SecretStr } from "../models.js";
 import { batches } from "../ops.js";
 import {
@@ -25,7 +33,7 @@ import {
 } from "../protocols.js";
 import { lookupKeys } from "../resolution.js";
 import { decodeEntity } from "../serde.js";
-import { hasSurrogate } from "../validate.js";
+import { hasSurrogate, requireArgStr } from "../validate.js";
 import {
   type BoltStoreOptions,
   boltFailure,
@@ -71,9 +79,10 @@ const SERVER_VERSION =
 
 const jitter = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, Math.random() * HANDSHAKE_JITTER_MS));
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
-const MAX_WRITE_BYTES = MAX_MESSAGE_BYTES - 64 * 1024;
+export const MAX_WRITE_BYTES = MAX_MESSAGE_BYTES - 64 * 1024;
 const WRITE_BATCH = 1000;
 const DELETE_BATCH = 1024;
+const COUNT_PAGE = 4096;
 const DROP_LABEL_BATCH = 4;
 const TRANSIENT_MARKERS = ["snapshot", "epoch", "transient", "serializ", "conflict", "lock"];
 const OTHER_ENGINE_MARKERS = [
@@ -178,6 +187,51 @@ function engineLabel(label: string | null | undefined): string | null {
  */
 function sortKey(ns: string, label: string): string {
   return `k_${label}_${surrogateKey(ns, label)}`;
+}
+
+/**
+ * The string property holding an edge version's list order for one source label in one namespace.
+ *
+ * @param ns (string): the namespace.
+ * @param fromLabel (string): the source node label.
+ * @return (string): the property name.
+ */
+function edgeSortKey(ns: string, fromLabel: string): string {
+  return `k_${EDGE}_${fromLabel}_${surrogateKey(ns, EDGE + fromLabel)}`;
+}
+
+/**
+ * Encode an edge version's id, revision, endpoints and type as one string that sorts in the order lists return.
+ *
+ * @param sid (unknown): the stored relation id, or null, which sorts last.
+ * @param revision (unknown): the revision, or null, which sorts last among one id's versions.
+ * @param fromId (string): the source node id.
+ * @param toId (string): the destination node id.
+ * @param type (string): the edge type.
+ * @return (string): the sort key.
+ */
+function edgeOrder(sid: unknown, revision: unknown, fromId: string, toId: string, type: string): string {
+  const rev = typeof revision === "bigint" ? Number(revision) : revision;
+  const whole = typeof rev === "number" && Number.isInteger(rev) && rev >= 0 && rev < 1e12;
+  return [
+    sid == null ? "\u{10ffff}" : String(sid),
+    whole ? String(rev).padStart(12, "0") : "z",
+    fromId,
+    toId,
+    type,
+  ].join("\u0000");
+}
+
+/**
+ * Whether an edge read pages a namespace in id order with no endpoint or property filter, which the sort key serves.
+ *
+ * @param options (MatchEdgesOptions): the read's filters.
+ * @return (boolean): true when no endpoint is anchored and no equality filter is given.
+ */
+function walksSortKey(options: MatchEdgesOptions): boolean {
+  const { from_id, to_id, from_in, to_in, equals } = options;
+  const unanchored = from_id == null && to_id == null && from_in == null && to_in == null;
+  return unanchored && (equals == null || Object.keys(equals).length === 0);
 }
 
 function scalars(props: Props): Props {
@@ -398,6 +452,7 @@ function edgeWriteRow(
     id: edgeId(ns, fromId, type, toId, sid, props.revision),
     ns,
     etype: type,
+    [edgeSortKey(ns, fromLabel)]: edgeOrder(sid, props.revision, fromId, toId, type),
     doc: docOf(props),
   };
   if (sid != null) row.sid = sid;
@@ -532,7 +587,72 @@ interface Lease {
   holder: string;
 }
 
-export type HydraDBStoreOptions = BoltStoreOptions;
+export type HydraDBStoreOptions = BoltStoreOptions & { tenant?: string | null; sub_tenant?: string | null };
+
+const MAX_DATABASE_BYTES = 255;
+
+/**
+ * Encode one tenant id as HydraDB spells it in a scoped database name.
+ *
+ * @param value (string): the tenant or sub-tenant id.
+ * @param field (string): the option that holds it, named in the error.
+ * @return (string): the id as URL-safe base64 without padding.
+ */
+function scopeSegment(value: string, field: string): string {
+  const control = (ch: string): boolean => {
+    const code = ch.codePointAt(0) ?? 0;
+    return code < 0x20 || (code >= 0x7f && code <= 0x9f) || (code >= 0xd800 && code <= 0xdfff);
+  };
+  if (!value || [...value].some(control)) {
+    throw new ValidationError(
+      `HydraDB ${field} must be a nonempty string with no control characters or lone surrogates`,
+      {
+        code: "invalid_setting",
+        field,
+      },
+    );
+  }
+  return Buffer.from(value, "utf8").toString("base64url");
+}
+
+/**
+ * Check the tenant settings and name the database a HydraDB store connects to, without opening a driver.
+ *
+ * @param database (string | null | undefined): the base database; null for "default".
+ * @param tenant (string | null | undefined): the tenant that scopes it, or null for no scope.
+ * @param sub_tenant (string | null | undefined): the sub-tenant within the tenant, or null.
+ * @return (string | null | undefined): the scoped database name with a tenant, else the database as given.
+ */
+export function tenantDatabase(
+  database: string | null | undefined,
+  tenant: string | null | undefined,
+  sub_tenant: string | null | undefined,
+): string | null | undefined {
+  if (sub_tenant && !tenant)
+    throw new ValidationError("HydraDB sub_tenant needs a tenant", { code: "invalid_setting", field: "sub_tenant" });
+  return tenant != null ? scopedDatabase(tenant, sub_tenant, database) : database;
+}
+
+/**
+ * Build the Bolt database name of a HydraDB tenant scope, `{base}.scope1.{tenant}.{sub_tenant}`.
+ *
+ * @param tenant (string): the tenant id.
+ * @param sub_tenant (string | null): the sub-tenant id; null or empty for none.
+ * @param base (string | null): the base database; null for "default".
+ * @return (string): the scoped database name.
+ */
+export function scopedDatabase(tenant: string, sub_tenant?: string | null, base?: string | null): string {
+  const sub = sub_tenant ? scopeSegment(sub_tenant, "sub_tenant") : "_";
+  const name = `${base || "default"}.scope1.${scopeSegment(tenant, "tenant")}.${sub}`;
+  const size = utf8(name).length;
+  if (size > MAX_DATABASE_BYTES) {
+    throw new ValidationError(
+      `HydraDB scoped database name is ${size} bytes, over the ${MAX_DATABASE_BYTES}-byte limit; use a shorter tenant or sub_tenant`,
+      { code: "invalid_setting", field: "tenant" },
+    );
+  }
+  return name;
+}
 
 /**
  * Whether a match_edges list filter can match nothing, so the call skips its query.
@@ -600,13 +720,14 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   readonly typeMatch = "match (n:Entity) and filter on n.type = '{}'";
   readonly typeLabel = LABEL_KEY;
   protected driver: Driver;
-  private readonly uri: SecretStr;
+  protected uri: SecretStr;
   private readonly database: string;
   private readonly hasAuth: boolean;
   private queued: QueuedWrite[] = [];
   private readonly dirty = new Set<bigint>();
   private readonly retiring = new Set<bigint>();
   private readonly pendingNodes = new Set<string>();
+  private readonly keyed = new Map<string, boolean>();
   private failure: unknown = null;
   private draining: Promise<void> | null = null;
   private readonly leaseMs = WRITE_LEASE_MS;
@@ -619,14 +740,15 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
    * A store for HydraDB over Bolt, using integer surrogate keys and auto-commit writes.
    *
    * @param uri (string): the Bolt URI of the server.
-   * @param options (HydraDBStoreOptions): auth as [user, token] or a driver token, the database (default "default"), and driver config.
+   * @param options (HydraDBStoreOptions): auth as [user, token] or a driver token, the database (default "default"), a tenant and sub_tenant that scope it, and driver config.
    */
   constructor(uri: string, options: HydraDBStoreOptions = {}) {
     super();
-    const { auth, database, ...config } = options;
+    requireArgStr(new.target.name, "uri", uri);
+    const { auth, database, tenant, sub_tenant, ...config } = options;
+    this.database = tenantDatabase(database, tenant, sub_tenant) || "default";
     this.driver = hiddenDriver(this, uri, auth, config);
     this.uri = new SecretStr(uri);
-    this.database = database || "default";
     this.hasAuth = Boolean(auth);
   }
 
@@ -823,6 +945,17 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Wait before retrying a lease failure while the server starts, or throw the failure when it is not that.
+   *
+   * @param exc (unknown): the lease failure.
+   * @param _since (number): the monotonic time in milliseconds of this write's first lease failure.
+   * @return (Promise<void>): never resolves on this store, which throws exc.
+   */
+  protected async waitForStart(exc: unknown, _since: number): Promise<void> {
+    throw exc;
+  }
+
+  /**
    * Hold the database's write lease for one write, so writers in other processes or store objects wait their turn.
    *
    * @param fn (() => Promise<T>): the write.
@@ -831,13 +964,20 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   override async holdWriters<T>(fn: () => Promise<T>): Promise<T> {
     const token = randomBytes(16).toString("hex");
     const deadline = performance.now() + WRITE_WAIT_MS;
+    let since: number | null = null;
     this.leaseLost = false;
     for (;;) {
       const started = performance.now();
-      const lease = await this.lease();
-      if (this.leaseFree(lease, performance.now()) && (await this.setLease((lease?.fence ?? 0) + 1, token))) {
-        this.leaseUntil = started + this.leaseMs;
-        break;
+      try {
+        const lease = await this.lease();
+        if (this.leaseFree(lease, performance.now()) && (await this.setLease((lease?.fence ?? 0) + 1, token))) {
+          this.leaseUntil = started + this.leaseMs;
+          break;
+        }
+      } catch (exc) {
+        since ??= performance.now();
+        await this.waitForStart(exc, since);
+        continue;
       }
       if (performance.now() >= deadline) {
         throw new TransientError(`HydraDB database ${this.database} is locked by another writer`, {
@@ -1399,7 +1539,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Count the edges between two node labels in each namespace with one grouped count.
+   * Count the edges between two node labels in each namespace, walking the edge id index a page at a time.
    *
    * @param fromLabel (string): the source node label.
    * @param toLabel (string): the destination node label.
@@ -1411,17 +1551,21 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     toLabel: string,
     options: CountEdgesOptions = {},
   ): Promise<Map<string, number>> {
-    const where = [same("r", "fl", "from_label"), same("r", "tl", "to_label")];
-    const params: Props = { from_label: fromLabel, to_label: toLabel };
-    if (options.current_only) {
-      where.push(same("r", "is_current", "current"));
-      params.current = true;
+    const counts = new Map<string, number>();
+    let after: unknown = -1;
+    while (true) {
+      const res = await this._run(
+        `MATCH ()-[r:${EDGE}]->() WHERE r.id > $after RETURN r.id AS iid, r.ns AS ns, r.fl AS fl, r.tl AS tl, ` +
+          "r.is_current AS active ORDER BY r.id LIMIT $limit",
+        { after, limit: COUNT_PAGE },
+      );
+      for (const { ns, fl, tl, active } of res.rows) {
+        if (ns == null || fl !== fromLabel || tl !== toLabel) continue;
+        if (!options.current_only || active === true) counts.set(ns as string, (counts.get(ns as string) ?? 0) + 1);
+      }
+      if (res.rows.length < COUNT_PAGE) return counts;
+      after = res.rows.at(-1)!.iid;
     }
-    const res = await this._run(
-      `MATCH (:${fromLabel})-[r:${EDGE}]->(:${toLabel}) WHERE ${where.join(" AND ")} RETURN r.ns AS ns, count(*) AS c`,
-      params,
-    );
-    return perNamespace(res.rows);
   }
 
   /** Count nodes of one label in a namespace. */
@@ -1784,6 +1928,9 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       id_gt,
     } = options;
     if (emptyEdgeFilter(from_in, to_in)) return [];
+    if (walksSortKey(options) && (await this.allKeyed(ns, options.from_label))) {
+      return this.walkEdges(ns, options, skip, limit);
+    }
     const params: Props = { ns, skip, limit };
     const where: string[] = [];
     let { apat, bpat, unwind, split } = edgeEnds(ns, options, params, where);
@@ -1836,6 +1983,66 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       "RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, r.fa AS fa, r.tb AS tb, r.etype AS et, r.`sid` AS __ob, r.revision AS __rev " +
       "ORDER BY __ob, __rev, fa, tb, et SKIP $skip LIMIT $limit";
     return (await this.ordered(query, params, split, ["__ob", "__rev", "fa", "tb", "et"])).map(edgeRow);
+  }
+
+  /**
+   * Whether every edge from one source label in a namespace has its sort key, so a list may walk it. One read of the namespace's edges answers it for every known source label at once.
+   * @param ns (string): the namespace.
+   * @param fromLabel (string): the source node label.
+   * @return (boolean): false when an edge written before the key existed is stored there.
+   */
+  private async allKeyed(ns: string, fromLabel: string): Promise<boolean> {
+    const slot = (label: string): string => JSON.stringify([ns, label]);
+    if (!this.keyed.has(slot(fromLabel))) {
+      const labels = [...new Set([...LABELS, fromLabel])].sort(comparePy);
+      const params: Props = { ns };
+      const lacking = labels.map((label, i) => {
+        params[`l${i}`] = label;
+        return `(r.fl = $l${i} AND r.\`${edgeSortKey(ns, label)}\` IS NULL)`;
+      });
+      const res = await this._run(
+        `MATCH ()-[r:${EDGE} {ns: $ns}]->() WHERE ${lacking.join(" OR ")} RETURN DISTINCT r.fl AS fl`,
+        params,
+      );
+      const legacy = new Set(res.rows.map((row) => row.fl));
+      for (const label of labels) this.keyed.set(slot(label), !legacy.has(label));
+    }
+    return this.keyed.get(slot(fromLabel))!;
+  }
+
+  /**
+   * Page a namespace's edges from one source label in id order by walking their sort key's index.
+   *
+   * @param ns (string): the namespace.
+   * @param options (MatchEdgesOptions): the source and destination labels, type, current_only and id_gt filters.
+   * @param skip (number): rows to skip.
+   * @param limit (number): most rows to return.
+   * @return (EdgeRow[]): the edge rows.
+   */
+  private async walkEdges(ns: string, options: MatchEdgesOptions, skip: number, limit: number): Promise<EdgeRow[]> {
+    const key = edgeSortKey(ns, options.from_label);
+    const params: Props = { skip, limit };
+    let where = [`r.\`${key}\` STARTS WITH ''`];
+    if (options.id_gt != null) {
+      where = [`r.\`${key}\` > $id_gt`, "NOT r.sid <= $id_gt"];
+      params.id_gt = options.id_gt;
+    }
+    for (const [name, value] of [
+      ["tl", options.to_label],
+      ["etype", options.type],
+    ] as const) {
+      if (value == null) continue;
+      where.push(same("r", name, name));
+      params[name] = value;
+    }
+    if (options.current_only) where.push("NOT r.is_current <> true");
+    const res = await this._run(
+      `MATCH ()-[r:${EDGE}]->() WHERE ${where.join(" AND ")} ` +
+        "RETURN r.doc AS doc, r.sid AS stored_id, r.ns AS stored_ns, r.fa AS fa, r.tb AS tb, r.etype AS et " +
+        `ORDER BY r.\`${key}\` SKIP $skip LIMIT $limit`,
+      params,
+    );
+    return res.rows.map(edgeRow);
   }
 
   async childNodes(

@@ -221,3 +221,28 @@ def test_unmerge_after_retype_retires_the_moved_relation(rename):
     run(g.entities.unmerge(merge.id))
     current = {(r.from_entity, r.type, r.to_entity) for r in run(g.relations.list(limit=100)).items}
     assert current == {("person:bob", "WORKS_AT", "company:acme-corp")}
+
+
+@pytest.mark.parametrize("how", ["retype", "rename_type"])
+def test_sources_retire_reaches_the_preferences_and_decisions_a_type_change_moved(how):
+    g = fresh_graph("rn")
+    facts = {
+        "entities": [{"type": "Organization", "name": "Acme"}, {"type": "Tool", "name": "Vim"}],
+        "relations": [{"from_entity": "organization:acme", "type": "USES", "to_entity": "tool:vim"}],
+        "preferences": [{"subject_entity": "organization:acme", "key": "editor", "value_entity": "tool:vim"}],
+        "decisions": [{"title": "Pick editor", "actor_entity": "organization:acme", "outcome_entity": "tool:vim"}],
+    }
+    run(g.insert.facts(facts, source_id="s1"))
+    against = {**facts["preferences"][0], "stance": "disinterest"}
+    run(g.insert.facts({"preferences": [against]}, source_id="s2"))
+    if how == "retype":
+        run(g.entities.retype("organization:acme", "Company"))
+    else:
+        run(g.maintenance.rename_type("Organization", "Company", dry_run=False))
+    run(g.sources.retire("s2"))
+    assert [p.id for p in run(g.preferences.list(stance="preference")).items] == [
+        preference_id("company:acme", "preference", "editor", "tool:vim")
+    ]
+    run(g.sources.retire("s1"))
+    assert run(g.preferences.list(stance="preference")).items == []
+    assert run(g.decisions.list()).items[0].status == "reversed"

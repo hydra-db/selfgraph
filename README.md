@@ -228,7 +228,7 @@ await graph.retrieve("which employers")  # seeds Company entities through the sy
 
 ## Backends
 
-HydraDB requires version 0.6.0 or later. See [Run HydraDB locally](docs/quickstart.md#run-hydradb-locally).
+HydraDB requires version 0.6.0 or later. See [Run HydraDB locally](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md#run-hydradb-locally).
 
 ```python
 from selfgraph import CypherStore, FalkorDBStore, HydraDBStore, KuzuStore, Neo4jStore, SQLiteStore
@@ -272,6 +272,10 @@ selfgraph --store neo4j --uri bolt://localhost:7687 retrieve "who runs Acme" --c
 ## Documentation
 
 Start with the [documentation index](https://github.com/hydra-db/selfgraph/blob/main/docs/index.md) for concepts, the hands-on tutorial, and API reference for both SDKs.
+
+## Telemetry
+
+SelfGraph sends anonymous usage counts (operation names, timings, error codes) to HydraDB, never graph data, queries or text. Turn it off with `SELFGRAPH_TELEMETRY=false` or `DO_NOT_TRACK=1`. See [usage telemetry](https://github.com/hydra-db/selfgraph/blob/main/docs/telemetry.md) for the exact payload.
 
 ## Contributing
 

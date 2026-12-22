@@ -5,6 +5,7 @@ import {
   type Dirent,
   existsSync,
   fstatSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -12,7 +13,7 @@ import {
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SelfGraph } from "./client.js";
 import { ignoreRules, outerRules } from "./code/files.js";
 import { ignored, type Rule } from "./code/ignore.js";
@@ -44,6 +45,7 @@ import { ANY, DIRS, Glob, literal, NAME_STAR, PATH_STAR, type Token } from "./in
 import { log } from "./internal/log.js";
 import { isMissing, packageRequire } from "./internal/optional.js";
 import { comparePy, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pySplit, pyStrip } from "./internal/py.js";
+import { telemetryEnabled, telemetryUrl } from "./internal/telemetry.js";
 import { EDGE_TYPES, LABELS, PREFERENCE_EDGE_TYPES } from "./labels.js";
 import { checkLlmTasks, type LLMTasks } from "./llm/tasks.js";
 import { scanEntities, scanRelations } from "./maintenance.js";
@@ -66,17 +68,18 @@ import {
   type Relation,
   type SyncResult,
 } from "./models.js";
-import { invalidatedNote, readAt } from "./ops.js";
+import { type AsOf, invalidatedNote, readAt } from "./ops.js";
 import type { GraphStore } from "./protocols.js";
 import { redactor } from "./redact.js";
 import { requireResolver } from "./resolution.js";
 import type { GetOptions } from "./resources/common.js";
 import type { PruneOptions } from "./resources/maintenance.js";
+import { fold } from "./retrieval.js";
 import { asSchema, type ParsedSchema, requireContradictionMode, requireSchemaMode, type Schema } from "./schema.js";
 import { parseAuth } from "./stores/bolt.js";
 import { CypherStore, Neo4jStore } from "./stores/cypher.js";
 import { FalkorDBStore } from "./stores/falkordb.js";
-import { HydraDBStore } from "./stores/hydradb.js";
+import { HydraDBStore, tenantDatabase } from "./stores/hydradb.js";
 import { databasePath, KuzuStore, openHere } from "./stores/kuzu.js";
 import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
@@ -103,6 +106,8 @@ export interface GraphSettings {
   uri: string | null;
   auth: string | readonly [string, string] | null;
   database: string | null;
+  tenant?: string | null;
+  sub_tenant?: string | null;
   namespace: string;
   llm_provider: string | null;
   llm_model: string | null;
@@ -128,6 +133,8 @@ export interface GraphSettings {
   start_local: boolean | string | null;
   redact?: boolean | string | readonly string[] | null;
   sqlite_busy_timeout: number | string | null;
+  telemetry: boolean | string | null;
+  telemetry_url: string | null;
 }
 
 export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
@@ -135,6 +142,8 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   uri: null,
   auth: null,
   database: null,
+  tenant: null,
+  sub_tenant: null,
   namespace: "default",
   llm_provider: null,
   llm_model: null,
@@ -160,13 +169,21 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   start_local: null,
   redact: null,
   sqlite_busy_timeout: null,
+  telemetry: null,
+  telemetry_url: null,
 });
 
-const IGNORED_BY_STORE: Record<string, ReadonlyArray<"auth" | "database" | "sqlite_busy_timeout">> = {
-  kuzu: ["auth", "database", "sqlite_busy_timeout"],
-  ladybug: ["auth", "database", "sqlite_busy_timeout"],
-  sqlite: ["auth", "database"],
-  postgres: ["auth", "sqlite_busy_timeout"],
+type IgnorableSetting = "auth" | "database" | "sqlite_busy_timeout" | "tenant" | "sub_tenant";
+const TENANT_SETTINGS = ["tenant", "sub_tenant"] as const;
+const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
+  neo4j: TENANT_SETTINGS,
+  cypher: TENANT_SETTINGS,
+  memgraph: TENANT_SETTINGS,
+  falkordb: TENANT_SETTINGS,
+  kuzu: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
+  ladybug: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
+  sqlite: ["auth", "database", ...TENANT_SETTINGS],
+  postgres: ["auth", "sqlite_busy_timeout", ...TENANT_SETTINGS],
 };
 const FALKOR_SCHEMES = ["redis", "rediss", "falkor", "falkors"];
 const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL";
@@ -805,6 +822,55 @@ export function cypherEtypes(query: string): string[] {
 const squash = (text: string): string => casefold(pySplit(text).join(" "));
 
 /**
+ * Read only the entity names a name literal could squash-match, through the match-key index.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): namespace.
+ * @param literals (string[]): the name literals a query compares against.
+ * @return (Promise<Set<string>>): the candidate entity names.
+ */
+async function candidateNames(store: GraphStore, ns: string, literals: readonly string[]): Promise<Set<string>> {
+  if (!store.entitiesMatching) return new Set((await scanEntities(store, ns)).map((e) => e.name));
+  const keys = [...new Set(literals.map((literal) => `form:${fold(pySplit(literal).join(" "))}`))].sort(comparePy);
+  const rows = await store.entitiesMatching(ns, keys);
+  return new Set(rows.flatMap((row) => (typeof row.name === "string" ? [row.name] : [])));
+}
+
+/**
+ * Read the stored entity types, current relation types, and candidate entity names for cypher notes.
+ *
+ * @param graph (SelfGraph): the open graph.
+ * @param catalog (function | undefined): the store's catalog read, when it has one.
+ * @param ns (string): namespace.
+ * @param at (AsOf | null): the time the read goes by; a catalog read serves only a default read.
+ * @param literals (string[]): the name literals a query compares against.
+ * @return (Promise<{ entityTypes: string[]; storedTypes: string[]; names: Set<string> }>): the type sets and candidate names.
+ */
+async function noteCatalog(
+  graph: SelfGraph,
+  catalog: ((ns: string) => Promise<[string[], string[]]>) | undefined,
+  ns: string,
+  at: AsOf | null,
+  literals: readonly string[],
+): Promise<{ entityTypes: string[]; storedTypes: string[]; names: Set<string> }> {
+  if (catalog && at === null) {
+    const [types, relations] = await catalog.call(graph.store, ns);
+    return {
+      entityTypes: [...types].sort(comparePy),
+      storedTypes: [...relations].sort(comparePy),
+      names: await candidateNames(graph.store, ns, literals),
+    };
+  }
+  const entities = await scanEntities(graph.store, ns);
+  const relations = await scanRelations(graph.store, ns, at);
+  return {
+    entityTypes: [...new Set(entities.map((e) => e.type))].sort(comparePy),
+    storedTypes: [...new Set(relations.map((r) => r.type))].sort(comparePy),
+    names: new Set(entities.map((e) => e.name)),
+  };
+}
+
+/**
  * Explain likely mistakes in a Cypher query that found nothing; see checkedCypher.
  *
  * @param graph (SelfGraph): the open graph.
@@ -818,18 +884,17 @@ async function cypherNotes(graph: SelfGraph, query: string): Promise<string[]> {
     relationEdge?: string;
     typeMatch?: string;
     typeLabel?: RegExp;
+    catalog?: (ns: string) => Promise<[string[], string[]]>;
   };
   const edge = store.relationEdge;
   const etypes = edge ? cypherEtypes(query) : [];
   if (!(labels.length || types.length || literals.length || etypes.length)) return [];
   const ns = graph.namespace;
-  const entities = await scanEntities(graph.store, ns);
-  const relations = await scanRelations(graph.store, ns, await readAt(graph.store, ns));
-  const storedTypes = [...new Set(relations.map((r) => r.type))].sort(comparePy);
+  const at = await readAt(graph.store, ns);
+  const { entityTypes, storedTypes, names } = await noteCatalog(graph, store.catalog, ns, at, literals);
   const advice = `match [r:${edge}] and filter on r.etype`;
   const physical = new Set([...LABELS, ...EDGE_TYPES, ...PREFERENCE_EDGE_TYPES, ...(store.queryLabels ?? [])]);
   const typeMatch = store.typeMatch ?? "";
-  const entityTypes = [...new Set(entities.map((e) => e.type))].sort(comparePy);
   const unlabeled = new Set(entityTypes.filter((t) => typeMatch && !physical.has(t) && !store.typeLabel?.test(t)));
   const notes: string[] = [];
   const kinds: Array<[string, string[], string[]]> = [
@@ -860,7 +925,6 @@ async function cypherNotes(graph: SelfGraph, query: string): Promise<string[]> {
     if (!physical.has(name) && !storedTypes.includes(name) && !types.includes(name))
       notes.push(`relationship type ${pyRepr(name)} is not stored in namespace ${pyRepr(ns)}; stored: ${listedTypes}`);
   }
-  const names = new Set(entities.map((e) => e.name));
   const squashed = new Map<string, string>();
   for (const name of [...names].sort(comparePy)) if (!squashed.has(squash(name))) squashed.set(squash(name), name);
   for (const literal of literals) {
@@ -875,7 +939,7 @@ async function cypherNotes(graph: SelfGraph, query: string): Promise<string[]> {
 /**
  * Run a Cypher query and, when it returns no rows or fails, explain likely mistakes.
  *
- * A note names each label or relationship type the namespace never stored (internal ones and the store's own physical names count as stored) and each name literal no entity has exactly while one differs only by letter case or spacing. On a store that keeps every relation under one edge type, such as HydraDB, a note also says to match that type and filter on r.etype, and on a store that keeps an entity type out of labels, such as Kuzu, a note says how to match that type. A note also names each r.etype value in a filter that the namespace never stored. Notes go in the result's warnings, or are appended to the StoreError of a failed query. The checks read every entity and relation, so they run only then.
+ * A note names each label or relationship type the namespace never stored (internal ones and the store's own physical names count as stored) and each name literal no entity has exactly while one differs only by letter case or spacing. On a store that keeps every relation under one edge type, such as HydraDB, a note also says to match that type and filter on r.etype, and on a store that keeps an entity type out of labels, such as Kuzu, a note says how to match that type. A note also names each r.etype value in a filter that the namespace never stored. Notes go in the result's warnings, or are appended to the StoreError of a failed query. On a store with a catalog read the type sets come from it, and name literals are looked up through the match-key index, so the checks stay cheap on a large graph.
  *
  * @param graph (SelfGraph): the open graph.
  * @param query (string): the Cypher query.
@@ -1013,7 +1077,10 @@ const SERVER_STORES: Record<string, { address: string; build: (uri: string, sett
     neo4j: { address: "a Bolt URI", build: (uri, s) => new Neo4jStore(uri, cypherOptions(s)) },
     cypher: { address: "a Bolt URI", build: (uri, s) => new CypherStore(uri, cypherOptions(s)) },
     memgraph: { address: "a Bolt URI", build: (uri, s) => new CypherStore(uri, cypherOptions(s)) },
-    hydradb: { address: "a Bolt URI", build: (uri, s) => new HydraDBStore(uri, boltOptions(s)) },
+    hydradb: {
+      address: "a Bolt URI",
+      build: (uri, s) => new HydraDBStore(uri, { ...boltOptions(s), tenant: s.tenant, sub_tenant: s.sub_tenant }),
+    },
     falkordb: { address: FALKOR_ADDRESS, build: falkorStore },
     postgres: {
       address: "a postgresql:// URI",
@@ -1086,7 +1153,7 @@ export function resolvedKind(settings: GraphSettings): string {
  * @param settings (GraphSettings): the resolved store configuration.
  * @return (string[]): the ignored setting names, such as "database" for kuzu.
  */
-export function ignoredSettings(settings: GraphSettings): Array<"auth" | "database" | "sqlite_busy_timeout"> {
+export function ignoredSettings(settings: GraphSettings): IgnorableSetting[] {
   return (IGNORED_BY_STORE[resolvedKind(settings)] ?? []).filter((key) => settings[key]);
 }
 
@@ -1175,6 +1242,33 @@ function requireStoreFile(path: string, readOnly: boolean): void {
 }
 
 /**
+ * Create the missing folders from ~/.selfgraph down to a default store 0700, and a new default SQLite file 0600.
+ *
+ * @param path (string): the default store path, under ~/.selfgraph.
+ * @param kind (string): hydradb when the path is the store's folder, else the embedded store kind it names a file for.
+ * @return (void): nothing; leaves an existing folder or file as it is, and paths outside ~/.selfgraph alone.
+ */
+export function privateDefault(path: string, kind: string): void {
+  const top = join(homedir(), ".selfgraph");
+  const rel = relative(top, kind === "hydradb" ? path : dirname(path));
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return;
+  const parts = rel ? rel.split(sep) : [];
+  try {
+    for (let depth = 0; depth <= parts.length; depth++) {
+      const step = join(top, ...parts.slice(0, depth));
+      try {
+        mkdirSync(step, 0o700);
+      } catch (exc) {
+        if ((exc as NodeJS.ErrnoException).code !== "EEXIST") throw exc;
+      }
+    }
+    if (kind === "sqlite") closeSync(openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600));
+  } catch {
+    return;
+  }
+}
+
+/**
  * Construct the store the settings name without connecting; unnamed, HydraDB: the server at the URI, else this project's local node.
  *
  * @param settings (GraphSettings): the resolved store configuration.
@@ -1194,6 +1288,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
       );
     }
     requireStoreFile(path, readOnly);
+    if (!settings.uri && !readOnly) privateDefault(path, kind);
     return readOnly && path !== ":memory:" && !openHere(path)
       ? new Embedded(path, { read_only: true })
       : new Embedded(path);
@@ -1201,6 +1296,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
   if (kind === "sqlite") {
     const path = settings.uri || defaultStorePath(kind);
     requireStoreFile(path, readOnly);
+    if (!settings.uri && !readOnly) privateDefault(path, kind);
     return new SQLiteStore(path, { read_only: readOnly, busyTimeout: sqliteBusyTimeout(settings.sqlite_busy_timeout) });
   }
   if (kind === "hydradb" && !settings.uri) return localStore(settings, readOnly);
@@ -1267,7 +1363,14 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
   }
   const folder = defaultStorePath("hydradb");
   requireStoreFile(folder, readOnly);
-  const local = new LocalHydraDBStore(folder, settings.database, startLocalSetting(settings.start_local));
+  if (!readOnly) privateDefault(folder, "hydradb");
+  const local = new LocalHydraDBStore(
+    folder,
+    settings.database,
+    startLocalSetting(settings.start_local),
+    settings.tenant,
+    settings.sub_tenant,
+  );
   if (!settings.store && !readOnly) {
     const opened = local.initialize.bind(local);
     /** Open the node, then mark the project migrated so the default stays on it. @return (Promise<void>): nothing. */
@@ -1370,13 +1473,22 @@ export function switchSetting(value: boolean | string | null, field = "read_only
 }
 
 /**
- * Parse start_local, which is on unless set off.
+ * Parse start_local, which is on unless set off, or "volume" to keep a new local store in a Docker volume.
  *
  * @param value (boolean | string | null): the setting, or null for the default.
- * @return (boolean): whether SelfGraph may start this project's local node.
+ * @return (boolean | "volume"): whether SelfGraph may start this project's local node, or "volume".
  */
-export function startLocalSetting(value: boolean | string | null): boolean {
-  return value == null ? true : switchSetting(value, "start_local");
+export function startLocalSetting(value: boolean | string | null): boolean | "volume" {
+  if (value == null) return true;
+  if (typeof value === "string" && pyStrip(value).toLowerCase() === "volume") return "volume";
+  try {
+    return switchSetting(value, "start_local");
+  } catch {
+    throw new ValidationError(
+      `start_local must be true, false, or volume (1, true, yes, on, 0, false, no, off, volume), got ${pyRepr(value)}`,
+      { code: "invalid_setting", field: "start_local" },
+    );
+  }
 }
 
 /**
@@ -1535,6 +1647,15 @@ const unknownStore = (settings: GraphSettings) =>
  * @param settings (GraphSettings): the resolved settings.
  * @return (GraphSettings): the settings with the schema, instructions, and prompts parsed.
  */
+export type Reporting = { telemetry?: boolean | null; telemetry_url?: string | null };
+
+/** The telemetry options of a graph built from these settings. @return (Reporting): telemetry and telemetry_url. */
+export function reporting(settings: GraphSettings): Reporting {
+  const telemetry =
+    settings.telemetry == null || settings.telemetry === "" ? null : switchSetting(settings.telemetry, "telemetry");
+  return { telemetry, telemetry_url: settings.telemetry_url };
+}
+
 export function checkSettings(settings: GraphSettings): GraphSettings {
   requireNamespace(settings.namespace ?? DEFAULT_SETTINGS.namespace);
   if (settings.uri != null && !pyStrip(settings.uri)) {
@@ -1547,6 +1668,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   if (!STORES.includes(kind)) throw unknownStore(settings);
   if (!FILE_STORES.includes(kind) && (settings.uri || kind !== "hydradb")) requireStoreUri(kind, settings.uri);
   if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
+  if (kind === "hydradb") tenantDatabase(settings.database, settings.tenant, settings.sub_tenant);
   requireSchemaMode(settings.schema_mode || "warn");
   requireLevel("level", settings.level || "balanced");
   requireLevel("max_tier", settings.max_tier || "max");
@@ -1562,6 +1684,8 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   const start_local = startLocalSetting(settings.start_local);
   const tools = toolsSetting(settings.tools);
   const redact = redactSetting(settings.redact ?? null);
+  const telemetry = reporting(settings).telemetry ?? null;
+  telemetryUrl(telemetryEnabled(telemetry), settings.telemetry_url);
   const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
   const llm = buildLlm(settings);
   if (llm === null && !Object.keys(tasks).length) {
@@ -1596,5 +1720,6 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
     tools,
     llm_tasks: tasks,
     redact,
+    telemetry,
   };
 }

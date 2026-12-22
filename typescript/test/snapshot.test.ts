@@ -18,8 +18,15 @@ import {
   LABELS,
 } from "../src/labels.js";
 import { toJsonable } from "../src/output.js";
+import type { GraphPrimitives } from "../src/protocols.js";
 import { defaultStorePath } from "../src/runtime.js";
-import type { SnapshotEdge, SnapshotEnd, SnapshotNode, SnapshotRow } from "../src/snapshot.js";
+import {
+  type SnapshotEdge,
+  type SnapshotEnd,
+  type SnapshotNode,
+  type SnapshotRow,
+  snapshotRows,
+} from "../src/snapshot.js";
 import {
   buildCli,
   cliError,
@@ -116,9 +123,10 @@ async function view(g: SelfGraph, held: Date): Promise<Record<string, unknown>> 
  */
 async function stored(g: SelfGraph): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
-  for (const label of LABELS) counts[label] = (await g.store.countNodesByNs(label)).get(g.namespace) ?? 0;
-  for (const a of LABELS)
-    for (const b of LABELS) counts[`${a}->${b}`] = (await g.store.countEdgesByNs(a, b)).get(g.namespace) ?? 0;
+  for (const label of LABELS) counts[label] = await g.store.countNodesInNs(g.namespace, label);
+  for (const [a, b, , n] of await g.store.countEdgeVersionsInNs(g.namespace)) {
+    counts[`${a}->${b}`] = (counts[`${a}->${b}`] ?? 0) + n;
+  }
   return Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0));
 }
 
@@ -200,7 +208,7 @@ function suite(spec: StoreSpec) {
     expect(await g.exportSnapshot()).toEqual(rows);
     expect((await g.dropNamespace()).nodes).toBe(nodes);
     await g.insert.facts({ entities: [ANN, ACME] });
-    const { WriteGeneration: tokens, ...after } = await stored(g);
+    const { WriteGeneration: tokens, EntityKey: _, ...after } = await stored(g);
     expect(tokens).toBeGreaterThanOrEqual(1);
     expect(after).toEqual({ [L_ENTITY]: 2, [L_SCHEMA]: 1 });
   });
@@ -216,7 +224,7 @@ function suite(spec: StoreSpec) {
     const counts = {
       namespace: g.namespace,
       nodes: Object.entries(held)
-        .filter(([key]) => !key.includes("->") && !["WriteGeneration", "EdgeKey"].includes(key))
+        .filter(([key]) => !key.includes("->") && !["WriteGeneration", "EdgeKey", "EntityKey"].includes(key))
         .reduce((n, [, c]) => n + c, 0),
       entities: held[L_ENTITY],
       relations: 1,
@@ -359,6 +367,35 @@ function suite(spec: StoreSpec) {
 }
 
 await forEachStore("snapshot", suite);
+
+it("keeps real target labels when ids repeat across labels", async () => {
+  const nodes: Record<string, { id: string; ns: string }[]> = {
+    Profile: [
+      { id: "p", ns: "sq" },
+      { id: "x", ns: "sq" },
+    ],
+    Source: [{ id: "x", ns: "sq" }],
+  };
+  const knows = { type: "KNOWS", from_id: "p", to_id: "x", props: { id: "e1" } };
+  const cites = { type: "CITES", from_id: "p", to_id: "x", props: { id: "e2" } };
+  const reader = {
+    matchNodes: async (_ns: string, label: string, options: { id_gt?: string | null; limit?: number } = {}) =>
+      (nodes[label] ?? []).filter((n) => !options.id_gt || n.id > options.id_gt).slice(0, options.limit),
+    matchEdges: async (
+      _ns: string,
+      options: { from_label?: string; to_label?: string | null; skip?: number; limit?: number } = {},
+    ) => {
+      if (options.from_label !== "Profile") return [];
+      const found = options.to_label === "Profile" ? [knows] : options.to_label === "Source" ? [cites] : [knows];
+      return found.slice(options.skip ?? 0, (options.skip ?? 0) + (options.limit ?? found.length));
+    },
+  } as unknown as GraphPrimitives;
+  const rows = await snapshotRows(reader, "sq");
+  expect(rows.flatMap((row) => (row.kind === "edge" ? [[row.type, row.to_label]] : []))).toEqual([
+    ["KNOWS", "Profile"],
+    ["CITES", "Source"],
+  ]);
+});
 
 const dir = tempDir("sg-snapshot-cli-");
 const cli = (ns: string, args: string[]) =>

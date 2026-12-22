@@ -10,6 +10,7 @@ import type {
   SyncResult,
 } from "../models.js";
 import { isMissing, runtimeImport } from "./optional.js";
+import { countLlm } from "./telemetry.js";
 
 type Api = typeof import("@opentelemetry/api");
 
@@ -51,6 +52,10 @@ export async function traced<T>(
   run: () => Promise<T>,
   describe?: (result: T) => Attributes,
 ): Promise<T> {
+  if (name === "selfgraph.llm") {
+    const call = run;
+    run = () => countLlm(attributes["selfgraph.llm.task"], call);
+  }
   const otel = await api();
   if (otel === null) return run();
   return otel.trace.getTracer("selfgraph").startActiveSpan(name, { attributes }, async (span) => {

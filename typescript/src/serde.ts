@@ -1,5 +1,5 @@
-import { storedDataError } from "./errors.js";
-import { dumps, loads } from "./internal/json.js";
+import { StoreError, storedDataError } from "./errors.js";
+import { dumps, loadsStored } from "./internal/json.js";
 import { fromIso, toIso } from "./internal/time.js";
 import {
   type Correction,
@@ -14,6 +14,7 @@ import {
   type SourceVersion,
   type Stance,
   Status,
+  type StatusChange,
   type Tombstone,
 } from "./models.js";
 import type { Props } from "./protocols.js";
@@ -43,7 +44,8 @@ export function encodeEvidenceProps(args: { ns: string; id: string; target_id: s
 export function decodeEvidence(props: Props): Evidence {
   try {
     return EvidenceSchema.parse(evidenceOf(props as unknown as Evidence));
-  } catch {
+  } catch (exc) {
+    if (exc instanceof StoreError) throw exc;
     throw storedDataError(props);
   }
 }
@@ -167,8 +169,8 @@ export function decodeEntity(props: Props): Entity {
       type: str(props.type),
       name: str(props.name),
       aliases: [...((props.aliases as string[] | null | undefined) ?? [])],
-      external_ids: loads(props.external_ids_json, {}),
-      properties: loads(props.properties_json, {}),
+      external_ids: loadsStored(props, "external_ids_json", {}, "object"),
+      properties: loadsStored(props, "properties_json", {}, "object"),
       source_count: count(props.source_count),
       created_at: date(props.created_at),
       updated_at: date(props.updated_at),
@@ -176,7 +178,8 @@ export function decodeEntity(props: Props): Entity {
       relevance_at: fromIso(props.relevance_at),
       placeholder: pyBool(props.placeholder),
     };
-  } catch {
+  } catch (exc) {
+    if (exc instanceof StoreError) throw exc;
     throw storedDataError(props);
   }
 }
@@ -216,7 +219,7 @@ export function encodeRelationProps(args: {
  * @return (Correction[]): each earlier event time and when it was corrected, oldest first.
  */
 function correctionsOf(props: Props): Correction[] {
-  const stored = loads<Array<{ event_time: string | null; at: string }>>(props.corrections_json, []);
+  const stored = loadsStored<Array<{ event_time: string | null; at: string }>>(props, "corrections_json", [], "array");
   return stored.map((c) => ({ event_time: fromIso(c.event_time), at: date(c.at) }));
 }
 
@@ -230,7 +233,7 @@ export function decodeRelation(props: Props, edge: { from_entity: string; to_ent
       from_entity: edge.from_entity,
       type: edge.type,
       to_entity: edge.to_entity,
-      properties: loads(props.properties_json, {}),
+      properties: loadsStored(props, "properties_json", {}, "object"),
       event_time: fromIso(props.event_time),
       created_at: date(props.created_at),
       is_current: reqBool(props.is_current),
@@ -242,12 +245,16 @@ export function decodeRelation(props: Props, edge: { from_entity: string; to_ent
       relevance_at: fromIso(props.relevance_at),
       certified_at: fromIso(props.certified_at),
       certified_by: optStr(props.certified_by),
-      certifications: loads<Array<{ by: string; at: string; until: string | null }>>(props.certifications_json, []).map(
-        (c) => ({ by: str(c.by), at: date(c.at), until: fromIso(c.until) }),
-      ),
+      certifications: loadsStored<Array<{ by: string; at: string; until: string | null }>>(
+        props,
+        "certifications_json",
+        [],
+        "array",
+      ).map((c) => ({ by: str(c.by), at: date(c.at), until: fromIso(c.until) })),
       corrections: correctionsOf(props),
     };
-  } catch {
+  } catch (exc) {
+    if (exc instanceof StoreError) throw exc;
     throw storedDataError(props);
   }
 }
@@ -302,7 +309,7 @@ export function decodePreference(
       value_entity: edge.value_entity,
       about_entity: optStr(props.about_entity),
       strength: optNum(props.strength),
-      properties: loads(props.properties_json, {}),
+      properties: loadsStored(props, "properties_json", {}, "object"),
       event_time: fromIso(props.event_time),
       created_at: date(props.created_at),
       is_current: reqBool(props.is_current),
@@ -311,7 +318,8 @@ export function decodePreference(
       invalidated_known_at: fromIso(props.invalidated_known_at),
       corrections: correctionsOf(props),
     };
-  } catch {
+  } catch (exc) {
+    if (exc instanceof StoreError) throw exc;
     throw storedDataError(props);
   }
 }
@@ -329,6 +337,7 @@ export function encodeTraceProps(args: {
   event_time: Date | null;
   created_at: Date;
   updated_at: Date;
+  status_history: StatusChange[];
 }): Props {
   return {
     id: args.id,
@@ -343,6 +352,7 @@ export function encodeTraceProps(args: {
     event_time: toIso(args.event_time),
     created_at: toIso(args.created_at),
     updated_at: toIso(args.updated_at),
+    status_history_json: dumps(args.status_history.map((c) => ({ status: c.status, at: toIso(c.at) }))),
   };
 }
 
@@ -358,13 +368,17 @@ export function decodeTrace(props: Props, steps: DecisionStep[]): DecisionTrace 
       rationale: optStr(props.rationale),
       status: Status.parse(props.status),
       outcome_entity: optStr(props.outcome_entity),
-      alternative_entities: loads(props.alternative_entities_json, []),
+      alternative_entities: loadsStored(props, "alternative_entities_json", [], "array"),
       steps,
       event_time: fromIso(props.event_time),
       created_at: date(props.created_at),
       updated_at: date(props.updated_at),
+      status_history: loadsStored<Array<{ status: string; at: string }>>(props, "status_history_json", [], "array").map(
+        (c) => ({ status: Status.parse(c.status), at: date(c.at) }),
+      ),
     };
-  } catch {
+  } catch (exc) {
+    if (exc instanceof StoreError) throw exc;
     throw storedDataError(props);
   }
 }
@@ -386,7 +400,8 @@ export function decodeTombstone(props: Props): Tombstone {
       from_entity: optStr(props.from_entity),
       to_entity: optStr(props.to_entity),
     };
-  } catch {
+  } catch (exc) {
+    if (exc instanceof StoreError) throw exc;
     throw storedDataError(props);
   }
 }
@@ -403,11 +418,12 @@ export function decodeSourceVersion(props: Props): SourceVersion {
       id: str(props.id),
       source_id: str(props.source_id),
       media_type: str(props.media_type),
-      metadata: loads(props.metadata_json, {}),
+      metadata: loadsStored(props, "metadata_json", {}, "object"),
       event_time: fromIso(props.event_time),
       created_at: date(props.created_at),
     };
-  } catch {
+  } catch (exc) {
+    if (exc instanceof StoreError) throw exc;
     throw storedDataError(props);
   }
 }

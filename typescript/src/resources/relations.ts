@@ -4,6 +4,7 @@ import { NotFoundError } from "../errors.js";
 import { canonicalId, normalizeRelType } from "../ids.js";
 import { warnSchema } from "../internal/execution.js";
 import { pyStrip } from "../internal/py.js";
+import { countMethods } from "../internal/telemetry.js";
 import { now, toIso } from "../internal/time.js";
 import type {
   CorrectedRelation,
@@ -93,6 +94,14 @@ const UPDATE_KEYS = keysOf<RelationUpdateOptions>({
   evidence: true,
 });
 const CERTIFY_KEYS = keysOf<{ by: string }>({ by: true });
+
+export interface EndOptions {
+  /** When the relation stopped being true; defaults to now. */
+  at?: DateTimeInput | null;
+  /** Evidence for the end, such as the quote saying it ended, recorded with the relation's evidence. */
+  evidence?: readonly EvidenceInput[] | null;
+}
+const END_KEYS = keysOf<EndOptions>({ at: true, evidence: true });
 
 export class Relations extends Resource {
   /**
@@ -338,6 +347,23 @@ export class Relations extends Resource {
   }
 
   /**
+   * End a relation at a time with nothing replacing it, retiring its current version and keeping its history.
+   *
+   * Reads as_of or over a range after the end no longer return it, and it no longer holds a max_count slot. An insert that states it again with a later event time makes it current again.
+   *
+   * @param id (string): the relation id.
+   * @param options (EndOptions): at, when the relation stopped being true, or null for now, and evidence for the end, recorded as update records it.
+   * @return (Relation): the ended version, with invalidated_at set to the end and no invalidated_by.
+   */
+  async end(id: string, options: EndOptions = {}): Promise<Relation> {
+    checkOptions("relations.end", options, END_KEYS);
+    ops.validateOwnId("relation", id);
+    const evidence = options.evidence == null ? null : maskedEvidence(parseEvidence(options.evidence), this.redact);
+    await this.graph.ensureReady();
+    return this.graph.write((tx, ns) => ops.endRelation(tx, ns, id, options.at ?? null, evidence));
+  }
+
+  /**
    * Mark the current version of a relation as verified, in place, without a new version.
    *
    * A certified relation stays current when a supersede contradiction or insert.text with replace_source would retire it, and retrieval puts it first among equally close facts, marked "[certified]". A later version of the relation starts uncertified.
@@ -421,3 +447,5 @@ function updateArgs(options: RelationUpdateOptions, redact: Redactor | null): op
 function maskedEvidence(evidence: Evidence[], redact: Redactor | null): Evidence[] {
   return redact === null ? evidence : redact.maskEvidence(evidence)[0];
 }
+
+countMethods(Relations, "relations");

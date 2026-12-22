@@ -413,8 +413,7 @@ def test_document_edge_pages_order_by_id_and_revision(backend, monkeypatch):
         if backend == "kuzu":
             assert "ORDER BY r.sid, r.revision, a.id, b.id, r.etype SKIP 500 LIMIT 500" in queries[-1]
         else:
-            assert "r.revision AS __rev" in queries[-1]
-            assert "ORDER BY __ob, __rev, fa, tb, et SKIP $skip LIMIT $limit" in queries[-1]
+            assert "ORDER BY r.`k_RELATES_Entity_" in queries[-1] and "SKIP $skip LIMIT $limit" in queries[-1]
         run(store.match_edges("test", from_label="Entity", order_by="revision"))
         assert "__rev" not in queries[-1]
         assert "ORDER BY r.revision, a.id" in queries[-1] if backend == "kuzu" else "ORDER BY __ob, fa" in queries[-1]

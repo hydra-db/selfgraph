@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 
 import {
   ConflictError,
+  type EvidenceInput,
   type Extractor,
   type GraphPrimitives,
   ids,
@@ -188,6 +189,75 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("Ada", { k: 1, as_of: at(2025) })).subgraph.decisions.map((d) => d.id)).toEqual([
       decision.id,
     ]);
+  });
+
+  it("makes entities named by a backdated decision visible at its event time", async () => {
+    const g = open();
+    const learned = await instant();
+    const eventTime = at(2026);
+    await g.insert.facts({
+      entities: ["Ana", "Postgres", "MySQL"].map((name, i) => ({
+        type: i === 0 ? "Person" : "Tool",
+        name,
+      })),
+      decisions: [
+        {
+          title: "Use Postgres for billing",
+          actor_entity: "person:ana",
+          outcome_entity: "tool:postgres",
+          alternative_entities: ["tool:mysql"],
+          event_time: eventTime,
+        },
+      ],
+    });
+
+    const historical = await g.retrieve("Ana Postgres", { as_of: new Date(Date.UTC(2026, 10, 15)) });
+    expect(historical.subgraph.entities.map((e) => e.id).sort()).toEqual(["person:ana", "tool:mysql", "tool:postgres"]);
+    expect(await g.entities.get("tool:mysql", { as_of: new Date(Date.UTC(2026, 10, 15)) })).not.toBeNull();
+    expect(
+      await g.entities.get("tool:mysql", { as_of: new Date(Date.UTC(2026, 10, 15)), known_at: learned }),
+    ).toBeNull();
+    expect(historical.subgraph.decisions.map((d) => d.title)).toEqual(["Use Postgres for billing"]);
+    expect(historical.context).toContain("GRAPH [unsourced] | Decision: Use Postgres for billing");
+    expect(
+      (await g.retrieve("Ana Postgres", { as_of: new Date(Date.UTC(2026, 10, 15)), known_at: learned })).subgraph
+        .decisions,
+    ).toEqual([]);
+  });
+
+  it("does not make future step endpoints visible through a backdated decision", async () => {
+    const g = open();
+    await g.insert.facts({ entities: ["Ada", "Cy", "Dee"].map((name) => ({ type: "Person", name })) });
+    const future = await g.relations.create("person:cy", "KNOWS", "person:dee", { event_time: at(2030) });
+    await g.decisions.create("Choose supplier", {
+      actor_entity: "person:ada",
+      steps: [future.id],
+      event_time: at(2020),
+    });
+
+    const result = await g.retrieve("Ada", { as_of: at(2025) });
+    expect(result.subgraph.entities.map((entity) => entity.id)).toEqual(["person:ada"]);
+    expect(await g.entities.get("person:cy", { as_of: at(2025) })).toBeNull();
+    expect(await g.entities.get("person:dee", { as_of: at(2025) })).toBeNull();
+    expect(result.subgraph.decisions).toEqual([]);
+  });
+
+  it("does not expose an entity added to a backdated decision after known_at", async () => {
+    const g = open();
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ada" }] });
+    const decision = await g.decisions.create("Choose supplier", {
+      actor_entity: "person:ada",
+      event_time: at(2020),
+    });
+    const learned = await instant();
+    await g.insert.facts({ entities: [{ type: "Company", name: "Acme" }] });
+    await g.decisions.update(decision.id, { outcome_entity: "company:acme" });
+
+    const historical = await g.retrieve("Ada Acme", { as_of: at(2025), known_at: learned });
+    expect(historical.subgraph.entities.map((entity) => entity.id)).not.toContain("company:acme");
+    expect(historical.subgraph.decisions).toEqual([]);
+    expect(await g.entities.get("company:acme", { as_of: at(2025), known_at: learned })).toBeNull();
+    expect(await g.entities.get("company:acme", { as_of: at(2025), known_at: await instant() })).not.toBeNull();
   });
 
   for (const side of ["from", "to"] as const) {
@@ -669,7 +739,7 @@ function suite(spec: StoreSpec): void {
     const past = await h.retrieve("Jane", { as_of: "2021-01-01T00:00:00Z" });
     expect(past.context.split("\n")).toContain("GRAPH [unsourced] | Jane Q Doe prefers Python (tool)");
     expect(past.context).not.toContain("tool:python");
-    expect(past.subgraph.decisions).toEqual([]);
+    expect(past.subgraph.decisions.map((d) => d.title)).toEqual(["Pick Rust"]);
     expect((await h.retrieve("Jane")).subgraph.decisions.map((d) => d.title)).toEqual(["Pick Rust"]);
 
     const k = open();
@@ -800,6 +870,28 @@ function suite(spec: StoreSpec): void {
     expect(await quoted({ as_of: at(2003) })).toEqual([versions[1]]);
     expect(await quoted({ as_of: at(2004) })).toEqual([versions[2]]);
     expect(await quoted()).toEqual([versions[2]]);
+  });
+
+  it("a backfilled source version keeps its relations in event-time order", async () => {
+    const g = open();
+    const insert = (company: string, year: number) =>
+      g.insert.text(`Ann works at ${company}.`, {
+        source_id: "hr",
+        event_time: at(year),
+        replace_source: true,
+        facts: { entities: PEOPLE, relations: [annAt(company.toLowerCase())] },
+      });
+    await insert("Initech", 1990);
+    await insert("Globex", 2004);
+    expect((await insert("Acme", 2000)).warnings).toEqual([]);
+    const employers = async (as_of?: Date) =>
+      (await g.neighbors("person:ann", as_of ? { as_of } : {})).relations.map((r) => r.to_entity);
+    expect([
+      await employers(at(1995)),
+      await employers(at(2001)),
+      await employers(at(2005)),
+      await employers(),
+    ]).toEqual([["company:initech"], ["company:acme"], ["company:globex"], ["company:globex"]]);
   });
 
   it("restoring an older source version keeps the newer version visible", async () => {
@@ -1370,6 +1462,48 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("deleting the newest equal-time relation restores the later write", async () => {
+    const orders = [
+      ["acme", "globex", "initech"],
+      ["acme", "initech", "globex"],
+      ["globex", "acme", "initech"],
+      ["globex", "initech", "acme"],
+      ["initech", "acme", "globex"],
+      ["initech", "globex", "acme"],
+    ];
+    for (const companies of orders) {
+      const g = await graph("supersede");
+      const rids = companies.map((company) => ids.relationId("person:ann", "WORKS_AT", `company:${company}`));
+      for (const company of companies) await insert(g, [annAt(company, 2023)]);
+      expect((await g.relations.delete(rids[2]!)).restored_relations).toBe(1);
+      expect(await current(g)).toEqual([rids[1]]);
+      const [first] = await g.relations.versions(rids[0]!);
+      expect([first!.is_current, first!.invalidated_by, first!.invalidated_at]).toEqual([false, rids[1], at(2023)]);
+      const restored = (await g.relations.versions(rids[1]!))[0]!;
+      expect([restored.revision, restored.is_current, restored.event_time]).toEqual([2, true, at(2023)]);
+      expect((await g.relations.delete(rids[1]!)).restored_relations).toBe(1);
+      expect(await current(g)).toEqual([rids[0]]);
+    }
+  });
+
+  it("deleting an intermediate equal-time relation preserves the original write order", async () => {
+    const permutations = (items: string[]): string[][] =>
+      items.length <= 1
+        ? [items]
+        : items.flatMap((item, i) =>
+            permutations([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]),
+          );
+    for (const companies of permutations(["acme", "globex", "initech", "hooli"])) {
+      const g = await graph("supersede");
+      await g.insert.facts({ entities: [{ type: "Company", name: "Hooli" }] });
+      const rids = companies.map((company) => ids.relationId("person:ann", "WORKS_AT", `company:${company}`));
+      for (const company of companies) await insert(g, [annAt(company, 2023)]);
+      expect((await g.relations.delete(rids[1]!)).restored_relations).toBe(0);
+      expect((await g.relations.delete(rids[3]!)).restored_relations).toBe(1);
+      expect(await current(g)).toEqual([rids[2]]);
+    }
+  });
+
   it("a retired relation that still does not fit is re-pointed to what displaces it", async () => {
     const initech = ids.relationId("person:ann", "WORKS_AT", "company:initech");
     const jobs = async () => {
@@ -1747,15 +1881,15 @@ function suite(spec: StoreSpec): void {
       await note(g, "globex", 1, new Date(Date.UTC(2020, 5, 1)));
       const res = await note(g, "acme", 2, new Date(Date.UTC(2019, 0, 1)));
       expect(res.relations.map((r) => [r.id, r.is_current])).toEqual([[ACME, false]]);
-      expect(await currentIds(g)).toEqual([]);
+      expect(await currentIds(g)).toEqual([GLOBEX]);
     });
 
   it("a replaced source brings back only the displaced relations it states", async () => {
     let g = open({ contradiction: "supersede", schema: SPEC });
     await note(g, "acme", 0, new Date(Date.UTC(2020, 2, 1)));
     const res = await note(g, "globex", 1, at(2020));
-    expect(res.relations.map((r) => [r.id, r.is_current])).toEqual([[GLOBEX, true]]);
-    expect(await currentIds(g)).toEqual([GLOBEX]);
+    expect(res.relations.map((r) => [r.id, r.is_current])).toEqual([[GLOBEX, false]]);
+    expect(await currentIds(g)).toEqual([ACME]);
 
     g = open({ contradiction: "supersede", schema: SPEC });
     await note(g, "acme", 0);
@@ -1939,7 +2073,7 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.get("person:ann", { as_of: first }))!.properties).toEqual({ title: "Engineer" });
     expect((await g.entities.get("person:ann", { as_of: second }))!.properties).toEqual({ title: "CTO" });
     expect((await g.entities.get("person:ann", { known_at: first }))!.properties).toEqual({ title: "Engineer" });
-    expect(await g.entities.get("person:ann", { as_of: at(2021) })).toBeNull();
+    expect(await g.entities.get("person:ann", { as_of: at(2021) })).not.toBeNull();
     expect((await g.entities.get("person:ann", { as_of: at(2023) }))!.properties).toEqual({ title: "Engineer" });
     expect((await g.entities.get("person:zed", { as_of: at(2021) }))!.id).toBe("person:zed");
     expect(await g.entities.get("person:zed", { as_of: at(2019) })).toBeNull();
@@ -1950,13 +2084,35 @@ function suite(spec: StoreSpec): void {
     expect((await g.preferences.get(pref.id, { as_of: at(2023) }))!.id).toBe(pref.id);
     expect((await g.decisions.get(zed.id, { as_of: at(2021) }))!.id).toBe(zed.id);
     expect(await g.decisions.get(zed.id, { as_of: at(2019) })).toBeNull();
-    expect(await g.decisions.get(ann.id, { as_of: at(2021) })).toBeNull();
+    expect((await g.decisions.get(ann.id, { as_of: at(2021) }))!.id).toBe(ann.id);
     expect((await g.decisions.get(ann.id, { as_of: at(2023) }))!.id).toBe(ann.id);
     expect((await g.decisions.get(ann.id))!.id).toBe(ann.id);
     await expect(g.entities.get("person:ann", { as_of: "yesterday" })).rejects.toThrow(/invalid as_of/);
     await expect(g.entities.get("person:ann", { valid_from: "2020" } as never)).rejects.toThrow(
       "unknown option 'valid_from' for entities.get (valid options: as_of, known_at)",
     );
+  });
+
+  it("a decision reads with the status stored at known_at", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    const hire = { decisions: [{ title: "Hire", actor_entity: "person:ann", status: "active" as const }] };
+    const [dec] = (await g.insert.facts(hire, { source_id: "note" })).decisions;
+    const times = [await instant()];
+    await g.sources.retire("note");
+    times.push(await instant());
+    await g.decisions.update(dec!.id, { status: "completed" });
+    times.push(await instant());
+    await g.decisions.update(dec!.id, { status: "reversed" });
+    const history = (await g.decisions.get(dec!.id))!.status_history;
+    expect(history.map((c) => c.status)).toEqual(["active", "reversed", "completed"]);
+    const held = await Promise.all(times.map((t) => g.decisions.get(dec!.id, { known_at: t })));
+    expect(held.map((d) => d!.status)).toEqual(["active", "reversed", "completed"]);
+    expect((await g.decisions.get(dec!.id, { as_of: times[0] }))!.status).toBe("active");
+    const old = await g.retrieve("Ann Hire", { known_at: times[0] });
+    expect(old.subgraph.decisions.map((d) => [d.id, d.status])).toEqual([[dec!.id, "active"]]);
+    expect(old.context).not.toContain("[reversed]");
+    expect((await g.retrieve("Ann Hire", { known_at: times[1] })).context).toContain("[reversed]");
   });
 
   it("reads an entity or decision without times without the scheduled versions", async () => {
@@ -2029,6 +2185,92 @@ function suite(spec: StoreSpec): void {
       ["company:acme"],
     ]);
     expect((await g.relations.get(ACME))!.is_current).toBe(true);
+  });
+
+  it("end retires a relation with no successor and reads after the end skip it", async () => {
+    const g = await graph("supersede");
+    await insert(g, [annAt("acme", 2020)]);
+    const ended = await g.relations.end(ACME, { at: "2022-01-01" });
+    expect([ended.revision, ended.is_current, ended.invalidated_at, ended.invalidated_by]).toEqual([
+      1,
+      false,
+      at(2022),
+      null,
+    ]);
+    const asOf = async (year: number) =>
+      (await g.relations.list({ as_of: `${year}-06-01` })).items.map((r) => r.to_entity);
+    expect([await asOf(2021), await asOf(2023)]).toEqual([["company:acme"], []]);
+    for (const [start, rows] of [
+      ["2021-01-01", ["company:acme"]],
+      ["2023-01-01", []],
+    ] as const) {
+      const page = await g.relations.list({
+        from_entity: "person:ann",
+        valid_from: start,
+        valid_to: `${start.slice(0, 4)}-12-31`,
+      });
+      expect(page.items.map((r) => r.to_entity)).toEqual(rows);
+    }
+    expect((await g.retrieve("where does Ann work", { as_of: "2023-06-01" })).subgraph.relations).toEqual([]);
+    await insert(g, [annAt("globex", 2024)]);
+    expect((await g.relations.get(GLOBEX))!.is_current).toBe(true);
+    expect((await g.relations.versions(ACME)).map((v) => [v.revision, v.invalidated_at])).toEqual([[1, at(2022)]]);
+    const [back] = (await insert(g, [annAt("acme", 2025)])).relations;
+    expect([back!.revision, back!.is_current]).toEqual([2, true]);
+    expect((await g.relations.versions(GLOBEX))[0]!.invalidated_by).toBe(ACME);
+  });
+
+  it("end needs a time after the start and a current relation", async () => {
+    const g = await graph();
+    await insert(g, [annAt("acme", 2020)]);
+    const early = await g.relations.end(ACME, { at: "2020-01-01" }).catch((exc: unknown) => exc);
+    expect([(early as ValidationError).field, (early as ValidationError).message]).toEqual([
+      "at",
+      `relation ${ACME} took effect at 2020-01-01T00:00:00Z, so it can only end after that`,
+    ]);
+    await g.relations.end(ACME, { at: "2021-01-01" });
+    const again = await g.relations.end(ACME).catch((exc: unknown) => exc);
+    expect([(again as ValidationError).code, (again as ValidationError).message]).toEqual([
+      "relation_invalidated",
+      `relation ${ACME} ended at 2021-01-01T00:00:00Z; create it again to reassert it`,
+    ]);
+    await insert(g, [annAt("globex", 2020)]);
+    await g.relations.end(GLOBEX, { at: "2099-01-01" });
+    expect(await currentIds(g)).toEqual([GLOBEX]);
+    expect((await g.relations.list({ as_of: "2100-01-01" })).items).toEqual([]);
+  });
+
+  it("end records its evidence with the relation", async () => {
+    const g = await graph();
+    await insert(g, [annAt("acme", 2020)]);
+    const bad = [{ quote: "left Acme" }] as unknown as EvidenceInput[];
+    const errors = [];
+    for (const write of [
+      () => g.relations.update(ACME, { evidence: bad }),
+      () => g.relations.end(ACME, { at: "2022-01-01", evidence: bad }),
+    ]) {
+      const exc = (await write().catch((e: unknown) => e)) as ValidationError;
+      errors.push([exc.code, exc.field, exc.message]);
+    }
+    expect(errors[1]).toEqual(errors[0]);
+    expect((await g.relations.get(ACME))!.is_current).toBe(true);
+    const cv = { source_id: "doc:cv", quote: "left Acme in 2022" };
+    const ended = await g.relations.end(ACME, { at: "2022-01-01", evidence: [cv] });
+    expect([ended.invalidated_at, ended.source_count]).toEqual([at(2022), 1]);
+    const evidence = (await g.relations.evidence(ACME)).items;
+    expect(evidence.map((e) => [e.source_id, e.source_version, e.quote])).toEqual([
+      ["doc:cv", "doc:cv:manual", cv.quote],
+    ]);
+  });
+
+  it("unmerge keeps the end of a relation the merge moved", async () => {
+    const g = await graph();
+    const [rel] = (await insert(g, [worksAt("person:bob", "company:acme", 2020)])).relations;
+    await g.relations.end(rel!.id, { at: "2099-01-01" });
+    const [merge] = (await g.entities.merge("person:ann", "person:bob")).merges;
+    await g.entities.unmerge(merge!.id);
+    const [back] = await g.relations.versions(rel!.id);
+    expect([back!.from_entity, back!.invalidated_at, back!.invalidated_by]).toEqual(["person:bob", at(2099), null]);
   });
 
   it("an insert that restates a corrected start keeps the correction", async () => {

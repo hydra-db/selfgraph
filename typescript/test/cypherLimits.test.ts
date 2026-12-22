@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { SelfGraph } from "../src/client.js";
 import { ValidationError } from "../src/errors.js";
-import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { forEachStore, freshGraphs, rowsCypher, type StoreSpec } from "./helpers.js";
 
 const SLOW = "UNWIND range(1,1000) AS a UNWIND range(1,1000) AS b UNWIND range(1,1000) AS c RETURN sum(a*b+c) AS n";
 const MEDIUM = "UNWIND range(1,1000) AS a UNWIND range(1,1000) AS b RETURN sum(a*b) AS n";
@@ -36,13 +36,13 @@ function suite(spec: StoreSpec): void {
 
   it.skipIf(spec.name === "sqlite")("caps rows, defaulting to the graph's cypher_max_rows", async () => {
     const g = open({ cypher_max_rows: 10 });
-    expect((await g.runCypher("UNWIND range(1, 10) AS i RETURN i")).rows).toHaveLength(10);
-    const over = await caught(g.runCypher("UNWIND range(1, 11) AS i RETURN i"));
+    const [ten, tenParams] = await rowsCypher(spec, g, 10);
+    const [eleven, elevenParams] = await rowsCypher(spec, g, 11);
+    expect((await g.runCypher(ten, tenParams)).rows).toHaveLength(10);
+    const over = await caught(g.runCypher(eleven, elevenParams));
     expect(over).toMatchObject({ code: "cypher_run_limit", field: "max_rows" });
     expect(over.message).toBe("run_cypher stopped the query at its max_rows cap of 10 rows");
-    expect(
-      (await g.runCypher("UNWIND range(1, 11) AS i RETURN i", null, { max_rows: 11, timeout: 1e300 })).rows,
-    ).toHaveLength(11);
+    expect((await g.runCypher(eleven, elevenParams, { max_rows: 11, timeout: 1e300 })).rows).toHaveLength(11);
   });
 
   it.each([

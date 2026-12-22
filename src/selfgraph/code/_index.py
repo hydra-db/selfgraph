@@ -15,6 +15,7 @@ from typing_extensions import Unpack
 from .. import _ops
 from .._redact import redacted_warning
 from .._serde import L_ENTITY, L_SOURCE_VERSION, decode_entity, now
+from .._telemetry import counted
 from .._tracing import code_index_attributes, traced_method
 from ..errors import ValidationError, install_command
 from ..ids import canonical_entity_id, content_hash, source_version_id, type_name
@@ -64,7 +65,7 @@ if TYPE_CHECKING:
 __all__ = ["Code", "PARSE_WORKERS"]
 
 PARSE_WORKERS = max(1, min(4, os.cpu_count() or 1))
-IMPACT_TYPES = ("CALLS", "CONSTRUCTS")
+IMPACT_TYPES = ("CALLS", "CONSTRUCTS", "REFERENCES")
 _CONFIG_BYTES = 262_144
 _KEPT_SKIPS = frozenset({"not_selected", "no_grammar", "grammar_missing", "unreadable"})
 
@@ -334,6 +335,7 @@ class Code:
             totals=_totals(files, skipped),
         )
 
+    @counted("code.commits")
     async def commits(
         self,
         roots: str | os.PathLike[str] | Sequence[str | os.PathLike[str]] = ".",
@@ -483,6 +485,7 @@ class Code:
             result=result,
         )
 
+    @counted("code.impact")
     async def impact(
         self,
         entity_id: str,
@@ -500,7 +503,7 @@ class Code:
 
         @param entity_id (str): the declaration or file to start from.
         @param direction (str): "in" for the callers that reach it, "out" for what it reaches.
-        @param types (list[str] | None): the relation types to follow; None follows CALLS and CONSTRUCTS.
+        @param types (list[str] | None): the relation types to follow; None follows CALLS, CONSTRUCTS, and REFERENCES.
         @param max_depth (int | None): the most hops, or None to follow until nothing new is reached.
         @param limit (int): the most entities to return, nearest first, then by id.
         @param as_of (date | str | None): walk the relations valid at this time, or None for the current ones.
@@ -527,6 +530,7 @@ class Code:
             bridge=("CONTAINS", constructs) if "CONSTRUCTS" in follow else None,
         )
 
+    @counted("code.change_impact")
     async def change_impact(
         self,
         changes: str | Mapping[str, Sequence[Sequence[int]]],
@@ -545,7 +549,7 @@ class Code:
         @param changes (str | Mapping[str, Sequence[Sequence[int]]]): unified diff text, such as git diff prints, or
             each path's changed [start, end] line ranges.
         @param direction (str): "in" for the callers that reach them, "out" for what they reach.
-        @param types (list[str] | None): the relation types to follow; None follows CALLS and CONSTRUCTS.
+        @param types (list[str] | None): the relation types to follow; None follows CALLS, CONSTRUCTS, and REFERENCES.
         @param max_depth (int | None): the most hops, or None to follow until nothing new is reached.
         @param limit (int): the most entities to return, nearest first, then by id.
         @param as_of (date | str | None): read the graph at this time, or None for now.
@@ -580,7 +584,7 @@ class Code:
         """Check the options of an impact walk and resolve the relation types it follows.
 
         @param direction (str): "in" or "out".
-        @param types (list[str] | None): the relation types to follow, or None for CALLS and CONSTRUCTS.
+        @param types (list[str] | None): the relation types to follow, or None for CALLS, CONSTRUCTS, and REFERENCES.
         @param max_depth (int | None): the most hops, or None.
         @param limit (int): the most entities to return.
         @return (frozenset[str]): the relation types to follow; raises ValidationError for a bad option.

@@ -9,6 +9,7 @@ from helpers import (
     new_graph,
     run,
     store_settings,
+    unique_ns,
 )
 
 import selfgraph.mcp.server as srv
@@ -841,9 +842,10 @@ def test_insert_checks_merged_properties_and_treats_none_as_missing_for_required
 
 
 def test_strict_mode_needs_a_schema(tmp_path, capsys):
-    g = new_graph()
+    ns = unique_ns("strict")
+    g = new_graph(namespace=ns)
     for call in (
-        lambda: new_graph(schema_mode="strict"),
+        lambda: new_graph(namespace=ns, schema_mode="strict"),
         lambda: run(g.insert.facts({"entities": []}, schema_mode="strict")),
         lambda: run(g.insert.text("Jane met Bob.", schema_mode="strict")),
     ):

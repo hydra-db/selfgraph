@@ -4,7 +4,7 @@ import pytest
 from helpers import AUTO_COMMIT, WORKS_AT_SPEC, fresh_graph, run
 
 import selfgraph.resources.sources as sources_mod
-from selfgraph import NotFoundError, ValidationError, _ops, preference_id, relation_id
+from selfgraph import NotFoundError, ValidationError, _ops, decision_id, preference_id, relation_id
 
 PEOPLE = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}, {"type": "Company", "name": "Globex"}]
 WORKS = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
@@ -60,6 +60,128 @@ def test_sources_reject_an_unknown_source_and_a_future_time():
     with pytest.raises(ValidationError, match="unknown option"):
         run(g.sources.retire("crm", mode="erase"))
     assert run(g.sources.get("crm")).source_version is not None
+
+
+def test_sources_erase_removes_what_only_one_source_backs():
+    g = fresh_graph("sources-erase")
+    liked = {"subject_entity": "person:ann", "key": "company", "value_entity": "company:globex"}
+    facts = {"entities": PEOPLE, "relations": [WORKS, ADVISES], "preferences": [liked]}
+    first = run(g.insert.text("Ann advises Globex and likes it.", source_id="crm", facts=facts))
+    run(g.insert.facts({"entities": PEOPLE[:2], "relations": [WORKS]}, source_id="wiki"))
+    works, advises = relation_id(**WORKS), relation_id(**ADVISES)
+    liked_id = preference_id("person:ann", "preference", "company", "company:globex")
+
+    assert run(g.search("advises Globex", kinds=["passage"])).hits
+    plan = run(g.sources.erase("crm", dry_run=True))
+    assert plan.erased == sorted([advises, liked_id, "company:globex"])
+    assert (plan.dry_run, plan.source_versions, plan.passages, plan.deleted_entities) == (True, 1, 1, 0)
+    assert run(g.relations.get(advises)) is not None
+
+    done = run(g.sources.erase("crm"))
+    assert (done.dry_run, done.erased, done.evidence) == (False, plan.erased, plan.evidence)
+    assert (done.deleted_entities, done.deleted_relation_versions, done.deleted_preference_versions) == (1, 1, 1)
+    assert run(g.sources.get("crm")) is None
+    assert [s.source_id for s in run(g.sources.list()).items] == ["wiki"]
+    with pytest.raises(NotFoundError, match="does not exist"):
+        run(g.relations.versions(advises))
+    assert run(g.entities.get("company:globex")) is None
+    assert run(g.relations.get(works)).source_count == 1
+    assert run(g.entities.get("person:ann")).source_count == 1
+    past = run(g.retrieve(entity_ids=["person:ann"], as_of=first.created_at))
+    assert [r.id for r in past.subgraph.relations] == [works]
+    assert run(g.search("advises Globex", kinds=["passage"])).hits == []
+    with pytest.raises(NotFoundError, match="Source 'crm' does not exist"):
+        run(g.sources.erase("crm"))
+    with pytest.raises(ValidationError, match="dry_run must be a boolean"):
+        run(g.sources.erase("wiki", dry_run="yes"))
+
+
+def test_sources_erase_takes_back_the_values_only_that_source_wrote():
+    g = fresh_graph("sources-erase-values")
+    secret = "SSN-987-65-4321"
+    knows = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"}
+    bob = {"type": "Person", "name": "Bob"}
+    wiki_ann = {"type": "Person", "name": "Ann", "properties": {"team": "blue", "city": "Paris"}}
+    smith = {"type": "Person", "name": "A. Smith"}
+    wiki = {"entities": [wiki_ann, bob, smith], "relations": [{**knows, "properties": {"since": "2019"}}]}
+    run(g.insert.facts(wiki, source_id="wiki"))
+    ann = {
+        "type": "Person",
+        "name": "Ann",
+        "aliases": [f"Annie {secret}"],
+        "properties": {"ssn": secret, "team": "red", "city": "Paris", "desk": "4B"},
+    }
+    alias = {**smith, "properties": {"pin": f"pin {secret}"}}
+    note = {"note": secret, "since": "2019"}
+    crm = {
+        "entities": [ann, bob, alias, PEOPLE[1]],
+        "relations": [{**knows, "properties": note}, {**WORKS, "properties": {"note": secret}}],
+    }
+    run(g.insert.facts(crm, source_id="crm"))
+    run(g.entities.merge("person:ann", "person:a-smith"))
+    run(g.entities.update("person:ann", properties={"desk": "5C"}))
+
+    run(g.sources.erase("crm"))
+    kept = run(g.entities.get("person:ann"))
+    assert (kept.aliases, kept.properties) == (["A. Smith"], {"team": "blue", "city": "Paris", "desk": "5C"})
+    versions = run(g.relations.versions(relation_id(**knows)))
+    assert {v.properties.get("note") for v in versions} == {None}
+    assert all(v.properties["since"] == "2019" for v in versions)
+    assert run(g.search(secret)).hits == []
+    assert secret not in run(g.retrieve(f"Ann {secret}")).context
+    assert secret not in run(g.diff("2000-01-01")).model_dump_json()
+
+
+def test_sources_erase_keeps_a_created_entity_and_drops_the_merges_that_moved_the_source():
+    g = fresh_graph("sources-erase-created")
+    run(g.entities.create("Ann", "Person"))
+    run(g.entities.create("Bob", "Person"))
+    robert = {"type": "Person", "name": "Robert"}
+    run(g.insert.facts({"entities": PEOPLE[:2], "relations": [WORKS]}, source_id="crm"))
+    run(g.insert.facts({"entities": [robert]}, source_id="crm"))
+    merge = run(g.entities.merge("person:bob", "person:robert")).warnings[0].merge_id
+
+    done = run(g.sources.erase("crm"))
+    assert done.erased == sorted([relation_id(**WORKS), "company:acme"])
+    assert [run(g.entities.get(eid)).source_count for eid in ("person:ann", "person:bob")] == [0, 0]
+    assert run(g.entities.get("company:acme")) is None
+    assert run(g.entities.merges("person:bob")).items == []
+    with pytest.raises(NotFoundError, match="does not exist"):
+        run(g.entities.unmerge(merge))
+    assert run(g.entities.get("person:robert")) is None
+
+
+def test_sources_erase_restores_what_the_source_superseded_from_its_own_start():
+    g = fresh_graph("sources-erase-superseder", schema=WORKS_AT_SPEC, contradiction="supersede")
+    acme = relation_id(**WORKS)
+    globex = {**WORKS, "to_entity": "company:globex"}
+    run(g.insert.facts({"entities": PEOPLE[:2], "relations": [WORKS]}, source_id="hr", event_time="2020-01-01"))
+    run(g.insert.facts({"entities": PEOPLE[::2], "relations": [globex]}, source_id="bad", event_time="2022-01-01"))
+
+    done = run(g.sources.erase("bad"))
+    assert (done.erased, done.restored_relations) == (sorted([relation_id(**globex), "company:globex"]), 1)
+    current = run(g.relations.get(acme))
+    assert (current.is_current, current.event_time.date().isoformat()) == (True, "2020-01-01")
+    seen = run(g.retrieve(entity_ids=["person:ann"], as_of="2023-06-01")).subgraph.relations
+    assert [r.id for r in seen] == [acme]
+
+
+def test_sources_erase_keeps_a_preference_context_and_previews_the_decisions_it_takes():
+    g = fresh_graph("sources-erase-held")
+    run(g.insert.facts({"entities": PEOPLE, "relations": [ADVISES]}, source_id="crm"))
+    liked = {"subject_entity": "person:ann", "key": "company", "value_entity": "company:acme"}
+    picked = {"title": "Pick adviser", "steps": [relation_id(**ADVISES)]}
+    run(g.insert.facts({"preferences": [{**liked, "about_entity": "company:globex"}]}, source_id="wiki"))
+    run(g.insert.facts({"decisions": [picked]}, source_id="wiki"))
+    picked_id = decision_id(None, "Pick adviser")
+
+    plan = run(g.sources.erase("crm", dry_run=True))
+    assert plan.erased == sorted([relation_id(**ADVISES), picked_id])
+    done = run(g.sources.erase("crm"))
+    assert (done.erased, done.deleted_decisions, done.deleted_entities) == (plan.erased, 1, 0)
+    assert run(g.entities.get("company:globex")) is not None
+    [pref] = run(g.preferences.list()).items
+    assert pref.about_entity == "company:globex"
 
 
 def test_a_retire_that_fails_partway_finishes_on_retry(monkeypatch):

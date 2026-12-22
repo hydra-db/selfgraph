@@ -987,3 +987,48 @@ def test_a_json_stdin_with_a_leading_byte_order_mark_reads_like_one_without(monk
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"\xef\xbb\xbf[1]")))
 
     assert runtime.read_json("-") == [1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_default_store_folders_and_sqlite_file_are_private(monkeypatch, tmp_path):
+    home, project = tmp_path / "home", tmp_path / "work" / "proj"
+    (project / ".git").mkdir(parents=True)
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(project)
+    old = os.umask(0o022)
+    try:
+        store = runtime._build_store(GraphSettings(store="sqlite"))
+        run(store.initialize())
+        run(store.close())
+        path = runtime._default_store_path("sqlite")
+        assert oct((home / ".selfgraph").stat().st_mode & 0o777) == oct(0o700)
+        assert oct((home / ".selfgraph" / "projects").stat().st_mode & 0o777) == oct(0o700)
+        assert oct(os.stat(path).st_mode & 0o777) == oct(0o600)
+        explicit = tmp_path / "mine" / "g.sqlite"
+        store = runtime._build_store(GraphSettings(store="sqlite", uri=str(explicit)))
+        run(store.initialize())
+        run(store.close())
+        assert oct(explicit.stat().st_mode & 0o777) == oct(0o644)
+        assert oct(explicit.parent.stat().st_mode & 0o777) == oct(0o755)
+    finally:
+        os.umask(old)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_default_store_leaves_an_existing_selfgraph_folder_alone(monkeypatch, tmp_path):
+    pytest.importorskip("kuzu")
+    (tmp_path / ".git").mkdir()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(tmp_path)
+    old = os.umask(0o022)
+    try:
+        (home / ".selfgraph").mkdir(parents=True)
+        runtime._build_store(GraphSettings(store="kuzu"))
+        assert oct((home / ".selfgraph").stat().st_mode & 0o777) == oct(0o755)
+        assert oct((home / ".selfgraph" / "projects").stat().st_mode & 0o777) == oct(0o700)
+    finally:
+        os.umask(old)

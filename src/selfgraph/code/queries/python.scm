@@ -47,6 +47,9 @@
 (function_definition return_type: (type) @local.return) @local.owner
 (function_definition parameters: (parameters) @local.params) @local.owner
 (argument_list (lambda) @local.callback)
+(argument_list [(identifier) (attribute)] @reference)
+(keyword_argument value: [(identifier) (attribute)] @reference)
+(assignment right: [(identifier) (attribute)] @reference)
 (assignment left: [(pattern_list) (tuple_pattern) (list_pattern)] @local.destructure right: (_) @local.value)
 (assignment left: [(pattern_list) (tuple_pattern) (list_pattern)] @local.destructure right: (await (_) @local.value))
 (return_statement (_) @local.result)

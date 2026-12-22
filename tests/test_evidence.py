@@ -1,5 +1,5 @@
 import pytest
-from helpers import AUTO_COMMIT, HYDRADB, create_entities, fresh_graph, make_store, run, unique_ns
+from helpers import AUTO_COMMIT, HYDRADB, create_entities, employment_graph, fresh_graph, make_store, run, unique_ns
 
 from selfgraph import EvidenceInput, Extraction, NotFoundError, SyncSelfGraph, ValidationError, relation_id
 
@@ -226,7 +226,7 @@ _RETRY_GAP = "only an auto-commit store leaves the gap between the count and the
 
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason=_RETRY_GAP)
-@pytest.mark.parametrize("earlier", [0, 1, 2])
+@pytest.mark.parametrize("earlier", [0, 1, 2, 17])
 def test_an_insert_retried_after_its_evidence_write_failed_counts_each_source_once(monkeypatch, earlier):
     g = fresh_graph("ev")
     for i in range(earlier):
@@ -245,7 +245,7 @@ def test_an_insert_retried_after_its_evidence_write_failed_counts_each_source_on
 
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason=_RETRY_GAP)
-@pytest.mark.parametrize("earlier", [0, 2])
+@pytest.mark.parametrize("earlier", [0, 2, 17])
 def test_a_relation_only_insert_retried_after_its_evidence_write_failed_counts_each_source_once(monkeypatch, earlier):
     g = fresh_graph("ev")
     run(g.insert.facts(FACTS, source_id="base"))
@@ -274,3 +274,132 @@ def test_a_relation_update_retried_after_its_evidence_write_failed_counts_each_s
     assert retried.source_count == 2
     assert run(g.relations.get(REL)).source_count == 2
     assert len(_all(g.relations.evidence, REL)) == 2
+
+
+def _witness_count(g, target):
+    """The count a target's source count witness holds.
+
+    @param g (SelfGraph): the graph.
+    @param target (str): the entity or relation id.
+    @return (int | None): the witness count, or None without a witness.
+    """
+    rows = run(g.store.match_nodes(g.namespace, "SourceCountWitness", equals={"target_id": target}))
+    return rows[0]["count"] if rows else None
+
+
+def _evidence_rows_read(g, monkeypatch, write):
+    """Run one write and count the Evidence rows it reads.
+
+    @param g (SelfGraph): the graph.
+    @param monkeypatch (Any): the pytest monkeypatch fixture.
+    @param write (Coroutine): the write to run.
+    @return (int): the Evidence rows its reads returned.
+    """
+    real, rows = g.store.match_nodes, []
+
+    async def counted(ns, label, *args, **kwargs):
+        """Read nodes, counting the Evidence rows returned.
+
+        @param ns (str): namespace.
+        @param label (str): node label.
+        @param args (Any): the store's other arguments.
+        @param kwargs (Any): the store's other options.
+        @return (list[dict]): the rows.
+        """
+        found = await real(ns, label, *args, **kwargs)
+        if label == "Evidence":
+            rows.append(len(found))
+        return found
+
+    monkeypatch.setattr(g.store, "match_nodes", counted)
+    run(write)
+    monkeypatch.setattr(g.store, "match_nodes", real)
+    return sum(rows)
+
+
+def test_an_insert_naming_a_known_entity_or_relation_reads_evidence_that_does_not_grow_with_its_mentions(monkeypatch):
+    g = fresh_graph("ev")
+
+    def mention(name):
+        person = f"person:{name.lower()}"
+        return {
+            "entities": [{"type": "Person", "name": name}, {"type": "Company", "name": "Acme"}],
+            "relations": [{"from_entity": person, "type": "WORKS_AT", "to_entity": "company:acme"}],
+        }
+
+    reads, written = [], 0
+    for mentions in (20, 40):
+        while written < mentions:
+            run(g.insert.facts(mention(f"P{written}"), source_id=f"s{written}"))
+            run(g.insert.facts(FACTS, source_id=f"s{written}"))
+            written += 1
+        probe = f"probe{mentions}"
+        hub = _evidence_rows_read(g, monkeypatch, g.insert.facts(mention(f"Probe{mentions}"), source_id=probe))
+        same = _evidence_rows_read(g, monkeypatch, g.insert.facts(FACTS, source_id=probe))
+        reads.append((hub, same))
+        assert run(g.entities.get("company:acme")).source_count == mentions + len(reads)
+        assert run(g.relations.get(REL)).source_count == mentions + len(reads)
+        assert len(_all(g.relations.evidence, REL)) == mentions + len(reads)
+    assert reads[0] == reads[1]
+    assert run(g.store.match_nodes(g.namespace, "SourceCountWitness")) != []
+    run(g.drop_namespace())
+    assert run(g.store.match_nodes(g.namespace, "SourceCountWitness")) == []
+
+
+def test_a_widely_stated_relation_retired_then_stated_again_counts_only_its_live_sources():
+    g = employment_graph("ev", contradiction="supersede")
+    rid = relation_id("person:ann", "WORKS_AT", "company:acme")
+
+    def works(company):
+        return {"relations": [{"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": f"company:{company}"}]}
+
+    for i in range(17):
+        run(g.insert.facts(works("acme"), source_id=f"s{i}", event_time="2020-01-01"))
+    run(g.insert.facts(works("globex"), source_id="g", event_time="2021-01-01"))
+    assert run(g.relations.get(rid)) is None
+    run(g.sources.retire("s0"))
+    run(g.insert.facts(works("acme"), source_id="back", event_time="2022-01-01"))
+    current = run(g.relations.get(rid))
+    assert (current.is_current, current.source_count) == (True, 17)
+    assert _witness_count(g, rid) == 17
+
+
+def test_a_write_that_adds_many_evidence_records_stores_no_witness_and_the_next_count_is_exact():
+    g = fresh_graph("ev")
+    create_entities(g, "Person:Ada", "Company:Acme")
+    evidence = [EvidenceInput(source_id=f"s{i % 20}", quote=f"line {i}") for i in range(300)]
+    rel = run(g.relations.create("person:ada", "WORKS_AT", "company:acme", evidence=evidence))
+    assert rel.source_count == 20
+    assert run(g.store.match_nodes(g.namespace, "SourceCountWitness")) == []
+    run(g.insert.facts(FACTS, source_id="later"))
+    assert run(g.relations.get(REL)).source_count == 21
+    assert _witness_count(g, REL) == 21
+
+
+def _company(name):
+    return {"entities": [{"type": "Company", "name": name}]}
+
+
+def test_an_unmerge_of_a_widely_stated_entity_leaves_the_next_insert_counting_only_live_sources():
+    g = fresh_graph("ev")
+    for i in range(17):
+        run(g.insert.facts(_company("Globex"), source_id=f"g{i}"))
+    run(g.insert.facts(_company("Acme"), source_id="a"))
+    run(g.entities.merge("company:acme", "company:globex"))
+    run(g.sources.retire("g3"))
+    run(g.entities.unmerge(run(g.entities.merges("company:acme")).items[0].id))
+    run(g.insert.facts(_company("Globex"), source_id="g100"))
+    assert run(g.entities.get("company:globex")).source_count == 17
+
+
+def test_an_unmerge_leaves_the_next_insert_naming_a_widely_stated_survivor_counting_only_live_sources():
+    g = fresh_graph("ev")
+    for i in range(17):
+        run(g.insert.facts(_company("Acme"), source_id=f"a{i}"))
+    run(g.insert.facts(_company("Globex"), source_id="g"))
+    run(g.entities.merge("company:acme", "company:globex"))
+    run(g.sources.retire("a3"))
+    run(g.insert.facts(_company("Acme"), source_id="a100"))
+    run(g.entities.unmerge(run(g.entities.merges("company:acme")).items[0].id))
+    run(g.insert.facts(_company("Acme"), source_id="a101"))
+    assert run(g.entities.get("company:acme")).source_count == 18

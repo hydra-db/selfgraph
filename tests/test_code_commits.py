@@ -306,7 +306,7 @@ def test_git_runs_a_fixed_number_of_times_however_many_commits(repo, monkeypatch
     calls.clear()
     monkeypatch.setattr(git_module.subprocess, "run", counted)
     run(g.code.commits(root))
-    assert few == len(calls) == 4
+    assert few == len(calls) == 6
 
 
 def test_several_roots_name_paths_as_code_index_does(tmp_path):

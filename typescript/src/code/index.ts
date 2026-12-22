@@ -5,6 +5,7 @@ import { ValidationError } from "../errors.js";
 import { canonicalEntityId, contentHash, sourceVersionId } from "../ids.js";
 import type { Insert } from "../insert.js";
 import { comparePy, pyRepr, utf8 } from "../internal/py.js";
+import { countMethods } from "../internal/telemetry.js";
 import { now } from "../internal/time.js";
 import { codeIndexAttributes, traced } from "../internal/tracing.js";
 import { L_ENTITY, L_SOURCE_VERSION } from "../labels.js";
@@ -196,7 +197,7 @@ export class Code {
    * Follow calls from a code entity transitively: what reaches it, or what it reaches, nearest first.
    *
    * @param entityId (string): the declaration or file to start from.
-   * @param options (CodeImpactOptions): direction ("in", the default, or "out"), types (null follows CALLS and CONSTRUCTS), max_depth (null follows until nothing new is reached), limit (default 500), as_of, and known_at.
+   * @param options (CodeImpactOptions): direction ("in", the default, or "out"), types (null follows CALLS, CONSTRUCTS, and REFERENCES), max_depth (null follows until nothing new is reached), limit (default 500), as_of, and known_at.
    * @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached it, and whether limit cut the list; throws NotFoundError when the entity does not exist.
    */
   async impact(entityId: string, options: CodeImpactOptions = {}): Promise<ImpactResult> {
@@ -339,6 +340,7 @@ export class Code {
         [more, secrets, hidden] = [quoted[0], secrets + quoted[1], hidden + quoted[2]];
       }
       extraction = {
+        ...extraction,
         entities: [...extraction.entities, ...more.entities],
         relations: [...extraction.relations, ...more.relations],
         preferences: [...extraction.preferences, ...more.preferences],
@@ -673,3 +675,5 @@ export class Code {
     return [files, warnings];
   }
 }
+
+countMethods(Code, "code");

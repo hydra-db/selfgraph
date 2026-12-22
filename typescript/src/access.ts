@@ -11,6 +11,7 @@ import { activeStores, activeWrites, activeWriteWarnings, warnSchema } from "./i
 import { Lazy } from "./internal/lazy.js";
 import { log } from "./internal/log.js";
 import { deepEqual, pyRepr } from "./internal/py.js";
+import type { UsageReporter } from "./internal/telemetry.js";
 import { sleep, upcoming } from "./internal/time.js";
 import { type LLMTasks, taskCap } from "./llm/tasks.js";
 import type { InsertWarning } from "./models.js";
@@ -155,6 +156,7 @@ export class GraphAccess {
   readonly seedIndex = new Map<string, readonly [string | null, SeedDoc[] | null]>();
   readonly answerIndex = new Map<string, readonly [string | null, AnswerIndex]>();
   readonly schedule: ScheduleHeld = new Map();
+  telemetry: UsageReporter | null = null;
 
   /**
    * One namespace of a store, initialized on first use, with reads and retried transactional writes.
@@ -273,7 +275,11 @@ export class GraphAccess {
       clearTimeout(timer);
       this.abandoned = this.writes.size > 0;
     }
-    await releaseStore(this.store);
+    try {
+      await releaseStore(this.store);
+    } finally {
+      await this.telemetry?.close();
+    }
   }
 
   /**

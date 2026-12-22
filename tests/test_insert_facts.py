@@ -587,3 +587,29 @@ def test_repeated_preference_id_writes_one_revision_and_replays_clean(stored, gi
         assert [p.id for p in res.preferences] == [pid]
         versions = run(g.preferences.versions(pid))
         assert [(v.revision, v.strength, v.about_entity, v.properties) for v in versions] == history
+
+
+def test_entity_content_error_locates_the_batch_entry():
+    g = new_graph()
+    first = {"type": "Person", "name": "Ann"}
+    for bad in (
+        {"type": "Source", "name": "Bob"},
+        {"type": "Person", "name": "Bob", "id": "company:bob"},
+        {"type": "Person", "name": "Bob", "aliases": ["B\x07"]},
+        {"type": "Person", "name": "Bob", "external_ids": {"k\x07": "v"}},
+        {"type": "Person", "name": ""},
+    ):
+        facts = {"entities": [first, bad]}
+        with pytest.raises(ValidationError) as caught:
+            run(g.insert.facts(facts))
+        assert caught.value.field == "entities[1]"
+        assert caught.value.code == "invalid_argument"
+        assert str(caught.value).endswith(f"(type={bad['type']!r}, name={bad['name']!r})")
+
+    facts = {"entities": [first, {"type": "Person", "name": "B\x07" + "x" * 50}]}
+    with pytest.raises(ValidationError) as caught:
+        run(g.insert.text("Text", facts=facts))
+    assert caught.value.field == "entities[1]"
+    assert str(caught.value) == (
+        "entity name cannot contain control or surrogate characters (type='Person', name='B\\x07" + "x" * 38 + "...')"
+    )

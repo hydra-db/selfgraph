@@ -13,7 +13,7 @@ from typing import Any
 from .. import _ops
 from .._serde import L_SOURCE_VERSION, decode_source_version
 from ..errors import NotFoundError, ValidationError
-from ._remote import GIT_TIMEOUT, _git_env
+from ._remote import _HARDENING, GIT_TIMEOUT, _git_env
 
 __all__ = ["COMMIT_SOURCE", "commit_known_at", "git_bytes", "git_output", "user_config", "work_tree_commit"]
 
@@ -61,6 +61,34 @@ def user_config() -> Iterator[str]:
         yield path
 
 
+def _no_filters(cwd: str | None, env: dict[str, str]) -> dict[str, str]:
+    """Build git config entries that turn off every filter driver the repository's own config names.
+
+    @param cwd (str | None): the working directory, or None for the current one.
+    @param env (dict[str, str]): the environment the git command runs in.
+    @return (dict[str, str]): GIT_CONFIG_COUNT, KEY, and VALUE variables that empty each driver's clean, smudge, and
+        process commands and make it optional; the variables take any driver name as is, where -c splits at "=".
+    """
+    done = subprocess.run(
+        ["git", "config", "--name-only", "-z", "--get-regexp", r"^filter\."],
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        env=env,
+        timeout=GIT_TIMEOUT,
+        check=False,
+    )
+    keys = done.stdout.decode("utf-8", "surrogateescape").split("\0")
+    drivers = sorted({key[len("filter.") :].rpartition(".")[0] for key in keys if key})
+    options = (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false"))
+    entries = [(f"filter.{driver}.{name}", value) for driver in drivers for name, value in options]
+    out = {"GIT_CONFIG_COUNT": str(len(entries))}
+    for i, (key, value) in enumerate(entries):
+        out[f"GIT_CONFIG_KEY_{i}"] = key
+        out[f"GIT_CONFIG_VALUE_{i}"] = value
+    return out
+
+
 def git_bytes(
     args: list[str], field: str, cwd: str | None = None, data: bytes | None = None, config: str | None = None
 ) -> bytes:
@@ -76,13 +104,14 @@ def git_bytes(
     if config is None:
         with user_config() as path:
             return git_bytes(args, field, cwd, data, path)
+    env = {**_git_env(), "GIT_CONFIG_GLOBAL": config, "GIT_ALLOW_PROTOCOL": ""}
     try:
         done = subprocess.run(
-            ["git", "-c", "core.quotePath=false", *args],
+            ["git", *_HARDENING, "-c", "core.quotePath=false", *args],
             cwd=cwd,
             input=data or b"",
             capture_output=True,
-            env={**_git_env(), "GIT_CONFIG_GLOBAL": config},
+            env={**env, **_no_filters(cwd, env)},
             timeout=GIT_TIMEOUT,
             check=False,
         )
@@ -123,8 +152,9 @@ def work_tree_commit(root: str, config: str) -> tuple[str, frozenset[str], froze
     try:
         commit = git(["rev-parse", "--verify", "HEAD^{commit}"]).strip()
         tracked = git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0")
-        changed = git(["diff", "--name-only", "-z", "--relative", "HEAD"]).split("\0")
-        deleted = git(["diff", "--name-only", "-z", "--relative", "--diff-filter=D", "HEAD"])
+        diff = ["diff", "--ignore-submodules=dirty", "--name-only", "-z", "--relative"]
+        changed = git([*diff, "HEAD"]).split("\0")
+        deleted = git([*diff, "--diff-filter=D", "HEAD"])
     except ValidationError:
         return None
     return commit, frozenset(tracked) - frozenset(changed), frozenset(deleted.split("\0")) - {""}

@@ -7,7 +7,15 @@ from typing_extensions import Unpack
 
 from .. import _ops
 from .._serde import now
-from ..models import Page, SourceDiff, SourceInfo, SourceRetireResult, _NoOptions, check_options
+from ..models import (
+    Page,
+    SourceDiff,
+    SourceEraseResult,
+    SourceInfo,
+    SourceRetireResult,
+    _NoOptions,
+    check_options,
+)
 from ._common import DEFAULT_PAGE_LIMIT, Resource
 from .maintenance import _require_not_future
 
@@ -61,3 +69,21 @@ class Sources(Resource):
         retired, notes = removed
         warnings = [w.model_copy(update={"source_id": source_id}) for w in notes]
         return SourceRetireResult(source_id=source_id, source_diff=SourceDiff(retired=retired), warnings=warnings)
+
+    async def erase(self, source_id: str, *, dry_run: bool = False, **options: Unpack[_NoOptions]) -> SourceEraseResult:
+        """Erase a source for good: its versions, passages, and evidence, and the facts no other source backs.
+
+        @param source_id (str): the source id.
+        @param dry_run (bool): only count what would go and write nothing.
+        @return (SourceEraseResult): the delete counts, the erased fact ids, and the versions, passages, and evidence
+            records removed, or that would be with dry_run.
+        """
+        check_options("sources.erase", options, ["dry_run"])
+        _ops._require_text("source_id", source_id)
+        _ops._require_bool("dry_run", dry_run)
+        if dry_run:
+            reader = await self._c._reader()
+            found = await _ops.erase_source(reader, self._c.namespace, source_id, self._c._caps(), dry_run=True)
+        else:
+            found = await self._c._write(_ops.erase_source, source_id, self._c._caps())
+        return SourceEraseResult(source_id=source_id, dry_run=dry_run, **found)

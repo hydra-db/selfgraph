@@ -1,6 +1,7 @@
 import { NotFoundError } from "../errors.js";
 import { canonicalId, preferenceKey } from "../ids.js";
 import { warnSchema } from "../internal/execution.js";
+import { countMethods } from "../internal/telemetry.js";
 import {
   type CorrectedPreference,
   type DateTimeInput,
@@ -245,3 +246,5 @@ export class Preferences extends Resource {
     return this.graph.write((tx, ns) => ops.deletePreference(tx, ns, id));
   }
 }
+
+countMethods(Preferences, "preferences");

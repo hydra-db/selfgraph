@@ -7,7 +7,16 @@ import { pathToFileURL } from "node:url";
 import { ValidationError } from "../errors.js";
 import { MAX_ROOTS } from "./files.js";
 
-const HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir="];
+export const HARDENING = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "log.showSignature=false",
+  "-c",
+  "init.templateDir=",
+];
 const LOW_SPEED = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"];
 export const GIT_TIMEOUT = 300;
 

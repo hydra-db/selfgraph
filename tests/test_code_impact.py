@@ -127,7 +127,7 @@ def test_impact_from_the_sync_client_cli_and_mcp(capsys, tmp_path):
         run(srv.insert_facts(facts()))
         result = run(srv.code_impact("function:c", max_depth=1))
         assert [r["entity"]["id"] for r in result["reached"]] == ["function:a", "function:b"]
-        assert srv._annotations("code_impact") == {"readOnlyHint": True}
+        assert srv._annotations("code_impact") == {"readOnlyHint": True, "openWorldHint": False}
 
 
 CONSTRUCTED = {
@@ -178,3 +178,49 @@ def test_impact_walks_from_a_constructed_class_into_its_constructor(
     callers = [(r.entity.id, r.distance, r.via.type) for r in run(g.code.impact(ctor)).reached]
     assert callers == [(service, 1, "CONTAINS"), (handler, 2, "CONSTRUCTS")]
     assert run(g.code.impact(ctor, types=["CALLS"])).reached == []
+
+
+PASSED = {
+    "app.py": (
+        "import asyncio\nimport functools\n\n\ndef helper(x):\n    return x + 1\n\n\ndef direct():\n"
+        "    return helper(1)\n\n\ndef by_map(xs):\n    return list(map(helper, xs))\n\n\n"
+        "def by_partial():\n    return functools.partial(helper, 1)()\n\n\nasync def by_thread():\n"
+        "    return await asyncio.to_thread(helper, 1)\n\n\ndef by_key(xs):\n    return sorted(xs, key=helper)\n"
+        "\n\nalias = helper\n"
+    ),
+    "util.ts": (
+        "export function helper(x: number): number {\n  return x + 1;\n}\n\n"
+        "export function direct(): number {\n  return helper(1);\n}\n\n"
+        "export function byMap(xs: number[]): number[] {\n  return xs.map(helper);\n}\n\n"
+        "export function byThen(p: Promise<number>): Promise<number> {\n  return p.then(helper);\n}\n\n"
+        "export function byTimer(): void {\n  setTimeout(helper, 10, 1);\n}\n\nmodule.exports = helper;\n"
+    ),
+}
+
+
+def test_impact_reaches_callers_that_pass_a_function_as_a_value(tmp_path):
+    pytest.importorskip(LANGUAGES["python"]["grammar"]["module"])
+    pytest.importorskip(LANGUAGES["typescript"]["grammar"]["module"])
+    for path, text in PASSED.items():
+        (tmp_path / path).write_text(text)
+    g = fresh_graph("impact-passed")
+    run(g.code.index(str(tmp_path), languages=["python", "typescript"]))
+    walked = [(r.entity.id, r.via.type) for r in run(g.code.impact("function:app.py:helper")).reached]
+    assert sorted(walked) == [
+        ("file:app.py", "REFERENCES"),
+        ("function:app.py:by_key", "REFERENCES"),
+        ("function:app.py:by_map", "REFERENCES"),
+        ("function:app.py:by_partial", "REFERENCES"),
+        ("function:app.py:by_thread", "REFERENCES"),
+        ("function:app.py:direct", "CALLS"),
+    ]
+    walked = [(r.entity.id, r.via.type) for r in run(g.code.impact("function:util.ts:helper")).reached]
+    assert sorted(walked) == [
+        ("file:util.ts", "REFERENCES"),
+        ("function:util.ts:bymap", "REFERENCES"),
+        ("function:util.ts:bythen", "REFERENCES"),
+        ("function:util.ts:bytimer", "REFERENCES"),
+        ("function:util.ts:direct", "CALLS"),
+    ]
+    called = run(g.code.impact("function:util.ts:helper", types=["CALLS"])).reached
+    assert [r.entity.id for r in called] == ["function:util.ts:direct"]

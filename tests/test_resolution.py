@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -5,12 +6,14 @@ from helpers import (
     HYDRADB,
     KUZU,
     RAW_CYPHER,
+    TEST_STORE,
     WORKS_AT_SPEC,
     EmbeddedStore,
     FakeLLM,
     cli,
     fresh_graph,
     json_file,
+    make_store,
     mcp_session,
     new_graph,
     run,
@@ -40,6 +43,7 @@ from selfgraph.resolution import (
     _SameEntity,
     distinct_names,
     jaro_winkler,
+    lookup_keys,
     name_similarity,
     token_jaccard,
 )
@@ -925,6 +929,106 @@ def test_cypher_entity_keys_follow_rewrites_and_entities_stored_without_keys_sti
     run(g.run_cypher("MATCH (n:Entity) WHERE n.ns = $ns AND n.id = $id REMOVE n._keys", {"ns": g.namespace, "id": IBM}))
     facts = {"entities": [{"type": "Company", "name": "IBM Corp", "external_ids": {"ticker": "IBM"}}]}
     assert [(m.survivor_id, m.reason) for m in run(g.insert.facts(facts)).merges] == [(IBM, "external_id")]
+
+
+def _entity_keys(g, eid):
+    query = "MATCH (k:EntityKey) WHERE k.ns = $ns AND k.eid = $eid RETURN k.key AS key"
+    return sorted(r["key"] for r in run(g.run_cypher(query, {"ns": g.namespace, "eid": eid})).rows)
+
+
+@pytest.mark.skipif(not RAW_CYPHER, reason="EntityKey nodes are the Cypher stores'")
+def test_cypher_entity_key_nodes_follow_rewrites_merges_and_deletes():
+    g = fresh_graph("keys", resolver="default")
+    _seed(
+        g, {"type": "Person", "name": "Robert Smith", "aliases": ["Bob Smith"]}, {"type": "Person", "name": "Ann Lee"}
+    )
+    robert, ann = entity_id("Person", "Robert Smith"), entity_id("Person", "Ann Lee")
+    assert _entity_keys(g, robert) == sorted(lookup_keys(robert, "Robert Smith", ["Bob Smith"], {}))
+
+    run(g.entities.update(robert, remove_aliases=["Bob Smith"]))
+    assert _entity_keys(g, robert) == sorted(lookup_keys(robert, "Robert Smith", [], {}))
+
+    run(g.store.upsert_node(g.namespace, "Entity", robert, {"source_count": 5}))
+    assert _entity_keys(g, robert) == ["*"]
+    assert [m.entity.id for m in run(g.entities.find("Robert Smith"))] == [robert]
+
+    run(g.entities.merge(robert, ann))
+    assert _entity_keys(g, ann) == []
+    assert "form:ann lee" in _entity_keys(g, robert)
+    assert [m.entity.id for m in run(g.entities.find("Ann Lee"))] == [robert]
+
+    run(g.entities.delete(robert))
+    assert _entity_keys(g, robert) == []
+
+
+@pytest.mark.skipif(not RAW_CYPHER, reason="EntityKey nodes are the Cypher stores'")
+def test_cypher_initialize_writes_entity_keys_for_entities_stored_before_them():
+    g = fresh_graph("keys", resolver="default")
+    _seed(g, IBM_SEED, {"type": "Person", "name": "Robert Smith", "aliases": ["Bob Smith"]})
+    robert = entity_id("Person", "Robert Smith")
+    own = {"ns": g.namespace, "id": IBM}
+    run(g.run_cypher("MATCH (n:Entity) WHERE n.ns = $ns AND n.id = $id REMOVE n._keys", own))
+    unkeyed = "MATCH (k:EntityKey) WHERE k.ns = $ns OR (k.id = 'backfilled' AND k.ns = '') DELETE k"
+    stores = [make_store() for _ in range(4)]
+
+    async def initialize_together():
+        await asyncio.gather(*(store.initialize() for store in stores))
+
+    try:
+        for _ in range(2):
+            run(g.run_cypher(unkeyed, {"ns": g.namespace}))
+            run(initialize_together())
+            assert _entity_keys(g, robert) == sorted(lookup_keys(robert, "Robert Smith", ["Bob Smith"], {}))
+            assert _entity_keys(g, IBM) == ["*"]
+        run(g.run_cypher("MATCH (k:EntityKey {id: 'backfilled', ns: ''}) DELETE k"))
+        run(initialize_together())
+        assert _entity_keys(g, robert) == sorted(lookup_keys(robert, "Robert Smith", ["Bob Smith"], {}))
+    finally:
+        for store in stores:
+            run(store.close())
+    facts = {
+        "entities": [
+            {"type": "Company", "name": "IBM Corp", "external_ids": {"ticker": "IBM"}},
+            *_people("bob smith")["entities"],
+        ]
+    }
+    merges = run(g.insert.facts(facts)).merges
+    assert sorted((m.survivor_id, m.reason) for m in merges) == [(IBM, "external_id"), (robert, "alias")]
+
+    run(g.run_cypher("MATCH (k:EntityKey) WHERE k.ns = $ns DELETE k", {"ns": g.namespace}))
+    run(g.store.initialize())
+    assert _entity_keys(g, robert) == []
+
+
+@pytest.mark.skipif(TEST_STORE != "neo4j", reason="the plan is Neo4j's")
+def test_neo4j_entity_lookup_seeks_the_entity_key_index():
+    g = fresh_graph("keys", resolver="default")
+    _seed(g, *({"type": "Person", "name": f"Person {i}"} for i in range(20)))
+    seen = []
+    real = g.store._run
+
+    async def spy(query, params=None):
+        seen.append((query, params))
+        return await real(query, params)
+
+    g.store._run = spy
+    rows = run(g.store.entities_matching(g.namespace, lookup_keys("person:person-7", "Person 7", [], {})))
+    g.store._run = real
+    assert [r["id"] for r in rows] == ["person:person-7"]
+
+    async def plan(query, params):
+        async with g.store._session() as session:
+            return (await (await session.run("EXPLAIN " + query, params)).consume()).plan
+
+    def operators(node):
+        return [
+            node["operatorType"].split("@")[0],
+            *(op for child in node.get("children", []) for op in operators(child)),
+        ]
+
+    ops = operators(run(plan(*seen[-1])))
+    assert "NodeIndexSeek" in ops
+    assert not any("Scan" in op for op in ops)
 
 
 @pytest.mark.skipif(not KUZU, reason="the match key table is Kuzu's")
@@ -2178,12 +2282,15 @@ def test_generic_aliases_do_not_merge_in_default_or_fuzzy_resolver():
     cased = [
         _entity("person:t", "Person", "Target", aliases=["Theseus", "北京", "42", "თბილისი", "ª", "ʰ", "თბილისი Labs"])
     ]
-    for alias in ("Theseus", "北京", "თბილისი", "ª", "ʰ", "თბილისი Labs"):
+    for alias in ("Theseus", "北京", "თბილისი", "ʰ", "თბილისი Labs"):
         assert (
             DefaultResolver().decide(EntityInput(type="Person", name="Other", aliases=[alias]), cased).target_id
             == "person:t"
         )
-    assert DefaultResolver().decide(EntityInput(type="Person", name="Other", aliases=["42"]), cased).target_id is None
+    for alias in ("42", "ª"):
+        assert (
+            DefaultResolver().decide(EntityInput(type="Person", name="Other", aliases=[alias]), cased).target_id is None
+        )
 
 
 def test_generic_alias_kept_for_display_and_lookup_without_merging():

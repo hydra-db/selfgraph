@@ -124,8 +124,22 @@ function suite(spec: StoreSpec) {
       for (let k = 1; k <= writes.count; k++) {
         const cut = await graph();
         const counted = cutAt(cut, k);
-        await expect(OPS[op]!(cut)).rejects.toThrow("connection lost");
-        counted.restore();
+        if (spec.name !== "hydradb") {
+          await expect(OPS[op]!(cut)).rejects.toThrow("connection lost");
+          counted.restore();
+        } else {
+          const outcome = await OPS[op]!(cut).then(
+            () => null,
+            (exc: unknown) => exc,
+          );
+          counted.restore();
+          if (outcome === null && counted.count < k) {
+            expect([k, await state(cut)]).toEqual([k, want]);
+            continue;
+          }
+          expect(outcome).toBeInstanceOf(Error);
+          expect((outcome as Error).message).toContain("connection lost");
+        }
         await OPS[op]!(cut);
         expect([k, await state(cut)]).toEqual([k, want]);
       }
@@ -245,6 +259,39 @@ function suite(spec: StoreSpec) {
     600_000,
   );
 
+  it.each([{ id: "decision:pick" }, {}])(
+    "keeps the decision steps when an unmerge cut off at any write runs again (%o)",
+    async (explicit) => {
+      const picked = async (): Promise<[SelfGraph, string]> => {
+        const g = open();
+        for (const name of ["Acme", "Acme Widgets", "Globex"]) await g.entities.create(name, "Company");
+        const rel = await g.relations.create(WIDGETS, "PARTNER_OF", GLOBEX);
+        await g.decisions.create("Pick", { steps: [rel.id], actor_entity: WIDGETS, ...explicit });
+        return [g, (await g.entities.merge(ACME, WIDGETS)).merges[0]!.id];
+      };
+      const picks = async (g: SelfGraph) => {
+        const steps = await g.store.matchNodes(g.namespace, "DecisionStep");
+        const decisions = (await g.decisions.list()).items.map((d) => [d.id, d.steps.map((s) => s.relation_id)]);
+        return [sorted(decisions), steps.map((n) => n.id as string).sort()];
+      };
+      const [g, mid] = await picked();
+      const undoing = cutAt(g, 0);
+      await g.entities.unmerge(mid);
+      undoing.restore();
+      const whole = await picks(g);
+      expect((whole[0] as unknown[][])[0]![1]).toHaveLength(1);
+      for (let k = 1; k <= undoing.count; k++) {
+        const [cut, made] = await picked();
+        const counted = cutAt(cut, k);
+        await expect(cut.entities.unmerge(made)).rejects.toThrow("connection lost");
+        counted.restore();
+        await cut.entities.unmerge(made).catch((e: unknown) => expect(e).toMatchObject({ code: "merge_reverted" }));
+        expect([k, await picks(cut)]).toEqual([k, whole]);
+      }
+    },
+    600_000,
+  );
+
   it("finishes a cut off retype while an identical entity it did not write conflicts", async () => {
     const people = async (): Promise<SelfGraph> => {
       const g = open();
@@ -263,8 +310,18 @@ function suite(spec: StoreSpec) {
     if (writes.count < 3) return;
     const g = await people();
     const counted = cutAt(g, 3);
-    await expect(g.entities.retype("person:bo", "Employee")).rejects.toThrow("connection lost");
-    counted.restore();
+    if (spec.name !== "hydradb") {
+      await expect(g.entities.retype("person:bo", "Employee")).rejects.toThrow("connection lost");
+      counted.restore();
+    } else {
+      const outcome = await g.entities.retype("person:bo", "Employee").then(
+        () => null,
+        (exc: unknown) => exc,
+      );
+      counted.restore();
+      if (outcome === null && counted.count < 3) return;
+      expect((outcome as Error).message).toContain("connection lost");
+    }
     expect((await g.entities.retype("person:bo", "Employee")).old_id).toBe("person:bo");
     await expect(g.entities.retype("person:ann", "Employee")).rejects.toThrow(ConflictError);
     expect(await g.entities.get("person:ann")).not.toBeNull();

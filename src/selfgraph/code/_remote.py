@@ -18,7 +18,16 @@ from ._files import MAX_ROOTS
 __all__ = ["GIT_TIMEOUT", "remote_name", "checked_source", "prepared_roots"]
 
 _SCHEME = re.compile(r"^(?:https?|ssh|git)://", re.IGNORECASE)
-_HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir="]
+_HARDENING = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "init.templateDir=",
+]
 _LOW_SPEED = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"]
 GIT_TIMEOUT = 300.0
 

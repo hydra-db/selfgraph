@@ -762,6 +762,7 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     expect((await resolved(g)).sort()).toEqual([
       "CALLS function:m.ts:use method:m.ts:base.run scope",
       "EXTENDS class:m.ts:worker class:m.ts:base scope",
+      "REFERENCES function:m.ts:use method:m.ts:base.run scope",
     ]);
   });
 
@@ -769,7 +770,10 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     writeFileSync(join(selfcopy, "m.ts"), SELF_COPY);
     const g = open();
     await g.code.index(selfcopy);
-    expect(await resolved(g)).toEqual(["CALLS function:m.ts:use function:m.ts:helper scope"]);
+    expect((await resolved(g)).sort()).toEqual([
+      "CALLS function:m.ts:use function:m.ts:helper scope",
+      "REFERENCES function:m.ts:use function:m.ts:helper scope",
+    ]);
   });
 
   it("follows a re-exported default from a default import", async () => {
@@ -796,6 +800,28 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
       "CALLS function:use.ts:use function:local.ts:make import",
       "CONSTRUCTS function:use.ts:use class:button.ts:panel import",
     ]);
+  });
+
+  it("follows calls through a namespace re-export and reaches their callers in impact", async () => {
+    const barrels = tempDir("sg-code-namespace-");
+    const files = {
+      "mod.ts": "export function helper(): number {\n  return 1;\n}\n",
+      "barrel.ts": "export * as ns from './mod';\n",
+      "main.ts": "import * as bar from './barrel';\nexport function entry(): number {\n  return bar.ns.helper();\n}\n",
+      "named.js": "import { ns } from './barrel';\nexport function pick() {\n  return ns.helper();\n}\n",
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(barrels, name), text);
+    const g = open();
+    await g.code.index(barrels);
+    expect((await resolved(g)).filter((edge) => edge.startsWith("C") || edge.startsWith("R")).sort()).toEqual([
+      "CALLS function:main.ts:entry function:mod.ts:helper import",
+      "CALLS function:named.js:pick function:mod.ts:helper import",
+      "REEXPORTS file:barrel.ts file:mod.ts path",
+    ]);
+    const reached = (await g.code.impact("function:mod.ts:helper")).reached.map((hit) => hit.entity.id);
+    expect(reached.sort()).toEqual(["function:main.ts:entry", "function:named.js:pick"]);
+    const changed = (await g.code.changeImpact({ "mod.ts": [[1, 1]] })).reached.map((hit) => hit.entity.id);
+    expect(changed.sort()).toEqual(["function:main.ts:entry", "function:named.js:pick"]);
   });
 
   it("follows class bases for super calls and never the interfaces a class implements", async () => {

@@ -143,6 +143,41 @@ function suite(spec: StoreSpec): void {
       },
     );
   }
+  it.runIf(!spec.transactional)(
+    "drops the alternative when an entity delete is cut off at any write and retried",
+    async () => {
+      const build = async () => {
+        const g = open();
+        await g.entities.create("Core", "Team");
+        for (const name of ["Hydradb", "Neo4j", "Other"]) await g.entities.create(name, "Company");
+        await g.decisions.create("Pick a store", {
+          id: "decision:d1",
+          actor_entity: "team:core",
+          outcome_entity: "company:hydradb",
+          alternative_entities: ["company:neo4j", "company:other"],
+        });
+        return g;
+      };
+      const clean = await build();
+      const writes = await countStoreWrites(clean, null, async () => {
+        await clean.entities.delete("company:neo4j");
+      });
+      const whole = (await clean.decisions.get("decision:d1"))!.alternative_entities;
+      expect(whole).toEqual(["company:other"]);
+      for (let cut = 0; cut < writes.length; cut++) {
+        const g = await build();
+        await countStoreWrites(g, cut, async () => {
+          await expect(g.entities.delete("company:neo4j")).rejects.toThrow("connection lost");
+        });
+        await g.entities.delete("company:neo4j").catch((error) => {
+          if (!(error instanceof NotFoundError)) throw error;
+        });
+        const after = (await g.decisions.get("decision:d1"))!.alternative_entities;
+        expect(after, `cut at write ${cut}: ${writes[cut]}`).toEqual(whole);
+        expect((await g.decisions.update("decision:d1", { rationale: "later" })).rationale).toBe("later");
+      }
+    },
+  );
   it("keeps tabs and line breaks in a decision summary and rationale", async () => {
     const g = open();
     const text = "Line one.\n\tLine two.\r\nLine three.";

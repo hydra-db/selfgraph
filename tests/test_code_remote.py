@@ -309,6 +309,9 @@ def test_mcp_index_code_refuses_remote_urls_unless_the_server_opts_in(tmp_path, 
             )
     for allowed in (True, "1"):
         with mcp_session(prefix="remote-optin", allow_remote_code=allowed) as server:
+            listed = run(server.build_server().list_tools())
+            hints = {t.name: t.annotations.model_dump(by_alias=True)["openWorldHint"] for t in listed}
+            assert (hints["index_code"], hints["sync_folder"]) == (True, False)
             with pytest.raises(ValidationError, match="cannot fetch remote code root") as caught:
                 run(server.index_code(paths=[remote[0]]))
             assert caught.value.code == "invalid_argument"

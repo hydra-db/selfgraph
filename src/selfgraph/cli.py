@@ -20,7 +20,7 @@ from typing import Any, NoReturn, get_args
 
 from . import _ops
 from ._context import CONTEXT_FORMATS
-from ._diagram import DIAGRAM_FORMATS, neighbors_dot, neighbors_mermaid
+from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import timeline_view
 from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary
 from ._install import (
@@ -38,9 +38,10 @@ from ._install import (
     plan_install,
     server_command,
 )
+from ._telemetry import set_entrypoint
 from .citations import check_citations
 from .code._changes import git_diff
-from .code._files import SKIPPED_RULES, ignore_rules, is_directory
+from .code._files import SKIPPED_RULES, check_roots, ignore_rules, is_directory, outer_rules
 from .code._ignore import ignored, parse_rules
 from .code._remote import _inside, remote_name
 from .errors import (
@@ -57,9 +58,19 @@ from .extraction.chunking import CHUNKINGS
 from .ids import _has_surrogate
 from .llm.base import summarize_error
 from .mcp.server import bounded_sync
-from .models import CodeLimits, SourceDiff, Stance, Status, SyncResult, TimelineEvent, did_you_mean, suggest_key
+from .models import (
+    CodeLimits,
+    SourceDiff,
+    Stance,
+    Status,
+    Subgraph,
+    SyncResult,
+    TimelineEvent,
+    did_you_mean,
+    suggest_key,
+)
 from .resolution import ResolverMode
-from .resources._common import DEFAULT_PAGE_LIMIT
+from .resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from .retrieval import DIRECTIONS, KINDS, MAX_DEPTH, STRATEGIES
 from .runtime import (
     DECISION_CLEARABLE,
@@ -135,8 +146,8 @@ _MAINTENANCE_PRUNE_HELP = (
     "no criterion, orphans and history retired over 30d ago); plans only unless dry_run is false"
 )
 _TOOLS_HELP = "tool profile to serve: core, write, admin, or all (default $SELFGRAPH_TOOLS, else core)"
-_INSTALL_TOOLS_HELP = "tool profile the server serves: core, write, admin, or all (default: the entry's, else core)"
-_INSTALL_READ_ONLY_HELP = "serve only the read tools; an entry that already is stays read-only"
+_INSTALL_TOOLS_HELP = "tool profile the server serves: core, write, admin, or all (default: a global entry's or core)"
+_INSTALL_READ_ONLY_HELP = "serve only the read tools; a global entry that already is stays read-only"
 _NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA"
 _OBJECT_TYPES = {
     "entities": "Entity",
@@ -672,6 +683,99 @@ _WRITE_ERRORS = {
 }
 
 
+def _check_diagram_bounds(args) -> None:
+    """Reject a negative --depth or a --max-nodes below 1.
+
+    @param args (argparse.Namespace): diagram export or view arguments.
+    @return (None): nothing.
+    """
+    if args.depth < 0:
+        raise ValidationError(f"depth must be >= 0, got {args.depth}", field="depth")
+    if args.max_nodes < 1:
+        raise ValidationError(f"--max-nodes must be >= 1, got {args.max_nodes}", field="max_nodes")
+
+
+def _write_cli_file(path: str, content: str, label: str, field: str) -> None:
+    """Write text to path, turning OSError into a ValidationError.
+
+    @param path (str): destination file path.
+    @param content (str): text to write.
+    @param label (str): noun phrase for the error message.
+    @param field (str): CLI field name for the error.
+    @return (None): nothing.
+    """
+    try:
+        Path(path).write_text(content, encoding="utf-8")
+    except OSError as exc:
+        kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
+        raise ValidationError(f"cannot write the {label} to {path!r}: {kind}", field=field) from exc
+
+
+async def _select_diagram_entities(
+    graph, max_nodes: int, *, entity_type: str | None = None, as_of: Any = None, known_at: Any = None
+) -> list[str]:
+    """Page through entities up to max_nodes, filtering historical reads before capping.
+
+    @param graph (SelfGraph): the open graph.
+    @param max_nodes (int): maximum number of seed entities to return.
+    @param entity_type (str | None): optional entity type filter.
+    @param as_of (Any): optional valid-time filter.
+    @param known_at (Any): optional known-time filter.
+    @return (list[str]): selected entity ids.
+    """
+    historical = as_of is not None or known_at is not None
+    selected: list[str] = []
+    cursor: str | None = None
+    while len(selected) < max_nodes:
+        limit = MAX_PAGE_LIMIT if historical else min(MAX_PAGE_LIMIT, max_nodes - len(selected))
+        page = await graph.entities.list(type=entity_type, cursor=cursor, limit=limit)
+        if not historical:
+            selected.extend(entity.id for entity in page.items)
+        else:
+            checks = await asyncio.gather(
+                *(graph.entities.get(e.id, as_of=as_of, known_at=known_at) for e in page.items)
+            )
+            selected.extend(v.id for v in checks if v is not None)
+        if page.next_cursor is None or not page.items:
+            break
+        cursor = page.next_cursor
+    return selected[:max_nodes]
+
+
+async def _collect_view_evidence(graph, result, *, historical: bool) -> dict[str, list[dict[str, Any]]]:
+    """Fetch evidence quotes and source ids for entities and relations in a view.
+
+    @param graph (SelfGraph): the open graph.
+    @param result (RetrievalResult): the retrieved subgraph and context records.
+    @param historical (bool): whether the view is filtered by as_of or known_at.
+    @return (dict[str, list[dict[str, Any]]]): serialized evidence records keyed by target id.
+    """
+    allowed: dict[str, set[str]] = {}
+    if historical:
+        for rec in result.context_records:
+            allowed.setdefault(rec.id, set()).update(s for s in (rec.source_id, *rec.source_ids) if s)
+    targets = [
+        (kind, rec.id)
+        for kind, recs in (("entity", result.subgraph.entities), ("relation", result.subgraph.relations))
+        for rec in recs
+        if rec.source_count > 0 and (not historical or allowed.get(rec.id))
+    ]
+    out: dict[str, list[dict[str, Any]]] = {}
+    for start in range(0, len(targets), 16):
+        batch = targets[start : start + 16]
+        pages = await asyncio.gather(
+            *(
+                graph.entities.evidence(tid, limit=20) if k == "entity" else graph.relations.evidence(tid, limit=20)
+                for k, tid in batch
+            )
+        )
+        for (_, tid), page in zip(batch, pages, strict=True):
+            items = [ev for ev in page.items if not historical or ev.source_id in allowed.get(tid, ())]
+            if items:
+                out[tid] = [ev.model_dump(mode="json") for ev in items]
+    return out
+
+
 async def _export_facts(graph, args):
     """Export the namespace as insert facts JSON, printed for no file or '-', else written to the file.
 
@@ -682,12 +786,84 @@ async def _export_facts(graph, args):
     facts = await graph.export_facts()
     if args.file in (None, "-"):
         return facts
-    try:
-        Path(args.file).write_text(f"{dumps(facts)}\n", encoding="utf-8")
-    except OSError as exc:
-        kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
-        raise ValidationError(f"cannot write the facts to {args.file!r}: {kind}", field="file") from exc
-    return {"file": args.file, **{key: len(items) for key, items in facts}}
+    _write_cli_file(args.file, f"{dumps(facts)}\n", "facts", "file")
+    return {"file": args.file, **{key: len(items) for key, items in facts if isinstance(items, list)}}
+
+
+async def _diagram_export(graph, args):
+    """Export a namespace, type neighborhood, or retrieval subgraph as Mermaid or DOT.
+
+    @param graph (SelfGraph): the graph.
+    @param args (argparse.Namespace): diagram export arguments.
+    @return (Any): diagram text or output metadata.
+    """
+    _check_diagram_bounds(args)
+    ids = (
+        None if args.query is not None else await _select_diagram_entities(graph, args.max_nodes, entity_type=args.type)
+    )
+    subgraph = (
+        Subgraph()
+        if ids == []
+        else (
+            await graph.retrieve(
+                args.query, entity_ids=ids, depth=args.depth, k=args.max_nodes, max_nodes=args.max_nodes
+            )
+        ).subgraph
+    )
+    text = subgraph_mermaid(subgraph) if args.format == "mermaid" else subgraph_dot(subgraph)
+    if args.file in (None, "-"):
+        return _Text(text)
+    _write_cli_file(args.file, text + "\n", "diagram", "file")
+    return {"file": args.file, "entities": len(subgraph.entities), "relations": len(subgraph.relations)}
+
+
+async def _view_graph(graph, args):
+    """Write a self-contained interactive HTML view of a graph slice.
+
+    @param graph (SelfGraph): the graph.
+    @param args (argparse.Namespace): view arguments.
+    @return (dict): the output file and record counts.
+    """
+    _check_diagram_bounds(args)
+    historical = args.as_of is not None or args.known_at is not None
+    ids: list[str] | None = None
+    if args.query is None:
+        if args.entity is not None:
+            ent = (
+                await graph.entities.get(args.entity, as_of=args.as_of, known_at=args.known_at) if historical else None
+            )
+            ids = ([ent.id] if ent is not None else []) if historical else [args.entity]
+        else:
+            ids = await _select_diagram_entities(graph, args.max_nodes, as_of=args.as_of, known_at=args.known_at)
+    if args.query is None and not ids:
+        payload = {
+            **Subgraph().model_dump(mode="json"),
+            "context_records": [],
+            "evidence": [],
+            "record_evidence": {},
+            "hubs": [],
+            "conflicts": [],
+        }
+    else:
+        res = await graph.retrieve(
+            args.query,
+            entity_ids=ids,
+            depth=args.depth,
+            max_nodes=args.max_nodes,
+            as_of=args.as_of,
+            known_at=args.known_at,
+            numbered=True,
+        )
+        payload = {
+            **res.subgraph.model_dump(mode="json"),
+            "context_records": [r.model_dump(mode="json") for r in res.context_records],
+            "evidence": [i.model_dump(mode="json") for i in res.evidence or []],
+            "record_evidence": await _collect_view_evidence(graph, res, historical=historical),
+            "hubs": res.hubs,
+            "conflicts": [c.model_dump(mode="json") for c in res.conflicts],
+        }
+    _write_cli_file(args.out, graph_html(payload), "graph view", "out")
+    return {"file": args.out, "entities": len(payload["entities"]), "relations": len(payload["relations"])}
 
 
 async def _export_snapshot(graph, args):
@@ -738,6 +914,33 @@ async def _drop_namespace(graph, args):
         print(f"type the namespace name to drop {graph.namespace!r}: ", end="", file=sys.stderr, flush=True)
         confirm = sys.stdin.readline().strip()
     return await graph.drop_namespace(dry_run=args.dry_run, confirm=confirm)
+
+
+async def _get_source(graph, args):
+    """Print one stored source, failing with not_found when the namespace never stored it.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed command, with id.
+    @return (SourceInfo): the source.
+    """
+    found = await graph.sources.get(args.id)
+    if found is None:
+        raise NotFoundError("Source", args.id, namespace=graph.namespace)
+    return found
+
+
+async def _erase_source(graph, args):
+    """Erase a source for good, or list what would go with --dry-run.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed command, with id, yes, and dry_run.
+    @return (SourceEraseResult): what was erased, or would be.
+    """
+    if not args.dry_run and not args.yes:
+        raise ValidationError(
+            "source erase needs --yes to erase the source, or --dry-run to list what it would delete", field="yes"
+        )
+    return await graph.sources.erase(args.id, dry_run=args.dry_run)
 
 
 _VAULT_MANIFEST = ".selfgraph-export.json"
@@ -858,6 +1061,8 @@ async def _sync_files(graph, args, folder: Path, scan: FolderScan, changed: Coll
             resolver=args.call_resolver,
             contradiction=args.call_contradiction,
             chunking=args.chunking,
+            chunk_size=args.chunk_size,
+            chunk_overlap=args.chunk_overlap,
             force=args.force,
         )
     finally:
@@ -979,19 +1184,33 @@ def _code_stamps(roots: list[str], patterns: list[str]) -> dict[str, tuple[int, 
     @return (dict[str, tuple[int, int]]): each file's path and its mtime and size.
     """
     found: dict[str, tuple[int, int]] = {}
-    extra = parse_rules("\n".join(patterns), "")
-    pending = [(root, "", list(SKIPPED_RULES)) for root in roots]
+    pending = []
+    real, _ = check_roots(roots)
+    for root in real:
+        try:
+            lead, outer, excluded, _unread, depends = outer_rules(root)
+        except OSError:
+            lead, outer, excluded, depends = "", [], False, []
+        for path in depends:
+            try:
+                info = os.stat(path)
+                found[os.path.abspath(path)] = (info.st_mtime_ns, info.st_size)
+            except OSError:
+                found[os.path.abspath(path)] = (-1, -1)
+        if not excluded:
+            extra = parse_rules("\n".join(patterns), lead)
+            pending.append((root, "", [*SKIPPED_RULES, *outer], lead + "/" if lead else "", extra))
     while pending:
-        directory, rel, rules = pending.pop()
+        directory, rel, rules, at, extra = pending.pop()
         try:
             with os.scandir(directory) as listing:
                 entries = list(listing)
-            local = [*rules, *ignore_rules(directory, rel, [entry.name for entry in entries])[0]]
+            local = [*rules, *ignore_rules(directory, (at + rel).rstrip("/"), [entry.name for entry in entries])[0]]
             for entry in entries:
                 child = f"{rel}/{entry.name}" if rel else entry.name
                 if is_directory(entry):
-                    if not entry.name.startswith(".") and not ignored([*local, *extra], child, True):
-                        pending.append((entry.path, child, local))
+                    if not entry.name.startswith(".") and not ignored([*local, *extra], at + child, True):
+                        pending.append((entry.path, child, local, at, extra))
                 elif entry.is_file(follow_symlinks=False):
                     stat = entry.stat(follow_symlinks=False)
                     found[entry.path] = (stat.st_mtime_ns, stat.st_size)
@@ -1203,9 +1422,9 @@ def _add_call_overrides(p: argparse.ArgumentParser) -> None:
 
 
 def _add_chunking(p: argparse.ArgumentParser) -> None:
-    """Add the --chunking flag of the commands that store source text.
+    """Add the --chunking, --chunk-size, and --chunk-overlap flags of the commands that store source text.
 
-    @param p (argparse.ArgumentParser): the parser to add it to.
+    @param p (argparse.ArgumentParser): the parser to add them to.
     @return (None): nothing.
     """
     p.add_argument(
@@ -1213,6 +1432,18 @@ def _add_chunking(p: argparse.ArgumentParser) -> None:
         default="tokens",
         choices=CHUNKINGS,
         help="how source text is chunked: tokens, or markdown to split on headings and keep each chunk's section",
+    )
+    p.add_argument(
+        "--chunk-size",
+        type=int,
+        default=None,
+        help="most tokens per chunk (default 512); another size stores the text as a version of its own",
+    )
+    p.add_argument(
+        "--chunk-overlap",
+        type=int,
+        default=None,
+        help="tokens consecutive chunks share (default min(64, chunk size / 4))",
     )
 
 
@@ -1253,7 +1484,17 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
                 "ignored by kuzu, ladybug, and sqlite"
             },
         ),
+        ("--tenant", {"help": "HydraDB tenant that scopes the database; ignored by every other store"}),
+        ("--sub-tenant", {"help": "HydraDB sub-tenant within --tenant; ignored by every other store"}),
         ("--namespace", {"help": "graph namespace (default 'default')"}),
+        (
+            "--telemetry",
+            {
+                "choices": ("true", "false"),
+                "help": "send anonymous usage counts (on by default; false turns them off); see docs/telemetry.md",
+            },
+        ),
+        ("--telemetry-url", {"help": "usage receiver URL; see docs/telemetry.md"}),
         ("--llm-provider", {"help": "any litellm provider, e.g. anthropic, openai, ollama"}),
         ("--llm-model", {"help": "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider"}),
         ("--llm-api-key", {}),
@@ -1492,6 +1733,7 @@ def build_parser() -> argparse.ArgumentParser:
             a.to_store,
             a.settings if a.settings.store else None,
             a.only_namespace,
+            a.settings,
         )
     )
     ca = sub.add_parser(
@@ -1510,6 +1752,14 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     ex = sub.add_parser("export", help="export the graph").add_subparsers(dest="target", required=True)
+    for diagram_format in ("mermaid", "dot"):
+        diagram = ex.add_parser(diagram_format, help=f"export a namespace or subgraph as {diagram_format}")
+        diagram.add_argument("file", nargs="?")
+        diagram.add_argument("--type", help="include entities of this type and their depth-hop neighbors")
+        diagram.add_argument("--query", help="retrieve a subgraph for this question")
+        diagram.add_argument("--depth", type=int, default=1)
+        diagram.add_argument("--max-nodes", type=int, default=200, help="node cap (default 200)")
+        diagram.set_defaults(func=_diagram_export, format=diagram_format)
     eo = ex.add_parser("obsidian", help="write the namespace as an Obsidian vault of Markdown notes into DIRECTORY")
     eo.add_argument("directory")
     eo.add_argument(
@@ -1519,6 +1769,15 @@ def build_parser() -> argparse.ArgumentParser:
         "an earlier export wrote that this one does not",
     )
     eo.set_defaults(func=_export_obsidian)
+    view = sub.add_parser("view", help="write a self-contained interactive HTML graph view")
+    view.add_argument("--out", default="graph.html")
+    view.add_argument("--query")
+    view.add_argument("--entity")
+    view.add_argument("--depth", type=int, default=2)
+    view.add_argument("--max-nodes", type=int, default=200, help="node cap (default 200)")
+    view.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
+    view.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
+    view.set_defaults(func=_view_graph)
     ef = ex.add_parser(
         "facts", help="write the namespace's current state as insert facts JSON to FILE, or '-' or none for stdout"
     )
@@ -1750,6 +2009,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     it.add_argument("--facts", help="a facts JSON file to store with the text instead of extracting, or '-' for stdin")
     it.add_argument(
+        "--no-restate",
+        dest="restate",
+        action="store_false",
+        help="with --replace-source and --facts, finish a version written over several calls: keep what they wrote",
+    )
+    it.add_argument(
         "--force",
         action="store_true",
         help=(
@@ -1771,8 +2036,11 @@ def build_parser() -> argparse.ArgumentParser:
                 contradiction=a.call_contradiction,
                 replace_source=a.replace_source,
                 chunking=a.chunking,
+                chunk_size=a.chunk_size,
+                chunk_overlap=a.chunk_overlap,
                 facts=None if a.facts is None else read_json(a.facts, "facts"),
                 force=a.force,
+                restate=a.restate,
             )
         )
 
@@ -1890,7 +2158,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ci.set_defaults(func=_code_index)
     cm = code.add_parser(
-        "impact", help="follow CALLS and CONSTRUCTS, into constructors, from a code entity transitively, nearest first"
+        "impact",
+        help="follow CALLS, CONSTRUCTS, and REFERENCES, into constructors, from a code entity transitively, "
+        "nearest first",
     )
     cm.add_argument("id", nargs="?")
     cm.add_argument(
@@ -2094,6 +2364,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rco.add_argument("--revision", type=int, help="the revision to correct (default: the current one)")
     rco.set_defaults(func=lambda g, a: g.relations.correct(a.id, event_time=a.event_time, revision=a.revision))
+    ren = rel.add_parser("end", help="end a relation at a time with nothing replacing it, keeping its history")
+    ren.add_argument("id")
+    ren.add_argument("--at", type=_time("at"), help=f"when it stopped being true (default: now; {_ISO})")
+    _add_evidence(ren, "add ")
+    ren.set_defaults(func=lambda g, a: g.relations.end(a.id, at=a.at, evidence=_evidence(a.evidence)))
     rce = rel.add_parser("certify", help="mark a current relation as verified, so nothing retires it automatically")
     rce.add_argument("id")
     rce.add_argument("--by", required=True, help="who verified it")
@@ -2167,6 +2442,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_versions(pref, "preferences", "preference")
     _id_command(pref, "preferences", "delete", help="delete a preference and its versions")
+
+    src = sub.add_parser("source", help="list/get/retire/erase what one source wrote").add_subparsers(
+        dest="action", required=True
+    )
+    sl = src.add_parser("list", help="list stored sources with their versions and counts of what each backs")
+    _add_list_paging(sl)
+    sl.set_defaults(func=lambda g, a: g.sources.list(cursor=a.cursor, limit=a.limit))
+    sg = src.add_parser("get", help="print one source")
+    sg.add_argument("id")
+    sg.set_defaults(func=_get_source)
+    sr = src.add_parser("retire", help="retire a source: what only it states stops counting, history is kept")
+    sr.add_argument("id")
+    sr.add_argument("--at", type=_time("at"), help=f"when the source stopped stating its facts (default now; {_ISO})")
+    sr.set_defaults(func=lambda g, a: g.sources.retire(a.id, at=a.at))
+    se = src.add_parser("erase", help="erase a source, its passages, and the facts no other source backs, for good")
+    se.add_argument("id")
+    se.add_argument("--yes", action="store_true", help="confirm the erase, which cannot be undone")
+    se.add_argument("--dry-run", action="store_true", help="list what the erase would delete and write nothing")
+    se.set_defaults(func=_erase_source)
 
     dec = sub.add_parser("decision", help="create/get/list/update/delete decision traces").add_subparsers(
         dest="action", required=True
@@ -2416,7 +2710,7 @@ def _env_store(given: Mapping[str, str], settings: GraphSettings) -> dict[str, s
     }
 
 
-_INHERITED_KEYS = ("store", "uri", "database", "read_only")
+_INHERITED_KEYS = ("store", "uri", "database", "tenant", "sub_tenant", "read_only")
 
 
 def server_settings(entry: Mapping[str, str]) -> GraphSettings:
@@ -2431,6 +2725,8 @@ def server_settings(entry: Mapping[str, str]) -> GraphSettings:
         store=entry.get("store"),
         uri=entry.get("uri"),
         database=entry.get("database"),
+        tenant=entry.get("tenant"),
+        sub_tenant=entry.get("sub_tenant"),
         namespace="default" if namespace is None else namespace,
         read_only=entry.get("read_only"),
     )
@@ -2452,7 +2748,15 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
         store another process holds, such as the server install set up before, passes.
     """
     kind = store_kind(settings)
-    values = (settings.store, settings.uri, settings.database, settings.namespace, settings.read_only)
+    values = (
+        settings.store,
+        settings.uri,
+        settings.database,
+        settings.tenant,
+        settings.sub_tenant,
+        settings.namespace,
+        settings.read_only,
+    )
     server = kind in STORES and kind not in _CHECKED_STORES
     default = settings.store is None and settings.uri is None
     omitted = (settings.store is None and settings.uri is not None) or (
@@ -2615,10 +2919,17 @@ def _utf8_stdio() -> None:
 
     Windows opens a piped stream with the ANSI code page, so a name outside it made `print` raise after the command had
     already committed, and one inside it came out as bytes that are not UTF-8. Each stream keeps its error handler, so
-    stderr still escapes a message it cannot encode with `backslashreplace` rather than losing it.
+    stderr still escapes a message it cannot encode with `backslashreplace` rather than losing it. A stream that is
+    closed at start (`2>&-`) is None, so it writes to the null device instead.
     """
-    sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
-    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    else:
+        sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="backslashreplace")  # noqa: SIM115
+    else:
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
 def _color_flag(argv: list[str]) -> str | None:
@@ -2634,6 +2945,7 @@ def _color_flag(argv: list[str]) -> str | None:
 
 def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
+    set_entrypoint("cli")
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
@@ -2652,7 +2964,7 @@ def main(argv: list[str] | None = None) -> int:
     ignored = ignored_settings(settings) if args.command not in ("version", "migrate") else []
     for key in ignored:
         if getattr(args, key, None) is not None:
-            print(f"warning: --{key} is ignored by store {args.store}", file=sys.stderr)
+            print(f"warning: --{key.replace('_', '-')} is ignored by store {args.store}", file=sys.stderr)
     settings = dataclasses.replace(settings, **dict.fromkeys(ignored))
     misspelt = misspelt_env(settings.llm_api_key_env)
     try:

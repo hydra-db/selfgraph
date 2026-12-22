@@ -11,7 +11,7 @@ from selfgraph.stores.hydradb import _edge_id, _sk
 def test_hydradb_version_reads_filter_after_selecting_sources(monkeypatch):
     async def go():
         store = HydraDBStore("bolt://127.0.0.1:1", auth=("neo4j", "unused"))
-        execute = AsyncMock(side_effect=[CypherResult(rows=[{"source": 1}] * 257), *[CypherResult()] * 5])
+        execute = AsyncMock(return_value=CypherResult())
         monkeypatch.setattr(store, "_exec", execute)
         try:
             await store.match_edges("versions", from_label="Entity", to_label="Entity", type="KNOWS", current_only=True)
@@ -21,10 +21,11 @@ def test_hydradb_version_reads_filter_after_selecting_sources(monkeypatch):
             assert await store.edge_versions("versions", "Entity", "Entity", ["relation:b", "relation:a"]) == []
         finally:
             await store.close()
-        current_seed, current, history, by_id, versions, batch = (call.args[0] for call in execute.await_args_list)
-        assert "{`etype`: $seek}" in current_seed
-        assert "(a:Entity {ns: $ns})" in current
-        assert "NOT r.`ns` <> $eq0" in current and "NOT r.`etype` <> $eq1" in current
+        keyless, current, history, by_id, versions, batch = (call.args[0] for call in execute.await_args_list)
+        assert "MATCH ()-[r:RELATES {ns: $ns}]->()" in keyless and "` IS NULL" in keyless
+        assert "RETURN DISTINCT r.fl AS fl" in keyless
+        assert "MATCH ()-[r:RELATES]->() WHERE r.`k_RELATES_Entity_" in current and "STARTS WITH ''" in current
+        assert "NOT r.`tl` <> $tl" in current and "NOT r.`etype` <> $etype" in current
         assert "NOT r.is_current <> true" in current
         assert "UNWIND $fiids_in AS __a MATCH (a:Entity {id: __a})" in history and "NOT r.`ns` <> $eq0" in history
         assert "r.is_current" not in history
@@ -319,6 +320,7 @@ def test_unanchored_match_edges_seeks_the_edge_type_then_label_then_scan(monkeyp
         store = HydraDBStore("bolt://127.0.0.1:1", auth=("neo4j", "unused"))
         execute = AsyncMock(return_value=CypherResult())
         monkeypatch.setattr(store, "_exec", execute)
+        monkeypatch.setattr(store, "_all_keyed", AsyncMock(return_value=False))
         try:
             assert (
                 await store.match_edges(
@@ -452,12 +454,18 @@ def test_property_in_lists_dedupe_and_batch_inside_the_index_alternative_limit(m
     asyncio.run(go())
 
 
-def test_namespace_edge_counts_use_filter_predicates_and_labeled_endpoints(monkeypatch):
+def test_namespace_edge_counts_walk_edge_ids_and_never_use_edge_property_equality(monkeypatch):
     async def go():
         store = HydraDBStore("bolt://127.0.0.1:1", auth=("neo4j", "unused"))
+        edges = [
+            {"iid": 1, "ns": "work", "fl": "Entity", "tl": "Entity", "active": True},
+            {"iid": 2, "ns": "work", "fl": "Entity", "tl": "Entity", "active": None},
+            {"iid": 3, "ns": None, "fl": "Entity", "tl": "Entity", "active": True},
+            {"iid": 4, "ns": "work", "fl": "Entity", "tl": "Source", "active": True},
+        ]
         results = [
-            CypherResult(rows=[{"ns": "work", "c": 5}, {"ns": None, "c": 9}]),
-            CypherResult(rows=[{"ns": "work", "c": 2}]),
+            CypherResult(rows=edges),
+            CypherResult(rows=edges),
             CypherResult(
                 rows=[
                     {"fl": "Entity", "tl": "Entity", "active": True, "n": 1},
@@ -473,20 +481,16 @@ def test_namespace_edge_counts_use_filter_predicates_and_labeled_endpoints(monke
             versions = await store.count_edge_versions_in_ns("work")
         finally:
             await store.close()
-        assert every == {"work": 5}
-        assert current == {"work": 2}
+        assert every == {"work": 2}
+        assert current == {"work": 1}
         assert versions == {("Entity", "Entity", True): 1, ("Entity", "Entity", False): 4}
         calls = execute.await_args_list
         every_q, current_q, versions_q = (call.args[0] for call in calls)
         for query in (every_q, current_q, versions_q):
             assert re.search(r"\br\.`?[A-Za-z_][A-Za-z0-9_]*`?\s*=", query) is None
-        assert "MATCH (:Entity)-[r:RELATES]->(:Entity)" in every_q
-        assert "NOT r.`fl` <> $from_label" in every_q and "NOT r.`tl` <> $to_label" in every_q
-        assert "is_current" not in every_q
-        assert calls[0].args[1] == {"from_label": "Entity", "to_label": "Entity"}
-        assert "MATCH (:Entity)-[r:RELATES]->(:Entity)" in current_q
-        assert "NOT r.`is_current` <> $current" in current_q
-        assert calls[1].args[1]["current"] is True
+        for query in (every_q, current_q):
+            assert "MATCH ()-[r:RELATES]->() WHERE r.id > $after" in query and "ORDER BY r.id LIMIT $limit" in query
+        assert calls[0].args[1] == calls[1].args[1] == {"after": -1, "limit": 4096}
         assert "MATCH (a)-[r:RELATES {ns: $ns}]->()" in versions_q and "a.ns = $ns" in versions_q
         assert calls[2].args[1] == {"ns": "work"}
 

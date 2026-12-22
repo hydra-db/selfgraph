@@ -9,7 +9,7 @@ import { L_SOURCE_VERSION } from "../labels.js";
 import * as ops from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
 import { decodeSourceVersion } from "../serde.js";
-import { GIT_TIMEOUT, gitEnv } from "./remote.js";
+import { GIT_TIMEOUT, gitEnv, HARDENING } from "./remote.js";
 
 export const COMMIT_SOURCE = "git-commit:";
 const SHA = /^[0-9a-f]{4,64}$/;
@@ -67,6 +67,53 @@ export function withUserConfig<T>(run: (config: string) => T): T {
 }
 
 /**
+ * Build git config entries that turn off every filter driver the repository's own config names.
+ *
+ * @param cwd (string | undefined): the working directory, or undefined for the current one.
+ * @param env (NodeJS.ProcessEnv): the environment the git command runs in.
+ * @param field (string): the argument or flag at fault when the config cannot be read safely.
+ * @return (Record<string, string>): GIT_CONFIG_COUNT, KEY, and VALUE variables that empty each driver's clean, smudge, and process commands and make it optional; the variables take any driver name as is, where -c splits at "=". Throws ValidationError when a driver name is not UTF-8, since no variable can then name it.
+ */
+function noFilters(cwd: string | undefined, env: NodeJS.ProcessEnv, field: string): Record<string, string> {
+  let printed: Buffer;
+  try {
+    printed = execFileSync("git", ["config", "--name-only", "-z", "--get-regexp", "^filter\\."], {
+      cwd,
+      env,
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: GIT_TIMEOUT * 1000,
+      maxBuffer: Number.POSITIVE_INFINITY,
+      windowsHide: true,
+    });
+  } catch (exc) {
+    const error = exc as NodeJS.ErrnoException & { status?: number | null; stdout?: Buffer };
+    if (error.status == null) throw exc;
+    printed = error.stdout ?? Buffer.alloc(0);
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(printed);
+  } catch {
+    throw new ValidationError("the repository's git config names a filter driver that is not UTF-8", { field });
+  }
+  const keys = text.split("\0").filter(Boolean);
+  const drivers = [...new Set(keys.map((key) => key.slice("filter.".length, key.lastIndexOf("."))))].sort();
+  const options = [
+    ["clean", ""],
+    ["smudge", ""],
+    ["process", ""],
+    ["required", "false"],
+  ];
+  const entries = drivers.flatMap((driver) => options.map(([name, value]) => [`filter.${driver}.${name}`, value!]));
+  const out: Record<string, string> = { GIT_CONFIG_COUNT: String(entries.length) };
+  entries.forEach(([key, value], i) => {
+    out[`GIT_CONFIG_KEY_${i}`] = key!;
+    out[`GIT_CONFIG_VALUE_${i}`] = value!;
+  });
+  return out;
+}
+
+/**
  * Run one read-only git command in a working tree and return the bytes it prints.
  *
  * @param args (string[]): the git arguments.
@@ -78,10 +125,11 @@ export function withUserConfig<T>(run: (config: string) => T): T {
  */
 export function gitBytes(args: string[], field: string, cwd?: string, input?: Uint8Array, config?: string): Buffer {
   if (config === undefined) return withUserConfig((path) => gitBytes(args, field, cwd, input, path));
+  const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: config, GIT_ALLOW_PROTOCOL: "" };
   try {
-    return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
+    return execFileSync("git", [...HARDENING, "-c", "core.quotePath=false", ...args], {
       cwd,
-      env: { ...gitEnv(), GIT_CONFIG_GLOBAL: config },
+      env: { ...env, ...noFilters(cwd, env, field) },
       input: input ?? new Uint8Array(),
       stdio: ["pipe", "pipe", "pipe"],
       timeout: GIT_TIMEOUT * 1000,
@@ -89,6 +137,7 @@ export function gitBytes(args: string[], field: string, cwd?: string, input?: Ui
       windowsHide: true,
     });
   } catch (exc) {
+    if (exc instanceof ValidationError) throw exc;
     const error = exc as NodeJS.ErrnoException & { stderr?: Buffer };
     if (error.code === "ENOENT") throw new ValidationError("git is not installed or not on PATH", { field });
     if (error.code === "ETIMEDOUT") {
@@ -125,8 +174,9 @@ export function workTreeCommit(root: string, config: string): [string, Set<strin
   try {
     const commit = git(["rev-parse", "--verify", "HEAD^{commit}"]).trim();
     const tracked = new Set(git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0"));
-    for (const path of git(["diff", "--name-only", "-z", "--relative", "HEAD"]).split("\0")) tracked.delete(path);
-    const deleted = git(["diff", "--name-only", "-z", "--relative", "--diff-filter=D", "HEAD"]);
+    const diff = ["diff", "--ignore-submodules=dirty", "--name-only", "-z", "--relative"];
+    for (const path of git([...diff, "HEAD"]).split("\0")) tracked.delete(path);
+    const deleted = git([...diff, "--diff-filter=D", "HEAD"]);
     return [commit, tracked, deleted.split("\0").filter(Boolean)];
   } catch (exc) {
     if (exc instanceof ValidationError) return null;

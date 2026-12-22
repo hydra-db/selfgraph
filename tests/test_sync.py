@@ -143,6 +143,63 @@ def test_a_removed_or_replaced_source_stops_counting_toward_source_counts():
     assert current() == (2, 3)
 
 
+def test_a_source_removed_from_a_widely_stated_fact_stops_counting_before_the_next_insert_adds_to_it():
+    g = fresh_graph("sync-count-hub", extractor=CountingExtractor())
+    files = {f"{i}.md": "ann KNOWS bob" for i in range(17)}
+    rid = run(g.insert.sync(files)).sources[0].result.relations[0].id
+
+    def current():
+        return run(g.relations.get(rid)).source_count, run(g.entities.get("thing:ann")).source_count
+
+    assert current() == (17, 17)
+    run(g.insert.sync({"0.md": ""}))
+    assert current() == (16, 16)
+    run(g.insert.sync({"new.md": "ann KNOWS bob"}))
+    assert current() == (17, 17)
+    witness = run(g.store.match_nodes(g.namespace, "SourceCountWitness", equals={"target_id": "thing:ann"}))
+    assert [w["count"] for w in witness] == [17]
+    run(g.insert.sync({"0.md": "ann KNOWS bob"}))
+    assert current() == (18, 18)
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the version marks of a stopped restore")
+def test_a_restore_stopped_after_its_version_marks_leaves_the_next_insert_counting_exactly(monkeypatch):
+    g = fresh_graph("sync-count-restore", extractor=CountingExtractor())
+    files = {f"{i}.md": "ann KNOWS bob" for i in range(17)}
+    run(g.insert.sync({**files, "a.md": "ann KNOWS bob"}))
+    run(g.insert.sync({"a.md": ""}))
+    run(g.insert.sync({"new.md": "ann KNOWS bob"}))
+    assert run(g.entities.get("thing:ann")).source_count == 18
+    real = g.store.upsert_nodes
+
+    async def stop(ns, label, rows, *args, **kwargs):
+        """Stop the restore right after it writes its version marks, as a dropped connection does, once.
+
+        @param ns (str): the namespace.
+        @param label (str): the node label.
+        @param rows (list[tuple[str, dict]]): the nodes to write.
+        @param args (Any): the call's other arguments.
+        @param kwargs (Any): the call's options.
+        @return (Any): what the store returns, unless the write restores a version, which raises.
+        """
+        result = await real(ns, label, rows, *args, **kwargs)
+        if label == "SourceVersion" and any(props.get("replaced_by", "") is None for _, props in rows):
+            monkeypatch.setattr(g.store, "upsert_nodes", real)
+            raise RuntimeError("connection lost")
+        return result
+
+    monkeypatch.setattr(g.store, "upsert_nodes", stop)
+    try:
+        run(g.insert.sync({"a.md": "ann KNOWS bob"}))
+    except RuntimeError:
+        pass
+    monkeypatch.setattr(g.store, "upsert_nodes", real)
+    run(g.insert.sync({"other.md": "ann KNOWS bob"}))
+    assert run(g.entities.get("thing:ann")).source_count == 20
+    witness = run(g.store.match_nodes(g.namespace, "SourceCountWitness", equals={"target_id": "thing:ann"}))
+    assert [w["count"] for w in witness] == [20]
+
+
 def test_an_as_of_read_before_a_removal_still_quotes_the_removed_source():
     g = fresh_graph("sync-count-as-of", extractor=CountingExtractor())
     first = run(g.insert.sync({"a.md": "ann KNOWS bob"}))

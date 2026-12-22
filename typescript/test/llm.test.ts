@@ -276,7 +276,7 @@ describe("extraction name resolution", () => {
       null,
     ],
     [[["COMPANY", "Acme Corp"]], "ACME inc", "company:acme"],
-    [[["Person", "The Acme Inc"]], "The Acme Inc!", "person:the-acme-inc"],
+    [[["Person", "The Acme Inc"]], "The Acme Inc?", "person:the-acme-inc"],
     [[["Thing", "Acme Inc"]], "ACME INC.", "thing:acme-inc"],
   ] as Array<[Array<[string, string]>, string, string | null]>)(
     "pins the winner for %j and %s",
@@ -832,34 +832,45 @@ describe("LLM extraction through the AI SDK", () => {
       },
     }) as unknown as LLMClient;
 
-  it.each([
-    [[{ properties: { role: null } }], { team: "Platform" }],
-    [
-      [{ properties: { role: "a", office: "London" } }, { properties: { role: null } }],
-      { team: "Platform", office: "London" },
-    ],
-    [[{ properties: { role: null } }, { properties: { role: "b" } }], { team: "Platform", role: "b" }],
-  ])("lets an extracted null property clear the stored key: %j", async (rows, expected) => {
-    const g = open({ llm: relationsLlm(rows), resolver: "exact" });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Jane" },
-        { type: "Company", name: "Acme" },
+  it("1556 lets an extracted null property clear the stored key and warns when it replaces a value", async () => {
+    const rid = idsModule.relationId("person:jane", "WORKS_AT", "company:acme");
+    const folded = [
+      [
+        "rows_folded",
+        `2 relation rows share id '${rid}' and were stored as one; give each row its own id to keep them apart`,
       ],
-      relations: [
-        {
-          from_entity: "person:jane",
-          type: "WORKS_AT",
-          to_entity: "company:acme",
-          properties: { role: "x", team: "Platform" },
-        },
+    ];
+    const cases: [Array<Record<string, unknown>>, Record<string, unknown>, string[][]][] = [
+      [[{ properties: { role: null } }], { team: "Platform" }, []],
+      [
+        [{ properties: { role: "a", office: "London" } }, { properties: { role: null } }],
+        { team: "Platform", office: "London" },
+        folded,
       ],
-    });
-    const res = await g.insert.text("Jane works at Acme.", { source_id: "null-props" });
-    expect(res.warnings).toEqual([]);
-    const [rel] = (await g.relations.list()).items;
-    expect(rel!.properties).toEqual(expected);
-    expect(rel!.revision).toBe(2);
+      [[{ properties: { role: null } }, { properties: { role: "b" } }], { team: "Platform", role: "b" }, folded],
+    ];
+    for (const [rows, expected, warnings] of cases) {
+      const g = open({ llm: relationsLlm(rows), resolver: "exact" });
+      await g.insert.facts({
+        entities: [
+          { type: "Person", name: "Jane" },
+          { type: "Company", name: "Acme" },
+        ],
+        relations: [
+          {
+            from_entity: "person:jane",
+            type: "WORKS_AT",
+            to_entity: "company:acme",
+            properties: { role: "x", team: "Platform" },
+          },
+        ],
+      });
+      const res = await g.insert.text("Jane works at Acme.", { source_id: "null-props" });
+      expect(res.warnings.map((w) => [w.code, w.message])).toEqual(warnings);
+      const [rel] = (await g.relations.list()).items;
+      expect(rel!.properties).toEqual(expected);
+      expect(rel!.revision).toBe(2);
+    }
   });
 
   it("drops an extracted relation with a proto or control property key or a non-JSON value with a warning", async () => {
@@ -1099,6 +1110,22 @@ describe("LLM extraction through the AI SDK", () => {
     }
     expect(orders[0]).toEqual(Array.from({ length: 6 }, (_, i) => `Chunk${i}`));
     expect(orders[1]).toEqual(orders[0]);
+  });
+
+  it("logs the no-LLM warning once per graph but returns it on every insert", async () => {
+    const g = open();
+    const { result, logged } = await captureLog(async () => {
+      const out = [];
+      for (let i = 0; i < 3; i++) out.push(await g.insert.text(`Acme acquired Globex in 北京 ${i}.`));
+      return out;
+    });
+    expect(result.map((r) => r.warnings.map((w) => w.code))).toEqual([
+      ["basic_extraction", "caseless_script"],
+      ["basic_extraction", "caseless_script"],
+      ["basic_extraction", "caseless_script"],
+    ]);
+    expect(logged.filter((line) => line.startsWith("warning: basic_extraction:"))).toHaveLength(1);
+    expect(logged.filter((line) => line.startsWith("warning: caseless_script:"))).toHaveLength(1);
   });
 
   it("logs the no-LLM warning and chunk progress, and cites the chunk on extracted relations", async () => {

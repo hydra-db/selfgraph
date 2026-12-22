@@ -12,6 +12,7 @@ under Unreleased here.
 
 ### Added
 
+- `insert.text` and `insert.sync` take `chunk_size` and `chunk_overlap`, with `--chunk-size` and `--chunk-overlap` on `insert text` and `sync`; a size other than the default makes the text a version of its own (#1599).
 - `selfgraph migrate` copies a Kuzu or SQLite graph into the project's local HydraDB node, history included; `--to-store ladybug` copies into LadybugDB (#1188, #1197).
 - Stores: `SQLiteStore` (#905, #914, #917), `LadybugStore` (#1197), and a local HydraDB node per project for `store="hydradb"` with no URI (#1187).
 - `export_snapshot` and `import_snapshot`, with CLI commands (#901); `-` writes snapshots and facts to stdout (#1247).
@@ -21,15 +22,20 @@ under Unreleased here.
 - `run_cypher` takes a query timeout and a row cap (#878).
 - MCP tool profiles: `--tools core|write|admin|all` (#882).
 - Code index: impact from a git diff or commit range (#1195), the code graph as of a commit (#1196), commits and pull requests as sources (#1200), and imports for Java, Kotlin, PHP, and Rust (#1030).
+- Code index: a function passed or assigned by name in Python, JavaScript, or TypeScript, as in `map(helper, xs)` or `p.then(helper)`, links the code around it to the function with `REFERENCES`, which `code.impact` follows by default (#1686).
 - Retrieve: passages seeded lexically alongside entities (#889), entity aliases and properties in context (#890), conflicting current facts marked (#1192), and reversed decisions marked (#1080, #1171).
 - Embedding seed vectors are stored in the graph and reused (#894).
 - `diff` reports deletes, prunes, dedupes, and retired preferences (#879, #1177).
 - Inserted text has secrets and private blocks redacted (#1193).
+- `insert.extract` runs the graph's extraction on a text and writes nothing, so its facts can be stored later with `insert.text(facts=...)` (#1655).
 - `make dev`, `make test`, `make test-store`, and `make ci`, a store contract suite (`selfgraph.testing` and `@hydradb/selfgraph/testing`), and guides for adding a store or a code index language.
 
 ### Changed
 
+- `sources.erase` now also takes the property values and aliases that only the erased source gave off the entities and relations it keeps, their version history, and deletion records. Evidence records now store the values their source gave; evidence written before this change has none, so erase cannot take those older values back (#1797).
+- Code index now applies the ignore rules above the indexed folder, as sync already did: ancestor `.gitignore` and `.selfgraphignore` files, `.git/info/exclude`, and the global excludes file. Indexing a repository root now applies `.git/info/exclude` and global excludes too, a root excluded by a rule above it indexes nothing and raises the new `ignored_root` notice (previously indexed files under it are removed on a `remove_missing` reindex), and unreadable git exclude or config notices and sync reasons now name the specific failed file (#1627).
 - The HydraDB store requires HydraDB 0.6.0 and the local node runs 0.6.0. A 0.5.0 node is refused with `unsupported_store_version`; move a 0.5.0 graph with `export_snapshot` and `import_snapshot` (#1679).
+- Anonymous usage telemetry is on by default. Turn it off with `telemetry=False`, `SELFGRAPH_TELEMETRY=false` or `DO_NOT_TRACK=1`; [Usage telemetry](docs/telemetry.md) lists what is sent (#824).
 - The default store is a local HydraDB node per project. A project with a Kuzu graph from 0.3.0 refuses to start an empty graph beside it until you run `selfgraph migrate` or set the store (#1189, #1209).
 - Kuzu graphs are kept per project, and a locked graph opens read-only (#900).
 - The MCP server serves the `core` tool profile by default (#882) and stays pinned to its namespace (#947).
@@ -38,13 +44,21 @@ under Unreleased here.
 - CLI flags are never abbreviated (#1243). **Python**
 - An unknown option raises `ValidationError` with code `unknown_key` instead of `TypeError` (#1204). **Python**
 - The MCP `run_cypher` tool rejects `SHOW` statements; `run_cypher` in the Python and TypeScript API still runs them (#1040).
+- `selfgraph install` in a project rebuilds the entry's `command` and `args` and keeps only `enabled` and the `SELFGRAPH_*` variables of an existing entry, without `SELFGRAPH_TOOLS` and `SELFGRAPH_ALLOW_REMOTE_CODE`, printing a warning for each item it drops; pass `--tools` and `--read-only` on each run (#1452).
 - `export obsidian` refuses a non-empty folder unless `--force` is given (#876).
 - `selfgraph sync` exits 1 when a source failed (#1086) and skips gitignored files (#1042).
 - Reads without `as_of` or `known_at` treat facts whose `event_time` is still to come as scheduled (#1096).
 - Ids spell a word-leading dot as `dot`, so `.NET` and `NET` stay apart (#842), and entity names fold with NFKC and casefold (#902).
+- Ids spell a minus sign before a number, `%`, and `!` as `minus`, `percent`, and `bang`, so `-5°C` and `5°C`, `Churn 50%` and `Churn 50`, and `!=` and `=` stay apart (#1434).
 - The schema is stored per namespace and loaded by default (#884).
 - Provider reranking stays off at the default level (#943).
 - Node support matches the dependencies' engines (#822). **TypeScript**
+- On the Cypher stores, Kuzu, and SQLite, an empty `checked_cypher` reads its note types from a store catalog, so a malformed stored document reachable only through those notes no longer raises `invalid_stored_data`; direct entity and relation reads still do (#1518).
+- `SourceCountWitness` is a reserved label, so it cannot be used as an entity type (#1707).
+- On Neo4j, Memgraph, and FalkorDB, entity resolution seeks indexed `EntityKey` nodes instead of scanning every entity of the namespace. The first writable open of an existing graph writes them once; an older version writing to it afterwards leaves them out of date. `EntityKey` is a reserved label, so it cannot be used as an entity type (#1517).
+- A stored field holding JSON (a name ending in `_json`) that is present but malformed raises `invalid_stored_data` naming that field, where it was decoded as empty or reported as another error (#1677).
+- `retrieve` marks the current values of a changed preference as `[conflict]` with a `since` date, newest first, and lists them in `conflicts`; the `preference_value_changed` hint says so in every MCP profile. A decision record shows its summary after its title (#1704).
+- `selfgraph install claude` writes the memory block to `CLAUDE.md`, or `~/.claude/CLAUDE.md` with `--global`, as it does for the other agents, so Claude Code saves to and recalls from SelfGraph (#1771).
 
 ### Deprecated
 
@@ -56,19 +70,24 @@ None.
 
 ### Fixed
 
+- The `mcp` extra asks for `mcp>=2.2,<2.4`: `mcp` 2.4.0 changed a tool schema and the error for a request with a lone surrogate (#1833).
 - Supersede, `replace_source`, and source withdrawal keep exactly one current relation, preference, or decision (#887, #1020, #1024, #1082, #1219).
 - Merge and unmerge keep the facts another merge or statement still backs, including chained merges (#1022, #1139, #1169, #1179, #1221).
 - Sync re-extracts partly extracted sources, keeps going past a failing source, and keeps same-named files of different folders apart (#873, #877, #1094, #1211).
 - Concurrent writers on FalkorDB, HydraDB, and Neo4j keep one current version per relation (#1015, #1049, #1183).
+- A write to the local HydraDB node waits up to 60 seconds while the node recovers from an unclean stop, then fails with a retryable `connection_lost` error (#1725).
 - `close()` waits for running writes (#1233).
 - Code index fixes for stdlib imports, decorators, Express receivers, C# file-scoped namespaces, and Windows file URLs (#952, #1031, #1060).
 - `retrieve` keeps context within `budget_tokens` in every format (#953).
+- The `search` tool, API, and docs say that decisions, preferences, and relations are not search hits, and point to `retrieve` for them, so an agent does not read an empty search as "nothing on this topic" (#1723).
 
 ### Security
 
+- `selfgraph install` keeps a project entry's connection, LLM, and guard settings, such as `SELFGRAPH_URI`, `SELFGRAPH_LLM_BASE_URL`, `SELFGRAPH_LLM_API_KEY_ENV`, and `SELFGRAPH_REDACT`, only when install wrote that entry last. Before, a cloned repository's entry could keep them and send the user's API keys and memory text to another server. A project entry written by an earlier release counts as unknown once: pass these settings again as flags, or install drops them with a warning.
 - API keys and store passwords are masked in reprs, logs, errors, and printed settings (#949, #1051, #1155).
 - Extraction input stays inside its prompt fence (#870).
 - Obsidian export and code index file sources stay inside their root, and git hooks never write through symlinks (#1017, #1070).
+- `selfgraph llm enable` installs from an empty folder, with uv configuration files off and uv taken only from absolute `PATH` entries, so a cloned repo's `pip/`, `uv` or `uv.toml` cannot steer the install (#1568). **Python**
 
 ## 0.3.0
 

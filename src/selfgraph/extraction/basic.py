@@ -38,7 +38,109 @@ _NUMBER = rf"[{DECIMAL_CLASS}]{_WORD}*"
 _CAP = LazyPattern(rf"({_NAME}(?:\s+{_NAME})*)(?:\s+{_NUMBER})*")
 _CASELESS = LazyPattern(CASELESS_LETTER)
 _SENT = re.compile(r"(?<=[.!?])\s+")
-_STOPNAMES = frozenset(
+_OPENERS = frozenset(
+    {
+        "about",
+        "across",
+        "after",
+        "afterwards",
+        "again",
+        "already",
+        "also",
+        "although",
+        "always",
+        "and",
+        "anyway",
+        "apparently",
+        "as",
+        "at",
+        "basically",
+        "because",
+        "before",
+        "besides",
+        "but",
+        "by",
+        "consequently",
+        "currently",
+        "despite",
+        "during",
+        "each",
+        "earlier",
+        "eventually",
+        "every",
+        "finally",
+        "for",
+        "fortunately",
+        "from",
+        "furthermore",
+        "hello",
+        "hence",
+        "hi",
+        "honestly",
+        "how",
+        "however",
+        "if",
+        "in",
+        "initially",
+        "instead",
+        "into",
+        "later",
+        "luckily",
+        "maybe",
+        "meanwhile",
+        "moreover",
+        "never",
+        "nevertheless",
+        "next",
+        "nonetheless",
+        "now",
+        "often",
+        "on",
+        "once",
+        "or",
+        "otherwise",
+        "overall",
+        "perhaps",
+        "please",
+        "previously",
+        "recently",
+        "since",
+        "so",
+        "sometimes",
+        "soon",
+        "still",
+        "then",
+        "therefore",
+        "though",
+        "through",
+        "throughout",
+        "thus",
+        "today",
+        "tomorrow",
+        "tonight",
+        "unfortunately",
+        "unless",
+        "until",
+        "upon",
+        "usually",
+        "via",
+        "what",
+        "when",
+        "whenever",
+        "where",
+        "whereas",
+        "which",
+        "while",
+        "why",
+        "with",
+        "within",
+        "without",
+        "yes",
+        "yesterday",
+        "yet",
+    }
+)
+_ALONE = frozenset(
     {
         "the",
         "a",
@@ -62,6 +164,25 @@ _STOPNAMES = frozenset(
         "our",
         "your",
         "its",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
     }
 )
 
@@ -121,12 +242,30 @@ def _clean(name: str) -> str:
     return " ".join(name.split()).rstrip(".,;:!?")
 
 
+def _name(match: re.Match[str]) -> str:
+    """Return the cleaned name in a capitalised run without leading sentence openers or a possessive 's that ends it.
+
+    @param match (re.Match[str]): a match of the capitalised-run pattern.
+    @return (str): the name, or "" when the run is only openers, a pronoun, a weekday, or a month.
+    """
+    lead = [_clean(word) for word in match.group(1).split()]
+    words = match.group(0).split()
+    if lead[-1].endswith("'s"):
+        lead[-1] = words[len(lead) - 1] = lead[-1][:-2]
+    skip = 0
+    while skip < len(lead) and lower(lead[skip]) in _OPENERS and lead[skip][1:] == lower(lead[skip][1:]):
+        skip += 1
+    rest = lead[skip:]
+    if not rest or (len(rest) == 1 and lower(rest[0]) in _ALONE):
+        return ""
+    return _clean(" ".join(words[skip:]))
+
+
 def _regex_extract(text: str):
     entities, relations = [], []
     for sentence in _SENT.split(text):
         found = [m for line in sentence.splitlines() for m in _CAP.finditer(line)]
-        kept = (_clean(m.group(0)) for m in found if lower(_clean(m.group(1))) not in _STOPNAMES)
-        names = list(dict.fromkeys(n for n in kept if n))
+        names = list(dict.fromkeys(n for n in map(_name, found) if n))
         entities.extend(EntityInput(type=_FALLBACK_TYPE, name=name) for name in names)
         relations.extend(
             _RelOut(from_name=a, type="RELATED_TO", to_name=b) for a, b in zip(names, names[1:], strict=False)
@@ -135,7 +274,7 @@ def _regex_extract(text: str):
 
 
 def _caseless_warning() -> InsertWarning:
-    """Log and return the warning that the regex pass skipped text in a script without capital letters.
+    """Build the warning that the regex pass skipped text in a script without capital letters.
 
     @return (InsertWarning): the caseless_script warning.
     """
@@ -143,17 +282,18 @@ def _caseless_warning() -> InsertWarning:
         "the heuristic regex finds names by their capital letters, so it skipped text in a script without them, "
         f"such as Chinese, Japanese, Arabic, or Hindi; for model-based extraction, {LLM_HINT}"
     )
-    _log.warning("caseless_script: %s", message)
     return InsertWarning(code="caseless_script", message=message)
 
 
 class NERExtractor(_WarningSink):
-    def __init__(self, engine: str = "spacy") -> None:
+    def __init__(self, engine: str = "spacy", logged: set[str] | None = None) -> None:
         """An LLM-free extractor: spaCy NER when asked for and installed, else a regex pass.
 
         @param engine (str): "spacy" to use spaCy when it and a model are installed, or "regex" to never load it.
+        @param logged (set[str] | None): codes already logged, shared by a graph's inserts so each logs once.
         """
         self._warnings: list[InsertWarning] = []
+        self._logged = set() if logged is None else logged
         self._engine = engine
         self.tier = "spacy" if engine == "spacy" and _nlp() is not None else "regex"
 
@@ -174,10 +314,13 @@ class NERExtractor(_WarningSink):
             else:
                 engine = "heuristic regex; install the 'ner' extra for spaCy NER"
         message = f"extracted without an LLM using {engine}; for model-based extraction, {LLM_HINT}"
-        _log.warning("%s: %s", code, message)
         self._warnings = [InsertWarning(code=code, message=message)]
         if nlp is None and not document.text.isascii() and _CASELESS.search(document.text):
             self._warnings.append(_caseless_warning())
+        for warning in self._warnings:
+            if warning.code not in self._logged:
+                self._logged.add(warning.code)
+                _log.warning("%s: %s", warning.code, warning.message)
         facts = LLMExtractor._assemble(entities, relations, [], [], self._warnings)
         log_partial_failures(self._warnings)
         return facts

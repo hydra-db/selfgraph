@@ -16,7 +16,7 @@ import { Lazy } from "../internal/lazy.js";
 import { loadOptional } from "../internal/optional.js";
 import { pyRepr } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
-import { L_EVIDENCE, LABELS } from "../labels.js";
+import { LABELS } from "../labels.js";
 import { type CypherResult, checkResultDepth, type JsonValue, SecretStr } from "../models.js";
 import type { GraphStore } from "../protocols.js";
 import { checkOptions, keysOf } from "../validate.js";
@@ -26,6 +26,7 @@ import {
   CypherPrimitives,
   checkReadTimeout,
   graphProperties,
+  LOOKUP_INDEXES,
   READ_TIMEOUT,
   WRITE_COUNTER_NAMES,
   within,
@@ -396,7 +397,7 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
       return;
     }
     await this._run("CREATE (n:_SgInit) DELETE n");
-    for (const [label, prop] of [...LABELS.map((label) => [label, "id"]), [L_EVIDENCE, "target_id"]]) {
+    for (const [label, prop] of [...LABELS.map((label) => [label, "id"]), ...LOOKUP_INDEXES]) {
       try {
         await this._run(`CREATE INDEX ON :${label}(${prop})`);
       } catch (exc) {
@@ -409,6 +410,7 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
       }
     }
     await this.backfillEdgeKeys();
+    await this.backfillEntityKeys();
   }
 
   async close(): Promise<void> {

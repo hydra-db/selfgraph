@@ -12,6 +12,7 @@ import {
   type Entity,
   FalkorDBStore,
   HydraDBStore,
+  type JsonObject,
   KuzuStore,
   LadybugStore,
   Neo4jStore,
@@ -272,6 +273,47 @@ export function overlapReads(
   Object.defineProperty(store, "lockRefreshesReads", { value: false, configurable: true });
   return seen;
 }
+
+/**
+ * A read Cypher statement and its params that give exactly `count` rows on the test store.
+ *
+ * HydraDB runs only MATCH ... RETURN, with no UNWIND over a literal list and no bare RETURN, so there the rows
+ * come from `count` entities seeded in a namespace of their own on the graph's store; elsewhere UNWIND makes them.
+ *
+ * @param spec (StoreSpec): the store spec the graph runs on.
+ * @param graph (SelfGraph): a graph whose store the statement runs on.
+ * @param count (number): the number of rows.
+ * @param column (string): the name of the one column each row has.
+ * @return (Promise<[string, JsonObject]>): the statement and its params.
+ */
+export async function rowsCypher(
+  spec: StoreSpec,
+  graph: SelfGraph,
+  count: number,
+  column = "i",
+): Promise<[string, JsonObject]> {
+  if (spec.name !== "hydradb") return [`UNWIND range(1, ${count}) AS ${column} RETURN ${column}`, {}];
+  const ns = uniqueNs("rows");
+  const rows = new SelfGraph(graph.store, { namespace: ns });
+  try {
+    await rows.insert.facts({
+      entities: Array.from({ length: count }, (_, i) => ({ name: `Row ${i + 1}`, type: "Row" })),
+    });
+  } finally {
+    await rows.close();
+  }
+  return [`MATCH (n:Entity) WHERE n.ns = $ns RETURN n.name AS ${column}`, { ns }];
+}
+
+/**
+ * The timeout for a test that writes a lot: HydraDB runs these several times slower than the other stores, so it
+ * gets 20 minutes, and every other store keeps the default.
+ *
+ * @param store (string): the store's name.
+ * @param ms (number): the timeout on every other store.
+ * @return (number): the timeout in milliseconds.
+ */
+export const storeTimeout = (store: string, ms = 120_000): number => (store === "hydradb" ? 1_200_000 : ms);
 
 export function uniqueNs(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;

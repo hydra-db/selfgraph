@@ -323,17 +323,16 @@ def _history(g):
 def test_a_history_prune_cut_off_at_any_write_keeps_current_facts_and_a_retry_finishes_it(monkeypatch):
     g = _history_graph()
     current = [e for e in _history(g) if e[2]]
-    cutoff = _later(0.0005)
     with cut_store_write(g, monkeypatch) as writes:
-        run(g.maintenance.prune(retired_before=cutoff, dry_run=False))
+        run(g.maintenance.prune(retired_before=_later(0.0005), dry_run=False))
     whole = _history(g)
     assert whole == current
     for cut in range(len(writes)):
         g = _history_graph()
         with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
-            run(g.maintenance.prune(retired_before=cutoff, dry_run=False))
+            run(g.maintenance.prune(retired_before=_later(0.0005), dry_run=False))
         assert [e for e in _history(g) if e[2]] == current, f"cut at write {cut}: {writes[cut]}"
-        run(g.maintenance.prune(retired_before=cutoff, dry_run=False))
+        run(g.maintenance.prune(retired_before=_later(0.0005), dry_run=False))
         assert _history(g) == whole, f"cut at write {cut}: {writes[cut]}"
 
 
