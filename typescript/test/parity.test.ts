@@ -439,10 +439,11 @@ describe("contradiction and as-of rules match Python", () => {
       fx.as_of as Record<string, { versions: Array<Record<string, unknown>>; picked: Record<string, number | null> }>,
     )) {
       const versions = c.versions.map(dates) as unknown as Array<Relation | Preference>;
+      const uncorrected = versions.map(({ corrections: _, ...rest }) => rest as Relation);
       for (const [at, revision] of Object.entries(c.picked)) {
-        expect(versionAsOf(versions, { valid: parseIso(at), known: null })?.revision ?? null, `${name} at ${at}`).toBe(
-          revision,
-        );
+        const time = { valid: parseIso(at), known: null };
+        expect(versionAsOf(versions, time)?.revision ?? null, `${name} at ${at}`).toBe(revision);
+        expect(versionAsOf(uncorrected, time)?.revision ?? null, `${name} at ${at}, no corrections`).toBe(revision);
       }
     }
     for (const [name, c] of Object.entries(

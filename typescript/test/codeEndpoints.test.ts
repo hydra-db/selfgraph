@@ -230,6 +230,36 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
     ]);
   });
 
+  it("keeps Spring routes whose path array follows a comment", async () => {
+    const text = [
+      "package demo;",
+      "import org.springframework.web.bind.annotation.*;",
+      "@RestController",
+      '@RequestMapping(/* prefix */ {"/api", "/v1"})',
+      "class Api {",
+      '  @GetMapping(/* paths */ {"/a", "/b"})',
+      '  String a() { return ""; }',
+      '  @PostMapping(/* p */ "/c")',
+      '  String c() { return ""; }',
+      "}",
+    ].join("\n");
+    const model = await parseFile({
+      root: 0,
+      path: "Api.java",
+      source_id: "Api.java",
+      language: "java",
+      text,
+    });
+    expect(model.routes.map((r) => [r.method, r.path])).toEqual([
+      ["GET", "/api/a"],
+      ["GET", "/api/b"],
+      ["GET", "/v1/a"],
+      ["GET", "/v1/b"],
+      ["POST", "/api/c"],
+      ["POST", "/v1/c"],
+    ]);
+  });
+
   it("registers Express route chains on app or router without a binding, like direct routes", async () => {
     const text = 'import app from "./app";\nfunction h(req, res) {}\napp.route("/x").get(h);\napp.get("/y", h);\n';
     const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
@@ -304,5 +334,23 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
       'await fetch("/orders", options);',
       'await fetch("https://api.example.com/orders", { method: "POST" });',
     ]);
+  });
+
+  it("quotes the registration line as route evidence that slices back out of the text", async () => {
+    const text =
+      "s = '\u{1f600}'\n\nclass Api:\n    @app.route('/café/<name>', methods=('POST',))  \n    def post(self):\n        pass\n";
+    const model = await parseFile({ root: 0, path: "api.py", source_id: "api.py", language: "python", text });
+    const project: ProjectModel = { roots: ["/r"], files: [model] };
+    assignIds(project);
+    const facts = fileFacts(model, resolve(project));
+    const [exposes] = facts.relations.filter((r) => r.type === "EXPOSES");
+    expect([exposes!.from_entity, exposes!.to_entity]).toEqual([
+      "method:api.py:api.post",
+      "endpoint:post-/café/{name}",
+    ]);
+    const [evidence] = exposes!.evidence;
+    expect(evidence!.quote).toBe("@app.route('/café/<name>', methods=('POST',))");
+    expect([...text].slice(evidence!.start_offset, evidence!.end_offset).join("")).toBe(evidence!.quote);
+    expect(exposes!.properties).toEqual({ lines: [4] });
   });
 });
