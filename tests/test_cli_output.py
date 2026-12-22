@@ -72,6 +72,19 @@ NOT_READY = {
 UNREACHABLE = {**NOT_READY, "reachable": False, "error": "connection refused", "counts": {}, "lint": []}
 PAGE = {"items": [ANN, KNOWS], "next_cursor": "c1"}
 PREF = {"id": "preference:1", "subject_entity": "person:ann", "key": "editor", "value_entity": "tool:x"}
+SOURCE = {
+    "id": "source:s1",
+    "source_id": "s1",
+    "source_version": "sv:1",
+    "created_at": "T2",
+    "retired_at": None,
+    "entities": 2,
+    "relations": 1,
+    "preferences": 0,
+    "decisions": 0,
+    "versions": [],
+}
+DROPPED = {"namespace": "default", "dry_run": False, "entities": 2, "relations": 1, "sources": 1, "source_versions": 1}
 DELETED = {"deleted_entities": 1, "deleted_relation_versions": 0, "warnings": []}
 
 
@@ -114,6 +127,10 @@ DELETED = {"deleted_entities": 1, "deleted_relation_versions": 0, "warnings": []
         (PREF, {"quiet": True}, "preference:1"),
         ({"items": [PREF], "next_cursor": None}, {"quiet": True}, "preference:1"),
         (DELETED, {"quiet": True}, ""),
+        (SOURCE, {}, None),
+        (SOURCE, {"quiet": True}, "source:s1"),
+        (DROPPED, {}, None),
+        (DROPPED, {"quiet": True}, ""),
     ],
 )
 def test_text_summaries_match_the_typescript_cli(data, options, expected):
@@ -179,6 +196,19 @@ def test_cli_prints_text_summaries_quiet_ids_and_colored_errors(capsys, monkeypa
     monkeypatch.delenv("SELFGRAPH_OUTPUT")
     assert main([*store, "entity", "get", "nope", "--color", "always"]) == 2
     assert capsys.readouterr().err.startswith("\x1b[1;31merror[invalid_argument]\x1b[0m: entity id must be")
+
+
+def test_cli_text_output_prints_json_for_a_source_and_a_dropped_namespace(capsys, tmp_path):
+    store = ["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite")]
+    assert main([*store, "upsert", "text", "Ada works at Acme.", "--source-id", "s1"]) == 0
+    capsys.readouterr()
+    for args in (["source", "get", "s1"], ["drop-namespace", "--dry-run"], ["drop-namespace", "--yes"]):
+        assert main([*store, "--output", "json", *args]) == 0
+        expected = capsys.readouterr().out
+        if args[-1] == "--yes":
+            assert main([*store, "upsert", "text", "Ada works at Acme.", "--source-id", "s1"]) == 0
+            capsys.readouterr()
+        assert (main([*store, "--output", "text", *args]), capsys.readouterr().out) == (0, expected)
 
 
 @pytest.mark.parametrize(

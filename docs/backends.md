@@ -6,6 +6,7 @@ backend.
 
 ```python
 from selfgraph import CypherStore, FalkorDBStore, HydraDBStore, KuzuStore, LadybugStore, Neo4jStore, SQLiteStore
+from selfgraph import HydraDBCloudStore
 
 Neo4jStore("bolt://localhost:7687", auth=("neo4j", "password"))
 CypherStore("bolt://localhost:7687", auth=("user", "password"))
@@ -14,6 +15,7 @@ KuzuStore("graph.kuzu")
 LadybugStore("graph.lbug")
 SQLiteStore("graph.sqlite")
 HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"))
+HydraDBCloudStore("<database>", api_key="<api key>")
 ```
 
 | Store | Target | Extra |
@@ -25,6 +27,7 @@ HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"))
 | `LadybugStore` | Embedded LadybugDB, the maintained fork of Kuzu, in process, no server ([details](#ladybugdb)). | `ladybug` |
 | `SQLiteStore` | Embedded SQLite, in process, no server ([details](#sqlite)). | core |
 | `HydraDBStore` | HydraDB 0.6.0 or newer. | core |
+| `HydraDBCloudStore` | A hosted HydraDB database over HTTPS ([details](#hosted-hydradb)). | core |
 | `PgHydraDBStore` | Postgres tables that a pg_hydradb graph registers, read-only ([details](#postgres-tables-read-only)). | `postgres` |
 
 Neo4j and Memgraph are tested on Bolt.
@@ -308,6 +311,37 @@ node:
 
 To use your own HydraDB server, pass its URI and token as below.
 
+## Hosted HydraDB
+
+`HydraDBCloudStore` keeps the graph in a hosted HydraDB database over HTTPS, so
+machines can share it. Create the database and an API key in your HydraDB
+account first.
+
+```bash
+export SELFGRAPH_STORE=hydradb-cloud
+export SELFGRAPH_AUTH=<api key>
+export SELFGRAPH_DATABASE=<database>
+```
+
+- The graph goes in the collection `selfgraph`; `collection=` names another.
+- Writers on every machine take turns through a write lease in the database,
+  renewed every 10 seconds while a write runs. A writer whose lease lapsed or
+  passed to another writer stops before its next statement with
+  [`write_conflict`](errors.md#write_conflict). Each statement commits on its
+  own, so a write cut off part-way can be partly applied. Run it again.
+- Taking the lease relies on the hosted engine running one `MERGE ... SET`
+  statement atomically, so two writers cannot both take it. Nobody has checked
+  that on the hosted engine yet.
+- Each statement is one API request and counts toward the account's limits. A
+  small insert takes about 15, a search about 6. Past a limit, calls fail with
+  [`plan_limit`](errors.md#plan_limit).
+- A request holds 256 KiB. Batches are split, and a larger node or edge fails
+  with [`write_too_large`](errors.md#write_too_large).
+- `run_cypher` takes the FalkorDB dialect without procedures, ignores `timeout`,
+  and returns no counters. Return `properties(n)`, not `n`: the API replaces the
+  `id` of a returned node or relationship.
+- The API returns some ASCII control characters, such as escape, as text (`\x1b`).
+
 ## Switching from Kuzu or SQLite
 
 Release 0.3.0 and earlier kept one Kuzu graph for every project, at
@@ -509,10 +543,10 @@ SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:passwo
 
 | Setting | Rules |
 |---------|-------|
-| `store` | `hydradb`, `neo4j`, `cypher`, `memgraph` (uses `CypherStore`), `falkordb`, `postgres` (uses `PgHydraDBStore`), `kuzu`, or `sqlite` (uses `SQLiteStore`). Unset: HydraDB, at the URI when there is one, else the project's [local node](#the-local-hydradb-node) ([switching from Kuzu or SQLite](#switching-from-kuzu-or-sqlite)). |
-| `uri` | HydraDB: the Bolt URI; unset means the project's local node, which ignores `auth`. Kuzu and SQLite: the file path. A path-like URI with a server store fails with a hint: `store="kuzu"` for a `.kuzu` path such as `graph.kuzu`, else `store="sqlite"` (a `.sqlite` or `.db` file, `:memory:`, or any path with a separator). FalkorDB: see below. An empty URI is a `ValidationError`. |
-| `auth` | FalkorDB: `user:password`, or a bare password for the default user. FalkorDB takes no tokens. It wins over credentials in the URI. |
-| `database` | FalkorDB: the graph name, default `selfgraph` (the `graph=` argument of `FalkorDBStore`). The graph is created on first use. Postgres: the pg_hydradb graph name, required. |
+| `store` | `hydradb`, `hydradb-cloud` (uses `HydraDBCloudStore`), `neo4j`, `cypher`, `memgraph` (uses `CypherStore`), `falkordb`, `postgres` (uses `PgHydraDBStore`), `kuzu`, or `sqlite` (uses `SQLiteStore`). Unset: HydraDB, at the URI when there is one, else the project's [local node](#the-local-hydradb-node) ([switching from Kuzu or SQLite](#switching-from-kuzu-or-sqlite)). |
+| `uri` | HydraDB: the Bolt URI; unset means the project's local node, which ignores `auth`. Hosted HydraDB: the API address, default `https://api.hydradb.com`. Kuzu and SQLite: the file path. A path-like URI with a server store fails with a hint: `store="kuzu"` for a `.kuzu` path such as `graph.kuzu`, else `store="sqlite"` (a `.sqlite` or `.db` file, `:memory:`, or any path with a separator). FalkorDB: see below. An empty URI is a `ValidationError`. |
+| `auth` | Hosted HydraDB: the API key, required. FalkorDB: `user:password`, or a bare password for the default user. FalkorDB takes no tokens. It wins over credentials in the URI. |
+| `database` | Hosted HydraDB: the database name, required. FalkorDB: the graph name, default `selfgraph` (the `graph=` argument of `FalkorDBStore`). The graph is created on first use. Postgres: the pg_hydradb graph name, required. |
 | `start_local` | HydraDB with no URI: start the project's [local node](#the-local-hydradb-node) with `graph-node` or Docker when none answers. On by default. Takes a boolean, or `1`, `true`, `yes`, `on`, `0`, `false`, `no`, `off`, or `volume` to start it with Docker and keep a new store in a Docker volume. |
 | `namespace` | Unset means `default`. An empty or blank one is a `ValidationError`, as for `SelfGraph(namespace="")`. |
 

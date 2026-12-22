@@ -1035,8 +1035,8 @@ async function migrateGraph(
   const reader = isSqlite(source) ? new SQLiteStore(source) : new KuzuStore(source);
   if (settings) {
     const store = buildStore(settings);
-    const uri =
-      file || (settings.uri ? maskUri(settings.uri) : `bolt://127.0.0.1:${(store as LocalHydraDBStore).port}`);
+    const address = settings.uri ?? (store as { uri?: string }).uri;
+    const uri = file || (address ? maskUri(address) : `bolt://127.0.0.1:${(store as LocalHydraDBStore).port}`);
     const hint =
       "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, or copy into another store";
     return { from: source, to: uri, namespaces: await copyGraph(reader, store, uri, hint, only, true, options) };
@@ -2064,22 +2064,22 @@ export function buildParser(): Command<[], GlobalOptions> {
     .addOption(
       new Option(
         "--store <store>",
-        "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
+        "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
       )
         .choices(STORES)
         .argParser(choiceArg("--store", STORES)),
     )
     .option(
       "--uri <uri>",
-      "Bolt URI for neo4j/cypher/hydradb, host:port for falkordb, file path for kuzu, ladybug, or sqlite (default: one per project under ~/.selfgraph/projects)",
+      "Bolt URI for neo4j/cypher/hydradb, host:port for falkordb, file path for kuzu, ladybug, or sqlite, API address for hydradb-cloud (default: one per project under ~/.selfgraph/projects)",
     )
     .option(
       "--auth <auth>",
-      "'user:password', or a bare token (user neo4j); falkordb takes 'user:password' or a bare password for the default user; ignored by kuzu, ladybug, and sqlite",
+      "'user:password', or a bare token (user neo4j); falkordb takes 'user:password' or a bare password for the default user; hydradb-cloud takes the API key; ignored by kuzu, ladybug, and sqlite",
     )
     .option(
       "--database <db>",
-      "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); ignored by kuzu, ladybug, and sqlite",
+      "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); hydradb-cloud: database name, required; ignored by kuzu, ladybug, and sqlite",
     )
     .option("--tenant <tenant>", "HydraDB tenant that scopes the database; ignored by every other store")
     .option("--sub-tenant <subTenant>", "HydraDB sub-tenant within --tenant; ignored by every other store")

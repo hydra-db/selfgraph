@@ -543,10 +543,13 @@ class Insert:
             if changed:
                 warnings.append(_settings_changed(changed, tier, chunking, sizes))
             key = folder or ""
-            for source in [s for s in synced if s.status != "removed"]:
-                await self._c._in_tx(
-                    partial(_ops.mark_synced, ns=ns, source_id=source.source_id, folder=key, path=path)
-                )
+            kept = [s.source_id for s in synced if s.status != "removed"]
+            reader = await self._c._reader()
+            stale = await _ops.unsynced_sources(reader, ns, kept, key, path)
+            if not stale and await self._c._schema_pending(reader):
+                stale = kept[:1]
+            for source_id in stale:
+                await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_id=source_id, folder=key, path=path))
             if stop is not None:
                 raise stop
             if remove_missing and not any(s.status == "failed" for s in synced):

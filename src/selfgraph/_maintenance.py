@@ -138,8 +138,8 @@ async def scan_live_merges(runner: Any, ns: str) -> list[dict]:
     @param ns (str): namespace.
     @return (list[dict]): the stored merge records, in id order.
     """
-    rows = await _ops._paged(partial(runner.match_nodes, ns, L_MERGE, order_by="id"))
-    return [row for row in rows if row.get("reverted_at") is None]
+    pages = _ops.scan_nodes(runner, ns, L_MERGE)
+    return [row async for rows in pages for row in rows if row.get("reverted_at") is None]
 
 
 async def scan_relations(runner: Any, ns: str, at: _ops.AsOf | None = None) -> list[Relation]:
@@ -156,7 +156,8 @@ async def scan_relations(runner: Any, ns: str, at: _ops.AsOf | None = None) -> l
     stream = getattr(runner, "iter_edges", None)
     if stream is None:
         fetch = partial(_ops.list_relations, runner, ns, from_entity=None, type=None, to_entity=None)
-        return _ops.with_scheduled(await _ops._paged(fetch), at, Relation)
+        listed = _ops._keyset(lambda after, limit: fetch(skip=0, limit=limit, after=after))
+        return _ops.with_scheduled([rel async for rels in listed for rel in rels], at, Relation)
     pages = stream(ns, from_label=L_ENTITY, to_label=L_ENTITY, current_only=True)
     return _ops.with_scheduled([_ops._relation_of(edge) async for edges in pages for edge in edges], at, Relation)
 
@@ -357,8 +358,9 @@ async def referenced_entities(runner: Any, ns: str, relations: list[Relation]) -
     preferences = await _ops._paged(
         partial(_ops.list_preferences, runner, ns, subject_entity=None, key=None, stance=None)
     )
-    decisions = await _ops._paged(partial(_ops.list_traces, runner, ns, actor_entity=None, status=None))
-    evidence = await _ops._paged(partial(runner.match_nodes, ns, L_EVIDENCE, order_by="id"))
+    traces = _ops.scan_nodes(runner, ns, L_TRACE)
+    decisions = [d async for rows in traces for d in await _ops.decode_traces(runner, ns, rows)]
+    evidence = [row async for rows in _ops.scan_nodes(runner, ns, L_EVIDENCE) for row in rows]
     merged = {m[side] for m in await scan_live_merges(runner, ns) for side in ("survivor_id", "absorbed_id")}
     return referenced(relations, preferences, decisions, merged) | {row["target_id"] for row in evidence}
 
@@ -1148,17 +1150,18 @@ async def inspect(runner: Any, ns: str, schema: Schema | None) -> tuple[dict[str
     entities = await scan_entities(runner, ns)
     relations = await scan_relations(runner, ns, at)
     preferences = await _ops.preferences_as_of(runner, ns, at)
-    decisions = await _ops._paged(partial(_ops.list_traces, runner, ns, actor_entity=None, status=None))
+    traces = _ops.scan_nodes(runner, ns, L_TRACE)
+    decisions = [d async for rows in traces for d in await _ops.decode_traces(runner, ns, rows)]
     cutoff = at.valid if at is not None else _ops.now()
     in_effect = [
         d
         for d in decisions
         if _ops.effective_time(d) <= cutoff and (at is None or _ops._known_by(d.created_at, at.known))
     ]
-    sources = await _ops._paged(partial(runner.match_nodes, ns, L_SOURCE, order_by="id"))
-    versions = await _ops._paged(partial(runner.match_nodes, ns, L_SOURCE_VERSION, order_by="id"))
+    sources = [row async for rows in _ops.scan_nodes(runner, ns, L_SOURCE) for row in rows]
+    versions = [row async for rows in _ops.scan_nodes(runner, ns, L_SOURCE_VERSION) for row in rows]
     live = {row["source_id"] for row in versions if row.get("replaced_by") is None}
-    evidence = await _ops._paged(partial(runner.match_nodes, ns, L_EVIDENCE, order_by="id"))
+    evidence = [row async for rows in _ops.scan_nodes(runner, ns, L_EVIDENCE) for row in rows]
     counts = {
         "entities": len(entities),
         "relations": len(relations),

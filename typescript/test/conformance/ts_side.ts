@@ -7050,6 +7050,8 @@ async function textSummaries(graph: SelfGraph): Promise<unknown> {
     await g.search("Zoë"),
     await g.entities.list(),
     await g.preferences.create("person:zoë", "home", "city:århus"),
+    await g.sources.get("s"),
+    await g.dropNamespace({ dry_run: true }),
   );
   return results.map((r) => [summary(toJsonable(r), { verbose: 1 }), summary(toJsonable(r), { quiet: true })]);
 }
