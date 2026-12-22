@@ -143,7 +143,6 @@ export function parseRules(text: string, base: string): Rule[] {
     if (!line) continue;
     const anchored = line.includes("/");
     line = line.replace(/^\/+/, "");
-    if (!line) continue;
     let pattern: Glob;
     try {
       pattern = new Glob([...(anchored ? [] : DIRS), ...translate(line)]);

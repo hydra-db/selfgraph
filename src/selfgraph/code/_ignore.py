@@ -146,8 +146,6 @@ def parse_rules(text: str, base: str) -> list[Rule]:
             continue
         anchored = "/" in line
         line = line.lstrip("/")
-        if not line:
-            continue
         try:
             pattern = Glob([*(() if anchored else DIRS), *_translate(line)])
         except ValueError:
