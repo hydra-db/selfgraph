@@ -329,6 +329,20 @@ def test_record_seeds_and_check_answerable_read_a_decision_summary():
     assert run(g.check_answerable("billing")).verdict == "answerable"
 
 
+def test_record_seeds_skip_a_stem_most_decisions_hold_and_stop_at_k():
+    g = new_graph()
+    create_entities(g, "Tool:Postgres")
+    common = [{"title": f"Topic {i}", "rationale": "We decided this in the weekly sync."} for i in range(40)]
+    billing = {"title": "Use Postgres for billing", "outcome_entity": "tool:postgres"}
+    run(g.insert.facts({"decisions": [*common, billing]}))
+    result = run(g.retrieve("what did we decide about Postgres"))
+    assert [r.text for r in result.context_records if r.kind == "decision"] == [
+        "Decision: Use Postgres for billing; outcome Postgres"
+    ]
+    sync = run(g.retrieve("weekly sync", k=3))
+    assert len([r for r in sync.context_records if r.kind == "decision"]) == 3
+
+
 def test_a_newer_value_from_insert_facts_sorts_above_an_older_value_from_a_note():
     g = new_graph()
     seed(g)

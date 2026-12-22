@@ -2,7 +2,7 @@ import logging
 import random
 import unicodedata
 from datetime import date
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from helpers import FakeLLM, extracting_llm, fresh_graph, new_graph, run, utc
@@ -1128,6 +1128,23 @@ def test_issue_1296_inserting_the_same_text_again_skips_extraction_unless_forced
     assert llm.calls == 3
     with pytest.raises(ValidationError, match="force"):
         run(g.insert.text(text, source_id="doc1", force="yes"))
+
+
+def test_unchanged_replacement_only_looks_up_relation_targets():
+    class Tagger:
+        async def extract(self, document):
+            works = RelationInput(
+                id="Relation:works", from_entity="person:ann", type="WORKS_AT", to_entity="company:acme"
+            )
+            return Extraction(entities=[ANN, ACME], relations=[works])
+
+    g = fresh_graph("same-text-kept", extractor=Tagger())
+    text = "Ann works at Acme."
+    run(g.insert.text(text, source_id="doc"))
+    with patch.object(g.store, "get_current_edge", wraps=g.store.get_current_edge) as read:
+        again = run(g.insert.text(text, source_id="doc", replace_source=True))
+    assert again.source_diff.kept == ["Relation:works"]
+    read.assert_awaited_once_with(g.namespace, "Relation:works")
 
 
 def test_issue_1296_same_text_is_extracted_when_its_version_is_not_the_only_current_one_to_replace():

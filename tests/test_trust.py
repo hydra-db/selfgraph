@@ -1017,6 +1017,21 @@ def test_ossie_export_logs_every_field_it_leaves_out(caplog):
     ]
 
 
+def test_uncertify_in_warn_mode_names_only_the_other_relation_it_contradicts():
+    g = employment_graph("uncertify-warn", contradiction="warn")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    run(g.relations.certify(acme.id, by="reviewer"))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
+    result = run(g.relations.uncertify(acme.id))
+    assert [(w.code, w.message) for w in result.warnings] == [
+        (
+            "contradiction",
+            f"relation {acme.id} contradicts current WORKS_AT relation(s) {globex.id} "
+            "at from entity person:ann (max_count 1)",
+        )
+    ]
+
+
 @pytest.mark.skipif(not KUZU, reason="Kuzu auto-commit settlement recovery")
 def test_uncertify_retry_finishes_failed_settlement(monkeypatch):
     g = employment_graph("uncertify-retry", contradiction="supersede")

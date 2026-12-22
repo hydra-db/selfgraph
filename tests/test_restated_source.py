@@ -182,3 +182,24 @@ def test_1605_a_fact_a_source_states_again_comes_back_over_another_sources_rival
         seen.append((relation.to_entity, preference.stance))
     globex, initech = ("company:globex", "disinterest"), ("company:initech", "preference")
     assert seen == [globex, initech, globex, initech, initech]
+
+
+def test_1605_a_returned_fact_starts_again_when_its_stored_start_is_too_early():
+    schema = {"relations": [{"type": "CALLS", "from": {"max_count": 1}}]}
+    cases = {
+        "other:bob note:cy note: note:bob note:cy third:cy note:bob": ["thing:bob"],
+        "note:bob@2020 note:cy third:cy note:bob": ["thing:bob"],
+        "note:bob@2020 note:cy note:bob": ["thing:bob"],
+        "note:bob note:cy late:bob": ["thing:cy"],
+    }
+    seen = {}
+    for steps in cases:
+        g = fresh_graph("restated-start", schema=schema, contradiction="supersede")
+        for i, step in enumerate(steps.split()):
+            source, _, rest = step.partition(":")
+            name, _, year = rest.partition("@")
+            facts = _facts(*([("ann", "CALLS", name)] if name else []))
+            when = utc(int(year)) if year else None
+            run(g.insert.text(f"text {i}", source_id=source, facts=facts, event_time=when, replace_source=True))
+        seen[steps] = [r.to_entity for r in run(g.relations.list()).items]
+    assert seen == cases

@@ -325,3 +325,35 @@ def test_cli_and_mcp_convert_schemas(capsys, tmp_path):
     with mcp_session("si", schema=ours) as srv:
         assert run(srv.get_schema(format="neo4j")) == CANONICAL
         assert run(srv.get_schema())["entities"][0]["name"] == "Person"
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "property_description"),
+    [
+        ("node_types", "entities", False),
+        ("relationship_types", "relations", False),
+        ("node_types", "entities", True),
+        ("relationship_types", "relations", True),
+    ],
+)
+def test_neo4j_descriptions_require_strings(source, target, property_description):
+    field = f"{target}[0].{'properties[0].' if property_description else ''}description"
+    for description in (False, 0, {}, [], True, 42, {"text": "bad"}, ["bad"], None, "", "A description", " "):
+        body = {"label": "Person" if source == "node_types" else "KNOWS"}
+        if property_description:
+            body["properties"] = [{"name": "note", "description": description}]
+        else:
+            body["description"] = description
+        data = {source: [body]}
+        if description is not None and not isinstance(description, str):
+            with pytest.raises(ValidationError) as err:
+                Schema.from_neo4j_ontology(data)
+            assert err.value.code == "invalid_argument"
+            assert err.value.field == field
+            assert str(err.value) == f"invalid schema: {field}: expected string"
+        else:
+            schema = Schema.from_neo4j_ontology(data)
+            item = getattr(schema, target)[0]
+            if property_description:
+                item = item.properties[0]
+            assert item.description == (None if description == "" else description)

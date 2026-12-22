@@ -467,6 +467,17 @@ def test_a_quote_the_text_holds_is_stored_in_its_wording_at_its_offsets(text, qu
     assert (begin, chunk) == (at, _ids.chunk_id(result.source_version, 0))
 
 
+@pytest.mark.parametrize(("end", "at"), [(58, 33), (20, 0)])
+def test_a_repeated_quote_given_only_an_end_offset_takes_the_occurrence_ending_nearest_it(end, at):
+    text = "Bob Diaz joined Payments. Later, Bob Diaz joined Payments."
+    g = fresh_graph("quote-end")
+    facts = with_evidence({"quote": "bob diaz joined payments", "end_offset": end})
+    result = run(g.insert.text(text, source_id="doc1", facts=facts))
+    assert result.warnings == []
+    [(_, stored, _, begin, stop)] = located(g, result.relations[0].id)
+    assert (stored, begin, stop) == ("Bob Diaz joined Payments", at, at + 24)
+
+
 def test_a_quote_takes_the_chunk_that_holds_it_and_none_when_it_spans_two():
     text = "# Team\nAnn Lee leads Payments.\n\n# Hires\nBob Diaz joined Payments.\n"
     later, across = "Bob Diaz joined Payments", "Ann Lee leads Payments.\n\n# Hires"
