@@ -1612,7 +1612,6 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--maintenance-every", metavar="INTERVAL", help=_MAINTENANCE_EVERY_HELP)
     mcp.add_argument("--maintenance-prune", metavar="JSON", help=_MAINTENANCE_PRUNE_HELP)
     _add_globals(mcp, nested=True, listed=True)
-    mcp.set_defaults(func=None)
     install_help = (
         "add the MCP server and memory instructions to an agent's config; the global options given here go into "
         "its env as SELFGRAPH_* variables"
@@ -1632,7 +1631,6 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
     _add_globals(ins, nested=True, listed=True)
-    ins.set_defaults(func=None)
     llm = sub.add_parser("llm", help="configure LLM extraction").add_subparsers(dest="llm_action", required=True)
     enable = llm.add_parser("enable", help="install the LLM extra and merge settings into existing agent entries")
     enable.add_argument("model", help="provider/model")
@@ -1643,7 +1641,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     enable.add_argument("--global", dest="user", action="store_true")
     enable.add_argument("--dry-run", action="store_true")
-    enable.set_defaults(func=None)
     sc = sub.add_parser(
         "schema",
         help="print the active schema, or import or export a Neo4j graph schema",
@@ -2182,7 +2179,6 @@ def build_parser() -> argparse.ArgumentParser:
     hi.add_argument("--remove", action="store_true", help="remove the selfgraph lines, and each hook left empty")
     hi.add_argument("--commits", action="store_true", help="also record the roots' commits with code commits")
     _add_globals(hi, nested=True, listed=True)
-    hi.set_defaults(func=None)
 
     ent = sub.add_parser(
         "entity", help="create/get/list/find/evidence/merges/merge/unmerge/retype/update/delete entities"
