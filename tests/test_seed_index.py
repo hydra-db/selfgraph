@@ -5,33 +5,6 @@ from helpers import fresh_graph, run
 
 from selfgraph import SelfGraph, _ops, retrieval
 
-WORDS = ["card", "cards", "charge", "charging", "ann", "acme", "billing", "x", "q", "río", "東京", "payments", "pay"]
-TYPES = ["Person", "Company", "Function"]
-
-
-def _name(rng):
-    return " ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 3)))
-
-
-def _entity(rng, i):
-    entity = {"type": rng.choice(TYPES), "name": f"{_name(rng)} {i}" if rng.random() < 0.8 else rng.choice(WORDS)}
-    if rng.random() < 0.3:
-        entity["aliases"] = [_name(rng)]
-    if rng.random() < 0.3:
-        entity["properties"] = {"note": _name(rng), "size": rng.randint(1, 9)}
-    return entity
-
-
-async def _reads(g, rng):
-    out = []
-    for _ in range(4):
-        query = _name(rng)
-        out.append((await g.search(query, k=5)).model_dump())
-        out.append((await g.search(query, types=[rng.choice(TYPES)], kinds=["entity"], k=3)).model_dump())
-        out.append((await g.retrieve(query, k=4, depth=1)).model_dump())
-        out.append((await g.search(query, as_of="2999-01-01")).model_dump())
-    return out
-
 
 async def _no_index(graph, ns):
     return None
