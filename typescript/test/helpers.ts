@@ -10,6 +10,7 @@ import { type ErrorCode, HINTS, SelfGraphError } from "../src/errors.js";
 import {
   CypherStore,
   type Entity,
+  type Extractor,
   FalkorDBStore,
   HydraDBStore,
   type JsonObject,
@@ -364,6 +365,29 @@ export function storedEntity(fields: Pick<Entity, "id" | "type" | "name"> & Part
     placeholder: false,
     ...fields,
   };
+}
+
+/**
+ * An extractor that counts its calls and reads one "from TYPE to" relation per line, between Thing entities.
+ *
+ * @return (Extractor & { calls: number }): the extractor.
+ */
+export function countingExtractor(): Extractor & { calls: number } {
+  const extractor = {
+    calls: 0,
+    extract: async (document: { text: string }) => {
+      extractor.calls += 1;
+      const entities = new Map<string, { type: string; name: string }>();
+      const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
+      for (const line of document.text.split("\n")) {
+        const [a, rtype, b] = line.split(" ") as [string, string, string];
+        for (const name of [a, b]) entities.set(name, { type: "Thing", name });
+        relations.push({ from_entity: `thing:${a}`, type: rtype, to_entity: `thing:${b}` });
+      }
+      return { entities: [...entities.values()], relations };
+    },
+  };
+  return extractor;
 }
 
 export const SINGLE_EMPLOYER: Schema = {

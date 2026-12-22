@@ -8,7 +8,7 @@ import {
   type SyncResult,
   ValidationError,
 } from "../src/index.js";
-import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { countingExtractor, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const failing = vi.hoisted(() => ({ op: null as string | null }));
 
@@ -46,29 +46,6 @@ async function crashDuring(run: () => Promise<SyncResult>, op: string): Promise<
   } finally {
     failing.op = null;
   }
-}
-
-/**
- * An extractor that counts its calls and reads one "from TYPE to" relation per line, between Thing entities.
- *
- * @return (Extractor & { calls: number }): the extractor.
- */
-function countingExtractor(): Extractor & { calls: number } {
-  const extractor = {
-    calls: 0,
-    extract: async (document: { text: string }) => {
-      extractor.calls += 1;
-      const entities = new Map<string, { type: string; name: string }>();
-      const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
-      for (const line of document.text.split("\n")) {
-        const [a, rtype, b] = line.split(" ") as [string, string, string];
-        for (const name of [a, b]) entities.set(name, { type: "Thing", name });
-        relations.push({ from_entity: `thing:${a}`, type: rtype, to_entity: `thing:${b}` });
-      }
-      return { entities: [...entities.values()], relations };
-    },
-  };
-  return extractor;
 }
 
 /**

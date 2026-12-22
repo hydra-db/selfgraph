@@ -5,7 +5,6 @@ import type { z } from "zod";
 import { toOssie } from "../src/export.js";
 import {
   type Entity,
-  type Extractor,
   KuzuStore,
   type LLMClient,
   type Readiness,
@@ -23,6 +22,7 @@ import {
   asRead,
   buildCli,
   captureLog,
+  countingExtractor,
   forEachStore,
   freshGraphs,
   interruptWrite,
@@ -34,18 +34,7 @@ import {
   worksAt,
 } from "./helpers.js";
 
-const lineExtractor: Extractor = {
-  extract: async (document) => {
-    const entities = new Map<string, { type: string; name: string }>();
-    const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
-    for (const line of document.text.split("\n")) {
-      const [a, rtype, b] = line.split(" ") as [string, string, string];
-      for (const name of [a, b]) entities.set(name, { type: "Thing", name });
-      relations.push({ from_entity: `thing:${a}`, type: rtype, to_entity: `thing:${b}` });
-    }
-    return { entities: [...entities.values()], relations };
-  },
-};
+const lineExtractor = countingExtractor();
 
 const utc = (year: number, month = 1) => new Date(Date.UTC(year, month - 1, 1));
 
