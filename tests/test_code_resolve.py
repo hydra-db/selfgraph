@@ -2,7 +2,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from helpers import fresh_graph, run
+from helpers import fresh_graph, relations, run
 
 pytest.importorskip("tree_sitter_python")
 pytest.importorskip("tree_sitter_typescript")
@@ -180,19 +180,6 @@ SHADOWED = {
     "fn each(f: X) { while let Some(load) = f { load(); } }\nfn arm(f: X) { match f { Some(load) => load(), _ => {} } }\n"
     "fn closure() { let z = |load| load(); }\n",
 }
-
-
-def relations(g) -> list:
-    """List a graph's current relations.
-
-    @param g (SelfGraph): the graph.
-    @return (list[Relation]): the relations.
-    """
-
-    async def collect():
-        return [r async for r in g.relations.iterate()]
-
-    return run(collect())
 
 
 def resolved(g) -> set[str]:

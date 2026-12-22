@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from helpers import fresh_graph, run
+from helpers import fresh_graph, relations, run
 
 from selfgraph import CodeLimits, ValidationError
 from selfgraph.code._languages import LANGUAGES
@@ -56,20 +56,6 @@ def entity_ids(g) -> set[str]:
 
     async def collect():
         return {e.id async for e in g.entities.iterate()}
-
-    return run(collect())
-
-
-def relations(g, **filters) -> list:
-    """List a graph's current relations.
-
-    @param g (SelfGraph): the graph.
-    @param filters (Any): the relations.iterate filters.
-    @return (list[Relation]): the relations.
-    """
-
-    async def collect():
-        return [r async for r in g.relations.iterate(**filters)]
 
     return run(collect())
 

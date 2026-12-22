@@ -509,6 +509,20 @@ def stored_chunks(g, sv):
     return run(g.store.child_nodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"))
 
 
+def relations(g, **filters) -> list:
+    """List a graph's current relations.
+
+    @param g (SelfGraph): the graph.
+    @param filters (Any): the relations.iterate filters.
+    @return (list[Relation]): the relations.
+    """
+
+    async def collect():
+        return [r async for r in g.relations.iterate(**filters)]
+
+    return run(collect())
+
+
 def instant():
     time.sleep(0.01)
     stamp = datetime.now(timezone.utc)
