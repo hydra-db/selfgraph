@@ -744,7 +744,6 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   private leaseSeen: { fence: number; holder: string; since: number } | null = null;
   private leaseLost = false;
   private leaseUntil: number | null = null;
-  private fence = 0;
 
   /**
    * A store for HydraDB over Bolt, using integer surrogate keys and auto-commit writes.
@@ -993,18 +992,17 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   private async setLease(fence: number, holder: string): Promise<boolean> {
     await this.exec(LEASE_WRITE, { rows: [{ id: LEASE_ID, fence, holder }] });
     const lease = await this.lease();
-    const won = lease !== null && lease.fence === fence && lease.holder === holder;
-    if (won) this.fence = fence;
-    return won;
+    return lease !== null && lease.fence === fence && lease.holder === holder;
   }
 
   /**
-   * Free the lease with one write past the last fence this store set, which lands only while nobody took it over.
+   * Free the lease with one write past the last fence its write set, which lands only while nobody took it over.
    *
+   * @param fence (number): the last fence that write set.
    * @return (Promise<void>): resolves once the write is sent.
    */
-  private async freeLease(): Promise<void> {
-    await this.exec(LEASE_WRITE, { rows: [{ id: LEASE_ID, fence: this.fence + 1, holder: "" }] });
+  private async freeLease(fence: number): Promise<void> {
+    await this.exec(LEASE_WRITE, { rows: [{ id: LEASE_ID, fence: fence + 1, holder: "" }] });
   }
 
   /**
@@ -1021,12 +1019,12 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
    *
    * @param token (string): this write's token.
    * @param holder (string): the holder to pass it to, token to renew or "" to free it.
-   * @return (boolean): whether the lease was passed on.
+   * @return (number | null): the new fence, or null when the lease was not passed on.
    */
-  private async passLease(token: string, holder: string): Promise<boolean> {
+  private async passLease(token: string, holder: string): Promise<number | null> {
     const lease = await this.lease();
-    if (lease === null || lease.holder !== token) return false;
-    return this.setLease(lease.fence + 1, holder);
+    if (lease === null || lease.holder !== token) return null;
+    return (await this.setLease(lease.fence + 1, holder)) ? lease.fence + 1 : null;
   }
 
   /**
@@ -1058,7 +1056,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Hold the database's write lease for one write, so writers in other processes or store objects wait their turn. The release gives up after a lease term, when the lease is dead anyway.
+   * Hold the database's write lease for one write, so writers in other processes or store objects wait their turn. The release gives up after a lease term, when the lease is dead anyway, and what is left of it never touches the lease of a later write.
    *
    * @param fn (() => Promise<T>): the write.
    * @return (Promise<T>): its result, once the lease is released.
@@ -1067,12 +1065,14 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     const token = randomBytes(16).toString("hex");
     const deadline = performance.now() + WRITE_WAIT_MS;
     let since: number | null = null;
+    let fence: number;
     this.leaseLost = false;
     for (;;) {
       const started = performance.now();
       try {
         const lease = await this.lease();
-        if (this.leaseFree(lease, performance.now()) && (await this.setLease((lease?.fence ?? 0) + 1, token))) {
+        fence = (lease?.fence ?? 0) + 1;
+        if (this.leaseFree(lease, performance.now()) && (await this.setLease(fence, token))) {
           this.leaseUntil = started + this.leaseMs;
           break;
         }
@@ -1098,8 +1098,8 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
           const started = performance.now();
           const kept = await this.passLease(token, token);
           if (!held) return;
-          if (kept) this.leaseUntil = started + this.leaseMs;
-          else this.leaseLost = true;
+          if (kept === null) this.leaseLost = true;
+          else [fence, this.leaseUntil] = [kept, started + this.leaseMs];
         })
         .catch(() => undefined);
     }, this.leaseMs / 3);
@@ -1108,7 +1108,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       return await fn();
     } finally {
       clearInterval(renew);
-      const release = renewing.then(() => this.freeLease());
+      const release = renewing.then(() => (held ? this.freeLease(fence) : undefined));
       await within(release, this.leaseMs / 1000, maskUri(this.uri.getSecretValue())).catch(() => undefined);
       held = false;
       this.leaseLost = false;

@@ -626,7 +626,7 @@ function suite(spec: StoreSpec) {
     const lease = thief as unknown as {
       lease(): Promise<{ fence: number }>;
       setLease(fence: number, holder: string): Promise<boolean>;
-      passLease(token: string, holder: string): Promise<boolean>;
+      passLease(token: string, holder: string): Promise<number | null>;
     };
     const ns = uniqueNs("lease");
     try {

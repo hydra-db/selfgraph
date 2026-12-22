@@ -189,6 +189,43 @@ describe("HydraDB read timeout", () => {
       await store.close();
     }, 10_000);
   }
+
+  it("leaves a later write's lease alone when the renewal of an earlier write settles after its release gave up", async () => {
+    const store = new HydraDBStore("bolt://127.0.0.1:1", { read_timeout: 5 });
+    await (store as unknown as { driver: { close: () => Promise<void> } }).driver.close();
+    let lease = { fence: 0, holder: "" };
+    let stall = false;
+    let settle: (() => void) | null = null;
+    const session = {
+      close: async () => undefined,
+      run: (query: string, params: { rows: { fence: number; holder: string }[] }) => {
+        const keys = ["fence", "holder"];
+        if (query.includes("MERGE")) {
+          const { fence, holder } = params.rows[0]!;
+          if (fence > lease.fence) lease = { fence, holder };
+        }
+        const row = lease;
+        const records = [{ keys, get: (key: "fence" | "holder") => row[key] }];
+        const wait = stall && !settle ? new Promise<void>((resolve) => (settle = resolve)) : Promise.resolve();
+        const sent = wait.then(() => ({ records, summary: { counters: { updates: () => ({}) } } }));
+        return Object.assign(sent, { keys: () => sent.then(() => keys) });
+      },
+    };
+    Object.assign(store, { leaseMs: 300, driver: { session: () => session, close: async () => undefined } });
+    await store.holdWriters(async () => {
+      stall = true;
+      await vi.waitFor(() => expect(settle).not.toBeNull());
+    });
+    const first = lease.holder;
+    await store.holdWriters(async () => {
+      const second = lease.holder;
+      expect(["", first]).not.toContain(second);
+      settle!();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(lease.holder).toBe(second);
+    });
+    expect(lease.holder).toBe("");
+  }, 10_000);
 });
 
 describe("read timeouts", () => {

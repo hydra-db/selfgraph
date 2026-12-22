@@ -371,3 +371,40 @@ def test_a_hydradb_write_that_gets_no_reply_fails_once_and_is_not_retried(monkey
     assert (len(attempts), len(session.sent)) == (1, 1) and "x:queued" not in str(session.sent)
     assert (session.lease["holder"] == "") is renews
     assert (store._queued, store._lease_until) == ([], None)
+
+
+class _StallsOneRenewal(_StalledSession):
+    def __init__(self) -> None:
+        """A HydraDB session that keeps the write lease and, once stall is set, holds back one reply until settle is."""
+        self.lease, self.stall = {"fence": 0, "holder": ""}, False
+        self.stalled, self.settle = asyncio.Event(), asyncio.Event()
+
+    async def run(self, query, params=None):
+        if "MERGE" in query and params["rows"][0]["fence"] > self.lease["fence"]:
+            self.lease = {key: params["rows"][0][key] for key in ("fence", "holder")}
+        reply = _LeaseReply([] if "MERGE" in query else [self.lease])
+        if self.stall and not self.stalled.is_set():
+            self.stalled.set()
+            await self.settle.wait()
+        return reply
+
+
+def test_a_late_lease_renewal_of_an_earlier_write_leaves_the_lease_of_a_later_write_alone(monkeypatch):
+    monkeypatch.setattr("selfgraph.stores.hydradb._WRITE_LEASE_MS", 300)
+    store = HydraDBStore("bolt://127.0.0.1:1", read_timeout=5)
+    run(store._driver.close())
+
+    async def check():
+        session = _StallsOneRenewal()
+        store._driver = types.SimpleNamespace(session=lambda **kwargs: session, close=_never)
+        async with store._hold_writers():
+            first, session.stall = session.lease["holder"], True
+            await session.stalled.wait()
+        async with store._hold_writers():
+            assert (second := session.lease["holder"]) not in ("", first)
+            session.settle.set()
+            await asyncio.sleep(0.05)
+            assert session.lease["holder"] == second
+        assert session.lease["holder"] == ""
+
+    run(asyncio.wait_for(check(), 10))
