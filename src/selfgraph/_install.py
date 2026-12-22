@@ -317,15 +317,8 @@ def _entry_store(text: str, key: str | None) -> str:
     @param key (str | None): the object that holds the servers, or None for a TOML file.
     @return (str): the lowercase store name.
     """
-    settings = {k: v for k, v in _entry_env(text, key).items() if k in ("SELFGRAPH_STORE", "SELFGRAPH_URI")}
-    args = _entry_args(text, key)
-    for i, arg in enumerate(args):
-        name, sep, value = arg.partition("=")
-        if name in ("--store", "--uri"):
-            settings[f"SELFGRAPH_{name[2:].upper()}"] = value if sep else (args[i + 1] if i + 1 < len(args) else "")
-    return store_kind(
-        GraphSettings(store=settings.get("SELFGRAPH_STORE") or None, uri=settings.get("SELFGRAPH_URI") or None)
-    )
+    found = entry_settings(text, key)
+    return store_kind(GraphSettings(store=found.get("store") or None, uri=found.get("uri") or None))
 
 
 _ARG_SETTINGS = ("store", "uri", "database", "tenant", "sub_tenant", "namespace")
