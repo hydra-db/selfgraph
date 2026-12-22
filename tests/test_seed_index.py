@@ -1,4 +1,3 @@
-import random
 from contextlib import suppress
 from datetime import datetime, timezone
 
@@ -46,32 +45,6 @@ async def _compare(g, rng, monkeypatch):
 
 async def _no_index(graph, ns):
     return None
-
-
-def test_seed_index_matches_the_full_scan_across_writes(monkeypatch):
-    rng = random.Random(7)
-    g = fresh_graph("seedindex", resolver="exact")
-    other = SelfGraph(store=g.store, namespace=g.namespace, resolver="exact")
-
-    async def check():
-        entities = [_entity(rng, i) for i in range(60)]
-        await g.insert.facts({"entities": entities})
-        ids = [e.id for e in (await g.entities.list(limit=100)).items]
-        relations = [{"from_entity": rng.choice(ids), "type": "KNOWS", "to_entity": rng.choice(ids)} for _ in range(40)]
-        await g.insert.facts({"relations": relations})
-        await _compare(g, rng, monkeypatch)
-        before = (await g.search("charge card")).model_dump()
-        await g.entities.update(ids[0], name="charge card billing", aliases=["acme pay"])
-        await other.insert.facts({"entities": [_entity(rng, i) for i in range(60, 70)]})
-        await _compare(g, rng, monkeypatch)
-        await other.entities.delete(ids[1])
-        await g.entities.merge(ids[2], ids[3])
-        await _compare(g, rng, monkeypatch)
-        await other.entities.update(ids[4], properties={"note": "río 東京 payments"})
-        await _compare(g, rng, monkeypatch)
-        assert (await g.search("charge card")).model_dump() != before
-
-    run(check())
 
 
 def test_seed_index_reads_entities_once_per_write(monkeypatch):

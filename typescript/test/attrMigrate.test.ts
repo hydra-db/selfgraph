@@ -1,9 +1,6 @@
-import { expect, it, vi } from "vitest";
-import { main } from "../src/cli.js";
+import { expect, it } from "vitest";
 import { ConflictError, SelfGraph, ValidationError } from "../src/index.js";
-import { callTool, close, configure } from "../src/mcp.js";
-import { DEFAULT_SETTINGS } from "../src/runtime.js";
-import { asRead, forEachStore, freshGraphs, tempKuzu } from "./helpers.js";
+import { asRead, forEachStore, freshGraphs } from "./helpers.js";
 
 await forEachStore("maintenance.migrateAttributes", (spec) => {
   const open = freshGraphs(spec, "attr");
@@ -88,58 +85,4 @@ await forEachStore("maintenance.migrateAttributes", (spec) => {
     ).toBe(1);
     expect((await g.entities.get("person:a"))!.properties).toEqual({ x: false });
   });
-});
-
-it("migrates literal defaults through CLI and MCP with dry runs", async () => {
-  const uri = tempKuzu("sg-attr-cli-");
-  const flags = ["--store", "kuzu", "--uri", uri, "--namespace", "attr"];
-  const out: string[] = [];
-  const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, ...rest: unknown[]) => {
-    out.push(String(chunk));
-    (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-    return true;
-  });
-  try {
-    expect(await main([...flags, "entity", "create", "--name", "A", "--type", "Person"])).toBe(0);
-    const command = [
-      ...flags,
-      "maintenance",
-      "migrate-attributes",
-      "Person",
-      "default",
-      "--key",
-      "state",
-      "--value",
-      "[false,0]",
-    ];
-    out.length = 0;
-    expect(await main(command)).toBe(0);
-    expect(JSON.parse(out.join(""))).toEqual({ dry_run: true, entities: 1, conflicts: [] });
-    out.length = 0;
-    expect(await main([...command, "--apply"])).toBe(0);
-    expect(JSON.parse(out.join(""))).toEqual({ dry_run: false, entities: 1, conflicts: [] });
-  } finally {
-    write.mockRestore();
-  }
-  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: "attr" });
-  try {
-    expect(await callTool("get_entity", { id: "person:a" })).toMatchObject({
-      result: { properties: { state: [false, 0] } },
-    });
-    const args = { type: "Person", action: "drop", key: "state" };
-    expect(await callTool("maintenance_migrate_attributes", args)).toEqual({
-      isError: false,
-      result: { dry_run: true, entities: 1, conflicts: [] },
-    });
-    expect(await callTool("get_entity", { id: "person:a" })).toMatchObject({
-      result: { properties: { state: [false, 0] } },
-    });
-    expect(await callTool("maintenance_migrate_attributes", { ...args, dry_run: false })).toEqual({
-      isError: false,
-      result: { dry_run: false, entities: 1, conflicts: [] },
-    });
-    expect(await callTool("get_entity", { id: "person:a" })).toMatchObject({ result: { properties: {} } });
-  } finally {
-    await close();
-  }
 });

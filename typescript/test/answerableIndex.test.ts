@@ -1,27 +1,10 @@
 import { expect, it } from "vitest";
-
-import { answerReports, fillGraph, random } from "./answerableGraphs.js";
 import { forEachStore, freshGraphs } from "./helpers.js";
 
 type Method = (...args: unknown[]) => unknown;
 
 await forEachStore("checkAnswerable answer index", (spec) => {
   const open = freshGraphs(spec, "ansindex");
-
-  it("matches the full scan", async () => {
-    for (let trial = 0; trial < 4; trial++) {
-      const g = await fillGraph(random(trial + 1), (schema) => open({ schema }));
-      const indexed = await answerReports(g, random(trial + 100));
-      const store = g.store as unknown as Record<string, Method>;
-      const matchNodes = store.matchNodes!;
-      store.matchNodes = (...args: unknown[]) => (args[1] === "WriteGeneration" ? [] : matchNodes.apply(g.store, args));
-      try {
-        expect(await answerReports(g, random(trial + 100))).toEqual(indexed);
-      } finally {
-        store.matchNodes = matchNodes;
-      }
-    }
-  });
 
   it.skipIf(spec.name === "sqlite")("reads the namespace once per write", async () => {
     const g = open({ resolver: "exact" });

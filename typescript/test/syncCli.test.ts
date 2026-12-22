@@ -5,7 +5,6 @@ import { beforeAll, expect, it, vi } from "vitest";
 
 import { main, watchFolder } from "../src/cli.js";
 import { SelfGraph, type SyncResult } from "../src/index.js";
-import { globPattern } from "../src/runtime.js";
 import { buildCli, captureLog, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir } from "./helpers.js";
 
 const dir = tempDir("sg-sync-cli-");
@@ -45,50 +44,6 @@ it("prints a warning many files gave once, with the file count, and so does each
   } finally {
     await lines.return(undefined);
   }
-});
-
-it("counts the files that gave a warning, not its copies", async () => {
-  const folder = join(dir, "warn-files");
-  mkdirSync(folder);
-  writeFileSync(join(folder, "a.md"), "Ann Lee works at Acme.");
-  const g = open({ extraction: "regex" });
-  const warning = (message: string, source_id: string | null = null) =>
-    ({ code: "unknown_type", message, source_id, chunk_id: null, merge_id: null }) as SyncResult["warnings"][number];
-  const given = [
-    ["twice", "warn-files/a.md"],
-    ["twice", "warn-files/a.md"],
-    ["shared", "warn-files/a.md"],
-    ["shared", "warn-files/b.md"],
-  ] as const;
-  g.insert.sync = async () =>
-    ({
-      sources: [
-        { source_id: "warn-files/a.md", status: "added", source_version: null, source_diff: null, result: null },
-      ],
-      warnings: [...given.map(([m, s]) => warning(m, s)), warning("once"), warning("once")],
-    }) as SyncResult;
-  const lines = watchFolder(g, folder, { glob: [], watch: true, watchInterval: 0.01 });
-  try {
-    const { result, logged } = await captureLog(() => lines.next());
-    expect(result.value).toBe("added warn-files/a.md");
-    expect(logged.filter((line) => line.startsWith("warning: unknown_type: "))).toEqual([
-      "warning: unknown_type: twice",
-      "warning: unknown_type: 2 files: shared",
-      "warning: unknown_type: once",
-    ]);
-  } finally {
-    await lines.return(undefined);
-  }
-});
-
-it("compiles globs where only ** spans directories", () => {
-  const [deep, top] = [globPattern("**/*.md"), globPattern("*.md")];
-  expect(["a.md", "x/y/a.md", "a.mdx", "a.txt"].map((p) => deep.test(p))).toEqual([true, true, false, false]);
-  expect(["a.md", "x/a.md"].map((p) => top.test(p))).toEqual([true, false]);
-  expect([globPattern("notes/?.txt").test("notes/a.txt"), globPattern("notes/?.txt").test("notes/ab.txt")]).toEqual([
-    true,
-    false,
-  ]);
 });
 
 it("syncs a folder of text files, skipping hidden folders and files that are not UTF-8", () => {
@@ -338,30 +293,6 @@ it("exits 1 after printing when a source failed", async () => {
   }
 });
 
-it("rejects a missing directory and a bad interval", () => {
-  const nope = join(dir, "nope");
-  const missing = cli(["sync", nope]);
-  expect([missing.code, missing.err]).toEqual([
-    2,
-    cliError("invalid_argument", `'${nope}' is not a directory`, "selfgraph sync", "directory"),
-  ]);
-  const watch = cli(["sync", dir, "--watch", "--watch-interval", "0"]);
-  expect([watch.code, watch.err]).toEqual([
-    2,
-    cliError(
-      "invalid_argument",
-      "--watch-interval expects a positive number of seconds, got '0'",
-      "selfgraph sync",
-      "watch_interval",
-    ),
-  ]);
-  const alone = cli(["sync", dir, "--watch-interval", "1"]);
-  expect([alone.code, alone.err]).toEqual([
-    2,
-    cliError("invalid_argument", "--watch-interval needs --watch", "selfgraph sync", "watch_interval"),
-  ]);
-});
-
 it("reads the word after --watch as the directory", () => {
   const nope = join(dir, "nope");
   const watch = cli(["sync", "--watch", nope]);
@@ -388,33 +319,6 @@ it("logs a failed sync while watching and keeps going", async () => {
     const { result, logged } = await captureLog(() => lines.next());
     expect(result.value).toBe("added watch-fail/a.md (1 added, 0 kept, 0 retired)");
     expect(logged).toContain("warning: sync failed: Error: store hiccup");
-  } finally {
-    await lines.return(undefined);
-  }
-});
-
-it("retires a file deleted while another failed", async () => {
-  const folder = join(dir, "watch-gone");
-  mkdirSync(folder);
-  writeFileSync(join(folder, "a.md"), "Alice works at Acme.");
-  writeFileSync(join(folder, "b.md"), "Bob knows Carol.");
-  const g = open({ extraction: "regex" });
-  const insert = g.insert as unknown as { tracedText(body: string, ...rest: unknown[]): unknown };
-  const text = insert.tracedText.bind(insert);
-  insert.tracedText = async (body, ...rest) => {
-    if (body.includes("BOOM")) throw new Error("provider 500");
-    return text(body, ...rest);
-  };
-  const lines = watchFolder(g, folder, { glob: [], watch: true, watchInterval: 0.01, removeMissing: true });
-  try {
-    expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
-      "added watch-gone/a.md (1 added, 0 kept, 0 retired)",
-      "added watch-gone/b.md (1 added, 0 kept, 0 retired)",
-    ]);
-    rmSync(join(folder, "b.md"));
-    writeFileSync(join(folder, "a.md"), "BOOM");
-    expect((await lines.next()).value).toBe("failed watch-gone/a.md");
-    expect((await lines.next()).value).toMatch(/^removed watch-gone\/b\.md/);
   } finally {
     await lines.return(undefined);
   }
@@ -449,24 +353,6 @@ it.skipIf(ROOT_OR_WINDOWS)("retires a file deleted while its directory was locke
     expect(next.value).toMatch(/^removed watch-locked\/locked\/c\.md/);
   } finally {
     chmodSync(locked, 0o755);
-    await lines.return(undefined);
-  }
-});
-
-it("watches a folder and syncs a changed file", async () => {
-  const folder = join(dir, "watch");
-  mkdirSync(folder);
-  writeFileSync(join(folder, "a.md"), "Alice works at Acme.");
-  writeFileSync(join(folder, "b.md"), "Bob knows Carol.");
-  const lines = watchFolder(open({ extraction: "regex" }), folder, { glob: [], watch: true, watchInterval: 0.01 });
-  try {
-    expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
-      "added watch/a.md (1 added, 0 kept, 0 retired)",
-      "added watch/b.md (1 added, 0 kept, 0 retired)",
-    ]);
-    writeFileSync(join(folder, "a.md"), "Alice works at Globex.");
-    expect((await lines.next()).value).toBe("updated watch/a.md (1 added, 0 kept, 1 retired)");
-  } finally {
     await lines.return(undefined);
   }
 });

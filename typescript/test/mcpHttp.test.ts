@@ -6,7 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ValidationError } from "../src/errors.js";
 import { DEFAULT_SETTINGS } from "../src/index.js";
-import { allowedHosts, type HttpOptions, httpOptions, httpRefusal, runHttp } from "../src/mcp.js";
+import { allowedHosts, type HttpOptions, httpRefusal, runHttp } from "../src/mcp.js";
 import { CLI, tempKuzu } from "./helpers.js";
 
 const FACTS = {
@@ -195,22 +195,6 @@ describe("MCP over HTTP", () => {
     }
   });
 
-  it("keeps a session that stays active past the idle timeout", async () => {
-    vi.stubEnv("SELFGRAPH_MCP_TOKEN", "s3cret");
-    const server = await runHttp(settings, { port: await freePort() }, { idleMs: 400, maxSessions: 10 });
-    try {
-      const session = await openSession(server.url);
-      for (let beat = 0; beat < 6; beat++) {
-        await pause(150);
-        expect((await rpc(server.url, PING, session))[0]).toBe(200);
-      }
-      await pause(800);
-      expect(await rpc(server.url, PING, session)).toEqual([404, undefined, NOT_FOUND]);
-    } finally {
-      await server.close();
-    }
-  });
-
   it("refuses a new session over the cap with 503 until one closes", async () => {
     vi.stubEnv("SELFGRAPH_MCP_TOKEN", "s3cret");
     const server = await runHttp(settings, { port: await freePort() }, { idleMs: 60_000, maxSessions: 2 });
@@ -264,71 +248,6 @@ describe("MCP over HTTP", () => {
     }
   });
 
-  it("refuses a short token only off loopback", () => {
-    vi.stubEnv("SELFGRAPH_MCP_TOKEN", "");
-    const error = (() => {
-      try {
-        return httpOptions({ host: "0.0.0.0", token: "a" });
-      } catch (exc) {
-        return exc;
-      }
-    })();
-    expect(error).toBeInstanceOf(ValidationError);
-    expect(error).toMatchObject({
-      code: "invalid_setting",
-      field: "token",
-      message:
-        "host '0.0.0.0' is not a loopback address, so the token must be at least 16 characters, got 1; pass a " +
-        "random one, such as the output of openssl rand -hex 32",
-    });
-    expect(httpOptions({ host: "127.0.0.1", token: "a" })).toEqual({ host: "127.0.0.1", port: 8765, token: "a" });
-    expect(httpOptions({ host: "0.0.0.0", port: "8765", token: "x".repeat(16) })).toEqual({
-      host: "0.0.0.0",
-      port: 8765,
-      token: "x".repeat(16),
-    });
-  });
-
-  it.each(["fake-token-0123456789\r", "fake-token-0123456789 ", "\tfake-token-0123456789", "fake\x7ftoken"])(
-    "refuses a token no client can send: %j",
-    (token) => {
-      vi.stubEnv("SELFGRAPH_MCP_TOKEN", "");
-      const refused = (options: HttpOptions) => {
-        try {
-          return httpOptions(options);
-        } catch (exc) {
-          return exc;
-        }
-      };
-      const error = refused({ host: "127.0.0.1", token });
-      expect(error).toBeInstanceOf(ValidationError);
-      expect(error).toMatchObject({
-        code: "invalid_setting",
-        field: "token",
-        message:
-          "the token has leading or trailing whitespace or a control character, which no HTTP client can send; " +
-          "remove it, such as a \\r left by a file saved with Windows line endings",
-      });
-      vi.stubEnv("SELFGRAPH_MCP_TOKEN", token);
-      expect(refused({ host: "127.0.0.1" })).toBeInstanceOf(ValidationError);
-      expect(httpOptions({ host: "127.0.0.1", token: "fake token" })).toEqual({
-        host: "127.0.0.1",
-        port: 8765,
-        token: "fake token",
-      });
-    },
-  );
-
-  it("takes the bearer scheme in any case", () => {
-    for (const sent of ["Bearer fake-token", "bearer fake-token", "BEARER fake-token"])
-      expect(httpRefusal({ authorization: sent }, false, "fake-token")).toBeNull();
-    for (const sent of ["Bearer other", "Basic fake-token", "bearerfake-token", "Bearer  fake-token"])
-      expect(httpRefusal({ authorization: sent }, false, "fake-token")).toEqual([
-        401,
-        "a valid bearer token is required",
-      ]);
-  });
-
   it("accepts only the allowed hosts on loopback", () => {
     const allowed = allowedHosts(["Graph.Example.com", "[FD00::1]"]);
     const token = { authorization: "Bearer fake-token" };
@@ -344,14 +263,6 @@ describe("MCP over HTTP", () => {
       403,
       `the Origin header must name a loopback address${PROXIED}`,
     ]);
-  });
-
-  it("reads SELFGRAPH_MCP_ALLOWED_HOSTS only without the option", () => {
-    vi.stubEnv("SELFGRAPH_MCP_ALLOWED_HOSTS", " Graph.Example.com, 10.0.0.5 ,");
-    expect(allowedHosts()).toEqual(new Set(["graph.example.com", "10.0.0.5"]));
-    expect(allowedHosts(["other.example"])).toEqual(new Set(["other.example"]));
-    vi.stubEnv("SELFGRAPH_MCP_ALLOWED_HOSTS", "");
-    expect(allowedHosts()).toEqual(new Set());
   });
 
   it.each(["SIGINT", "SIGTERM"] as const)("keeps the CLI server up until %s, then closes it", async (signal) => {

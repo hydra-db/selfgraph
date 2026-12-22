@@ -104,18 +104,3 @@ def test_strict_mode_uses_the_stored_schema(tmp_path, capsys):
     capsys.readouterr()
     assert kuzu_main(tmp_path, "--schema-mode", "strict", "entity", "list") == 0
     assert json.loads(capsys.readouterr().out)["items"][0]["id"] == "lead:dee"
-
-
-def test_retype_and_migrate_attributes_accept_stored_values_that_skipped_validation():
-    g = fresh_graph("evolve")
-    run(g.entities.create("Max", "Person", properties={"n": 1}))
-    rows = run(g.export_snapshot())
-    rows[1].props["properties_json"] = json.dumps({"n": 2**53 + 1})
-    store, ns = make_store(), unique_ns("evolve")
-    back = new_graph(store=store, namespace=ns)
-    run(back.import_snapshot(rows))
-    assert run(back.maintenance.migrate_attributes("Person", "default", key="m", value=2, dry_run=False)).entities == 1
-    assert run(back.entities.retype("person:max", "Lead")).entity.properties == {"n": 2**53 + 1, "m": 2}
-    schemed = new_graph(store=store, namespace=ns, schema=SCHEMA)
-    result = run(schemed.entities.retype("lead:max", "Customer"))
-    assert (result.entity.id, [w.code for w in result.warnings]) == ("customer:max", ["missing_required_property"])

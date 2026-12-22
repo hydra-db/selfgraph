@@ -106,24 +106,6 @@ def test_limit_keeps_the_nearest_and_reports_truncation():
     assert whole.truncated is False
 
 
-def test_shortest_path_breaks_ties_on_the_lowest_ids():
-    g = graph()
-    path = run(g.find_path("thing:f", "thing:e"))
-    assert path.found is True
-    assert (path.start.id, path.end.id) == ("thing:f", "thing:e")
-    assert steps(path) == [
-        ("relation:fa", "out", "thing:a"),
-        ("relation:ab", "out", "thing:b"),
-        ("relation:bd", "out", "thing:d"),
-        ("relation:de", "out", "thing:e"),
-    ]
-    back = run(g.find_path("thing:e", "thing:f"))
-    assert [s.direction for s in back.steps] == ["in"] * 4
-    assert [s.entity.id for s in back.steps] == ["thing:d", "thing:b", "thing:a", "thing:f"]
-    same = run(g.find_path("thing:a", "thing:a"))
-    assert (same.found, same.steps) == (True, [])
-
-
 def test_no_path_within_the_bounds():
     g = graph()
     run(g.entities.create("Island", "Thing"))

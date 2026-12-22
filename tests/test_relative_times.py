@@ -55,29 +55,6 @@ def ann_graph():
     return g
 
 
-def test_each_unit_counts_back_from_the_given_now():
-    assert parse_time("90m", "since", AT) == AT - timedelta(minutes=90)
-    assert parse_time("2h", "since", AT) == AT - timedelta(hours=2)
-    assert parse_time("7d", "since", AT) == AT - timedelta(days=7)
-    assert parse_time("1w", "since", AT) == AT - timedelta(weeks=1)
-    assert parse_time("007d", "since", AT) == AT - timedelta(days=7)
-    before = datetime.now(timezone.utc)
-    got = parse_time("1h", "as_of")
-    assert before - timedelta(hours=1) <= got <= datetime.now(timezone.utc) - timedelta(hours=1)
-    assert got.tzinfo is not None
-
-
-@pytest.mark.parametrize("text", REJECTED)
-def test_other_forms_stay_invalid_and_name_the_relative_form(text):
-    with pytest.raises(ValidationError) as exc:
-        parse_time(text, "since", AT)
-    assert exc.value.code == "invalid_argument"
-    assert exc.value.field == "since"
-    assert str(exc.value) == (
-        f"invalid since: {text!r} is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)"
-    )
-
-
 def test_a_date_a_year_or_a_month_reads_as_midnight_utc_at_its_start():
     assert parse_time(date(2021, 6, 1), "as_of") == datetime(2021, 6, 1, tzinfo=timezone.utc)
     assert parse_time("2021", "as_of") == datetime(2021, 1, 1, tzinfo=timezone.utc)

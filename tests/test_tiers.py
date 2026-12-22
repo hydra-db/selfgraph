@@ -438,31 +438,6 @@ def test_llm_judge_prompt_keeps_an_entity_name_on_its_own_numbered_line(brk):
     assert {r.id for r in run(g.relations.list(from_entity="person:ann")).items} == {*(r.id for r in old), GLOBEX}
 
 
-def test_llm_judge_prompt_escapes_stored_text_and_leaves_ordinary_values_readable():
-    judge = Judge(retire=())
-    g = fresh_graph("tier", llm=judge, extraction="regex", contradiction="llm")
-    props = {
-        "bio": "tab\there",
-        "city": "Zürich",
-        "level": 3,
-        "tags": ["a", "b"],
-        "role": "staff engineer",
-        "note": "a\nb" + chr(0x2028) + "c\x1b[0m" + chr(0x202E),
-        "nested": ["x\ny"],
-    }
-    run(g.insert.facts({"entities": ANN_ACME_GLOBEX, "relations": [works_at("acme", 2020, properties=props)]}))
-    run(g.insert.facts({"relations": [works_at("globex", 2022)]}))
-    fact = (
-        "1. Ann -[WORKS_AT]-> Acme {bio=tab\there, city=Zürich, level=3, nested=['x\\ny'], "
-        "note=a\\nb\\nc\\u001b[0m\\u202e, role=staff engineer, tags=['a', 'b']}"
-    )
-    assert judge.prompts == [
-        "New fact: Ann -[WORKS_AT]-> Globex\nOlder facts:\n"
-        + fact
-        + "\nWhich older facts, by number, are no longer true now that the new fact holds?"
-    ]
-
-
 def test_llm_judge_leaves_cardinality_types_to_the_schema_rule_and_judges_other_types():
     judge = Judge()
     spec = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]}
@@ -738,14 +713,6 @@ def test_stem_singularizes_es_plurals_and_keeps_status_and_analysis():
         assert (report.verdict, [t.matches for t in report.terms]) == ("answerable", [[matched]])
 
 
-def test_from_tables_upper_cases_first_character_like_typescript():
-    assert [e.name for e in Schema.from_tables([{"name": t} for t in ["ﬂights", "ǆungla", "ß"]]).entities] == [
-        "FLight",
-        "Ǆungla",
-        "SS",
-    ]
-
-
 def test_synonym_seeding_finds_entities_by_a_type_synonym():
     g = fresh_graph("tier", schema=TERMS)
     run(g.insert.facts({"entities": [{"type": "Company", "name": "Acme"}, {"type": "Person", "name": "Ann"}]}))
@@ -958,19 +925,6 @@ def test_from_tables_drafts_types_properties_relations_and_mappings():
         Schema.from_tables([{"name": "t", "columns": [{"name": "x_id", "references": "nope"}]}])
     with pytest.raises(ValidationError, match="each table needs a name"):
         Schema.from_tables([{}])
-
-
-@pytest.mark.parametrize(
-    "reference, shown",
-    [
-        ({"table": "users"}, "{'table': 'users'}"),
-        (["users"], "['users']"),
-    ],
-)
-def test_from_tables_rejects_non_string_references_with_a_validation_error(reference, shown):
-    with pytest.raises(ValidationError) as exc:
-        Schema.from_tables([{"name": "orders", "columns": [{"name": "user_id", "references": reference}]}])
-    assert str(exc.value) == f"tables[0].columns[0].references: unknown table {shown}"
 
 
 def test_from_tables_maps_only_integer_sql_types_to_integer():

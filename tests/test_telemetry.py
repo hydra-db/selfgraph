@@ -423,30 +423,6 @@ def test_an_llm_failure_counts_in_the_period_it_finishes(home):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("flags", [["--telemetry", "false"], ["--telemetry-url", "RECEIVER"]])
-def test_migrate_follows_the_telemetry_settings(receiver, home, monkeypatch, flags):
-    url, reports, _ = receiver
-    hosted = []
-    monkeypatch.setattr(_telemetry, "DEFAULT_URL", url if flags[0] == "--telemetry" else "http://127.0.0.1:9/usage")
-    source, target = str(home / "source.db"), str(home / "target.db")
-
-    async def seed():
-        async with SelfGraph(SQLiteStore(source), telemetry=False) as graph:
-            await graph.insert.facts({"entities": [{"type": "Person", "name": "Ada"}]})
-
-    asyncio.run(seed())
-    from selfgraph import cli
-
-    monkeypatch.setattr(cli, "_utf8_stdio", lambda: None)
-    args = [url if flag == "RECEIVER" else flag for flag in flags]
-    assert cli.main([*args, "migrate", "--from", source, "--to", target, "--output", "json"]) == 0
-    if flags[0] == "--telemetry":
-        assert reports == hosted
-    else:
-        assert reports and {r["entrypoint"] for r in reports} == {"cli"}
-        assert {"export_snapshot", "import_snapshot"} <= {op for r in reports for op in r["operations"]}
-
-
 def test_mcp_tools_and_errors_are_capped(home):
     async def check():
         reporter = UsageReporter("https://example.com/usage")

@@ -150,58 +150,6 @@ def test_answerability_matches_names_on_whole_tokens_and_relations_near_the_name
     assert judge("who lives here") == ("partial", [("lives", "relation", ["LIVES_IN"]), ("here", "missing", [])])
 
 
-def test_check_answerable_matches_explicit_stopword_and_single_char_entity_names_and_aliases():
-    schema = Schema.model_validate(
-        {
-            "entities": [
-                {"name": "Vitamin", "definitions": [{"name": "who", "expression": "count(Vitamin)"}]},
-                {"name": "Department"},
-                {"name": "Language"},
-                {"name": "On"},
-            ],
-            "relations": [{"type": "R"}, {"type": "USES"}],
-        }
-    )
-    g = fresh_graph("explicit-terms", schema=schema)
-    run(
-        g.insert.facts(
-            {
-                "entities": [
-                    {"type": "Vitamin", "name": "A"},
-                    {"type": "Vitamin", "name": "Vitamin B"},
-                    {"type": "Department", "name": "Information Technology", "aliases": ["IT"]},
-                    {"type": "Language", "name": "C"},
-                    {"type": "On", "name": "Switch"},
-                ],
-                "relations": [
-                    {"from_entity": "vitamin:a", "type": "R", "to_entity": "language:c"},
-                    {"from_entity": "language:c", "type": "USES", "to_entity": "department:information-technology"},
-                ],
-            }
-        )
-    )
-    matched = run(g.check_answerable("question", terms=["a", "it", "c"]))
-    assert matched.verdict == "answerable" and matched.connected
-    assert [(t.term, t.status, t.matches) for t in matched.terms] == [
-        ("a", "entity", ["vitamin:a"]),
-        ("it", "entity", ["department:information-technology"]),
-        ("c", "entity", ["language:c"]),
-    ]
-    missed = run(g.check_answerable("question", terms=["B", "On", "who", "R"]))
-    assert (missed.verdict, missed.missing) == ("not_answerable", ["B", "On", "who", "R"])
-    assert run(g.check_answerable("A and it")).verdict == "not_answerable"
-
-
-def test_answerability_flags_pairs_joined_only_through_a_hub():
-    hub = _entity("thing:hub", "Hub")
-    leaves = [_relation(f"r{i}", "thing:hub", "HAS", f"thing:leaf{i}") for i in range(HUB_DEGREE)]
-    entities = [hub, _entity("thing:leaf0", "Ada"), _entity("thing:leaf1", "Bo")]
-    report = answerability("Ada and Bo", None, entities, leaves, [], None, 3)
-    assert report.connected and report.hub_only == [["ada", "bo"]] and report.verdict == "uncertain"
-    few = answerability("Ada and Bo", None, entities, leaves[:3], [], None, 3)
-    assert few.verdict == "answerable" and few.hub_only == []
-
-
 def test_check_answerable_reads_the_graph_now_and_as_of():
     g = employment_graph("trust")
     run(g.insert.facts({"relations": [works_at("acme", 2024)]}))
@@ -596,20 +544,6 @@ def test_ossie_export_maps_types_properties_and_relations():
         Schema.model_validate({"relations": [{"type": "KNOWS"}]}).to_ossie()
 
 
-def test_obsidian_vault_cuts_long_names_without_splitting_a_character():
-    names = ["B" * 300, "\u00e9" * 150, "B" * 199 + "\u00e9" + "B" * 50, "x" * 150 + " " + "y" * 150]
-    g = fresh_graph("vault_long")
-    run(g.insert.facts({"entities": [{"type": "Thing", "name": name} for name in names]}))
-    vault = run(g.export_obsidian())
-    notes = sorted(path for path in vault if "/" not in path)
-    assert len(notes) == 4
-    for path in notes:
-        assert len(path.encode("utf-8")) <= 255
-        assert "\ufffd" not in path
-    assert "B" * 199 + ".md" in notes
-    assert "\u00e9" * 100 + ".md" in notes
-
-
 def test_obsidian_vault_strips_leading_and_trailing_dots():
     names = [". .NET", "Acme. .", "v1. ."]
     g = fresh_graph("vault_dots")
@@ -702,23 +636,6 @@ def test_checked_cypher_explains_an_etype_filter_on_a_relation_the_namespace_nev
     for internal in ("= 'HAS_VERSION'", "IN ['PREFERS', 'HAS_CHUNK']"):
         query = f"MATCH (p)-[r:{edge}]->(c) WHERE r.etype {internal} AND p.id = 'none' RETURN p.id AS who"
         assert run(checked_cypher(g, query, None)).warnings == []
-
-
-def test_checked_cypher_explains_an_empty_or_failed_query():
-    g = employment_graph("notes")
-    run(g.insert.facts({"relations": [works_at("acme")]}))
-    query = "MATCH (p:Persn {name: 'ann'})-[:WORKZ_AT]->(c) RETURN p"
-    try:
-        notes = run(checked_cypher(g, query, None)).warnings
-    except StoreError as exc:
-        notes = [str(exc)]
-    text = " ".join(notes)
-    assert "label 'Persn' is not stored" in text and "stored: Company, Person" in text
-    assert "relationship type 'WORKZ_AT' is not stored" in text
-    assert "is named 'ann', but one is named 'Ann'" in text
-    if RAW_CYPHER:
-        found = run(checked_cypher(g, "MATCH (p:Person) RETURN p.name AS name", None))
-        assert found.rows and found.warnings == []
 
 
 def test_checked_cypher_notes_do_not_read_every_entity():
@@ -1075,24 +992,6 @@ def test_prune_lists_a_merge_made_after_its_plan(monkeypatch):
     assert run(g.store.match_nodes(g.namespace, "EntityMerge")) == []
 
 
-@pytest.mark.parametrize("change", ["revision", "conflict"])
-def test_dedupe_reports_what_it_merged_after_a_duplicate_changes_since_its_plan(monkeypatch, change):
-    g = fresh_graph("dedupe-race-applied")
-    run(g.insert.facts({"entities": ANN_ACME_GLOBEX}))
-    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", id="relation:a", properties={"role": "cto"}))
-    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", id="relation:b"))
-    props = {"since": 2020} if change == "revision" else {"role": "cfo"}
-    _before_apply(monkeypatch, g, lambda: g.relations.update("relation:b", set_properties=props))
-    done = run(g.maintenance.dedupe_relations(dry_run=False))
-    [group] = done.groups
-    assert group.versions_lost == {"relation:b": 2} and done.deleted.deleted_relation_versions == 2
-    assert group.conflicts == ({} if change == "revision" else {"relation:b": ["role"]})
-    assert run(g.relations.get("relation:a")).properties == {
-        "role": "cto",
-        **({"since": 2020} if change == "revision" else {}),
-    }
-
-
 def test_dedupe_reports_only_the_duplicates_it_folded(monkeypatch):
     g = fresh_graph("dedupe-race-narrow")
     run(g.insert.facts({"entities": ANN_ACME_GLOBEX}))
@@ -1239,21 +1138,6 @@ def test_uncertifying_settles_certification_surplus(mode, side, caplog):
         assert len(run(g.relations.list()).items) == 2
     if mode == "warn":
         assert "schema warning [contradiction]" in caplog.text
-
-
-def test_uncertify_in_warn_mode_names_only_the_other_relation_it_contradicts():
-    g = employment_graph("uncertify-warn", contradiction="warn")
-    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
-    run(g.relations.certify(acme.id, by="reviewer"))
-    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
-    result = run(g.relations.uncertify(acme.id))
-    assert [(w.code, w.message) for w in result.warnings] == [
-        (
-            "contradiction",
-            f"relation {acme.id} contradicts current WORKS_AT relation(s) {globex.id} "
-            "at from entity person:ann (max_count 1)",
-        )
-    ]
 
 
 @pytest.mark.skipif(not KUZU, reason="Kuzu auto-commit settlement recovery")

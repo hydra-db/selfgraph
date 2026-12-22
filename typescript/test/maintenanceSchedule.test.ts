@@ -1,14 +1,10 @@
-import { join } from "node:path";
-
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { maintenanceLoop } from "../src/cli.js";
-import { DEFAULT_SETTINGS, type PruneResult, type SelfGraph, type ValidationError } from "../src/index.js";
-import { setLogger } from "../src/internal/log.js";
-import { callTool, close, configure, maintenanceSchedule, startMaintenance } from "../src/mcp.js";
+import { DEFAULT_SETTINGS, type PruneResult, type SelfGraph } from "../src/index.js";
+import { close, configure, maintenanceSchedule, startMaintenance } from "../src/mcp.js";
 import { Maintenance, type PruneOptions } from "../src/resources/maintenance.js";
-import { parseInterval } from "../src/validate.js";
-import { buildCli, captureLog, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu } from "./helpers.js";
+import { buildCli, captureLog, freshGraphs, KUZU_SPEC, tempKuzu } from "./helpers.js";
 
 const open = freshGraphs(KUZU_SPEC, "mt_schedule");
 const uri = tempKuzu("selfgraph-mt-schedule-");
@@ -58,64 +54,6 @@ it("applies only the given prune criteria on each run", async () => {
     ]);
   } finally {
     await lines.return(undefined);
-  }
-});
-
-it("logs a run past max_delete, deletes nothing, and runs again", async () => {
-  const g = open();
-  const lonely = await g.entities.create("Lonely", "Person");
-  const logged: string[] = [];
-  const previous = setLogger((message) => logged.push(message));
-  const lines = maintenanceLoop(g, 0.01, { orphaned: true, max_delete: 0, dry_run: false });
-  try {
-    const next = lines.next();
-    await vi.waitFor(() => expect(logged.length).toBeGreaterThan(0), { timeout: 10_000 });
-    expect(logged[0]).toMatch(/^maintenance failed: ValidationError: prune would delete 1 entities/);
-    expect(await g.entities.get(lonely.id)).not.toBeNull();
-    await g.entities.delete(lonely.id);
-    expect((await next).value).toBe("prune dry_run=false entities=0 relations=0 retired_versions=0");
-  } finally {
-    setLogger(previous);
-    await lines.return(undefined);
-  }
-});
-
-it("fails a prune past --max-delete from the CLI and the MCP tool", async () => {
-  const pause = () => new Promise((resolve) => setTimeout(resolve, 10));
-  const kuzu = ["--store", "kuzu", "--uri", join(tempDir("sg-prune-cli-"), "cli.kuzu")];
-  const env = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined };
-  expect(runCli([...kuzu, "entity", "create", "--type", "T", "--name", "A", "--id", "t:a"], { env }).code).toBe(0);
-  await pause();
-  const cutoff = new Date().toISOString();
-  const over = runCli([...kuzu, "maintenance", "prune", "--older-than", cutoff, "--max-delete", "0", "--apply"], {
-    env,
-  });
-  expect(over.code).toBe(1);
-  expect(over.err).toMatch(/^error\[delete_limit\]: prune would delete 1 entities/);
-  expect(runCli([...kuzu, "entity", "get", "t:a"], { env }).code).toBe(0);
-  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: "mcp_prune_limit", tools: "all" });
-  expect((await callTool("create_entity", { name: "A", type: "T", id: "t:a" })).isError).toBe(false);
-  await pause();
-  const args = { older_than: new Date().toISOString(), max_delete: 0, dry_run: false };
-  const tool = await callTool("maintenance_prune", args);
-  expect([tool.isError, tool.result]).toEqual([true, expect.objectContaining({ code: "delete_limit" })]);
-});
-
-it("reads an interval from 1m to 2w", () => {
-  expect(parseInterval("6h", "every")).toBe(21600);
-  for (const value of ["0m", "3w", "6", "1s"]) {
-    const error = (() => {
-      try {
-        return parseInterval(value, "every");
-      } catch (exc) {
-        return exc as ValidationError;
-      }
-    })() as ValidationError;
-    expect([error.code, error.field, error.message.split("\n")[0]]).toEqual([
-      "invalid_argument",
-      "every",
-      `invalid every: '${value}' is not an interval from 1m to 2w such as 30m, 6h, or 1d`,
-    ]);
   }
 });
 

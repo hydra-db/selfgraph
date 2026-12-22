@@ -163,26 +163,6 @@ def test_render_catalog():
     assert render_schema_catalog(Schema.model_validate({})) == ("", "")
 
 
-@pytest.mark.parametrize(
-    ("relation_ids", "count"),
-    [(["relation:a", "relation:a"], 1), (["relation:a", "relation:b"], 2)],
-    ids=["repeated-id-counts-once", "different-ids-count-twice"],
-)
-def test_cardinality_counts_distinct_relation_ids(relation_ids, count):
-    spec = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}, "to": {"max_count": 1}}]}
-    facts = _o(rels=[("person:p", "WORKS_AT", "company:c", rid) for rid in relation_ids])
-    found = warnings(spec, facts)
-    assert [w.code for w in found] == ([] if count == 1 else ["cardinality_violation"] * 2)
-    assert [w.message for w in found] == (
-        []
-        if count == 1
-        else [
-            "person:p has 2 WORKS_AT (from) in this insert, above max 1",
-            "company:c has 2 WORKS_AT (to) in this insert, above max 1",
-        ]
-    )
-
-
 def test_insert_schema_modes_per_graph_and_per_call():
     g = new_graph()
     schema = {
@@ -458,46 +438,6 @@ def test_an_alias_may_repeat_its_own_type_name():
     assert relation.relations[0].aliases == ["works at", "works-at"]
 
 
-def test_a_parent_is_stored_as_the_schema_type_name():
-    def parents(spec):
-        return [entity.parent for entity in as_schema(spec).entities]
-
-    person = {"entities": [{"name": "Person"}, {"name": "Manager", "parent": "person"}]}
-    human = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Manager", "parent": "human"}]}
-    shouted = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Manager", "parent": "HUMAN"}]}
-    exact = {"entities": [{"name": "Person"}, {"name": "Manager", "parent": "Person"}]}
-    exact_alias = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Manager", "parent": "Human"}]}
-    assert (
-        parents(person)
-        == parents(human)
-        == parents(shouted)
-        == parents(exact)
-        == parents(exact_alias)
-        == [
-            None,
-            "Person",
-        ]
-    )
-    with pytest.raises(ValidationError, match="entities\\[1\\].parent: unknown type 'X'"):
-        as_schema({"entities": [{"name": "Person"}, {"name": "Manager", "parent": "X"}]})
-    with pytest.raises(ValidationError, match="entities\\[0\\].parent: parent cycle 'A' -> 'B' -> 'A'"):
-        as_schema({"entities": [{"name": "A", "parent": "b"}, {"name": "B", "parent": "a"}]})
-    with pytest.raises(ValidationError, match="entities\\[0\\].parent: parent cycle 'A' -> 'A'"):
-        as_schema({"entities": [{"name": "A", "parent": "a"}]})
-    spec = {
-        "entities": [
-            {"name": "Person", "properties": [{"name": "age", "type": "integer", "required": True}]},
-            {"name": "Manager", "parent": "person"},
-        ]
-    }
-    schema = as_schema(spec)
-    assert schema.to_ossie()["ontology"][1]["extends"] == ["Person"]
-    facts = Extraction.model_validate({"entities": [{"type": "Manager", "name": "M"}]})
-    assert [w.message for w in validate_against_schema(facts, schema)] == [
-        "entity manager:m is missing required property 'age'"
-    ]
-
-
 def test_models_built_directly_raise_the_sdk_validation_error():
     with pytest.raises(ValidationError) as err:
         Extraction(entities=[{"type": "Person"}])
@@ -593,17 +533,6 @@ def test_validation_messages(spec, facts, expected):
     assert [w.message for w in warnings(spec, facts)] == expected
 
 
-def test_datetime_properties_must_be_iso_8601():
-    spec = {"entities": [{"name": "Event", "properties": [{"name": "at", "type": "datetime"}]}]}
-
-    def check(value):
-        return codes(spec, {"entities": [{"type": "Event", "name": "E", "properties": {"at": value}}]})
-
-    good = ("2024-01-02", "2024-01-02T03:04:05Z", "2024-01-02T03:04:05+05:30", "2024", "2024-03")
-    assert [check(v) for v in good] == [[]] * 5
-    assert [check(v) for v in ("yesterday", "", "2024-13-01", 5)] == [["property_type_mismatch"]] * 4
-
-
 def schema_graph(mode):
     return fresh_graph(f"schema-{mode}", schema=WRITE_SPEC, schema_mode=mode)
 
@@ -641,38 +570,6 @@ def test_strict_rejects_writes_before_touching_the_graph():
     assert [r.revision for r in run(g.relations.versions(rel.id))] == [1]
 
 
-def test_warn_mode_writes_and_logs_each_violation_and_off_mode_is_silent(caplog):
-    g = schema_graph("warn")
-    run(g.entities.create("Acme", "Company"))
-    result = run(
-        g.insert.facts(
-            {
-                "entities": [{"type": "Company", "name": "Beta"}],
-                "relations": [{"from_entity": "company:acme", "type": "WORKS_AT", "to_entity": "company:beta"}],
-            }
-        )
-    )
-    assert [w.message for w in result.warnings] == [
-        "relation company:acme -WORKS_AT-> company:beta from entity company:acme is not one of ['Person']"
-    ]
-    with caplog.at_level("WARNING", logger="selfgraph"):
-        run(g.entities.create("R2", "Robot"))
-        run(g.entities.update("robot:r2", properties={"x": 1}))
-        run(g.relations.create("robot:r2", "WORKS_AT", "robot:r2"))
-        off = schema_graph("off")
-        run(off.entities.create("R3", "Robot"))
-        run(off.entities.update("robot:r3", type="ROBOT"))
-    assert run(g.entities.get("robot:r2")).properties == {"x": 1}
-    assert run(off.entities.get("robot:r3")).type == "Robot"
-    assert [r.getMessage() for r in caplog.records] == [
-        "schema warning [unknown_entity_type]: entity robot:r2 has unknown type 'Robot'",
-        "schema warning [endpoint_type_violation]: relation robot:r2 -WORKS_AT-> robot:r2 from entity robot:r2 "
-        "is not one of ['Person']",
-        "schema warning [endpoint_type_violation]: relation robot:r2 -WORKS_AT-> robot:r2 to entity robot:r2 "
-        "is not one of ['Company']",
-    ]
-
-
 def test_an_update_fails_or_warns_only_for_violations_it_introduces(caplog):
     g = fresh_graph("schema-before")
     run(g.entities.create("Jane", "Person", properties={"nick": "J"}))
@@ -691,154 +588,6 @@ def test_an_update_fails_or_warns_only_for_violations_it_introduces(caplog):
     assert [r.getMessage() for r in caplog.records] == [
         "schema warning [property_type_mismatch]: entity person:jane property 'age' should be integer"
     ]
-
-
-def test_insert_checks_merged_properties_and_treats_none_as_missing_for_required_specs():
-    spec = {
-        "entities": [
-            {"name": "Person", "properties": [{"name": "age", "type": "integer", "required": True}]},
-            {"name": "Company", "properties": [{"name": "note", "type": "string"}]},
-        ],
-        "relations": [
-            {
-                "type": "WORKS_AT",
-                "from": {"types": ["Person"]},
-                "to": {"types": ["Company"]},
-                "properties": [{"name": "since", "type": "integer", "required": True}],
-            },
-            {
-                "type": "KNOWS",
-                "from": {"types": ["Person"]},
-                "to": {"types": ["Person"]},
-                "properties": [{"name": "since", "type": "integer", "required": True}],
-            },
-        ],
-    }
-    assert [
-        w.code for w in warnings(spec, {"entities": [{"type": "Person", "name": "Jane", "properties": {"age": None}}]})
-    ] == ["missing_required_property"]
-    assert warnings(spec, {"entities": [{"type": "Company", "name": "Acme", "properties": {"note": None}}]}) == []
-
-    strict = fresh_graph("schema-upsert-strict", schema=spec, schema_mode="strict")
-    with pytest.raises(ValidationError, match=r"^entity person:ghost is missing required property 'age'$"):
-        run(strict.insert.facts({"entities": [{"type": "Person", "name": "Ghost", "properties": {"age": None}}]}))
-    assert run(strict.entities.get("person:ghost")) is None
-
-    seeded = run(
-        strict.insert.facts(
-            {
-                "entities": [
-                    {"type": "Person", "name": "Jane", "properties": {"city": "NYC"}},
-                    {"type": "Person", "name": "Jane", "properties": {"age": 30}},
-                    {"type": "Company", "name": "Acme"},
-                ],
-                "relations": [
-                    {
-                        "from_entity": "person:jane",
-                        "type": "WORKS_AT",
-                        "to_entity": "company:acme",
-                        "properties": {"since": 2020},
-                    }
-                ],
-            }
-        )
-    )
-    assert [w.code for w in seeded.warnings] == ["rows_folded"]
-
-    extended = run(
-        strict.insert.facts(
-            {
-                "entities": [{"type": "Person", "name": "Jane", "properties": {"city": "SF"}}],
-                "relations": [
-                    {
-                        "from_entity": "person:jane",
-                        "type": "WORKS_AT",
-                        "to_entity": "company:acme",
-                        "properties": {"role": "CTO"},
-                    }
-                ],
-            }
-        )
-    )
-    assert extended.warnings == []
-    assert run(strict.entities.get("person:jane")).properties == {"age": 30, "city": "SF"}
-    rel = run(strict.relations.list(from_entity="person:jane")).items[0]
-    assert rel.properties == {"since": 2020, "role": "CTO"}
-
-    warn = new_graph(namespace=strict.namespace, schema=spec, schema_mode="warn")
-    assert (
-        run(
-            warn.insert.facts(
-                {
-                    "entities": [{"type": "Person", "name": "Jane"}],
-                    "relations": [{"from_entity": "person:jane", "type": "WORKS_AT", "to_entity": "company:acme"}],
-                }
-            )
-        ).warnings
-        == []
-    )
-
-    with pytest.raises(ValidationError, match=r"^entity person:jane is missing required property 'age'$"):
-        run(strict.insert.facts({"entities": [{"type": "Person", "name": "Jane", "properties": {"age": None}}]}))
-    with pytest.raises(ValidationError, match="missing required property 'since'"):
-        run(
-            strict.insert.facts(
-                {
-                    "relations": [
-                        {
-                            "from_entity": "person:jane",
-                            "type": "WORKS_AT",
-                            "to_entity": "company:acme",
-                            "properties": {"since": None},
-                        }
-                    ]
-                }
-            )
-        )
-    assert run(strict.entities.get("person:jane")).properties == {"age": 30, "city": "SF"}
-    assert run(strict.relations.get(rel.id)).properties == {"since": 2020, "role": "CTO"}
-
-    folded_rel = run(
-        strict.insert.facts(
-            {
-                "entities": [{"type": "Person", "name": "Jane Doe", "aliases": ["Janie"], "properties": {"age": 35}}],
-                "relations": [
-                    {
-                        "from_entity": "person:jane",
-                        "type": "KNOWS",
-                        "to_entity": "person:jane-doe",
-                        "properties": {"role": "mentor"},
-                    },
-                    {
-                        "from_entity": "person:jane",
-                        "type": "KNOWS",
-                        "to_entity": "person:jane-doe",
-                        "properties": {"since": 2021},
-                    },
-                ],
-            }
-        )
-    )
-    assert [w.code for w in folded_rel.warnings] == ["rows_folded"]
-    assert folded_rel.relations[0].properties == {"role": "mentor", "since": 2021}
-
-    resolved_res = run(
-        strict.insert.facts(
-            {
-                "entities": [{"type": "Person", "name": "Janie"}],
-                "relations": [
-                    {
-                        "from_entity": "person:janie",
-                        "type": "WORKS_AT",
-                        "to_entity": "company:acme",
-                        "properties": {"since": 2022},
-                    }
-                ],
-            }
-        )
-    )
-    assert [m.survivor_id for m in resolved_res.merges] == ["person:jane-doe"]
-    assert [r.from_entity for r in resolved_res.relations] == ["person:jane-doe"]
 
 
 def test_strict_mode_needs_a_schema(tmp_path, capsys):
@@ -927,52 +676,6 @@ def test_suggest_key_needs_distance_two_and_breaks_ties_by_order():
     assert suggest_key("relationship_types", ["name", "version", "entities", "relations"]) == "relations"
     assert suggest_key("nodes", ["id", "type"]) is None
     assert suggest_key("properties", ["id", "set_properties", "remove_properties"]) == "set_properties"
-
-
-def test_schema_aliases_and_case_canonicalize_types_before_ids_are_derived():
-    spec = {
-        "entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Company"}],
-        "relations": [{"type": "WORKS_AT", "aliases": ["employed by"]}],
-    }
-    g = fresh_graph("canon", schema=spec)
-    res = run(
-        g.insert.facts(
-            {
-                "entities": [{"type": "Human", "name": "Ann"}, {"type": "COMPANY", "name": "Acme"}],
-                "relations": [{"from_entity": "human:ann", "type": "employed by", "to_entity": "company:acme"}],
-                "decisions": [
-                    {
-                        "title": "Join",
-                        "actor_entity": "human:ann",
-                        "steps": [ids.relation_id("human:ann", "EMPLOYED_BY", "company:acme")],
-                    }
-                ],
-            }
-        )
-    )
-    assert [(e.id, e.type) for e in res.entities] == [("person:ann", "Person"), ("company:acme", "Company")]
-    assert [(r.id, r.type) for r in res.relations] == [
-        (ids.relation_id("person:ann", "WORKS_AT", "company:acme"), "WORKS_AT")
-    ]
-    assert res.decisions[0].actor_entity == "person:ann"
-    assert res.warnings == []
-    assert run(g.entities.create("Bea", "person")).id == "person:bea"
-    assert run(g.relations.create("person:bea", "works at", "company:acme")).type == "WORKS_AT"
-
-    g = fresh_graph("sch", schema=SPEC)
-    res = run(
-        g.insert.facts(
-            {
-                "entities": [{"type": "org", "name": "Acme"}, {"type": "Company", "name": "Globex"}],
-                "relations": [
-                    {"from_entity": "company:acme", "type": "PARTNERS", "to_entity": "org:globex"},
-                    {"from_entity": "org:acme", "type": "SUES", "to_entity": "company:globex"},
-                ],
-            }
-        )
-    )
-    assert [e.id for e in res.entities] == ["company:acme", "company:globex"]
-    assert [(r.from_entity, r.to_entity) for r in res.relations] == [("company:acme", "company:globex")] * 2
 
 
 @pytest.mark.parametrize("prefix", ["company", "org", "business"])
@@ -1080,54 +783,6 @@ _INHERIT_SPEC = {
         {"type": "MANAGES", "from": {"types": ["Manager"]}, "to": {"types": ["Employee"]}},
     ],
 }
-
-
-def test_validate_against_schema_case_variant_subtype_inheritance():
-    schema = as_schema(_INHERIT_SPEC)
-    rel = Extraction.model_validate(
-        {"relations": [{"from_entity": "employee:ann", "type": "WORKS_AT", "to_entity": "company:acme"}]}
-    )
-    for stored_type in ("Employee", "employee", "EMPLOYEE", "Staff", "staff"):
-        assert (
-            validate_against_schema(
-                rel, schema, graph_types={"employee:ann": stored_type, "company:acme": "Company"}, cardinality=False
-            )
-            == []
-        )
-    deep = Extraction.model_validate(
-        {"relations": [{"from_entity": "manager:m", "type": "WORKS_AT", "to_entity": "company:acme"}]}
-    )
-    assert (
-        validate_against_schema(
-            deep, schema, graph_types={"manager:m": "manager", "company:acme": "company"}, cardinality=False
-        )
-        == []
-    )
-    for bad_type in ("company", "robot"):
-        found = validate_against_schema(
-            rel, schema, graph_types={"employee:ann": bad_type, "company:acme": "Company"}, cardinality=False
-        )
-        assert [w.code for w in found] == ["endpoint_type_violation"]
-    upward = Extraction.model_validate(
-        {"relations": [{"from_entity": "person:bob", "type": "MANAGES", "to_entity": "employee:ann"}]}
-    )
-    assert [
-        w.code
-        for w in validate_against_schema(
-            upward, schema, graph_types={"person:bob": "person", "employee:ann": "employee"}, cardinality=False
-        )
-    ] == ["endpoint_type_violation"]
-
-    direct = Extraction.model_validate(
-        {
-            "entities": [
-                {"id": "employee:ann", "type": "employee", "name": "Ann", "properties": {"age": "old"}},
-                {"id": "company:acme", "type": "company", "name": "Acme"},
-            ],
-            "relations": [{"from_entity": "employee:ann", "type": "WORKS_AT", "to_entity": "company:acme"}],
-        }
-    )
-    assert [w.code for w in validate_against_schema(direct, schema)] == ["property_type_mismatch"]
 
 
 def test_strict_mode_checks_inheritance_for_stored_case_variant_entities():

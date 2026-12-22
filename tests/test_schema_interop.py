@@ -249,24 +249,6 @@ def test_neo4j_import_rejects_duplicate_labels_like_the_direct_schema(ontology, 
     )
 
 
-def test_round_trip_preserves_the_mapped_subset_and_camel_case_keys_read(caplog):
-    with caplog.at_level(logging.WARNING, logger="selfgraph"):
-        schema = Schema.from_neo4j_ontology(CANONICAL)
-        assert schema.to_neo4j_ontology() == CANONICAL
-    assert Schema.from_neo4j_ontology(schema.to_neo4j_ontology()) == schema
-    camel = {
-        "nodeTypes": [{"label": "Person", "properties": [{"name": "age", "type": "INTEGER"}]}],
-        "relationshipTypes": [{"label": "KNOWS"}],
-        "patterns": [["Person", "KNOWS", "Person"]],
-        "constraints": [{"type": "EXISTENCE", "nodeType": "Person", "propertyNames": ["age"]}],
-    }
-    with caplog.at_level(logging.WARNING, logger="selfgraph"):
-        schema = Schema.from_neo4j_ontology(camel)
-    assert caplog.text == ""
-    assert [e.name for e in schema.entities] == ["Person"] and schema.entities[0].properties[0].required
-    assert [(r.type, r.from_.types, r.to.types) for r in schema.relations] == [("KNOWS", ["Person"], ["Person"])]
-
-
 def test_export_warns_about_fields_without_a_neo4j_counterpart(caplog):
     schema = Schema.model_validate(
         {

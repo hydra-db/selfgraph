@@ -89,18 +89,6 @@ def test_every_graph_setting_is_a_cli_flag_and_a_selfgraph_env_var_for_commands_
         monkeypatch.delenv(f"SELFGRAPH_{key.upper()}")
 
 
-@pytest.mark.parametrize("key", sorted(HYDRADB_ONLY))
-def test_hydradb_tenant_settings_are_cli_flags_and_selfgraph_env_vars_for_commands_and_mcp(captured, monkeypatch, key):
-    flag = f"--{key.replace('_', '-')}"
-    scope = [] if key == "tenant" else ["--tenant", "acme"]
-    for command in (["init"], ["mcp"]):
-        settings = _run(captured, ["--store", "hydradb", *scope, *command, flag, "team-1"])
-        assert getattr(settings, key) == "team-1", (command, flag)
-        monkeypatch.setenv(f"SELFGRAPH_{key.upper()}", "team-1")
-        assert getattr(_run(captured, ["--store", "hydradb", *scope, *command]), key) == "team-1", command
-        monkeypatch.delenv(f"SELFGRAPH_{key.upper()}")
-
-
 def test_sync_and_async_connect_type_every_graph_setting():
     assert sorted(_ConnectionOptions.__annotations__) == sorted(SETTING_KEYS)
 

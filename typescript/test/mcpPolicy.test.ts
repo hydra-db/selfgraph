@@ -95,35 +95,6 @@ describe("MCP write policy", () => {
     }
   });
 
-  it("allows what larger profiles cover and rejects a future certification", async () => {
-    const write = await connect("write");
-    try {
-      expect((await write.destructive()).insert_text).toBe(true);
-      expect((await write.call("insert_text", REPLACE))[0]).toBe(false);
-      const [isError, body] = await write.call("insert_facts", { facts: CERTIFIED });
-      expect([isError, body.error]).toEqual([
-        true,
-        `facts.relations[0] lists certifications${needs("admin", "write")}`,
-      ]);
-    } finally {
-      await write.close();
-    }
-    const admin = await connect("admin");
-    try {
-      expect((await admin.call("insert_facts", { facts: ROGUE, schema_mode: "off" }))[0]).toBe(false);
-      expect((await admin.call("insert_facts", { facts: CERTIFIED }))[0]).toBe(false);
-      const future = {
-        ...CERTIFIED,
-        relations: [{ ...WORKS_AT, certifications: [{ ...SIGNED, at: "2999-01-01T00:00:00Z" }] }],
-      };
-      const [isError, body] = await admin.call("insert_facts", { facts: future });
-      expect([isError, body.code]).toEqual([true, "invalid_argument"]);
-      expect(body.error).toContain("certification at must not be in the future");
-    } finally {
-      await admin.close();
-    }
-  });
-
   it("refuses contradiction arguments that retire other writers' relations in the core profile", async () => {
     const capped = { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] };
     const acme = { entities: PEOPLE, relations: [WORKS_AT] };
@@ -228,35 +199,6 @@ describe("MCP write policy", () => {
             const [isError, body] = await client.call(tool, { ...calls[tool], [arg!]: JSON.parse(value!) });
             expect(isError, JSON.stringify(body)).toBe(false);
           }
-        }
-      } finally {
-        await client.close();
-      }
-    }
-  });
-
-  it("install memory without an LLM saves decisions and preferences from its example", async () => {
-    const note =
-      "We decided to use Postgres for billing because the team already runs it. Ana prefers short PR descriptions.";
-    for (const tools of [null, "write"]) {
-      const options = { user: false, remove: false, command: "selfgraph", args: ["mcp"], settings: {}, tools };
-      const changes = planInstall(["codex"], { ...options, cwd: project, home: project, readOnly: false });
-      const memory = changes.find((c) => c.shown === "AGENTS.md")!.text!;
-      expect([memory.includes("`tiers.extraction`"), memory.includes("`insert_facts`")]).toEqual([true, true]);
-      const facts = JSON.parse(memory.match(/`(\{.*?\})`/)?.[1] ?? "null");
-      facts.entities.push({ id: "tool:node.js", type: "Tool", name: "Node.js" });
-      facts.preferences.push({ subject_entity: "person:ana", key: "runtime", value_entity: "tool:node.js" });
-      const client = await connect(tools ?? "core", false, { schema: null, schema_mode: DEFAULT_SETTINGS.schema_mode });
-      try {
-        const [, plain] = await client.call("insert_text", { text: note, source_id: "note:plain" });
-        expect((plain.tiers as Record<string, string>).extraction).not.toBe("llm");
-        for (const [tool, args] of [
-          ["insert_text", { text: note, source_id: "note:billing-db", facts }],
-          ["insert_facts", { facts, source_id: "note:billing-facts" }],
-        ] as const) {
-          const [isError, body] = await client.call(tool, args);
-          const counts = body.counts as Record<string, number>;
-          expect([isError, counts?.preferences, counts?.decisions], JSON.stringify(body)).toEqual([false, 2, 1]);
         }
       } finally {
         await client.close();

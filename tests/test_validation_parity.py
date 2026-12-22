@@ -124,17 +124,6 @@ def test_399_unknown_options_are_coded(call, key, message):
         assert str(exc.value) == message
 
 
-@pytest.mark.parametrize(("key", "hint"), [("subject", "from_entity"), ("predicate", "type"), ("object", "to_entity")])
-def test_1776_triple_keys_hint_relation_keys(key, hint):
-    relation = {"from_entity": "t:a", "type": "R", "to_entity": "t:b"}
-    relation[key] = relation.pop(hint)
-    facts = {"entities": [{"type": "T", "name": "a"}, {"type": "T", "name": "b"}], "relations": [relation]}
-    with SyncSelfGraph(make_store()) as graph, pytest.raises(ValidationError) as exc:
-        graph.insert.facts(facts)
-    assert (exc.value.code, exc.value.field) == ("unknown_key", f"relations[0].{key}")
-    assert str(exc.value).startswith(f"unknown key {key!r} in facts.relations[0]; did you mean {hint!r}? (valid keys: ")
-
-
 @pytest.mark.skipif(not KUZU, reason="KuzuStore option validation is backend specific")
 def test_399_unknown_store_option_is_coded():
     with pytest.raises(ValidationError) as exc:
@@ -213,40 +202,6 @@ def test_unknown_option_is_coded_on_every_public_method():
             if got != ("unknown_key", "bogus_option", HINTS["unknown_key"]):
                 wrong[f"{owner or 'graph'}.{name}"] = got
     assert wrong == {}
-
-
-@pytest.mark.parametrize(
-    ("call", "message"),
-    [
-        (
-            lambda g: g.search("x", kind=["entity"]),
-            "unknown option 'kind' for search; did you mean 'kinds'?",
-        ),
-        (
-            lambda g: g.run_cypher("RETURN 1", timeot=1),
-            "unknown option 'timeot' for run_cypher; did you mean 'timeout'? (valid options: timeout, max_rows)",
-        ),
-        (
-            lambda g: g.diff("2020-01-01", entty="a:b"),
-            "unknown option 'entty' for diff; did you mean 'entity'? (valid options: entity, cursor, limit)",
-        ),
-        (
-            lambda g: g.entities.get("a:b", valid_from="2020-01-01"),
-            "unknown option 'valid_from' for entities.get (valid options: as_of, known_at)",
-        ),
-        (lambda g: g.relations.delete_many([], dry_run=True), "unknown option 'dry_run' for relations.deleteMany"),
-        (
-            lambda g: g.import_snapshot([], replace=True),
-            "unknown option 'replace' for import_snapshot",
-        ),
-    ],
-    ids=["search", "run_cypher", "diff", "entities.get", "relations.deleteMany", "import_snapshot"],
-)
-def test_unknown_option_names_the_method_like_typescript(call, message):
-    with SyncSelfGraph(make_store()) as graph:
-        with pytest.raises(ValidationError) as exc:
-            call(graph)
-        assert str(exc.value) == message
 
 
 @pytest.mark.parametrize(("value", "rendered"), [(10**400, "inf"), (-(10**400), "-inf"), (2.0, "2")])

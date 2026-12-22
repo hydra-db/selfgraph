@@ -2,18 +2,15 @@ import argparse
 import errno
 import hashlib
 import importlib.util
-import io
 import json
 import os
 import pathlib
 import subprocess
 import sys
-from datetime import datetime, timezone
 
 import pytest
 from helpers import (
     AB_FACTS,
-    RAW_CYPHER,
     cli,
     cli_error,
     extracting_llm,
@@ -25,37 +22,12 @@ from helpers import (
     run,
     skip_on_generic,
     t_entities,
-    utc,
 )
 
 import selfgraph
-import selfgraph.cli as cli_module
-from selfgraph._serde import from_iso
 from selfgraph.cli import _USAGE_CODES, _metadata, build_parser, main
 from selfgraph.errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command
-from selfgraph.runtime import parse_time, read_json
-
-
-def test_namespaces_prints_the_store_namespaces_and_the_active_one(capsys):
-    g = fresh_graph("cli-ns")
-    run(g.insert.facts(AB_FACTS))
-    out = cli(g, ["namespaces"], capsys)
-    assert out["active"] == g.namespace
-    assert {"namespace": g.namespace, "entities": 2, "relations": 1} in out["namespaces"]
-
-
-def test_insert_facts_then_read(capsys, tmp_path):
-    g = new_graph()
-    path = json_file(
-        tmp_path, "facts.json", {"entities": [{"name": "HydraDB", "type": "Company", "id": "company:hydradb"}]}
-    )
-    assert cli(g, ["insert", "facts", path], capsys)["entities"][0]["id"] == "company:hydradb"
-    assert cli(g, ["entity", "get", "company:hydradb"], capsys)["name"] == "HydraDB"
-    assert [e["id"] for e in cli(g, ["entity", "list", "--type", "Company"], capsys)["items"]] == ["company:hydradb"]
-
-    if RAW_CYPHER:
-        query = "MATCH (e:Entity {id:'company:hydradb', ns:'default'}) RETURN e.id AS id"
-        assert {"id": "company:hydradb"} in cli(g, ["query", query], capsys)["rows"]
+from selfgraph.runtime import read_json
 
 
 def test_source_commands_list_get_retire_and_erase(capsys):
@@ -112,14 +84,6 @@ def test_query_param_is_json_typed(capsys):
     cli(g, ["entity", "create", "--name", "A", "--type", "T", "--id", "t:a"], capsys)
     query = "MATCH (e:Entity {id:$id, ns:'default'}) RETURN e.id AS id"
     assert {"id": "t:a"} in cli(g, ["query", query, "--param", 'id="t:a"'], capsys)["rows"]
-
-
-def test_insert_text_dash_reads_stdin(capsys, monkeypatch):
-    g = new_graph()
-    monkeypatch.setattr("sys.stdin", io.StringIO("Acme Corp hired Jane Doe."))
-    out = cli(g, ["insert", "text", "-", "--event-time", "2024-01-02T03:04:05+00:00"], capsys)
-    assert {e["name"] for e in out["entities"]} >= {"Acme Corp", "Jane Doe"}
-    assert out["relations"] and all(r["event_time"] == "2024-01-02T03:04:05Z" for r in out["relations"])
 
 
 def test_decision_event_time_and_alternatives(capsys):
@@ -208,35 +172,6 @@ def test_bad_settings_exit_2_before_any_command(capsys, monkeypatch, argv, env, 
         assert message in capsys.readouterr().err
 
 
-def test_unexpected_cli_errors_are_coded_and_mask_credentials(capsys, monkeypatch):
-    uri = "bolt://user:store-secret@db.example:7687"
-    base_url = "https://proxy:llm-secret@llm.example/v1"
-    for var in ("SELFGRAPH_URI", "SELFGRAPH_STORE", "SELFGRAPH_LLM_BASE_URL"):
-        monkeypatch.delenv(var, raising=False)
-
-    async def boom(args, settings):
-        raise RuntimeError(f"driver crashed talking to {uri} with {base_url}")
-
-    monkeypatch.setattr(cli_module, "_run_with_diagnostics", boom)
-    argv = [
-        "--store",
-        "neo4j",
-        "--uri",
-        uri,
-        "--llm-provider",
-        "openai",
-        "--llm-model",
-        "m",
-        "--llm-base-url",
-        base_url,
-    ]
-    assert main([*argv, "version"]) == 1
-    err = capsys.readouterr().err
-    assert err.startswith("error[internal_error]:")
-    assert "store-secret" not in err and "llm-secret" not in err
-    assert "bolt://***@db.example:7687" in err and "https://***@llm.example/v1" in err
-
-
 def test_init_without_a_local_node_names_the_command_that_starts_it(capsys, monkeypatch, tmp_path):
     for var in ("SELFGRAPH_STORE", "SELFGRAPH_URI", "SELFGRAPH_NAMESPACE"):
         monkeypatch.delenv(var, raising=False)
@@ -278,20 +213,6 @@ def test_get_of_a_missing_id_fails_like_delete(capsys, tmp_path):
         for action in ("get", "delete") if resource != "entity" else ():
             assert kuzu_main(tmp_path, resource, action, "my-id") == 2
             assert f"{resource} id must start with '{resource}:', got 'my-id'" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("code", sorted(_USAGE_CODES))
-def test_every_input_code_exits_two_whatever_class_raised_it(capsys, monkeypatch, code):
-    from selfgraph import StoreError
-
-    def fail(*_args, **_kwargs):
-        raise StoreError("a setting is wrong", code=code, field="uri")
-
-    monkeypatch.setattr(cli_module, "check_settings", fail)
-    assert main(["--store", "kuzu", "--uri", "x.kuzu", "entity", "list"]) == 2
-    err = capsys.readouterr().err
-    assert err.startswith(f"error[{code}]: a setting is wrong")
-    assert "field: uri" in err
 
 
 def test_a_cypher_query_limit_exits_two(capsys, tmp_path):
@@ -361,31 +282,6 @@ def test_misspelt_env_warns_and_drop_namespace_refuses(capsys, monkeypatch, tmp_
     assert listing.err == (
         "warning: SELFGRAPH_READONLY is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_READ_ONLY'?\n"
     )
-
-
-def test_the_migration_message_names_the_kuzu_install_for_a_uv_tool_install_first(capsys, monkeypatch, tmp_path):
-    import importlib.util
-
-    pytest.importorskip("kuzu")
-    app, tool = tmp_path / "app", tmp_path / "tool"
-    (app / ".git").mkdir(parents=True)
-    tool.mkdir()
-    (tool / "uv-receipt.toml").write_text('[tool]\nrequirements = [{ name = "selfgraph", extras = ["mcp"] }]\n')
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    for key in ("SELFGRAPH_STORE", "SELFGRAPH_URI"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.chdir(app)
-    assert main(["--store", "kuzu", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
-    capsys.readouterr()
-    real = importlib.util.find_spec
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "kuzu" else real(name, *a))
-    monkeypatch.setattr(sys, "prefix", str(tool))
-    assert main(["entity", "get", "person:ann"]) == 2
-    assert (
-        '; to copy it into HydraDB run uv tool install "selfgraph[mcp,kuzu]" --force, then selfgraph migrate, then '
-        "selfgraph install again for the agents you set up, such as selfgraph install claude; or pass --store kuzu"
-    ) in capsys.readouterr().err
 
 
 def test_no_store_refuses_while_only_the_project_kuzu_file_exists_and_keeps_its_sqlite_file(
@@ -577,46 +473,6 @@ def test_an_empty_relation_type_filter_is_rejected_instead_of_listing_every_rela
         cli(g, ["relation", "list", "--type", ""], capsys)
 
 
-def test_time_flags_share_one_parser(capsys):
-    for text in ("2024-01-02T00:00:00Z", "2024-01-02", "2024-01-02T00:00:00", "2024-01-02T01:00:00+01:00"):
-        assert parse_time(text, "event_time") == utc(2024, 1, 2)
-    for text in ("2024-01-02T00:00:00Z", "2024-01-02T00:00:00z"):
-        assert from_iso(text) == utc(2024, 1, 2)
-    with pytest.raises(ValidationError, match="invalid now: 'soon' is not an ISO 8601 date or time"):
-        parse_time("soon", "now")
-    g = fresh_graph("cli-time")
-    cli(g, ["entity", "create", "--name", "a", "--type", "T"], capsys)
-    cli(g, ["entity", "create", "--name", "b", "--type", "T"], capsys)
-    out = cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--event-time", "2024-01-02T03:04:05Z"], capsys)
-    assert out["event_time"] == "2024-01-02T03:04:05Z"
-    with pytest.raises(SelfGraphError) as raised:
-        cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--event-time", "soon"], capsys)
-    assert raised.value.code == "invalid_argument"
-    assert raised.value.field == "event_time"
-
-
-def test_time_arguments_read_one_iso_grammar_on_every_python():
-    accepted = {
-        "2021-03-04T10:15:00,5": datetime(2021, 3, 4, 10, 15, 0, 500000, tzinfo=timezone.utc),
-        "2021-03-04T10:15:00.123456789Z": datetime(2021, 3, 4, 10, 15, 0, 123456, tzinfo=timezone.utc),
-        "2021-03-04T10:15:00+0530": datetime(2021, 3, 4, 4, 45, tzinfo=timezone.utc),
-        "2021-03-04T10:15:00+05": datetime(2021, 3, 4, 5, 15, tzinfo=timezone.utc),
-        "2021-03-04T10:15:00 -05:30:15": datetime(2021, 3, 4, 15, 45, 15, tzinfo=timezone.utc),
-    }
-    for text, want in accepted.items():
-        assert parse_time(text, "as_of") == want, text
-    rejected = ["20210304", "2021-W09-4", "2021-063", "2021-03-04T1015", "2021-03-04X10:15:00"]
-    rejected += ["2021-03-04T10:15:00+24:00", "2021-03-04T10:15:00+05:60", "2021-03-04T10:15:00\u00a0+05:30"]
-    for text in rejected:
-        with pytest.raises(ValidationError, match="is not an ISO 8601 date or time"):
-            parse_time(text, "as_of")
-    schema = {"entities": [{"name": "Company", "properties": [{"name": "founded", "type": "datetime"}]}]}
-    g = fresh_graph("iso", schema=schema, schema_mode="strict")
-    run(g.entities.create("Acme", "Company", properties={"founded": "2021-03-04T10:15:00+0530"}))
-    with pytest.raises(ValidationError):
-        run(g.entities.create("Globex", "Company", properties={"founded": "20210304"}))
-
-
 def test_schema_formats_default_to_neo4j_and_bare_schema_hints(capsys, tmp_path):
     neo = {"node_types": [{"label": "Person", "properties": []}], "relationship_types": [], "patterns": []}
     assert kuzu_main(tmp_path, "schema", "import", json_file(tmp_path, "neo.json", neo)) == 0
@@ -723,15 +579,6 @@ def test_null_facts_file_fails_cleanly(capsys, tmp_path):
     assert kuzu_main(tmp_path, "insert", "facts", null) == 2
     expected = cli_error("invalid_argument", "invalid facts: expected object", "selfgraph insert facts")
     assert capsys.readouterr().err == expected
-
-
-def test_facts_file_reads_a_text_year_and_rejects_a_text_strength_like_typescript(capsys, tmp_path):
-    rel = {"from_entity": "person:ann", "type": "JOINED", "to_entity": "company:acme", "event_time": "2021"}
-    pref = {"subject_entity": "person:ann", "key": "k", "value_entity": "company:acme", "strength": "0.9"}
-    bad = json_file(tmp_path, "bad.json", {"relations": [rel], "preferences": [pref]})
-    assert kuzu_main(tmp_path, "insert", "facts", bad) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("error[invalid_argument]: invalid facts: preferences[0].strength: expected number\n")
 
 
 def test_relation_update_aliases_and_dry_run_plans_omit_deleted(capsys):

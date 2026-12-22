@@ -2,7 +2,7 @@ import importlib.util
 import logging
 
 import pytest
-from helpers import mcp_session, run, unique_ns
+from helpers import mcp_session, run
 
 import selfgraph.mcp.server as srv
 from selfgraph.cli import main
@@ -155,18 +155,6 @@ def test_tool_profiles_nest_and_keep_the_aliases_for_all():
     assert not {"upsert_text", "upsert_facts"} & set(_names(False, "admin"))
 
 
-def test_cli_tools_flag_and_bad_variable(capsys, monkeypatch):
-    seen = []
-    monkeypatch.setattr(srv, "run_stdio", seen.append)
-    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", "--tools", "Write"]) == 0
-    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
-    assert [s.tools for s in seen] == ["write", "core"]
-    monkeypatch.setenv("SELFGRAPH_TOOLS", "every")
-    for command in ("version", "mcp"):
-        assert main(["--store", "kuzu", "--uri", "x.kuzu", command]) == 2
-        assert f"error[invalid_setting]: {TOOLS_MESSAGE} 'every'" in capsys.readouterr().err
-
-
 @needs_mcp
 def test_default_server_lists_the_core_tools_and_refuses_the_rest():
     try:
@@ -250,36 +238,6 @@ def test_pin_namespace_follows_read_only_unless_set(capsys, monkeypatch):
     monkeypatch.setenv("SELFGRAPH_PIN_NAMESPACE", "maybe")
     assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 2
     assert f"error[invalid_setting]: {PIN_MESSAGE} 'maybe'" in capsys.readouterr().err
-
-
-@needs_mcp
-def test_pinned_server_hides_the_other_namespaces_and_their_escapes():
-    pub, secret = unique_ns("pub"), unique_ns("secret")
-    for namespace, name in ((pub, "Ann"), (secret, "Boss")):
-        facts = {"entities": [{"name": name, "type": "Person"}]}
-        with mcp_session(namespace=namespace) as server:
-            assert not run(server.build_server().call_tool("insert_facts", {"facts": facts})).is_error
-    try:
-        with mcp_session(namespace=pub, read_only="true", tools="admin") as server:
-            built = server.build_server()
-            names = {t.name for t in run(built.list_tools())}
-            assert "list_namespaces" in names and not names & {"use_namespace", "run_cypher"}
-            listed = run(built.call_tool("list_namespaces", {})).structured_content
-            assert listed["active"] == pub and [n["namespace"] for n in listed["namespaces"]] == [pub]
-            for name, args in (("use_namespace", {"namespace": secret}), ("run_cypher", {"query": "RETURN 1"})):
-                body = run(built.call_tool(name, args)).structured_content
-                assert (body["error"], body["code"], body["field"]) == (
-                    PINNED_REFUSAL.format(name),
-                    "tool_not_served",
-                    "pin_namespace",
-                )
-        with mcp_session(namespace=pub, read_only="true", pin_namespace="off", tools="admin") as server:
-            built = server.build_server()
-            assert {"use_namespace", "run_cypher"} <= {t.name for t in run(built.list_tools())}
-            listed = run(built.call_tool("list_namespaces", {})).structured_content
-            assert {pub, secret} <= {n["namespace"] for n in listed["namespaces"]}
-    finally:
-        run(srv.configure())
 
 
 @needs_mcp

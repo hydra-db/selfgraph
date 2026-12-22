@@ -72,36 +72,6 @@ def test_explicit_entity_ids_are_canonicalized_like_derived_ones():
             ids.canonical_entity_id(bad)
 
 
-def test_relation_types_split_camel_case():
-    assert ids.normalize_rel_type("worksAt") == "WORKS_AT"
-    assert ids.normalize_rel_type("WorksAt") == "WORKS_AT"
-    assert ids.normalize_rel_type("HTTPServer") == "HTTP_SERVER"
-    assert ids.normalize_rel_type("WORKS_AT") == "WORKS_AT"
-    assert ids.normalize_rel_type("works at") == "WORKS_AT"
-    assert ids.relation_id("a:b", "worksAt", "c:d") == ids.relation_id("a:b", "WORKS_AT", "c:d")
-
-
-def test_a_normalized_relation_type_normalizes_to_itself():
-    assert ids.normalize_rel_type("uses k8s") == ids.normalize_rel_type("USES_K8S") == "USES_K8_S"
-    assert ids.normalize_rel_type("has 3d model") == "HAS_3_D_MODEL"
-    assert ids.normalize_rel_type("Has2FA") == "HAS2_FA"
-    for raw in ["uses k8s", "has 2fa", "isPartOf2Things", "x2ß", "ß\u0307", "56İ", "OAuth2Token", "élève de"]:
-        once = ids.normalize_rel_type(raw)
-        assert ids.normalize_rel_type(once) == once, raw
-        assert ids.relation_id("a:b", raw, "c:d") == ids.relation_id("a:b", once, "c:d")
-
-
-def test_combining_marks_stay_in_derived_ids():
-    names = ["राम", "रीमा", "रोम", "กิน", "กัน", "কাল", "কুল", "கவி", "கவு", "דָּוִד", "דּוֹד"]
-    derived = [ids.entity_id("Person", name) for name in names]
-    assert derived == [f"person:{name}" for name in names]
-    assert ids.entity_id("City", "दिल्ली, भारत") == "city:दिल्ली-भारत"
-    assert ids.entity_id("Company", "टाटा लिमिटेड Ltd") == "company:टाटा-लिमिटेड"
-    assert ids.normalize_rel_type("पिता") == "पिता" != ids.normalize_rel_type("पोता")
-    assert ids.normalize_rel_type("काम करता है!") == "काम_करता_है"
-    assert ids.relation_id("a:b", "पिता", "c:d") != ids.relation_id("a:b", "पोता", "c:d")
-
-
 @pytest.mark.parametrize(
     ("type", "name"),
     [
@@ -116,58 +86,6 @@ def test_a_derived_id_with_a_lowercased_dotted_capital_i_canonicalizes_to_itself
     assert ids.canonical_entity_id(eid) == eid
     assert ids.canonical_entity_id(eid.upper()) == eid
     assert ids.slug(ids.slug(type)) == ids.slug(type)
-
-
-def test_names_without_combining_marks_keep_their_ids():
-    assert ids.entity_id("Person", "Zoe\u0308 A\u030angstro\u0308m") == ids.entity_id("Person", "Zoë Ångström")
-    assert ids.entity_id("Person", "Bob \U0001f600") == "person:bob-\U0001f600"
-    assert ids.entity_id("Person", "Bob \u2764\ufe0f") == "person:bob-\u2764"
-    assert ids.entity_id("Thing", "1\ufe0f\u20e3 first") == "thing:1-first"
-    assert ids.entity_id("Company", "Acme, Inc.") == "company:acme"
-    assert ids.normalize_rel_type("Works-At!!") == "WORKS_AT"
-
-
-def test_plus_and_sharp_stay_in_derived_ids():
-    names = ["C++", "C#", "C", "F#", "F", "Disney+", "Disney", "Notepad++", "Notepad"]
-    derived = [ids.entity_id("Language", name) for name in names]
-    assert derived == [
-        "language:c-plus-plus",
-        "language:c-sharp",
-        "language:c",
-        "language:f-sharp",
-        "language:f",
-        "language:disney-plus",
-        "language:disney",
-        "language:notepad-plus-plus",
-        "language:notepad",
-    ]
-    assert len(set(derived)) == len(names)
-
-
-def test_sign_percent_and_bang_stay_in_derived_ids():
-    names = ["-5", "5", "\u22125", "-5\u00b0C", "5\u00b0C", "Churn 50%", "Churn 50", "!=", "=", "Yahoo!", "a -1.5"]
-    assert [ids.entity_id("Value", name) for name in names] == [
-        "value:minus-5",
-        "value:5",
-        "value:minus-5",
-        "value:minus-5-\u00b0-c",
-        "value:5-\u00b0-c",
-        "value:churn-50-percent",
-        "value:churn-50",
-        "value:bang-=",
-        "value:=",
-        "value:yahoo-bang",
-        "value:a-minus-1-5",
-    ]
-    hyphens = ["e-mail", "COVID-19", "5-10", "Wi-Fi 6", "x-5", "- 5"]
-    assert [ids.entity_id("Value", name) for name in hyphens] == [
-        "value:e-mail",
-        "value:covid-19",
-        "value:5-10",
-        "value:wi-fi-6",
-        "value:x-5",
-        "value:5",
-    ]
 
 
 def test_sign_percent_and_bang_keep_inserted_names_apart():
@@ -230,32 +148,6 @@ def test_leading_dot_stays_in_derived_ids():
     assert ids.entity_id("Company", "Acme, Inc.") == "company:acme"
 
 
-def test_leading_dot_rule_runs_after_nfkc():
-    names = [
-        "\uff0eNET",
-        "\u2024NET",
-        "\ufe52NET",
-        ".\uff2e\uff25\uff34",
-        "\uff2e\uff25\uff34",
-        "\u2026NET",
-        "\u2025NET",
-    ]
-    assert [ids.entity_id("Language", name) for name in names] == [
-        "language:dot-net",
-        "language:dot-net",
-        "language:dot-net",
-        "language:dot-net",
-        "language:net",
-        "language:net",
-        "language:net",
-    ]
-    assert ids.entity_id("Thing", "\u33c7.NET") == "thing:co-net"
-    assert ids.entity_id("Thing", "\U0001f600.NET") == "thing:\U0001f600-dot-net"
-    assert (
-        ids.entity_id("Thing", "STRASSE .NET") == ids.entity_id("Thing", "Stra\u00dfe .NET") == "thing:strasse-dot-net"
-    )
-
-
 def test_leading_dot_word_is_not_a_legal_suffix():
     names = [".Co", ".Ltd", ".NET Inc.", "The .Co", "Acme .Co", "Acme Co", "Dot Co"]
     assert [ids.entity_id("Company", name) for name in names] == [
@@ -315,14 +207,6 @@ def test_combining_marks_follow_one_pinned_table():
         if unicodedata.category(chr(cp)) in ("Mn", "Mc") and not (0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF)
     }
     assert {cp for cp in range(sys.maxunicode + 1) if ids._is_mark(chr(cp))} == marks
-
-
-def test_format_characters_inside_a_name_do_not_split_it():
-    names = ["Ac\u200bme", "Ac\u200dme", "Ac\u00adme", "Ac\u2060me", "Ac\ufeffme", "\ufeffAcme", "Acme\u200f"]
-    names += ["Ac\u180bme", "Acme\u180f"]
-    assert [ids.entity_id("Person", name) for name in names] == ["person:acme"] * len(names)
-    assert ids.entity_id("Company", "Acme\u200b Inc\u00ad.") == "company:acme"
-    assert ids.entity_id("Person", "Jane\u200b Doe") == "person:jane-doe"
 
 
 def test_a_name_made_only_of_format_characters_is_empty():

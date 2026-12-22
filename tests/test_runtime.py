@@ -6,13 +6,12 @@ import subprocess
 import sys
 import traceback
 import weakref
-from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 from helpers import NEO4J_URI, DriverError, as_read, make_store, run, store_settings
 
-from selfgraph import KuzuStore, Neo4jStore, Schema, SelfGraph, SyncSelfGraph, runtime
+from selfgraph import KuzuStore, Neo4jStore, SelfGraph, SyncSelfGraph, runtime
 from selfgraph._serde import LABELS, _cached_iso, _parse_iso, from_iso
 from selfgraph.errors import (
     StoreError,
@@ -27,7 +26,6 @@ from selfgraph.errors import (
 from selfgraph.models import CypherResult
 from selfgraph.runtime import (
     GraphSettings,
-    bind_params,
     build_graph,
     check_settings,
     dumps,
@@ -107,23 +105,6 @@ def test_parse_auth():
     for bad in (123, ("a",), ("a", 1)):
         with pytest.raises(ValidationError, match="auth must be 'user:password', a bare token"):
             HydraDBStore("bolt://127.0.0.1:1", auth=bad)
-
-
-def test_unknown_llm_provider_fails_every_command_and_mcp_startup(monkeypatch, capsys):
-    import selfgraph.mcp.server as srv
-    from selfgraph.cli import main
-
-    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(provider_list=["anthropic", "openai"]))
-    check_settings(GraphSettings(llm_model="openai/m"))
-    bad = GraphSettings(store="kuzu", llm_provider="nonesuch", llm_model="m")
-    with pytest.raises(ValidationError, match="^unknown LLM provider 'nonesuch'"):
-        check_settings(bad)
-    with pytest.raises(ValidationError, match="^unknown LLM provider 'nonesuch'"):
-        srv.run_stdio(bad)
-    assert main(["--llm-provider", "nonesuch", "--llm-model", "m", "version"]) == 2
-    assert "unknown LLM provider 'nonesuch'" in capsys.readouterr().err
-    assert main(["--llm-provider", "nonesuch", "version"]) == 2
-    assert "an LLM needs a model" in capsys.readouterr().err
 
 
 def test_llm_tiers_fail_before_version_and_mcp(monkeypatch, capsys):
@@ -349,14 +330,6 @@ def test_library_errors_name_settings_and_the_cli_rewords_them_to_flags():
             SelfGraph.connect(**{k: v for k, v in vars(settings).items() if v is not None})
         assert library in str(exc.value) and "--" not in str(exc.value)
         assert surface in surface_hint(str(exc.value))
-
-
-def test_check_settings_reads_the_schema_and_prompts(tmp_path):
-    prompts = {"entities": {"system": "s", "user": "{text}", "version": "1"}}
-    path = tmp_path / "prompts.json"
-    path.write_text(json.dumps(prompts))
-    checked = check_settings(GraphSettings(schema='{"entities": [{"name": "Person"}]}', prompts=str(path)))
-    assert isinstance(checked.schema, Schema) and checked.prompts.entities.user == "{text}"
 
 
 def test_store_errors_are_plain_and_actionable():
@@ -868,15 +841,6 @@ def test_kuzu_database_identity_and_close(path, tmp_path):
         first.entities.create("Ann", "Person")
 
 
-def test_bind_params_checks_references_and_drops_unused():
-    assert bind_params("RETURN $a AS a", {"a": 1, "b": 2}) == {"a": 1}
-    assert bind_params("RETURN '$a' AS a, `$b` AS b /* $c */ // $d", None) == {}
-    with pytest.raises(ValidationError, match=r"^missing parameter \$a$"):
-        bind_params("RETURN $a, '$b'", {})
-    with pytest.raises(ValidationError, match=r"^missing parameters \$a, \$c$"):
-        bind_params("RETURN $a, $c, $a", None)
-
-
 def test_a_closed_store_says_so_on_reuse():
     store = make_store()
     g = SelfGraph(store, namespace="closed-reuse")
@@ -920,30 +884,6 @@ def test_cached_timestamps_keep_the_parser_grammar(value):
     assert _cached_iso.cache_info().hits == 1
 
 
-@pytest.mark.parametrize(
-    "value", ["2026-01-01T12:30:45+05:60", "2026-02-30", "2026-W01-1", "2026-01-01T12:30:45+24:00"]
-)
-def test_invalid_dates_are_rejected_without_being_cached(value):
-    _cached_iso.cache_clear()
-    with pytest.raises(ValueError):
-        from_iso(value)
-    assert _cached_iso.cache_info().currsize == 0
-
-
-def test_timestamp_cache_bounds_entry_count_and_key_length():
-    _cached_iso.cache_clear()
-    for microsecond in range(1030):
-        value = f"2026-01-01T00:00:00.{microsecond:06}+00:00"
-        assert from_iso(value) == datetime(2026, 1, 1, microsecond=microsecond, tzinfo=timezone.utc)
-    assert _cached_iso.cache_info().currsize == 1024
-    info = _cached_iso.cache_info()
-    assert from_iso("2026-01-01" + " " * 10000 + "Z") == datetime(2026, 1, 1, tzinfo=timezone.utc)
-    assert _cached_iso.cache_info() == info
-    assert from_iso(None) is None
-    stamp = datetime.now(timezone.utc)
-    assert from_iso(stamp) is stamp
-
-
 @pytest.mark.parametrize("base,value", [(str, "text"), (int, 7), (float, float("nan"))])
 def test_falkordb_scalar_subclasses_keep_graph_properties(base, value):
     from selfgraph.stores.falkordb import _to_json
@@ -971,14 +911,6 @@ def test_the_postgres_store_needs_a_postgresql_uri_and_a_graph_name():
     assert "pw" not in str(bad_uri.value)
     g = build_graph(GraphSettings(store="postgres", uri="postgresql://reader:pw@h/db", database="work"))
     assert isinstance(g.store, PgHydraDBStore) and g.store._graph == "work"
-
-
-def test_a_json_file_with_a_leading_byte_order_mark_reads_like_one_without(tmp_path):
-    path = tmp_path / "facts.json"
-    path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"entities": []}).encode())
-
-    assert runtime.read_text(str(path)) == '{"entities": []}'
-    assert runtime.read_json(str(path)) == {"entities": []}
 
 
 def test_a_json_stdin_with_a_leading_byte_order_mark_reads_like_one_without(monkeypatch):

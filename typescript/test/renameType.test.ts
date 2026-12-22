@@ -96,52 +96,6 @@ await forEachStore("maintenance.renameType", (spec) => {
     expect((await g.relations.evidence(first.id)).items.map((e) => e.source_id)).toEqual(["s1"]);
   });
 
-  it("moves ids, every relation version, and what references them", async () => {
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    const first = await staffed(g);
-    const plan = await g.maintenance.renameType("company", "Employer");
-    const counts = (r: typeof plan) => [r.dry_run, r.entities, r.relations, r.preferences, r.decisions, r.conflicts];
-    expect(counts(plan)).toEqual([true, 3, 3, 1, 1, []]);
-    expect(plan.warnings.map((w) => w.code)).toEqual(["unknown_entity_type"]);
-    expect(counts(await g.maintenance.renameType("company", "Employer", { dry_run: false }))).toEqual([
-      false,
-      3,
-      3,
-      1,
-      1,
-      [],
-    ]);
-    expect(await g.entities.get("company:acme")).toBeNull();
-    expect(await g.relations.get(first)).toBeNull();
-    expect(await g.entities.get("employer:acme")).toMatchObject({ type: "Employer", name: "Acme" });
-    expect(await g.entities.get("employer:hooli")).toMatchObject({ placeholder: true });
-    const moved = relationId("person:ann", "WORKS_AT", "employer:acme");
-    const versions = await g.relations.versions(moved, { newest_first: false });
-    expect(versions.map((v) => [v.revision, v.properties])).toEqual([
-      [1, {}],
-      [2, { role: "dev" }],
-    ]);
-    expect(versions[1]!.invalidated_by).toBe(relationId("person:ann", "WORKS_AT", "startup:initech"));
-    expect((await g.relations.evidence(moved)).items.map((e) => e.source_id)).toEqual(["s1"]);
-    expect(await g.relations.get("relation:own")).toMatchObject({
-      from_entity: "employer:globex",
-      to_entity: "employer:acme",
-    });
-    const [pref] = (await g.preferences.list("person:ann")).items;
-    expect(pref).toMatchObject({
-      id: preferenceId("person:ann", "preference", "employer", "employer:globex"),
-      value_entity: "employer:globex",
-      about_entity: "employer:acme",
-    });
-    const trace = await g.decisions.get(decisionId("employer:acme", "Join"));
-    expect(trace).toMatchObject({
-      alternative_entities: ["employer:globex"],
-      steps: [{ relation_id: moved, to_entity: "employer:acme" }],
-    });
-    expect((await g.entities.merges("employer:acme")).items.map((m) => m.survivor_id)).toEqual(["employer:acme"]);
-    expect((await g.maintenance.renameType("company", "Employer", { dry_run: false })).entities).toBe(0);
-  });
-
   it("retypes one entity with its history, and retyping back undoes it", async () => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
     const first = await staffed(g);

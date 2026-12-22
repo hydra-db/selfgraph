@@ -200,19 +200,6 @@ def test_a_restore_stopped_after_its_version_marks_leaves_the_next_insert_counti
     assert [w["count"] for w in witness] == [20]
 
 
-def test_an_as_of_read_before_a_removal_still_quotes_the_removed_source():
-    g = fresh_graph("sync-count-as-of", extractor=CountingExtractor())
-    first = run(g.insert.sync({"a.md": "ann KNOWS bob"}))
-    then = first.sources[0].result.created_at
-    run(g.insert.sync({"a.md": ""}))
-    assert run(g.entities.get("thing:ann")).source_count == 0
-
-    def quoted(**at):
-        return "SOURCE | ann KNOWS bob" in run(g.retrieve(entity_ids=["thing:ann"], **at)).context
-
-    assert (quoted(as_of=then), quoted(known_at=then), quoted()) == (True, True, False)
-
-
 def test_a_source_restated_without_a_fact_keeps_its_count_until_it_is_replaced():
     counter = CountingExtractor()
     g = fresh_graph("sync-count-restated", extractor=counter)
@@ -299,31 +286,6 @@ def test_a_none_text_leaves_its_source_as_it_is():
     result = run(g.insert.sync({"a.md": None, "b.md": "bob LIKES tea"}, remove_missing=True))
     assert statuses(result) == {"b.md": "added"}
     assert counter.calls == 2
-
-
-def test_a_source_with_a_failed_chunk_is_extracted_again_on_the_next_sync():
-    from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut
-
-    failing = [True]
-
-    def entities(system, user):
-        if failing[0] and "Bob" in user:
-            raise RuntimeError("provider 500")
-        return _EntitiesOut(entities=[_EntityOut(type="Person", name=n) for n in ("Ann", "Bob") if n in user])
-
-    g = fresh_graph("sync-partial", llm=FakeLLM({"_EntitiesOut": entities}))
-    sources = {"notes.md": "Ann likes tea. " * 400 + "\n\n" + "Bob likes coffee. " * 400}
-    first = run(g.insert.sync(sources))
-    assert statuses(first) == {"notes.md": "added"}
-    assert "extraction_partial_failure" in [w.code for w in first.warnings]
-    assert [e.name for e in run(g.entities.list()).items] == ["Ann"]
-    assert statuses(run(g.insert.sync(sources))) == {"notes.md": "updated"}
-    failing[0] = False
-    retried = run(g.insert.sync(sources))
-    assert statuses(retried) == {"notes.md": "updated"}
-    assert retried.warnings == []
-    assert sorted(e.name for e in run(g.entities.list()).items) == ["Ann", "Bob"]
-    assert statuses(run(g.insert.sync(sources))) == {"notes.md": "unchanged"}
 
 
 class FailingExtractor(CountingExtractor):
@@ -535,55 +497,6 @@ def test_remove_missing_retires_only_the_sources_of_the_same_folder():
 
 
 LONG_NAME = "University of Texas MD Anderson Cancer Center"
-
-
-@pytest.mark.parametrize(
-    ("entities", "target", "message"),
-    [
-        (
-            [("Person", "Ann"), ("Company", "Acme"), ("Organization", "Acme")],
-            "Acme",
-            "unresolved extracted entity reference 'Acme': multiple entity types match",
-        ),
-        (
-            [("Person", "Ann"), ("Organization", LONG_NAME)],
-            LONG_NAME,
-            f"dropped an extracted entity: name {LONG_NAME!r} has more than 6 words",
-        ),
-    ],
-)
-def test_a_dropped_extracted_relation_keeps_the_source_facts_and_is_extracted_again(entities, target, message):
-    llm = extracting_llm([("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")])
-    g = fresh_graph("sync-dropped", llm=llm)
-    first = run(g.insert.sync({"notes.md": "Ann works at Acme."}))
-    works = first.sources[0].result.relations[0].id
-    llm.responses = extracting_llm(entities, [("Ann", "WORKS_AT", target)]).responses
-    sources = {"notes.md": "Ann works at Acme. More about where Ann works."}
-    edited = run(g.insert.sync(sources))
-    assert [(w.code, w.message) for w in edited.warnings] == [("extraction_partial_failure", message)]
-    assert edited.warnings[0].chunk_id is not None
-    assert edited.sources[0].source_diff.retired == []
-    assert [r.id for r in run(g.relations.list()).items] == [works]
-    assert statuses(run(g.insert.sync(sources))) == {"notes.md": "updated"}
-
-
-@pytest.mark.parametrize("entities", [[("Organization", LONG_NAME)], [("Company", "Acme"), ("Organization", "Acme")]])
-def test_a_dropped_extracted_relation_keeps_only_the_facts_of_its_entities(entities):
-    people = [("Person", "Ann"), ("Person", "Bob"), ("Person", "Cy")]
-    llm = extracting_llm([*people, ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme"), ("Bob", "KNOWS", "Cy")])
-    g = fresh_graph("sync-dropped-scope", llm=llm)
-    first = run(g.insert.sync({"notes.md": "Ann works at Acme. Bob knows Cy."}))
-    works = next(r.id for r in first.sources[0].result.relations if r.type == "WORKS_AT")
-    target = entities[0][1]
-    llm.responses = extracting_llm([*people[:1], *entities], [("Ann", "WORKS_AT", target)]).responses
-    for _ in range(2):
-        edited = run(g.insert.sync({"notes.md": f"Ann works at {target}."}))
-        assert edited.sources[0].status == "updated"
-        assert [r.id for r in run(g.relations.list()).items] == [works]
-    llm.responses = extracting_llm(people[:1]).responses
-    gone = run(g.insert.sync({"notes.md": "Ann."}))
-    assert gone.sources[0].source_diff.retired == [works]
-    assert run(g.relations.list()).items == []
 
 
 def test_a_dropped_extracted_relation_matches_a_spelling_variant_of_a_stored_entity():

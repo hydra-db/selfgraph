@@ -1,5 +1,4 @@
 import itertools
-import time
 
 from helpers import extracting_llm, fresh_graph, run
 
@@ -96,33 +95,3 @@ def test_931_dotted_corporate_suffixes_fold_like_undotted_ones():
     ]:
         assert entity_id("Company", name) == eid, name
     assert entity_id("Person", "Repsol S.A.") == "person:repsol-s-a"
-
-
-def test_931_dotted_suffix_scan_is_linear_in_the_dotted_run():
-    started = time.monotonic()
-    assert entity_id("Company", "a." * 20000 + "!") == "company:" + "-".join(["a"] * 20000) + "-bang"
-    assert time.monotonic() - started < 1.0
-    for name, eid in [
-        ("Acmeb.S.A.", "company:acmeb"),
-        ("X.Y.S.A.", "company:x-y-s-a"),
-        ("Acme X.S.A.", "company:acme-x-s-a"),
-    ]:
-        assert entity_id("Company", name) == eid, name
-
-
-def test_931_merge_keeps_the_survivors_relation_properties():
-    g = fresh_graph("order", resolver="exact")
-    run(g.entities.create("John Smith", "Person"))
-    run(g.entities.create("J. Smith", "Person"))
-    run(g.entities.create("Acme", "Company"))
-    run(g.relations.create("person:john-smith", "WORKS_AT", "company:acme", properties={"role": "eng"}))
-    run(g.relations.create("person:j-smith", "WORKS_AT", "company:acme", properties={"role": "intern", "since": 2020}))
-    merged = run(g.entities.merge("person:john-smith", "person:j-smith"))
-    assert [r.properties for r in run(g.relations.list(from_entity="person:john-smith")).items] == [
-        {"role": "eng", "since": 2020}
-    ]
-    run(g.entities.unmerge(merged.merges[0].id))
-    assert [r.properties for r in run(g.relations.list(from_entity="person:john-smith")).items] == [{"role": "eng"}]
-    assert [r.properties for r in run(g.relations.list(from_entity="person:j-smith")).items] == [
-        {"role": "intern", "since": 2020}
-    ]

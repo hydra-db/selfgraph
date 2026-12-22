@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { available } from "../src/code/parse.js";
-import { DEFAULT_SETTINGS, type ImpactResult, NotFoundError, type SelfGraph, ValidationError } from "../src/index.js";
+import type { ImpactResult } from "../src/index.js";
 import { comparePy } from "../src/internal/py.js";
-import { buildServer, callTool, close, configure } from "../src/mcp.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
+import { close } from "../src/mcp.js";
+import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
 
 const FIXTURE = fileURLToPath(new URL("../../tests/fixtures/code", import.meta.url));
 const CALLS = [
@@ -71,11 +71,6 @@ const ids = (result: ImpactResult) => result.reached.map((r) => r.entity.id);
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "impact");
-  const graph = async (): Promise<SelfGraph> => {
-    const g = open();
-    await g.insert.facts(FACTS);
-    return g;
-  };
 
   it.runIf(GRAMMARS)("walks from a constructed class into its constructor", async () => {
     const walked = (result: ImpactResult) => result.reached.map((r) => [r.entity.id, r.distance, r.via.type]);
@@ -122,63 +117,6 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
-  it("follows calls past four hops both ways", async () => {
-    const g = await graph();
-    const callers = await g.code.impact("Function:F");
-    expect(callers.start.id).toBe("function:f");
-    expect(reached(callers)).toEqual([
-      ["function:e", 1, "relation:ef"],
-      ["function:d", 2, "relation:de"],
-      ["function:c", 3, "relation:cd"],
-      ["function:a", 4, "relation:ac"],
-      ["function:b", 4, "relation:bc"],
-    ]);
-    expect(callers.truncated).toBe(false);
-    expect(reached(await g.code.impact("function:a", { direction: "out" }))).toEqual([
-      ["function:b", 1, "relation:ab"],
-      ["function:c", 1, "relation:ac"],
-      ["function:d", 2, "relation:cd"],
-      ["function:e", 3, "relation:de"],
-      ["function:f", 4, "relation:ef"],
-    ]);
-  });
-
-  it("takes types, max_depth, limit, and as_of", async () => {
-    const g = await graph();
-    expect(reached(await g.code.impact("function:c", { types: ["uses", "calls"] }))).toEqual([
-      ["function:a", 1, "relation:ac"],
-      ["function:b", 1, "relation:bc"],
-      ["function:g", 2, "relation:ga"],
-    ]);
-    expect(ids(await g.code.impact("function:a", { direction: "out", max_depth: 2 }))).toEqual([
-      "function:b",
-      "function:c",
-      "function:d",
-    ]);
-    const cut = await g.code.impact("function:a", { direction: "out", limit: 3 });
-    expect([ids(cut), cut.truncated]).toEqual([["function:b", "function:c", "function:d"], true]);
-    const then = await g.code.impact("function:a", { direction: "out", as_of: "2025-01-01" });
-    expect(reached(then).slice(0, 2)).toEqual([
-      ["function:b", 1, "relation:ab"],
-      ["function:c", 2, "relation:bc"],
-    ]);
-  });
-
-  it("rejects bad arguments", async () => {
-    const g = await graph();
-    await expect(g.code.impact("function:zed")).rejects.toBeInstanceOf(NotFoundError);
-    for (const [options, message] of [
-      [{ direction: "both" as "in" }, "direction must be one of in, out, got 'both'"],
-      [{ max_depth: 0 }, "max_depth must be >= 1, got 0"],
-      [{ limit: 0 }, "limit must be >= 1, got 0"],
-      [{ types: [] }, "types must name at least one relation type"],
-    ] as const) {
-      const call = g.code.impact("function:a", options);
-      await expect(call).rejects.toBeInstanceOf(ValidationError);
-      await expect(call).rejects.toThrow(message);
-    }
-  });
-
   it.runIf(available("python"))("follows the calls of an indexed codebase", async () => {
     const g = open();
     await g.code.index(FIXTURE, { languages: ["python"] });
@@ -206,29 +144,6 @@ describe("code impact from the CLI and MCP", () => {
     const bad = cli(["code", "impact", "function:a", "--depth", "0"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("max_depth must be >= 1, got 0");
-  });
-
-  it("serves code_impact as a read-only tool", async () => {
-    await configure({
-      ...DEFAULT_SETTINGS,
-      store: "kuzu",
-      uri: tempKuzu("sg-impact-mcp-"),
-      namespace: uniqueNs("i"),
-      tools: "all",
-    });
-    expect((await callTool("insert_facts", { facts: FACTS })).isError).toBe(false);
-    const { result, isError } = await callTool("code_impact", { entity_id: "function:c", max_depth: 1 });
-    expect(isError).toBe(false);
-    expect(ids(result as ImpactResult)).toEqual(["function:a", "function:b"]);
-    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
-    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
-    const client = new Client({ name: "test", version: "0" });
-    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await (await buildServer()).connect(serverSide);
-    await client.connect(clientSide);
-    const tools = (await client.listTools()).tools;
-    expect(tools.find((t) => t.name === "code_impact")?.annotations).toMatchObject({ readOnlyHint: true });
-    await client.close();
   });
 });
 

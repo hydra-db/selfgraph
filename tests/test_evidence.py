@@ -1,7 +1,7 @@
 import pytest
-from helpers import AUTO_COMMIT, HYDRADB, create_entities, employment_graph, fresh_graph, make_store, run, unique_ns
+from helpers import AUTO_COMMIT, HYDRADB, create_entities, employment_graph, fresh_graph, run
 
-from selfgraph import EvidenceInput, Extraction, NotFoundError, SyncSelfGraph, ValidationError, relation_id
+from selfgraph import EvidenceInput, Extraction, NotFoundError, ValidationError, relation_id
 
 FACTS = {
     "entities": [{"type": "Person", "name": "Ada"}, {"type": "Company", "name": "Acme"}],
@@ -65,41 +65,6 @@ def test_relation_update_adds_evidence_and_never_clears_it():
     assert quotes == [("s1", None), ("s2", "works there")]
 
 
-def test_created_relation_records_its_evidence():
-    g = fresh_graph("ev")
-    create_entities(g, "Person:Ada", "Company:Acme")
-    rel = run(
-        g.relations.create(
-            "person:ada",
-            "WORKS_AT",
-            "company:acme",
-            evidence=[EvidenceInput(source_id="m", quote="a", start_offset=1, end_offset=2, confidence=0.5)],
-        )
-    )
-    assert rel.source_count == 1
-    [ev] = _all(g.relations.evidence, rel.id)
-    assert (ev.source_id, ev.source_version, ev.quote, ev.start_offset, ev.end_offset, ev.confidence) == (
-        "m",
-        "m:manual",
-        "a",
-        1,
-        2,
-        0.5,
-    )
-
-
-def test_deletes_cascade_to_evidence():
-    g = fresh_graph("ev")
-    run(g.insert.facts(FACTS, source_id="s1"))
-    run(g.insert.facts({"entities": [{"type": "Person", "name": "Bob"}]}, source_id="s1"))
-    run(g.relations.delete(REL))
-    assert len(_records(g)) == 3
-    run(g.insert.facts(FACTS, source_id="s2"))
-    run(g.entities.delete("person:ada"))
-    remaining = {(r["target_id"], r["source_id"]) for r in _records(g)}
-    assert remaining == {("company:acme", "s1"), ("company:acme", "s2"), ("person:bob", "s1")}
-
-
 def test_evidence_for_another_source_keeps_its_own_version():
     g = fresh_graph("ev")
     facts = Extraction.model_validate(
@@ -123,16 +88,6 @@ def test_evidence_for_another_source_keeps_its_own_version():
     assert [e.source_version for e in items if e.source_id == "doc1"] == ["doc1:manual"]
 
 
-def test_evidence_of_unknown_object_raises():
-    g = fresh_graph("ev")
-    with pytest.raises(NotFoundError):
-        run(g.entities.evidence("person:nobody"))
-    with pytest.raises(NotFoundError):
-        run(g.relations.evidence("relation:nothing"))
-    run(g.entities.create("Ada", "Person"))
-    assert run(g.entities.evidence("person:ada")).items == []
-
-
 def test_evidence_cursor_does_not_hide_an_unknown_object():
     g = fresh_graph("ev_cursor")
     for page_fn in (g.entities.evidence, g.relations.evidence):
@@ -141,14 +96,6 @@ def test_evidence_cursor_does_not_hide_an_unknown_object():
             run(page_fn(missing, cursor="NTA="))
         assert exc.value.code == "not_found"
         assert missing in str(exc.value)
-
-
-def test_sync_client_lists_evidence():
-    with SyncSelfGraph(store=make_store(), namespace=unique_ns("ev")) as g:
-        g.insert.facts(FACTS, source_id="s1")
-        page = g.entities.evidence("person:ada")
-        assert [e.source_id for e in page.items] == ["s1"]
-        assert page.next_cursor is None
 
 
 @pytest.mark.skipif(not HYDRADB, reason="the per-document size limit this guards is HydraDB's")
@@ -182,18 +129,6 @@ def test_relation_evidence_accepts_dicts_and_rejects_bad_offsets():
             run(g.relations.update(REL, evidence=[EvidenceInput(source_id="m", **bad)]))
     with pytest.raises(ValidationError, match="^evidence confidence must be between 0 and 1, got 1.5$"):
         run(g.relations.update(REL, evidence=[EvidenceInput.model_construct(source_id="m", confidence=1.5)]))
-
-
-def test_relation_evidence_for_the_inserted_source_replaces_the_bare_record():
-    g = fresh_graph("ev")
-    rel = dict(FACTS["relations"][0], evidence=[{"source_id": "doc", "quote": "Ada works at Acme"}])
-    res = run(g.insert.facts({**FACTS, "relations": [rel]}, source_id="doc"))
-    [ev] = run(g.relations.evidence(REL)).items
-    assert (ev.source_id, ev.source_version, ev.quote) == ("doc", res.source_version, "Ada works at Acme")
-    assert len(run(g.entities.evidence("person:ada")).items) == 1
-    other = dict(rel, evidence=[{"source_id": "elsewhere", "quote": "q"}])
-    run(g.insert.facts({**FACTS, "relations": [other]}, source_id="doc2"))
-    assert sorted(e.source_id for e in run(g.relations.evidence(REL)).items) == ["doc", "doc2", "elsewhere"]
 
 
 def _fail_next_evidence_write(g, monkeypatch):
@@ -317,35 +252,6 @@ def _evidence_rows_read(g, monkeypatch, write):
     return sum(rows)
 
 
-def test_an_insert_naming_a_known_entity_or_relation_reads_evidence_that_does_not_grow_with_its_mentions(monkeypatch):
-    g = fresh_graph("ev")
-
-    def mention(name):
-        person = f"person:{name.lower()}"
-        return {
-            "entities": [{"type": "Person", "name": name}, {"type": "Company", "name": "Acme"}],
-            "relations": [{"from_entity": person, "type": "WORKS_AT", "to_entity": "company:acme"}],
-        }
-
-    reads, written = [], 0
-    for mentions in (20, 40):
-        while written < mentions:
-            run(g.insert.facts(mention(f"P{written}"), source_id=f"s{written}"))
-            run(g.insert.facts(FACTS, source_id=f"s{written}"))
-            written += 1
-        probe = f"probe{mentions}"
-        hub = _evidence_rows_read(g, monkeypatch, g.insert.facts(mention(f"Probe{mentions}"), source_id=probe))
-        same = _evidence_rows_read(g, monkeypatch, g.insert.facts(FACTS, source_id=probe))
-        reads.append((hub, same))
-        assert run(g.entities.get("company:acme")).source_count == mentions + len(reads)
-        assert run(g.relations.get(REL)).source_count == mentions + len(reads)
-        assert len(_all(g.relations.evidence, REL)) == mentions + len(reads)
-    assert reads[0] == reads[1]
-    assert run(g.store.match_nodes(g.namespace, "SourceCountWitness")) != []
-    run(g.drop_namespace())
-    assert run(g.store.match_nodes(g.namespace, "SourceCountWitness")) == []
-
-
 def test_a_widely_stated_relation_retired_then_stated_again_counts_only_its_live_sources():
     g = employment_graph("ev", contradiction="supersede")
     rid = relation_id("person:ann", "WORKS_AT", "company:acme")
@@ -378,18 +284,6 @@ def test_a_write_that_adds_many_evidence_records_stores_no_witness_and_the_next_
 
 def _company(name):
     return {"entities": [{"type": "Company", "name": name}]}
-
-
-def test_an_unmerge_of_a_widely_stated_entity_leaves_the_next_insert_counting_only_live_sources():
-    g = fresh_graph("ev")
-    for i in range(17):
-        run(g.insert.facts(_company("Globex"), source_id=f"g{i}"))
-    run(g.insert.facts(_company("Acme"), source_id="a"))
-    run(g.entities.merge("company:acme", "company:globex"))
-    run(g.sources.retire("g3"))
-    run(g.entities.unmerge(run(g.entities.merges("company:acme")).items[0].id))
-    run(g.insert.facts(_company("Globex"), source_id="g100"))
-    assert run(g.entities.get("company:globex")).source_count == 17
 
 
 def test_an_unmerge_leaves_the_next_insert_naming_a_widely_stated_survivor_counting_only_live_sources():

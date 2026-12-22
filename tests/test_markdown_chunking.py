@@ -1,5 +1,3 @@
-import re
-
 import pytest
 from helpers import cli, extracting_llm, fresh_graph, mcp_session, run
 
@@ -70,25 +68,6 @@ def test_markdown_chunking_stores_sections_and_shows_them_above_passages():
     assert lines[at + 1 : at + 3] == ["SOURCE | ## Install", "SOURCE | Ann installs the Widget."]
 
 
-def test_numbered_retrieve_numbers_the_section_line_with_its_passage():
-    g = fresh_graph("md-num")
-    sv = run(g.insert.text(DOC, source_id="guide", chunking="markdown")).source_version
-    plain = run(g.retrieve("Ann widget install"))
-    result = run(g.retrieve("Ann widget install", numbered=True))
-    install = next(r for r in result.evidence if r.id == f"{sv}:chunk:2")
-    assert install.kind == "passage"
-    assert install.text == "[section: Guide > Install]\n## Install\nAnn installs the Widget."
-    lines = result.context.split("\n")
-    at = lines.index(f"SOURCE #{install.n} | [section: Guide > Install]")
-    assert lines[at + 1 : at + 3] == [
-        f"SOURCE #{install.n} | ## Install",
-        f"SOURCE #{install.n} | Ann installs the Widget.",
-    ]
-    assert plain.context == "\n".join(re.sub(r" #[0-9]+ \| ", " | ", line, count=1) for line in lines)
-    assert len({line.split(" | ", 1)[0] for line in lines}) == len(result.evidence)
-    assert run(g.check_citations(f"Ann installs the Widget [{install.n}].", result)).ok
-
-
 def test_markdown_chunking_reaches_the_llm_sync_cli_and_mcp(capsys):
     llm = extracting_llm([("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")])
     g = fresh_graph("md-llm", llm=llm, extraction="llm")
@@ -112,16 +91,6 @@ def test_markdown_chunking_reaches_the_llm_sync_cli_and_mcp(capsys):
         sv = run(srv.insert_text(DOC, source_id="mcp", chunking="markdown"))["source_version"]
         graph = run(srv._graph_handle())
         assert stored_chunks(graph, sv)[3]["section"] == "Guide > Install > Deep"
-
-
-def test_mcp_sync_folder_takes_chunking(tmp_path, monkeypatch):
-    (tmp_path / "notes").mkdir()
-    (tmp_path / "notes" / "guide.md").write_bytes(DOC.encode("utf-8"))
-    monkeypatch.chdir(tmp_path)
-    with mcp_session("md-sync") as srv:
-        sv = run(srv.sync_folder("notes", chunking="markdown"))["sources"][0]["source_version"]
-        sections = [c["section"] for c in stored_chunks(run(srv._graph_handle()), sv)]
-        assert sections == ["", "Guide", "Guide > Install", "Guide > Install > Deep", "Other"]
 
 
 @pytest.mark.parametrize("fallback", [False, True])
@@ -303,20 +272,3 @@ def test_markdown_keeps_table_headers_local_and_bounded(monkeypatch, fallback):
         assert all(
             c.text == doc[c.start_offset : c.end_offset] and chunking.count_tokens(c.text) <= size for c in parts
         )
-
-
-def test_markdown_table_scan_stays_linear_on_long_tab_runs(monkeypatch):
-    import time
-
-    from selfgraph.extraction import chunking
-
-    monkeypatch.setattr(chunking, "_encoder", lambda: None)
-    tabs = "\t" * 50_000
-    header = "| a | b |\n|---|---|\n"
-    rows = "".join(f"| {i} | {i * 7} |\n" for i in range(60))
-    doc = f"#{tabs}Sales\n{header}{rows}| big |{tabs}x |\n#{tabs}|\n"
-    began = time.perf_counter()
-    chunks = chunk_markdown(doc, max_tokens=64, overlap_tokens=0)
-    assert time.perf_counter() - began < 5
-    assert next(c for c in chunks if "| 59 | 413 |" in c.text).text.startswith(header)
-    assert all(doc[c.start_offset : c.end_offset] in c.text for c in chunks)

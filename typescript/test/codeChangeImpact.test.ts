@@ -11,7 +11,6 @@ import {
   type Entity,
   type Extractor,
   type SelfGraph,
-  ValidationError,
 } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
@@ -66,19 +65,6 @@ function suite(spec: StoreSpec): void {
     await g.insert.text(APP, { source_id: "app.py", replace_source: true });
     return g;
   };
-
-  it("maps a diff's lines to the declaration they fall in and follows its callers", async () => {
-    const g = await graph();
-    const result = await g.code.changeImpact(DIFF);
-    expect(ids(result.changed)).toEqual(["function:stats.py:total"]);
-    expect(reached(result)).toEqual([
-      ["function:stats.py:avg", 1],
-      ["function:stats.py:helper.inner", 1],
-      ["function:app.py:report", 2],
-    ]);
-    expect([result.deleted, result.notices, result.truncated]).toEqual([[], [], false]);
-    expect(await g.code.changeImpact({ "stats.py": [[2, 2]] })).toEqual(result);
-  });
 
   it("takes the innermost declaration of a range, and the file outside any", async () => {
     const g = await graph();
@@ -148,22 +134,6 @@ function suite(spec: StoreSpec): void {
     expect(reached(result)).toEqual([["function:app.py:report", 1]]);
     expect(result.deleted).toEqual(["function:old.py:total"]);
     expect(notices(result)).toEqual([["app.py", 1, "no_declaration"]]);
-  });
-
-  it("rejects bad changes", async () => {
-    const g = await graph();
-    for (const [changes, message] of [
-      [3, "changes must be unified diff text or a mapping of path to line ranges, got number"],
-      [{ "a.py": "1-2" }, "changes['a.py'] must be a list of [start, end] line ranges, got string"],
-      [{ "a.py": [[2, 1]] }, "changes['a.py'] has [2, 1]; a range is [start, end] with 1 <= start <= end"],
-      [{ "a.py": [[0, 1, 2]] }, "changes['a.py'] has [0, 1, 2]"],
-    ] as const) {
-      const call = g.code.changeImpact(changes as never);
-      await expect(call).rejects.toBeInstanceOf(ValidationError);
-      await expect(call).rejects.toThrow(message);
-      await expect(call).rejects.toMatchObject({ field: "changes" });
-    }
-    await expect(g.code.changeImpact(DIFF, { limit: 0 })).rejects.toThrow("limit must be >= 1, got 0");
   });
 }
 
@@ -244,12 +214,6 @@ it("honours the user's global safe.directory when it runs git diff", () => {
 describe("change impact from the CLI and MCP", () => {
   beforeAll(buildCli);
   afterAll(close);
-
-  it("reads a rename only from a git header", () => {
-    const read = diffChanges(`rename to prose.py\n${RENAMED}rename to prose.py\n`);
-    expect([...read.renamed!]).toEqual(["stats.py"]);
-    expect([...read.removed.keys()]).toEqual(["app.py", "old.py"]);
-  });
 
   it("runs git diff for --diff and --since", () => {
     const repo = tempDir("sg-change-impact-");

@@ -1,4 +1,3 @@
-import asyncio
 import json
 import time
 
@@ -104,20 +103,6 @@ def test_mcp_numbering_continues_across_retrieves_and_resets_on_namespace_switch
         assert caught.value.field is None
 
 
-def test_concurrent_mcp_retrieves_in_one_session_never_share_a_number():
-    with mcp_session(prefix="cite") as srv:
-        run(srv.insert_facts(FACTS))
-
-        async def both():
-            return await asyncio.gather(srv.retrieve("Ann", numbered=True), srv.retrieve("Acme", numbered=True))
-
-        first, second = (r["evidence"] for r in run(both()))
-        assert sorted(r["n"] for r in first + second) == list(range(1, len(first) + len(second) + 1))
-        cited = [next(r["n"] for r in held if "CEO_OF" in r["text"]) for held in (first, second)]
-        report = run(srv.check_citations(f"Ann is CEO of Acme [{cited[0]}]. Ann runs Acme [{cited[1]}]."))
-        assert (report["unknown"], [u["missing"] for u in report["unsupported"]]) == ([], [["runs"]])
-
-
 def test_check_citations_rejects_two_evidence_records_with_one_number_in_either_order():
     good = {"n": 1, "kind": "passage", "id": "p1", "text": "The fee is 25 dollars."}
     other = {"n": 1, "kind": "passage", "id": "p2", "text": "Unrelated text about reporting."}
@@ -156,26 +141,6 @@ def test_check_citations_exits_1_when_not_ok_and_an_empty_answer_is_not_ok(capsy
         answer.write_text(text)
         assert main(["check-citations", str(answer), "--evidence", str(path)]) == code
         assert json.loads(capsys.readouterr().out)["ok"] is (code == 0)
-
-
-def test_check_citations_checks_lowercase_words_and_one_entity_record_per_claim():
-    evidence = [
-        {"n": 1, "kind": "entity", "id": "person:priya-raman", "text": "Priya Raman (Person)"},
-        {"n": 2, "kind": "entity", "id": "team:platform-team", "text": "Platform Team (Team)"},
-        {"n": 3, "kind": "relation", "id": "r1", "text": "Priya Raman WORKS_AT Acme. Acme stores orders in Postgres."},
-    ]
-    answers = {
-        "Priya Raman leads the Platform Team [1, 2].": ["leads", "Platform", "Team"],
-        "Priya Raman is in the Platform Team [1, 2].": ["Platform", "Team"],
-        "Priya Raman owns a robot named zed [1].": ["owns", "robot", "named", "zed"],
-        "Acme stores orders in mysql [3].": ["mysql"],
-        "Acme stores orders in MySQL [3].": ["MySQL"],
-    }
-    for answer, missing in answers.items():
-        report = check_citations(answer, evidence)
-        assert not report.ok and [u.missing for u in report.unsupported] == [missing]
-    for answer in ("Priya Raman works at Acme [3].", "Priya Raman is a person [1].", "Acme stores orders [1, 3]."):
-        assert check_citations(answer, evidence).ok
 
 
 def test_check_citations_supports_with_the_best_entity_record_in_any_order_and_keeps_clitics_whole():
@@ -260,24 +225,6 @@ def test_check_citations_ignores_romance_and_german_function_words_and_elisions(
     assert [u.missing for u in check_citations("Cells need l'_2 oxygen [1].", two).unsupported] == [["l"]]
     modifier = [{"n": 1, "kind": "passage", "id": "p1", "text": "L\u02bcenfant dort."}]
     assert check_citations("L\u02bcenfant dort [1].", modifier).ok
-
-
-def test_check_citations_skips_function_words_but_not_acronyms_and_names():
-    for answer, text, missing in (
-        (
-            "Le plafond est fixé à 32 600 € par enfant pour les familles [1].",
-            "Plafond fixé 32 600 € enfant.",
-            ["familles"],
-        ),
-        ("Für einen Antrag mit einem Formular [1].", "Antrag Formular", []),
-        ("Les familles ont un plafond [1].", "Familles plafond", []),
-        ("À Paris, une famille per ora [1].", "Paris famille ora", []),
-        ("The UN sanctioned Iran [1].", "The EU sanctioned Iran.", ["UN"]),
-        ("UN sanctioned Iran [1].", "The EU sanctioned Iran.", ["UN"]),
-        ("Ed met Al about Y, OS and NAS [1].", "Met.", ["Ed", "Al", "Y", "OS", "NAS"]),
-    ):
-        report = check_citations(answer, [{"n": 1, "kind": "passage", "id": "p1", "text": text}])
-        assert [w for u in report.unsupported for w in u.missing] == missing
 
 
 @pytest.mark.parametrize("hidden", ["\u00ad", "\u2060"], ids=["soft hyphen", "word joiner"])

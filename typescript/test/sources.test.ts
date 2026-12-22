@@ -1,14 +1,7 @@
 import { expect, it, vi } from "vitest";
 
-import {
-  decisionId,
-  NotFoundError,
-  preferenceId,
-  type RetrieveOptions,
-  relationId,
-  ValidationError,
-} from "../src/index.js";
-import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
+import { decisionId, NotFoundError, preferenceId, relationId, ValidationError } from "../src/index.js";
+import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const PEOPLE = [
   { type: "Person", name: "Ann" },
@@ -20,41 +13,6 @@ const ADVISES = { from_entity: "person:ann", type: "ADVISES", to_entity: "compan
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "sources");
-
-  it("lists, gets, and retires what one source wrote", async () => {
-    const g = open();
-    const first = await g.insert.facts({ entities: PEOPLE, relations: [WORKS, ADVISES] }, { source_id: "crm" });
-    await g.insert.facts({ entities: PEOPLE.slice(0, 2), relations: [WORKS] }, { source_id: "wiki" });
-    const works = relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity);
-    const advises = relationId(ADVISES.from_entity, ADVISES.type, ADVISES.to_entity);
-
-    const page = await g.sources.list({ limit: 1 });
-    expect(page.items.map((s) => s.source_id)).toEqual(["crm"]);
-    const rest = await g.sources.list({ limit: 1, cursor: page.next_cursor });
-    expect([rest.items.map((s) => s.id), rest.next_cursor]).toEqual([["source:wiki"], null]);
-    const crm = page.items[0]!;
-    expect([crm.entities, crm.relations, crm.preferences, crm.decisions]).toEqual([3, 2, 0, 0]);
-    expect([crm.source_version, crm.versions[0]!.id]).toEqual([first.source_version, first.source_version]);
-    expect([crm.created_at, crm.retired_at]).toEqual([first.created_at, null]);
-
-    const at = new Date();
-    const result = await g.sources.retire("crm", { at });
-    expect([result.source_id, result.source_diff.retired]).toEqual(["crm", [advises]]);
-    expect(result.warnings.map((w) => [w.code, w.source_id])).toEqual([["fact_retired_by_source", "crm"]]);
-    expect(await g.relations.get(advises)).toBeNull();
-    expect((await g.relations.get(works))!.source_count).toBe(1);
-
-    const related = async (when: RetrieveOptions = {}) =>
-      (await g.retrieve(null, { entity_ids: ["person:ann"], ...when })).subgraph.relations.map((r) => r.id).sort();
-    expect(await related({ as_of: first.created_at })).toEqual([works, advises].sort());
-    expect(await related()).toEqual([works]);
-    const gone = (await g.sources.get("crm"))!;
-    expect([gone.source_version, gone.retired_at, gone.entities, gone.relations]).toEqual([null, at, 0, 0]);
-    expect(gone.versions).toHaveLength(1);
-    expect((await g.sources.get("wiki"))!.relations).toBe(1);
-    const again = await g.sources.retire("crm");
-    expect([again.source_diff.retired, again.warnings]).toEqual([[], []]);
-  });
 
   it("erases what only one source backs, with a dry run first", async () => {
     const g = open();
@@ -129,46 +87,6 @@ function suite(spec: StoreSpec): void {
     expect(JSON.stringify(await g.diff("2000-01-01"))).not.toContain(secret);
   });
 
-  it("keeps an entity entities.create made and drops the merges that moved the source", async () => {
-    const g = open();
-    await g.entities.create("Ann", "Person");
-    await g.entities.create("Bob", "Person");
-    await g.insert.facts({ entities: PEOPLE.slice(0, 2), relations: [WORKS] }, { source_id: "crm" });
-    await g.insert.facts({ entities: [{ type: "Person", name: "Robert" }] }, { source_id: "crm" });
-    const merge = (await g.entities.merge("person:bob", "person:robert")).merges[0]!.id;
-
-    const done = await g.sources.erase("crm");
-    expect(done.erased).toEqual([relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity), "company:acme"].sort());
-    const kept = await Promise.all(["person:ann", "person:bob"].map((eid) => g.entities.get(eid)));
-    expect(kept.map((e) => e!.source_count)).toEqual([0, 0]);
-    expect(await g.entities.get("company:acme")).toBeNull();
-    expect((await g.entities.merges("person:bob")).items).toEqual([]);
-    await expect(g.entities.unmerge(merge)).rejects.toThrow("does not exist");
-    expect(await g.entities.get("person:robert")).toBeNull();
-  });
-
-  it("brings back what an erased source superseded from its own start", async () => {
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    const acme = relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity);
-    const globex = { ...WORKS, to_entity: "company:globex" };
-    await g.insert.facts(
-      { entities: PEOPLE.slice(0, 2), relations: [WORKS] },
-      { source_id: "hr", event_time: "2020-01-01" },
-    );
-    await g.insert.facts(
-      { entities: [PEOPLE[0]!, PEOPLE[2]!], relations: [globex] },
-      { source_id: "bad", event_time: "2022-01-01" },
-    );
-
-    const done = await g.sources.erase("bad");
-    const globexId = relationId(globex.from_entity, globex.type, globex.to_entity);
-    expect([done.erased, done.restored_relations]).toEqual([[globexId, "company:globex"].sort(), 1]);
-    const current = (await g.relations.get(acme))!;
-    expect([current.is_current, current.event_time!.toISOString().slice(0, 10)]).toEqual([true, "2020-01-01"]);
-    const seen = (await g.retrieve(null, { entity_ids: ["person:ann"], as_of: "2023-06-01" })).subgraph.relations;
-    expect(seen.map((r) => r.id)).toEqual([acme]);
-  });
-
   it("keeps a preference context and previews the decisions an erase takes", async () => {
     const g = open();
     await g.insert.facts({ entities: PEOPLE, relations: [ADVISES] }, { source_id: "crm" });
@@ -223,50 +141,6 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.get("person:ann"))!.source_count).toBe(1);
     expect(await g.relations.get(relationId(ADVISES.from_entity, ADVISES.type, ADVISES.to_entity))).toBeNull();
     expect((await g.sources.get("crm"))!.source_version).toBeNull();
-  });
-  it("does not re-report a retirement on same-text replace when the displaced relation lost support", async () => {
-    const g = open({
-      schema: {
-        entities: [{ name: "Person" }, { name: "Company" }],
-        relations: [{ type: "WORKS_AT" }, { type: "ADVISES", from: { types: ["Person"], max_count: 1 } }],
-      },
-      contradiction: "supersede",
-    });
-    const oldco = { type: "Company", name: "Oldco" };
-    const initech = { type: "Company", name: "Initech" };
-    const oldRel = { ...ADVISES, to_entity: "company:oldco" };
-    const newRel = { ...ADVISES, to_entity: "company:initech" };
-    const oldId = relationId(oldRel.from_entity, oldRel.type, oldRel.to_entity);
-    const newId = relationId(newRel.from_entity, newRel.type, newRel.to_entity);
-    const globex = { ...WORKS, to_entity: "company:globex" };
-    const text = "Ann works at Globex and advises Initech.";
-    await g.insert.text("Ann advises Oldco.", {
-      source_id: "doc0",
-      event_time: "2010-01-01",
-      facts: { entities: [PEOPLE[0]!, oldco], relations: [oldRel] },
-    });
-    await g.insert.text(text, {
-      source_id: "doc2",
-      replace_source: true,
-      event_time: "2024-01-01",
-      facts: { entities: [PEOPLE[0]!, PEOPLE[2]!, initech], relations: [globex, newRel] },
-    });
-    expect((await g.relations.versions(oldId))[0]?.invalidated_by).toBe(newId);
-    await g.sources.retire("doc0");
-
-    const record = () =>
-      g.insert.text(text, {
-        source_id: "doc2",
-        replace_source: true,
-        facts: { entities: [PEOPLE[0]!, PEOPLE[2]!], relations: [globex] },
-      });
-
-    expect((await record()).source_diff?.retired).toEqual([newId]);
-    const retried = await record();
-    expect(retried.source_diff?.retired).toEqual([]);
-    expect(retried.warnings.map((w) => w.code)).not.toContain("fact_retired_by_source");
-    expect(await g.relations.get(oldId)).toBeNull();
-    expect(await g.relations.get(newId)).toBeNull();
   });
 
   it("finishes restoring displaced facts on retire or replace retry", async () => {

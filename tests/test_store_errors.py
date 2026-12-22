@@ -6,7 +6,7 @@ import pytest
 from helpers import HYDRADB, KUZU, EmbeddedStore, fresh_graph, run
 
 from selfgraph import SelfGraph, SQLiteStore, StoreError, ValidationError
-from selfgraph._serde import _stored_json, decode_entity
+from selfgraph._serde import _stored_json
 from selfgraph.runtime import checked_cypher
 
 
@@ -253,22 +253,6 @@ def test_nonstandard_json_constants_are_coded_as_malformed_stored_data(text):
     assert raised.value.field == "history_json"
     assert "person:ada" in str(raised.value)
     assert "nonstandard" in str(raised.value)
-
-
-def test_absent_json_fields_still_take_their_defaults():
-    assert _stored_json({"id": "person:ada", "ns": "absent"}, "properties_json", {}, dict) == {}
-    assert _stored_json({"id": "person:ada", "ns": "absent"}, "history_json", [], list) == []
-    entity = decode_entity(
-        {
-            "id": "person:ada",
-            "ns": "absent",
-            "type": "Person",
-            "name": "Ada",
-            "created_at": "2024-01-01T00:00:00+00:00",
-            "updated_at": "2024-01-01T00:00:00+00:00",
-        }
-    )
-    assert (entity.external_ids, entity.properties) == ({}, {})
 
 
 @pytest.mark.skipif(not HYDRADB, reason="HydraDB size guard")

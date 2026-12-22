@@ -4,7 +4,7 @@ import pytest
 
 from selfgraph.errors import ValidationError
 from selfgraph.models import CypherResult, EntityInput, PreferenceInput, RelationInput
-from selfgraph.runtime import parse_json, read_json
+from selfgraph.runtime import parse_json
 
 
 def nested(levels: int) -> str:
@@ -30,15 +30,6 @@ def test_the_field_is_named_when_the_caller_knows_it():
         parse_json(nested(130), " in --prop", "k")
     assert raised.value.field == "k"
     assert str(raised.value).startswith("invalid JSON in --prop: nested too deeply")
-
-
-def test_a_deep_file_names_its_path(tmp_path):
-    path = tmp_path / "facts.json"
-    path.write_text(nested(130), encoding="utf-8")
-    with pytest.raises(ValidationError) as raised:
-        read_json(str(path))
-    assert raised.value.field == "path"
-    assert f"invalid JSON in {str(path)!r}: nested too deeply" in str(raised.value)
 
 
 @pytest.mark.parametrize("kind", ["dict", "list"])

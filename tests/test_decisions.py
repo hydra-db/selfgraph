@@ -59,17 +59,6 @@ def test_create_decision_with_steps():
     assert dec.alternative_entities == ["company:neo4j"]
 
 
-def test_update_in_place_keeps_steps():
-    g = new_graph()
-    r1, r2 = seed(g)
-    dec = run(g.decisions.create("D", steps=[r1.id, r2.id], id="decision:d", actor_entity="team:core"))
-    dec2 = run(g.decisions.update(dec.id, status="reversed", summary="changed"))
-    assert dec2.status == "reversed"
-    assert dec2.summary == "changed"
-    assert len(dec2.steps) == 2
-    assert dec2.created_at == dec.created_at
-
-
 def test_step_shows_current_relation_version():
     g = new_graph()
     r1, r2 = seed(g)

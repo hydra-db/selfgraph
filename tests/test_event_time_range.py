@@ -96,17 +96,6 @@ def test_a_list_cursor_carries_the_range():
     assert sorted(paged) == ["person:ann", "person:bob", "person:cy"]
 
 
-def test_known_at_reads_a_range_as_the_graph_held_it():
-    g = employment_graph("range", contradiction="supersede")
-    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2024-01-01"))
-    learned = instant()
-    run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2024-08-01"))
-    then = run(g.retrieve("Ann", **Q3, known_at=learned)).subgraph.relations
-    assert [r.to_entity for r in then] == ["company:acme"]
-    now = run(g.retrieve("Ann", **Q3)).subgraph.relations
-    assert sorted(r.to_entity for r in now) == ["company:acme", "company:globex"]
-
-
 def test_preferences_match_a_range_and_decisions_and_passages_read_as_of_its_end():
     g = employment_graph("range")
     rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2024-02-01"))

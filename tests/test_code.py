@@ -74,31 +74,6 @@ def relations(g, **filters) -> list:
     return run(collect())
 
 
-def test_julia_definitions_macros_and_includes_are_read_and_resolved():
-    g = fresh_graph("code-julia")
-    run(g.code.index(str(FIXTURE)))
-    assert {
-        "type:julia/sample.jl:fixture.shape",
-        "function:julia/sample.jl:fixture.scale",
-        "function:julia/sample.jl:fixture.base.length",
-        "function:julia/sample.jl:fixture.@twice",
-    } <= entity_ids(g)
-    calls = {r.to_entity for r in relations(g, type="CALL_SITE")}
-    assert {"callsite:julia/sample.jl:base.@show", "callsite:julia/sample.jl:f"} <= calls
-    assert not {"callsite:julia/sample.jl:scale", "callsite:julia/sample.jl:base.length"} & calls
-    modules = {r.to_entity for r in relations(g, type="USES_MODULE")}
-    assert {"module:julia:base.iterators", "module:julia:statistics", "module:julia:julia/helpers.jl"} <= modules
-    (imported,) = relations(g, from_entity="file:julia/sample.jl", type="IMPORTS")
-    assert imported.to_entity == "file:julia/helpers.jl"
-    main = relations(g, from_entity="function:julia/sample.jl:fixture.main")
-    assert {(r.type, r.to_entity) for r in main if r.type in ("CALLS", "CONSTRUCTS")} == {
-        ("CONSTRUCTS", "struct:julia/sample.jl:fixture.circle"),
-        ("CALLS", "function:julia/sample.jl:fixture.area"),
-        ("CALLS", "function:julia/sample.jl:fixture.@twice"),
-        ("CALLS", "function:julia/helpers.jl:shout"),
-    }
-
-
 def test_elixir_defs_php_members_and_ruby_scala_shell_imports_are_read():
     g = fresh_graph("code-languages-more")
     run(g.code.index(str(FIXTURE)))

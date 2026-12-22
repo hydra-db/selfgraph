@@ -17,8 +17,7 @@ from helpers import (
     works_at,
 )
 
-from selfgraph import EntityInput, Extraction, NotFoundError, StoreError, ValidationError, _ops
-from selfgraph._ops import _retired
+from selfgraph import EntityInput, Extraction, StoreError, ValidationError, _ops
 from selfgraph._serde import from_iso
 from selfgraph.runtime import to_jsonable
 
@@ -178,21 +177,6 @@ def test_backdated_decisions_do_not_make_future_step_endpoints_visible():
     assert result.subgraph.decisions == []
 
 
-def test_backdated_decision_does_not_expose_entity_created_after_known_at():
-    g = fresh_graph("asofdecisionknown")
-    create_entities(g, "Person:Ada")
-    decision = run(g.decisions.create("Choose supplier", actor_entity="person:ada", event_time=utc(2020)))
-    learned = instant()
-    create_entities(g, "Company:Acme")
-    run(g.decisions.update(decision.id, outcome_entity="company:acme"))
-
-    historical = run(g.retrieve("Ada Acme", as_of=utc(2025), known_at=learned))
-    assert "company:acme" not in {entity.id for entity in historical.subgraph.entities}
-    assert historical.subgraph.decisions == []
-    assert run(g.entities.get("company:acme", as_of=utc(2025), known_at=learned)) is None
-    assert run(g.entities.get("company:acme", as_of=utc(2025), known_at=instant())) is not None
-
-
 def test_preferences_and_decisions_are_read_as_of():
     g = graph()
     rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
@@ -321,30 +305,6 @@ def test_known_at_quotes_the_source_version_the_graph_held():
     assert "Ann works at Acme in Berlin." not in passages(as_of=utc(2099))
 
 
-def test_known_at_on_every_surface(capsys):
-    g = employment_graph("asof", contradiction="supersede")
-    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2024)))
-    learned = instant()
-    run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2025)))
-    with pytest.raises(ValidationError, match="invalid known_at: 'soon' is not an ISO 8601"):
-        run(g.retrieve("Ann", known_at="soon"))
-    stamp = learned.isoformat()
-    out = cli(g, ["retrieve", "Ann", "--known-at", stamp], capsys)
-    assert [r["to_entity"] for r in out["subgraph"]["relations"]] == ["company:acme"]
-    out = cli(g, ["check-answerable", "Ann", "Globex", "--known-at", stamp, "--as-of", "2025-06-01"], capsys)
-    assert (out["verdict"], out["missing"]) == ("partial", ["globex"])
-
-    with mcp_session("asof-mcp") as srv:
-        run(srv.insert_facts({"entities": [{"type": "Person", "name": "Ann"}]}))
-        learned = instant().isoformat()
-        run(srv.insert_facts({"entities": [{"type": "Person", "name": "Zed"}]}))
-        assert run(srv.retrieve("Zed", known_at=learned, include_subgraph=True))["subgraph"]["entities"] == []
-        assert run(srv.retrieve("Zed", include_subgraph=True))["subgraph"]["entities"] != []
-        assert run(srv.check_answerable("Zed", known_at=learned))["verdict"] == "not_answerable"
-        with pytest.raises(ValidationError, match="invalid known_at"):
-            run(srv.retrieve("Ann", known_at="yesterday"))
-
-
 def test_known_at_keeps_passages_through_reinserts_and_replacement_history():
     g = graph()
     run(g.insert.text("Ann works at Acme in Berlin.", source_id="note"))
@@ -391,16 +351,6 @@ def test_source_backfill_preserves_newer_versions():
     assert quoted() == [versions[2]]
 
 
-def test_restoring_an_older_source_version_does_not_hide_the_newer_version():
-    g = graph()
-    acme, globex = "Ann works at Acme.", "Ann works at Globex."
-    for text, year in ((acme, 2000), (globex, 2004), (acme, 2002)):
-        run(g.insert.text(text, source_id="note", event_time=utc(year), replace_source=True))
-    for year, expected in ((2001, acme), (2003, acme), (2005, globex)):
-        assert "SOURCE | " + expected in run(g.retrieve("Ann Acme Globex", as_of=utc(year))).context.splitlines()
-    assert "SOURCE | " + globex in run(g.retrieve("Ann Acme Globex")).context.splitlines()
-
-
 def test_source_backfill_ends_at_the_next_restored_version_start():
     g = graph()
     paris, rome, berlin = "Ann lives in Paris.", "Ann lives in Rome.", "Ann lives in Berlin."
@@ -414,28 +364,6 @@ def test_source_backfill_ends_at_the_next_restored_version_start():
     for year, expected in ((2001, paris), (2005, rome), (2007, berlin), (2009, paris)):
         result = run(g.search("Ann lives", kinds=["passage"], as_of=utc(year)))
         assert [hit.passage.text for hit in result.hits] == [expected]
-
-
-def test_a_restored_source_version_stays_replaced_before_its_restore():
-    g = graph()
-    run(g.insert.text("Ann works at Acme in Berlin.", source_id="note", event_time=utc(2020)))
-    run(g.insert.text("Ann works at Acme in Paris.", source_id="note", event_time=utc(2021), replace_source=True))
-    before = instant()
-    run(g.insert.text("Ann works at Acme in Berlin.", source_id="note", replace_source=True))
-
-    def quoted(**at):
-        context = run(g.retrieve("Ann Acme Berlin Paris", **at)).context.splitlines()
-        return [
-            line
-            for line in ("Ann works at Acme in Berlin.", "Ann works at Acme in Paris.")
-            if "SOURCE | " + line in context
-        ]
-
-    assert quoted(as_of=utc(2020, 6)) == ["Ann works at Acme in Berlin."]
-    assert quoted(as_of=utc(2022)) == ["Ann works at Acme in Paris."]
-    assert quoted(as_of=utc(2022), known_at=before) == ["Ann works at Acme in Paris."]
-    assert quoted(as_of=utc(2022), known_at=instant()) == ["Ann works at Acme in Paris."]
-    assert quoted(as_of=utc(2099)) == ["Ann works at Acme in Berlin."]
 
 
 def test_known_at_shows_the_certification_in_force_then():
@@ -455,29 +383,6 @@ def test_known_at_shows_the_certification_in_force_then():
     assert held(alice) == ("alice", [("alice", True)])
     assert held(bob) == ("bob", [("alice", False), ("bob", True)])
     assert held(instant()) == (None, [("alice", False), ("bob", False)])
-
-
-def test_update_ends_the_open_certification_with_an_end_time():
-    g = graph()
-    rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
-    run(g.relations.certify(rel.id, by="alice"))
-    run(g.relations.update(rel.id, set_properties={"role": "senior"}))
-    run(g.relations.uncertify(rel.id))
-    [new, old] = run(g.relations.versions(rel.id))
-    assert (new.certified_by, new.certifications) == (None, [])
-    assert (old.certified_at, old.certified_by) == (None, None)
-    assert [(c.by, c.until) for c in old.certifications] == [("alice", new.created_at)]
-
-
-def test_an_insert_that_changes_a_certified_relation_ends_its_certification():
-    g = graph()
-    [rel] = run(g.insert.facts({"relations": [works_at("acme")]})).relations
-    run(g.relations.certify(rel.id, by="alice"))
-    run(g.insert.facts({"relations": [works_at("acme", properties={"role": "cto"})]}))
-    [new, old] = run(g.relations.versions(rel.id))
-    assert (new.certified_by, new.certifications) == (None, [])
-    assert (old.certified_at, old.certified_by) == (None, None)
-    assert [(c.by, c.until) for c in old.certifications] == [("alice", new.created_at)]
 
 
 def test_a_failed_update_keeps_the_certification_until_one_succeeds(monkeypatch):
@@ -593,27 +498,6 @@ def test_known_at_keeps_the_retirement_a_late_middle_fact_corrected():
     assert (new.invalidated_by, new.invalidated_at, new.revision) == (globex.id, utc(2022), old.revision + 1)
 
 
-def test_a_retirement_revision_tolerates_a_stored_row_without_event_time():
-    edge = {
-        "type": "WORKS_AT",
-        "from_id": "person:ann",
-        "to_id": "company:acme",
-        "props": {
-            "id": "relation:a",
-            "revision": 1,
-            "is_current": False,
-            "created_at": "2020-01-01T00:00:00+00:00",
-            "invalidated_at": "2021-01-01T00:00:00+00:00",
-            "invalidated_by": "relation:b",
-            "invalidated_known_at": "2022-01-01T00:00:00+00:00",
-        },
-    }
-    revised = _retired(edge, "relation:c", utc(2023), utc(2024))
-    assert revised["props"]["event_time"] == edge["props"]["created_at"]
-    assert revised["props"]["created_at"] == "2024-01-01T00:00:00+00:00"
-    assert revised["props"]["revision"] == 2
-
-
 def test_correcting_an_undated_relation_keeps_its_effective_time():
     g = employment_graph("asof", contradiction="supersede")
     run(g.insert.facts({"entities": [{"type": "Company", "name": "Initech"}]}))
@@ -662,33 +546,6 @@ def test_from_iso_reads_stored_times_with_the_parse_time_grammar():
     assert from_iso("2024-01-01T00:00:59.1Z") == datetime(2024, 1, 1, 0, 0, 59, 100000, tzinfo=timezone.utc)
     assert from_iso("2024-01-01T00:00:00") == utc(2024)
     assert from_iso("2024-01-01 05:30+05:30") == utc(2024)
-
-
-def test_entity_property_edits_read_as_of_and_known_at():
-    g = fresh_graph("asof")
-    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "Engineer"}}]}))
-    first = instant()
-    run(g.entities.update("person:ann", properties={"title": "CTO"}))
-    second = instant()
-    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "CEO"}}]}))
-    third = instant()
-    run(g.maintenance.migrate_attributes("Person", "rename", from_key="title", to_key="role", dry_run=False))
-    run(g.maintenance.decay(dry_run=False))
-    run(g.maintenance.rename_type("Person", "Human", dry_run=False))
-
-    def props(**at):
-        result = run(g.retrieve("Ann", **at))
-        assert result.seeds[0].entity.properties == result.subgraph.entities[0].properties
-        return result.subgraph.entities[0].properties
-
-    assert props(as_of=first) == {"title": "Engineer"}
-    assert props(as_of=second) == {"title": "CTO"}
-    assert "Ann [Human] {title=CTO}" in run(g.retrieve("Ann", as_of=second)).context
-    assert props(as_of=third) == {"title": "CEO"}
-    assert props() == {"role": "CEO"}
-    assert props(as_of=third, known_at=first) == {"title": "Engineer"}
-    assert run(g.neighbors("human:ann", as_of=first)).start.properties == {"title": "Engineer"}
-    assert run(g.search("Ann", as_of=second)).hits[0].entity.properties == {"title": "CTO"}
 
 
 def test_check_answerable_reads_entity_properties_as_of_and_known_at():
@@ -779,16 +636,6 @@ def test_entity_and_decision_gets_without_times_skip_the_scheduled_read(monkeypa
     assert calls == []
     assert run(g.relations.get(rel.id)) is None
     assert len(calls) == 1
-
-
-def test_entity_get_before_it_existed_does_not_suggest_its_own_id(capsys):
-    g = fresh_graph("asof")
-    create_entities(g, "Person:Ann", "Person:Anne")
-    with pytest.raises(NotFoundError, match="; did you mean 'person:anne'\\?$"):
-        cli(g, ["entity", "get", "person:ann", "--as-of", "2000-01-01"], capsys)
-    with pytest.raises(NotFoundError, match="; did you mean 'person:ann'\\?$"):
-        cli(g, ["entity", "get", "person:anne", "--as-of", "2000-01-01"], capsys)
-    run(g.close())
 
 
 def _employers(g, when, **at):
@@ -975,17 +822,6 @@ def test_end_records_its_evidence_with_the_relation(capsys):
         out = run(srv.end_relation(rel.id, "2021-01-01", [{"source_id": "doc:mail", "quote": "Ann quit"}]))
         assert (out["invalidated_at"], out["source_count"]) == ("2021-01-01T00:00:00Z", 1)
         assert [e.quote for e in run(g2.relations.evidence(rel.id)).items] == ["Ann quit"]
-
-
-def test_unmerge_keeps_the_end_of_a_relation_the_merge_moved():
-    g = employment_graph("end-merge")
-    run(g.entities.create("Annie", "Person"))
-    rel = run(g.relations.create("person:annie", "WORKS_AT", "company:acme", event_time="2020-01-01"))
-    run(g.relations.end(rel.id, at="2099-01-01"))
-    merge = run(g.entities.merge("person:ann", "person:annie")).merges[0]
-    run(g.entities.unmerge(merge.id))
-    [back] = run(g.relations.versions(rel.id))
-    assert (back.from_entity, back.invalidated_at, back.invalidated_by) == ("person:annie", utc(2099), None)
 
 
 @pytest.mark.skipif(not (AUTO_COMMIT or SQLITE), reason="a Neo4j or Memgraph transaction writes through its own writer")

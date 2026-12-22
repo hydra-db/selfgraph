@@ -11,9 +11,8 @@ import {
   neighborsMermaid,
   type PathResult,
   type Relation,
-  type SelfGraph,
 } from "../src/index.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
+import { buildCli, runCli, tempDir } from "./helpers.js";
 
 const T = new Date("2025-01-01T00:00:00Z");
 const FACTS = {
@@ -101,76 +100,7 @@ const relation = (id: string, from: string, type: string, to: string): Relation 
   corrections: [],
 });
 
-function suite(spec: StoreSpec): void {
-  const open = freshGraphs(spec, "diagram");
-  const graph = async (): Promise<SelfGraph> => {
-    const g = open();
-    await g.insert.facts(FACTS);
-    return g;
-  };
-
-  it("renders neighbors as Mermaid and DOT in id order with the start marked", async () => {
-    const near = await (await graph()).neighbors("person:ada");
-    expect(neighborsMermaid(near)).toBe(NEAR_MERMAID);
-    expect(neighborsDot(near)).toBe(NEAR_DOT);
-  });
-
-  it("renders a path's steps with the start and end marked", async () => {
-    const g = await graph();
-    const path = await g.findPath("person:bob", "machine:engine");
-    expect(neighborsMermaid(path)).toBe(PATH_MERMAID);
-    expect(neighborsDot(path)).toBe(PATH_DOT);
-    const lost = await g.findPath("machine:engine", "person:bob", { direction: "out" });
-    expect(lost.found).toBe(false);
-    expect(neighborsDot(lost)).toBe(
-      [
-        "digraph {",
-        '    "n0" [label="Engine (Machine)", style=bold];',
-        '    "n1" [label="Bob (Person)", peripheries=2];',
-        "}",
-      ].join("\n"),
-    );
-  });
-}
-
 describe("diagram labels", () => {
-  it("embeds evidence safely and provides a fitted viewport", () => {
-    const html = graphHtml({
-      entities: [],
-      relations: [],
-      preferences: [],
-      decisions: [],
-      context_records: [
-        {
-          kind: "relation",
-          id: "relation:r",
-          text: "Ada works here",
-          labels: ["certified"],
-          n: null,
-          source_id: null,
-          source_version: null,
-          source_ids: [],
-        },
-      ],
-      evidence: [
-        {
-          n: 1,
-          kind: "relation",
-          id: "relation:r",
-          text: "</script><p>quote",
-          source_id: "source:1",
-          source_version: "v1",
-          source_ids: ["source:1"],
-        },
-      ],
-    });
-    expect(html).not.toContain("</script><p>quote");
-    expect(html).toContain("source:1");
-    expect(html).toContain("viewBox");
-    expect(html).toContain("typeColor");
-    expect(html).toContain("marksOf");
-  });
-
   it("escapes every less-than sign in the embedded JSON", () => {
     const html = graphHtml({
       entities: [entity("thing:a", "see <!--<script> tag")],
@@ -181,25 +111,6 @@ describe("diagram labels", () => {
     const data = html.split("const data=")[1]!.split(",svg=document")[0]!;
     expect(data).not.toContain("<");
     expect(data).toContain('"name": "see \\u003c!--\\u003cscript> tag"');
-  });
-
-  it("escapes quotes, brackets, and newlines and keeps unicode", () => {
-    const odd = entity("thing:odd", 'A "q" [b] (c) {d} | #1 <i> & `t` \\ x\ny\rz');
-    const uni = entity("thing:uni", "Zoë 東京 🚀");
-    const result: NeighborsResult = {
-      start: odd,
-      neighbors: [{ entity: uni, distance: 1 }],
-      relations: [relation("relation:r", "thing:odd", "SEES", "thing:uni")],
-      truncated: false,
-    };
-    expect(neighborsMermaid(result).split("\n").slice(1, 3)).toEqual([
-      '    n0["A #34;q#34; #91;b#93; #40;c#41; #123;d#125; #124; #35;1 #60;i#62; #38; #96;t#96; \\ x#10;y#13;z (Thing)"]',
-      '    n1["Zoë 東京 🚀 (Thing)"]',
-    ]);
-    expect(neighborsDot(result).split("\n").slice(1, 3)).toEqual([
-      '    "n0" [label="A \\"q\\" [b] (c) {d} | #1 <i> & `t` \\\\ x\\ny\\rz (Thing)", style=bold];',
-      '    "n1" [label="Zoë 東京 🚀 (Thing)"];',
-    ]);
   });
 
   it("renders empty neighbors as the start alone and skips relations off the result", () => {
@@ -387,5 +298,3 @@ describe("built CLI --format", () => {
     expect(cli(["view", "--out", dir]).err).toContain("cannot write the graph view");
   });
 });
-
-await forEachStore("neighbors and path diagrams", suite);

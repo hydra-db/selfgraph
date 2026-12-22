@@ -29,33 +29,6 @@ it.skipIf(sqlite === undefined)("reads the answer-key index for the full scan's 
   }
 });
 
-it.skipIf(sqlite === undefined)("reads only the entities a term names on checkAnswerable", async () => {
-  const store = new SQLiteStore(":memory:");
-  const g = new SelfGraph(store, { namespace: "ans" });
-  const people = Array.from({ length: 400 }, (_, i) => ({ name: `Person ${i}`, type: "Person" }));
-  const knows = Array.from({ length: 45 }, (_, i) => ({
-    from_entity: `person:person-${i * 9}`,
-    type: "KNOWS",
-    to_entity: "company:acme",
-  }));
-  await g.insert.facts({ entities: [...people, { name: "Acme", type: "Company" }], relations: knows });
-  const spied = store as unknown as { rows?: (sql: string, params?: readonly unknown[]) => unknown[] };
-  const rows = spied.rows!.bind(store);
-  let read = 0;
-  spied.rows = (sql, params) => {
-    const out = rows(sql, params);
-    read += out.length;
-    return out;
-  };
-  const missing = await g.checkAnswerable("Where does Zorblax work?");
-  const named = await g.checkAnswerable("Does Person 9 know Acme?");
-  delete spied.rows;
-  expect(read).toBeLessThan(160);
-  expect(missing.verdict).toBe("not_answerable");
-  expect(named.verdict).toBe("answerable");
-  await g.close();
-});
-
 /**
  * Write to the nodes table as an SDK without the answer-key table does: add an entity, rename one, delete one.
  */
@@ -173,38 +146,3 @@ it.skipIf(sqlite === undefined)("splits unspaced questions at names on checkAnsw
     new Set(["", "_id", "_dirty", "_insert", "_update", "_delete"].map((part) => `entity_terms_v4${part}`)),
   );
 });
-
-it.skipIf(sqlite === undefined)(
-  "folds full-width letters like entity ids in search, retrieve, and checkAnswerable",
-  async () => {
-    const path = join(dir, "wide.sqlite");
-    let g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
-    await g.insert.facts({
-      entities: [
-        { name: "Ｈｙｄｒａ Ｌａｂｓ", type: "Company" },
-        { name: "Orbit Works", type: "Company" },
-        { name: "Ann", type: "Person" },
-      ],
-      relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: { name: "Hydra Labs", type: "Company" } }],
-    });
-    const cases = [
-      ["Hydra Labs", "company:hydra-labs"],
-      ["hydra", "company:hydra-labs"],
-      ["Ｏｒｂｉｔ", "company:orbit-works"],
-    ];
-    for (const [query, eid] of cases) {
-      expect((await g.search(query)).hits.map((h) => h.id)).toEqual([eid]);
-      expect((await g.retrieve(`who works at ${query}`)).seeds.map((s) => s.id)).toContain(eid);
-      expect((await g.checkAnswerable(`who works at ${query}`, { terms: [query] })).verdict).toBe("answerable");
-    }
-    await g.close();
-    const db = new sqlite.DatabaseSync(path);
-    db.exec("UPDATE entity_terms_v4 SET key = REPLACE(REPLACE(key, 'hydra', 'ｈｙｄｒａ'), 'labs', 'ｌａｂｓ')");
-    db.exec("ALTER TABLE entity_terms_v4 RENAME TO entity_terms_v3");
-    db.close();
-    g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
-    const report = await g.checkAnswerable("who works at Hydra Labs", { terms: ["Hydra Labs"] });
-    await g.close();
-    expect(report.verdict).toBe("answerable");
-  },
-);

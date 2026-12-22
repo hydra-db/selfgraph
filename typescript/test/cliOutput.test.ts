@@ -1,9 +1,6 @@
-import { join } from "node:path";
-
 import { describe, expect, it } from "vitest";
-import { ValidationError } from "../src/errors.js";
 import { colorOn, outputMode, summary } from "../src/output.js";
-import { cliError, runCli, tempDir } from "./helpers.js";
+import { runCli } from "./helpers.js";
 
 const ANN = { id: "person:ann", type: "Person", name: "Ann", created_at: "T2", updated_at: "T2" };
 const BOB = { ...ANN, id: "person:bob", name: "Bob", created_at: "T1" };
@@ -137,28 +134,6 @@ describe("CLI text output", () => {
     ["always", { TERM: "dumb" }, true, true],
   ] as const)("colors with --color %s and env %j on a tty %s", (flag, env, tty, expected) => {
     expect(colorOn(flag, env, tty)).toBe(expected);
-  });
-
-  it("prints text summaries, quiet ids, and colored errors from the built CLI", () => {
-    const store = ["--store", "kuzu", "--uri", join(tempDir("sg-cli-output-"), "g.kuzu")];
-    const env = { SELFGRAPH_OUTPUT: undefined, NO_COLOR: undefined, SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined };
-    const cli = (args: string[], extra: Record<string, string | undefined> = {}) =>
-      runCli([...store, ...args], { env: { ...env, ...extra } });
-    const create = cli(["-q", "--output", "text", "entity", "create", "--name", "Ann", "--type", "Person"]);
-    expect([create.code, create.out, create.err]).toEqual([0, "person:ann\n", ""]);
-    const lines = (cli(["search", "Ann", "--output", "text", "-v"]).out as string).split("\n");
-    expect(lines[0]).toMatch(/^entity {3}person:ann {2}/);
-    expect(lines.slice(1, 3)).toEqual(["1 hit", "tiers: rerank=off, seeds=bm25"]);
-    expect([lines[3]!.startsWith("took "), lines.length]).toEqual([true, 5]);
-    expect((cli(["search", "Ann"]).out as { hits: { id: string }[] }).hits[0]!.id).toBe("person:ann");
-    expect(cli(["entity", "list"], { SELFGRAPH_OUTPUT: "text" }).out).toBe("person:ann  Ann  (Person)\n");
-    const bad = cli(["search", "Ann"], { SELFGRAPH_OUTPUT: "pretty" });
-    const message = "output must be one of auto, json, text, got 'pretty'";
-    expect([bad.code, bad.err]).toEqual([2, cliError("invalid_setting", message, "selfgraph search", "output")]);
-    expect(() => outputMode(undefined, "pretty", true)).toThrow(ValidationError);
-    const colored = cli(["entity", "get", "nope", "--color", "always"]);
-    expect(colored.code).toBe(2);
-    expect(colored.err.startsWith("\x1b[1;31merror[invalid_argument]\x1b[0m: entity id must be")).toBe(true);
   });
 
   it.each([

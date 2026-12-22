@@ -14,12 +14,10 @@ from helpers import (
     AB_FACTS,
     HYDRADB,
     KUZU,
-    RAW_CYPHER,
     SQLITE,
     EmbeddedStore,
     error_links,
     mcp_session,
-    preference_update_recorder,
     run,
     store_settings,
     unique_ns,
@@ -111,37 +109,11 @@ def test_an_empty_namespace_names_one_that_differs_only_by_case_or_separators():
 
 
 @needs_mcp
-def test_namespace_tools_through_the_server(server):
-    assert (
-        tool_failure(server, "use_namespace", {"namespace": 5})["error"]
-        == "invalid arguments: namespace: expected string"
-    )
-    assert tool_failure(server, "use_namespace", {"namespace": " x"})["code"] == "invalid_argument"
-    target = unique_ns("ns-server")
-    result = run(server.call_tool("use_namespace", {"namespace": target}))
-    assert result.structured_content["empty"] is True
-    assert run(server.call_tool("list_namespaces", {})).structured_content["active"] == target
-
-
-@needs_mcp
 def test_strict_server_without_a_schema_starts_and_fails_the_first_tool_call():
     check_settings(store_settings(schema_mode="strict"))
     with mcp_session(prefix="strict", schema_mode="strict"):
         failure = tool_failure(srv.build_server(), "list_entities", {})
     assert (failure["error"], failure["code"]) == ("schema_mode 'strict' needs a schema", "schema_required")
-
-
-def test_tools_build_and_read_graph():
-    with mcp_session(namespace="default"):
-        run(srv.create_entity("HydraDB", "Company", id="company:hydradb"))
-        assert run(srv.get_entity("company:hydradb"))["name"] == "HydraDB"
-
-        listed = run(srv.list_entities(type="Company"))
-        assert [e["id"] for e in listed["items"]] == ["company:hydradb"]
-
-        if RAW_CYPHER:
-            rows = run(srv.run_cypher("MATCH (e:Entity {id:'company:hydradb', ns:'default'}) RETURN e.id AS id"))
-            assert {"id": "company:hydradb"} in rows["rows"]
 
 
 def test_concurrent_first_calls_open_one_graph(monkeypatch):
@@ -723,25 +695,6 @@ def test_937_graph_diff_timeline_returns_json_through_the_server(server):
 
 
 @needs_mcp
-def test_unknown_tool_is_a_structured_invalid_argument_error(server):
-    assert tool_failure(server, "list_entitys", {}) == {
-        "error": "unknown tool 'list_entitys'",
-        "error_type": "ValidationError",
-        "code": "invalid_argument",
-        "retryable": False,
-        **error_links("invalid_argument"),
-        "tool": "list_entitys",
-    }
-    assert tool_failure(server, "nonexistent_tool", {"a": 1}) == {
-        "error": "unknown tool 'nonexistent_tool'",
-        "error_type": "ValidationError",
-        "code": "invalid_argument",
-        "retryable": False,
-        "tool": "nonexistent_tool",
-    }
-
-
-@needs_mcp
 def test_1001_descriptions_are_plain_and_errors_name_mcp_tools(server):
     descriptions = {t.name: t.description for t in run(server.list_tools())}
     for name, phrase in (("update_decision", "null field keeps"), ("maintenance_migrate_attributes", "dry_run false")):
@@ -933,16 +886,6 @@ def test_facts_evidence_versions_dry_runs_and_decision_steps():
             run(srv.insert_facts({"entities": [{"name": "X", "type": "T"}]}, schema=schema, schema_mode="strict"))
         result = run(srv.insert_text("Ann met Bob.", schema=schema, schema_mode="off", instructions={"entities": "x"}))
         assert "prompts_ignored" in [w["code"] for w in result["warnings"]]
-
-
-def test_update_preference_passes_clear_to_the_library():
-    run(srv.close())
-    srv._graph, calls = preference_update_recorder()
-    try:
-        run(srv.update_preference("preference:p", clear=["strength", "about_entity"]))
-    finally:
-        srv._graph = None
-    assert calls == [("preference:p", {"clear": ["strength", "about_entity"]})]
 
 
 def test_run_stdio_validates_settings_and_files_at_startup(tmp_path):

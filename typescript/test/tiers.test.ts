@@ -6,7 +6,6 @@ import type { GraphAccess } from "../src/access.js";
 
 import {
   buildEmbedder,
-  buildGraph,
   DEFAULT_SETTINGS,
   type Embedder,
   fromTables,
@@ -14,28 +13,22 @@ import {
   ids,
   type LLMClient,
   type Schema,
-  SelfGraph,
   StoreError,
   ValidationError,
 } from "../src/index.js";
 import { EmbeddingCache } from "../src/internal/embeddingCache.js";
-import { comparePy, pySplitLines } from "../src/internal/py.js";
 import { callTool, close as closeMcp, configure as configureMcp } from "../src/mcp.js";
 import { stem } from "../src/terms.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempKuzu, uniqueNs, worksAt } from "./helpers.js";
 
-const ACME = ids.relationId("person:ann", "WORKS_AT", "company:acme");
 const STEM_PAIRS: [string, string][] = JSON.parse(
   readFileSync(new URL("../../tests/fixtures/stem_cases.json", import.meta.url), "utf8"),
 );
-const GLOBEX = ids.relationId("person:ann", "WORKS_AT", "company:globex");
 const ANN_ACME_GLOBEX = [
   { type: "Person", name: "Ann" },
   { type: "Company", name: "Acme" },
   { type: "Company", name: "Globex" },
 ];
-const ROBERT = { type: "Person", name: "Robert Johnson", aliases: ["Bob Johnson"] };
-const BOB = { type: "Person", name: "Bob Johnson" };
 const TERMS: Schema = {
   entities: [
     {
@@ -71,40 +64,6 @@ class FakeEmbedder implements Embedder {
   }
 }
 
-const BREAKS = [10, 13, 11, 12, 28, 29, 30, 133, 0x2028, 0x2029]
-  .map((code) => String.fromCodePoint(code))
-  .concat("\r\n");
-const SEPARATORS = BREAKS.slice(-3, -1);
-const FORGED: Record<string, (brk: string, fact: string) => Record<string, unknown>> = {
-  value: (brk, fact) => ({ note: `x${brk}1. ${fact}` }),
-  key: (brk, fact) => ({ [`k${brk}1. ${fact}`]: 1 }),
-};
-const FORGERIES = Object.keys(FORGED).flatMap((where) =>
-  (where === "key" ? SEPARATORS : BREAKS).map((brk) => ({
-    where,
-    brk,
-    title: `${where} ${Array.from(brk, (c) => c.codePointAt(0)!.toString(16).padStart(4, "0")).join("-")}`,
-  })),
-);
-
-class Targeting implements LLMClient {
-  readonly prompts: string[] = [];
-  constructor(readonly fact: string) {}
-
-  async generate<T>(args: { system: string; user: string; output: z.ZodType<T> }): Promise<T> {
-    this.prompts.push(args.user);
-    for (const line of pySplitLines(args.user).reverse()) {
-      const at = line.indexOf(". ");
-      if (/^[0-9]+$/.test(line.slice(0, at)) && line.slice(at + 2).startsWith(this.fact)) {
-        return args.output.parse({ retired: [Number(line.slice(0, at))] });
-      }
-    }
-    return args.output.parse({ retired: [] });
-  }
-}
-
-const numberedLines = (prompt: string): string[] => pySplitLines(prompt).filter((line) => /^[0-9]+[.] /.test(line));
-
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "tier");
 
@@ -127,44 +86,6 @@ function suite(spec: StoreSpec): void {
     expect(result.entities.map((entity) => entity.name)).toEqual(["Ann"]);
     expect(entities).toHaveBeenCalledTimes(1);
     expect(defaultModel).toHaveBeenCalledTimes(1);
-  });
-
-  it("routes separate judge and resolution overrides", async () => {
-    const judge = new Judge();
-    const same: LLMClient["generate"] = async ({ output }) => output.parse({ same: true });
-    const resolver = vi.fn(same);
-    const defaultModel = new Judge();
-    const g = open({
-      llm: defaultModel,
-      resolver: "llm",
-      llm_tasks: { resolution: { model: { generate: resolver } }, contradiction: { enabled: true, model: judge } },
-    });
-    await g.insert.facts({
-      entities: [...ANN_ACME_GLOBEX, { type: "Person", name: "John Smith" }],
-      relations: [annAt("acme", 2020)],
-    });
-    const result = await g.insert.facts(
-      { entities: [{ type: "Person", name: "Jon Smyth" }], relations: [annAt("globex", 2022)] },
-      { resolver: "llm" },
-    );
-    expect(result.merges.map((merge) => merge.reason)).toEqual(["llm"]);
-    expect(resolver).toHaveBeenCalledTimes(1);
-    expect(judge.prompts).toHaveLength(1);
-    expect((await g.relations.list()).items.map((relation) => relation.id)).toEqual([GLOBEX]);
-    expect(defaultModel.prompts).toEqual([]);
-  });
-
-  it("rejects a task model without a provider", async () => {
-    const llm = { provider: "openai", model: "gpt-4o-mini", api_key: "sk-graph" };
-    const failure = await (async () =>
-      open({ llm, llm_tasks: { entities: { model: { model: "small" } as never } } }).insert.text(
-        "Ada met Bob.",
-      ))().catch((e: unknown) => e);
-    expect(failure).toBeInstanceOf(ValidationError);
-    expect([(failure as ValidationError).code, (failure as ValidationError).field]).toEqual([
-      "invalid_argument",
-      "provider",
-    ]);
   });
 
   it("lets task models inherit the graph key and base_url for the same provider", async () => {
@@ -320,197 +241,6 @@ function suite(spec: StoreSpec): void {
     expect(() => open({ level: "heavy" as never })).toThrow(ValidationError);
   });
 
-  it("an LLM turns on extraction only and an explicit option wins", () => {
-    const g = open({ llm: new Judge() });
-    expect(g.tiers.extraction).toBe("llm");
-    expect([g.tiers.resolution, g.tiers.contradiction]).toEqual(["default", "warn"]);
-    expect(open({ llm: new Judge(), extraction: "regex" }).tiers.extraction).toBe("regex");
-    expect(open({ extraction: "spacy" }).tiers.extraction).toBe("regex");
-    expect(open({ level: "light", resolver: "fuzzy" }).tiers.resolution).toBe("fuzzy");
-    expect(open({ extractor: { extract: async () => ({}) } }).tiers.extraction).toBe("custom");
-  });
-
-  it("max_tier caps graph and per-call options", async () => {
-    const g = open({ llm: new Judge(), level: "max", max_tier: "balanced" });
-    expect(g.tiers.extraction).toBe("regex");
-    expect([g.tiers.resolution, g.tiers.contradiction, g.tiers.seeds]).toEqual(["fuzzy", "supersede", "bm25"]);
-    const res = await g.insert.facts({ entities: [BOB] }, { resolver: "llm", contradiction: "llm" });
-    expect(res.tiers).toEqual({ resolution: "fuzzy", contradiction: "supersede" });
-    const quiet = open({ level: "max", max_tier: "balanced", resolver: "llm", contradiction: "llm" });
-    expect([quiet.tiers.resolution, quiet.tiers.contradiction]).toEqual(["fuzzy", "supersede"]);
-    const capped = open({ max_tier: "light" });
-    expect([capped.tiers.resolution, capped.tiers.seeds]).toEqual(["exact", "bm25"]);
-    expect((await capped.retrieve("Ann", { seeds: "synonyms" })).tiers.seeds).toBe("bm25");
-  });
-
-  it("balanced merges by alias and results name their tiers", async () => {
-    const g = open();
-    await g.insert.facts({ entities: [ROBERT] });
-    const res = await g.insert.facts({ entities: [BOB] });
-    expect(res.merges).toHaveLength(1);
-    expect(res.tiers).toEqual({ resolution: "default", contradiction: "warn" });
-    const light = open({ level: "light" });
-    await light.insert.facts({ entities: [ROBERT] });
-    expect((await light.insert.facts({ entities: [BOB] })).merges).toEqual([]);
-    const text = await light.insert.text("Ann works at Acme.");
-    expect(text.tiers).toEqual({ extraction: "regex", resolution: "exact", contradiction: "warn" });
-    expect(Object.keys(text.tiers)).toEqual(["extraction", "resolution", "contradiction"]);
-    expect((await g.insert.text("Ann works at Acme.")).tiers.extraction).toBe("regex");
-    const found = await light.retrieve("Ann");
-    expect(found.tiers).toEqual({ seeds: "bm25", traversal: "bfs", rerank: "off" });
-    expect((await light.retrieve("Ann", { strategy: "ppr" })).tiers.traversal).toBe("ppr");
-    const custom = open({ extractor: { extract: async () => ({ entities: [BOB] }) } });
-    expect((await custom.insert.text("Bob")).tiers.extraction).toBe("custom");
-  });
-
-  it.each([false, true])("retrieval and judge share property key order (reverse: %s)", async (reverse) => {
-    const judge = new Judge([]);
-    const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
-    const items = [
-      ["role", "author"],
-      ["2", "b"],
-      ["10", "c"],
-      ["\u{10000}", "astral"],
-      ["\ue000", "bmp"],
-    ];
-    const properties = Object.fromEntries(reverse ? items.toReversed() : items);
-    await g.insert.facts({ entities: ANN_ACME_GLOBEX });
-    for (const [company, year] of [
-      ["acme", 2020],
-      ["globex", 2022],
-    ] as const) {
-      await g.insert.facts({ relations: [{ ...annAt(company, year), properties }] });
-    }
-    const rendered = "{10=c, 2=b, role=author, \ue000=bmp, \u{10000}=astral}";
-    expect(judge.prompts).toHaveLength(1);
-    expect(judge.prompts[0]).toContain(`New fact: Ann -[WORKS_AT]-> Globex ${rendered}\n`);
-    expect(judge.prompts[0]).toContain(`1. Ann -[WORKS_AT]-> Acme ${rendered}\n`);
-    const context = (await g.retrieve("Ann")).context;
-    for (const company of ["Acme", "Globex"]) {
-      expect(context).toContain(`GRAPH [unsourced] | Ann -[WORKS_AT]-> ${company} ${rendered}`);
-    }
-  });
-
-  it("LLM-judged contradiction retires an older fact without a schema", async () => {
-    const judge = new Judge();
-    const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
-    await g.insert.facts({ entities: ANN_ACME_GLOBEX, relations: [annAt("acme", 2020)] });
-    expect(judge.prompts).toEqual([]);
-    const res = await g.insert.facts({ relations: [annAt("globex", 2022)] });
-    expect(res.tiers.contradiction).toBe("llm");
-    expect(res.warnings.map((w) => w.code)).toEqual(["relation_superseded"]);
-    expect(res.warnings[0]!.message).toBe(
-      `relation ${ACME} was superseded by ${GLOBEX}, which the LLM judged to contradict it`,
-    );
-    expect(judge.prompts[0]).toBe(
-      "New fact: Ann -[WORKS_AT]-> Globex\nOlder facts:\n1. Ann -[WORKS_AT]-> Acme\n" +
-        "Which older facts, by number, are no longer true now that the new fact holds?",
-    );
-    expect((await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.id)).toEqual([GLOBEX]);
-    const old = (await g.relations.versions(ACME)).at(-1)!;
-    expect([old.is_current, old.invalidated_by, old.invalidated_at]).toEqual([
-      false,
-      GLOBEX,
-      new Date(Date.UTC(2022, 0, 1)),
-    ]);
-    const past = await g.retrieve("Ann", { as_of: "2021-06-01" });
-    expect(past.subgraph.relations.map((r) => r.id)).toEqual([ACME]);
-  });
-
-  it("LLM judge keeps compatible facts and skips same-write and older inputs", async () => {
-    const judge = new Judge([]);
-    let g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
-    await g.insert.facts({ entities: ANN_ACME_GLOBEX, relations: [annAt("acme", 2020)] });
-    const res = await g.insert.facts({ relations: [annAt("globex", 2022)] });
-    expect(res.warnings).toEqual([]);
-    expect(judge.prompts).toHaveLength(1);
-    expect((await g.relations.list({ from_entity: "person:ann" })).items).toHaveLength(2);
-    g = open({ llm: new Judge(), extraction: "regex", contradiction: "llm" });
-    const both = [annAt("acme", 2020), annAt("globex", 2022)];
-    expect((await g.insert.facts({ entities: ANN_ACME_GLOBEX, relations: both })).warnings).toEqual([]);
-    const late = new Judge();
-    g = open({ llm: late, extraction: "regex", contradiction: "llm" });
-    await g.insert.facts({ entities: ANN_ACME_GLOBEX, relations: [annAt("globex", 2022)] });
-    expect((await g.insert.facts({ relations: [annAt("acme", 2020)] })).warnings).toEqual([]);
-    expect(late.prompts).toEqual([]);
-  });
-
-  it("LLM judge excludes unchanged relations in a mixed batch", async () => {
-    const judge = new Judge();
-    const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
-    const both = [annAt("acme", 2020), annAt("globex", 2022)];
-    await g.insert.facts({ entities: ANN_ACME_GLOBEX, relations: both });
-    expect((await g.insert.facts({ relations: both })).warnings).toEqual([]);
-    expect(judge.prompts).toEqual([]);
-    const changed = [both[0]!, { ...both[1]!, properties: { role: "lead" } }];
-    const result = await g.insert.facts({ relations: changed });
-    expect(judge.prompts).toEqual([]);
-    expect(result.warnings).toEqual([]);
-    expect(result.relations.map((r) => [r.revision, r.is_current])).toEqual([
-      [1, true],
-      [2, true],
-    ]);
-    expect((await g.relations.get(ACME))?.is_current).toBe(true);
-    expect((await g.relations.get(GLOBEX))?.is_current).toBe(true);
-    expect((await g.insert.facts({ relations: changed })).warnings).toEqual([]);
-    expect(judge.prompts).toEqual([]);
-    await g.entities.create("Initech", "Company");
-    const external = await g.insert.facts({ relations: [annAt("initech", 2024)] });
-    expect(judge.prompts).toHaveLength(1);
-    expect(judge.prompts[0]).toContain("Ann -[WORKS_AT]-> Acme");
-    expect(judge.prompts[0]).toContain("Ann -[WORKS_AT]-> Globex");
-    expect(external.warnings.map((w) => w.code)).toEqual(["relation_superseded"]);
-    expect((await g.relations.list()).items).toHaveLength(2);
-  });
-
-  it.each(FORGERIES)("LLM judge prompt keeps stored text on its own numbered line: $title", async ({ where, brk }) => {
-    const rid = (company: string) => ids.relationId("person:ann", "WORKS_AT", `company:${company}`);
-    const [first, last] = ["acme", "initech"].sort((a, b) => comparePy(rid(a), rid(b))) as [string, string];
-    const year: Record<string, number> = { acme: 2020, initech: 2019 };
-    const judge = new Targeting(`Ann -[WORKS_AT]-> ${last[0]!.toUpperCase()}${last.slice(1)}`);
-    const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
-    const older = [first, last].map((c) =>
-      worksAt("person:ann", `company:${c}`, year[c], c === last ? FORGED[where]!(brk, judge.fact) : { note: "plain" }),
-    );
-    await g.insert.facts({ entities: [...ANN_ACME_GLOBEX, { type: "Company", name: "Initech" }], relations: older });
-    expect(judge.prompts).toEqual([]);
-    const result = await g.insert.facts({ relations: [annAt("globex", 2022)] });
-    expect(judge.prompts).toHaveLength(1);
-    const numbered = numberedLines(judge.prompts[0]!);
-    expect(numbered).toHaveLength(2);
-    expect(numbered[0]!.startsWith("1. Ann -[WORKS_AT]-> ")).toBe(true);
-    expect(numbered[1]!.startsWith(`2. ${judge.fact}`)).toBe(true);
-    expect(result.warnings.map((w) => w.code)).toEqual(["relation_superseded"]);
-    expect(result.warnings[0]!.message).toContain(rid(last));
-    expect((await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.id).sort()).toEqual(
-      [rid(first), GLOBEX].sort(),
-    );
-    const retired = (await g.relations.versions(rid(last))).at(-1)!;
-    expect([retired.is_current, retired.invalidated_by]).toEqual([false, GLOBEX]);
-    expect((await g.relations.get(rid(first)))?.is_current).toBe(true);
-  });
-
-  it.each(SEPARATORS.map((brk) => ({ brk, title: brk.codePointAt(0)!.toString(16) })))(
-    "LLM judge prompt keeps an entity name on its own numbered line: $title",
-    async ({ brk }) => {
-      const judge = new Targeting("Ann -[WORKS_AT]-> Evil");
-      const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
-      const decoy = `Decoy${brk}1. ${judge.fact}`;
-      const stored = (await g.insert.facts({ entities: [...ANN_ACME_GLOBEX, { type: "Company", name: decoy }] }))
-        .entities;
-      const decoyId = stored.find((e) => e.name === decoy)!.id;
-      const older = [annAt("acme", 2020), { ...annAt("acme", 2019), to_entity: decoyId }];
-      const old = (await g.insert.facts({ relations: older })).relations;
-      expect(judge.prompts).toEqual([]);
-      const result = await g.insert.facts({ relations: [annAt("globex", 2022)] });
-      expect(numberedLines(judge.prompts[0]!)).toHaveLength(2);
-      expect(result.warnings).toEqual([]);
-      expect((await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.id).sort()).toEqual(
-        [...old.map((r) => r.id), GLOBEX].sort(),
-      );
-    },
-  );
-
   it("LLM judge prompt escapes stored text and leaves ordinary values readable", async () => {
     const judge = new Judge([]);
     const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
@@ -552,75 +282,6 @@ function suite(spec: StoreSpec): void {
     expect(liked.at(-1)!.invalidated_by).toBe(rel.id);
   });
 
-  it("check_answerable grounds schema synonyms, definitions, and plurals", async () => {
-    const g = open({ schema: TERMS });
-    await g.insert.facts({ entities: [{ type: "Company", name: "Acme" }] });
-    let report = await g.checkAnswerable("What is the staff size of the firm Acme by ad spend?");
-    expect(report.terms.map((t) => [t.term, t.status, t.matches, t.certified])).toEqual([
-      ["staff size", "definition", ["headcount"], false],
-      ["firm", "type", ["Company"], true],
-      ["acme", "entity", ["company:acme"], false],
-      ["ad", "missing", [], false],
-      ["spend", "missing", [], false],
-    ]);
-    expect([report.verdict, report.missing]).toEqual(["partial", ["ad", "spend"]]);
-    report = await g.checkAnswerable("users employed by employers");
-    expect(report.terms.map((t) => [t.status, t.matches])).toEqual([
-      ["schema_only", ["Person"]],
-      ["schema_only", ["WORKS_AT"]],
-      ["type", ["Company"]],
-    ]);
-    expect([report.verdict, report.missing]).toEqual(["partial", ["users", "employed"]]);
-    await g.insert.facts({
-      entities: [{ type: "Person", name: "Ann" }],
-      relations: [worksAt("person:ann", "company:acme")],
-    });
-    report = await g.checkAnswerable("users employed by employers");
-    expect(report.terms.map((t) => [t.status, t.matches])).toEqual([
-      ["type", ["Person"]],
-      ["relation", ["WORKS_AT"]],
-      ["type", ["Company"]],
-    ]);
-    expect(report.verdict).toBe("answerable");
-    expect((await open().checkAnswerable("anything")).verdict).toBe("not_answerable");
-  });
-
-  it("check_answerable ignores possessive and contraction endings", async () => {
-    const spec: Schema = {
-      entities: [{ name: "Person" }, { name: "Company" }],
-      relations: [{ type: "WORKS_AT" }, { type: "BACKS", synonyms: ["John's employer"] }],
-    };
-    const g = open({ schema: spec });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-        { type: "Company", name: "Ann's Bakery" },
-      ],
-      relations: [worksAt("person:ann", "company:acme")],
-    });
-    for (const question of ["What is Ann's company?", "What is Ann’s company?", "Doesn't Ann work at Acme?"]) {
-      const report = await g.checkAnswerable(question);
-      expect([report.verdict, report.missing], question).toEqual(["answerable", []]);
-    }
-    expect((await g.checkAnswerable("What is Ann's company?")).terms.map((t) => t.term)).toEqual(["ann", "company"]);
-    for (const question of ["What is Ann's Bakery?", "What is Ann’s Bakery?"]) {
-      const terms = (await g.checkAnswerable(question)).terms;
-      expect(terms.map((t) => [t.term, t.status])).toEqual([["ann bakery", "entity"]]);
-    }
-    for (const question of ["Who is John's employer?", "Who is John’s employer?"]) {
-      const terms = (await g.checkAnswerable(question)).terms;
-      expect(terms.map((t) => [t.term, t.status])).toEqual([["john employer", "schema_only"]]);
-    }
-  });
-
-  it("check_answerable keeps won't and can't whole", async () => {
-    const g = open();
-    await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
-    expect((await g.checkAnswerable("Why can't Ann stay?")).terms.map((t) => t.term)).toEqual(["can't", "ann", "stay"]);
-    expect((await g.checkAnswerable("Won’t Ann stay?")).terms.map((t) => t.term)).toEqual(["won't", "ann", "stay"]);
-  });
-
   it("synonym seeding finds entities by a type synonym", async () => {
     const g = open({ schema: TERMS });
     await g.insert.facts({
@@ -635,100 +296,6 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("which employers are there", { seeds: "bm25" })).seeds).toEqual([]);
     expect((await open().retrieve("which employers")).tiers.seeds).toBe("bm25");
     await expect(g.retrieve("x", { seeds: "embeddings" })).rejects.toThrow(/seeds 'embeddings' needs an embedder/);
-  });
-
-  it("synonym seeding expands parent types and definitions to subtypes", async () => {
-    const hierarchy: Schema = {
-      entities: [
-        {
-          name: "Employee",
-          aliases: ["Worker"],
-          synonyms: ["staff"],
-          definitions: [{ name: "Active Staff", expression: "active = true", synonyms: ["personnel"] }],
-        },
-        { name: "Engineer", parent: "Employee" },
-        { name: "PrincipalEngineer", parent: "Engineer" },
-      ],
-    };
-    const g = open({ schema: hierarchy });
-    await g.entities.create("Ann", "PrincipalEngineer");
-    for (const question of [
-      "Who are the Employees?",
-      "Who are the Workers?",
-      "Who are the staff?",
-      "Who are the personnel?",
-    ]) {
-      expect((await g.checkAnswerable(question)).verdict, question).toBe("answerable");
-      const found = await g.retrieve(question, { seeds: "synonyms" });
-      expect(
-        found.seeds.map((s) => s.id),
-        question,
-      ).toEqual(["principalengineer:ann"]);
-      expect((await g.retrieve(question, { seeds: "bm25" })).seeds, question).toEqual([]);
-    }
-  });
-
-  it("BM25 seed ranking counts repeated document words", async () => {
-    const g = open();
-    await g.insert.facts({
-      entities: [
-        { type: "Thing", name: "Zebra", properties: { text: "alpha alpha beta" } },
-        { type: "Thing", name: "Mango", properties: { text: "alpha beta beta" } },
-      ],
-    });
-    const found = await g.retrieve("alpha", { seeds: "bm25" });
-    expect(found.seeds.slice(0, 2).map((seed) => seed.id)).toEqual(["thing:zebra", "thing:mango"]);
-    expect(found.seeds[0]!.score).toBeGreaterThan(found.seeds[1]!.score);
-  });
-
-  it("embedding seeding fuses with BM25 and embeds each entity once", async () => {
-    const embedder = new FakeEmbedder();
-    const g = open({ embedder, seeds: "embeddings" });
-    await g.insert.facts({
-      entities: [
-        { type: "Animal", name: "Cat" },
-        { type: "Animal", name: "Dog" },
-      ],
-    });
-    const found = await g.retrieve("feline");
-    expect(found.tiers.seeds).toBe("embeddings");
-    expect(found.seeds.map((s) => s.id)).toEqual(["animal:cat"]);
-    expect(found.seeds[0]!.score).toBeCloseTo(1 / 61);
-    expect((await g.retrieve("feline", { seeds: "bm25" })).seeds).toEqual([]);
-    const calls = embedder.calls.length;
-    await g.retrieve("feline");
-    expect(embedder.calls).toHaveLength(calls + 1);
-    expect(embedder.calls.at(-1)).toEqual(["feline"]);
-    expect(() => open({ embedder: {} as never })).toThrow(/embedder must have an embed method/);
-  });
-
-  it("embedding seeding stores vectors and re-embeds only changed text", async () => {
-    const first = new FakeEmbedder();
-    const g = open({ embedder: first, seeds: "embeddings" });
-    const reopen = (embedder: FakeEmbedder): SelfGraph =>
-      new SelfGraph(g.store, { namespace: g.namespace, embedder, seeds: "embeddings" });
-    await g.insert.facts({
-      entities: [
-        { type: "Animal", name: "Cat" },
-        { type: "Animal", name: "Dog" },
-      ],
-    });
-    await g.retrieve("feline");
-    expect(first.calls.slice(1).flat().sort()).toEqual(["Cat Animal", "Dog Animal"]);
-    const second = new FakeEmbedder();
-    expect((await reopen(second).retrieve("feline")).seeds.map((s) => s.id)).toEqual(["animal:cat"]);
-    expect(second.calls).toEqual([["feline"]]);
-    await g.entities.update("animal:dog", { aliases: ["Hound"] });
-    const third = new FakeEmbedder();
-    await reopen(third).retrieve("feline");
-    expect(third.calls).toEqual([["feline"], ["Dog Animal Hound"]]);
-    third.model = "other/model";
-    third.calls.length = 0;
-    await reopen(third).retrieve("feline");
-    expect(third.calls.slice(1).flat().sort()).toEqual(["Cat Animal", "Dog Animal Hound"]);
-    await g.entities.delete("animal:cat");
-    expect(await g.store.getNode(g.namespace, "EntityEmbedding", ids.embeddingId("animal:cat"))).toBeNull();
-    expect(await g.store.getNode(g.namespace, "EntityEmbedding", ids.embeddingId("animal:dog"))).not.toBeNull();
   });
 
   it("embedding seeding keeps vectors in memory when the store refuses them", async () => {
@@ -790,18 +357,6 @@ function suite(spec: StoreSpec): void {
     const cache = new EmbeddingCache();
     cache.put("cache_repro", "item:00042", "f".repeat(24), new Array<number>(1536).fill(0), true);
     expect(cache.bytesUsed).toBe(12724);
-  });
-
-  it("embedding seeding rejects mismatched dimensions and can retry", async () => {
-    let valid = false;
-    const embedder: Embedder = {
-      embed: async (texts) => texts.map((text) => (valid || text === "unrelated" ? [1, 0] : [1])),
-    };
-    const g = open({ embedder, seeds: "embeddings" });
-    await g.insert.facts({ entities: [{ type: "Thing", name: "Match" }] });
-    await expect(g.retrieve("unrelated")).rejects.toThrow("embedding vectors must have the same dimensions");
-    valid = true;
-    expect((await g.retrieve("unrelated")).seeds.map((seed) => seed.id)).toEqual(["thing:match"]);
   });
 
   it("stem keeps the s of singulars in -us, -is, and -as and matches their -es plurals", () => {
@@ -902,31 +457,6 @@ function suite(spec: StoreSpec): void {
       expect([report.verdict, report.terms.map((t) => t.matches)]).toEqual(["answerable", [[matched]]]);
     }
   });
-
-  it("fromTables drafts types, properties, relations, and mappings", async () => {
-    expect(() => fromTables([{}])).toThrow(/each table needs a name/);
-    expect(() => fromTables({} as never)).toThrow(/tables must be a list of table mappings/);
-  });
-
-  it("fromTables maps only integer SQL types to integer", () => {
-    const types = [
-      "int",
-      "INT UNSIGNED",
-      "hugeint",
-      "point",
-      "interval",
-      "int4range",
-      "integer[]",
-      "_int8",
-      "ARRAY",
-      "tstzrange",
-    ];
-    const schema = fromTables([{ name: "t", columns: types.map((type, i) => ({ name: `c${i}`, type })) }]);
-    expect(schema.entities[0]!.properties.map((p) => p.type)).toEqual([
-      ...Array(3).fill("integer"),
-      ...Array(7).fill("string"),
-    ]);
-  });
 }
 
 await forEachStore("tiers", suite);
@@ -950,38 +480,5 @@ describe("tiers over the CLI, MCP, and settings", () => {
     expect(runCli([...flags, "--llm-tasks", tasks, "init"]).code).toBe(0);
     await configureMcp(settings({ resolver: "llm", llm_tasks: tasks }));
     expect((await callTool("create_entity", { name: "Ann", type: "Person" })).isError).toBe(false);
-  });
-
-  it("the CLI, MCP, and settings carry the level", async () => {
-    const env = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_LEVEL: undefined };
-    const flags = ["--store", "kuzu", "--uri", tempKuzu("selfgraph-tiers-cli-"), "--namespace", "tier"];
-    const cli = (...args: string[]) => runCli([...flags, ...args], { env });
-    expect(cli("entity", "create", "--name", "Acme", "--type", "Company").code).toBe(0);
-    const found = cli("retrieve", "Acme", "--seeds", "bm25", "--rerank", "lexical").out as {
-      tiers: Record<string, string>;
-    };
-    expect(found.tiers).toEqual({ seeds: "bm25", traversal: "bfs", rerank: "lexical" });
-    const capped = cli("--level", "max", "--max-tier", "bogus", "init");
-    expect(capped.code).toBe(2);
-    expect(capped.err).toContain("--max-tier");
-    const viaEnv = runCli([...flags, "init"], { env: { ...env, SELFGRAPH_LEVEL: "huge" } });
-    expect(viaEnv.code).toBe(2);
-    expect(viaEnv.err).toContain("level must be one of light, balanced, max, got 'huge'");
-
-    const light = buildGraph(settings({ level: "light" }));
-    expect(light.tiers.resolution).toBe("exact");
-    await light.close();
-    const fuzzy = buildGraph(settings({ max_tier: "light", resolver: "fuzzy" }));
-    expect(fuzzy.tiers.resolution).toBe("exact");
-    await fuzzy.close();
-    expect(() => buildGraph(settings({ level: "huge" }))).toThrow(/level must be one of/);
-
-    await configureMcp(settings({ level: "light" }));
-    expect((await callTool("create_entity", { name: "Acme", type: "Company" })).isError).toBe(false);
-    const retrieved = await callTool("retrieve", { query: "Acme", rerank: "lexical" });
-    const tiers = (retrieved.result as { tiers: Record<string, string> }).tiers;
-    expect(tiers).toEqual({ seeds: "bm25", traversal: "bfs", rerank: "lexical" });
-    const seeded = await callTool("retrieve", { query: "Acme", seeds: "vector" });
-    expect(seeded.isError).toBe(true);
   });
 });

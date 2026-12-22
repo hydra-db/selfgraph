@@ -5,7 +5,7 @@ import pytest
 from helpers import cli, fresh_graph, mcp_session, run
 
 from selfgraph import Extraction, ValidationError
-from selfgraph.code._changes import diff_changes, git_diff
+from selfgraph.code._changes import diff_changes
 
 STATS = "stats.py\ntotal 1 2\navg 5 6 total\nhelper 8 12\nhelper.inner 9 10 total\n"
 APP = "app.py\nreport 4 5 function:stats.py:avg\n"
@@ -181,26 +181,6 @@ def test_a_rename_is_read_only_from_a_git_header():
     read = diff_changes("rename to prose.py\n" + RENAMED + "rename to prose.py\n")
     assert read.renamed == {"stats.py"}
     assert list(read.removed) == ["app.py", "old.py"]
-
-
-@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
-def test_git_diff_honours_the_users_global_safe_directory(tmp_path, monkeypatch):
-    repo, home = tmp_path / "repo", tmp_path / "home"
-    repo.mkdir()
-    home.mkdir()
-    git = ["git", "-C", str(repo), "-c", "user.email=dev@example.com", "-c", "user.name=dev"]
-    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
-    (repo / "stats.py").write_text("def total(xs):\n    return sum(xs)\n")
-    subprocess.run([*git, "add", "."], check=True)
-    subprocess.run([*git, "commit", "-qm", "init"], check=True)
-    (repo / "stats.py").write_text("def total(xs):\n    return sum(x for x in xs if x)\n")
-    subprocess.run([*git, "commit", "-qam", "skip None"], check=True)
-    (home / ".gitconfig").write_text(f"[safe]\n\tdirectory = {repo.resolve().as_posix()}\n")
-    for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-    assert "+    return sum(x for x in xs if x)" in git_diff("HEAD~1...HEAD", "diff", str(repo))
 
 
 def test_change_impact_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):

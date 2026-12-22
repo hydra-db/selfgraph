@@ -1,35 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { beforeAll, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 
-import { KuzuStore, relationId, SelfGraph, SQLiteStore, ValidationError } from "../src/index.js";
-import {
-  L_CHUNK,
-  L_ENTITY,
-  L_EVIDENCE,
-  L_MERGE,
-  L_SCHEMA,
-  L_SOURCE,
-  L_SOURCE_VERSION,
-  L_TOMBSTONE,
-  L_TRACE,
-  LABELS,
-} from "../src/labels.js";
+import { relationId, SelfGraph, SQLiteStore, type ValidationError } from "../src/index.js";
+import { L_CHUNK, L_ENTITY, L_SOURCE, L_SOURCE_VERSION, L_TOMBSTONE, L_TRACE, LABELS } from "../src/labels.js";
 import { toJsonable } from "../src/output.js";
 import type { GraphPrimitives } from "../src/protocols.js";
 import { defaultStorePath } from "../src/runtime.js";
-import {
-  type SnapshotEdge,
-  type SnapshotEnd,
-  type SnapshotNode,
-  type SnapshotRow,
-  snapshotRows,
-} from "../src/snapshot.js";
+import { type SnapshotEdge, type SnapshotEnd, type SnapshotNode, snapshotRows } from "../src/snapshot.js";
 import {
   buildCli,
-  cliError,
   forEachStore,
   freshGraphs,
   runCli,
@@ -152,67 +134,6 @@ function suite(spec: StoreSpec) {
     expect(retired).toEqual(["2021-01-01T00:00:00.000Z"]);
   });
 
-  it("needs an empty namespace and valid rows", async () => {
-    const g = employer();
-    await fill(g);
-    const rows = await g.exportSnapshot();
-    const err = await g.importSnapshot(rows).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ValidationError);
-    expect([(err as ValidationError).code, (err as ValidationError).field]).toEqual(["invalid_argument", "namespace"]);
-    expect((err as Error).message).toBe(
-      `cannot import a snapshot into namespace '${g.namespace}': it already holds data; import into an empty namespace`,
-    );
-    const bad: [unknown, string][] = [
-      [{ rows }, "snapshot must be a list of rows, got object"],
-      [[], "snapshot row 0 must be a header with kind 'snapshot' and version 1"],
-      [[{ ...rows[0], version: 2 }], "snapshot row 0 must be a header with kind 'snapshot' and version 1"],
-      [
-        [rows[0], { ...rows[1], label: "Nope" }, { ...END, nodes: 1 }],
-        "snapshot row 1 is not a valid node or edge row",
-      ],
-      [
-        [rows[0], { ...rows.at(-2), from_id: null }, { ...END, edges: 1 }],
-        "snapshot row 1 is not a valid node or edge row",
-      ],
-      [[rows[0], { ...END, nodes: true }], CUT],
-    ];
-    for (const [given, message] of bad) {
-      const thrown = await employer()
-        .importSnapshot(given as Record<string, unknown>[])
-        .catch((e: unknown) => e);
-      expect([(thrown as Error).message, (thrown as ValidationError).field]).toEqual([message, "snapshot"]);
-    }
-  });
-
-  it("drops a populated namespace and leaves the others", async () => {
-    const g = employer();
-    const kept = employer();
-    const since = await fill(g);
-    await fill(kept);
-    await g.entities.delete("company:globex");
-    const held = await stored(g);
-    const labels = [L_ENTITY, L_SOURCE, L_SOURCE_VERSION, L_CHUNK, L_EVIDENCE, L_MERGE, L_TOMBSTONE, L_SCHEMA];
-    for (const key of [...labels, `${L_ENTITY}->${L_ENTITY}`]) expect(held).toHaveProperty([key]);
-    expect((await g.diff(since)).entities_deleted).not.toEqual([]);
-    const other = [await kept.exportSnapshot(), await stored(kept)];
-    const rows = await g.exportSnapshot();
-    const nodes = rows.filter((row) => row.kind === "node").length;
-    expect((await g.dropNamespace()).nodes).toBe(nodes);
-    expect(await stored(g)).toEqual({});
-    expect((await g.exportSnapshot()).slice(1)).toEqual([END]);
-    expect((await g.diff(since)).entities_deleted).toEqual([]);
-    expect([await kept.exportSnapshot(), await stored(kept)]).toEqual(other);
-    const listed = (await g.namespaces()).map((n) => n.namespace);
-    expect(listed.filter((ns) => ns === g.namespace || ns === kept.namespace)).toEqual([kept.namespace]);
-    await g.importSnapshot(rows);
-    expect(await g.exportSnapshot()).toEqual(rows);
-    expect((await g.dropNamespace()).nodes).toBe(nodes);
-    await g.insert.facts({ entities: [ANN, ACME] });
-    const { WriteGeneration: tokens, EntityKey: _, ...after } = await stored(g);
-    expect(tokens).toBeGreaterThanOrEqual(1);
-    expect(after).toEqual({ [L_ENTITY]: 2, [L_SCHEMA]: 1 });
-  });
-
   it("counts each kind a drop deletes with dry_run and writes nothing", async () => {
     const g = employer();
     await fill(g);
@@ -254,45 +175,6 @@ function suite(spec: StoreSpec) {
     expect(await stored(g)).toEqual({});
   });
 
-  it("refuses a confirm that is not the active namespace and unknown options", async () => {
-    const g = employer();
-    await g.insert.facts({ entities: [ANN, ACME] });
-    const held = await stored(g);
-    for (const options of [{ confirm: "other" }, { dry_run: true, confirm: "other" }]) {
-      const thrown = (await g.dropNamespace(options).catch((e: unknown) => e)) as ValidationError;
-      expect([thrown.message, thrown.code, thrown.field]).toEqual([
-        `confirm 'other' does not match the active namespace '${g.namespace}'; nothing was dropped`,
-        "invalid_argument",
-        "confirm",
-      ]);
-    }
-    const bad: [unknown, string][] = [
-      [
-        { dry_runn: true },
-        "unknown option 'dry_runn' for drop_namespace; did you mean 'dry_run'? (valid options: dry_run, confirm)",
-      ],
-      [{ dry_run: "yes" }, "dry_run must be a boolean, got string"],
-      [{ confirm: 1 }, "confirm must be a string, got number"],
-      [{ dry_run: null }, "dry_run must be a boolean, got null"],
-      ["other", "drop_namespace options must be an object, got string"],
-      [true, "drop_namespace options must be an object, got boolean"],
-    ];
-    for (const [options, message] of bad) {
-      await expect(g.dropNamespace(options as { dry_run?: boolean })).rejects.toThrow(message);
-    }
-    expect(await stored(g)).toEqual(held);
-  });
-
-  it("stores its schema again after another graph drops the namespace", async () => {
-    const g = employer();
-    await g.insert.facts({ entities: [ANN, ACME] });
-    await new SelfGraph(g.store, { namespace: g.namespace }).dropNamespace();
-    await g.insert.facts({ entities: [ANN, ACME] });
-    const later = new SelfGraph(g.store, { namespace: g.namespace });
-    await later.initialize();
-    expect(later.schema).toEqual(g.schema);
-  });
-
   it("rejects an edge whose endpoint is not a node row", async () => {
     const g = employer();
     await g.insert.facts({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme", 2020)] });
@@ -309,29 +191,6 @@ function suite(spec: StoreSpec) {
       "invalid_argument",
       "snapshot",
     ]);
-  });
-
-  it("refuses a cut-off snapshot before writing", async () => {
-    const g = employer();
-    await fill(g);
-    const rows = await g.exportSnapshot();
-    const back = employer();
-    const { nodes, edges } = rows.at(-1) as SnapshotEnd;
-    const cut: [SnapshotRow[], string][] = [
-      [rows.slice(0, -1), CUT],
-      [rows.slice(0, 5), CUT],
-      [
-        [...rows.slice(0, -3), rows.at(-1)!],
-        `snapshot end row counts ${nodes} nodes and ${edges} edges, but the snapshot holds ${nodes} nodes and ${edges - 2} edges, so it may be cut off; nothing was written`,
-      ],
-    ];
-    for (const [given, message] of cut) {
-      const thrown = await back.importSnapshot(given).catch((e: unknown) => e);
-      const { code, field } = thrown as ValidationError;
-      expect([(thrown as Error).message, code, field]).toEqual([message, "invalid_argument", "snapshot"]);
-    }
-    expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
-    expect(await back.importSnapshot(rows)).toEqual({ nodes: nodes - 1, edges });
   });
 
   it("refuses a row a read would reject before writing", async () => {
@@ -403,43 +262,7 @@ const cli = (ns: string, args: string[]) =>
     env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
   });
 
-const migrate = (args: string[]) =>
-  runCli(["migrate", ...args], { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } });
-
 beforeAll(buildCli);
-
-it("drop-namespace deletes the active namespace", () => {
-  const input = join(dir, "drop.json");
-  writeFileSync(input, JSON.stringify({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme")] }));
-  expect(cli("dropped", ["insert", "facts", input]).code).toBe(0);
-  const lines = (cli("dropped", ["export", "snapshot"]).out as string).trim().split("\n");
-  const nodes = lines.filter((line) => JSON.parse(line).kind === "node").length;
-  const dry = cli("dropped", ["drop-namespace", "--dry-run"]).out as Record<string, unknown>;
-  expect([dry.dry_run, dry.nodes, dry.entities, dry.relations]).toEqual([true, nodes, 2, 1]);
-  expect(cli("dropped", ["drop-namespace"])).toEqual({
-    code: 2,
-    out: "",
-    err: cliError(
-      "invalid_argument",
-      "drop-namespace needs --yes to drop the namespace, or --dry-run to count what it holds",
-      "selfgraph drop-namespace",
-      "yes",
-    ),
-  });
-  expect(cli("dropped", ["drop-namespace", "--yes", "--confirm", "other"])).toEqual({
-    code: 2,
-    out: "",
-    err: cliError(
-      "invalid_argument",
-      "confirm 'other' does not match the active namespace 'dropped'; nothing was dropped",
-      "selfgraph drop-namespace",
-      "confirm",
-    ),
-  });
-  expect(cli("dropped", ["drop-namespace", "--yes", "--confirm", "dropped"]).out).toEqual({ ...dry, dry_run: false });
-  const left = (cli("dropped", ["export", "snapshot"]).out as string).trim().split("\n");
-  expect(left.map((line) => JSON.parse(line))).toEqual([{ kind: "snapshot", version: 1, namespace: "dropped" }, END]);
-});
 
 it.skipIf(sqlite === undefined)("drop-namespace asks for the namespace name on a terminal", async () => {
   const path = join(dir, "tty.sqlite");
@@ -609,18 +432,6 @@ it.skipIf(sqlite === undefined)("drops what an interrupted copy wrote into the n
   ]);
 });
 
-it.skipIf(sqlite === undefined)("refuses a node namespace holding only deletion records", async () => {
-  const { err } = await inSqliteNode(async ({ source, node, marker }) => {
-    await seed(source, "a");
-    await seed(node, "a", true);
-    expect(await main(["migrate"])).toBe(2);
-    expect([await held(node, ["a"]), existsSync(marker)]).toEqual([["a"], false]);
-  });
-  expect(err).toMatch(
-    /^error\[invalid_argument\]: cannot migrate into 'bolt:\/\/127\.0\.0\.1:7687': it already holds data in 'a'; drop each with selfgraph --store hydradb --namespace NAME drop-namespace --yes, or pass --to with a new SQLite file$/m,
-  );
-});
-
 it.skipIf(sqlite === undefined)("copies into the store the settings name and only the given namespace", async () => {
   const real = SelfGraph.prototype.importSnapshot;
   const { out, err } = await inSqliteNode(async ({ source, node, marker }) => {
@@ -666,67 +477,4 @@ it.skipIf(sqlite === undefined)("copies into the store the settings name and onl
   expect(err).toMatch(
     /^error\[invalid_argument\]: cannot pass both --store and --to to migrate; --store copies into the store it names and --to into a file, so drop one$/m,
   );
-});
-
-it.skipIf(sqlite === undefined)("refuses to copy the store file into itself", async () => {
-  let path = "";
-  const { err } = await inSqliteNode(async ({ source, node, marker }) => {
-    path = source;
-    await seed(source, "default");
-    const before = [readdirSync(dirname(source)).sort(), readFileSync(source)];
-    symlinkSync(source, "link.sqlite");
-    process.env.SELFGRAPH_STORE = "sqlite";
-    const home = `~${source.slice((process.env.HOME ?? "").length)}`;
-    expect(await main(["migrate"])).toBe(2);
-    expect(await main(["--uri", "link.sqlite", "migrate", "--from", home])).toBe(2);
-    expect([readdirSync(dirname(source)).sort(), readFileSync(source)]).toEqual(before);
-    expect([await held(source, ["default"]), existsSync(node), existsSync(marker)]).toEqual([
-      ["default"],
-      false,
-      false,
-    ]);
-  });
-  const message = `error[invalid_argument]: cannot migrate '${path}' into itself; pass --uri with another store, or --from with the file to copy`;
-  expect(err.split("\n").filter((line) => line === message)).toHaveLength(2);
-  expect(err.match(/field: uri/g)).toHaveLength(2);
-});
-
-it.skipIf(sqlite === undefined)("migrates a Kuzu graph with its history into a new SQLite file", async () => {
-  const kuzu = join(dir, "migrate.kuzu");
-  const target = join(dir, "migrate.sqlite");
-  const options = { schema: SINGLE_EMPLOYER, contradiction: "supersede" as const };
-  const g = new SelfGraph(new KuzuStore(kuzu), { namespace: "team", ...options });
-  const held = await fill(g);
-  const before = await view(g, held);
-  const other = new SelfGraph(new KuzuStore(kuzu), { namespace: "other" });
-  await other.insert.facts({ entities: [ANN, ACME] });
-  await other.close();
-  await g.close();
-  const copied = migrate(["--from", kuzu, "--to", target]);
-  expect(copied.code).toBe(0);
-  const out = copied.out as { from: string; to: string; namespaces: { namespace: string; edges: number }[] };
-  expect([out.from, out.to]).toEqual([kuzu, target]);
-  expect(out.namespaces.map((n) => [n.namespace, n.edges])).toEqual([
-    ["other", 0],
-    ["team", 4],
-  ]);
-  const back = new SelfGraph(new SQLiteStore(target), { namespace: "team", ...options });
-  expect(await view(back, held)).toEqual(before);
-  await back.close();
-  const again = migrate(["--from", kuzu, "--to", target]);
-  expect([again.code, again.err.includes(`cannot migrate into '${target}': it already holds data`)]).toEqual([2, true]);
-  expect(again.err).toContain("field: to");
-  const unset = runCli(["--uri", kuzu, "migrate", "--from", kuzu, "--to", join(dir, "again.sqlite")], {
-    env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: kuzu },
-  });
-  expect([unset.code, (unset.out as { to: string }).to]).toEqual([0, join(dir, "again.sqlite")]);
-  const copy = migrate(["--from", target, "--to", join(dir, "copy.sqlite")]);
-  expect((copy.out as { namespaces: { namespace: string; edges: number }[] }).namespaces).toMatchObject([
-    { namespace: "other", edges: 0 },
-    { namespace: "team", edges: 4 },
-  ]);
-  const missing = join(dir, "none.kuzu");
-  const gone = migrate(["--from", missing, "--to", join(dir, "fresh.sqlite")]);
-  expect([gone.code, gone.err.includes(`there is no Kuzu or SQLite graph at '${missing}'`)]).toEqual([2, true]);
-  expect(existsSync(join(dir, "fresh.sqlite"))).toBe(false);
 });

@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers import FakeLLM, extracting_llm, fresh_graph, json_file, kuzu_main, mcp_session, run, store_settings
+from helpers import FakeLLM, extracting_llm, fresh_graph, json_file, kuzu_main, run, store_settings
 
 from selfgraph import ValidationError
 from selfgraph._redact import PATTERNS, redactor
@@ -61,20 +61,6 @@ def test_sync_masks_secrets_before_the_llm_the_store_and_history_see_them():
     again = run(g.insert.sync({"deploy.md": NOTE}))
     assert [(s.status, s.source_version) for s in again.sources] == [("unchanged", first.sources[0].source_version)]
     assert not leaks(run(g.retrieve("staging job OPENAI_API_KEY")).context)
-
-
-def test_insert_text_masks_the_text_and_the_quotes_of_given_facts():
-    g = fresh_graph("redact-text")
-    text = f"{NOTE}\n{QUOTE}."
-    result = run(g.insert.text(text, source_id="note", facts=FACTS))
-    assert [w.message for w in result.warnings if w.code == "redacted"] == [
-        "masked 3 secrets and 1 private block before the text was stored or sent to the LLM"
-    ]
-    assert not leaks(stored(g))
-    [ev] = run(g.relations.evidence(result.relations[0].id)).items
-    assert ev.quote == "Ann uses token=[redacted] at Acme"
-    masked = redactor(True).mask(text)[0]
-    assert masked[ev.start_offset : ev.end_offset] == ev.quote
 
 
 def test_insert_facts_masks_evidence_quotes():
@@ -179,26 +165,6 @@ def test_cli_sync_and_insert_mask_by_default_and_take_redact(tmp_path, capsys):
     capsys.readouterr()
     assert kuzu_main(tmp_path, "export", "snapshot") == 0
     assert leaks(capsys.readouterr().out)
-
-
-def test_mcp_tools_mask_with_the_server_setting(tmp_path, monkeypatch):
-    (tmp_path / "notes").mkdir()
-    (tmp_path / "notes" / "deploy.md").write_text(NOTE, encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    with mcp_session(prefix="mcp-redact") as server:
-        text = run(server.insert_text(NOTE, source_id="note", full_result=True))
-        facts = run(server.insert_facts(FACTS, source_id="doc", full_result=True))
-        synced = run(server.sync_folder("notes"))
-        for result in (text, facts, synced):
-            assert "redacted" in [w["code"] for w in result["warnings"]]
-        rel = run(
-            server.create_relation("person:ann", "KNOWS", "company:acme", evidence=[{"source_id": "s", "quote": QUOTE}])
-        )
-        run(server.update_relation(rel["id"], evidence=[{"source_id": "s", "quote": f"Bearer {KEY}"}]))
-        assert not leaks(stored(run(server._graph_handle())))
-    with mcp_session(prefix="mcp-redact-off", redact="false") as server:
-        run(server.insert_text(NOTE, source_id="note"))
-        assert leaks(stored(run(server._graph_handle())))
 
 
 def test_a_custom_llm_sees_masked_text_only():

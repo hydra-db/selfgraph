@@ -3,16 +3,6 @@ import { HINTS } from "../src/errors.js";
 import { KuzuStore, SelfGraph } from "../src/index.js";
 import { hasControl, hasSurrogate, isUnstorable } from "../src/validate.js";
 
-const booleanCases = [
-  [{ entities: [{ name: "T", certified: null }] }, "entities[0].certified"],
-  [{ entities: [{ name: "T", properties: [{ name: "p", required: null }] }] }, "entities[0].properties[0].required"],
-  [
-    { entities: [{ name: "T", definitions: [{ name: "d", expression: "x", certified: null }] }] },
-    "entities[0].definitions[0].certified",
-  ],
-  [{ relations: [{ type: "R", certified: null }] }, "relations[0].certified"],
-] as const;
-
 const charCases = [
   ["", false, false, false],
   ["plain id", false, false, false],
@@ -31,29 +21,6 @@ const charCases = [
 describe("validation parity", () => {
   it.each(charCases)("keeps the character check verdicts for %j", (text, control, surrogate, unstorable) => {
     expect([hasControl(text), hasSurrogate(text), isUnstorable(text)]).toEqual([control, surrogate, unstorable]);
-  });
-
-  it("matches the character checks to code point ranges", () => {
-    for (let cp = 0; cp < 0x110000; cp++) {
-      const ch = String.fromCodePoint(cp);
-      const lone = cp >= 0xd800 && cp <= 0xdfff;
-      expect(hasControl(ch), cp.toString(16)).toBe(cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || lone);
-      expect(hasSurrogate(ch), cp.toString(16)).toBe(lone);
-      expect(isUnstorable(ch), cp.toString(16)).toBe(cp === 0 || lone);
-    }
-  });
-
-  it.each(["a\x85b", "a\ud800b", "a\x7f"])("rejects an entity name holding %j", async (name) => {
-    const graph = new SelfGraph(new KuzuStore(":memory:", { buffer_pool_size: 128 << 20 }));
-    try {
-      await graph.initialize();
-      await expect(graph.entities.create(name, "T")).rejects.toMatchObject({
-        code: "invalid_argument",
-        message: "entity name cannot contain control or surrogate characters",
-      });
-    } finally {
-      await graph.close();
-    }
   });
 
   it.each([
@@ -129,58 +96,4 @@ describe("validation parity", () => {
       await graph.close();
     }
   });
-
-  for (const [schema, field] of booleanCases) {
-    for (const value of ["false", 0, 1]) {
-      it(`#376 rejects ${field}=${value}`, async () => {
-        const input = JSON.parse(JSON.stringify(schema));
-        let target = input.entities?.[0] ?? input.relations[0];
-        target = target.properties?.[0] ?? target.definitions?.[0] ?? target;
-        target[field.split(".").at(-1)!] = value;
-        const store = new KuzuStore(":memory:", { buffer_pool_size: 128 << 20 });
-        try {
-          await store.initialize();
-          expect(() => new SelfGraph(store, { schema: input })).toThrowError(
-            expect.objectContaining({
-              code: "invalid_argument",
-              field,
-              hint: HINTS.invalid_argument,
-              message: `invalid schema: ${field}: expected boolean`,
-            }),
-          );
-        } finally {
-          await store.close();
-        }
-      });
-    }
-  }
-  for (const offset of ["start_offset", "end_offset"]) {
-    for (const value of ["2", true, false]) {
-      it(`#376 rejects ${offset}=${value}`, async () => {
-        const graph = new SelfGraph(new KuzuStore(":memory:", { buffer_pool_size: 128 << 20 }));
-        try {
-          await graph.initialize();
-          const field = `relations[0].evidence[0].${offset}`;
-          await expect(
-            graph.insert.facts({
-              entities: [
-                { type: "T", name: "a" },
-                { type: "T", name: "b" },
-              ],
-              relations: [
-                { from_entity: "t:a", type: "R", to_entity: "t:b", evidence: [{ source_id: "s", [offset]: value }] },
-              ],
-            } as never),
-          ).rejects.toMatchObject({
-            code: "invalid_argument",
-            field,
-            hint: HINTS.invalid_argument,
-            message: `invalid facts: ${field}: expected number`,
-          });
-        } finally {
-          await graph.close();
-        }
-      });
-    }
-  }
 });

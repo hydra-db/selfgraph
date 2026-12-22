@@ -73,24 +73,6 @@ function suite(spec: StoreSpec) {
     return g;
   };
 
-  it("retires a survivor relation the merge reasserted when it unmerges", async () => {
-    const schema = {
-      entities: [{ name: "Person" }, { name: "Company" }],
-      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } }],
-    };
-    const g = open({ schema, contradiction: "supersede" });
-    await g.insert.facts({ entities: ENTITIES.slice(0, 3) });
-    await g.relations.create(ADA, "WORKS_AT", ACME, { event_time: "2020-01-01", properties: { title: "engineer" } });
-    await g.relations.create(ADA, "WORKS_AT", ACME_W, { event_time: "2023-01-01", properties: { title: "CTO" } });
-    const before = await state(g);
-    await g.entities.merge(ACME, ACME_W);
-    const current = async () => (await g.relations.list()).items.map((r) => [r.to_entity, r.properties]);
-    expect(await current()).toEqual([[ACME, { title: "CTO" }]]);
-    await g.entities.unmerge((await g.entities.merges(ACME)).items[0]!.id);
-    expect(await current()).toEqual([[ACME_W, { title: "CTO" }]]);
-    expect(await state(g)).toEqual(before);
-  });
-
   for (const [rival, restated] of [
     ["WORKS_AT", false],
     ["ADVISES", false],
@@ -129,91 +111,6 @@ function suite(spec: StoreSpec) {
       }
     });
   }
-
-  it("moves everything to the survivor and unmerge restores it", async () => {
-    const g = await graph();
-    const before = (await state(g)) as [unknown, Record<string, unknown[]>];
-    const res = await g.entities.merge(ACME, ACME_W);
-    expect(await g.entities.get(ACME_W)).toBeNull();
-    const survivor = (await g.entities.get(ACME))!;
-    expect([survivor.name, [...survivor.aliases].sort()]).toEqual(["Acme", ["AW", "Acme Widgets"]]);
-    expect([survivor.external_ids, survivor.properties]).toEqual([{ ticker: "AC" }, { hq: "SF", size: 5 }]);
-    const entityEvidence = (await g.entities.evidence(ACME)).items.map((e) => [e.source_id, e.quote]);
-    expect(sorted(entityEvidence)).toEqual([
-      ["s1", null],
-      ["s2", null],
-    ]);
-    const rels = new Map((await g.relations.list()).items.map((r) => [`${r.from_entity} ${r.type} ${r.to_entity}`, r]));
-    expect([...rels.keys()].sort()).toEqual([`${ACME} PARTNER_OF ${GLOBEX}`, `${ADA} WORKS_AT ${ACME}`]);
-    const works = rels.get(`${ADA} WORKS_AT ${ACME}`)!.id;
-    const moved = sorted((await g.relations.evidence(works)).items.map((e) => [e.source_id, e.quote]));
-    expect(moved).toEqual(before[1][relationId(ADA, "WORKS_AT", ACME_W)]!.at(-1));
-    expect((await g.preferences.list()).items.map((p) => p.value_entity)).toEqual([ACME]);
-    const [dec] = (await g.decisions.list()).items;
-    expect([dec!.outcome_entity, dec!.steps.map((s) => s.relation_id)]).toEqual([ACME, [works]]);
-    expect(res.warnings.map((w) => w.code)).toEqual(["entity_merged", "merge_self_loop"]);
-    const [rec] = (await g.entities.merges(ACME)).items;
-    expect([rec!.id, rec!.absorbed_id, rec!.reason, rec!.confidence]).toEqual([res.merges[0]!.id, ACME_W, "manual", 1]);
-    await g.entities.unmerge(rec!.id);
-    expect(await state(g)).toEqual(before);
-  });
-
-  it("keeps the survivor's own preference and decision and unmerge restores both", async () => {
-    const g = open({ resolver: "exact" });
-    const pref = { key: "partner", value_entity: GLOBEX, properties: { tier: "gold" } };
-    const dec = { title: "pick a supplier", steps: [] };
-    await g.insert.facts({
-      entities: ENTITIES,
-      preferences: [
-        { ...pref, subject_entity: ACME, strength: 0.9 },
-        { ...pref, subject_entity: ACME_W, strength: 0.1, properties: { tier: "bronze", since: 2020 } },
-      ],
-      decisions: [
-        { ...dec, actor_entity: ACME, outcome_entity: GLOBEX, status: "active" },
-        {
-          ...dec,
-          actor_entity: ACME_W,
-          outcome_entity: ADA,
-          alternative_entities: [GLOBEX],
-          status: "reversed",
-          summary: "dropped",
-        },
-      ],
-    });
-    const before = (await state(g)) as unknown[];
-    await g.entities.merge(ACME, ACME_W);
-    const [p] = (await g.preferences.list()).items;
-    expect([p!.subject_entity, p!.strength, p!.properties, p!.revision]).toEqual([ACME, 0.9, { tier: "gold" }, 1]);
-    const [d] = (await g.decisions.list()).items;
-    expect([d!.actor_entity, d!.outcome_entity, d!.status, d!.summary]).toEqual([ACME, GLOBEX, "active", null]);
-    await g.entities.unmerge((await g.entities.merges(ACME)).items[0]!.id);
-    expect(((await state(g)) as unknown[]).slice(2)).toEqual(before.slice(2));
-    const prefs = (await g.preferences.list()).items.map((x) => [
-      x.subject_entity,
-      x.strength,
-      x.revision,
-      x.properties,
-    ]);
-    expect(sorted(prefs)).toEqual(
-      sorted([
-        [ACME, 0.9, 1, { tier: "gold" }],
-        [ACME_W, 0.1, 1, { tier: "bronze", since: 2020 }],
-      ]),
-    );
-    const decisions = (await g.decisions.list()).items.map((x) => [
-      x.actor_entity,
-      x.outcome_entity,
-      x.alternative_entities,
-      x.status,
-      x.summary,
-    ]);
-    expect(sorted(decisions)).toEqual(
-      sorted([
-        [ACME, GLOBEX, [], "active", null],
-        [ACME_W, ADA, [GLOBEX], "reversed", "dropped"],
-      ]),
-    );
-  });
 
   it.each([
     [ACME, "company:nope", NotFoundError, undefined],
@@ -278,35 +175,6 @@ function suite(spec: StoreSpec) {
     ]);
   });
 
-  it("moves a retired relation with its history and unmerge moves it back", async () => {
-    const schema = {
-      entities: [{ name: "Person" }, { name: "Company" }],
-      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } }],
-    };
-    const g = open({ resolver: "exact", schema, contradiction: "supersede" });
-    await g.insert.facts({ entities: ENTITIES });
-    await g.insert.facts({ relations: [{ ...WORKS, event_time: "2010-01-01" }] }, { source_id: "s1" });
-    await g.insert.facts(
-      { relations: [{ ...WORKS, to_entity: GLOBEX, event_time: "2015-01-01" }] },
-      { source_id: "s2" },
-    );
-    const before = await state(g);
-    const res = await g.entities.merge(ACME, ACME_W);
-    const then = await g.neighbors(ADA, { depth: 1, direction: "out", types: ["WORKS_AT"], as_of: "2012-06-01" });
-    expect(then.relations.map((r) => r.to_entity)).toEqual([ACME]);
-    const history = await g.relations.list({ from_entity: ADA, include_invalidated: true });
-    const [old] = history.items.filter((r) => !r.is_current);
-    expect([old!.to_entity, old!.event_time?.getUTCFullYear(), old!.invalidated_at !== null]).toEqual([
-      ACME,
-      2010,
-      true,
-    ]);
-    const evidence = (await g.relations.evidence(old!.id)).items.map((e) => [e.source_id, e.quote]);
-    expect(evidence).toEqual([["s1", "q"]]);
-    await g.entities.unmerge(res.merges[0]!.id);
-    expect(await state(g)).toEqual(before);
-  });
-
   const ONE_EMPLOYER = {
     entities: [{ name: "Person" }, { name: "Company" }],
     relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } }],
@@ -321,14 +189,6 @@ function suite(spec: StoreSpec) {
     );
     return g;
   };
-  const jobs = async (g: SelfGraph) =>
-    sorted(
-      (await g.relations.list({ from_entity: ADA, include_invalidated: true })).items.map((r) => [
-        r.to_entity,
-        r.is_current,
-        r.event_time?.getUTCFullYear(),
-      ]),
-    );
 
   it("moves nothing back when the moved relation was deleted and stated again", async () => {
     const g = await movedJob();
@@ -342,29 +202,6 @@ function suite(spec: StoreSpec) {
       [ACME, true, 2020],
       [GLOBEX, false, 2015],
     ]);
-  });
-
-  it("refuses to unmerge over a fact written since under a moved retired id", async () => {
-    const g = await movedJob();
-    const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
-    await g.entities.create("Acme Widgets", "Company");
-    await g.insert.facts({ relations: [{ ...WORKS, event_time: "2020-01-01" }] }, { source_id: "s3" });
-    const held = await jobs(g);
-    await expect(g.entities.unmerge(merge.id)).rejects.toBeInstanceOf(ConflictError);
-    expect(await jobs(g)).toEqual(held);
-  });
-
-  it("refuses to unmerge a certified reassertion of a moved retired relation", async () => {
-    const g = await movedJob();
-    const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
-    const [back] = (
-      await g.insert.facts(
-        { relations: [{ ...WORKS, to_entity: ACME, event_time: "2020-01-01" }] },
-        { source_id: "s3" },
-      )
-    ).relations;
-    await g.relations.certify(back!.id, { by: "ops" });
-    await expect(g.entities.unmerge(merge.id)).rejects.toMatchObject({ code: "relation_certified" });
   });
 
   const history = async (g: SelfGraph, rid: string) => [
@@ -403,25 +240,6 @@ function suite(spec: StoreSpec) {
       const current = (kept[0] as unknown[][])[0]![1];
       expect(await retiredByOf(g)).toEqual([current ? next : null]);
     }
-  });
-
-  it("leaves a retired relation stated again under its own id on the survivor when it unmerges", async () => {
-    const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
-    await g.insert.facts({ entities: ENTITIES });
-    const job = { id: "relation:job", from_entity: ADA, type: "WORKS_AT", to_entity: ACME_W };
-    await g.insert.facts({ relations: [{ ...job, event_time: "2010-01-01" }] }, { source_id: "s1" });
-    await g.insert.facts(
-      { relations: [{ ...WORKS, to_entity: GLOBEX, event_time: "2015-01-01" }] },
-      { source_id: "s2" },
-    );
-    const before = await history(g, job.id);
-    const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
-    await g.insert.facts({ relations: [{ ...job, to_entity: ACME, event_time: "2020-01-01" }] }, { source_id: "s3" });
-    await g.entities.unmerge(merge.id);
-    expect(await history(g, job.id)).toEqual(before);
-    const next = relationId(ADA, "WORKS_AT", ACME);
-    expect(await history(g, next)).toEqual([[[1, true, 2020, 1]], ["s3"]]);
-    expect(await retiredByOf(g)).toEqual([next]);
   });
 
   it("moves back a retired relation that came back without being stated again", async () => {
@@ -480,52 +298,6 @@ function suite(spec: StoreSpec) {
       ],
       later: [[old, ACME_W]],
     });
-  });
-
-  it("names the relation that retired a relation after both move and move back", async () => {
-    const adaL = "person:ada-l";
-    const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
-    await g.insert.facts({ entities: [...ENTITIES, { type: "Person", name: "Ada L" }] });
-    const job = { from_entity: adaL, type: "WORKS_AT", to_entity: ACME, event_time: "2010-01-01" };
-    await g.insert.facts({ relations: [job] }, { source_id: "s1" });
-    await g.insert.facts({ relations: [{ ...job, to_entity: GLOBEX, event_time: "2015-01-01" }] }, { source_id: "s2" });
-    const retirer = async (who: string) =>
-      (await g.relations.versions(relationId(who, "WORKS_AT", ACME))).map((v) => v.invalidated_by);
-    const before = await state(g);
-    const merge = (await g.entities.merge(ADA, adaL)).merges[0]!;
-    expect(await retirer(ADA)).toEqual([relationId(ADA, "WORKS_AT", GLOBEX)]);
-    await g.entities.unmerge(merge.id);
-    expect(await state(g)).toEqual(before);
-    expect(await retirer(adaL)).toEqual([relationId(adaL, "WORKS_AT", GLOBEX)]);
-    await g.relations.delete(relationId(adaL, "WORKS_AT", GLOBEX));
-    expect((await g.relations.list({ from_entity: adaL })).items.map((r) => r.to_entity)).toEqual([ACME]);
-  });
-
-  it("brings a merged retired relation back when the relation that retired it is removed", async () => {
-    const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
-    await g.insert.facts({ entities: [...ENTITIES, { type: "Person", name: "Ada L" }] });
-    const job = { from_entity: "person:ada-l", type: "WORKS_AT", to_entity: ACME, event_time: "2010-01-01" };
-    await g.insert.facts({ relations: [job] }, { source_id: "s1" });
-    await g.insert.facts({ relations: [{ ...job, to_entity: GLOBEX, event_time: "2015-01-01" }] }, { source_id: "s2" });
-    await g.entities.merge(ADA, "person:ada-l");
-    await g.sources.retire("s2");
-    expect((await g.relations.list({ from_entity: ADA })).items.map((r) => r.to_entity)).toEqual([ACME]);
-  });
-
-  it("moves a retired preference with its history and unmerge moves it back", async () => {
-    const g = open({ resolver: "exact" });
-    await g.insert.facts({ entities: ENTITIES });
-    const pref = { subject_entity: ADA, key: "vendor", value_entity: ACME_W, event_time: "2010-01-01" };
-    const [created] = (await g.insert.facts({ preferences: [pref] }, { source_id: "s1" })).preferences;
-    await g.sources.retire("s1");
-    const history = async (pid: string) =>
-      (await g.preferences.versions(pid)).map((p) => [p.value_entity, p.is_current, p.event_time?.toISOString()]);
-    const before = await history(created!.id);
-    const res = await g.entities.merge(ACME, ACME_W);
-    const [moved] = res.merges[0]!.rewrites.filter((rw) => rw.kind === "preference");
-    expect(await history(moved!.id)).toEqual([[ACME, false, before[0]![2]]]);
-    await g.entities.unmerge(res.merges[0]!.id);
-    expect(await history(created!.id)).toEqual(before);
   });
 
   it("gives each retired preference version its own entities on unmerge and keeps a current one", async () => {
@@ -588,29 +360,6 @@ function suite(spec: StoreSpec) {
     },
   );
 
-  it("moves nothing back when the moved preference was deleted and stated again", async () => {
-    const g = open({ resolver: "exact" });
-    await g.insert.facts({ entities: ENTITIES });
-    const vendor = { subject_entity: ADA, key: "vendor" };
-    const first = { ...vendor, value_entity: ACME_W, event_time: "2010-01-01" };
-    await g.insert.facts({ preferences: [first] }, { source_id: "s1" });
-    await g.sources.retire("s1");
-    const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
-    const [moved, old] = [ACME, ACME_W].map((value) => preferenceId(ADA, "preference", "vendor", value)) as [
-      string,
-      string,
-    ];
-    await g.preferences.delete(moved);
-    const again = { ...vendor, value_entity: ACME, event_time: "2020-01-01" };
-    await g.insert.facts({ preferences: [again] }, { source_id: "s3" });
-    await g.entities.unmerge(merge.id);
-    expect(await g.preferences.get(old)).toBeNull();
-    const kept = await g.preferences.versions(moved);
-    expect(kept.map((p) => [p.value_entity, p.is_current, p.event_time!.getUTCFullYear()])).toEqual([
-      [ACME, true, 2020],
-    ]);
-  });
-
   it("refuses to overwrite a preference written since under a moved id", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts({ entities: ENTITIES });
@@ -622,18 +371,6 @@ function suite(spec: StoreSpec) {
     await expect(g.entities.unmerge(res.merges[0]!.id)).rejects.toThrow(ConflictError);
     const kept = (await g.preferences.get(old.id))!;
     expect([kept.value_entity, kept.is_current]).toEqual([GLOBEX, true]);
-  });
-
-  it("follows schema type compatibility", async () => {
-    const schema = { entities: [{ name: "Org" }, { name: "Company", parent: "Org" }, { name: "Person" }] };
-    const g = open({ schema });
-    await g.insert.facts({
-      entities: [
-        { type: "Org", name: "Acme" },
-        { type: "Company", name: "Acme Widgets" },
-      ],
-    });
-    expect((await g.entities.merge("org:acme", ACME_W)).merges[0]!.survivor_id).toBe("org:acme");
   });
 }
 

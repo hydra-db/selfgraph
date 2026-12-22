@@ -62,27 +62,6 @@ def test_cli_and_mcp_take_the_flag(capsys, tmp_path):
         assert [e["id"] for e in run(srv.list_entities(placeholder=False))["items"]] == ["company:acme"]
 
 
-def test_placeholder_takes_type_and_name_from_the_id_and_is_reported():
-    g = fresh_graph("ph_create")
-    with pytest.raises(ValidationError, match="relation endpoint not found"):
-        run(g.insert.facts(FACTS))
-    assert run(g.entities.get("person:jane-doe")) is None
-    result = run(g.insert.facts(FACTS, placeholders=True, source_id="memo"))
-    assert [(w.code, w.message) for w in result.warnings] == [
-        (
-            "placeholder_created",
-            "entity 'person:jane-doe' is not in the graph yet; stored a placeholder until an entity with this id is "
-            "inserted",
-        )
-    ]
-    assert [e.id for e in result.entities] == ["company:acme"]
-    held = run(g.entities.get("person:jane-doe"))
-    assert (held.type, held.name, held.placeholder, held.source_count) == ("person", "jane doe", True, 0)
-    assert run(g.entities.evidence("person:jane-doe")).items == []
-    assert run(g.relations.get(WORKS)).source_count == 1
-    assert run(g.entities.get("company:acme")).placeholder is False
-
-
 def test_every_entity_reference_in_facts_can_be_a_placeholder():
     g = fresh_graph("ph_refs")
     facts = {

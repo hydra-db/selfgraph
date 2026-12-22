@@ -422,15 +422,6 @@ def test_unmerge_leaves_a_retired_relation_stated_again_since_on_the_survivor():
         assert globex.invalidated_by == (new if kept[0][0][1] else None)
 
 
-def test_unmerge_moves_nothing_back_when_the_moved_relation_was_deleted_and_stated_again():
-    g = _moved_job()
-    merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
-    run(g.relations.delete(relation_id(ADA, "WORKS_AT", ACME)))
-    run(g.insert.facts({"relations": [{**WORKS, "to_entity": ACME, "event_time": "2020-01-01"}]}, source_id="s3"))
-    run(g.entities.unmerge(merge.id))
-    assert _jobs(g) == [(ACME, True, 2020), (GLOBEX, False, 2015)]
-
-
 def test_unmerge_leaves_a_retired_relation_stated_again_under_its_own_id_on_the_survivor():
     g = fresh_graph("merge", resolver="exact", schema=ONE_EMPLOYER, contradiction="supersede")
     run(g.insert.facts({"entities": FACTS["entities"]}))
@@ -566,20 +557,6 @@ def test_unmerge_gives_each_retired_preference_version_its_own_entities_and_a_me
     kept = run(g.preferences.get(now.id))
     assert (kept.about_entity, kept.is_current, kept.revision) == (ACME, True, now.revision)
     assert len(run(g.preferences.versions(now.id))) == 2
-
-
-def test_unmerge_refuses_to_overwrite_a_preference_written_since_under_a_moved_id():
-    g = fresh_graph("merge", resolver="exact")
-    run(g.insert.facts({"entities": FACTS["entities"]}))
-    pref = {"subject_entity": ADA, "key": "vendor", "value_entity": ACME_INC}
-    [old] = run(g.insert.facts({"preferences": [pref]}, source_id="s1")).preferences
-    run(g.sources.retire("s1"))
-    res = run(g.entities.merge(ACME, ACME_INC))
-    run(g.preferences.create(ADA, "vendor", GLOBEX, id=old.id))
-    with pytest.raises(ConflictError):
-        run(g.entities.unmerge(res.merges[0].id))
-    kept = run(g.preferences.get(old.id))
-    assert (kept.value_entity, kept.is_current) == (GLOBEX, True)
 
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")

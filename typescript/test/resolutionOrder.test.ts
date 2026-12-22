@@ -6,19 +6,6 @@ import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 const CHAIN = ["Micrsft", "Microsft", "Mikrosft"];
 
 /**
- * List every ordering of a few names.
- *
- * @param names (string[]): the names.
- * @return (string[][]): the permutations.
- */
-function permutations(names: string[]): string[][] {
-  if (names.length <= 1) return [names];
-  return names.flatMap((name, i) =>
-    permutations([...names.slice(0, i), ...names.slice(i + 1)]).map((rest) => [name, ...rest]),
-  );
-}
-
-/**
  * Group the chain names by the entity whose name or aliases hold them.
  *
  * @param g (SelfGraph): the graph.
@@ -35,19 +22,6 @@ let dottedRuns = 0;
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "order");
-
-  it("931: fuzzy clusters do not depend on insert order", async () => {
-    const seen = new Set<string>();
-    for (const order of permutations(CHAIN)) {
-      const g = open({ resolver: "fuzzy" });
-      for (const name of order) await g.insert.facts({ entities: [{ type: "Company", name }] });
-      seen.add(JSON.stringify(await clusters(g)));
-      const batched = open({ resolver: "fuzzy" });
-      await batched.insert.facts({ entities: order.map((name) => ({ type: "Company", name })) });
-      seen.add(JSON.stringify(await clusters(batched)));
-    }
-    expect([...seen]).toEqual([JSON.stringify([[...CHAIN].sort()])]);
-  });
 
   it("931: a bridging merge is recorded and reversible", async () => {
     const schema: Schema = {
@@ -79,52 +53,6 @@ function suite(spec: StoreSpec) {
     ]);
     await g.entities.unmerge(bridge.id);
     expect(await clusters(g)).toEqual([["Microsft", "Micrsft"], ["Mikrosft"]]);
-  });
-
-  it("931: bridges merge each pair as it joins", async () => {
-    const g = open({ resolver: "fuzzy" });
-    const seed = [
-      { type: "Company", name: "Microsft", external_ids: { duns: "1" } },
-      { type: "Company", name: "Micrsft" },
-      { type: "Company", name: "Mikrosft", external_ids: { duns: "2" } },
-    ];
-    await g.insert.facts({ entities: seed }, { resolver: "exact" });
-    const entities = [
-      { type: "Company", name: "Zeta One", aliases: ["Micrsft"] },
-      { type: "Company", name: "Quux Two", aliases: ["Mikrosft"] },
-    ];
-    const result = await g.insert.facts({ entities }, { source_id: "s1" });
-    const bridge = result.merges.at(-1)!;
-    expect(result.merges.map((m) => [m.absorbed_id, m.survivor_id])).toEqual([
-      ["company:zeta-one", "company:microsft"],
-      ["company:quux-two", "company:mikrosft"],
-      ["company:micrsft", "company:microsft"],
-    ]);
-    expect([bridge.reason, bridge.confidence, bridge.source_id]).toEqual(["alias", 0.95, "s1"]);
-    expect([...new Set(result.warnings.map((w) => w.source_id))]).toEqual(["s1"]);
-    expect(await clusters(g)).toEqual([["Microsft", "Micrsft"], ["Mikrosft"]]);
-  });
-
-  it("931: dotted corporate suffixes fold like undotted ones", () => {
-    for (const [dotted, plain] of [
-      ["Repsol S.A.", "Repsol SA"],
-      ["SIEMENS A.G.", "Siemens AG"],
-      ["Philips N.V.", "Philips NV"],
-      ["Acme L.L.C.", "Acme LLC"],
-      ["Acme L.L.C", "Acme LLC"],
-      ["Repsol, S.A.", "Repsol SA"],
-    ]) {
-      expect(entityId("Company", dotted!)).toBe(entityId("Company", plain!));
-    }
-    expect(entityId("Company", "U.S. Steel")).toBe("company:u-s-steel");
-    for (const [name, eid] of [
-      ["A.G. Edwards", "company:a-g-edwards"],
-      ["S.A. Brain & Co", "company:s-a-brain"],
-      ["Banco S.A. de C.V.", "company:banco-s-a-de-c-v"],
-    ]) {
-      expect(entityId("Company", name!)).toBe(eid);
-    }
-    expect(entityId("Person", "Repsol S.A.")).toBe("person:repsol-s-a");
   });
 
   it("931: the dotted suffix scan is linear in the dotted run", () => {

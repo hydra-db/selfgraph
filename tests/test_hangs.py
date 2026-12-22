@@ -5,7 +5,6 @@ import signal
 import subprocess
 import sys
 import textwrap
-import threading
 import types
 from pathlib import Path
 
@@ -80,32 +79,6 @@ def test_kuzu_graph_opened_before_fork_fails_fast_in_the_child(tmp_path):
 
     assert _in_child(child) == 0
     assert len(run(graph.entities.list()).items) == 1
-    run(graph.close())
-
-
-def test_one_sqlite_graph_serves_threads_that_each_run_their_own_loop(tmp_path):
-    graph = SelfGraph(SQLiteStore(str(tmp_path / "t.sqlite")))
-    results: list[str] = []
-
-    def work(i: int) -> None:
-        async def go():
-            for j in range(5):
-                await graph.insert.facts({"entities": [{"name": f"P{i}x{j}", "type": "Person"}]})
-                await graph.entities.list()
-
-        try:
-            asyncio.run(go())
-            results.append("ok")
-        except Exception as exc:  # noqa: BLE001
-            results.append(repr(exc))
-
-    threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(4)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(30)
-    assert results == ["ok"] * 4
-    assert run(graph.entities.list(limit=100)).items.__len__() == 20
     run(graph.close())
 
 

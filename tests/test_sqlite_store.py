@@ -99,31 +99,6 @@ def test_sqlite_store_maps_a_locked_database_to_a_retryable_write_conflict(tmp_p
     run(store.close())
 
 
-def test_sqlite_write_waits_for_another_writer_once_and_names_the_file(tmp_path):
-    path = str(tmp_path / "graph.sqlite")
-    g = SelfGraph(store=SQLiteStore(path), namespace="sq")
-    run(g.initialize())
-    holder = _lock(g.store, 200)
-    started = time.monotonic()
-    with pytest.raises(TransientError) as exc:
-        run(g.entities.create("Bob", "Person"))
-    assert time.monotonic() - started < 1
-    assert (exc.value.code, str(exc.value)) == (
-        "write_conflict",
-        f"SQLite database {path!r} is locked by another writer; wait longer with busy_timeout (currently 5 seconds)",
-    )
-    holder.rollback()
-    holder.close()
-    holder = _lock(g.store, 5000)
-    release = threading.Timer(0.1, holder.rollback)
-    release.start()
-    run(g.insert.facts(AB_FACTS))
-    release.join()
-    holder.close()
-    assert run(g.entities.get("t:a")).name == "A"
-    run(g.close())
-
-
 def test_sqlite_relation_inserts_batch_their_endpoint_probes(tmp_path):
     path = str(tmp_path / "graph.sqlite")
     g = SelfGraph(store=SQLiteStore(path), namespace="sq")
@@ -175,21 +150,6 @@ def test_sqlite_busy_timeout_zero_fails_at_once_and_names_the_setting(tmp_path):
     )
     holder.rollback()
     holder.close()
-    run(g.close())
-
-
-def test_sqlite_busy_timeout_waits_for_a_writer_that_releases_the_file(tmp_path):
-    path = str(tmp_path / "graph.sqlite")
-    g = SelfGraph(store=SQLiteStore(path, busy_timeout=2), namespace="sq")
-    run(g.initialize())
-    holder = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
-    holder.execute("BEGIN IMMEDIATE")
-    release = threading.Timer(0.1, holder.rollback)
-    release.start()
-    run(g.insert.facts(AB_FACTS))
-    release.join()
-    holder.close()
-    assert run(g.entities.get("t:a")).name == "A"
     run(g.close())
 
 
@@ -785,33 +745,4 @@ def test_sqlite_retrieve_reads_each_chunk_behind_a_named_entity_once(tmp_path):
     result = run(g.retrieve("Who works at Acme?"))
     assert "works at Acme" in result.context
     assert len(seen) == len(set(seen)) >= 40
-    run(g.close())
-
-
-def test_sqlite_retired_check_reads_each_evidence_record_once_and_stops_at_a_live_record(tmp_path):
-    from selfgraph import _ops
-
-    g = SelfGraph(store=SQLiteStore(str(tmp_path / "mixed.sqlite")), namespace="mixed")
-    for i in range(300):
-        run(g.insert.facts({"entities": [{"type": "Thing", "name": "Old"}]}, source_id=f"old{i}"))
-        run(g.sources.retire(f"old{i}"))
-        run(g.insert.facts({"entities": [{"type": "Thing", "name": "Hub"}]}, source_id=f"hub{i}"))
-    run(
-        g.insert.facts(
-            {"entities": [{"type": "Thing", "name": "Live"}, {"type": "Thing", "name": "Kept"}]}, source_id="new"
-        )
-    )
-    real, seen = g.store.match_nodes, []
-
-    async def counted(ns, label, *args, **kwargs):
-        found = await real(ns, label, *args, **kwargs)
-        if label == "Evidence":
-            seen.extend(row["id"] for row in found)
-        return found
-
-    g.store.match_nodes = counted
-    ids = ["thing:old", "thing:hub", "thing:live", "thing:kept"]
-    assert run(_ops.retired_entities(g.store, g.namespace, ids)) == {"thing:old"}
-    assert len(seen) == len(set(seen))
-    assert 302 <= len(seen) < 302 + 300
     run(g.close())

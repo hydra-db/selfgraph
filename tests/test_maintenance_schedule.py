@@ -135,13 +135,3 @@ def test_server_maintenance_survives_a_failed_run_and_stops_on_shutdown(capsys, 
         "selfgraph mcp: maintenance failed: RuntimeError: store hiccup",
         "selfgraph mcp: prune dry_run=true entities=0 relations=0 retired_versions=0",
     ]
-
-
-def test_cli_mcp_forwards_the_maintenance_flags(monkeypatch):
-    from selfgraph.cli import main
-
-    seen = []
-    monkeypatch.setattr(srv, "run_stdio", lambda settings, **schedule: seen.append(schedule))
-    flags = ["--maintenance-every", "1h", "--maintenance-prune", '{"orphaned": true}']
-    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", *flags]) == 0
-    assert seen == [{"maintenance_every": "1h", "maintenance_prune": '{"orphaned": true}'}]

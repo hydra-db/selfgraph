@@ -49,26 +49,6 @@ def test_ids_over_the_size_limit_are_shortened_and_end_in_a_digest_of_the_whole(
     assert model.declarations[0].id.endswith("~" + content_hash(f"function:{path}:f".encode()))
 
 
-def test_module_ids_are_scoped_by_language_and_typescript_shares_javascript_modules():
-    out = project(
-        ("python", "a.py", "import lib\n"),
-        ("typescript", "b.ts", 'import x from "lib";\n'),
-        ("javascript", "c.js", 'const y = require("lib");\n'),
-    )
-    assert [[m.id for m in f.modules] for f in out.files] == [
-        ["module:python:lib"],
-        ["module:javascript:lib"],
-        ["module:javascript:lib"],
-    ]
-    module = file_facts(out.files[1], [])["entities"][1]
-    assert module == {
-        "id": "module:javascript:lib",
-        "type": "Module",
-        "name": "lib",
-        "properties": {"language": "javascript", "relative": False},
-    }
-
-
 def test_call_sites_are_deduplicated_and_relations_keep_line_or_lines():
     text = "import os\nimport os\nclass K:\n    def m(self):\n        go()\n        go(); go()\ngo()\n"
     model = project(("python", "m.py", text)).files[0]

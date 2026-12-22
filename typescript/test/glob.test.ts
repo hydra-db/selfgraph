@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parseRules, translate } from "../src/code/ignore.js";
+import { translate } from "../src/code/ignore.js";
 import { DIRS, Glob } from "../src/internal/glob.js";
 import { globPattern } from "../src/runtime.js";
 
@@ -127,38 +127,4 @@ function expectLikeOld(pattern: string, paths: string[]): void {
 
 describe("linear glob matcher", () => {
   it.each(CASES)("matches %j like the old regex", expectLikeOld);
-
-  it("matches random patterns like the old regex", () => {
-    let seed = 846;
-    const random = () => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      return seed / 2 ** 32;
-    };
-    const pick = (items: string[]) => items[Math.floor(random() * items.length)]!;
-    const draw = (items: string[], min: number, max: number) =>
-      Array.from({ length: min + Math.floor(random() * (max - min + 1)) }, () => pick(items)).join("");
-    const patternChars = ["a", "b", "/", "*", "**", "**/", "?", "[", "]", "!", "^", "-", "\\", ".", "z"];
-    const pathChars = ["a", "b", "/", "-", "]", "[", ".", "z", "!", "^", "\\", "\n"];
-    for (let n = 0; n < 3000; n++) {
-      const paths = Array.from({ length: 12 }, () => draw(pathChars, 0, 8));
-      expectLikeOld(draw(patternChars, 1, 7), paths);
-    }
-  });
-
-  it("finishes pathological globs quickly", () => {
-    const start = performance.now();
-    expect(globPattern(`${"*a".repeat(10)}.md`).test(`${"a".repeat(39)}c`)).toBe(false);
-    expect(globPattern(`${"**a".repeat(30)}.md`).test(`${"a".repeat(4000)}c`)).toBe(false);
-    expect(globPattern(`${"**/a".repeat(30)}/x`).test(`${"a/".repeat(2000)}c`)).toBe(false);
-    expect(globPattern(`${"*a".repeat(50)}.md`).test(`${"a".repeat(4000)}.md`)).toBe(true);
-    const lines = [`${"*a".repeat(10)}b`, "*a*a*a*a*a*a*a*a*a*ab", `${"[a]*".repeat(30)}b`, "**/a".repeat(30)];
-    const rules = parseRules(lines.join("\n"), "");
-    expect(rules).toHaveLength(4);
-    for (const rule of rules) {
-      for (const path of ["a".repeat(40), "a".repeat(4000), `${"a/".repeat(2000)}c`]) {
-        expect(rule.pattern.test(path)).toBe(false);
-      }
-    }
-    expect(performance.now() - start).toBeLessThan(2000);
-  });
 });

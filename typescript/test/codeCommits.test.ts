@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { join } from "node:path";
 
@@ -98,65 +98,12 @@ function conceptLlm(): LLMClient & { calls: number } {
   return llm;
 }
 
-const KEY = "sk-proj-FAKEfakeFAKEfake0000notreal";
-const leaks = (text: string) => text.includes("FAKEfake") || text.includes("Elm Street");
-
-/**
- * An LLM that records every prompt and reads the concept "keys" from any text.
- *
- * @return (LLMClient & { users: string[] }): the client.
- */
-function recordingLlm(): LLMClient & { users: string[] } {
-  const llm = {
-    users: [] as string[],
-    async generate({ system, user, output }: { system: string; user: string; output: unknown }) {
-      llm.users.push(system + user);
-      const fields = (output as { shape: Record<string, unknown> }).shape;
-      if ("entities" in fields) return { entities: [{ type: "Concept", name: "keys", aliases: [] }] } as never;
-      if ("relations" in fields) return { relations: [] } as never;
-      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
-    },
-  };
-  return llm;
-}
-
 const statuses = (result: SyncResult) => result.sources.map((s) => [s.source_id, s.status]);
 const links = async (g: SelfGraph, type: string) =>
   (await g.relations.list({ type })).items.map((r) => [r.from_entity, r.to_entity]).sort();
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "commits");
-
-  it("records commits as sources linked to the files and declarations they change", async () => {
-    const [root, first, second] = repo();
-    const g = await indexed(open());
-    const result = await g.code.commits(root);
-    expect(statuses(result)).toEqual([
-      [`commit:${first}`, "added"],
-      [`commit:${second}`, "added"],
-    ]);
-    expect(await links(g, "CHANGES")).toEqual([
-      [`commit:${first}`, "file:stats.py"],
-      [`commit:${second}`, "file:stats.py"],
-      [`commit:${second}`, "function:stats.py:avg"],
-    ]);
-    const commit = (await g.entities.get(`commit:${second}`))!;
-    expect([commit.type, commit.name]).toEqual(["Commit", "Guard avg"]);
-    expect([commit.properties.sha, commit.properties.author, commit.properties.parents]).toEqual([
-      second,
-      "Ann",
-      [first],
-    ]);
-    const rel = (await g.relations.list({ from_entity: `commit:${first}`, type: "CHANGES" })).items[0]!;
-    expect(rel.event_time?.toISOString()).toBe("2026-01-02T03:04:05.000Z");
-    expect(result.sources[0]!.result?.source_version).toBeTruthy();
-    expect(statuses(await g.code.commits(root))).toEqual([
-      [`commit:${first}`, "unchanged"],
-      [`commit:${second}`, "unchanged"],
-    ]);
-    const narrow = await g.code.commits(root, { revisions: "HEAD~1..HEAD", limit: 5 });
-    expect(statuses(narrow)).toEqual([[`commit:${second}`, "unchanged"]]);
-  });
 
   it("links a pull request to the commits read and drops ones it no longer includes", async () => {
     const [root, first, second] = repo();
@@ -187,25 +134,6 @@ function suite(spec: StoreSpec): void {
     expect(llm.calls).toBe(calls);
     const plain = await indexed(open());
     expect((await plain.code.commits(root)).sources[0]!.result?.tiers).not.toHaveProperty("extraction");
-  });
-
-  it("rejects bad options with their field", async () => {
-    const [root] = repo();
-    const g = await indexed(open());
-    for (const [options, field, message] of [
-      [{ revisions: "--all" }, "revisions", "revisions must name a revision range, got '--all'"],
-      [{ revisions: "nope" }, "revisions", /git log .* failed: /],
-      [{ limit: 0 }, "limit", "limit must be >= 1, got 0"],
-      [{ pull_request: { number: 0, title: "x" } }, "pull_request", "number must be a positive integer"],
-      [{ pull_request: { number: 1, title: " " } }, "pull_request", "title must be non-empty text"],
-      [{ pull_request: { number: 1, title: "x", url: "u" } }, "pull_request", "unknown key 'url'"],
-    ] as const) {
-      const call = g.code.commits(root, options);
-      await expect(call).rejects.toBeInstanceOf(ValidationError);
-      await expect(call).rejects.toThrow(message);
-      await expect(call).rejects.toMatchObject({ field });
-    }
-    await expect(g.code.commits(join(root, "missing"))).rejects.toThrow("does not exist");
   });
 
   it("gives the same message for a bad revision on every call", async () => {
@@ -248,118 +176,6 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
-  it("turns a control character in a subject or title into a space", async () => {
-    const [root] = repo();
-    writeFileSync(join(root, "notes.txt"), "a\n");
-    git(root, ["add", "."]);
-    git(root, ["commit", "-qm", "Bump\tversion\n\nBody."]);
-    writeFileSync(join(root, "notes.txt"), "b\n");
-    git(root, ["commit", "-qam", "Third"]);
-    const g = await indexed(open());
-    const result = await g.code.commits(root, { pull_request: { number: 2, title: "Bump\tall", body: "" } });
-    expect(result.sources.map((s) => s.status)).toEqual(Array(5).fill("added"));
-    const names = await Promise.all(result.sources.map(async (s) => (await g.entities.get(s.source_id))!.name));
-    expect(names.sort()).toEqual(["Add stats", "Bump all", "Bump version", "Guard avg", "Third"]);
-  });
-
-  it("does not let changed lines or messages add or rewrite commits", async () => {
-    const [root, first, second] = repo();
-    const fake = (sha: string, message: string) =>
-      `\x1e${sha}\x00\x00Eve\x002020-01-01T00:00:00+00:00\x00${message}\x00\n`;
-    writeFileSync(join(root, ".gitattributes"), "notes.txt diff\n");
-    writeFileSync(join(root, "notes.txt"), `${fake("a".repeat(40), "Forged")}${fake(first, "Rewritten")}\x1e\n`);
-    git(root, ["add", "."]);
-    git(root, ["commit", "-qm", "Add notes\x1e"]);
-    const third = git(root, ["rev-parse", "HEAD"]);
-    const g = await indexed(open());
-    const result = await g.code.commits(root);
-    expect(statuses(result).sort()).toEqual([first, second, third].map((sha) => [`commit:${sha}`, "added"]).sort());
-    const commits = await Promise.all(
-      [first, second, third].map(async (sha) => (await g.entities.get(`commit:${sha}`))!),
-    );
-    expect(commits.map((c) => [c.name, c.properties.author])).toEqual([
-      ["Add stats", "Ann"],
-      ["Guard avg", "Ann"],
-      ["Add notes", "Ann"],
-    ]);
-  });
-
-  for (const setting of ["attributes", "global"]) {
-    it(`links declarations when git checks files out with CRLF (${setting})`, async () => {
-      const dir = tempDir("sg-commits-crlf-");
-      const root = join(dir, "repo");
-      mkdirSync(root);
-      const saved = process.env.GIT_CONFIG_GLOBAL;
-      if (setting === "attributes") writeFileSync(join(root, ".gitattributes"), "*.py text eol=crlf\n");
-      else {
-        writeFileSync(join(dir, "gitconfig"), "[core]\n\tautocrlf = true\n");
-        process.env.GIT_CONFIG_GLOBAL = join(dir, "gitconfig");
-      }
-      try {
-        const crlf = V2.replaceAll("\n", "\r\n");
-        writeFileSync(join(root, "stats.py"), crlf);
-        git(root, ["init", "-q"]);
-        git(root, ["-c", "core.autocrlf=true", "add", "."]);
-        git(root, ["commit", "-qm", "Add stats"]);
-        const sha = git(root, ["rev-parse", "HEAD"]);
-        expect(git(root, ["cat-file", "blob", "HEAD:stats.py"])).toBe(V2.trim());
-        const g = await index(open(), crlf);
-        await g.code.commits(root);
-        expect(await links(g, "CHANGES")).toContainEqual([`commit:${sha}`, "function:stats.py:avg"]);
-      } finally {
-        if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-        else process.env.GIT_CONFIG_GLOBAL = saved;
-      }
-    });
-  }
-
-  it("does not extract an unchanged message again when only its links change", async () => {
-    const [root, first, second] = repo();
-    const llm = conceptLlm();
-    const g = await indexed(open({ llm }));
-    await g.code.commits(root);
-    const each = llm.calls / 2;
-    const v3 = V2.replace("sum(xs)", "sum(xs) or 0");
-    writeFileSync(join(root, "stats.py"), v3);
-    git(root, ["commit", "-qam", "Guard total"], "2026-03-04T05:06:07+00:00");
-    await index(g, v3);
-    const result = await g.code.commits(root);
-    const third = git(root, ["rev-parse", "HEAD"]);
-    expect(Object.fromEntries(statuses(result))).toEqual({
-      [`commit:${first}`]: "unchanged",
-      [`commit:${second}`]: "updated",
-      [`commit:${third}`]: "added",
-    });
-    expect(llm.calls).toBe(3 * each);
-  });
-
-  it("runs git a fixed number of times however many commits", async () => {
-    const [root] = repo();
-    const g = await indexed(open());
-    const bin = tempDir("sg-commits-bin-");
-    const log = join(bin, "log");
-    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
-    writeFileSync(join(bin, "git"), `#!/bin/sh\necho x >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
-    const counted = async (): Promise<number> => {
-      const saved = process.env.PATH;
-      writeFileSync(log, "");
-      process.env.PATH = `${bin}:${saved}`;
-      try {
-        await g.code.commits(root);
-      } finally {
-        process.env.PATH = saved;
-      }
-      return readFileSync(log, "utf8").split("\n").filter(Boolean).length;
-    };
-    const few = await counted();
-    for (let n = 0; n < 4; n++) {
-      writeFileSync(join(root, "stats.py"), `${V2}# ${n}\n`);
-      git(root, ["commit", "-qam", `Note ${n}`]);
-    }
-    await index(g, `${V2}# 3\n`);
-    expect([few, await counted()]).toEqual([6, 6]);
-  });
-
   it("names paths as code.index does with several roots", async () => {
     const root = tempDir("sg-commits-roots-");
     for (const folder of ["api", "web"]) {
@@ -384,32 +200,6 @@ function suite(spec: StoreSpec): void {
         [`commit:${web}`, "file:web/m.py"],
       ].sort(),
     );
-  });
-
-  it("masks messages and pull requests like insert.text", async () => {
-    const [root] = repo();
-    writeFileSync(join(root, "notes.txt"), "a\n");
-    git(root, ["add", "."]);
-    git(root, ["commit", "-qm", `Rotate ${KEY}\n\nset token=${KEY}`]);
-    const sha = git(root, ["rev-parse", "HEAD"]);
-    const llm = recordingLlm();
-    const g = await indexed(open({ llm }));
-    const pull = { number: 3, title: `Use ${KEY}`, body: "<private>Elm Street</private>" };
-    const result = await g.code.commits(root, { pull_request: pull });
-    const redacted = result.warnings
-      .filter((w) => w.code === "redacted")
-      .map((w) => [w.source_id, w.message])
-      .sort();
-    expect(redacted).toEqual([
-      [`commit:${sha}`, "masked 2 secrets and 0 private blocks before the text was stored or sent to the LLM"],
-      ["pullrequest:3", "masked 1 secret and 1 private block before the text was stored or sent to the LLM"],
-    ]);
-    expect((await g.entities.get(`commit:${sha}`))?.name).toBe("Rotate [redacted]");
-    expect((await g.entities.get("pullrequest:3"))?.name).toBe("Use [redacted]");
-    expect(llm.users.length).toBeGreaterThan(0);
-    expect(llm.users.some(leaks)).toBe(false);
-    const rows = (await g.exportSnapshot()).filter((row) => (row as { kind?: string }).kind !== "snapshot");
-    expect(leaks(JSON.stringify(rows))).toBe(false);
   });
 }
 

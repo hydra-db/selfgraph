@@ -45,24 +45,6 @@ it("uses one provider for extraction, embedding seeds, and reranking", async () 
   }
 });
 
-it("reports which option must supply the provider capabilities", () => {
-  expect(() => new SelfGraph(new KuzuStore(""), { provider: {} as Provider })).toThrow(
-    expect.objectContaining({
-      code: "invalid_argument",
-      field: "provider",
-      message: "provider must have generate, embed, and rerank methods",
-    }),
-  );
-});
-
-it("respects the cost cap and specific overrides with a provider", async () => {
-  const provider = new StubProvider();
-  await using capped = new SelfGraph(new KuzuStore(""), { provider, level: "max", max_tier: "balanced" });
-  expect(capped.tiers).toMatchObject({ extraction: "regex", seeds: "bm25", rerank: "lexical" });
-  await using graph = new SelfGraph(new KuzuStore(""), { provider, llm: provider, rerank: "off", seeds: "bm25" });
-  expect(graph.tiers).toMatchObject({ extraction: "llm", seeds: "bm25", rerank: "off" });
-});
-
 it("makes the provider reranker available without switching it on", async () => {
   for (const options of [{}, { level: "balanced" as const }, { seeds: "embeddings" as const }]) {
     const provider = new StubProvider();

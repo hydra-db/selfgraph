@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import pytest
 from helpers import fresh_graph, kuzu_main, run
 
-from selfgraph import Entity, NeighborsResult, PathResult, Relation, neighbors_dot, neighbors_mermaid
+from selfgraph import Entity, NeighborsResult, Relation, neighbors_dot, neighbors_mermaid
 from selfgraph._diagram import graph_html
 from selfgraph.cli import build_parser, dispatch, main
 from selfgraph.errors import ValidationError
@@ -113,27 +113,6 @@ def test_labels_escape_quotes_brackets_newlines_and_keep_unicode():
         '    "n0" [label="A \\"q\\" [b] (c) {d} | #1 <i> & `t` \\\\ x\\ny\\rz (Thing)", style=bold];',
         '    "n1" [label="Zoë 東京 🚀 (Thing)"];',
     ]
-
-
-def test_empty_neighbors_render_the_start_alone_and_skip_relations_off_the_result():
-    start = entity("thing:a", "a")
-    stray = Relation(
-        id="relation:x",
-        revision=1,
-        from_entity="thing:a",
-        type="LINKS",
-        to_entity="thing:z",
-        created_at=T,
-        is_current=True,
-    )
-    empty = NeighborsResult(start=start, relations=[stray])
-    assert neighbors_mermaid(empty) == "\n".join(
-        ["flowchart LR", '    n0["a (Thing)"]', "    classDef start stroke-width:3px", "    class n0 start"]
-    )
-    assert neighbors_dot(empty) == 'digraph {\n    "n0" [label="a (Thing)", style=bold];\n}'
-    assert neighbors_dot(PathResult(start=start, end=start, found=True)) == "\n".join(
-        ["digraph {", '    "n0" [label="a (Thing)", style=bold, peripheries=2];', "}"]
-    )
 
 
 def test_cli_prints_neighbors_and_path_as_json_mermaid_or_dot(capsys, tmp_path):

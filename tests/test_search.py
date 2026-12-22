@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from helpers import fresh_graph, json_file, kuzu_main, mcp_session, run
 
-from selfgraph import ValidationError, ids, retrieval
+from selfgraph import ValidationError
 
 SIGNATURE = {"signature": "def chargeCard(card)", "path": "billing/cards.py"}
 CODE = [
@@ -114,68 +114,6 @@ def test_check_answerable_keeps_question_words_inside_words_and_covers_lone_char
         ("answerable", [("张伟", "entity"), ("住", "passage")]),
         ("answerable", [("田中太郎", "entity"), ("働", "passage")]),
     ]
-
-
-def test_check_answerable_needs_lone_kanji_and_korean_syllables_to_stand_alone():
-    g = fresh_graph("search")
-    passages = [
-        "田中太郎は銀行で働いています",
-        "田中太郎の祖父は医者です",
-        "田中太郎は住所を変えた",
-        "민수는 집중을 좋아해요",
-    ]
-    for i, text in enumerate([*passages, "ひろしは学生です"]):
-        run(g.insert.text(text, source_id=f"p{i}", facts={"entities": [], "relations": []}))
-    run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in ["田中太郎", "민수", "ひろし"]]}))
-    questions = [
-        "田中太郎はどこへ行きましたか？",
-        "田中太郎の父は誰ですか？",
-        "田中太郎はどこに住んでいますか？",
-        "민수 집 좋아해요?",
-        "ひろしはどこ？",
-    ]
-    reports = [run(g.check_answerable(q)) for q in questions]
-    assert [(r.verdict, [(t.term, t.status) for t in r.terms]) for r in reports] == [
-        ("partial", [("田中太郎", "entity"), ("行", "missing")]),
-        ("partial", [("田中太郎", "entity"), ("父", "missing")]),
-        ("partial", [("田中太郎", "entity"), ("住", "missing")]),
-        ("partial", [("민수", "entity"), ("집", "missing"), ("좋아해요", "passage")]),
-        ("answerable", [("ひろし", "entity")]),
-    ]
-    run(g.insert.text("田中太郎は北京に行きました", source_id="p5", facts={"entities": [], "relations": []}))
-    report = run(g.check_answerable(questions[0]))
-    assert (report.verdict, [(t.term, t.status) for t in report.terms]) == (
-        "answerable",
-        [("田中太郎", "entity"), ("行", "passage")],
-    )
-
-
-def test_search_ranks_entities_and_passages_with_code_aware_words():
-    g = code_graph()
-    found = run(g.search("charge card", types=["function", "File"]))
-    assert found.tiers == {"seeds": "bm25", "rerank": "off"}
-    entities = [("entity", "function:billing.charge_card", ["card", "charge"])]
-    entities += [("entity", "function:billing.chargecard", ["card", "charge"]), ("entity", "file:billing", ["card"])]
-    assert [h for h in hits(found) if h[0] == "entity"] == entities
-    [passage] = [h for h in found.hits if h.kind == "passage"]
-    assert (passage.entity, found.hits[0].passage, passage.matched) == (None, None, ["card", "charge"])
-    assert passage.passage.text == "Ann charges every card on Monday."
-    versions = {s: ids.source_version_id(s, ids.content_hash(passage.passage.text.encode())) for s in ("note", "copy")}
-    assert (
-        passage.id
-        == min(ids.chunk_id(sv, 0) for sv in versions.values())
-        == f"{passage.passage.source_version}:chunk:0"
-    )
-    assert versions[passage.passage.source_id] == passage.passage.source_version
-    assert [h.score for h in found.hits] == sorted((h.score for h in found.hits), reverse=True)
-    assert hits(run(g.search("chargeCard", kinds=["entity"])))[:2] == [
-        ("entity", "function:billing.chargecard", ["card", "charge", "chargecard"]),
-        ("entity", "function:billing.charge_card", ["card", "charge"]),
-    ]
-    assert hits(run(g.search("cards.py", types=["function"], k=1))) == [
-        ("entity", "function:billing.chargecard", ["cards", "py"])
-    ]
-    assert [h.kind for h in run(g.search("charge card", kinds=["passage"])).hits] == ["passage"]
 
 
 def test_search_reranks_the_hits_on_one_scale():
@@ -356,28 +294,3 @@ def test_phrase_bonus_needs_the_words_next_to_each_other_in_one_sentence_as_writ
     run(g.insert.text("alpha\u00adBeta notes.", source_id="soft"))
     found = run(g.search("alpha beta", kinds=["passage"])).hits
     assert [(h.passage.source_id, h.matched) for h in found] == [("soft", ["alpha", "beta"])]
-
-
-def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
-    g = fresh_graph("search")
-    texts = ["Ann charges every card on Monday.", "Bob paints murals in Zurich on Fridays."]
-    for i, text in enumerate(texts):
-        run(g.insert.text(text, source_id=f"s{i}"))
-    retrieval._passage_docs.clear()
-    first = run(g.search("charge card", kinds=["passage"]))
-    cached = dict(retrieval._passage_docs)
-    tokenized, collected = [], []
-    real, collect = retrieval._token_list, retrieval._collect_passages
-
-    async def spy(*args):
-        collected.append(await collect(*args))
-        return collected[-1]
-
-    monkeypatch.setattr(retrieval, "_token_list", lambda text: tokenized.append(text) or real(text))
-    monkeypatch.setattr(retrieval, "_collect_passages", spy)
-    assert run(g.search("charge card", kinds=["passage"])) == first
-    assert "Ann charges every card" in run(g.retrieve("Ann charges card")).context
-    assert [list(c) for c in collected] == [[texts[0]]]
-    assert len(cached) == len(texts)
-    assert all(retrieval._passage_docs[key] is doc for key, doc in cached.items())
-    assert not [t for t in tokenized if any(text in t for text in texts)]

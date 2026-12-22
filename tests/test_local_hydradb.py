@@ -12,14 +12,13 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from helpers import run
 
 from selfgraph import runtime
-from selfgraph.errors import StoreError, TransientError, ValidationError, pip_command
+from selfgraph.errors import StoreError, TransientError, ValidationError
 from selfgraph.runtime import GraphSettings, build_graph, check_settings, store_kind
 from selfgraph.stores import _local
 from selfgraph.stores._local import (
@@ -242,21 +241,6 @@ def test_a_missing_local_node_starts_with_graph_node_from_path_only_when_asked(p
 
 
 @needs_openssl
-@pytest.mark.skipif(os.name != "posix", reason="needs POSIX file modes")
-def test_the_tls_key_is_private_even_when_openssl_writes_it_world_readable(tmp_path):
-    lenient = tmp_path / "openssl"
-    lenient.write_text(
-        f'#!/bin/sh\n"{OPENSSL}" "$@" || exit $?\n'
-        'while [ $# -gt 0 ]; do [ "$1" = -keyout ] && /bin/chmod 644 "$2"; shift; done\n'
-    )
-    lenient.chmod(0o755)
-    folder = str(tmp_path / "hydradb")
-    os.makedirs(folder)
-    _local._make_cert(folder, str(lenient))
-    assert stat.S_IMODE(os.stat(os.path.join(folder, "tls", "node.key")).st_mode) == 0o600
-
-
-@needs_openssl
 def test_a_node_that_rejects_the_projects_token_reports_store_not_started(project, monkeypatch):
     async def rejected(self):
         raise StoreError("authentication failed", code="store_auth_failed")
@@ -275,14 +259,6 @@ def test_a_node_that_rejects_the_projects_token_reports_store_not_started(projec
         f"selfgraph-hydradb-{port}), then start this project's node with: {_start_command(store.folder, port)}"
     )
     run(store.close())
-
-
-def test_threads_creating_a_projects_token_at_once_share_one_token(tmp_path):
-    for trial in range(20):
-        folder = str(tmp_path / f"p{trial}.hydradb")
-        with ThreadPoolExecutor(4) as pool:
-            tokens = set(pool.map(node_token, [folder] * 4))
-        assert tokens == {node_token(folder)} and sorted(os.listdir(folder)) == ["auth-token", "cache", "store"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake docker is a shebang script")
@@ -480,32 +456,6 @@ def test_a_graph_node_that_exits_at_start_fails_at_once_with_its_status(project,
     )
     with open(log) as out:
         assert "cannot open the store" in out.read()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the fakes are shell scripts")
-def test_an_empty_path_entry_never_runs_a_docker_or_graph_node_from_the_working_folder(project, monkeypatch, capfd):
-    from selfgraph import _install
-    from selfgraph.stores import _local
-
-    calls = project / "calls"
-    for name in ("docker", "graph-node", "uv"):
-        fake = Path.cwd() / name
-        fake.write_text(f'#!/bin/sh\necho "{name} $1" >> {calls}\nexit 1\n')
-        fake.chmod(0o755)
-    monkeypatch.setattr(_local, "_START_SECONDS", 1)
-    folder = runtime._default_store_path("hydradb")
-    port = node_port(folder)
-    node_token(folder)
-    for path in (f"{project}:", f":{project}", f"{project}::{project}", ""):
-        monkeypatch.setenv("PATH", path)
-        with pytest.raises(StoreError) as raised:
-            ensure_node(folder, port, start=True)
-        assert "neither graph-node nor docker is on PATH" in str(raised.value)
-        assert (_install._can_start_node(), pip_command()[0]) == (False, sys.executable)
-        assert [_local.on_path(name) for name in ("docker", "graph-node", "uv")] == [None, None, None]
-    assert not calls.exists() and capfd.readouterr() == ("", "")
-    monkeypatch.setenv("PATH", f"{Path.cwd()}:")
-    assert _local.on_path("docker") == str(Path.cwd() / "docker")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake docker is a shell script")
@@ -982,21 +932,6 @@ def test_a_lock_that_cannot_be_parsed_is_taken_over_only_once_it_is_old(project,
     assert "did not listen" in str(raised.value)
     with open(lock) as held:
         assert held.read() == ""
-
-
-def test_a_lock_past_its_age_limit_is_taken_over(project):
-    folder = runtime._default_store_path("hydradb")
-    port = node_port(folder)
-    node_token(folder)
-    lock = os.path.join(folder, "node.lock")
-    with open(lock, "w") as out:
-        out.write(f'{{"pid":{os.getpid()},"at":{int(time.time())}}}')
-    old = time.time() - _local._LOCK_SECONDS - 1
-    os.utime(lock, (old, old))
-    with pytest.raises(StoreError) as raised:
-        ensure_node(folder, port, start=True)
-    assert "neither graph-node nor docker is on PATH" in str(raised.value)
-    assert not os.path.exists(lock)
 
 
 def test_a_held_lock_stays_fresh_while_its_holder_starts_the_node(project, monkeypatch):

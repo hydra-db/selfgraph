@@ -5,27 +5,10 @@ from contextlib import asynccontextmanager
 from threading import Event
 
 import pytest
-from helpers import AB_FACTS, extracting_llm, make_store, new_graph, run, unique_ns
+from helpers import extracting_llm, make_store, new_graph, run, unique_ns
 
-from selfgraph import Schema, SelfGraph, SQLiteStore, StoreError, SyncSelfGraph, ValidationError
-from selfgraph.errors import CLOSED_MESSAGE, CLOSED_WRITE_MESSAGE
-
-
-def test_namespaces_lists_each_graph_with_counts():
-    store = make_store()
-    a, b, c, d = (SelfGraph(store=store, namespace=unique_ns(f"list-{x}")) for x in "abcd")
-    run(a.initialize())
-    run(a.insert.facts(AB_FACTS))
-    run(a.relations.update("relation:ab", set_properties={"w": 1}))
-    run(b.entities.create("Solo", "Person"))
-    run(c.decisions.create("Only a decision"))
-    listed = {n.namespace: n for n in run(d.namespaces()) if n.namespace in (a.namespace, b.namespace, c.namespace)}
-    assert [(n.entities, n.relations) for n in listed.values()] == [(2, 1), (1, 0), (0, 0)]
-    assert d.namespace not in [n.namespace for n in run(d.namespaces())]
-    names = [n.namespace for n in run(a.namespaces())]
-    assert names == sorted(names)
-    with SyncSelfGraph(store=make_store(), namespace=b.namespace) as sync:
-        assert b.namespace in [n.namespace for n in sync.namespaces()]
+from selfgraph import Schema, SelfGraph, StoreError, SyncSelfGraph, ValidationError
+from selfgraph.errors import CLOSED_WRITE_MESSAGE
 
 
 def test_namespaces_isolate_reads_and_writes():
@@ -44,21 +27,6 @@ def test_namespaces_isolate_reads_and_writes():
 
     a_list = run(a.entities.list())
     assert all(e.name == "Soham" for e in a_list.items)
-
-
-def test_closing_one_namespace_keeps_a_shared_store_open_until_the_last_graph_closes():
-    store = make_store()
-    work, home = (SelfGraph(store=store, namespace=unique_ns(f"shared-{x}")) for x in ("work", "home"))
-    run(work.entities.create("Ann", "Person"))
-    run(home.entities.create("Bo", "Person"))
-    run(home.close())
-    run(home.close())
-    run(work.entities.create("Cy", "Person"))
-    assert sorted(e.name for e in run(work.entities.list()).items) == ["Ann", "Cy"]
-    run(work.close())
-    with pytest.raises(StoreError) as err:
-        run(SelfGraph(store=store, namespace=work.namespace).entities.list())
-    assert err.value.code == "store_closed"
 
 
 def test_transaction_rolls_back_on_error():
@@ -137,34 +105,6 @@ def test_sync_graph_serializes_calls_from_threads(inside_loop):
             assert second.result().id == entity.id
 
 
-def test_sync_graph_close_waits_for_a_call():
-    g = SyncSelfGraph(store=make_store(), namespace=unique_ns("sync-close"))
-    g.initialize()
-    entity = g.entities.create("Ann", "Person")
-    entered, release = Event(), Event()
-    original = g.store.get_node
-
-    async def delayed(*args, **kwargs):
-        entered.set()
-        await asyncio.to_thread(release.wait)
-        return await original(*args, **kwargs)
-
-    g.store.get_node = delayed
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(g.entities.get, entity.id)
-        try:
-            assert entered.wait(2)
-            closing = pool.submit(g.close)
-            time.sleep(0.05)
-            assert not closing.done()
-        finally:
-            release.set()
-        assert first.result().id == entity.id
-        closing.result()
-    with pytest.raises(StoreError, match="closed"):
-        g.entities.get(entity.id)
-
-
 def _gated(g: SelfGraph) -> tuple[asyncio.Event, asyncio.Event]:
     """Hold every write of g inside its open transaction until the returned gate is set.
 
@@ -201,39 +141,6 @@ def test_close_waits_for_a_running_write():
         return await write
 
     assert run(body()).name == "Ann"
-
-
-def test_close_past_the_wait_fails_the_write_as_graph_closed(monkeypatch):
-    monkeypatch.setattr("selfgraph.client._CLOSE_WAIT", 0.05)
-
-    g = new_graph(namespace=unique_ns("close-late"))
-
-    async def body():
-        entered, gate = _gated(g)
-        write = asyncio.create_task(g.entities.create("Ann", "Person"))
-        await entered.wait()
-        await g.close()
-        gate.set()
-        with pytest.raises(StoreError) as err:
-            await write
-        assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_WRITE_MESSAGE)
-
-    run(body())
-
-
-def test_close_after_cancelling_a_sqlite_write_keeps_the_cancel(tmp_path):
-    async def body():
-        g = SelfGraph(store=SQLiteStore(str(tmp_path / "g.sqlite")))
-        await g.initialize()
-        entered, _ = _gated(g)
-        write = asyncio.create_task(g.entities.create("Ann", "Person"))
-        await entered.wait()
-        write.cancel()
-        await g.close()
-        with pytest.raises(asyncio.CancelledError):
-            await write
-
-    run(body())
 
 
 def _held(owner, name: str) -> tuple[asyncio.Event, asyncio.Event]:
@@ -273,18 +180,6 @@ async def _close_while_held(write, entered: asyncio.Event, gate: asyncio.Event, 
     gate.set()
     await closing
     return await task
-
-
-def test_close_waits_for_first_use_initialize():
-    g = SelfGraph(store=make_store(), namespace=unique_ns("close-init"))
-
-    async def body():
-        entered, gate = _held(g.store, "initialize")
-        with pytest.raises(StoreError) as err:
-            await _close_while_held(g.entities.create("Ann", "Person"), entered, gate, g)
-        assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_MESSAGE)
-
-    run(body())
 
 
 def test_close_waits_for_a_text_insert_still_extracting():

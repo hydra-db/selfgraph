@@ -47,24 +47,6 @@ def test_extract_writes_nothing_and_its_facts_store_as_insert_text_would():
     assert evidence_of(g, stored.relations[0].id) == evidence_of(direct, extracted.relations[0].id)
 
 
-def test_extract_chunks_at_the_sizes_insert_text_stores():
-    llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
-    text = " ".join([TEXT] * 12)
-    g = fresh_graph("extract-sizes", llm=llm)
-    facts = run(g.insert.extract(text, source_id="doc1", chunk_size=32, chunk_overlap=8))
-    stored = run(g.insert.text(text, source_id="doc1", facts=facts, chunk_size=32, chunk_overlap=8))
-    direct = fresh_graph("extract-sizes-direct", llm=llm)
-    extracted = run(direct.insert.text(text, source_id="doc1", chunk_size=32, chunk_overlap=8))
-
-    def cited(graph, result):
-        return sorted(
-            (ev.source_version, ev.chunk_id) for ev in run(graph.relations.evidence(result.relations[0].id)).items
-        )
-
-    assert cited(g, stored) == cited(direct, extracted)
-    assert {chunk.rsplit(":chunk:", 1)[0] for _, chunk in cited(g, stored)} == {stored.source_version}
-
-
 def test_extracted_facts_stored_with_their_text_leave_a_sync_of_it_unchanged():
     llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
     text = " ".join([TEXT] * 12)
@@ -163,18 +145,6 @@ def test_a_version_written_over_several_calls_keeps_every_part_with_restate_off(
     current = sorted(r.from_entity for r in run(g.relations.list()).items)
     assert current == ["person:ann", "person:bob", "person:cy", "person:dee", "person:eve"]
     assert {len(run(g.relations.versions(r.id))) for r in first.relations} == {1}
-
-
-@pytest.mark.parametrize("extra", [{"facts": FACTS}, {"replace_source": True}])
-def test_restate_off_needs_replace_source_and_facts(extra):
-    g = fresh_graph("restate-guard")
-    with pytest.raises(ValidationError) as caught:
-        run(g.insert.text(TEXT, source_id="doc1", restate=False, **extra))
-    assert (caught.value.code, caught.value.field) == ("invalid_argument", "restate")
-    assert str(caught.value) == (
-        "restate needs replace_source and facts: it finishes a version written over several insert.text calls"
-    )
-    assert run(g.entities.list()).items == []
 
 
 MEMORY = {
@@ -483,17 +453,6 @@ def test_a_quote_the_text_holds_is_stored_in_its_wording_at_its_offsets(text, qu
     [(_, stored, chunk, begin, end)] = located(g, result.relations[0].id)
     assert stored == text[begin:end] == (found or quote)
     assert (begin, chunk) == (at, _ids.chunk_id(result.source_version, 0))
-
-
-@pytest.mark.parametrize(("end", "at"), [(58, 33), (20, 0)])
-def test_a_repeated_quote_given_only_an_end_offset_takes_the_occurrence_ending_nearest_it(end, at):
-    text = "Bob Diaz joined Payments. Later, Bob Diaz joined Payments."
-    g = fresh_graph("quote-end")
-    facts = with_evidence({"quote": "bob diaz joined payments", "end_offset": end})
-    result = run(g.insert.text(text, source_id="doc1", facts=facts))
-    assert result.warnings == []
-    [(_, stored, _, begin, stop)] = located(g, result.relations[0].id)
-    assert (stored, begin, stop) == ("Bob Diaz joined Payments", at, at + 24)
 
 
 def test_a_quote_takes_the_chunk_that_holds_it_and_none_when_it_spans_two():

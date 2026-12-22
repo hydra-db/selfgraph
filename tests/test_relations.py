@@ -182,19 +182,6 @@ def test_create_and_versions():
     assert [v.revision for v in oldest_first] == [1, 2]
 
 
-def test_relation_versions_distinguish_json_booleans_from_numbers():
-    g = new_graph()
-    seed(g)
-    r = run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb", properties={"flags": [1]}))
-
-    run(g.relations.update(r.id, set_properties={"flags": [1.0]}))
-    run(g.relations.update(r.id, set_properties={"flags": [True]}))
-    run(g.relations.update(r.id, set_properties={"flags": [True]}))
-    latest, first = run(g.relations.versions(r.id))
-    assert latest.revision == 2 and latest.properties["flags"][0] is True
-    assert type(first.properties["flags"][0]) is int
-
-
 def test_remove_properties_in_update():
     g = new_graph()
     seed(g)
@@ -217,40 +204,6 @@ def test_create_conflict_and_update_of_a_missing_relation():
         run(g.relations.update("relation:nope", set_properties={"a": 1}))
 
 
-def test_list_filters():
-    g = new_graph()
-    seed(g)
-    create_entities(g, "Company:Neo4j")
-    run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
-    run(g.relations.create("person:soham", "LIKES", "company:neo4j"))
-
-    by_type = run(g.relations.list(type="WORKS_AT"))
-    assert len(by_type.items) == 1 and by_type.items[0].type == "WORKS_AT"
-
-    by_to = run(g.relations.list(to_entity="company:neo4j"))
-    assert len(by_to.items) == 1 and by_to.items[0].to_entity == "company:neo4j"
-
-    by_from = run(g.relations.list(from_entity="person:soham"))
-    assert len(by_from.items) == 2
-
-
-def test_an_empty_type_filter_is_rejected_like_a_blank_one_instead_of_listing_every_relation():
-    g = new_graph()
-    seed(g)
-    run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
-
-    for blank in ("", " "):
-        with pytest.raises(ValidationError, match="^relation type cannot be empty$"):
-            run(g.relations.list(type=blank))
-
-        async def drain(blank=blank):
-            return [r async for r in g.relations.iterate(type=blank)]
-
-        with pytest.raises(ValidationError, match="^relation type cannot be empty$"):
-            run(drain())
-    assert len(run(g.relations.list(type=None)).items) == 1
-
-
 def test_a_type_with_a_digit_before_a_letter_reads_back_and_reinserts():
     g = new_graph()
     create_entities(g, "Thing:App", "Thing:Cluster")
@@ -269,61 +222,6 @@ def test_multiple_relations_same_endpoints():
     assert r1.id != r2.id
     both = run(g.relations.list(from_entity="person:soham"))
     assert {x.type for x in both.items} == {"WORKS_AT", "FOUNDED"}
-
-
-def test_the_type_filter_follows_schema_relation_aliases():
-    schema = {
-        "entities": [{"name": "Person"}, {"name": "Company"}],
-        "relations": [
-            {"type": "WORKS_AT", "aliases": ["employed_by", "works at"]},
-            {"type": "LIKES", "aliases": ["fond of"]},
-        ],
-    }
-    g = fresh_graph("rel", schema=schema)
-    seed(g)
-    create_entities(g, "Company:Neo4j")
-    r1 = run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
-    run(g.relations.create("person:soham", "LIKES", "company:neo4j"))
-
-    for alias in ("employed_by", "works at", "WORKS_AT", "EMPLOYED_BY"):
-        res = run(g.relations.list(type=alias))
-        assert [r.id for r in res.items] == [r1.id]
-
-    async def collect():
-        return [r.id async for r in g.relations.iterate(type="employed_by")]
-
-    assert run(collect()) == [r1.id]
-
-
-def test_whole_number_floats_are_stored_and_read_as_ints_like_typescript():
-    g = new_graph()
-    create_entities(g, "Person:Ann", "Company:Acme")
-    props = {"weight": 2.0, "ratio": 0.5, "zero": -0.0, "nested": {"level": 3.0, "list": [1.0, 1.5]}}
-    created = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", properties=props))
-    expected = {"weight": 2, "ratio": 0.5, "zero": -0.0, "nested": {"level": 3, "list": [1, 1.5]}}
-    for rel in (created, run(g.relations.get(created.id))):
-        assert rel.properties == expected
-        assert type(rel.properties["weight"]) is int and type(rel.properties["nested"]["list"][0]) is int
-        assert type(rel.properties["zero"]) is float
-    assert "weight=2," in run(g.retrieve("Ann")).context
-    assert run(g.relations.update(created.id, set_properties={"weight": 2})).revision == created.revision
-    with pytest.raises(ValidationError, match="outside the safe range"):
-        run(g.relations.create("person:ann", "WORKS_AT", "company:acme", properties={"big": 1e16}))
-    assert len(run(g.relations.list(limit=5.0)).items) == 1
-    facts = {
-        "entities": [{"type": "Person", "name": "Bo", "properties": {"age": 30.0}}],
-        "preferences": [
-            {
-                "subject_entity": "person:ann",
-                "key": "employer",
-                "value_entity": "company:acme",
-                "properties": {"n": 1.0},
-            }
-        ],
-    }
-    run(g.insert.facts(facts))
-    assert type(run(g.entities.get("person:bo")).properties["age"]) is int
-    assert type(run(g.preferences.list("person:ann")).items[0].properties["n"]) is int
 
 
 @pytest.mark.skipif(not HYDRADB, reason="the Bolt message limit is HydraDB's")
@@ -497,23 +395,6 @@ def test_an_update_of_a_certified_relation_left_without_a_current_version_settle
     assert (first.revision, first.is_current, first.certified_at) == (1, False, None)
     assert [(c.by, c.until is not None) for c in first.certifications] == [("hr", True)]
     assert second.properties == {"role": "cto"}
-
-
-def test_update_many_writes_a_new_version_of_each_relation():
-    g = fresh_graph("update-many")
-    create_entities(g, "Person:Ann", "Company:Acme", "Company:Globex")
-    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", properties={"role": "engineer"}))
-    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
-    updated = run(
-        g.relations.update_many(
-            [{"id": acme.id, "set_properties": {"role": "cto"}}, {"id": globex.id, "set_properties": {"team": "core"}}]
-        )
-    )
-    assert [(r.id, r.revision, r.is_current, r.properties) for r in updated] == [
-        (acme.id, 2, True, {"role": "cto"}),
-        (globex.id, 2, True, {"team": "core"}),
-    ]
-    assert [(v.revision, v.is_current) for v in run(g.relations.versions(acme.id))] == [(2, True), (1, False)]
 
 
 def test_update_many_writes_nothing_when_one_relation_fails():

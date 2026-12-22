@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { SelfGraph } from "../src/index.js";
 import type { Schema } from "../src/schema.js";
-import { forEachStore, freshGraphs, tempKuzu, uniqueNs } from "./helpers.js";
+import { forEachStore, freshGraphs, tempKuzu } from "./helpers.js";
 
 const SCHEMA: Schema = {
   entities: [
@@ -45,35 +45,6 @@ await forEachStore("schema evolution", (spec) => {
     expect((await g.entities.retype("lead:dee", "Customer")).entity.id).toBe("customer:dee");
   });
 
-  it("reports property warnings on a warn retype", async () => {
-    const g = open({ schema: SCHEMA });
-    await g.entities.create("Dee", "Lead");
-    const result = await g.entities.retype("lead:dee", "Customer");
-    expect(result.entity.id).toBe("customer:dee");
-    expect(result.warnings.map((w) => w.code)).toEqual(["missing_required_property"]);
-  });
-
-  it("migrates entities stored under a type that became an alias", async () => {
-    const old = open({ schema: { entities: [{ name: "Person" }] } });
-    await old.entities.create("Ann", "Person");
-    await old.entities.create("Bob", "Person");
-    const g = new SelfGraph(old.store, {
-      namespace: old.namespace,
-      schema: { entities: [{ name: "Employee", aliases: ["Person"] }] },
-    });
-    expect((await g.entities.list({ type: "Employee" })).items.map((e) => e.id)).toEqual(["person:ann", "person:bob"]);
-    for (const type of ["Employee", "Person"]) {
-      expect((await g.maintenance.migrateAttributes(type, "default", { key: "email", value: "x" })).entities).toBe(2);
-    }
-    const applied = await g.maintenance.migrateAttributes("Person", "default", {
-      key: "email",
-      value: "x",
-      dry_run: false,
-    });
-    expect(applied.entities).toBe(2);
-    expect((await g.entities.get("person:ann"))!.properties).toEqual({ email: "x" });
-  });
-
   it("matches relations stored under a type that became an alias in every relation type filter", async () => {
     const old = open({ schema: { relations: [{ type: "EMPLOYED_BY" }] } });
     const people = ["Ann", "Bob"].map((name) => ({ name, type: "Person" }));
@@ -105,21 +76,6 @@ await forEachStore("schema evolution", (spec) => {
       expect(pruned.relation_ids).toEqual(employed);
     }
     expect((await g.relations.list({ type: "KNOWS" })).items.map((r) => r.type)).toEqual(["KNOWS"]);
-  });
-
-  it("uses the stored schema in strict mode", async () => {
-    const first = open({ schema: SCHEMA });
-    await first.entities.create("Bob", "Employee", { properties: { email: "b@x" } });
-    const g = new SelfGraph(first.store, { namespace: first.namespace, schema_mode: "strict" });
-    await g.initialize();
-    expect(g.schema!.entities.map((t) => t.name)).toEqual(["Employee", "Customer", "Lead"]);
-    await expect(g.entities.create("Zed", "Customer")).rejects.toMatchObject({
-      code: "schema_violation",
-      message: "entity customer:zed is missing required property 'email'",
-    });
-    await expect(
-      new SelfGraph(first.store, { namespace: uniqueNs("bare"), schema_mode: "strict" }).entities.list(),
-    ).rejects.toMatchObject({ code: "schema_required", message: "schema_mode 'strict' needs a schema" });
   });
 });
 

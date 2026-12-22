@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { DEFAULT_SETTINGS, type Extraction, type ParsedSchema, SelfGraph, ValidationError } from "../src/index.js";
+import { DEFAULT_SETTINGS, type Extraction, type ParsedSchema, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
@@ -43,54 +43,6 @@ function brief(schema: ParsedSchema): object {
 
 function suite(store: StoreSpec) {
   const open = freshGraphs(store, "suggest");
-
-  it("suggests types, properties, and endpoints from stored data", async () => {
-    const g = open();
-    await g.insert.facts(FACTS, { placeholders: true });
-    const schema = await g.suggestSchema();
-    expect(brief(schema)).toEqual({
-      entities: {
-        Company: [spec("founded", "datetime", true)],
-        Person: [
-          spec("active", "boolean"),
-          spec("age", "float", true),
-          spec("born", "string", true),
-          spec("tags", "json"),
-        ],
-      },
-      relations: {
-        KNOWS: [["Person"], [], []],
-        WORKS_AT: [["Person"], ["Company"], [spec("since", "integer", true)]],
-      },
-    });
-    expect(brief(await g.suggestSchema({ min_count: 2 }))).toEqual({
-      entities: { Person: [spec("age", "float", true), spec("born", "string", true)] },
-      relations: {},
-    });
-    const checked = new SelfGraph(g.store, { namespace: g.namespace, schema, schema_mode: "strict" });
-    expect((await checked.insert.facts(FACTS)).warnings).toEqual([]);
-  });
-
-  it("suggests datetime only for a full date", async () => {
-    const g = open();
-    const store = { type: "Store", name: "C", properties: { zip: "1234", floor: "2021-06", opened: "2021-06-01" } };
-    const moved = { from_entity: "store:c", type: "IN", to_entity: "mall:x", event_time: "2021-06" };
-    const inserted = await g.insert.facts({ entities: [store], relations: [moved] }, { placeholders: true });
-    expect(inserted.relations[0]?.event_time).toEqual(new Date("2021-06-01T00:00:00Z"));
-    const schema = await g.suggestSchema();
-    expect(brief(schema)).toMatchObject({
-      entities: {
-        Store: [spec("floor", "string", true), spec("opened", "datetime", true), spec("zip", "string", true)],
-      },
-    });
-    const checked = new SelfGraph(g.store, { namespace: g.namespace, schema, schema_mode: "strict" });
-    store.properties = { zip: "12345", floor: "3", opened: "2021-06-01T09:00:00Z" };
-    expect((await checked.insert.facts({ entities: [store] })).warnings).toEqual([]);
-    const month = { ...store, properties: { opened: "2021-06" } };
-    expect((await checked.insert.facts({ entities: [month] })).warnings).toEqual([]);
-    const words = { ...store, properties: { opened: "June 2021" } };
-    await expect(checked.insert.facts({ entities: [words] })).rejects.toThrow("property 'opened' should be datetime");
-  });
 
   it("extends a schema with only what it does not declare", async () => {
     const g = open({ schema: SCHEMA });

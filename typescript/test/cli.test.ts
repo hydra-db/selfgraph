@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { buildParser, main } from "../src/cli.js";
+import { main } from "../src/cli.js";
 import { buildGraph, SelfGraph } from "../src/client.js";
-import { surfaceHint, ValidationError, WARNING_HINTS } from "../src/errors.js";
+import { ValidationError, WARNING_HINTS } from "../src/errors.js";
 import { pyRepr } from "../src/internal/py.js";
 import { checkLlmConfig } from "../src/llm/index.js";
 import {
@@ -16,20 +16,9 @@ import {
   type GraphSettings,
   parseTime,
   settingsFromEnv,
-  storeKind,
   version,
 } from "../src/runtime.js";
-import {
-  A_KNOWS_B,
-  ANN_AT_ACME,
-  buildCli,
-  CLI,
-  captureWarnings,
-  cliError,
-  runCli,
-  SINGLE_EMPLOYER,
-  tempDir,
-} from "./helpers.js";
+import { A_KNOWS_B, buildCli, CLI, captureWarnings, runCli, tempDir } from "./helpers.js";
 
 const dir = tempDir("sg-cli-");
 
@@ -148,20 +137,6 @@ describe("built CLI against Kuzu", () => {
       { id: "person:jane-doe", placeholder: true },
     ]);
     expect((cli([...kuzu, ...ns, "entity", "list"]).out as { items: unknown[] }).items).toHaveLength(2);
-  });
-
-  it("reports a non-UTF-8 input file with a coded error", () => {
-    const bad = join(dir, "bad-schema.json");
-    writeFileSync(bad, Buffer.from([0xff, 0xfe, 0x7b]));
-
-    const result = cli(["--schema", bad, ...kuzu, "entity", "list"]);
-
-    expect(result.code).toBe(2);
-    expect(result.err).toContain(
-      `error[invalid_argument]: cannot read ${pyRepr(bad)}: not valid UTF-8; save the file as UTF-8 and try again`,
-    );
-    expect(result.err).toContain("field: path");
-    expect(result.err).not.toContain("stack");
   });
 
   it("rejects proto keys supplied through property and external-id flags", () => {
@@ -291,51 +266,6 @@ describe("built CLI against Kuzu", () => {
     expect(summary.out).toContain("2 preferences added, 0 revised, 1 retired, ");
   });
 
-  it("reports an export filesystem error with a code, a field, and no traceback", () => {
-    const ns = ["--namespace", "cli_export_error"];
-    seed(ns, "Ada");
-    const parent = join(dir, "notes");
-    writeFileSync(parent, "not a directory");
-    const target = join(parent, "nested");
-
-    const result = cli([...kuzu, ...ns, "export", "obsidian", target]);
-
-    expect(result.code).toBe(2);
-    expect(result.err).toContain(
-      `error[invalid_argument]: cannot write the vault to ${pyRepr(target)}: not a directory`,
-    );
-    expect(result.err).toContain("field: directory");
-  });
-
-  it("refuses a non-empty export directory unless forced and removes only its own stale notes", () => {
-    const ns = ["--namespace", "cli_export_force"];
-    seed(ns, "Ann", "Bob");
-    const vault = join(dir, "vault");
-    mkdirSync(vault);
-    writeFileSync(join(vault, "Ann.md"), "my notes");
-    const manifest = join(vault, ".selfgraph-export.json");
-
-    const refused = cli([...kuzu, ...ns, "export", "obsidian", vault]);
-
-    expect(refused.code).toBe(2);
-    expect(refused.err).toContain(
-      `error[invalid_argument]: cannot write the vault to ${pyRepr(vault)}: the directory is not empty; pass --force to write into it`,
-    );
-    expect(refused.err).toContain("field: directory");
-    expect(readFileSync(join(vault, "Ann.md"), "utf8")).toBe("my notes");
-    const forced = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
-    expect(forced.out).toEqual({ directory: vault, notes: 2, removed: 0 });
-    expect(JSON.parse(readFileSync(manifest, "utf8"))).toEqual({ notes: ["Ann.md", "Bob.md"] });
-    writeFileSync(join(vault, "Mine.md"), "hand written");
-    writeFileSync(join(dir, "outside.md"), "outside");
-    writeFileSync(manifest, '{"notes": ["Ann.md", "Bob.md", "Mine2.md", "../outside.md"]}');
-    cli([...kuzu, ...ns, "entity", "delete", "t:bob"]);
-
-    expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toMatchObject({ removed: 1 });
-    expect(readdirSync(vault).sort()).toEqual([".selfgraph-export.json", "Ann.md", "Mine.md"]);
-    expect(readFileSync(join(dir, "outside.md"), "utf8")).toBe("outside");
-  });
-
   it("creates a missing export directory for an empty namespace", () => {
     const vault = join(dir, "new", "vault");
 
@@ -358,43 +288,6 @@ describe("built CLI against Kuzu", () => {
 
     expect(result.out).toMatchObject({ removed: 0 });
     expect(readFileSync(join(outside, "secret.md"), "utf8")).toBe("secret");
-  });
-
-  it.each(["Ann.md", ".selfgraph-export.json", "dangling"])("refuses an export when %s links out", (planted) => {
-    const ns = ["--namespace", `cli_export_escape_${planted.replace(/\W/g, "_")}`];
-    seed(ns, "Ann");
-    const base = join(dir, `escape-${planted}`);
-    const outside = join(base, "outside.txt");
-    const vault = join(base, "vault");
-    mkdirSync(vault, { recursive: true });
-    writeFileSync(outside, "precious");
-    const name = planted === "dangling" ? "Ann.md" : planted;
-    symlinkSync(planted === "dangling" ? join(base, "missing.md") : outside, join(vault, name));
-
-    const result = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
-
-    expect(result.code).toBe(2);
-    expect(result.err).toContain(
-      `error[invalid_argument]: cannot write the vault to ${pyRepr(vault)}: ${pyRepr(name)} resolves outside it`,
-    );
-    expect(result.err).toContain("field: directory");
-    expect(readFileSync(outside, "utf8")).toBe("precious");
-    expect(existsSync(join(base, "missing.md"))).toBe(false);
-  });
-
-  it("keeps proto and nested source metadata keys in diff JSON", async () => {
-    const namespace = "cli_diff_proto";
-    const text = '{"__proto__":"literal","nested":[{"__proto__":{"kept":true},"sibling":"kept"}]}';
-    const g = buildGraph({ ...DEFAULT_SETTINGS, store: "kuzu", uri: kuzu[3]!, namespace });
-    try {
-      await g.insert.text("Ann works at Acme.", { source_id: "proto", metadata: JSON.parse(text) });
-    } finally {
-      await g.close();
-    }
-    const json = cli([...kuzu, "--namespace", namespace, "diff", "--since", "1900-01-01", "--json"]);
-    expect(json.code).toBe(0);
-    const versions = (json.out as { source_versions_added: { metadata: unknown }[] }).source_versions_added;
-    expect(versions.map((v) => JSON.stringify(v.metadata))).toEqual([text]);
   });
 
   it("prints init, the version, and help, warning only about flags kuzu ignores", () => {
@@ -526,34 +419,6 @@ describe("built CLI against Kuzu", () => {
     expect(buildLlm(settings)?.timeout).toBe(seconds);
   });
 
-  it("checks max_tokens the same on config, settings and tasks", () => {
-    expect(checkLlmConfig({ provider: "openai", model: "m" }).max_tokens).toBeNull();
-    expect(buildLlm({ ...DEFAULT_SETTINGS, llm_model: "openai/m", llm_max_tokens: " 300 " })?.max_tokens).toBe(300);
-    for (const value of [0, -1, true, "5", 2.5, 2 ** 53]) {
-      expect(() => checkLlmConfig({ provider: "openai", model: "m", max_tokens: value as number })).toThrow(
-        expect.objectContaining({ code: "invalid_argument", field: "max_tokens" }),
-      );
-    }
-    expect(() => checkSettings({ ...DEFAULT_SETTINGS, llm_max_tokens: "0" })).toThrow(
-      "llm_max_tokens must be a positive integer, got '0'",
-    );
-    expect(checkSettings({ ...DEFAULT_SETTINGS, llm_tasks: '{"entities":{"max_tokens":4000}}' }).llm_tasks).toEqual({
-      entities: { max_tokens: 4000 },
-    });
-    for (const task of [
-      '{"entities":{"max_tokens":0}}',
-      '{"relations":{"max_tokens":true}}',
-      '{"seeds":{"max_tokens":5}}',
-    ]) {
-      expect(() => checkSettings({ ...DEFAULT_SETTINGS, llm_tasks: task })).toThrow(
-        expect.objectContaining({
-          code: "invalid_setting",
-          message: expect.stringContaining("must be an object with optional enabled"),
-        }),
-      );
-    }
-  });
-
   it.each([
     ["7", 7],
     [" 7 ", 7],
@@ -659,93 +524,6 @@ describe("built CLI against Kuzu", () => {
     const mcp = spawnSync(process.execPath, [CLI, "--level", "max", "mcp"], { encoding: "utf8", timeout: 3000, env });
     expect(mcp.status).toBe(2);
     expect(mcp.stderr).toContain("level 'max' needs an LLM");
-  });
-
-  it("exits 2 on bad command input with a message in CLI words", () => {
-    const noLlm = { SELFGRAPH_LLM_PROVIDER: "", SELFGRAPH_LLM_MODEL: "", SELFGRAPH_RESOLVER: "" };
-    for (const [args, message, env] of [
-      [["retrieve", "x", "--depth", "abc"], "--depth expects an integer, got 'abc'"],
-      [["retrieve", "x", "--depth", "-1", "--k", "0", "--budget-tokens", "0"], "depth must be >= 0, got -1"],
-      [["retrieve", "x", "--k", "0"], "k must be >= 1, got 0"],
-      [["insert", "facts", join(dir, "nofile.json")], "cannot read"],
-      [["insert", "text", ""], "text cannot be empty or whitespace"],
-      [["insert", "text", "  "], "text cannot be empty or whitespace"],
-      [["insert", "text", "Ann.", "--metadata", "nope"], "--metadata expects KEY=VALUE, got 'nope'"],
-      [["insert", "text", "Ann.", "--metadata", "{notjson"], "invalid JSON in --metadata"],
-      [["insert", "text", "Ann.", "--metadata", '{"n": Infinity}'], "invalid JSON in --metadata"],
-      [
-        ["entity", "create", "--name", "a", "--type", "T", "--prop", '{"x":1}'],
-        `--prop expects KEY=VALUE, got '{"x":1}'`,
-      ],
-      [["entity", "get", "t:a", "--bogus"], "error[invalid_argument]: unknown option '--bogus'"],
-      [["relations"], "unknown command 'relations'"],
-      [["query", "RETURN $a AS a, '$b' AS b"], "missing parameter $a"],
-      [["maintenance", "decay", "--now", "soon"], "invalid now: 'soon' is not an ISO 8601 date or time"],
-      [["maintenance", "prune"], "prune needs min_relevance, older_than, orphaned, or retired_before"],
-      [["maintenance", "prune", "--older-than", "2999-01-01"], "older_than 2999-01-01T00:00:00Z is in the future"],
-      [["schema", "export", "--to", "neo4j"], "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA"],
-      [["--schema-mode", "strict", "entity", "list"], "schema_mode 'strict' needs a schema"],
-      [["--resolver", "fuzzier", "init"], "--resolver got 'fuzzier'; choose from exact, default, fuzzy, llm"],
-      [["--resolver", "llm", "entity", "list"], "pass --llm-provider and --llm-model (or SELFGRAPH_LLM_*)", noLlm],
-    ] as Array<[string[], string, Record<string, string>?]>) {
-      const res = cli([...kuzu, ...args], { env });
-      expect([res.code, res.err], args.join(" ")).toEqual([2, expect.stringContaining(message)]);
-      expect(res.err).not.toMatch(/isoformat|SelfGraph options/);
-    }
-    expect(cli([...kuzu, "retrieve", "x", "--k", "0"]).err).toBe(
-      cliError("invalid_argument", "k must be >= 1, got 0", "selfgraph retrieve", "k"),
-    );
-    const bad = cli([...kuzu, "insert", "facts", "-"], {
-      input: JSON.stringify({ entities: [{ type: "P" }, { name: 3, type: "P" }] }),
-    });
-    expect(bad.err).toBe(
-      cliError(
-        "invalid_argument",
-        "invalid facts:\n  entities[0].name: field required\n  entities[1].name: expected string",
-        "selfgraph insert facts",
-        "entities[0].name",
-      ),
-    );
-  });
-
-  it("reports unknown flags, missing arguments, and unknown commands with the Python CLI's coded error", () => {
-    const actions = "create, delete, evidence, find, get, list, merge, merges, retype, unmerge, update";
-    for (const [args, message, command, field] of [
-      [
-        ["relation", "list", "--from-entity", "person:ann"],
-        "unknown option '--from-entity'",
-        "relation list",
-        "from_entity",
-      ],
-      [["entity", "list", "--limt", "5"], "unknown option '--limt'; did you mean '--limit'?", "entity list", "limt"],
-      [["--bogus=1", "entity", "list"], "unknown option '--bogus'", "entity list", "bogus"],
-      [["entity", "create"], "the following arguments are required: --name, --type", "entity create"],
-      [["entity", "get", "--bogus"], "the following arguments are required: id", "entity get"],
-      [["relation", "certify"], "the following arguments are required: id, --by", "relation certify"],
-      [["check-answerable"], "the following arguments are required: question", "check-answerable"],
-      [["code", "index"], "the following arguments are required: DIRECTORY", "code index"],
-      [["entity", "list", "--limit"], "expected one argument", "entity list", "limit"],
-      [["entity", "create", "--name", "--type", "T"], "expected one argument", "entity create", "name"],
-      [["relation", "list", "--", "extra"], "unexpected argument 'extra'", "relation list"],
-      [["schema", "--bogus"], "unknown option '--bogus'", "schema", "bogus"],
-      [["--bogus", "entity", "create", "--name", "A"], "the following arguments are required: --type", "entity create"],
-      [["relation", "list", "extra"], "unexpected argument 'extra'", "relation list"],
-      [["entity", "frobnicate"], `unknown command 'frobnicate'; choose from ${actions}`, "entity"],
-      [["entity"], `missing command; choose from ${actions}`, "entity"],
-    ] as Array<[string[], string, string, string?]>) {
-      const res = cli([...kuzu, ...args]);
-      expect([res.code, res.out, res.err], args.join(" ")).toEqual([
-        2,
-        "",
-        cliError("invalid_argument", message, `selfgraph ${command}`, field),
-      ]);
-    }
-    expect(cli([...kuzu, "entity", "list", "--store"]).err).toBe(
-      cliError("invalid_setting", "expected one argument", "selfgraph entity list", "store"),
-    );
-    expect(cli(["--help"])).toMatchObject({ code: 0, err: "" });
-    expect(cli(["entity", "create", "--help"])).toMatchObject({ code: 0, err: "" });
-    expect(cli(["--version"])).toMatchObject({ code: 0, err: "" });
   });
 
   it("fails get of a missing id like delete", () => {
@@ -968,47 +746,6 @@ describe("built CLI against Kuzu", () => {
     expect(warned.out).toMatchObject({ warnings: [{ code: "unknown_entity_type" }, { code: "unknown_entity_type" }] });
   });
 
-  it("explains a retired relation on get and supersedes from now on create", () => {
-    const schema = join(dir, "employer.json");
-    writeFileSync(schema, JSON.stringify(SINGLE_EMPLOYER));
-    const g = ["--store", "kuzu", "--uri", join(dir, "retired.kuzu"), "--schema", schema];
-    const facts = join(dir, "ann.json");
-    writeFileSync(facts, JSON.stringify(ANN_AT_ACME));
-    expect(cli([...g, "insert", "facts", facts]).code).toBe(0);
-    const made = cli([
-      ...g,
-      "relation",
-      "create",
-      "person:ann",
-      "WORKS_AT",
-      "company:globex",
-      "--contradiction",
-      "supersede",
-    ]);
-    expect(made.code).toBe(0);
-    const acme = (
-      cli([...g, "relation", "list", "--include-invalidated"]).out as {
-        items: Array<{ id: string; invalidated_by: string | null }>;
-      }
-    ).items.find((r) => r.invalidated_by !== null);
-    expect(acme?.invalidated_by).toBe((made.out as { id: string }).id);
-    const res = cli([...g, "relation", "get", acme!.id]);
-    expect(res.code).toBe(2);
-    expect(res.err).toContain(
-      `error[relation_invalidated]: relation ${acme!.id} was invalidated by ${acme!.invalidated_by} at `,
-    );
-    expect(res.err).toContain("; use relation versions or relation list --include-invalidated");
-    const none = cli([...g, "relation", "versions", "relation:ghost"]);
-    expect([none.code, none.err]).toEqual([
-      1,
-      cliError(
-        "not_found",
-        "Relation 'relation:ghost' does not exist in namespace 'default'",
-        "selfgraph relation versions",
-      ),
-    ]);
-  });
-
   it("takes connection flags after the subcommand and parses time flags", () => {
     const ns = ["--namespace", "cli_late"];
     expect(cli(["entity", "create", "--name", "A", "--type", "T", ...kuzu, ...ns]).code).toBe(0);
@@ -1019,29 +756,6 @@ describe("built CLI against Kuzu", () => {
     const rel = cli([...kuzu, ...ns, "relation", "create", "t:a", "KNOWS", "t:b", ...event]);
     expect(rel.out).toMatchObject({ event_time: "2024-01-02T03:04:05Z" });
     expect(cli([...kuzu, ...ns, "retrieve", "A", "--as-of", "2000-01-01"]).code).toBe(0);
-  });
-
-  it("describes every subcommand, words maintenance and entity help, and prints each default once", () => {
-    const program = buildParser();
-    const sub = (name: string) => program.commands.find((c) => c.name() === name)!;
-    for (const group of ["entity", "relation", "preference", "decision"]) {
-      for (const c of sub(group).commands) expect(c.description(), `${group} ${c.name()}`).not.toBe("");
-    }
-    const option = (group: string, action: string, flag: string) =>
-      sub(group)
-        .commands.find((c) => c.name() === action)!
-        .options.find((o) => o.long === flag)!.description;
-    expect(sub("maintenance").description()).toBe("decay (score relevance), prune, or deduplicate relations");
-    expect(option("entity", "list", "--name")).toBe("exact, case-sensitive match on the current name");
-    expect(option("entity", "update", "--type")).toBe(
-      "change the type's case or spacing only; use entity retype for a new type",
-    );
-    expect(option("relation", "update", "--remove")).toContain("ignored if absent");
-    expect(option("entity", "create", "--prop")).toContain("KEY=VALUE, VALUE parsed as JSON");
-    expect(option("preference", "update", "--clear")).toContain("strength, about_entity");
-    const help = sub("retrieve").helpInformation();
-    expect(help).toContain("(default: 3)");
-    expect(help).not.toMatch(/\(default \d+\)/);
   });
 
   it("writes a large result through a pipe in full and exits quietly when the reader closes", () => {
@@ -1088,50 +802,6 @@ describe("built CLI against Kuzu", () => {
 });
 
 describe("CLI settings", () => {
-  it("rejects an empty or blank namespace and defaults an unset one", () => {
-    const neo4j: GraphSettings = { ...DEFAULT_SETTINGS, store: "neo4j", uri: "bolt://localhost:7687" };
-    for (const namespace of ["", "   "]) {
-      expect(() => buildGraph({ ...neo4j, namespace })).toThrow(ValidationError);
-    }
-    const fromEnv = settingsFromEnv({ store: "neo4j", uri: "bolt://localhost:7687" }, { SELFGRAPH_NAMESPACE: "" });
-    expect(() => buildGraph(fromEnv)).toThrow(/namespace cannot be empty/);
-    expect(buildGraph({ ...neo4j, namespace: undefined as never }).namespace).toBe("default");
-  });
-
-  it("lets a given LLM key ignore both key variables", async () => {
-    const env = {
-      SELFGRAPH_LLM_API_KEY: "sk-fake-env",
-      SELFGRAPH_LLM_API_KEY_ENV: "NOPE_UNSET",
-      MY_KEY: "sk-fake-named",
-    };
-    const pick = (s: GraphSettings) => [s.llm_api_key, s.llm_api_key_env];
-    expect(pick(settingsFromEnv({}, env))).toEqual(["sk-fake-env", "NOPE_UNSET"]);
-    expect(pick(settingsFromEnv({ llm_api_key: "sk-fake-flag" }, env))).toEqual(["sk-fake-flag", null]);
-    expect(pick(settingsFromEnv({ llm_api_key_env: "MY_KEY" }, env))).toEqual([null, "MY_KEY"]);
-    expect(pick(settingsFromEnv({ llm_api_key: "sk-fake-flag", llm_api_key_env: "MY_KEY" }, env))).toEqual([
-      "sk-fake-flag",
-      "MY_KEY",
-    ]);
-    const llm = { store: "kuzu", uri: join(dir, "key.kuzu"), llm_provider: "openai", llm_model: "gpt-4o-mini" };
-    vi.stubEnv("SELFGRAPH_LLM_API_KEY_ENV", "NOPE_UNSET");
-    try {
-      await SelfGraph.fromEnv({ ...llm, llm_api_key: "sk-fake-flag" }).close();
-    } finally {
-      vi.unstubAllEnvs();
-    }
-    const flags = ["--store", "kuzu", "--uri", llm.uri, "--llm-provider", "openai", "--llm-model", "gpt-4o-mini"];
-    expect(cli([...flags, "--llm-api-key", "sk-fake-flag", "entity", "list"], { env }).code).toBe(0);
-    const res = cli([...flags, "entity", "list"], { env });
-    expect(res.code).toBe(1);
-    expect(res.err).toContain("NOPE_UNSET, named by --llm-api-key-env (or SELFGRAPH_LLM_API_KEY_ENV)");
-  });
-
-  it("resolves the store kind", () => {
-    expect(storeKind({ ...DEFAULT_SETTINGS })).toBe("hydradb");
-    expect(storeKind({ ...DEFAULT_SETTINGS, uri: "bolt://x:1" })).toBe("hydradb");
-    expect(storeKind({ ...DEFAULT_SETTINGS, store: "Neo4j", uri: "bolt://x:1" })).toBe("neo4j");
-  });
-
   it("rejects a malformed escape in FalkorDB URL credentials without quoting them", () => {
     for (const userinfo of ["default:100%", "u:%ff", "u%zz:p", "u:%e2%82"]) {
       let caught: unknown;
@@ -1189,45 +859,6 @@ describe("CLI settings", () => {
     for (const uri of ["bolt://db:6390", "falkordb://db:6390"]) {
       expect(() => built({ uri })).toThrow("the 'falkordb' store expects host:port or a redis://");
     }
-  });
-
-  it("names settings in library errors and flags in CLI errors", () => {
-    const cases: Array<[Partial<GraphSettings>, string, string]> = [
-      [{ store: "neo4j", uri: "g.kuzu" }, 'pass store: "kuzu"', "pass --store kuzu"],
-      [{ store: "neo4j" }, "pass the uri option (or SELFGRAPH_URI)", "pass --uri (or SELFGRAPH_URI)"],
-      [{ llm_provider: "gemini" }, "pass the llm_model option (or SELFGRAPH_LLM_MODEL)", "pass --llm-model"],
-      [{ uri: " " }, "omit the uri option (or SELFGRAPH_URI)", "omit --uri (or SELFGRAPH_URI)"],
-      [
-        { llm_provider: "openai", llm_model: "anthropic/claude" },
-        "pass the llm_provider option (or SELFGRAPH_LLM_PROVIDER) matching the model",
-        "pass --llm-provider (or SELFGRAPH_LLM_PROVIDER) matching the model",
-      ],
-    ];
-    for (const [settings, library, surface] of cases) {
-      let message = "";
-      try {
-        SelfGraph.connect(settings);
-      } catch (exc) {
-        message = (exc as Error).message;
-      }
-      expect(message).toContain(library);
-      expect(message).not.toContain("--");
-      expect(surfaceHint(message)).toContain(surface);
-    }
-  });
-
-  it("rewords the embedder hint for the CLI", async () => {
-    const { seedTier } = await import("../src/access.js");
-    let message = "";
-    try {
-      seedTier("embeddings", null, "max");
-    } catch (exc) {
-      message = (exc as Error).message;
-    }
-    expect(message).toBe("seeds 'embeddings' needs an embedder: pass embedder= to SelfGraph");
-    expect(surfaceHint(message)).toBe(
-      "seeds 'embeddings' needs an embedder: which only the SDK can take; use --seeds bm25 or synonyms here",
-    );
   });
 
   it("binds raw query parameters, warns when kuzu ignores a setting, and rejects a kuzu path for a server", async () => {

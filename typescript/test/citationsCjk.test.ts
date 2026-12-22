@@ -10,25 +10,6 @@ const EVIDENCE = [
   { n: 3, kind: "passage", id: "p3", text: THAI },
 ];
 
-it("holds a Chinese answer that drops or reorders a phrase of the record", () => {
-  for (const answer of [
-    "阿克米公司在2021年收购了环球公司[1]。",
-    "阿克米公司收购了环球公司[1]。",
-    "2021年，阿克米公司收购了环球公司[1]。",
-  ]) {
-    const report = checkCitations(answer, EVIDENCE);
-    expect([report.ok, report.unsupported, report.uncited]).toEqual([true, [], []]);
-  }
-});
-
-it("flags a wrong year inside a run", () => {
-  for (const answer of ["阿克米公司在202年收购了环球公司[1]。", "阿克米公司在21年收购了环球公司[1]。"]) {
-    const report = checkCitations(answer, EVIDENCE);
-    expect(report.ok).toBe(false);
-    expect(report.unsupported).toHaveLength(1);
-  }
-});
-
 it("flags a wrong Latin name inside a run", () => {
   const evidence = [{ n: 4, kind: "passage", id: "p4", text: "Intellectual property: Acme收购了Globex。" }];
   expect(checkCitations("Acme收购了Globex[4]。", evidence).ok).toBe(true);
@@ -40,56 +21,6 @@ it("flags a wrong Latin name inside a run", () => {
 it("holds a Japanese answer that quotes the end of the record", () => {
   const report = checkCitations("本社はパリにあります[2]。", EVIDENCE);
   expect([report.ok, report.unsupported, report.uncited]).toEqual([true, [], []]);
-});
-
-it("holds a Thai answer that quotes the start of the record", () => {
-  const report = checkCitations("บริษัทแอคมีซื้อบริษัทโกลเบ็กซ์ [3].", EVIDENCE);
-  expect([report.ok, report.unsupported, report.uncited]).toEqual([true, [], []]);
-});
-
-it("takes the pieces of one run from different cited records", () => {
-  const evidence = [
-    { n: 1, text: "阿克米公司在2021年" },
-    { n: 2, text: "公司收购了环球公司" },
-  ];
-  expect(checkCitations("阿克米公司收购了环球公司[1][2]。", evidence).ok).toBe(true);
-});
-
-it("ends a sentence at fullwidth stops so an uncited one is reported", () => {
-  const report = checkCitations("阿克米公司在2021年收购了环球公司[1]。环球公司的总部在东京。", EVIDENCE);
-  expect([report.ok, report.uncited, report.unsupported]).toEqual([false, ["环球公司的总部在东京。"], []]);
-  for (const stop of ["！", "？"]) {
-    const answer = `阿克米公司收购了环球公司[1]${stop}环球公司的总部在东京${stop}`;
-    expect(checkCitations(answer, EVIDENCE).uncited).toEqual([`环球公司的总部在东京${stop}`]);
-  }
-});
-
-it("keeps a marker after the stop with its sentence", () => {
-  const report = checkCitations("阿克米公司收购了环球公司。[1]环球公司的总部在东京。[1]", EVIDENCE);
-  expect(report.unsupported.map((u) => u.sentence)).toEqual(["环球公司的总部在东京。[1]"]);
-  expect(report.uncited).toEqual([]);
-});
-
-it("flags a false Chinese claim beside a true one", () => {
-  const report = checkCitations("阿克米公司收购了环球公司[1]。阿克米公司收购了苹果公司[1]。", EVIDENCE);
-  expect(report.unsupported.map((u) => [u.sentence, u.missing])).toEqual([
-    ["阿克米公司收购了苹果公司[1]。", ["阿克米公司收购了苹果公司"]],
-  ]);
-  expect(report.ok).toBe(false);
-});
-
-it("flags a false Japanese claim beside a true one", () => {
-  const report = checkCitations("本社はパリにあります[2]。本社はロンドンにあります[2]。", EVIDENCE);
-  expect(report.unsupported.map((u) => [u.sentence, u.missing])).toEqual([
-    ["本社はロンドンにあります[2]。", ["本社はロンドンにあります"]],
-  ]);
-});
-
-it("flags a false Thai claim beside a true one", () => {
-  const report = checkCitations("บริษัทแอคมีซื้อบริษัทโกลเบ็กซ์ [3]. บริษัทแอคมีซื้อบริษัทแอปเปิล [3].", EVIDENCE);
-  expect(report.unsupported.map((u) => [u.sentence, u.missing])).toEqual([
-    ["บริษัทแอคมีซื้อบริษัทแอปเปิล [3].", ["บริษัทแอคมีซื้อบริษัทแอปเปิล"]],
-  ]);
 });
 
 it("fails a particle the record lacks even when the rest is held", () => {

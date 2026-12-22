@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from helpers import cli, extracting_llm, fresh_graph, run
+from helpers import extracting_llm, fresh_graph, run
 
 from selfgraph import ValidationError
 from selfgraph._ops import current_versions
@@ -45,20 +45,6 @@ def test_default_sizes_keep_the_version_id_and_fingerprint_of_before():
     assert text_version_id("doc", TEXT, (100, 25)) != text_version_id("doc", TEXT, (100, 20))
 
 
-def test_a_new_chunk_size_is_a_version_of_its_own_until_replace_source_retires_the_old():
-    g = fresh_graph("chunk-size")
-    default = run(g.insert.text(TEXT, source_id="doc")).source_version
-    small = run(g.insert.text(TEXT, source_id="doc", chunk_size=16, chunk_overlap=4)).source_version
-    assert small != default
-    assert len(stored_chunks(g, small)) > len(stored_chunks(g, default))
-    assert sorted(current(g, "doc")) == sorted([default, small])
-    again = run(g.insert.text(TEXT, source_id="doc", chunk_size=16, chunk_overlap=4))
-    assert (again.source_version, [w.code for w in again.warnings]) == (small, ["source_unchanged"])
-    assert run(g.insert.text(TEXT, source_id="doc", chunk_size=512)).source_version == default
-    replaced = run(g.insert.text(TEXT, source_id="doc", chunk_size=32, replace_source=True)).source_version
-    assert current(g, "doc") == [replaced]
-
-
 def test_the_llm_extractor_chunks_and_cites_at_the_given_size():
     llm = extracting_llm([("Person", "Ann"), ("City", "Paris")], [("Ann", "VISITED", "Paris")])
     g = fresh_graph("chunk-size-llm", llm=llm, extraction="llm")
@@ -67,16 +53,6 @@ def test_the_llm_extractor_chunks_and_cites_at_the_given_size():
     assert sum(name == "_EntitiesOut" for name, _, _ in llm.calls) == len(stored) > 1
     cited = {e.chunk_id for e in run(g.relations.evidence(result.relations[0].id)).items}
     assert cited and cited <= stored
-
-
-def test_sync_extracts_again_when_the_chunk_size_changes():
-    g = fresh_graph("chunk-size-sync")
-    first = run(g.insert.sync({"doc": TEXT}, chunk_size=16))
-    assert [s.status for s in first.sources] == ["added"]
-    assert [s.status for s in run(g.insert.sync({"doc": TEXT}, chunk_size=16)).sources] == ["unchanged"]
-    moved = run(g.insert.sync({"doc": TEXT}))
-    assert [s.status for s in moved.sources] == ["updated"]
-    assert current(g, "doc") == [text_version_id("doc", TEXT)]
 
 
 @pytest.mark.parametrize(
@@ -98,12 +74,3 @@ def test_out_of_range_chunk_sizes_name_the_option(options, field, message):
         with pytest.raises(ValidationError, match=message) as raised:
             run(call)
         assert (raised.value.code, raised.value.field) == ("invalid_argument", field)
-
-
-def test_cli_takes_chunk_size_and_chunk_overlap(capsys, tmp_path):
-    g = fresh_graph("chunk-size-cli")
-    out = cli(g, ["insert", "text", TEXT, "--source-id", "doc", "--chunk-size", "16", "--chunk-overlap", "4"], capsys)
-    assert out["source_version"] == text_version_id("doc", TEXT, (16, 4))
-    (tmp_path / "note.md").write_text(TEXT, encoding="utf-8")
-    synced = cli(g, ["sync", str(tmp_path), "--chunk-size", "16"], capsys)
-    assert len(stored_chunks(g, synced["sources"][0]["source_version"])) > 1

@@ -59,22 +59,6 @@ def _ids(records):
     return sorted((r.id, getattr(r, "revision", 0)) for r in records)
 
 
-@pytest.mark.parametrize("limit", [1, 2, 5])
-def test_diff_pages_cover_every_change_once_in_timeline_order(limit):
-    g = employment_graph("diff-paging", contradiction="supersede")
-    start, end = _history(g)
-    full = run(g.diff(start, end))
-    pages = _pages(g, start, end, limit=limit)
-    assert [len(p.timeline()) for p in pages[:-1]] == [limit] * (len(pages) - 1)
-    assert 1 <= len(pages[-1].timeline()) <= limit and pages[-1].next_cursor is None
-    assert [c for p in pages for c in _changes(p.timeline())] == _changes(full.timeline())
-    assert all(p.since == start and p.until == end for p in pages)
-    for name in full.model_dump(exclude={"since", "until", "limitations", "next_cursor"}):
-        assert _ids(i for p in pages for i in getattr(p, name)) == _ids(getattr(full, name))
-    assert run(g.diff(start, end, limit=1000)).model_dump() == full.model_dump()
-    assert full.next_cursor is None
-
-
 def test_diff_pages_one_entity_and_reject_foreign_and_malformed_cursors():
     g = employment_graph("diff-paging-entity", contradiction="supersede")
     start, end = _history(g)

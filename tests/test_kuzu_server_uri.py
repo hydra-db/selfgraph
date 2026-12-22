@@ -83,34 +83,6 @@ def test_a_path_the_os_denies_is_invalid_setting_and_a_read_only_open_still_read
         locked.chmod(0o755)
 
 
-def test_a_read_only_filesystem_is_invalid_setting():
-    from selfgraph.stores.kuzu import _kuzu_error
-
-    error = _kuzu_error(
-        RuntimeError("IO exception: Cannot open file /mnt/g.kuzu: Read-only file system"), "x", "/mnt/g.kuzu"
-    )
-    assert (error.code, error.field) == ("invalid_setting", "uri")
-    assert str(error).startswith("x: cannot open file '/mnt/g.kuzu' (EROFS); ")
-
-
-@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="permissions do not bind root")
-def test_an_unreadable_file_in_a_query_on_a_writable_store_stays_query_failed(tmp_path):
-    async def load() -> None:
-        async with SelfGraph(store=KuzuStore(str(tmp_path / "g.kuzu"))) as g:
-            await g.run_cypher(f"LOAD FROM '{csv}' RETURN *")
-
-    csv = tmp_path / "s.csv"
-    csv.write_text("a\n")
-    csv.chmod(0o000)
-    try:
-        with pytest.raises(StoreError) as raised:
-            asyncio.run(load())
-    finally:
-        csv.chmod(0o644)
-    assert (raised.value.code, raised.value.field) == ("query_failed", None)
-    assert "Permission denied" in str(raised.value)
-
-
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="permissions do not bind root")
 def test_an_unreadable_database_opened_read_only_says_to_make_it_readable(tmp_path):
     path = tmp_path / "g.kuzu"

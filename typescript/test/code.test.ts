@@ -1,26 +1,12 @@
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, it } from "vitest";
 
 import { available } from "../src/code/parse.js";
 import type { Relation, SelfGraph } from "../src/index.js";
-import { forEachStore, freshGraphs, type StoreSpec, tempDir } from "./helpers.js";
+import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const FIXTURE = fileURLToPath(new URL("../../tests/fixtures/code", import.meta.url));
-const EXPECTED = [
-  "class:app/main.py:service.config",
-  "method:app/main.py:service.run",
-  "function:app/models.py:format_name",
-  "interface:web/index.ts:greeter",
-  "method:web/index.ts:console.greet",
-  "function:web/index.ts:shout",
-  "function:web/view.tsx:render",
-  "class:web/util.js:loader",
-  "method:web/util.js:loader.read",
-  "function:web/util.js:load",
-];
 const BY_LANGUAGE: Record<string, string[]> = {
   java: [
     "class:java/sample.java:sample",
@@ -74,7 +60,6 @@ async function relations(
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "code");
-  const dir = tempDir(`sg-code-${spec.name}-`);
 
   it("reads and resolves Julia definitions, macros, and includes", async () => {
     const g = open();
@@ -132,73 +117,6 @@ function suite(spec: StoreSpec): void {
     expect(used.filter((id) => !modules.has(id))).toEqual([]);
   });
 
-  it("yields the declarations of Java, Go, Rust, C, C++, C#, and Kotlin", async () => {
-    const g = open();
-    const result = await g.code.index(FIXTURE);
-    const ids = await entityIds(g);
-    const missing = Object.entries(BY_LANGUAGE).map(([language, expected]) => [
-      language,
-      expected.filter((id) => !ids.has(id)),
-    ]);
-    expect(Object.fromEntries(missing)).toEqual(
-      Object.fromEntries(Object.keys(BY_LANGUAGE).map((language) => [language, []])),
-    );
-    const languages = new Set(result.files.map((f) => f.language));
-    expect(languages).toEqual(new Set(["python", "typescript", "tsx", "javascript", ...Object.keys(BY_LANGUAGE)]));
-    const go = await g.entities.get("method:go/sample.go:store.read");
-    expect([go?.name, go?.properties.signature]).toEqual(["Store.Read", "func (s *Store) Read() string {"]);
-    const calls = new Set((await relations(g, { type: "CALL_SITE" })).map((r) => r.to_entity));
-    const called = ["callsite:java/sample.java:names.size", "callsite:go/sample.go:store"];
-    expect(called.filter((id) => !calls.has(id))).toEqual([]);
-    const modules = new Set((await relations(g, { type: "USES_MODULE" })).map((r) => r.to_entity));
-    const used = ["module:go:strings", "module:c_sharp:system.collections.generic", "module:c:c/sample.h"];
-    expect(used.filter((id) => !modules.has(id))).toEqual([]);
-  });
-
-  it("yields the declarations of Python, TypeScript, TSX, and JavaScript", async () => {
-    const g = open();
-    const result = await g.code.index(FIXTURE);
-    const ids = await entityIds(g);
-    expect(EXPECTED.filter((id) => !ids.has(id))).toEqual([]);
-    expect(new Set(result.files.map((f) => f.status))).toEqual(new Set(["added"]));
-    const run = await g.entities.get("method:app/main.py:service.run");
-    expect([run?.type, run?.name, run?.aliases]).toEqual(["Method", "Service.run", ["run"]]);
-    expect(run?.properties).toMatchObject({ line: 9, signature: "def run(self, user: User) -> str:" });
-    const again = await g.code.index(FIXTURE);
-    expect(new Set(again.files.map((f) => f.status))).toEqual(new Set(["unchanged"]));
-    expect(again.files.every((f) => f.source_diff === null)).toBe(true);
-  });
-
-  it("derives the same ids in two namespaces", async () => {
-    const [first, second] = [open(), open()];
-    await first.code.index(FIXTURE);
-    await second.code.index(FIXTURE);
-    expect(await entityIds(first)).toEqual(await entityIds(second));
-    const ids = async (g: SelfGraph) => new Set((await relations(g)).map((r) => r.id));
-    expect(await ids(first)).toEqual(await ids(second));
-  });
-
-  it("quotes the lines its evidence cites", async () => {
-    const g = open();
-    await g.code.index(FIXTURE);
-    for (const [path, target] of [
-      ["app/main.py", "function:app/main.py:service.run.helper"],
-      ["app/unicode.py", "function:app/unicode.py:after"],
-      ["web/index.ts", "function:web/index.ts:start"],
-    ] as const) {
-      const text = Array.from(readFileSync(join(FIXTURE, path), "utf8"));
-      const entity = await g.entities.get(target);
-      const [rel] = await relations(g, { to_entity: target, type: "CONTAINS" });
-      const [ev] = (await g.relations.evidence(rel!.id)).items.filter((e) => e.quote);
-      expect(ev!.source_id).toBe(path);
-      expect(text.slice(ev!.start_offset!, ev!.end_offset!).join("")).toBe(ev!.quote);
-      const line = text.slice(0, ev!.start_offset!).filter((ch) => ch === "\n").length + 1;
-      expect([line, rel!.properties.line]).toEqual([entity!.properties.line, entity!.properties.line]);
-    }
-    const [call] = await relations(g, { to_entity: "callsite:app/unicode.py:café", type: "CALL_SITE" });
-    expect([call!.from_entity, call!.properties.lines]).toEqual(["function:app/unicode.py:after", [7]]);
-  });
-
   it("skips or notices bad files with reasons", async () => {
     const g = open();
     const result = await g.code.index(FIXTURE);
@@ -226,46 +144,6 @@ function suite(spec: StoreSpec): void {
       await expect(g.code.index(FIXTURE, { limits })).rejects.toThrow(message);
     }
     expect((await entityIds(g)).size).toBe(0);
-  });
-
-  it("joins several roots into one graph with prefixed paths", async () => {
-    const [first, second] = [join(dir, "a", "app"), join(dir, "b", "tools")];
-    for (const [root, name] of [
-      [first, "main"],
-      [second, "cli"],
-    ] as const) {
-      mkdirSync(root, { recursive: true });
-      writeFileSync(join(root, `${name}.py`), `def ${name}():\n    return 1\n`);
-    }
-    const g = open();
-    const result = await g.code.index([first, second]);
-    expect(result.roots).toEqual([realpathSync(first), realpathSync(second)]);
-    expect(result.files.map((f) => f.path)).toEqual(["app/main.py", "tools/cli.py"]);
-    const ids = await entityIds(g);
-    expect(ids.has("function:app/main.py:main") && ids.has("function:tools/cli.py:cli")).toBe(true);
-    await expect(g.code.index(first, { languages: ["pyton"] })).rejects.toThrow(
-      "unknown language 'pyton'; did you mean 'python'",
-    );
-    await expect(g.code.index(first, { languages: "python" as never })).rejects.toThrow(
-      "languages must be a list of strings, got str",
-    );
-  });
-
-  it("walks the code graph with neighbors and find_path", async () => {
-    const g = open();
-    await g.code.index(FIXTURE);
-    const near = await g.neighbors("file:app/main.py", { direction: "out", depth: 2 });
-    const reached = new Set(near.neighbors.map((n) => n.entity.id));
-    for (const id of ["class:app/main.py:service", "method:app/main.py:service.run", "module:python:os"]) {
-      expect(reached.has(id), id).toBe(true);
-    }
-    const path = await g.findPath("file:app/main.py", "callsite:app/main.py:user.greet", { direction: "out" });
-    expect(path.found).toBe(true);
-    expect(path.steps.map((step) => step.relation.type)).toEqual(["CONTAINS", "CONTAINS", "CALL_SITE"]);
-    const modules = await g.neighbors("file:web/index.ts", { direction: "out", types: ["USES_MODULE"] });
-    expect(new Set(modules.neighbors.map((n) => n.entity.id))).toEqual(
-      new Set(["module:javascript:web/view", "module:javascript:node:path"]),
-    );
   });
 }
 

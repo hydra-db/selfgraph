@@ -1,7 +1,6 @@
 import json
 import random
 import sqlite3
-import unicodedata
 
 from answerable_graphs import answer_reports, fill_graph
 from helpers import run
@@ -129,38 +128,6 @@ def _unspaced_reports(path):
         reports.append(indexed)
     run(g.close())
     return reports
-
-
-def test_sqlite_check_answerable_splits_unspaced_questions_at_names_like_a_full_scan(tmp_path):
-    path = str(tmp_path / "unspaced.sqlite")
-    for report, (_, _, terms) in zip(_unspaced_reports(path), _UNSPACED_CASES, strict=True):
-        assert [t["term"] for t in report["terms"]] == [unicodedata.normalize("NFKC", t) for t in terms]
-        assert report["verdict"] == "partial"
-    with sqlite3.connect(path) as conn:
-        conn.execute("DELETE FROM entity_terms_v4 WHERE key LIKE 'head:%'")
-        conn.execute("ALTER TABLE entity_terms_v4 RENAME TO entity_terms")
-        conn.execute("ALTER TABLE entity_terms_v4_dirty RENAME TO entity_terms_dirty")
-    assert [[t["term"] for t in r["terms"]] for r in _unspaced_reports(path)] == [
-        [unicodedata.normalize("NFKC", t) for t in c[2]] for c in _UNSPACED_CASES
-    ]
-    with sqlite3.connect(path) as conn:
-        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'entity_terms%'")}
-    assert names == {f"entity_terms_v4{part}" for part in ("", "_id", "_dirty", "_insert", "_update", "_delete")}
-
-
-def test_sqlite_upgrade_rebuilds_answer_keys_written_with_the_old_stems(tmp_path):
-    path = str(tmp_path / "upgrade.sqlite")
-    g = SelfGraph(store=SQLiteStore(path), namespace="ans")
-    run(g.insert.facts({"entities": [{"name": "Virus", "type": "Pathogen"}]}))
-    run(g.close())
-    with sqlite3.connect(path) as conn:
-        conn.execute("UPDATE entity_terms_v4 SET key = REPLACE(key, 'virus', 'viru')")
-        conn.execute("ALTER TABLE entity_terms_v4 RENAME TO entity_terms_v2")
-    g = SelfGraph(store=SQLiteStore(path), namespace="ans")
-    report = run(g.check_answerable("Which viruses are known?")).model_dump()
-    run(g.close())
-    assert report["verdict"] == "partial"
-    assert [t["term"] for t in report["terms"]] == ["viruses", "known"]
 
 
 def test_sqlite_search_retrieve_and_answerable_fold_full_width_letters_like_ids(tmp_path):

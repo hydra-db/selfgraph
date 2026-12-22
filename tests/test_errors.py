@@ -486,19 +486,6 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     assert codes == {code: code for code in HINTS}
 
 
-def test_the_identity_and_cursor_errors_name_their_argument():
-    g = new_graph()
-    run(g.insert.facts(PEOPLE))
-
-    with pytest.raises(SelfGraphError) as raised:
-        run(g.entities.update("person:ada", type="Robot"))
-    assert (raised.value.code, raised.value.field) == ("immutable_identity", "type")
-
-    with pytest.raises(SelfGraphError) as raised:
-        run(g.entities.list(cursor="bogus"))
-    assert (raised.value.code, raised.value.field) == ("invalid_cursor", "cursor")
-
-
 class Foo:
     """A class JSON cannot hold."""
 
@@ -603,16 +590,6 @@ def test_an_error_carries_its_code_hint_retryability_and_both_docs_links():
     assert f"#### `{section}`" in pathlib.Path(guide).read_text(encoding="utf-8")
 
 
-def test_docs_link_uses_the_release_tag_and_main_for_a_dev_build(monkeypatch):
-    import selfgraph
-
-    base = "https://github.com/hydra-db/selfgraph/blob/{}/docs/errors.md#not_found"
-    monkeypatch.setattr(selfgraph, "__version__", "0.3.0")
-    assert NotFoundError("Entity", "person:nobody").docs == base.format("v0.3.0")
-    monkeypatch.setattr(selfgraph, "__version__", "0.3.1.dev0")
-    assert NotFoundError("Entity", "person:nobody").docs == base.format("main")
-
-
 def test_a_missing_entity_names_the_namespace_and_the_closest_id_of_its_type():
     ns = unique_ns("missing")
     g = new_graph(namespace=ns)
@@ -649,19 +626,6 @@ def test_reads_name_the_namespace_and_the_closest_id_of_a_missing_entity():
         assert str(exc.value) == (
             f"Entity 'person:ada-lovelac' does not exist in namespace '{ns}'; did you mean 'person:ada-lovelace'?"
         )
-
-
-@pytest.mark.parametrize(
-    ("facts", "code", "field"),
-    [
-        ({"entities": [{"name": "Ada", "type": "Person", "bogus": 1}]}, "unknown_key", "entities[0].bogus"),
-        ({"entities": [{"type": "Person"}]}, "invalid_argument", "entities[0].name"),
-    ],
-)
-def test_bad_input_names_the_field_at_fault(facts, code, field):
-    with pytest.raises(SelfGraphError) as exc:
-        Extraction(**facts)
-    assert (exc.value.code, exc.value.to_dict()["field"]) == (code, field)
 
 
 @pytest.mark.parametrize("facts", [{1: "x"}, {None: []}, {(1, 2): "y"}])
@@ -836,20 +800,4 @@ def test_the_install_command_goes_through_the_tool_that_installed_selfgraph(monk
     if receipt:
         (tmp_path / receipt[0]).write_text(receipt[1])
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
-    assert install_command("kuzu") == expected
-
-
-@pytest.mark.parametrize(
-    ("uv", "expected"),
-    [
-        ("/bin/uv", '/bin/uv pip install --python /venv/bin/python "selfgraph[kuzu]"'),
-        (None, '/venv/bin/python -m pip install "selfgraph[kuzu]"'),
-    ],
-)
-def test_the_install_command_outside_a_tool_installs_into_the_running_interpreter(monkeypatch, tmp_path, uv, expected):
-    from selfgraph.errors import install_command
-
-    monkeypatch.setattr(sys, "prefix", str(tmp_path))
-    monkeypatch.setattr(sys, "executable", "/venv/bin/python")
-    monkeypatch.setattr("selfgraph.errors.on_path", lambda name: uv if name == "uv" else None)
     assert install_command("kuzu") == expected

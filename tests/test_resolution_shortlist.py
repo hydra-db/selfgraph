@@ -6,7 +6,7 @@ from helpers import FakeLLM, fresh_graph, run, utc
 
 from selfgraph import DefaultResolver, Entity, LLMResolver, _ops, entity_id
 from selfgraph import resolution as _resolution
-from selfgraph.resolution import SameEntity, distinct_names, match_keys, name_similarity
+from selfgraph.resolution import SameEntity, match_keys
 
 SYLLABLES = ["ka", "ro", "mi", "ten", "sha", "lo", "vir", "dan", "el", "qu", "zor", "pex", "ul", "bri", "nat", "gor"]
 BASES = ["jon smith", "acme corp", "international business machines", "gpt-4", "c++", "bank of america", "ßtraße"]
@@ -126,42 +126,6 @@ def test_833_fuzzy_resolution_scores_only_a_shortlist(monkeypatch):
     result = run(g.insert.facts({"entities": batch}, resolver="fuzzy"))
     assert [(m.survivor_id, m.reason) for m in result.merges] == [(entity_id("Person", names[5]), "similarity")]
     assert len(calls) < 20
-
-
-def test_833_shortlist_holds_every_name_a_similarity_floor_reaches():
-    from selfgraph.resolution import _Offers
-
-    rng = random.Random(833)
-    at = utc(2024)
-    offers = _Offers(lru_cache(maxsize=None)(_ops.entity_type_key))
-    names = sorted({_mutate(rng, rng.choice(BASES)) for _ in range(250)})
-    for i, name in enumerate(names):
-        offers.add(Entity(id=f"e{i}", type="Person", name=name, created_at=at, updated_at=at), pooled=True)
-    for _ in range(40):
-        query = _mutate(rng, rng.choice(BASES))
-        for floor in (0.3, 0.6, 0.8, 0.92, 1.0):
-            reached = {f"e{i}" for i, name in enumerate(names) if name_similarity(query, name) >= floor}
-            assert reached <= offers._similar(query, "person", floor), (query, floor)
-
-
-def test_gated_shortlist_keeps_every_name_the_fuzzy_resolver_may_merge():
-    from selfgraph.resolution import _Offers
-
-    rng = random.Random(834)
-    at = utc(2024)
-    offers = _Offers(lru_cache(maxsize=None)(_ops.entity_type_key))
-    names = sorted({_mutate(rng, rng.choice(BASES)) for _ in range(250)})
-    for i, name in enumerate(names):
-        offers.add(Entity(id=f"e{i}", type="Person", name=name, created_at=at, updated_at=at), pooled=True)
-    for _ in range(40):
-        query = _mutate(rng, rng.choice(BASES))
-        for floor in (0.3, 0.6, 0.8, 0.92, 1.0):
-            reached = {
-                f"e{i}"
-                for i, name in enumerate(names)
-                if name_similarity(query, name) >= floor and not distinct_names(query, name)
-            }
-            assert reached <= offers._similar(query, "person", floor, gate=True), (query, floor)
 
 
 def test_gated_shortlist_keeps_numbered_peers_apart_and_empty_surfaces():

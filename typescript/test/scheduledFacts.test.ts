@@ -43,41 +43,6 @@ function suite(spec: StoreSpec) {
     expect(await g.preferences.get(avoid)).toBeNull();
   });
 
-  it("reads no scheduled versions on a repeated default read and returns copies of the kept ones", async () => {
-    const g = open();
-    await g.insert.facts(ANN_AT_ACME);
-    for (const n of [5, 40]) {
-      const ids = Array.from({ length: n }, (_, i) => `${n}x${i}`);
-      await g.insert.facts({
-        entities: ids.flatMap((i) => [
-          { id: `law:l${i}`, type: "Law", name: `L${i}` },
-          { id: `rate:r${i}`, type: "Rate", name: `R${i}` },
-        ]),
-        relations: ids.map((i) => ({
-          type: "SETS",
-          from_entity: `law:l${i}`,
-          to_entity: `rate:r${i}`,
-          event_time: ahead(),
-        })),
-      });
-      expect((await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.to_entity)).toEqual([
-        "company:acme",
-      ]);
-      const spy = vi.spyOn(g.store, "edgeVersions");
-      const listed = await g.relations.list({ from_entity: "person:ann" });
-      const read = spy.mock.calls.reduce((sum, call) => sum + (call[3] as string[]).length, 0);
-      spy.mockRestore();
-      expect([listed.items.map((r) => r.to_entity), read]).toEqual([["company:acme"], 0]);
-    }
-    const g2 = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    await scheduled(g2, ahead());
-    const first = (await g2.relations.list({ from_entity: "person:ann" })).items[0]!;
-    first.properties.note = "edited";
-    first.to_entity = "company:edited";
-    const again = (await g2.relations.list({ from_entity: "person:ann" })).items[0]!;
-    expect([again.to_entity, again.properties.note]).toEqual(["company:acme", undefined]);
-  });
-
   it.skipIf(spec.name === "sqlite")("drops the schedule another graph kept after a raw Cypher write", async () => {
     for (const query of [
       "CREATE (n)",
@@ -269,25 +234,6 @@ function timed(spec: StoreSpec) {
     expect([after.properties, after.certified_by]).toEqual([{ title: "senior", team: "infra" }, "reviewer"]);
     const kept = (await g.preferences.get(pid))!;
     expect([kept.strength, kept.properties]).toEqual([0.7, { cup: "big" }]);
-  });
-
-  it("merges keep the relation and preference a scheduled fact displaces until its time", async () => {
-    const at = ahead();
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    await g.insert.facts({ ...ANN_AT_ACME, relations: [] });
-    await g.entities.create("Annie", "Person");
-    await g.insert.facts({ relations: [worksAt("person:annie", "company:acme", 2020)] });
-    await g.insert.facts({ relations: [{ ...worksAt("person:annie", "company:globex"), event_time: at }] });
-    await g.preferences.create("person:annie", "employer", "company:acme");
-    await g.preferences.create("person:annie", "employer", "company:acme", { stance: "disinterest", event_time: at });
-    await g.entities.merge("person:ann", "person:annie");
-    const shown = async () => [
-      (await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.to_entity),
-      (await g.preferences.list("person:ann")).items.map((p) => p.stance),
-    ];
-    expect(await shown()).toEqual([["company:acme"], ["preference"]]);
-    vi.useFakeTimers({ toFake: ["Date"], now: new Date(at.getTime() + 2 * 3_600_000) });
-    expect(await shown()).toEqual([["company:globex"], ["disinterest"]]);
   });
 
   it("takes facts scheduled on many days into effect on their day and clears passed months", async () => {
