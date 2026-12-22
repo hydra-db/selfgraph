@@ -6,6 +6,7 @@ import { toOssie } from "../src/export.js";
 import {
   type Entity,
   type Extractor,
+  KuzuStore,
   type LLMClient,
   type Readiness,
   SelfGraph,
@@ -833,6 +834,37 @@ function suite(spec: StoreSpec): void {
     expect(text).toContain("is named 'ann', but one is named 'Ann'");
   });
 }
+
+it("retries settlement after an embedded retirement write fails", async () => {
+  const store = new KuzuStore(tempKuzu("uncertify-retry-"), { buffer_pool_size: 128 << 20 });
+  const g = new SelfGraph(store, { schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+  const original = store.createEdges.bind(store);
+  let calls = 0;
+  try {
+    await g.initialize();
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Company", name: "Acme" },
+        { type: "Company", name: "Globex" },
+      ],
+    });
+    const old = await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: "2020-01-01" });
+    await g.relations.certify(old.id, { by: "hr" });
+    const newer = await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2023-01-01" });
+    store.createEdges = async (...args: Parameters<typeof original>) => {
+      if (++calls === 2) throw new StoreError("retirement write failed");
+      return original(...args);
+    };
+    await expect(g.relations.uncertify(old.id)).rejects.toThrow("retirement write failed");
+    const result = await g.relations.uncertify(old.id);
+    expect([result.certified_by, result.is_current, result.invalidated_by]).toEqual([null, false, newer.id]);
+    expect((await g.relations.list()).items.map((rel) => rel.id)).toEqual([newer.id]);
+  } finally {
+    store.createEdges = original;
+    await g.close();
+  }
+});
 
 await forEachStore("agent trust", suite);
 

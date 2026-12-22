@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-
 import type { SelfGraph } from "../src/index.js";
+import { ConflictError, preferenceId } from "../src/index.js";
 import { L_WRITE_GENERATION } from "../src/labels.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
@@ -18,6 +18,11 @@ const WRITES = [
   "upsertNodes",
   "removeNodeLabel",
 ];
+const OPS: Record<string, (g: SelfGraph) => Promise<unknown>> = {
+  merge: (g) => g.entities.merge(ACME, WIDGETS),
+  retype: (g) => g.entities.retype(WIDGETS, "Vendor"),
+  rename_type: (g) => g.maintenance.renameType("PARTNER_OF", "ALLIED_WITH", { kind: "relation", dry_run: false }),
+};
 
 const sorted = <T>(items: T[]): T[] => items.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
 
@@ -81,6 +86,66 @@ function cutAt(g: SelfGraph, k: number): { count: number; restore: () => void } 
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "moves");
+  const graph = async (): Promise<SelfGraph> => {
+    const g = open();
+    const entities = [
+      { type: "Company", name: "Acme" },
+      { type: "Company", name: "Acme Widgets" },
+      { type: "Person", name: "Ada" },
+      { type: "Company", name: "Globex" },
+    ];
+    const works = {
+      from_entity: ADA,
+      type: "WORKS_AT",
+      to_entity: WIDGETS,
+      evidence: [{ source_id: "s1", quote: "q" }],
+    };
+    const [wid] = (await g.insert.facts({ entities, relations: [works] }, { source_id: "s1" })).relations;
+    const supply = { id: "relation:supply", from_entity: GLOBEX, type: "PARTNER_OF", to_entity: WIDGETS };
+    const partner = { from_entity: WIDGETS, type: "PARTNER_OF", to_entity: GLOBEX, properties: { since: 2020 } };
+    const facts = {
+      relations: [supply, partner, { from_entity: WIDGETS, type: "OWNS", to_entity: ACME }],
+      preferences: [{ subject_entity: ADA, key: "vendor", value_entity: WIDGETS }],
+      decisions: [{ title: "pick", actor_entity: ADA, outcome_entity: WIDGETS, steps: [wid!.id, supply.id] }],
+    };
+    await g.insert.facts(facts, { source_id: "s2" });
+    await g.insert.facts({ relations: [{ ...partner, properties: { since: 2021 } }] }, { source_id: "s3" });
+    return g;
+  };
+
+  it.each(Object.keys(OPS).sort())(
+    "finishes a %s cut off at any write when it runs again",
+    async (op) => {
+      const g = await graph();
+      const writes = cutAt(g, 0);
+      await OPS[op]!(g);
+      writes.restore();
+      const want = await state(g);
+      for (let k = 1; k <= writes.count; k++) {
+        const cut = await graph();
+        const counted = cutAt(cut, k);
+        if (spec.name !== "hydradb") {
+          await expect(OPS[op]!(cut)).rejects.toThrow("connection lost");
+          counted.restore();
+        } else {
+          const outcome = await OPS[op]!(cut).then(
+            () => null,
+            (exc: unknown) => exc,
+          );
+          counted.restore();
+          if (outcome === null && counted.count < k) {
+            expect([k, await state(cut)]).toEqual([k, want]);
+            continue;
+          }
+          expect(outcome).toBeInstanceOf(Error);
+          expect((outcome as Error).message).toContain("connection lost");
+        }
+        await OPS[op]!(cut);
+        expect([k, await state(cut)]).toEqual([k, want]);
+      }
+    },
+    600_000,
+  );
 
   it.each([
     [GLOBEX, false],
@@ -144,6 +209,123 @@ function suite(spec: StoreSpec) {
     },
     600_000,
   );
+
+  it.each([undefined, "preference:vendor"])(
+    "keeps a retired preference through a merge and an unmerge cut at any write (%s)",
+    async (id) => {
+      const retired = async (): Promise<SelfGraph> => {
+        const g = open();
+        const companies = ["Acme", "Acme Widgets"].map((name) => ({ type: "Company", name }));
+        await g.insert.facts({ entities: [...companies, { type: "Person", name: "Ada" }] });
+        const pref = { subject_entity: ADA, key: "vendor", value_entity: WIDGETS, about_entity: WIDGETS };
+        await g.insert.facts({ preferences: [id ? { ...pref, id } : pref] }, { source_id: "s1" });
+        await g.sources.retire("s1");
+        return g;
+      };
+      const merge = async (g: SelfGraph) => (await g.entities.merge(ACME, WIDGETS)).merges[0]!.id;
+      const history = async (g: SelfGraph, value: string) =>
+        (await g.preferences.versions(id ?? preferenceId(ADA, "preference", "vendor", value))).map((p) => [
+          p.value_entity,
+          p.about_entity,
+          p.is_current,
+        ]);
+      const g = await retired();
+      const merging = cutAt(g, 0);
+      const mid = await merge(g);
+      merging.restore();
+      expect(await history(g, ACME)).toEqual([[ACME, ACME, false]]);
+      const undoing = cutAt(g, 0);
+      await g.entities.unmerge(mid);
+      undoing.restore();
+      expect(await history(g, WIDGETS)).toEqual([[WIDGETS, WIDGETS, false]]);
+      for (let k = 1; k <= merging.count; k++) {
+        const cut = await retired();
+        const counted = cutAt(cut, k);
+        await expect(merge(cut)).rejects.toThrow("connection lost");
+        counted.restore();
+        if ((await cut.entities.get(WIDGETS)) !== null) await merge(cut);
+        expect([k, await history(cut, ACME)]).toEqual([k, [[ACME, ACME, false]]]);
+      }
+      for (let k = 1; k <= undoing.count; k++) {
+        const cut = await retired();
+        const made = await merge(cut);
+        const counted = cutAt(cut, k);
+        await expect(cut.entities.unmerge(made)).rejects.toThrow("connection lost");
+        counted.restore();
+        await cut.entities.unmerge(made).catch((e: unknown) => expect(e).toMatchObject({ code: "merge_reverted" }));
+        expect([k, await history(cut, WIDGETS)]).toEqual([k, [[WIDGETS, WIDGETS, false]]]);
+      }
+    },
+    600_000,
+  );
+
+  it.each([{ id: "decision:pick" }, {}])(
+    "keeps the decision steps when an unmerge cut off at any write runs again (%o)",
+    async (explicit) => {
+      const picked = async (): Promise<[SelfGraph, string]> => {
+        const g = open();
+        for (const name of ["Acme", "Acme Widgets", "Globex"]) await g.entities.create(name, "Company");
+        const rel = await g.relations.create(WIDGETS, "PARTNER_OF", GLOBEX);
+        await g.decisions.create("Pick", { steps: [rel.id], actor_entity: WIDGETS, ...explicit });
+        return [g, (await g.entities.merge(ACME, WIDGETS)).merges[0]!.id];
+      };
+      const picks = async (g: SelfGraph) => {
+        const steps = await g.store.matchNodes(g.namespace, "DecisionStep");
+        const decisions = (await g.decisions.list()).items.map((d) => [d.id, d.steps.map((s) => s.relation_id)]);
+        return [sorted(decisions), steps.map((n) => n.id as string).sort()];
+      };
+      const [g, mid] = await picked();
+      const undoing = cutAt(g, 0);
+      await g.entities.unmerge(mid);
+      undoing.restore();
+      const whole = await picks(g);
+      expect((whole[0] as unknown[][])[0]![1]).toHaveLength(1);
+      for (let k = 1; k <= undoing.count; k++) {
+        const [cut, made] = await picked();
+        const counted = cutAt(cut, k);
+        await expect(cut.entities.unmerge(made)).rejects.toThrow("connection lost");
+        counted.restore();
+        await cut.entities.unmerge(made).catch((e: unknown) => expect(e).toMatchObject({ code: "merge_reverted" }));
+        expect([k, await picks(cut)]).toEqual([k, whole]);
+      }
+    },
+    600_000,
+  );
+
+  it("finishes a cut off retype while an identical entity it did not write conflicts", async () => {
+    const people = async (): Promise<SelfGraph> => {
+      const g = open();
+      const names: [string, string][] = [
+        ["Person", "Ann"],
+        ["Employee", "Ann"],
+        ["Person", "Bo"],
+      ];
+      await g.insert.facts({ entities: names.map(([type, name]) => ({ type, name })) });
+      return g;
+    };
+    const probe = await people();
+    const writes = cutAt(probe, 0);
+    await probe.entities.retype("person:bo", "Employee");
+    writes.restore();
+    if (writes.count < 3) return;
+    const g = await people();
+    const counted = cutAt(g, 3);
+    if (spec.name !== "hydradb") {
+      await expect(g.entities.retype("person:bo", "Employee")).rejects.toThrow("connection lost");
+      counted.restore();
+    } else {
+      const outcome = await g.entities.retype("person:bo", "Employee").then(
+        () => null,
+        (exc: unknown) => exc,
+      );
+      counted.restore();
+      if (outcome === null && counted.count < 3) return;
+      expect((outcome as Error).message).toContain("connection lost");
+    }
+    expect((await g.entities.retype("person:bo", "Employee")).old_id).toBe("person:bo");
+    await expect(g.entities.retype("person:ann", "Employee")).rejects.toThrow(ConflictError);
+    expect(await g.entities.get("person:ann")).not.toBeNull();
+  });
 }
 
 await forEachStore("interrupted moves", suite);

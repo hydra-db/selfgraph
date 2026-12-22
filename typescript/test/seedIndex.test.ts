@@ -123,4 +123,43 @@ await forEachStore("seed index", (spec) => {
     await compare(g, rng);
     expect(JSON.stringify(await g.search("charge card"))).not.toBe(before);
   });
+
+  it("sees a write cut off after its data landed", async () => {
+    const g = open({ resolver: "exact" });
+    const other = new SelfGraph(g.store, { namespace: g.namespace, resolver: "exact" });
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+    expect(await g.store.matchNodes(g.namespace, "WriteGeneration")).not.toEqual([]);
+    expect((await g.search("zeb")).hits).toEqual([]);
+    const store = g.store as unknown as { createEdges: (...args: unknown[]) => Promise<void> };
+    const original = store.createEdges;
+    store.createEdges = async () => {
+      throw new Error("cut off");
+    };
+    try {
+      await other.insert
+        .facts({
+          entities: [
+            { type: "Person", name: "Zeb" },
+            { type: "Person", name: "Bob" },
+          ],
+          relations: [{ from_entity: "person:zeb", type: "KNOWS", to_entity: "person:bob" }],
+        })
+        .catch(() => undefined);
+    } finally {
+      store.createEdges = original;
+    }
+    const fresh = new SelfGraph(g.store, { namespace: g.namespace, resolver: "exact" });
+    expect(JSON.stringify(await g.search("zeb"))).toBe(JSON.stringify(await fresh.search("zeb")));
+  });
+
+  it("drops the write tokens with the namespace", async () => {
+    const g = open({ resolver: "exact" });
+    const other = new SelfGraph(g.store, { namespace: g.namespace, resolver: "exact" });
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+    expect((await g.search("ann")).hits.map((h) => h.id)).toEqual(["person:ann"]);
+    expect(await g.store.matchNodes(g.namespace, "WriteGeneration")).not.toEqual([]);
+    await other.dropNamespace();
+    expect(await g.store.matchNodes(g.namespace, "WriteGeneration")).toEqual([]);
+    expect((await g.search("ann")).hits).toEqual([]);
+  });
 });

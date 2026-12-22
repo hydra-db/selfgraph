@@ -1082,6 +1082,32 @@ function suite(spec: StoreSpec): void {
     });
   });
 
+  it.runIf(!spec.transactional || spec.name === "sqlite")(
+    "correct again with the same time finishes one cut off before settling",
+    async () => {
+      const g = await graph("supersede");
+      await insert(g, [annAt("acme", 2020)]);
+      await insert(g, [annAt("globex", 2022)]);
+      const original = g.store.createEdges.bind(g.store);
+      let calls = 0;
+      const spy = vi.spyOn(g.store, "createEdges").mockImplementation(async (...args) => {
+        calls += 1;
+        if (calls === 2) throw new Error("dropped");
+        return original(...args);
+      });
+      await expect(g.relations.correct(GLOBEX, { event_time: "2025-01-01" })).rejects.toThrow("dropped");
+      spy.mockRestore();
+      const retry = await g.relations.correct(GLOBEX, { event_time: "2025-01-01" });
+      expect([retry.relation.event_time, retry.changed]).toEqual([at(2025), [ACME]]);
+      expect([
+        await employers(g, "2021-06-01"),
+        await employers(g, "2023-06-01"),
+        await employers(g, "2026-06-01"),
+      ]).toEqual([["company:acme"], ["company:acme"], ["company:globex"]]);
+      expect((await g.relations.correct(GLOBEX, { event_time: "2025-01-01" })).changed).toEqual([]);
+    },
+  );
+
   it.runIf(!spec.transactional)(
     "correct again with the same time finishes one cut after retiring it before its rival",
     async () => {
