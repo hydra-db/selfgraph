@@ -611,8 +611,7 @@ function showMoment(list, i) {
     }
     canvas.classList.toggle("marked", lit.size > 0 && view.lines.length > lit.size);
   };
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (calm) {
+  if (still) {
     picture.classList.remove("still");
     mark();
     return;
