@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { KuzuStore, SelfGraph } from "../src/index.js";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { KuzuStore, SelfGraph, StoreError } from "../src/index.js";
+import { callTool, close, configure } from "../src/mcp.js";
+import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { tempKuzu } from "./helpers.js";
 
 const FACTS = {
@@ -35,7 +37,24 @@ async function dropKeyTable(path: string, table = "K"): Promise<void> {
   await db.close();
 }
 
+async function readOnly(path: string): Promise<{ ids: string[]; context: string }> {
+  const g = new SelfGraph(new KuzuStore(path, { read_only: true }));
+  try {
+    await g.initialize();
+    const ids = (await g.entities.list()).items.map((e) => e.id).sort();
+    const context = (await g.retrieve("who works at Acme")).context;
+    return { ids, context };
+  } finally {
+    await g.close();
+  }
+}
+
 describe("kuzu read-only open", () => {
+  it("reads back a graph built read-write", async () => {
+    const { ids, context } = await readOnly(await built("selfgraph-ts-ro-"));
+    expect(ids).toEqual(["company:acme", "person:ann"]);
+    expect(context).toContain("Ann -[WORKS_AT]-> Acme");
+  });
   it("reads relation history from a graph stored before the edge key table", async () => {
     const path = await built("selfgraph-ts-ro-edge-");
     await dropKeyTable(path, "E");
@@ -48,5 +67,22 @@ describe("kuzu read-only open", () => {
     } finally {
       await g.close();
     }
+  });
+});
+
+describe("kuzu store that fails to initialize", () => {
+  afterAll(close);
+
+  it("is closed by the MCP server, so a retry does not leak another", async () => {
+    const uri = await built("selfgraph-ts-ro-mcp-");
+    await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri });
+    const closed = vi.spyOn(KuzuStore.prototype, "close");
+    vi.spyOn(KuzuStore.prototype, "initialize").mockRejectedValueOnce(new StoreError("setup failed"));
+    expect((await callTool("list_entities")).isError).toBe(true);
+    expect(closed).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+    const ok = await callTool("list_entities");
+    expect(ok.isError).toBe(false);
+    expect(JSON.stringify(ok.result)).toContain("person:ann");
   });
 });

@@ -678,6 +678,35 @@ describe("LLM extraction through the AI SDK", () => {
     expect(() => new LLMExtractor(llm, { prompts: ok })).not.toThrow();
   });
 
+  it("extracts up to llm concurrency chunks at once and merges them in chunk order", async () => {
+    const text = Array.from({ length: 6 }, (_, i) => `Chunk${i} filler words here. `.repeat(300)).join(" ");
+    const orders: string[][] = [];
+    for (const [concurrency, peak] of [
+      [1, 4],
+      [2, 8],
+    ]) {
+      let active = 0;
+      let seen = 0;
+      const llm = {
+        concurrency,
+        async generate({ user, output }: { user: string; output: z.ZodType }) {
+          active += 1;
+          seen = Math.max(seen, active);
+          await new Promise((resolve) => setTimeout(resolve, user.includes("Chunk0") ? 30 : 5));
+          active -= 1;
+          const name = /Chunk\d+/.exec(user)![0];
+          const [kind] = Object.keys((output as unknown as z.ZodObject).shape);
+          return output.parse({ [kind!]: kind === "entities" ? [{ type: "Word", name, aliases: null }] : [] });
+        },
+      } as unknown as LLMClient;
+      const facts = await new LLMExtractor(llm).extract({ text, media_type: "text/plain", metadata: {} });
+      orders.push(facts.entities.map((e) => e.name));
+      expect(seen).toBe(peak);
+    }
+    expect(orders[0]).toEqual(Array.from({ length: 6 }, (_, i) => `Chunk${i}`));
+    expect(orders[1]).toEqual(orders[0]);
+  });
+
   it("logs the no-LLM warning once per graph but returns it on every insert", async () => {
     const g = open();
     const { result, logged } = await captureLog(async () => {

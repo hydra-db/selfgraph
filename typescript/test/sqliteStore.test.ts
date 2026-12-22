@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -11,10 +12,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore } from "../src/index.js";
+import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, TransientError } from "../src/index.js";
 import { storePackage } from "../src/install.js";
+import { sleep } from "../src/internal/time.js";
 import { retiredEntities } from "../src/ops.js";
 import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath } from "../src/runtime.js";
 import { LocalHydraDBStore } from "../src/stores/localHydradb.js";
@@ -27,6 +30,42 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+const SQL_PROCESS = `
+const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+const { createInterface } = await import("node:readline");
+const db = new DatabaseSync(process.argv[1]);
+for await (const line of createInterface({ input: process.stdin })) {
+  db.exec(line);
+  console.log("ok");
+}
+`;
+
+/**
+ * Open a SQLite file in another process that runs each statement it is sent, as another writer would.
+ *
+ * @param path (string): the database file.
+ * @return ({ sql, end }): sql runs statements there one at a time, end closes that process.
+ */
+function otherProcess(path: string) {
+  const child = spawn(process.execPath, ["--input-type=module", "-e", SQL_PROCESS, path], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  return {
+    async sql(...statements: string[]): Promise<void> {
+      for (const statement of statements) {
+        child.stdin.write(`${statement}\n`);
+        expect((await lines.next()).value).toBe("ok");
+      }
+    },
+    async end(): Promise<void> {
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      child.stdin.end();
+      await exited;
+    },
+  };
+}
 
 it("does not make a home folder that is a git repo every folder's project", () => {
   const home = join(dir, "dotfiles");
@@ -563,6 +602,121 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await store.close();
   });
 
+  it("runs two writes started in the same tick without another writer", async () => {
+    const store = new SQLiteStore(join(dir, "same-tick.sqlite"));
+    await store.initialize();
+    const writes = await Promise.allSettled([
+      store.upsertNode("ns", "Entity", "a:1", { id: "a:1", ns: "ns" }),
+      store.deleteEdges("ns", "r:1"),
+    ]);
+    expect(writes.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(await store.getNode("ns", "Entity", "a:1")).toMatchObject({ id: "a:1" });
+    await store.close();
+  });
+
+  it("waits for another writer without blocking the event loop", async () => {
+    const path = join(dir, "busy.sqlite");
+    const store = new SQLiteStore(path);
+    await store.initialize();
+    const holder = new sqlite!.DatabaseSync(path);
+    holder.exec("BEGIN IMMEDIATE");
+    const started = Date.now();
+    const writes = Promise.all([
+      store.upsertNode("ns", "Entity", "x:y", { id: "x:y", ns: "ns" }),
+      store.deleteEdges("ns", "r:1"),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(Date.now() - started).toBeLessThan(1000);
+    holder.exec("COMMIT");
+    holder.close();
+    expect(await writes).toEqual([undefined, 0]);
+    expect(await store.getNode("ns", "Entity", "x:y")).toMatchObject({ id: "x:y" });
+    await store.close();
+  });
+
+  it("opens and reads while another process writes", async () => {
+    const path = join(dir, "other-writer.sqlite");
+    const g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+    await g.close();
+    const other = otherProcess(path);
+    await other.sql("BEGIN IMMEDIATE");
+    const started = Date.now();
+    const again = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    expect((await again.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
+    expect(Date.now() - started).toBeLessThan(2000);
+    await again.close();
+    await other.end();
+  });
+
+  it("opens a new file while another process creates it and keeps writing", async () => {
+    const scratch = new SQLiteStore(join(dir, "schema.sqlite"));
+    await scratch.initialize();
+    await scratch.close();
+    const reader = new sqlite!.DatabaseSync(join(dir, "schema.sqlite"));
+    const schema = reader
+      .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
+      .all()
+      .map((row) => String(row.sql));
+    reader.close();
+    const path = join(dir, "created.sqlite");
+    const other = otherProcess(path);
+    await other.sql("PRAGMA journal_mode = WAL", "BEGIN IMMEDIATE");
+    const g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    const listed = g.entities.list();
+    await sleep(300);
+    await other.sql(...schema, "COMMIT", "BEGIN IMMEDIATE");
+    expect((await listed).items).toEqual([]);
+    await g.close();
+    await other.end();
+  });
+
+  it("raises a retryable write_conflict once the wait for a writer runs out", async () => {
+    const path = join(dir, "locked.sqlite");
+    const store = new SQLiteStore(path);
+    await store.initialize();
+    const holder = new sqlite!.DatabaseSync(path);
+    holder.exec("BEGIN IMMEDIATE");
+    vi.useFakeTimers();
+    let exc: unknown;
+    void store.upsertNode("ns", "Entity", "x:y", { id: "x:y", ns: "ns" }).catch((e: unknown) => {
+      exc = e;
+    });
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(exc).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(exc).toBeInstanceOf(TransientError);
+    expect(exc).toMatchObject({
+      code: "write_conflict",
+      message: `SQLite database '${path.replaceAll("\\", "\\\\")}' is locked by another writer; wait longer with busy_timeout (currently 5 seconds)`,
+    });
+    expect((exc as TransientError).hint).toMatch(/^A concurrent write conflicted/);
+    holder.exec("ROLLBACK");
+    holder.close();
+    await store.close();
+  });
+
+  it("names the file in a write_conflict without repeating the wait", async () => {
+    const path = join(dir, "conflict.sqlite");
+    const store = new SQLiteStore(path);
+    const g = new SelfGraph(store, { namespace: "sq" });
+    await g.initialize();
+    (store as unknown as { db: { exec(sql: string): void } }).db.exec("PRAGMA busy_timeout = 0");
+    const holder = new sqlite!.DatabaseSync(path);
+    holder.exec("BEGIN IMMEDIATE");
+    const tx = vi.spyOn(store, "transaction");
+    const exc = await g.entities.create("Bob", "Person").catch((e: unknown) => e);
+    expect(tx).toHaveBeenCalledTimes(1);
+    expect(exc).toBeInstanceOf(TransientError);
+    expect(exc).toMatchObject({
+      code: "write_conflict",
+      message: `SQLite database '${path.replaceAll("\\", "\\\\")}' is locked by another writer; wait longer with busy_timeout (currently 5 seconds)`,
+    });
+    holder.exec("ROLLBACK");
+    holder.close();
+    await g.close();
+  });
+
   it("reads scheduled preferences in batches, not one query each", async () => {
     const path = join(dir, `sched-batch-${process.pid}-${Math.random()}.sqlite`);
     const calls: string[] = [];
@@ -594,6 +748,24 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await g.close();
   });
 
+  it("fails at once with busyTimeout 0 and names the setting in the write_conflict", async () => {
+    const path = join(dir, "busy-zero.sqlite");
+    const store = new SQLiteStore(path, { busyTimeout: 0 });
+    await store.initialize();
+    const holder = new sqlite!.DatabaseSync(path);
+    holder.exec("BEGIN IMMEDIATE");
+    const started = Date.now();
+    const exc = await store.upsertNode("ns", "Entity", "x:y", { id: "x:y", ns: "ns" }).catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(exc).toMatchObject({
+      code: "write_conflict",
+      message: `SQLite database '${path.replaceAll("\\", "\\\\")}' is locked by another writer; wait longer with busy_timeout (currently 0 seconds)`,
+    });
+    holder.exec("ROLLBACK");
+    holder.close();
+    await store.close();
+  });
+
   it("waits for a writer that releases the file within busyTimeout", async () => {
     const path = join(dir, "busy-wait.sqlite");
     const store = new SQLiteStore(path, { busyTimeout: 2 });
@@ -623,6 +795,37 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     expect(Date.now() - started).toBeLessThan(2000);
     holder.exec("ROLLBACK");
     holder.close();
+  });
+
+  it("rejects a busyTimeout that is not a non-negative number of seconds", () => {
+    const cases: Array<[number, string]> = [
+      [-1, "-1"],
+      [-0.5, "-0.5"],
+      [Number.NaN, "nan"],
+      [Number.POSITIVE_INFINITY, "inf"],
+    ];
+    for (const [given, shown] of cases) {
+      expect(() => new SQLiteStore(":memory:", { busyTimeout: given })).toThrow(
+        expect.objectContaining({
+          code: "invalid_setting",
+          field: "busy_timeout",
+          message: `busy_timeout must be a non-negative number of seconds, got ${shown}`,
+        }),
+      );
+    }
+  });
+
+  it("clamps a large busyTimeout to the SQLite maximum", async () => {
+    const path = join(dir, "busy-clamp.sqlite");
+    const store = new SQLiteStore(path, { busyTimeout: 3000000 });
+    await store.initialize();
+    const busyMs = (store as unknown as { busyMs: number }).busyMs;
+    expect(busyMs).toBe(2147483647);
+    const probe = new sqlite!.DatabaseSync(path);
+    probe.exec(`PRAGMA busy_timeout = ${busyMs}`);
+    expect(probe.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 2147483647 });
+    probe.close();
+    await store.close();
   });
 
   it("passes the sqlite_busy_timeout setting to the store", async () => {

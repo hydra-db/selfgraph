@@ -1,7 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 import neo4j from "neo4j-driver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as chunking from "../src/chunking.js";
@@ -10,6 +9,7 @@ import type { Extractor, GraphPrimitives, GraphStore, JsonObject, Relation, Stra
 import {
   ConflictError,
   CypherStore,
+  FalkorDBStore,
   HydraDBStore,
   ids,
   KuzuStore,
@@ -27,6 +27,7 @@ import { HUB_DEGREE } from "../src/retrieval.js";
 import { boltError, openDriver, parseAuth, queryError } from "../src/stores/bolt.js";
 import { uniqueLabels } from "../src/stores/cypher.js";
 import { MAX_WRITE_BYTES } from "../src/stores/hydradb.js";
+import { kuzuError } from "../src/stores/kuzu.js";
 import {
   ANN_AT_ACME,
   asRead,
@@ -1748,6 +1749,19 @@ function suite(spec: StoreSpec) {
     expect(await graph.store.nodeExists(ns, "Entity", "person:rollback")).toBe(false);
   });
 
+  it.runIf(spec.transactional)("serializes concurrent versioning of one relation", async () => {
+    await graph.entities.create("Racer", "Person");
+    await graph.entities.create("Track", "Place");
+    const rel = await graph.relations.create("person:racer", "AT", "place:track");
+    const writers = await Promise.all(
+      Array.from({ length: 6 }, (_, i) => graph.relations.update(rel.id, { set_properties: { lap: i } })),
+    );
+    expect(new Set(writers.map((w) => w.revision)).size).toBe(6);
+    const versions = await graph.relations.versions(rel.id);
+    expect(versions).toHaveLength(7);
+    expect(versions.filter((v) => v.is_current)).toHaveLength(1);
+  });
+
   it.runIf(spec.name === "hydradb")("survives HydraDB's split Bolt handshake on fresh connections", async () => {
     for (let i = 0; i < 40; i++) {
       const store = spec.make();
@@ -2381,6 +2395,66 @@ describe("store setup errors", () => {
     }
   });
 
+  it("rejects a Kuzu store whose options differ from the open database", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "selfgraph-options-"));
+    const path = join(dir, "opts.kuzu");
+    try {
+      const first = new KuzuStore(path);
+      await first.initialize();
+      await expect(new KuzuStore(path, { read_only: true }).initialize()).rejects.toBeInstanceOf(ValidationError);
+      await expect(new KuzuStore(path, { max_db_size: 1024 }).initialize()).rejects.toThrow("max_db_size");
+      const same = new KuzuStore(path, { read_only: false });
+      await same.initialize();
+      await same.close();
+      await first.close();
+
+      const sizedPath = join(dir, "sized.kuzu");
+      const sized = new KuzuStore(sizedPath, { max_db_size: 1 << 30 });
+      await sized.initialize();
+      const bare = new KuzuStore(sizedPath);
+      await bare.initialize();
+      await bare.close();
+      await sized.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks store options, expands ~ in a Kuzu path, and explains lock and mmap failures", async () => {
+    for (const size of [-1, 0, 1.5]) {
+      expect(() => new KuzuStore("x.kuzu", { max_db_size: size })).toThrow(
+        `max_db_size must be a positive integer of bytes, got ${size}`,
+      );
+    }
+    expect(() => new FalkorDBStore("localhost", 6379, { readonly: true } as never)).toThrow(
+      "unknown option 'readonly' for FalkorDBStore",
+    );
+    const home = mkdtempSync(join(tmpdir(), "selfgraph-home-"));
+    const saved = process.env.HOME;
+    const savedProfile = process.env.USERPROFILE;
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    try {
+      const store = new KuzuStore(join("~", "sub", "x.kuzu"));
+      await store.initialize();
+      await store.close();
+      expect(existsSync(join(home, "sub", "x.kuzu"))).toBe(true);
+    } finally {
+      if (saved !== undefined) process.env.HOME = saved;
+      else delete process.env.HOME;
+      if (savedProfile !== undefined) process.env.USERPROFILE = savedProfile;
+      else delete process.env.USERPROFILE;
+      rmSync(home, { recursive: true, force: true });
+    }
+    const kuzuLock = "IO exception: Could not set lock on file : /x\nSee the docs: https://docs.kuzudb.com/concurrency";
+    expect(kuzuError(new Error(kuzuLock), "open").message).toBe(
+      "open: another process (an MCP server or script) has this Kuzu database open; Kuzu allows one process at a time",
+    );
+    expect(kuzuError(new Error("Buffer manager exception: Mmap for size 1 failed."), "q").message).toMatch(
+      /pass a smaller max_db_size$/,
+    );
+  });
+
   it("reopens the Kuzu connection without changing results", async () => {
     const dir = mkdtempSync(join(tmpdir(), "selfgraph-reconnect-"));
     const store = new KuzuStore(join(dir, "r.kuzu"));
@@ -2405,6 +2479,31 @@ describe("store setup errors", () => {
       expect((await g.entities.list({ limit: 100 })).items).toHaveLength(30);
       expect(rels.map((r) => [r.revision, r.is_current, r.properties.since])).toEqual(Array(29).fill([2, true, 2020]));
       expect((await g.retrieve("Person 7")).subgraph.entities.map((e) => e.id)).toContain("person:p7");
+    } finally {
+      await g.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the Kuzu connection while a raw transaction is open", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "selfgraph-tx-"));
+    const store = new KuzuStore(join(dir, "t.kuzu"));
+    const conn = () => (store as unknown as { conn: { get(): Promise<unknown> } }).conn.get();
+    const g = new SelfGraph(store, { namespace: "tx" });
+    try {
+      await g.initialize();
+      const held = await conn();
+      await g.runCypher("BEGIN /* keep */ TRANSACTION");
+      for (let i = 0; i < 300; i++) await g.runCypher("CREATE (:N {pk: $pk, ns: 'tx'})", { pk: `p${i}` });
+      await g.entities.create("Jane", "Person");
+      for (let i = 0; i < 600; i++) await g.entities.get("person:jane");
+      await g.runCypher("ROLLBACK");
+      expect(await conn()).toBe(held);
+      const count = await g.runCypher("MATCH (n:N) WHERE n.ns = 'tx' RETURN count(*) AS n");
+      expect(count.rows).toEqual([{ n: 0 }]);
+      expect(await g.entities.get("person:jane")).toBeNull();
+      for (let i = 0; i < 600; i++) await g.runCypher("RETURN $i AS i", { i });
+      expect(await conn()).not.toBe(held);
     } finally {
       await g.close();
       rmSync(dir, { recursive: true, force: true });
