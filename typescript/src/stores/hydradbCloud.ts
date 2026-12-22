@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 
 import {
@@ -13,11 +14,11 @@ import {
 import type { CypherLimits } from "../internal/cypherGuard.js";
 import { pyRepr } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
-import { L_EDGE_KEY, L_EVIDENCE, LABELS } from "../labels.js";
+import { L_ENTITY_KEY, LABELS } from "../labels.js";
 import { type CypherResult, checkResultDepth, type JsonValue, SecretStr } from "../models.js";
 import type { GraphStore } from "../protocols.js";
 import { checkOptions, keysOf } from "../validate.js";
-import { autoCommit, CypherPrimitives, EDGE_KEYS_DONE, INTERNAL_PROPERTIES } from "./cypherPrimitives.js";
+import { autoCommit, CypherPrimitives, ENTITY_KEYS_DONE, graphProperties, LOOKUP_INDEXES } from "./cypherPrimitives.js";
 
 export const CLOUD_URI = "https://api.hydradb.com";
 const MAX_BODY_BYTES = 256 * 1024;
@@ -30,7 +31,7 @@ const LEASE_TAKE =
   "MERGE (l:_SgLease {id: 'write'}) WITH l WHERE coalesce(l.until, 0) < timestamp() " +
   "SET l.holder = $holder, l.until = timestamp() + $term RETURN l.holder AS holder";
 const LEASE_HELD = "MATCH (l:_SgLease {id: 'write'}) WHERE l.holder = $holder SET ";
-const LEASE_RENEW = `${LEASE_HELD}l.until = timestamp() + $term`;
+const LEASE_RENEW = `${LEASE_HELD}l.until = timestamp() + $term RETURN l.holder AS holder`;
 const LEASE_FREE = `${LEASE_HELD}l.holder = '', l.until = 0`;
 const ERROR_CODES: Record<number, ErrorCode> = {
   401: "store_auth_failed",
@@ -39,6 +40,7 @@ const ERROR_CODES: Record<number, ErrorCode> = {
   404: "database_not_found",
   413: "write_too_large",
 };
+const held = new AsyncLocalStorage<{ store: HydraDBCloudStore; until: number }>();
 
 export interface HydraDBCloudStoreOptions {
   api_key: string;
@@ -162,23 +164,32 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
    * Send one encoded request and map its reply or its error.
    *
    * @param body (Buffer): the JSON body.
+   * @param managed (boolean): true for SelfGraph's own statements, whose node and edge maps drop internal properties.
    * @return (CypherResult): the rows; the API reports no write counters and no column order.
    */
-  private async send(body: Buffer): Promise<CypherResult> {
+  private async send(body: Buffer, managed = true): Promise<CypherResult> {
     this.requireOpen();
     const { status, text } = await this.post(body);
     let reply: { data?: unknown; detail?: unknown } | null = null;
     try {
-      reply = JSON.parse(text, (key, value) => (INTERNAL_PROPERTIES.has(key) ? undefined : value));
+      reply = JSON.parse(text);
     } catch {}
     if (status === 200 && Array.isArray(reply?.data)) {
-      const rows = reply.data as Record<string, JsonValue>[];
+      let rows = reply.data as Record<string, JsonValue>[];
       checkResultDepth(rows);
+      if (managed) {
+        const plain = (v: JsonValue) =>
+          v && typeof v === "object" && !Array.isArray(v)
+            ? (graphProperties(v as Record<string, unknown>) as JsonValue)
+            : v;
+        rows = rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, plain(v)])));
+      }
       return { columns: Object.keys(rows[0] ?? {}), rows, counters: {}, warnings: [] };
     }
     const detail = reply?.detail as { message?: unknown } | string | null | undefined;
     const message = typeof detail === "object" ? detail?.message : detail;
-    const reason = typeof message === "string" ? escapeControls(message) : "no reason given";
+    const shown = typeof message === "string" ? message.replaceAll(this.apiKey.getSecretValue(), "***") : message;
+    const reason = typeof shown === "string" ? escapeControls(shown) : "no reason given";
     const said = `HydraDB at ${this.uri} answered HTTP ${status}: ${reason}`;
     if (status === 429 || status >= 500) throw new TransientError(said, { code: "store_busy" });
     const over = status === 400 && reason.includes("execution time budget");
@@ -193,6 +204,7 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
    * @return (CypherResult): the rows of every request.
    */
   protected async _run(query: string, params?: Record<string, unknown> | null): Promise<CypherResult> {
+    this.checkLease();
     const body = this.encode(query, params);
     const key = SPLIT_PARAMS.find((name) => ((params?.[name] as unknown[] | undefined)?.length ?? 0) > 1);
     if (body.length <= MAX_BODY_BYTES || key === undefined) return this.send(body);
@@ -216,7 +228,19 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
     params?: Record<string, JsonValue> | null,
     _limits: CypherLimits = {},
   ): Promise<CypherResult> {
-    return this.send(this.encode(query, params));
+    this.checkLease();
+    return this.send(this.encode(query, params), false);
+  }
+
+  /** Refuse the next statement of a write whose lease has expired or passed to another writer. */
+  private checkLease(): void {
+    const lease = held.getStore();
+    if (lease?.store === this && performance.now() >= lease.until) {
+      throw new TransientError(
+        `lost the write lease on HydraDB database ${this.target.database}, so another writer may hold it; retry the write`,
+        { code: "write_conflict" },
+      );
+    }
   }
 
   /**
@@ -228,6 +252,7 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
   override async holdWriters<T>(fn: () => Promise<T>): Promise<T> {
     const lease = { holder: randomBytes(16).toString("hex"), term: WRITE_LEASE_MS };
     const deadline = Date.now() + WRITE_WAIT_MS;
+    let sent = performance.now();
     for (let pause = 100; !(await this._run(LEASE_TAKE, lease)).rows.length; pause = Math.min(pause * 2, 1000)) {
       if (Date.now() >= deadline) {
         throw new TransientError(`HydraDB database ${this.target.database} is locked by another writer`, {
@@ -235,23 +260,42 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
         });
       }
       await sleep(pause);
+      sent = performance.now();
     }
+    const state = { store: this, until: sent + WRITE_LEASE_MS };
+    let renewing = false;
     const renew = setInterval(() => {
-      this._run(LEASE_RENEW, lease).catch(() => undefined);
+      if (renewing || !state.until) return;
+      renewing = true;
+      const asked = performance.now();
+      this.send(this.encode(LEASE_RENEW, lease))
+        .then(
+          (res) => {
+            if (!res.rows.length || performance.now() >= state.until) state.until = 0;
+            else state.until = asked + WRITE_LEASE_MS;
+          },
+          () => undefined,
+        )
+        .finally(() => {
+          renewing = false;
+        });
     }, WRITE_LEASE_MS / 3);
     renew.unref();
     try {
-      return await fn();
+      return await held.run(state, fn);
     } finally {
       clearInterval(renew);
-      await this._run(LEASE_FREE, lease).catch(() => undefined);
+      await this.send(this.encode(LEASE_FREE, lease)).catch(() => undefined);
     }
   }
 
-  /** Create the id and evidence target indexes once; later opens only read the marker that says they exist. */
+  /**
+   * Create the id, evidence target and entity key indexes and backfill missing keys once; later opens only read the
+   * marker the last backfill writes.
+   */
   async initialize(): Promise<void> {
-    if (await this.nodeExists(EDGE_KEYS_DONE.ns, L_EDGE_KEY, EDGE_KEYS_DONE.id)) return;
-    for (const [label, prop] of [...LABELS.map((label) => [label, "id"]), [L_EVIDENCE, "target_id"]]) {
+    if (await this.nodeExists(ENTITY_KEYS_DONE.ns, L_ENTITY_KEY, ENTITY_KEYS_DONE.id)) return;
+    for (const [label, prop] of [...LABELS.map((label) => [label, "id"] as const), ...LOOKUP_INDEXES]) {
       try {
         await this._run(`CREATE INDEX FOR (n:${label}) ON (n.${prop})`);
       } catch (exc) {
@@ -259,6 +303,7 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
       }
     }
     await this.backfillEdgeKeys();
+    await this.backfillEntityKeys();
   }
 
   async close(): Promise<void> {

@@ -1,5 +1,7 @@
+import asyncio
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -103,7 +105,7 @@ def test_a_write_waits_for_the_lease_and_frees_it(api, monkeypatch):
             await store.upsert_node("default", "Entity", "x", {"id": "x"})
 
     run(write())
-    take, again, _, release = sent
+    take, again, *_, release = sent
     assert take["params"]["holder"] == again["params"]["holder"] == release["params"]["holder"]
     assert release["query"].endswith("SET l.holder = '', l.until = 0")
     with pytest.raises(TransientError) as raised:
@@ -134,3 +136,87 @@ def test_settings_are_checked_before_any_request(settings, field):
         check_settings(GraphSettings(**{**valid, **settings}))
     assert (raised.value.code, raised.value.field) == ("invalid_setting", field)
     assert KEY not in str(raised.value)
+
+
+def test_raw_rows_keep_every_column_and_key(api):
+    _, _, store = api(lambda: rows({"_keys": 1, "m": {"_lock": 2, "a": 3}}))
+    assert run(store.run_cypher("RETURN 1 AS _keys")).rows == [{"_keys": 1, "m": {"_lock": 2, "a": 3}}]
+
+
+def test_a_server_message_that_echoes_the_key_hides_it(api):
+    _, _, store = api(lambda: (400, {"detail": {"message": f"key {KEY} is not allowed"}}))
+    with pytest.raises(SelfGraphError) as raised:
+        run(store.get_node("default", "Entity", "x"))
+    assert "key *** is not allowed" in str(raised.value)
+    assert KEY not in f"{raised.value!s}{raised.value!r}{raised.value.to_dict()}"
+
+
+def test_a_writer_that_lost_its_lease_stops_before_its_next_batch(monkeypatch):
+    monkeypatch.setattr(hydradb_cloud, "_WRITE_LEASE_MS", 300)
+    lease = {"holder": "", "until": 0.0}
+    failing, written = set(), []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        log_message = print
+
+        def do_POST(self):
+            sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            who, query, params = self.headers["Authorization"], sent["query"], sent["params"]
+            now = time.monotonic() * 1000
+            data, status = [], 200
+            if query.startswith("MERGE (l:_SgLease"):
+                if lease["until"] < now:
+                    lease.update(holder=params["holder"], until=now + params["term"])
+                    data = [{"holder": params["holder"]}]
+            elif query.startswith("MATCH (l:_SgLease"):
+                if who in failing and "RETURN l.holder" in query:
+                    status = 500
+                elif lease["holder"] == params["holder"]:
+                    if "RETURN l.holder" in query:
+                        lease["until"] = now + params["term"]
+                        data = [{"holder": params["holder"]}]
+                    else:
+                        lease.update(holder="", until=0)
+            else:
+                written.append((who, json.dumps(params)))
+            body = json.dumps({"data": data} if status == 200 else {"detail": "down"}).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    uri = f"http://127.0.0.1:{server.server_port}"
+    a = HydraDBCloudStore("acme", api_key="key-a", uri=uri)
+    b = HydraDBCloudStore("acme", api_key="key-b", uri=uri)
+
+    async def write(store, id):
+        async with store.transaction():
+            await store.upsert_node("default", "Chunk", id, {"id": id})
+
+    paused = threading.Event()
+    other = threading.Thread(target=lambda: (paused.wait(5), asyncio.run(write(b, "from-b"))))
+    other.start()
+
+    async def first():
+        async with a.transaction():
+            await a.upsert_node("default", "Chunk", "a-1", {"id": "a-1"})
+            failing.add("Bearer key-a")
+            paused.set()
+            await asyncio.to_thread(other.join, 5)
+            failing.discard("Bearer key-a")
+            await a.upsert_node("default", "Chunk", "a-2", {"id": "a-2"})
+
+    try:
+        with pytest.raises(TransientError) as raised:
+            run(first())
+        assert raised.value.code == "write_conflict"
+        assert any(who == "Bearer key-b" and "from-b" in p for who, p in written)
+        assert [who for who, p in written if "a-2" in p] == []
+    finally:
+        run(a.close())
+        run(b.close())
+        server.shutdown()
+        server.server_close()

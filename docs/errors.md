@@ -397,6 +397,9 @@ the SDK retries, as [Concurrency](backends.md#concurrency) describes. On HydraDB
 it is also raised when a write stalled for longer than its 10 second lease, so
 another writer may have taken it over; the write stops before its next write
 statement and the SDK retries it.
+On hosted HydraDB the lease lasts 30 seconds and is renewed every 10; once a
+renewal fails long enough for it to lapse, or finds another holder, the write
+stops before its next statement with a message saying it lost the lease.
 
 #### `store_busy`
 

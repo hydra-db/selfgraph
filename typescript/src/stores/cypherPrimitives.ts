@@ -89,7 +89,7 @@ export async function within<T>(
   }
 }
 const WRITE_BATCH = 500;
-export const INTERNAL_PROPERTIES: ReadonlySet<string> = new Set(["_lock", "_keys"]);
+const INTERNAL_PROPERTIES: ReadonlySet<string> = new Set(["_lock", "_keys"]);
 export const LOOKUP_INDEXES: ReadonlyArray<readonly [string, string]> = [
   [L_EVIDENCE, "target_id"],
   [L_ENTITY_KEY, "key"],
@@ -408,8 +408,8 @@ export function autoCommit<B extends AbstractConstructor<object>>(Base: B): B & 
 
 export abstract class AutoCommitStore extends autoCommit(CypherRunner) {}
 
-export const EDGE_KEYS_DONE = { id: "backfilled", ns: "" };
-const ENTITY_KEYS_DONE = { id: "backfilled", ns: "" };
+const EDGE_KEYS_DONE = { id: "backfilled", ns: "" };
+export const ENTITY_KEYS_DONE = { id: "backfilled", ns: "" };
 
 export abstract class CypherPrimitives extends CypherRunner implements GraphPrimitives {
   protected readonly nodePageMaps: boolean = false;

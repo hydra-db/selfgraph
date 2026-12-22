@@ -324,9 +324,15 @@ export SELFGRAPH_DATABASE=<database>
 ```
 
 - The graph goes in the collection `selfgraph`; `collection=` names another.
-- Writers on every machine take turns. Each statement commits on its own, so a
-  write cut off part-way can be partly applied. Run it again.
-- Each statement is one API request and counts toward the account's limits. An
+- Writers on every machine take turns through a write lease in the database,
+  renewed every 10 seconds while a write runs. A writer whose lease lapsed or
+  passed to another writer stops before its next statement with
+  [`write_conflict`](errors.md#write_conflict). Each statement commits on its
+  own, so a write cut off part-way can be partly applied. Run it again.
+- Taking the lease relies on the hosted engine running one `MERGE ... SET`
+  statement atomically, so two writers cannot both take it. Nobody has checked
+  that on the hosted engine yet.
+- Each statement is one API request and counts toward the account's limits. A
   small insert takes about 15, a search about 6. Past a limit, calls fail with
   [`plan_limit`](errors.md#plan_limit).
 - A request holds 256 KiB. Batches are split, and a larger node or edge fails

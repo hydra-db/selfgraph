@@ -98,12 +98,75 @@ describe("HydraDBCloudStore", () => {
     const { sent, store } = await api(() => (free.shift() ? rows({ holder: "me" }) : rows()));
     const write = () => store.transaction((tx) => tx.upsertNode("default", "Entity", "x", { id: "x" }));
     await write();
-    const holders = [sent[0], sent[1], sent[3]].map((r) => r!.params.holder);
+    const holders = [sent[0], sent[1], sent.at(-1)].map((r) => r!.params.holder);
     expect(new Set(holders).size).toBe(1);
-    expect(sent[3]!.query).toMatch(/l.until = 0$/);
+    expect(sent.at(-1)!.query).toMatch(/l.until = 0$/);
     vi.useFakeTimers({ toFake: ["Date"] });
     setTimeout(() => vi.setSystemTime(Date.now() + 60_000), 50);
     await expect(write()).rejects.toMatchObject({ code: "write_conflict" });
+  });
+
+  it("keeps every column and key of a raw row", async () => {
+    const { store } = await api(() => rows({ _keys: 1, m: { _lock: 2, a: 3 } }));
+    expect((await store.runCypher("RETURN 1 AS _keys")).rows).toEqual([{ _keys: 1, m: { _lock: 2, a: 3 } }]);
+  });
+
+  it("hides the key when a server message echoes it", async () => {
+    const { store } = await api(() => [400, { detail: { message: `key ${KEY} is not allowed` } }]);
+    const exc = await store.getNode("default", "Entity", "x").catch((e) => e);
+    expect(exc.message).toContain("key *** is not allowed");
+    expect(inspect(exc, { depth: 9 }) + JSON.stringify(exc.toJSON?.() ?? {})).not.toContain(KEY);
+  });
+
+  it("stops a writer that lost its lease before its next batch", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "performance"] });
+    const lease = { holder: "", expired: false };
+    const written: [string, string][] = [];
+    let renewed = 0;
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { query, params } = JSON.parse(Buffer.concat(chunks).toString());
+      let data: unknown[] = [];
+      if (query.startsWith("MERGE (l:_SgLease")) {
+        if (!lease.holder || lease.expired) {
+          Object.assign(lease, { holder: params.holder, expired: false });
+          data = [{ holder: params.holder }];
+        }
+      } else if (query.startsWith("MATCH (l:_SgLease")) {
+        const mine = lease.holder === params.holder;
+        if (query.includes("RETURN l.holder")) {
+          if (mine) data = [{ holder: params.holder }];
+          if (req.headers.authorization === "Bearer key-a") renewed += 1;
+        } else if (mine) lease.holder = "";
+      } else written.push([req.headers.authorization!, JSON.stringify(params)]);
+      res.writeHead(200).end(JSON.stringify({ data }));
+    });
+    servers.push(server);
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const uri = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const a = new HydraDBCloudStore("acme", { api_key: "key-a", uri });
+    const b = new HydraDBCloudStore("acme", { api_key: "key-b", uri });
+    let pause!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      pause = resolve;
+    });
+    const other = paused.then(() =>
+      b.transaction((tx) => tx.upsertNode("default", "Chunk", "from-b", { id: "from-b" })),
+    );
+    const first = a.transaction(async (tx) => {
+      await tx.upsertNode("default", "Chunk", "a-1", { id: "a-1" });
+      lease.expired = true;
+      pause();
+      await other;
+      vi.advanceTimersByTime(10_000);
+      await vi.waitFor(() => expect(renewed).toBe(1));
+      await new Promise((settled) => setImmediate(settled));
+      await tx.upsertNode("default", "Chunk", "a-2", { id: "a-2" });
+    });
+    await expect(first).rejects.toMatchObject({ code: "write_conflict" });
+    expect(written.some(([who, p]) => who === "Bearer key-b" && p.includes("from-b"))).toBe(true);
+    expect(written.filter(([, p]) => p.includes("a-2"))).toEqual([]);
   });
 
   it("opens a ready collection with one request", async () => {

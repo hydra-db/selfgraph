@@ -7,12 +7,13 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from typing import Any
 
 from pydantic import SecretStr
 
-from .._serde import L_EDGE_KEY, L_EVIDENCE, LABELS
+from .._serde import L_ENTITY_KEY, LABELS
 from ..errors import (
     ErrorCode,
     StoreError,
@@ -24,7 +25,14 @@ from ..errors import (
     setting_hint,
 )
 from ..models import CypherResult, JsonValue
-from ._cypher import _EDGE_KEYS_DONE, CONNECT_TIMEOUT, AutoCommitStore, CypherPrimitives, graph_properties
+from ._cypher import (
+    _ENTITY_KEYS_DONE,
+    CONNECT_TIMEOUT,
+    LOOKUP_INDEXES,
+    AutoCommitStore,
+    CypherPrimitives,
+    graph_properties,
+)
 
 __all__ = ["HydraDBCloudStore"]
 
@@ -40,7 +48,7 @@ _LEASE_TAKE = (
     "SET l.holder = $holder, l.until = timestamp() + $term RETURN l.holder AS holder"
 )
 _LEASE_HELD = "MATCH (l:_SgLease {id: 'write'}) WHERE l.holder = $holder SET "
-_LEASE_RENEW = f"{_LEASE_HELD}l.until = timestamp() + $term"
+_LEASE_RENEW = f"{_LEASE_HELD}l.until = timestamp() + $term RETURN l.holder AS holder"
 _LEASE_FREE = f"{_LEASE_HELD}l.holder = '', l.until = 0"
 _ERROR_CODES: dict[int, ErrorCode] = {
     401: "store_auth_failed",
@@ -49,6 +57,7 @@ _ERROR_CODES: dict[int, ErrorCode] = {
     404: "database_not_found",
     413: "write_too_large",
 }
+_HELD: ContextVar[tuple[HydraDBCloudStore, dict[str, float]] | None] = ContextVar("hydradb_cloud_lease", default=None)
 
 
 def _address(uri: str) -> tuple[type[HTTPConnection], str, str]:
@@ -159,24 +168,32 @@ class HydraDBCloudStore(AutoCommitStore, CypherPrimitives):
         request = {**self._target, "query": query, "params": dict(params or {})}
         return json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode()
 
-    async def _send(self, body: bytes) -> CypherResult:
+    async def _send(self, body: bytes, *, managed: bool = True) -> CypherResult:
         """Send one encoded request and map its reply or its error.
 
         @param body (bytes): the JSON body.
+        @param managed (bool): True for SelfGraph's own statements, whose node and edge maps drop internal properties.
         @return (CypherResult): the rows; the API reports no write counters and no column order.
         """
         self._require_open()
         status, data = await asyncio.to_thread(self._post, body)
         try:
-            reply = json.loads(data, object_hook=lambda found: graph_properties(found.items(), lambda value: value))
+            reply = json.loads(data)
         except ValueError:
             reply = None
         reply = reply if isinstance(reply, dict) else {}
         if status == 200 and isinstance(reply.get("data"), list):
             rows = reply["data"]
+            if managed:
+                rows = [
+                    {k: graph_properties(v.items(), lambda x: x) if isinstance(v, dict) else v for k, v in row.items()}
+                    for row in rows
+                ]
             return CypherResult(columns=list(rows[0]) if rows else [], rows=rows)
         detail = reply.get("detail")
         message = detail.get("message") if isinstance(detail, dict) else detail
+        if isinstance(message, str):
+            message = message.replace(self._api_key.get_secret_value(), "***")
         reason = escape_controls(message) if isinstance(message, str) else "no reason given"
         text = f"HydraDB at {self.uri} answered HTTP {status}: {reason}"
         if status == 429 or status >= 500:
@@ -191,6 +208,7 @@ class HydraDBCloudStore(AutoCommitStore, CypherPrimitives):
         @param params (Mapping[str, Any] | None): its parameters.
         @return (CypherResult): the rows of every request.
         """
+        self._check_lease()
         body = self._body(query, params)
         given = params or {}
         key = next((k for k in _SPLIT_PARAMS if len(given.get(k) or ()) > 1), None)
@@ -217,7 +235,21 @@ class HydraDBCloudStore(AutoCommitStore, CypherPrimitives):
         @param max_rows (int | None): most rows it may return, which the graph checks on the result.
         @return (CypherResult): the rows.
         """
-        return await self._send(self._body(query, params))
+        self._check_lease()
+        return await self._send(self._body(query, params), managed=False)
+
+    def _check_lease(self) -> None:
+        """Refuse the next statement of a write whose lease has expired or passed to another writer.
+
+        @return (None): nothing.
+        """
+        held = _HELD.get()
+        if held is not None and held[0] is self and time.monotonic() >= held[1]["until"]:
+            raise TransientError(
+                f"lost the write lease on HydraDB database {self._target['database']}, so another writer may "
+                "hold it; retry the write",
+                code="write_conflict",
+            )
 
     @asynccontextmanager
     async def _hold_writers(self) -> AsyncIterator[None]:
@@ -227,46 +259,62 @@ class HydraDBCloudStore(AutoCommitStore, CypherPrimitives):
         """
         lease = {"holder": secrets.token_hex(16), "term": _WRITE_LEASE_MS}
         deadline, pause = time.monotonic() + _WRITE_WAIT, 0.1
-        while not (await self._run(_LEASE_TAKE, lease)).rows:
-            if time.monotonic() >= deadline:
+        while True:
+            sent = time.monotonic()
+            if (await self._run(_LEASE_TAKE, lease)).rows:
+                break
+            if sent >= deadline:
                 raise TransientError(
                     f"HydraDB database {self._target['database']} is locked by another writer", code="write_conflict"
                 )
             await asyncio.sleep(pause)
             pause = min(pause * 2, 1.0)
-        renew = asyncio.create_task(self._renew_lease(lease))
+        state = {"until": sent + _WRITE_LEASE_MS / 1000}
+        held = _HELD.set((self, state))
+        renew = asyncio.create_task(self._renew_lease(lease, state))
         try:
             yield
         finally:
             renew.cancel()
+            _HELD.reset(held)
             with suppress(StoreError):
-                await self._run(_LEASE_FREE, lease)
+                await self._send(self._body(_LEASE_FREE, lease))
 
-    async def _renew_lease(self, lease: dict[str, Any]) -> None:
-        """Extend the write lease while the write runs.
+    async def _renew_lease(self, lease: dict[str, Any], state: dict[str, float]) -> None:
+        """Extend the write lease while the write runs, moving its expiry only when the server matched the renewal.
 
         @param lease (dict[str, Any]): the lease parameters.
-        @return (None): nothing; runs until cancelled.
+        @param state (dict[str, float]): the confirmed expiry, on the monotonic clock; 0 once the lease is lost.
+        @return (None): nothing; runs until cancelled or the lease is lost.
         """
-        while True:
+        while state["until"]:
             await asyncio.sleep(_WRITE_LEASE_MS / 3000)
-            with suppress(StoreError):
-                await self._run(_LEASE_RENEW, lease)
+            sent = time.monotonic()
+            try:
+                held = await self._send(self._body(_LEASE_RENEW, lease))
+            except StoreError:
+                continue
+            if not held.rows or time.monotonic() >= state["until"]:
+                state["until"] = 0
+                return
+            state["until"] = sent + _WRITE_LEASE_MS / 1000
 
     async def initialize(self) -> None:
-        """Create the id and evidence target indexes once; later opens only read the marker that says they exist.
+        """Create the id, evidence target and entity key indexes and backfill missing keys once; later opens only read
+        the marker the last backfill writes.
 
         @return (None): nothing.
         """
-        if await self.node_exists(label=L_EDGE_KEY, **_EDGE_KEYS_DONE):
+        if await self.node_exists(label=L_ENTITY_KEY, **_ENTITY_KEYS_DONE):
             return
-        for label, prop in [*((label, "id") for label in LABELS), (L_EVIDENCE, "target_id")]:
+        for label, prop in [*((label, "id") for label in LABELS), *LOOKUP_INDEXES]:
             try:
                 await self._run(f"CREATE INDEX FOR (n:{label}) ON (n.{prop})")
             except StoreError as exc:
                 if "already indexed" not in str(exc):
                     raise
         await self._backfill_edge_keys()
+        await self._backfill_entity_keys()
 
     async def close(self) -> None:
         """Close the idle connections; later calls fail with StoreError."""
