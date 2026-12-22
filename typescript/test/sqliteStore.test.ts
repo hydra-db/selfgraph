@@ -438,6 +438,23 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await g.close();
   });
 
+  it("rolls back a failed transaction and refuses Cypher and server URIs", async () => {
+    const store = new SQLiteStore(":memory:");
+    await store.initialize();
+    await expect(
+      store.transaction(async (tx) => {
+        await tx.upsertNode("ns", "Entity", "x:y", { id: "x:y", ns: "ns" });
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+    expect(await store.getNode("ns", "Entity", "x:y")).toBeNull();
+    await expect(store.runCypher("RETURN 1")).rejects.toMatchObject({ code: "unsupported_read" });
+    expect(() => new SQLiteStore("bolt://localhost:7687")).toThrow(
+      expect.objectContaining({ code: "invalid_setting", field: "uri" }),
+    );
+    await store.close();
+  });
+
   it("reads scheduled preferences in batches, not one query each", async () => {
     const path = join(dir, `sched-batch-${process.pid}-${Math.random()}.sqlite`);
     const calls: string[] = [];
@@ -637,6 +654,26 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const res = await g.insert.facts({ entities: [{ name: "Bobby", type: "Person" }] });
     expect(res.entities.map((e) => e.id)).toEqual(["person:robert-smith"]);
     expect((await g.entities.find("Bobby")).map((m) => m.entity.id)).toEqual(["person:robert-smith"]);
+    await g.close();
+  });
+
+  it("refuses writes and keeps reads under the read_only setting", async () => {
+    const path = join(dir, "read-only-setting.sqlite");
+    let g = SelfGraph.connect({ store: "sqlite", uri: path, namespace: "sq" });
+    await g.insert.facts({ entities: [{ type: "Person", name: "Jane Doe" }] });
+    await g.close();
+    g = SelfGraph.connect({ store: "sqlite", uri: path, namespace: "sq", read_only: true });
+    try {
+      expect((await g.entities.get("person:jane-doe"))?.name).toBe("Jane Doe");
+      await expect(g.insert.facts({ entities: [{ type: "Person", name: "Bob Roe" }] })).rejects.toMatchObject({
+        code: "read_only_store",
+        message: "SQLite statement failed: this SQLite database is open read-only and refuses writes",
+      });
+    } finally {
+      await g.close();
+    }
+    g = SelfGraph.connect({ store: "sqlite", uri: path, namespace: "sq" });
+    expect(await g.entities.get("person:bob-roe")).toBeNull();
     await g.close();
   });
 

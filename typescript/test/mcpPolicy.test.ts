@@ -95,6 +95,35 @@ describe("MCP write policy", () => {
     }
   });
 
+  it("allows what larger profiles cover and rejects a future certification", async () => {
+    const write = await connect("write");
+    try {
+      expect((await write.destructive()).insert_text).toBe(true);
+      expect((await write.call("insert_text", REPLACE))[0]).toBe(false);
+      const [isError, body] = await write.call("insert_facts", { facts: CERTIFIED });
+      expect([isError, body.error]).toEqual([
+        true,
+        `facts.relations[0] lists certifications${needs("admin", "write")}`,
+      ]);
+    } finally {
+      await write.close();
+    }
+    const admin = await connect("admin");
+    try {
+      expect((await admin.call("insert_facts", { facts: ROGUE, schema_mode: "off" }))[0]).toBe(false);
+      expect((await admin.call("insert_facts", { facts: CERTIFIED }))[0]).toBe(false);
+      const future = {
+        ...CERTIFIED,
+        relations: [{ ...WORKS_AT, certifications: [{ ...SIGNED, at: "2999-01-01T00:00:00Z" }] }],
+      };
+      const [isError, body] = await admin.call("insert_facts", { facts: future });
+      expect([isError, body.code]).toEqual([true, "invalid_argument"]);
+      expect(body.error).toContain("certification at must not be in the future");
+    } finally {
+      await admin.close();
+    }
+  });
+
   it("refuses contradiction arguments that retire other writers' relations in the core profile", async () => {
     const capped = { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] };
     const acme = { entities: PEOPLE, relations: [WORKS_AT] };

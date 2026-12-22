@@ -1,12 +1,14 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { HINTS, WARNING_HINTS } from "../src/errors.js";
 import {
   DEFAULT_SETTINGS,
   type GraphSettings,
+  KuzuStore,
   type NeighborsResult,
   neighborsMermaid,
   type PathResult,
+  SelfGraph,
   toNeo4jOntology,
 } from "../src/index.js";
 import {
@@ -19,7 +21,7 @@ import {
   TOOLS,
 } from "../src/mcp.js";
 import { checkSettings } from "../src/runtime.js";
-import { A_KNOWS_B, ANN_AT_ACME, errorLinks, SINGLE_EMPLOYER, tempKuzu, uniqueNs } from "./helpers.js";
+import { A_KNOWS_B, ANN_AT_ACME, errorLinks, SINGLE_EMPLOYER, stubStore, tempKuzu, uniqueNs } from "./helpers.js";
 
 const BYPASSES = [
   "WITH 1 AS x insert (m:X) RETURN 1",
@@ -75,6 +77,56 @@ async function mcpError(name: string, args: Record<string, unknown>): Promise<{ 
   expect(isError, `${name}: ${JSON.stringify(result)}`).toBe(true);
   return result as { error: string; error_type: string };
 }
+
+it("list_namespaces and use_namespace switch every tool to another graph on the same store", async () => {
+  const first = uniqueNs("mcp_ns_first");
+  const second = uniqueNs("mcp_ns_second");
+  await configure({ namespace: first });
+  await mcpOk("insert_facts", { facts: A_KNOWS_B });
+  expect(await mcpOk("use_namespace", { namespace: second })).toEqual({
+    namespace: second,
+    previous: first,
+    entities: 0,
+    relations: 0,
+    empty: true,
+  });
+  expect(await mcpOk("list_entities", {})).toMatchObject({ items: [] });
+  expect(await mcpOk("get_relation", { id: "relation:ab" })).toBeNull();
+  await mcpOk("create_entity", { name: "Solo", type: "Person" });
+  expect(await mcpOk("check_readiness", {})).toMatchObject({ namespace: second });
+  const listed = await mcpOk<{ active: string; namespaces: { namespace: string }[] }>("list_namespaces", {});
+  expect(listed.active).toBe(second);
+  expect(listed.namespaces.filter((n) => [first, second].includes(n.namespace))).toEqual([
+    { namespace: first, entities: 2, relations: 1 },
+    { namespace: second, entities: 1, relations: 0 },
+  ]);
+  const closeStore = vi.spyOn(KuzuStore.prototype, "close");
+  await close();
+  expect(closeStore).toHaveBeenCalled();
+  closeStore.mockRestore();
+  expect(await mcpOk<{ items: { id: string }[] }>("list_entities", {})).toMatchObject({
+    items: [{ id: "person:solo" }],
+  });
+  expect(await mcpOk("use_namespace", { namespace: first })).toEqual({
+    namespace: first,
+    previous: second,
+    entities: 2,
+    relations: 1,
+    empty: false,
+  });
+  const back = await mcpOk<{ items: { id: string }[] }>("list_entities", {});
+  expect(back.items.map((e) => e.id).sort()).toEqual(["t:a", "t:b"]);
+  for (const [bad, message] of [
+    [" x", "namespace cannot start or end with whitespace"],
+    ["", "namespace cannot be empty"],
+  ]) {
+    expect((await mcpError("use_namespace", { namespace: bad })).error).toBe(message);
+  }
+  expect((await mcpError("use_namespace", { namespace: 5 })).error).toBe(
+    "invalid arguments: namespace: expected string",
+  );
+  expect((await mcpOk<{ active: string }>("list_namespaces", {})).active).toBe(first);
+});
 
 it("an empty namespace names one that differs only by case or separators", async () => {
   const held = uniqueNs("Proj-A");
@@ -152,6 +204,23 @@ it("retrieve sends context and seed ids, and the subgraph only on request", asyn
 });
 
 describe("MCP run_cypher guard", () => {
+  it("rejects SHOW statements", async () => {
+    for (const query of [
+      "SHOW TRANSACTIONS",
+      "SHOW TRANSACTIONS YIELD currentQuery, parameters RETURN currentQuery, parameters",
+      "SHOW DATABASE SETTINGS",
+      "show users",
+      "SHOW PRIVILEGES",
+      "EXPLAIN SHOW SETTINGS",
+      "RETURN 1; SHOW CONFIG",
+    ]) {
+      expect(isBlockedQuery(query), query).toBe(true);
+      expect(await mcpError("run_cypher", { query })).toMatchObject({ code: "read_only_query" });
+    }
+    for (const query of ["MATCH (n) RETURN n.show AS x", "MATCH (n) RETURN n AS `show`", "RETURN 'SHOW USERS' AS x"]) {
+      expect(isBlockedQuery(query), query).toBe(false);
+    }
+  });
   it("rejects INSERT, unicode escapes, bare keyword aliases, and chained admin statements", async () => {
     for (const q of BYPASSES) expect(isBlockedQuery(q), q).toBe(true);
     for (const q of READS) expect(isBlockedQuery(q), q).toBe(false);
@@ -178,6 +247,40 @@ describe("MCP run_cypher guard", () => {
       field: "query",
     });
   });
+});
+
+it("enforces raw Cypher limits before store dispatch", async () => {
+  const result = { columns: [], rows: [], counters: {}, warnings: [] };
+  const store = stubStore({
+    initialize: vi.fn().mockResolvedValue(undefined),
+    getNode: vi.fn().mockResolvedValue(null),
+    runCypher: vi.fn().mockResolvedValue(result),
+  });
+  const graph = new SelfGraph(store);
+  const prefix = "RETURN 1 // ";
+  const exactBytes = prefix + "é".repeat((65_536 - prefix.length) / 2);
+  for (const [query, limit] of [
+    [`${exactBytes}é`, "maximum length of 65536 UTF-8 bytes"],
+    [`RETURN ${"([{item:".repeat(11)}1${"}])".repeat(11)}`, "maximum nesting depth of 32"],
+  ] as const) {
+    await expect(graph.runCypher(query)).rejects.toMatchObject({
+      message: `query exceeds the ${limit}`,
+      code: "cypher_query_limit",
+      field: "query",
+    });
+  }
+  expect(store.initialize).not.toHaveBeenCalled();
+  expect(store.runCypher).not.toHaveBeenCalled();
+  const ignored = "([{ ".repeat(33);
+  for (const query of [
+    exactBytes,
+    `RETURN ${"(".repeat(32)}1${")".repeat(32)}`,
+    `RETURN '${ignored}' AS \`${ignored}\` /* ${ignored} */`,
+  ]) {
+    await expect(graph.runCypher(query)).resolves.toEqual(result);
+    expect(store.runCypher).toHaveBeenLastCalledWith(query, undefined, { timeout: 30, max_rows: 10_000 });
+  }
+  expect(store.getNode).toHaveBeenCalledWith("default", "GraphSchema", "GraphSchema");
 });
 
 /**
@@ -243,6 +346,26 @@ describe("MCP hints per session", () => {
     const other = new Set<string>();
     expect(await call("delete_entity", { id: "company:bb" }, other)).toHaveProperty("hint", HINTS.not_found);
     expect(await call("list_entities", { limit: "x" }, other)).toHaveProperty("hint", HINTS.invalid_argument);
+  });
+
+  it("keeps a separate session for each built server", async () => {
+    await configure({ namespace: "hints" });
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const hints: unknown[] = [];
+    for (const server of [await buildServer(), await buildServer()]) {
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "hints", version: "0" });
+      await server.connect(serverSide);
+      await client.connect(clientSide);
+      for (let i = 0; i < 2; i++) {
+        const res = await client.callTool({ name: "list_entities", arguments: { limit: "x" } });
+        hints.push((res.structuredContent as { hint?: string }).hint);
+      }
+      await client.close();
+      await server.close();
+    }
+    expect(hints).toEqual([HINTS.invalid_argument, undefined, HINTS.invalid_argument, undefined]);
   });
 });
 
@@ -542,6 +665,33 @@ describe("MCP tools over Kuzu", () => {
     }
   });
 
+  it("defaults maintenance to a dry run without deleted, applies on request, and rejects a bad time", async () => {
+    await configure({ namespace: "mcp_maintenance" });
+    await mcpOk("create_entity", { name: "A", type: "T", id: "t:a" });
+    const soon = new Date(Date.now() + 43_200).toISOString();
+    expect(await mcpOk("maintenance_prune", { older_than: soon })).toMatchObject({
+      dry_run: true,
+      entity_ids: ["t:a"],
+    });
+    const unscored = await mcpOk("maintenance_prune", { min_relevance: 0.5 });
+    expect(unscored).not.toHaveProperty("deleted");
+    expect(unscored.note).toBe("no items have a relevance score yet; call maintenance_decay with dry_run false first");
+    expect((await mcpError("update_entity", { id: "t:a", type: "Company" })).error).toBe(
+      "type is part of the id 't:a'; call retype_entity to change its type",
+    );
+    const plan = await mcpOk("maintenance_dedupe_relations", {});
+    expect(plan).toMatchObject({ dry_run: true });
+    expect(plan).not.toHaveProperty("deleted");
+    expect(await mcpOk("maintenance_dedupe_relations", { dry_run: false })).toHaveProperty("deleted");
+    const decay = await mcpOk<{ entities: Record<string, number> }>("maintenance_decay", { dry_run: true });
+    expect(decay.entities["t:a"]).toBeGreaterThan(0);
+    await mcpError("maintenance_prune", { older_than: "not a date" });
+    expect(await invalid("maintenance_decay", { now: "soon" })).toBe(
+      "invalid now: 'soon' is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)",
+    );
+    expect(await mcpOk("get_entity", { id: "t:a" })).not.toBeNull();
+  });
+
   it("reads one entity or relation as of a time", async () => {
     await configure({ namespace: "mcp_point_as_of" });
     await mcpOk("insert_facts", { facts: A_KNOWS_B });
@@ -605,5 +755,45 @@ it("rejects proto keys before MCP argument parsing drops them", async () => {
         code: "invalid_argument",
       }),
     });
+  }
+});
+it("keeps namespace selection independent across connected clients", async () => {
+  const base = uniqueNs("mcp_session_base");
+  await configure({ namespace: base });
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const clients = [];
+  const servers = [];
+  try {
+    for (let i = 0; i < 2; i++) {
+      const server = await buildServer();
+      servers.push(server);
+      const client = new Client({ name: `namespace-${i}`, version: "0" });
+      clients.push(client);
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverSide);
+      await client.connect(clientSide);
+    }
+    const namespaces = [uniqueNs("mcp_session_first"), uniqueNs("mcp_session_second")];
+    for (const [i, client] of clients.entries()) {
+      const switched = await client.callTool({ name: "use_namespace", arguments: { namespace: namespaces[i] } });
+      expect(switched.isError).not.toBe(true);
+      await client.callTool({
+        name: "insert_facts",
+        arguments: { facts: { entities: [{ type: "T", name: `n${i}` }] } },
+      });
+    }
+    for (const [i, client] of clients.entries()) {
+      const listed = await client.callTool({ name: "list_namespaces", arguments: {} });
+      expect(listed.structuredContent).toHaveProperty("active", namespaces[i]);
+      const own = await client.callTool({ name: "get_entity", arguments: { id: `t:n${i}` } });
+      expect(own.structuredContent).toHaveProperty("result.id", `t:n${i}`);
+      const other = await client.callTool({ name: "get_entity", arguments: { id: `t:n${1 - i}` } });
+      expect(other.structuredContent).toEqual({ result: null });
+    }
+    expect((await callTool("list_namespaces")).result).toHaveProperty("active", base);
+  } finally {
+    for (const client of clients) await client.close();
+    for (const server of servers) await server.close();
   }
 });
