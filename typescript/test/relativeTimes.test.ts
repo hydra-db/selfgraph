@@ -4,7 +4,7 @@ import { buildParser, main } from "../src/cli.js";
 import { ValidationError } from "../src/errors.js";
 import { close } from "../src/mcp.js";
 import { parseTime } from "../src/validate.js";
-import { captureOutput, forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
+import { ANN_AT_ACME, captureOutput, forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
 
 const clock = vi.hoisted(() => ({ now: null as (() => Date) | null }));
 vi.mock("../src/internal/time.js", async (original) => {
@@ -15,13 +15,7 @@ vi.mock("../src/internal/time.js", async (original) => {
 const AT = new Date("2026-01-15T12:00:00Z");
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const PEOPLE = {
-  entities: [
-    { type: "Person", name: "Ann" },
-    { type: "Company", name: "Acme" },
-    { type: "Company", name: "Globex" },
-  ],
-};
+const PEOPLE = { entities: ANN_AT_ACME.entities };
 
 /**
  * Run the CLI in process and collect what it writes.

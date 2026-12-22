@@ -1,12 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { Schema } from "../src/index.js";
 import { KuzuStore, SelfGraph } from "../src/index.js";
-import { tempKuzu, uniqueNs } from "./helpers.js";
-
-const MAX_ONE: Schema = {
-  entities: [{ name: "Person" }, { name: "Company" }],
-  relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
-};
+import { SINGLE_EMPLOYER, tempKuzu, uniqueNs } from "./helpers.js";
 
 const opened: KuzuStore[] = [];
 
@@ -62,7 +56,7 @@ describe("two KuzuStore instances over one database", () => {
 
   it("share one write queue, and drop it with the database", async () => {
     const path = tempKuzu("selfgraph-shared-");
-    const options = { namespace: uniqueNs("shared"), schema: MAX_ONE };
+    const options = { namespace: uniqueNs("shared"), schema: SINGLE_EMPLOYER };
     const first = new SelfGraph(store(path), options);
     const second = new SelfGraph(store(path), options);
     await first.initialize();
@@ -76,7 +70,7 @@ describe("two KuzuStore instances over one database", () => {
 
   it("initialize the same fresh path from two stores at once", async () => {
     const path = tempKuzu("selfgraph-shared-");
-    const options = { namespace: uniqueNs("shared"), schema: MAX_ONE };
+    const options = { namespace: uniqueNs("shared"), schema: SINGLE_EMPLOYER };
     const first = new SelfGraph(store(path), options);
     const second = new SelfGraph(store(path), options);
     await Promise.all([first.initialize(), second.initialize()]);

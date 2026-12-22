@@ -1,13 +1,9 @@
 import { expect, it, vi } from "vitest";
 
 import { decisionId, NotFoundError, preferenceId, relationId, ValidationError } from "../src/index.js";
-import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { ANN_AT_ACME, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
-const PEOPLE = [
-  { type: "Person", name: "Ann" },
-  { type: "Company", name: "Acme" },
-  { type: "Company", name: "Globex" },
-];
+const PEOPLE = ANN_AT_ACME.entities;
 const WORKS = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" };
 const ADVISES = { from_entity: "person:ann", type: "ADVISES", to_entity: "company:globex" };
 
