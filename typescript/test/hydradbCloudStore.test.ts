@@ -123,23 +123,29 @@ describe("HydraDBCloudStore", () => {
     const lease = { holder: "", expired: false };
     const written: [string, string][] = [];
     let renewed = 0;
+    const answer = (query: string, params: Record<string, string>, who: string): unknown[] => {
+      if (query.startsWith("MERGE (l:_SgLease")) {
+        if (lease.holder && !lease.expired) return [];
+        Object.assign(lease, { holder: params.holder, expired: false });
+        return [{ holder: params.holder }];
+      }
+      if (!query.startsWith("MATCH (l:_SgLease")) {
+        written.push([who, JSON.stringify(params)]);
+        return [];
+      }
+      const mine = lease.holder === params.holder;
+      if (!query.includes("RETURN l.holder")) {
+        if (mine) lease.holder = "";
+        return [];
+      }
+      if (who === "Bearer key-a") renewed += 1;
+      return mine ? [{ holder: params.holder }] : [];
+    };
     const server = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       const { query, params } = JSON.parse(Buffer.concat(chunks).toString());
-      let data: unknown[] = [];
-      if (query.startsWith("MERGE (l:_SgLease")) {
-        if (!lease.holder || lease.expired) {
-          Object.assign(lease, { holder: params.holder, expired: false });
-          data = [{ holder: params.holder }];
-        }
-      } else if (query.startsWith("MATCH (l:_SgLease")) {
-        const mine = lease.holder === params.holder;
-        if (query.includes("RETURN l.holder")) {
-          if (mine) data = [{ holder: params.holder }];
-          if (req.headers.authorization === "Bearer key-a") renewed += 1;
-        } else if (mine) lease.holder = "";
-      } else written.push([req.headers.authorization!, JSON.stringify(params)]);
+      const data = answer(query, params, req.headers.authorization ?? "");
       res.writeHead(200).end(JSON.stringify({ data }));
     });
     servers.push(server);
