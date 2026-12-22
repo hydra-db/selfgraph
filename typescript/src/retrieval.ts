@@ -4054,12 +4054,6 @@ export async function findPath(
 }
 
 /**
- * Split text into accent-free content runs, dropping possessive and contraction endings but "won't"/"can't".
- *
- * @param text (string): the question, name, or synonym.
- * @return (string[]): the content tokens, repeats kept.
- */
-/**
  * Split text into content runs like termWords, but keep a number with . or , between digits whole, and a number with a sign, currency mark, or percent mark whole with the rest of the word it starts.
  *
  * @param text (string): the question, name, or synonym.
@@ -4096,6 +4090,12 @@ function unsignedWords(text: string): string[] {
   return words.concat(termWords(text.slice(last)));
 }
 
+/**
+ * Split text into accent-free content runs, dropping possessive and contraction endings but "won't"/"can't".
+ *
+ * @param text (string): the question, name, or synonym.
+ * @return (string[]): the content tokens, repeats kept.
+ */
 function termWords(text: string): string[] {
   const folded = fold(text);
   const words: string[] = [];
