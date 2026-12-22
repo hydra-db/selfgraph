@@ -108,7 +108,6 @@ describe("code ignore rules", () => {
 
 describe("code language table", () => {
   it("pins grammars and leaves some languages without one", () => {
-    expect(DATA.version).toBe(1);
     expect(LANGUAGES.size).toBe(23);
     expect(LANGUAGES.has("css")).toBe(false);
     expect([...LANGUAGES.values()].filter((spec) => spec.grammar === null).map((spec) => spec.id)).toEqual([

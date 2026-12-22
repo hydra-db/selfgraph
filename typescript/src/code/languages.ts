@@ -132,8 +132,7 @@ export interface LanguageSpec {
 }
 
 export interface LanguageData {
-  version: number;
-  runtime: { pypi: string; npm: string; pypi_version: string; npm_version: string };
+  runtime: { npm: string };
   types: Record<string, string>;
   method_owners: string[];
   excerpts: { declaration: number; call: number; import: number; signature: number; callee: number };

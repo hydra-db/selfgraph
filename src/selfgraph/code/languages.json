@@ -1,6 +1,5 @@
 {
-  "version": 1,
-  "runtime": {"pypi": "tree-sitter", "npm": "web-tree-sitter", "pypi_version": "0.25.2", "npm_version": "0.25.10"},
+  "runtime": {"npm": "web-tree-sitter"},
   "types": {
     "function": "Function",
     "method": "Method",
