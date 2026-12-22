@@ -1,44 +1,24 @@
 # CLI
 
-Installing the package puts a `selfgraph` command on your path. For TypeScript,
-`npx @hydradb/selfgraph` takes the same flags and commands and prints the same
-JSON. The CLI wraps the same API as the library. On a terminal it prints a short
-text summary instead; piped or redirected, it prints JSON ([output](#output)).
-
-Output is UTF-8 on stdout and stderr, even when the locale is not, so a piped
-Windows run prints the same bytes as the TypeScript CLI.
-
-An argument that is not valid UTF-8, such as Latin-1 text from a terminal set to
-another encoding, fails with `invalid_argument` and its `field` before the command
-runs (`query is not valid UTF-8`). The TypeScript CLI reads such bytes as U+FFFD.
+The `selfgraph` command reads and writes the graph from a shell. It prints JSON
+when piped and a short summary on a terminal ([output](#output)). In TypeScript,
+`npx @hydradb/selfgraph` takes the same flags and commands.
 
 ```bash
-selfgraph --store kuzu --uri graph.kuzu init
-selfgraph --store kuzu --uri graph.kuzu insert facts graph.json
-selfgraph --store kuzu --uri graph.kuzu retrieve "who works at Acme" --context-only
-selfgraph --store kuzu --uri graph.kuzu entity list --type Company
-selfgraph --version
+selfgraph init
+selfgraph insert facts graph.json
+selfgraph retrieve "who works at Acme" --context-only
+selfgraph entity list --type Company
 ```
 
-With no `--store` and no `--uri`, it uses [a local HydraDB node per project](backends.md#the-local-hydradb-node),
-which SelfGraph starts with `graph-node` or Docker when none runs (`--no-start-local` turns that off). A project with a
-graph from an earlier release in its default SQLite file keeps using that file,
-and one with only its default Kuzu file fails with `store_migration_required`,
-until you run `selfgraph migrate` or pass `--store`
-([switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite)).
+With no `--store` and no `--uri`, it uses
+[a local HydraDB node per project](backends.md#the-local-hydradb-node), which it
+starts with `graph-node` or Docker. For a single file instead, pass
+`--store sqlite --uri graph.sqlite`. A project with an older default SQLite graph
+keeps using it. One with an older Kuzu graph fails with `store_migration_required`
+until you [switch](backends.md#switching-from-kuzu-or-sqlite).
+
 Run any command with `--help` for its arguments.
-
-`selfgraph schema from-tables FILE` drafts a SelfGraph schema JSON mapping
-from a JSON list of table metadata. Use `-` for stdin. Each table has `name`,
-optional `description`, and `columns`; each column has `name` and optional
-`type`, `nullable`, `description`, and `references` (a table name). It calls
-`Schema.from_tables` (`fromTables`), reads no rows, and opens no connection.
-Review the draft before using it as `--schema`.
-
-```bash
-selfgraph schema from-tables tables.json > draft.json
-cat tables.json | selfgraph schema from-tables -
-```
 
 ## Connection flags
 
@@ -134,6 +114,9 @@ Text mode summarizes these results, the same way in both CLIs:
 Any other result, and every result in `json` mode, prints the JSON. Errors print
 the same structured lines on stderr in both modes ([exit codes](#exit-codes)).
 
+Output is always UTF-8. An argument that is not valid UTF-8 fails with
+`invalid_argument` in Python; the TypeScript CLI reads such bytes as U+FFFD.
+
 ## Commands
 
 A `-` file argument reads stdin to its end, so a pipe from a slow writer
@@ -179,6 +162,15 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `decision` | `create`, `get`, `list`, `update`, `delete`. `create` without `--step` records no steps. |
 | `maintenance` | `decay`, `prune`, `run --every INTERVAL` ([prune on a schedule](maintenance.md#schedule)), `dedupe-relations`, `migrate-attributes TYPE ACTION [--from-key KEY --to-key KEY] [--key KEY --value LITERAL]`, `rename-type OLD NEW [--relation]`, `duplicate-entities`. The five write operations print the plan or scores, and write only with `--apply`. A plan has no `deleted` counts. A prune `note` appears only in the JSON. `prune` and `run` also take `--max-delete N`, which fails an apply with `delete_limit` when the plan lists more than N entities and relations. `duplicate-entities` takes `--type`, `--threshold`, and `--limit` and never writes. See [Maintenance](maintenance.md). |
 
+Table metadata for `schema from-tables` is a JSON list. Each table has `name`,
+`columns`, and optional `description`. Each column has `name` and optional `type`,
+`nullable`, `description`, and `references` (a table name). Review the draft before
+using it as `--schema`.
+
+```bash
+selfgraph schema from-tables tables.json > draft.json
+```
+
 An unknown command, an unknown flag, a missing argument, or an extra argument
 fails with exit code 2 and `error[invalid_argument]`, the same in both CLIs.
 Flags are never abbreviated, so `--nam` is an unknown flag, not `--namespace`:
@@ -215,21 +207,18 @@ instructions file.
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
 | `--force` | Overwrite Claude Code skill files you edited since install wrote them. Without it, a rerun keeps them. |
 
-The connection flags you pass go into the entry's `env` as `SELFGRAPH_*`
-variables, `--start-local` as `SELFGRAPH_START_LOCAL=1`, and `--no-start-local` as `SELFGRAPH_START_LOCAL=0`. It prints one line
-per file, such as `claude: wrote .mcp.json`, and
-one per skill file it writes or keeps, then
-a reminder to restart or reload the agent. A file that does not parse fails
-with exit code 2 before any file is written. So does a file install would write or remove
-that this user may not write, such as a read-only config file or skill folder, with
-`cannot write '.vscode/mcp.json': permission denied; make it and its folder writable and try again`;
-`--dry-run` reports it the same way. In Python, a server that could not
-start fails with code `missing_package` and exit code 1 before any file is
-written: the Python that runs it lacks `mcp`, or the package its store needs,
-such as `kuzu`. The message names the command that installs them. When the embedded store an entry
-resolves to does not open or cannot be read, install fails with the store's own code, such as
-`store_unreachable` or `store_migration_required`, before any file is written. File locations, this
-store check, and the credential rule are in [MCP quick setup](mcp.md#quick-setup).
+Install prints one line per file, such as `claude: wrote .mcp.json`, then a reminder to
+restart the agent. It writes nothing when it fails:
+
+| Failure | Result |
+|---------|--------|
+| A config file does not parse, or may not be written | Exit code 2. `--dry-run` reports it too. |
+| The Python that runs the server lacks `mcp` or the store's package | `missing_package`, exit code 1, with the command that installs them |
+| The embedded store does not open or read | The store's own code, such as `store_migration_required` |
+
+Connection flags go into the entry's `env` as `SELFGRAPH_*` variables, with
+`--start-local` as `SELFGRAPH_START_LOCAL=1` and `--no-start-local` as `0`. See
+[MCP quick setup](mcp.md#quick-setup) for file locations and credentials.
 
 `SELFGRAPH_STORE`, `SELFGRAPH_URI`, `SELFGRAPH_DATABASE`, `SELFGRAPH_TENANT`, `SELFGRAPH_SUB_TENANT`, and `SELFGRAPH_NAMESPACE` set in
 the shell go into the entry too; a flag wins over its variable. A variable that holds a
@@ -736,27 +725,26 @@ selfgraph diff --since 2026-01-01T00:00:00Z --limit 100
 selfgraph diff --since 2026-01-01T00:00:00Z --limit 100 --cursor CURSOR
 ```
 
-The default output lists one line per change: `+` for created entities, added
-relations, preferences, decisions, merges, and source versions; `~` for revised
-relations and preferences and updated decisions; `-` for retired relations and
-preferences (with `invalidated_by`) and undone merges; `*` for certified and
-uncertified relations;
-`x` for deleted entities and relations, with the cause.
-A last line counts each list. `--json` returns the typed result as JSON.
-The known-time window is `(since, until]`; `until` defaults to now.
-`--entity ID` keeps only the changes that involve that entity
-([one entity](retrieval.md#one-entity)). `--timeline` prints one line per change
-in time order, `AT CHANGE ID` with ` revision N` for relations and preferences,
-in place of the grouped lines and counts; with `--json` it prints the events
-([timeline](retrieval.md#timeline)).
-`--limit N` prints one page of up to N changes in timeline order and, while more
-follow, a last line `Next cursor: CURSOR`; pass it as `--cursor` with the same
-`--since` and `--entity` for the next page ([pages](retrieval.md#pages)). With
-`--json` the result carries `next_cursor`; `--timeline --json` with `--limit` or
-`--cursor` prints `since`, `until`, `events`, `limitations`, and `next_cursor`.
-Entity edits and event time corrections are not visible. JSON includes these notes in `limitations`.
-See [diff semantics and limits](retrieval.md#changes-between-known-times).
+One line per change, then a count of each kind:
 
+| Mark | Change |
+|------|--------|
+| `+` | Created entities, added relations and preferences, decisions, merges, source versions |
+| `~` | Revised relations and preferences, updated decisions |
+| `-` | Retired relations and preferences (with `invalidated_by`), undone merges |
+| `*` | Certified and uncertified relations |
+| `x` | Deleted entities and relations, with the cause |
+
+| Flag | Does |
+|------|------|
+| `--since`, `--until` | Set the known-time window `(since, until]`. `until` defaults to now. |
+| `--entity ID` | Keeps only changes that involve [that entity](retrieval.md#one-entity). |
+| `--timeline` | Prints `AT CHANGE ID` in [time order](retrieval.md#timeline) instead of grouped lines. |
+| `--limit N`, `--cursor C` | Print one [page](retrieval.md#pages), then `Next cursor: CURSOR` while more follow. Keep `--since` and `--entity` the same. |
+| `--json` | Prints the typed result, with `limitations` and `next_cursor`. With `--timeline` it prints `events`. |
+
+Entity edits and event time corrections are not visible. See
+[diff semantics and limits](retrieval.md#changes-between-known-times).
 
 `selfgraph llm enable provider/model [AGENT...] --api-key-env MY_KEY` installs the
 extraction extra (TypeScript: into `~/.selfgraph/mcp`) and merges LLM settings into existing entries. Add `--dry-run`

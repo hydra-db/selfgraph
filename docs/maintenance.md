@@ -1,6 +1,9 @@
 # Maintenance
 
-`graph.maintenance` has six operations:
+`graph.maintenance` scores, prunes, merges, and renames what a graph holds.
+
+Over MCP, with the [`admin` tools](mcp.md#tool-profiles): the `maintenance_*` tools. In
+a shell: `selfgraph maintenance`.
 
 | Operation | Does |
 |-----------|------|
@@ -376,24 +379,16 @@ for group in await graph.maintenance.duplicate_entities():
     print("review:", group.entities, group.reason, group.confidence)
 ```
 
-The finder reads every entity in the namespace once, in id order, and keeps the
-ones it considers in memory. It finds shared external ids and names through an
-index of each entity's keys. For similarity it compares only same-type names
-that share a rare word or enough rare characters to reach `threshold` and have
-the same numbers and suffixes, and it scores only those whose word or character
-overlap can reach it; the groups are the same as when every pair is scored.
-Names drawn from a small alphabet still share many characters, so in the worst
-case that part grows with the square of the largest type's size: 1,000 entities
-of one type are about 500,000 pairs, and 20,000 are about 200 million.
-`max_comparisons` bounds that worst case. Narrow it with `type` on large graphs,
-and set `max_comparisons` to fail fast instead of running a long scan. The pairs are scored off the event
-loop (a daemon thread per call in Python; in TypeScript the loop yields every
-10 ms), so other calls on the same process go on during a scan. A cancelled
-call stops scoring at once: in Python, cancel the task (for example with
-`asyncio.wait_for`); in TypeScript, pass `signal`, an `AbortSignal`, and the call
-rejects with the signal's reason. The MCP servers stop a scan when the client
-cancels the request. In Python, at most two scans score at once in a process;
-a third waits, and its wait can be cancelled.
+**Cost.** The finder reads every entity once and keeps the ones it considers in memory.
+It scores only same-type names that could reach `threshold`, with the same result as
+scoring every pair. In the worst case that grows with the square of the largest type:
+1,000 entities are about 500,000 pairs, 20,000 are about 200 million.
+
+- On a large graph, narrow it with `type`, and set `max_comparisons` to fail fast.
+- Other calls go on during a scan. In Python, at most two scans score at once in a
+  process and a third waits.
+- To cancel, cancel the task in Python, or pass `signal` in TypeScript. The MCP servers
+  stop a scan when the client cancels the request.
 
 ## Schedule
 

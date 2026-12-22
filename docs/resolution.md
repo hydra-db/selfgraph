@@ -5,6 +5,10 @@ indicate they refer to the same thing. It uses entity aliases, the alternate
 names for individual entities. It runs on insert and records reversible merges.
 The [level](tiers.md) `balanced` selects the `default` resolution tier.
 
+Over MCP: `find_entities`, plus `merge_entities`, `unmerge_entity`, and `entity_merges`
+with the [`write` tools](mcp.md#tool-profiles). In a shell: `selfgraph entity find`,
+`merge`, `unmerge`, `merges`.
+
 You may not need it. [Id derivation](resources.md#ids) already collapses "Acme
 Inc", "Acme Corp", and "ACME" into one `company:acme`, with no merge record.
 
@@ -64,20 +68,15 @@ whitespace stripping. With a [schema](schema.md), a type is also compatible with
 its `parent` ancestors and descendants. A `Manager` and a `Person` can merge, but
 siblings never do.
 
-With the default resolver (`fuzzy=False`), each insert reads only the stored
-entities that share a folded name, alias, or external id with a candidate. Kuzu
-and HydraDB look them up in a key index, and Neo4j, Memgraph, and FalkorDB in
-indexed `EntityKey` nodes. A fuzzy, LLM, or
-custom resolver reads every stored entity once per insert, in id-ordered pages,
-with no cap. A custom resolver is handed every compatible entity, so memory grows
-with their number. The built-in resolvers are handed a shortlist instead: the
-entities that share a folded name, alias, or external id with the candidate,
-plus, for `fuzzy` and `llm`, the same-type entities whose name or an alias could
-reach the lowest similarity the resolver acts on (`threshold`, or the band's low
-bound).
-A name can reach it only when it shares a content word with the candidate or
-enough characters for Jaro-Winkler to get there, so the shortlist never drops a
-merge the full list would make, and similarity is scored only for those names.
+| Resolver | Reads per insert |
+|----------|------------------|
+| Default (`fuzzy=False`) | Stored entities that share a folded name, alias, or external id. Kuzu and HydraDB use a key index; Neo4j, Memgraph, and FalkorDB use indexed `EntityKey` nodes. |
+| Fuzzy, LLM, or custom | Every stored entity once, in pages, with no cap. |
+
+A custom resolver is handed every compatible entity, so memory grows with their number.
+The built-in ones get a shortlist: the entities above, plus same-type entities whose name
+could reach the lowest similarity the resolver acts on. The shortlist never drops a merge
+the full list would make.
 
 ## DefaultResolver
 
@@ -264,27 +263,22 @@ absorbed id would fold them, so unmerging restores them too.
 - Moves each rewritten object back between its original endpoints, with the
   current properties and event time, and deletes the redirected one. An object
   that existed before the merge stays, and the original is added beside it.
-- Moves exactly the evidence the merge carried. Each evidence row records the
-  merges whose rewrite wrote it, so a row stated directly, or carried by another
-  merge, stays on the survivor's relation. A survivor relation that still has
-  such evidence, or that another live merge rewrote a different fact onto, is
-  kept, with its `source_count` recounted and its decision steps in place.
-  Decision steps follow relations the unmerge deletes. A moved decision keeps a step list
-  edited after the merge instead of replaying its original steps. A moved relation that a
-  [replaced source](inserting.md#replacing-a-source) retired, or that
-  [`relations.end`](resources.md#ending-a-relation) ended, is written back
-  retired, so an unmerge never brings back a withdrawn fact. One stated by hand
-  after its source withdrew it stays current. A relation that
-  existed before the merge goes back to the revision it had when only the merge
-  wrote after it, nothing certified it, and no other live merge or statement
-  backs it, so one the merge made current again goes back retired. A survivor
-  relation a removed relation retired, by a `max_count` cap or the
-  [LLM judge](schema.md#llm-judged-contradictions), is current again, and so
-  is one the judge retired for a relation whose merge revision is undone.
-  One a contradiction retired comes back current, since the conflict came from
-  the merged identity. Likewise a survivor preference that a moved opposite
-  stance superseded is current again, and one that was retired before
-  `entities.merge` made it current goes back retired unless it was
+- Moves exactly the evidence the merge carried. Evidence stated directly, or carried by
+  another merge, stays on the survivor.
+- Keeps a survivor relation that still has such evidence, or that another live merge
+  rewrote, with its `source_count` recounted.
+- Keeps decision steps on the relations they name. A step list edited after the merge is
+  kept as edited.
+- Puts a relation from before the merge back to its earlier revision, when only the merge
+  wrote after it, nothing certified it, and nothing else backs it. One the merge made
+  current again goes back retired.
+- Never brings back a fact a [replaced source](inserting.md#replacing-a-source) withdrew
+  or [`relations.end`](resources.md#ending-a-relation) ended.
+  One stated by hand after that stays current.
+- Makes current again what the merge retired on the survivor: relations retired by a
+  `max_count` cap, a contradiction, or the [LLM judge](schema.md#llm-judged-contradictions),
+  and preferences superseded by a moved opposite stance.
+- Retires again a preference that only `entities.merge` had made current, unless it was
   stated again after the merge.
 - Moves back a retired relation with the versions and evidence the
   merge carried. What was stated on the survivor since the merge stays there, as

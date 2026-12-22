@@ -40,6 +40,7 @@ from selfgraph import (
     neighbors_dot,
     neighbors_mermaid,
 )
+from selfgraph._cypher_guard import lexical_problem
 from selfgraph._diagram import subgraph_dot, subgraph_mermaid
 from selfgraph._human import summary
 from selfgraph._install import _merge_toml, apply_changes, hook_block, merge_hook, plan_install
@@ -3736,6 +3737,10 @@ async def choice_errors(graph):
     return {
         "cypher_query_length": await error_of(graph.run_cypher("RETURN 1 // " + "é" * 32_768)),
         "cypher_keyword_boundary": {"blocked": mcp_server._is_blocked_query("RETURN 42SET")},
+        "cypher_lexical_problems": [
+            lexical_problem(q)
+            for q in ("RETURN 1 /***/", "RETURN 1 //\u2028", "RETURN @'a'", "RETURN 'a", "RETURN 's'")
+        ],
         "cypher_etype_filters": cypher_etypes(ETYPE_QUERY),
         "mcp_http_options": [
             await error_of(asyncio.to_thread(mcp_server._http_options, host, port, "")) for host, port in HTTP_OPTIONS

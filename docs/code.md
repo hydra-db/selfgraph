@@ -1,12 +1,12 @@
 # Code
 
-`graph.code.index` parses a codebase into a graph of files, declarations, module
-references, call sites, and HTTP endpoints, links each call, import, and base type
-whose target it can settle, and writes it through the normal insert path. Every
-fact carries evidence that quotes the lines it came from, so an answer can cite a
-file and a line. Read the graph back with the usual tools: `retrieve`,
-`neighbors`, `find_path`, `entities`, `relations`, and raw Cypher, and follow
-calls transitively with [`graph.code.impact`](#impact).
+`graph.code.index` puts a codebase in the graph: files, declarations, imports, calls,
+and HTTP endpoints. Every fact quotes the lines it came from, so an answer can cite a
+file and a line. Read it with `retrieve`, `neighbors`, and `find_path`, and follow calls
+with [`graph.code.impact`](#impact).
+
+Over MCP, with the [`write` tools](mcp.md#tool-profiles): `index_code` and
+`code_impact`. In a shell: `selfgraph code index <folder>`, `code impact`, `code commits`.
 
 The indexer parses source files without executing them. It never runs the
 project, installs its dependencies, starts a language server, or runs a build.
@@ -171,56 +171,55 @@ and the project files say settles its target, and `resolution` records how
 (`scope`, `import`, `member`, or `path`). Anything else stays a call site or a
 module. Nothing is matched by a name's spelling alone.
 
-An import that names a file inside the roots links the two files with `IMPORTS`,
-or `REEXPORTS` for a re-export, and `resolution` is `path`. The file is found the
-way the language finds it: Python reads leading dots and packages with their
-`__init__.py` and looks for a module next to the importing file, in its parent
-folders, at the top of the roots, and in a top-level `src/` folder, so tests
-reach a package kept under `src/`; JavaScript and TypeScript try the usual extensions and `index`
-files. An import that names a declaration rather than a file, such as a Java,
-Kotlin, or PHP class or a Rust function, links to the file that declares it. A
-plain Python import of a standard library module, such as `import json`, is
-looked up only at the top of the roots, never next to the importing file, so a
-sibling `json.py` inside a package does not capture it. A Python import whose
-first name is a top-level package folder in the index (one with an `__init__.py`
-whose parent holds none, so a stub-only folder such as `typings/requests` does
-not count) but that reaches no indexed file, as for a package kept under
-a folder other than `src/`, gives an `unresolved_import` notice, since calls
-through it are not linked.
+### Imports
 
-A call is linked to a declaration only when the scopes around it determine the
-target: a plain name such as `helper()` resolves to the nearest declaration of
-that name in an enclosing scope, and `resolution` is `scope`. When the nearest
-binding is an import, such as `from a import helper` or
-`import make, { Widget } from "./widget"`, the call follows it to the
-declaration that file binds at its top level, through re-exports,
-`export *`, and `export * as ns` (so `bar.ns.helper()` reaches `helper`), and
-`resolution` is `import`. A Python decorator is a call too:
-`@logged` calls `logged` the way `@deco_arg(3)` calls `deco_arg`. A name bound to a variable in a
-nearer scope resolves only when every assignment to it there names the same
-declaration, as in `f = helper`. A parameter and a name neither declared nor
-imported stay call sites only. Every call keeps its `CALL_SITE` either way.
+An import that names a file inside the roots links the two files with `IMPORTS`, or
+`REEXPORTS` for a re-export. `resolution` is `path`. One that names a declaration, such as
+a Java class or a Rust function, links to the file that declares it.
 
-A call through a receiver resolves when the receiver names a type. `self.render()`
-or `this.render()` finds `render` on the enclosing class, `super.render()` on its
-bases other than the interfaces a class implements, and in Java, C#, Kotlin,
-Scala, C++, Ruby, and Solidity a bare `render()` inside a class finds it the same
-way; `resolution` is then `member`. A module or
-type qualifier, such as `util.tweak()` or `Widget.create()`, follows the import
-or declaration that binds it, and `resolution` says which (`import` or `scope`).
-A member the type does not declare is looked up through its bases, nearest
-first; Scala looks through the traits a type mixes in last to first. In Java,
-C#, Kotlin, and Scala the number of arguments picks among overloads: the nearest
-type with an overload that accepts the count wins, and when that type has one
-such overload and a farther type has another with different parameter types,
-the call stays a call site. A bare name that a class's field holds, such as
-`root` in `root.attr("id")`, resolves through the field's type. A Kotlin or
-Scala function declared inside a function shadows a member of the same name
-when it accepts the arguments. A C# extension method (`this Document doc`) and a
-Kotlin extension function (`fun String.shout()`) resolve on a receiver whose
-class or base they extend, on a receiver whose declared type outside the roots
-they name, or, when nothing is known of the receiver and no type declares a
-member of that name, when the file sees only one of that name.
+- **Python** looks at leading dots, packages with `__init__.py`, next to the importing
+  file, in its parent folders, at the top of the roots, and in a top-level `src/`. A
+  standard library name such as `import json` is looked up only at the top of the roots,
+  so a sibling `json.py` does not capture it.
+- **JavaScript and TypeScript** try the usual extensions and `index` files.
+- An `unresolved_import` notice means a Python import names an indexed top-level package
+  but reaches no indexed file, so calls through it are not linked. A stub-only folder such
+  as `typings/requests` does not count as a package.
+
+### Calls
+
+A call is linked to a declaration only when the scopes around it determine the target:
+
+| Nearest binding of the name | Linked to | `resolution` |
+|-----------------------------|-----------|--------------|
+| A declaration in an enclosing scope | That declaration | `scope` |
+| An import, such as `from a import helper` | The declaration that file binds at its top level, through re-exports, `export *`, and `export * as ns` (so `bar.ns.helper()` reaches `helper`) | `import` |
+| A variable, such as `f = helper` | The declaration, when every assignment in that scope names the same one | `scope` |
+| A parameter, or nothing | Nothing. It stays a call site. | none |
+
+A Python decorator is a call too: `@logged` calls `logged`, and `@deco_arg(3)` calls `deco_arg`. Every call keeps its `CALL_SITE` either way.
+
+A call through a receiver resolves when the receiver names a type:
+
+| Call | Finds | `resolution` |
+|------|-------|--------------|
+| `self.render()`, `this.render()` | `render` on the enclosing class | `member` |
+| `super.render()` | `render` on its bases, not the interfaces it implements | `member` |
+| A bare `render()` in a class, in Java, C#, Kotlin, Scala, C++, Ruby, and Solidity | `render` on the enclosing class | `member` |
+| `util.tweak()`, `Widget.create()` | What the import or declaration binds | `import` or `scope` |
+| `root.attr("id")`, where `root` is a field | `attr` on the field's type | `member` |
+
+- **Inherited members** are looked up through the bases, nearest first. Scala goes
+  through mixed-in traits last to first.
+- **Overloads** in Java, C#, Kotlin, and Scala are picked by the number of arguments, from
+  the nearest type that accepts the count. If a farther type has another such overload with
+  different parameter types, the call stays a call site.
+- **Local functions** in Kotlin and Scala shadow a member of the same name when they accept
+  the arguments.
+- **Extensions**, C# `this Document doc` and Kotlin `fun String.shout()`, resolve on the
+  class they extend, its subclasses, or a declared type outside the roots. When nothing is
+  known of the receiver and no type declares that member, they resolve if the file sees
+  only one of that name.
 
 A receiver held in a variable, parameter, or field resolves through the type it
 holds, and `resolution` is `member`. The type comes from a declared type such as
@@ -236,30 +235,25 @@ A type that names a base declared inside the roots links to it with
 `EXTENDS` otherwise. The evidence quotes the base as written, and `resolution`
 says how its name was bound.
 
-Other languages find imported files their own way. Go reads the module path in
-`go.mod`, an import names every file of a package directory, and its package
-name is the last path segment before a major version suffix such as `/v5`. Rust
-follows `crate::`, `self::`, and `super::` from the crate root and `mod.rs`
-files, modules declared inline in a file, and the package and `[lib]` names in
-`Cargo.toml`, so tests, benches, and examples reach `src/lib.rs` through the
-crate name. A Rust receiver typed by a generic parameter resolves to the one
-trait inside the roots that bounds it, a same-named method defined in impls in
-several files stays ambiguous, and a call never resolves to a type alias or an
-associated type. Java, Kotlin, Scala, and C# group files by the package or
-namespace they declare, wherever they sit, so `src/test/java` sees the classes
-of `src/main/java` in the same package; an import or `using` names a package, a
-class, or a nested class, Scala imports also resolve relative to the enclosing
-packages, and C# `using static`, `global using`, and aliases work too. A C# `#if`
-block keeps only its first branch, and a Kotlin `context(...)` line before a
-declaration is read as blank. PHP maps a namespace to folders, and C, C++, Ruby,
-Shell, Lua, and Solidity look next to
-the file and at each root. A Julia `include("file.jl")` names the file next to
-the including file, while `using` and `import` name modules, not files. In
-TypeScript and JavaScript, `paths` and `baseUrl` in a `tsconfig.json` or
-`jsconfig.json` map aliases such as `@lib/*`, and the `name` in a
-`package.json` maps that package to its `source`, `module`, or `main` file, so
-roots indexed together resolve across each other. These project files are
-read only at the top of each root, and never run. A `go.mod` or `Cargo.toml`
+### Other languages
+
+| Language | How an import finds its file |
+|----------|------------------------------|
+| Go | Reads the module path in `go.mod`. An import names every file of a package directory, by the last path segment before a version suffix such as `/v5`. |
+| Rust | Follows `crate::`, `self::`, and `super::`, `mod.rs` files, inline modules, and the names in `Cargo.toml`, so tests and examples reach `src/lib.rs`. |
+| Java, Kotlin, Scala, C# | Group files by declared package or namespace, so `src/test/java` sees `src/main/java`. An import names a package, a class, or a nested class. Scala also looks in the enclosing packages. C# `using static`, `global using`, and aliases work. |
+| PHP | Maps a namespace to folders. |
+| C, C++, Ruby, Shell, Lua, Solidity | Look next to the file and at each root. |
+| Julia | `include("file.jl")` names a file. `using` and `import` name modules. |
+| TypeScript, JavaScript | `paths` and `baseUrl` in `tsconfig.json` or `jsconfig.json` map aliases. A `package.json` `name` maps to its `source`, `module`, or `main` file, so roots indexed together resolve across each other. |
+
+- A Rust generic receiver resolves to the one trait inside the roots that bounds it. A
+  method defined in impls in several files stays ambiguous. A call never resolves to a type
+  alias or an associated type.
+- A C# `#if` block keeps only its first branch. A Kotlin `context(...)` line before a
+  declaration is read as blank.
+
+Project files are read only at the top of each root, and never run. A `go.mod` or `Cargo.toml`
 deeper in a root, as in a monorepo indexed from its top, is not read and gives a
 `nested_project_file` notice; index its folder as a root of its own.
 
@@ -487,34 +481,38 @@ relation from its handler, whose evidence quotes the line that registers it:
 | Java | `@GetMapping`, `@PostMapping`, `@PutMapping`, `@PatchMapping`, `@DeleteMapping`, `@RequestMapping` on a method, after the class's `@RequestMapping` path | the annotation; `@RequestMapping` reads `method = RequestMethod.X` |
 | Go | `http.HandleFunc("/p", h)`, `mux.HandleFunc`, and `Handle` on any receiver | a `"GET /p"` pattern, or `.Methods("GET")` or `.Methods(http.MethodGet)` chained on the call |
 
-The path comes from the first string literal, a JavaScript template literal
-without `${...}`, or `value =` or `path =` in a Java annotation. A Java mapping
-that lists its paths, such as `@GetMapping({"/", "/home"})`, gives a route for
-each, and so does each path a class `@RequestMapping` lists. Parameters written
-`:name`, `<name>`, `<int:name>`, or with a pattern as `{name:[0-9]+}` or
-`{name:path}` become `{name}`, so `/users/:id`, `/users/<int:id>`, and
-`/users/{id:[0-9]+}` all give `/users/{id}`. An Express router the same file
-mounts with `app.use("/api", api)` serves its routes under that prefix, so
-`api.get("/items", h)` gives `/api/items`. Middleware before the router, as in
-`app.use("/api", auth, api)`, is skipped, a list of paths mounts it at each, a
-router mounted on a router joins both prefixes, and a router mounted twice
-serves each path. `app.use(api)` mounts it at the root. A first argument that
-can only be a path, or a list of them, is read as the path: a string, a
-template, a regular expression, a sum such as `base + "/v1"`, or a choice that
-can give one, such as `flag ? "/a" : "/b"` or `BASE || "/api"`. Anything else
-first, such as a name, a call, `new`, or `await`, as in `app.use(auth, api)`,
-`app.use(express.json(), api)`, or `app.use([cors()], api)`, is read as
-middleware, so the router is mounted at the root, even when the name holds a
-path. A route that takes every method, such as `http.HandleFunc` without a
-method or `@RequestMapping` without `method`, has the method `ANY`. Nothing is
-guessed: a route whose path, methods, or prefix is not a plain literal, such as
-an f-string, a template with `${...}`, or `methods=METHODS`, gives no endpoint.
-A Java path without a leading `/` gets one, as the mapping annotations add it;
-in other languages such a path is not a route. A Java mapping that sets no path,
-such as `@PostMapping()` or `@GetMapping(produces = "application/json")`, serves
-the class path, and a class `@RequestMapping` with no path, such as
-`@RequestMapping(produces = "application/json")`, adds nothing to the paths of
-its routes.
+Nothing is guessed. A route whose path, methods, or prefix is not a plain literal, such
+as an f-string, a template with `${...}`, or `methods=METHODS`, gives no endpoint.
+
+**Paths**
+
+- The path is the first string literal, or `value =` or `path =` in a Java annotation.
+- `:name`, `<name>`, `<int:name>`, `{name:[0-9]+}`, and `{name:path}` all become `{name}`,
+  so `/users/<int:id>` gives `/users/{id}`.
+- A route that takes every method, such as `http.HandleFunc` without one or
+  `@RequestMapping` without `method`, has the method `ANY`.
+
+**Java**
+
+- A mapping or class `@RequestMapping` that lists paths gives a route for each.
+- A path without a leading `/` gets one. In other languages it is not a route.
+- A mapping with no path, such as `@PostMapping()`, serves the class path. A class
+  `@RequestMapping` with no path adds nothing.
+
+**Express**
+
+| Mount | Serves |
+|-------|--------|
+| `app.use("/api", api)` | Routes of `api` under `/api` |
+| `app.use("/api", auth, api)` | The same; middleware is skipped |
+| `app.use(["/a", "/b"], api)`, or a router mounted twice | Each path |
+| A router mounted on a router | Both prefixes joined |
+| `app.use(api)` | The root |
+| `app.use(auth, api)`, `app.use(express.json(), api)` | The root; a first argument that is a name, a call, `new`, or `await` is read as middleware, even when it holds a path |
+
+A first argument that can only be a path is read as one: a string, a template, a regular
+expression, a sum such as `base + "/v1"`, or a choice such as `BASE || "/api"`. The router
+must be mounted in the file that creates its routes.
 
 A literal `prefix` on the FastAPI `APIRouter` or `url_prefix` on the Flask
 `Blueprint` a route is registered on starts its path, when the file that
@@ -757,6 +755,8 @@ graph, which a conformance test checks on `tests/fixtures/code`.
 | Solidity | `tree-sitter-solidity` | `tree-sitter-solidity` | 1.2.13 |
 | Julia | `tree-sitter-julia` | `tree-sitter-julia` | 0.23.1 |
 
+To add a language, see [Adding a code index language](contributing/adding-a-language.md).
+
 `tree-sitter-php` publishes wheels only, with no source distribution, so
 `selfgraph[code]` installs only where a wheel exists for the platform.
 
@@ -786,79 +786,4 @@ required peer, which npm then tries to build. If it fails, add this to your
 "overrides": { "tree-sitter": "npm:web-tree-sitter@0.25.10" }
 ```
 
-## For contributors
-
-The language tables live in `src/selfgraph/code/languages.json`, which the
-Python package loads and the TypeScript build bundles. For each language it
-names the grammar packages, the node types that declare something and the kind
-each declares, the node types that are calls, how to read a module name out of
-each import, and the `resolve` entry. Change a grammar version there, in
-`pyproject.toml`, and in `typescript/package.json` together, and run the
-conformance test.
-
-A run has the same steps in both SDKs:
-
-1. Walk the roots (`_files.py`, `files.ts`) and parse each file (`_parse.py`,
-   `parse.ts`) into a `ProjectModel` (`_model.py`, `model.ts`): per file its
-   declarations with their parent and owner type, its module references, its
-   call sites with the callee as written and the caller, and the scopes and
-   bindings its resolution queries capture. Python parses in a thread pool of up
-   to four workers.
-2. Give every file, declaration, module, and call site its id (`assign_ids` in
-   `_facts.py`, `facts.ts`).
-3. Call `resolve(project)` (`_resolve.py`, `resolve.ts`), which returns
-   `ResolvedEdge`s: a source id, the two entity ids, a relation type, a span, a
-   quote, and how it was resolved.
-4. Turn each file and its edges into facts (`file_facts`) and write the files
-   whose digest changed (`_index.py`, `index.ts`). An edge counts toward the
-   digest of the file whose source id it names, so a file is written again when
-   an edge it states changes.
-
-Resolution is declarative. Each language's `resolve` entry lists the tree-sitter
-queries it runs: a grammar package's own `locals.scm` or `tags.scm`, written
-`"javascript/locals.scm"` and read from the installed package, and the
-repository's queries in `src/selfgraph/code/queries/<name>.scm`, which both SDKs
-load. The resolver reads these captures:
-
-| Capture | Meaning |
-|---------|---------|
-| `@local.scope` | A node that opens a scope. |
-| `@local.definition` | A name bound in the innermost scope, with `@local.type` for its declared type, `@local.elems` for the element type of a variadic parameter, and `@local.value` for the expression it holds. `.field` binds an attribute of the enclosing class, `.loop` an element of `@local.value`, `.enter` what a context manager yields. |
-| `@local.bound` | A generic type parameter, with `@local.type` for a trait that bounds it. |
-| `@local.package` | The package a file declares. |
-| `@local.params` | A function's parameter list, with the function as `@local.owner`. |
-| `@import.module` | An import's module, with `@import.prefix` for the path a nested import list sits under, `@import.name` for the member it imports, `@local.definition.import` or `@import.default` for the local name, `@import.star` for a wildcard, `@import.global` for a C# `global using`, and `@import.reexport` on a statement that re-exports. `@import.path` stands for `@import.module` when the path is the node's repeated `path` children. |
-| `@local.base` | A base type of the enclosing class, or of `@local.owner`. The grammars' own `@reference.class`, `@reference.implementation`, and `@reference.interface` captures on nodes that are not calls count too. |
-| `@local.return`, `@local.result` | A function's declared return type, with the function as `@local.owner`, and a returned expression. |
-| `@export.default`, `@export.table` | The name a JavaScript module exports as default, and the table a Lua module returns. |
-
-The rest of the entry is data: the receiver words (`self`, `super`), the callee
-separators (`split`), whether a call without a receiver reaches the class's
-members (`implicit`), whether methods see class-level names
-(`private_class_scope`), the package scope (`package`) and whether it shares
-top-level variables (`package_vars`), whether generic bounds and impls type
-receivers (`traits`), whether a `let` shadows an earlier one (`shadows`),
-whether bare names reach fields (`implicit_fields`), whether argument counts
-pick overloads (`overloads`), whether extension functions resolve on receivers
-(`extensions`), whether enclosing namespaces are visible (`enclosing`), whether
-a class and an object of one name share members (`companions`), whether later
-bases win (`linearized`), constructor members (`constructors`), the method
-names [impact](#impact) treats as constructors (`initializers`) and whether a
-method named after its class is one (`named_initializers`), and under `modules` how an import maps to
-files: its `separator`, the `suffixes` to try, where to `search`, `relative`
-dots, `directory` packages, `anchors` such as `crate`, a major `version` suffix
-the local name skips, and the project `configs` it reads. Outside `resolve`, a
-language's `arguments` names the argument list and trailing lambda nodes a call
-counts, a call entry's `prefix` names the unary node a callee unwraps, `stubs`
-names the decorators that mark a signature-only declaration, and
-`branches` keeps only the first branch of each `#if` block. The resolver is one generic function per SDK over these captures and this
-table, so a language gains resolution by adding queries and data. It must stay
-deterministic and identical in both SDKs, and must never pick a target by a
-name's spelling.
-
-The tests are `tests/test_code*.py` and `typescript/test/code*.test.ts`, on the
-sources in `tests/fixtures/code` and `tests/fixtures/code-resolve`. The `code`
-and `code_resolve` conformance cases index those folders with both SDKs and
-compare the graphs. Run the benchmark before and after a resolver change: it
-should not add a disagreement, and the examples it prints show which calls to
-look at.
+To add a language or change resolution, see [code indexing internals](maintainers/code.md).
