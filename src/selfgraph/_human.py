@@ -12,11 +12,9 @@ _STYLES = {"dim": "2", "red": "31", "green": "32", "yellow": "33", "cyan": "36",
 _STATUS_STYLES = {
     "added": "green",
     "created": "green",
-    "ready": "green",
     "updated": "yellow",
     "removed": "red",
     "failed": "red",
-    "not ready": "red",
 }
 _STATUSES = ("added", "updated", "removed", "failed", "unchanged")
 _CHANGES = ("created", "updated", "unchanged")

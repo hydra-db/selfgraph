@@ -45,11 +45,9 @@ const STYLES: Record<string, string> = {
 const STATUS_STYLES: Record<string, string> = {
   added: "green",
   created: "green",
-  ready: "green",
   updated: "yellow",
   removed: "red",
   failed: "red",
-  "not ready": "red",
 };
 const STATUSES = ["added", "updated", "removed", "failed", "unchanged"];
 const CHANGES = ["created", "updated", "unchanged"];
