@@ -126,7 +126,10 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
     `SELFGRAPH_SCHEMA_MODE`, `SELFGRAPH_RESOLVER`, `SELFGRAPH_CONTRADICTION`,
     `SELFGRAPH_READ_ONLY`, `SELFGRAPH_LLM_TIMEOUT`, `SELFGRAPH_LLM_CONCURRENCY`,
     `SELFGRAPH_LLM_MAX_TOKENS`, `SELFGRAPH_SQLITE_BUSY_TIMEOUT`,
-    `SELFGRAPH_OUTPUT`, and `SELFGRAPH_MAINTENANCE_EVERY`. To keep a connection
+    `SELFGRAPH_OUTPUT`, `SELFGRAPH_MAINTENANCE_EVERY`, and
+    `SELFGRAPH_TELEMETRY`, so a shared `SELFGRAPH_TELEMETRY=false` stays in
+    place. `SELFGRAPH_TELEMETRY_URL` is dropped, since it chooses where reports
+    go. To keep a connection
     or LLM setting, such as `SELFGRAPH_URI` or `SELFGRAPH_LLM_BASE_URL`, pass it
     again as a flag, such as `--uri` or `--llm-base-url`.
 
