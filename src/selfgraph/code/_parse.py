@@ -347,8 +347,6 @@ def _declaration(t: dict[str, Any], node: Any, text: _Text) -> tuple[str, str, A
         name, call = found
     elif "name" in spec:
         name = node.child_by_field_name(spec["name"])
-    elif "name_types" in spec:
-        name = _first_of(node, spec["name_types"])
     else:
         name = _identifier(node)
     return kind, spec.get("prefix", "") + text.node(name) if name is not None else "", call

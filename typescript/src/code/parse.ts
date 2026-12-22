@@ -459,7 +459,6 @@ function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, 
     if (headed === null) return null;
     [name, call] = headed;
   } else if (spec.name !== undefined) name = node.childForFieldName(spec.name);
-  else if (spec.name_types !== undefined) name = firstOf(node, spec.name_types);
   else name = identifier(node);
   return [kind, name !== null ? (spec.prefix ?? "") + text.node(name) : "", call];
 }

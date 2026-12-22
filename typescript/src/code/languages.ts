@@ -23,7 +23,6 @@ export type DeclarationSpec =
       requires?: string;
       tokens?: Record<string, string>;
       name?: string;
-      name_types?: string[];
       head?: HeadRule;
       prefix?: string;
       rest?: boolean;
