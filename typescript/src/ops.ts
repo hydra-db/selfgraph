@@ -6014,15 +6014,14 @@ export async function readAtHeld(
 }
 
 /**
- * The time a read goes by, as readAtHeld gives it with no kept schedule.
+ * The time a default read goes by, as readAtHeld gives it with no kept schedule.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
- * @param asOf (AsOf | null): the time the caller asked for, or null for the current graph.
  * @return (Promise<AsOf | null>): the time to read at, or null to read the current versions.
  */
-export async function readAt(runner: Runner, ns: string, asOf: AsOf | null = null): Promise<AsOf | null> {
-  return readAtHeld(runner, ns, asOf, null);
+export async function readAt(runner: Runner, ns: string): Promise<AsOf | null> {
+  return readAtHeld(runner, ns, null, null);
 }
 
 /**
