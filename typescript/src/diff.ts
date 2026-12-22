@@ -31,18 +31,6 @@ const ownCertifications = (relation: Relation): Certification[] =>
   relation.certifications.filter((c) => epochMicros(relation.created_at) <= epochMicros(c.at));
 
 /**
- * Page through every node of one label in id order.
- *
- * @param runner (GraphPrimitives): the graph reader.
- * @param ns (string): the namespace.
- * @param label (string): the node label.
- * @return (AsyncGenerator<Props[]>): each non-empty page of node properties.
- */
-function nodes(runner: GraphPrimitives, ns: string, label: string): AsyncGenerator<Props[]> {
-  return scanNodes(runner, ns, label);
-}
-
-/**
  * Keep a version retired in the window, one per id and retirement time, the newest revision winning.
  *
  * @param retired (Map<string, T>): the retired versions found so far, by id and retirement time.
@@ -119,7 +107,7 @@ async function relations(
 ): Promise<void> {
   const retired = new Map<string, Relation>();
   const written = new Map<string, number>();
-  for await (const page of nodes(runner, ns, L_ENTITY)) {
+  for await (const page of scanNodes(runner, ns, L_ENTITY)) {
     for (const row of page) {
       const entity = decodeEntity(row);
       written.set(entity.id, epochMicros(entity.created_at));
@@ -132,7 +120,7 @@ async function relations(
       addRelation(relation, within, result, retired);
     }
   }
-  for await (const page of nodes(runner, ns, L_TOMBSTONE)) {
+  for await (const page of scanNodes(runner, ns, L_TOMBSTONE)) {
     for (const row of page) {
       const tombstone = decodeTombstone(row);
       const last = written.get(tombstone.id);
@@ -189,7 +177,7 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
     stamp !== null && epochMicros(since) < epochMicros(stamp) && epochMicros(stamp) <= epochMicros(until);
   await relations(runner, ns, within, result);
   const retired = new Map<string, Preference>();
-  for await (const page of nodes(runner, ns, L_PROFILE)) {
+  for await (const page of scanNodes(runner, ns, L_PROFILE)) {
     const from = page.map((row) => row.id as string);
     for (const row of await edgesAt(runner, ns, { from_label: L_PROFILE, to_label: L_ENTITY }, "from_in", from)) {
       const preference = preferenceOf(row);
@@ -200,7 +188,7 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
     }
   }
   result.preferences_retired = byRetirement(retired);
-  for await (const page of nodes(runner, ns, L_TRACE)) {
+  for await (const page of scanNodes(runner, ns, L_TRACE)) {
     const rows = page.filter((row) => within(fromIso(row.created_at)) || within(fromIso(row.updated_at)));
     for (const trace of await decodeTraces(runner, ns, rows)) {
       if (within(trace.created_at)) result.decisions_created.push(trace);
@@ -209,14 +197,14 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
       }
     }
   }
-  for await (const page of nodes(runner, ns, L_MERGE)) {
+  for await (const page of scanNodes(runner, ns, L_MERGE)) {
     const rows = page.filter((row) => within(fromIso(row.created_at)) || within(fromIso(row.reverted_at)));
     for (const record of await decodeMerges(runner, ns, rows)) {
       if (within(record.created_at)) result.entities_merged.push(record);
       if (within(record.reverted_at)) result.entities_unmerged.push(record);
     }
   }
-  for await (const page of nodes(runner, ns, L_SOURCE_VERSION)) {
+  for await (const page of scanNodes(runner, ns, L_SOURCE_VERSION)) {
     result.source_versions_added.push(...page.map(decodeSourceVersion).filter((v) => within(v.created_at)));
   }
   for (const versions of [
