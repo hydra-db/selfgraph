@@ -237,15 +237,6 @@ def _name_words(name: str) -> tuple[str, ...]:
     return tuple(_ids._word_runs(_ids._spell_symbols(_fold(name.strip()))))
 
 
-def _words(name: str) -> list[str]:
-    """Split a name into its folded word tokens.
-
-    @param name (str): the entity name.
-    @return (list[str]): the folded letter and digit runs, in order.
-    """
-    return list(_name_words(name))
-
-
 def _suffix(word: str) -> bool:
     """Report whether a folded word is a generational or regnal suffix (Jr, Sr, II to XXXIX) or a spelled symbol.
 
@@ -294,14 +285,14 @@ def _type_key(etype: str) -> str:
     return _ops.entity_type_key(etype)
 
 
-def _covered(words: list[str], others: list[str], threshold: float) -> bool:
+def _covered(words: tuple[str, ...], others: tuple[str, ...], threshold: float) -> bool:
     """Report whether every word has a counterpart among the other name's words.
 
     A counterpart is a word one of the two starts with (an initial or a short form) or one whose Jaro-Winkler
     similarity reaches the threshold.
 
-    @param words (list[str]): the folded words that need a counterpart.
-    @param others (list[str]): the other name's folded words.
+    @param words (tuple[str, ...]): the folded words that need a counterpart.
+    @param others (tuple[str, ...]): the other name's folded words.
     @param threshold (float): the per-word similarity a counterpart needs.
     @return (bool): True when every word has a counterpart.
     """
@@ -327,7 +318,7 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD) -> boo
     @param threshold (float): the per-word Jaro-Winkler similarity that counts as the same word.
     @return (bool): True when a similarity or LLM merge between the names is not allowed.
     """
-    words_a, words_b = _words(a), _words(b)
+    words_a, words_b = _name_words(a), _name_words(b)
     digits_a, letters_a, suffixes_a = _distinguishers(a)
     digits_b, letters_b, suffixes_b = _distinguishers(b)
     if digits_a != digits_b or suffixes_a != suffixes_b or (letters_a and letters_b and letters_a != letters_b):
