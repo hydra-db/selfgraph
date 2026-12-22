@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -110,6 +110,7 @@ const OPTION_KEYS = keysOf<KuzuStoreOptions>({
 });
 
 interface KuzuDatabase {
+  init(): Promise<void>;
   close?(): Promise<void> | void;
 }
 
@@ -142,7 +143,8 @@ interface KuzuDatabaseOptions {
 const DATABASES = new Map<string | symbol, KuzuDatabase>();
 const DATABASE_OPTIONS = new Map<string | symbol, KuzuDatabaseOptions>();
 const HOLDS = new Map<string | symbol, FileHold>();
-const OPEN_STORES = new Map<string | symbol, number>();
+const SAVERS = new Map<string | symbol, Saver>();
+const OPEN_STORES = new Map<string | symbol, Set<KuzuStore>>();
 const WRITE_QUEUES = new Map<string | symbol, object>();
 const PATH_QUEUES = new Map<string | symbol, Promise<unknown>>();
 const OPENING = new Map<string | symbol, Promise<unknown>>();
@@ -150,6 +152,7 @@ const MAX_SKIP = 10_000_000;
 const RECONNECT_EVERY = 500;
 const DEFAULT_CHECKPOINT_THRESHOLD = 16 * 1024 ** 2;
 const CHECKPOINT_POOL_DIVISOR = 512;
+const REOPEN_WAIT_MS = 5000;
 const MAX_DB_SIZE_DEFAULT = 8_796_093_022_208;
 const NOW = "RETURN current_timestamp() AS now";
 const CLOCK_TICK_MS = 20;
@@ -165,6 +168,62 @@ export interface EnginePackage {
   readonly minimum: readonly number[];
   readonly missing: string;
   readonly upgrade: string;
+  readonly checkpointsSafely?: boolean;
+}
+
+/** Tracks the write-ahead log of one open Kuzu file, which SelfGraph saves by closing and reopening the database, since a Kuzu checkpoint inside an open session can leave a stale relation index that crashes the next read. */
+class Saver {
+  midWrite = false;
+  closed = false;
+  seen = 0;
+  skipped = -1;
+  private dueAt = 0;
+  private checkpointed = false;
+  private readonly log: string;
+
+  /**
+   * @param path (string): the database path.
+   * @param limit (number): the log size in bytes above which the database is saved.
+   * @param reopen (() => Promise<void>): opens the database again.
+   */
+  constructor(
+    path: string,
+    private readonly limit: number,
+    readonly reopen: () => Promise<void>,
+  ) {
+    this.log = `${path}.wal`;
+    this.reset();
+    this.dueAt = limit;
+  }
+
+  private size(): number {
+    return statSync(this.log, { throwIfNoEntry: false })?.size ?? 0;
+  }
+
+  /**
+   * Start from a database that was just saved and opened, whose log is empty unless Kuzu could not write it.
+   *
+   * @return (void): nothing.
+   */
+  reset(): void {
+    this.closed = false;
+    this.seen = this.size();
+    this.dueAt = this.seen + this.limit;
+    this.checkpointed = false;
+    this.skipped = -1;
+  }
+
+  /**
+   * Tell whether the log is over its limit, or shrank because a raw statement made Kuzu checkpoint.
+   *
+   * @return (boolean): true when the database should be saved before the next statement.
+   */
+  due(): boolean {
+    const size = this.size();
+    this.checkpointed ||= size < this.seen;
+    this.seen = size;
+    return (this.checkpointed || size > this.dueAt) && size !== this.skipped;
+  }
 }
 
 /**
@@ -523,26 +582,39 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       read_only: o.read_only ?? false,
       max_db_size: o.max_db_size ?? MAX_DB_SIZE_DEFAULT,
     };
+    const saves = !pkg.checkpointsSafely && typeof this.cacheKey === "string";
+    const checkpointThreshold =
+      typeof this.cacheKey === "string" && options.buffer_pool_size > 0
+        ? Math.min(
+            DEFAULT_CHECKPOINT_THRESHOLD,
+            Math.max(1, Math.floor(options.buffer_pool_size / CHECKPOINT_POOL_DIVISOR)),
+          )
+        : -1;
+    const newDatabase = (): KuzuDatabase =>
+      new kuzu.Database(
+        this.path,
+        options.buffer_pool_size,
+        options.compression,
+        options.read_only,
+        options.max_db_size,
+        !saves,
+        checkpointThreshold,
+      );
+    const reopen = async (): Promise<void> => {
+      let fresh: KuzuDatabase;
+      try {
+        fresh = newDatabase();
+        await fresh.init();
+      } catch (exc) {
+        throw kuzuError(exc, opening, this.path, false, pkg.engine);
+      }
+      DATABASES.set(this.cacheKey, fresh);
+    };
     const openDatabase = (): KuzuDatabase => {
-      const checkpointThreshold =
-        typeof this.cacheKey === "string" && options.buffer_pool_size > 0
-          ? Math.min(
-              DEFAULT_CHECKPOINT_THRESHOLD,
-              Math.max(1, Math.floor(options.buffer_pool_size / CHECKPOINT_POOL_DIVISOR)),
-            )
-          : -1;
       const hold = typeof this.cacheKey === "string" ? this.hold(this.path) : undefined;
       let opened: KuzuDatabase;
       try {
-        opened = new kuzu.Database(
-          this.path,
-          options.buffer_pool_size,
-          options.compression,
-          options.read_only,
-          options.max_db_size,
-          true,
-          checkpointThreshold,
-        );
+        opened = newDatabase();
       } catch (exc) {
         throw kuzuError(exc, opening, this.path, options.read_only, pkg.engine);
       }
@@ -550,6 +622,10 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       DATABASE_OPTIONS.set(this.cacheKey, options);
       if (hold && options.read_only) HOLDS.set(this.cacheKey, hold);
       else HOLDS.delete(this.cacheKey);
+      if (saves && !options.read_only) {
+        const limit = checkpointThreshold < 0 ? DEFAULT_CHECKPOINT_THRESHOLD : checkpointThreshold;
+        SAVERS.set(this.cacheKey, new Saver(this.path, limit, reopen));
+      }
       return opened;
     };
     let db = DATABASES.get(this.cacheKey);
@@ -570,8 +646,8 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
         );
       }
     }
-    OPEN_STORES.set(this.cacheKey, (OPEN_STORES.get(this.cacheKey) ?? 0) + 1);
-    this.connect = () => new kuzu.Connection(db as KuzuDatabase);
+    OPEN_STORES.set(this.cacheKey, (OPEN_STORES.get(this.cacheKey) ?? new Set()).add(this));
+    this.connect = () => new kuzu.Connection(DATABASES.get(this.cacheKey) as KuzuDatabase);
     const init = async (): Promise<KuzuConnection> => {
       const conn = this.connect();
       await conn.init().catch((exc) => {
@@ -599,7 +675,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     try {
       return await connected;
     } catch (exc) {
-      await KuzuStore.releaseStore(this.cacheKey).catch(() => undefined);
+      await this.releaseStore().catch(() => undefined);
       throw exc;
     } finally {
       if (OPENING.get(this.cacheKey) === settled) OPENING.delete(this.cacheKey);
@@ -692,6 +768,65 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Save the database when its log is due, and return a live connection for the next statement. A write saves only before its first statement, so a database that fails to open again never splits it.
+   *
+   * @return (Promise<KuzuConnection>): the connection.
+   */
+  private async ready(): Promise<KuzuConnection> {
+    const due = SAVERS.get(this.cacheKey);
+    if (due && ((due.due() && !due.midWrite) || due.closed)) await this.save(due);
+    const conn = await this.conn.get();
+    const saver = SAVERS.get(this.cacheKey);
+    if (saver && this.pendingWrites.getStore()) saver.midWrite = true;
+    if (++this.statements <= RECONNECT_EVERY || this.closed || this.leases > 0) return conn;
+    this.statements = 1;
+    if ((this.raw && (await this.inTransaction(conn))) || this.closed) return conn;
+    const fresh = this.connect();
+    this.conn.set(fresh);
+    this.raw = false;
+    await conn.close?.();
+    return fresh;
+  }
+
+  /**
+   * Write the log to the database file by closing the database, then open it again for every store on the path. Runs in the path queue, so no statement is running. A pinned read scope or an open raw transaction on any store leaves the save to a later statement. When another process takes the file between the close and the open, the database stays closed and the next statement tries to open it again.
+   *
+   * @param saver (Saver): the log tracker of the path.
+   * @return (Promise<void>): resolves once saved or left for later; throws StoreError when the database cannot be opened again.
+   */
+  private async save(saver: Saver): Promise<void> {
+    const stores = [...(OPEN_STORES.get(this.cacheKey) ?? [])];
+    if (!saver.closed) {
+      if (stores.some((store) => store.leases > 0)) return;
+      for (const store of stores) {
+        if (store.raw && (await store.inTransaction(await store.conn.get()))) {
+          saver.skipped = saver.seen;
+          return;
+        }
+      }
+      saver.closed = true;
+      for (const store of stores) await (await store.conn.get()).close?.();
+      await DATABASES.get(this.cacheKey)?.close?.();
+    }
+    const deadline = Date.now() + REOPEN_WAIT_MS;
+    for (;;) {
+      try {
+        await saver.reopen();
+        break;
+      } catch (exc) {
+        if ((exc as StoreError).code !== "store_locked" || Date.now() > deadline) throw exc;
+      }
+      await new Promise((resolve) => setTimeout(resolve, CLOCK_TICK_MS));
+    }
+    saver.reset();
+    for (const store of stores) {
+      store.conn.set(store.connect());
+      store.raw = false;
+      store.statements = 0;
+    }
+  }
+
+  /**
    * Run one statement on the shared connection, setting the query timeout for it alone and checking the row cap before any row is read.
    *
    * @param query (string): the statement.
@@ -707,19 +842,8 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     limits: CypherLimits = {},
   ): Promise<CypherResult> {
     const { timeout, max_rows } = limits;
-    let conn = await this.conn.get();
+    const conn = await this.ready();
     const box = activeStores.getStore()?.get(this);
-    const pinned = this.leases > 0;
-    if (++this.statements > RECONNECT_EVERY && !this.closed && !pinned) {
-      this.statements = 1;
-      if (!(this.raw && (await this.inTransaction(conn))) && !this.closed) {
-        const stale = conn;
-        conn = this.connect();
-        this.conn.set(conn);
-        this.raw = false;
-        await stale.close?.();
-      }
-    }
     if (box && !box.started) {
       box.started = true;
       this.leases += 1;
@@ -848,7 +972,12 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
         try {
           return await fn(this);
         } finally {
-          await this.flushWrites();
+          try {
+            await this.flushWrites();
+          } finally {
+            const saver = SAVERS.get(this.cacheKey);
+            if (saver) saver.midWrite = false;
+          }
         }
       });
     });
@@ -887,7 +1016,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
 
   /** Create the node, relationship, and entity key tables if they do not exist, and index entities stored before the key table; a read-only store writes nothing, so it only checks whether its edge keys are there. */
   async initialize(): Promise<void> {
-    await this.conn.get();
+    await this.onPath(() => this.ready());
     if (DATABASE_OPTIONS.get(this.cacheKey)?.read_only) {
       this.edgeKeys = await this.edgeKeysDone();
       return;
@@ -1008,29 +1137,29 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     DATABASES.delete(key);
     DATABASE_OPTIONS.delete(key);
     HOLDS.delete(key);
+    SAVERS.delete(key);
     WRITE_QUEUES.delete(key);
     PATH_QUEUES.delete(key);
     await db?.close?.();
   }
 
-  private static async releaseStore(key: string | symbol): Promise<void> {
-    const open = (OPEN_STORES.get(key) ?? 1) - 1;
-    if (open > 0) OPEN_STORES.set(key, open);
-    else {
-      OPEN_STORES.delete(key);
-      await KuzuStore.closeCachedDatabase(key);
-    }
+  private async releaseStore(): Promise<void> {
+    const open = OPEN_STORES.get(this.cacheKey);
+    open?.delete(this);
+    if (open?.size) return;
+    OPEN_STORES.delete(this.cacheKey);
+    await KuzuStore.closeCachedDatabase(this.cacheKey);
   }
 
   /** Close the connection, and the database once no other store in this process holds it. */
   async close(): Promise<void> {
     this.closed = true;
-    await this.conn.release(async (conn) => {
-      await this.onPath(async () => {
+    await this.onPath(() =>
+      this.conn.release(async (conn) => {
         await conn.close?.();
-      });
-      await KuzuStore.releaseStore(this.cacheKey);
-    });
+        await this.releaseStore();
+      }),
+    );
   }
 
   async getNode(ns: string, label: string, id: string): Promise<Props | null> {
