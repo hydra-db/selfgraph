@@ -17,7 +17,6 @@ from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from decimal import InvalidOperation
-from functools import partial
 from typing import Any
 
 from .._cypher_guard import cypher_rows_error, cypher_timeout_error, timeout_ms
@@ -239,14 +238,14 @@ def _open_database(kuzu: Any, path: str, options: dict[str, Any], *, fallback: b
 
 
 class _Saver:
-    def __init__(self, path: str, limit: float, reopen: Callable[[], Any]) -> None:
+    def __init__(self, path: str, limit: float, reopen: Callable[..., Any]) -> None:
         """Track the write-ahead log of one open Kuzu file, which SelfGraph saves by closing and reopening the database.
 
         A Kuzu checkpoint inside an open session can leave a stale relation index that crashes the next read.
 
         @param path (str): the database path.
         @param limit (float): the log size in bytes above which the database is saved.
-        @param reopen (Callable[[], Any]): opens the database again.
+        @param reopen (Callable[..., Any]): opens the database again, with other options when given.
         @return (None): nothing.
         """
         self.reopen = reopen
@@ -256,7 +255,7 @@ class _Saver:
         self.reset()
         self._due_at = limit
 
-    def _size(self) -> int:
+    def size(self) -> int:
         try:
             return os.path.getsize(self._log)
         except OSError:
@@ -268,7 +267,7 @@ class _Saver:
         @return (None): nothing.
         """
         self.closed = False
-        self.seen = self._size()
+        self.seen = self.size()
         self._due_at = self.seen + self._limit
         self._checkpointed = False
         self.skipped = -1
@@ -278,7 +277,7 @@ class _Saver:
 
         @return (bool): True when the database should be saved before the next statement.
         """
-        size = self._size()
+        size = self.size()
         self._checkpointed = self._checkpointed or size < self.seen
         self.seen = size
         return (self._checkpointed or size > self._due_at) and size != self.skipped
@@ -611,7 +610,9 @@ class KuzuStore(AutoCommitStore):
                     _SAVERS[key] = _Saver(
                         path,
                         limit if shown["auto_checkpoint"] else float("inf"),
-                        partial(_open_database, kuzu, path, native, fallback=False, engine=self.engine),
+                        lambda **other: _open_database(
+                            kuzu, path, {**native, **other}, fallback=False, engine=self.engine
+                        ),
                     )
             else:
                 open_options = _DATABASE_OPTIONS[key]
@@ -775,8 +776,10 @@ class KuzuStore(AutoCommitStore):
         """Write the log to the database file by closing the database, then open it again for every store on the path.
 
         Runs under the path lock, so no statement is running. A pinned read scope or an open raw transaction on any
-        store leaves the save to a later statement. When another process takes the file between the close and the
-        open, the database stays closed and the next statement tries to open it again.
+        store leaves the save to a later statement. A close that lacks buffer memory keeps the log without an error, so
+        the save is made again with Kuzu's default pool: a second checkpoint on the same database empties documents.
+        When another process takes the file between the close and the open, the database stays closed and the next
+        statement tries to open it again.
 
         @param saver (_Saver): the log tracker of the path.
         @return (None): nothing; raises StoreError when the database cannot be opened again.
@@ -801,6 +804,8 @@ class KuzuStore(AutoCommitStore):
         while True:
             try:
                 with _CACHE_LOCK:
+                    if saver.size():
+                        saver.reopen(buffer_pool_size=0).close()
                     db = _DATABASES[key] = saver.reopen()
                     for store in _LIVE:
                         if store._cache_key == key:

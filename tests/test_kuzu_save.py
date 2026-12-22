@@ -143,6 +143,28 @@ asyncio.run(main())
     assert done.stdout == "True True\n"
 
 
+def test_a_save_that_needs_more_memory_than_the_pool_keeps_every_document_and_empties_the_log(tmp_path):
+    done = child(
+        tmp_path,
+        """
+async def main():
+    await store.close()
+    async with SelfGraph(KuzuStore(path, max_db_size=1 << 32)) as big:
+        for a in range(0, 1000, 250):
+            notes = [{"type": "Note", "name": f"n{i}", "properties": {"text": "z" * 10000}} for i in range(a, a + 250)]
+            await big.insert.facts({"entities": notes})
+    async with SelfGraph(KuzuStore(path, max_db_size=1 << 32, buffer_pool_size=40 << 20)) as small:
+        for i in range(12):
+            await small.entities.update(f"note:n{i}", properties={"text": f"edit {i}" + "y" * 20000})
+        assert os.path.getsize(path + ".wal") < 120_000
+        texts = [(await small.entities.get(f"note:n{i}")).properties["text"] for i in range(13)]
+        assert texts == [f"edit {i}" + "y" * 20000 for i in range(12)] + ["z" * 10000]
+asyncio.run(main())
+""",
+    )
+    assert done.returncode == 0, done.stderr
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is POSIX's")
 def test_a_kill_after_a_save_keeps_every_committed_write(tmp_path):
     done = child(

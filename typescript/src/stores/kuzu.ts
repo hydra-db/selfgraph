@@ -184,19 +184,24 @@ class Saver {
   /**
    * @param path (string): the database path.
    * @param limit (number): the log size in bytes above which the database is saved.
-   * @param reopen (() => Promise<void>): opens the database again.
+   * @param reopen ((pool?: number) => Promise<void>): opens the database again, with another buffer pool size when given.
    */
   constructor(
     path: string,
     private readonly limit: number,
-    readonly reopen: () => Promise<void>,
+    readonly reopen: (pool?: number) => Promise<void>,
   ) {
     this.log = `${path}.wal`;
     this.reset();
     this.dueAt = limit;
   }
 
-  private size(): number {
+  /**
+   * Read the size of the log.
+   *
+   * @return (number): its bytes, 0 when there is none.
+   */
+  size(): number {
     return statSync(this.log, { throwIfNoEntry: false })?.size ?? 0;
   }
 
@@ -590,20 +595,20 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
             Math.max(1, Math.floor(options.buffer_pool_size / CHECKPOINT_POOL_DIVISOR)),
           )
         : -1;
-    const newDatabase = (): KuzuDatabase =>
+    const newDatabase = (pool = options.buffer_pool_size): KuzuDatabase =>
       new kuzu.Database(
         this.path,
-        options.buffer_pool_size,
+        pool,
         options.compression,
         options.read_only,
         options.max_db_size,
         !saves,
         checkpointThreshold,
       );
-    const reopen = async (): Promise<void> => {
+    const reopen = async (pool?: number): Promise<void> => {
       let fresh: KuzuDatabase;
       try {
-        fresh = newDatabase();
+        fresh = newDatabase(pool);
         await fresh.init();
       } catch (exc) {
         throw kuzuError(exc, opening, this.path, false, pkg.engine);
@@ -789,7 +794,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Write the log to the database file by closing the database, then open it again for every store on the path. Runs in the path queue, so no statement is running. A pinned read scope or an open raw transaction on any store leaves the save to a later statement. When another process takes the file between the close and the open, the database stays closed and the next statement tries to open it again.
+   * Write the log to the database file by closing the database, then open it again for every store on the path. Runs in the path queue, so no statement is running. A pinned read scope or an open raw transaction on any store leaves the save to a later statement. A close that finds too little buffer memory leaves the log as it is, so the save is made once more with Kuzu's default pool. When another process takes the file between the close and the open, the database stays closed and the next statement tries to open it again.
    *
    * @param saver (Saver): the log tracker of the path.
    * @return (Promise<void>): resolves once saved or left for later; throws StoreError when the database cannot be opened again.
@@ -811,6 +816,10 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     const deadline = Date.now() + REOPEN_WAIT_MS;
     for (;;) {
       try {
+        if (saver.size()) {
+          await saver.reopen(0);
+          await DATABASES.get(this.cacheKey)?.close?.();
+        }
         await saver.reopen();
         break;
       } catch (exc) {

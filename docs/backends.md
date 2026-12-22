@@ -479,6 +479,8 @@ the whole connect, including the client's own retries.
   - If another process opens the file during a save, SelfGraph waits up to 5
     seconds, then the call raises `store_locked` and writes nothing. The next
     call tries again. Data that was already written is safe.
+  - A save that needs more memory than `buffer_pool_size` is made with Kuzu's
+    default pool, only for that save.
   - The Python store honors an explicit `checkpoint_threshold`. An explicit
     `auto_checkpoint=True` is the default and saves in the same way.
     `auto_checkpoint=False` saves only when the last store on the path closes.

@@ -125,6 +125,29 @@ await graph.close();`,
   expect(done.stdout).toBe("true true\n");
 });
 
+it("keeps every document and empties the log when a save needs more memory than the pool", () => {
+  const done = child(
+    tempKuzu("save-pool-"),
+    `await graph.close();
+const big = new SelfGraph(new KuzuStore(path, { max_db_size: 2 ** 32 }));
+const text = "z".repeat(10000);
+for (let a = 0; a < 1000; a += 250) {
+  await big.insert.facts({ entities: Array.from({ length: 250 }, (_, i) => ({ type: "Note", name: "n" + (a + i), properties: { text } })) });
+}
+await big.close();
+const small = new SelfGraph(new KuzuStore(path, { max_db_size: 2 ** 32, buffer_pool_size: 40 << 20 }));
+const edit = (i) => "edit " + i + "y".repeat(20000);
+for (let i = 0; i < 12; i++) await small.entities.update("note:n" + i, { properties: { text: edit(i) } });
+const log = size();
+let kept = (await small.entities.get("note:n12")).properties.text === text;
+for (let i = 0; i < 12; i++) kept &&= (await small.entities.get("note:n" + i)).properties.text === edit(i);
+console.log(kept, log < 120_000);
+await small.close();`,
+  );
+  expect(done).toMatchObject({ status: 0, signal: null, stderr: "" });
+  expect(done.stdout).toBe("true true\n");
+});
+
 it.skipIf(process.platform === "win32")(
   "keeps every committed write when the process is killed after a save",
   async () => {
