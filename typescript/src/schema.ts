@@ -445,7 +445,6 @@ function schemaProblem(schema: z.output<typeof SchemaObject>): [Array<string | n
   for (const [i, entity] of schema.entities.entries()) {
     if (entity.parent == null) continue;
     let current = index.get(entity.parent);
-    if (current === undefined) return [["entities", i, "parent"], `unknown type ${pyRepr(entity.parent)}`];
     const chain = [entity.name];
     const seen = new Set([entity.name]);
     while (current !== undefined) {
