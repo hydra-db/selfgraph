@@ -579,6 +579,19 @@ export function runCli(
   return { code: res.status ?? -1, out, err: res.stderr };
 }
 
+export const CLEAN_ENV = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_NAMESPACE: "default" };
+
+/**
+ * Run the built CLI with the store, URI, and namespace settings of the environment cleared.
+ *
+ * @param args (string[]): the CLI arguments.
+ * @param options ({ input?: string; env?: Record<string, string | undefined> }): stdin and environment overrides.
+ * @return ({ code: number; out: unknown; err: string }): the exit code, parsed stdout, and stderr.
+ */
+export function cleanCli(args: string[], options: { input?: string; env?: Record<string, string | undefined> } = {}) {
+  return runCli(args, { ...options, env: { ...CLEAN_ENV, ...options.env } });
+}
+
 /**
  * The hint and both docs links an error of a code carries.
  *
