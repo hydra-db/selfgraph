@@ -55,3 +55,12 @@ def test_provider_respects_the_cost_cap_and_specific_overrides(monkeypatch):
     assert [capped.tiers[key] for key in ("extraction", "seeds", "rerank")] == ["regex", "bm25", "lexical"]
     graph = fresh_graph("provider", provider=stub, llm=stub, rerank="off", seeds="bm25")
     assert [graph.tiers[key] for key in ("extraction", "seeds", "rerank")] == ["llm", "bm25", "off"]
+
+
+@pytest.mark.parametrize("options", [{}, {"level": "balanced"}, {"seeds": "embeddings"}])
+def test_provider_does_not_switch_on_reranking(options):
+    stub = StubProvider()
+    graph = fresh_graph("provider", provider=stub, **options)
+    run(graph.insert.text("A note about two items."))
+    found = run(graph.retrieve("Amber"))
+    assert (graph.tiers["rerank"], found.tiers["rerank"], getattr(stub, "reranks", 0)) == ("off", "off", 0)

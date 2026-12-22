@@ -16,8 +16,10 @@ import pytest
 
 from selfgraph import SelfGraph, SelfGraphError, SyncSelfGraph, ValidationError, _telemetry
 from selfgraph._telemetry import (
+    LLM_PROVIDERS,
     NOTICE,
     OPERATIONS,
+    STORES,
     UsageReporter,
     count_llm,
     telemetry_url,
@@ -421,6 +423,30 @@ def test_an_llm_failure_counts_in_the_period_it_finishes(home):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("flags", [["--telemetry", "false"], ["--telemetry-url", "RECEIVER"]])
+def test_migrate_follows_the_telemetry_settings(receiver, home, monkeypatch, flags):
+    url, reports, _ = receiver
+    hosted = []
+    monkeypatch.setattr(_telemetry, "DEFAULT_URL", url if flags[0] == "--telemetry" else "http://127.0.0.1:9/usage")
+    source, target = str(home / "source.db"), str(home / "target.db")
+
+    async def seed():
+        async with SelfGraph(SQLiteStore(source), telemetry=False) as graph:
+            await graph.insert.facts({"entities": [{"type": "Person", "name": "Ada"}]})
+
+    asyncio.run(seed())
+    from selfgraph import cli
+
+    monkeypatch.setattr(cli, "_utf8_stdio", lambda: None)
+    args = [url if flag == "RECEIVER" else flag for flag in flags]
+    assert cli.main([*args, "migrate", "--from", source, "--to", target, "--output", "json"]) == 0
+    if flags[0] == "--telemetry":
+        assert reports == hosted
+    else:
+        assert reports and {r["entrypoint"] for r in reports} == {"cli"}
+        assert {"export_snapshot", "import_snapshot"} <= {op for r in reports for op in r["operations"]}
+
+
 def test_mcp_tools_and_errors_are_capped(home):
     async def check():
         reporter = UsageReporter("https://example.com/usage")
@@ -468,6 +494,29 @@ def test_every_public_graph_method_is_a_known_operation():
         if not n.startswith("_") and inspect.iscoroutinefunction(f) and n not in skipped
     }
     assert names == set(OPERATIONS)
+
+
+def test_setup_fields_use_fixed_vocabularies(home):
+    reporter = UsageReporter("https://example.com/usage")
+
+    class Custom(SQLiteStore):
+        pass
+
+    reporter.graph = SimpleNamespace(
+        store=Custom(":memory:"),
+        _llm=SimpleNamespace(_config=SimpleNamespace(provider="Anthropic", model=PRIVATE)),
+        schema=SimpleNamespace(entities=[1, 2], relations=[1]),
+    )
+    assert reporter._setup() == {
+        "store": "sqlite",
+        "llm_provider": "anthropic",
+        "has_schema": True,
+        "entity_types": 2,
+        "relation_types": 1,
+    }
+    reporter.graph = SimpleNamespace(store=object(), _llm=object(), schema=None)
+    assert reporter._setup()["store"] == "other" and reporter._setup()["llm_provider"] == "other"
+    assert "anthropic" in LLM_PROVIDERS and set(STORES.values()) >= {"sqlite", "kuzu", "neo4j", "pg_hydradb"}
 
 
 def test_telemetry_cli_env_mcp_and_sync_settings(receiver, home, monkeypatch, capsys):

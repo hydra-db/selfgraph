@@ -242,6 +242,21 @@ def test_a_missing_local_node_starts_with_graph_node_from_path_only_when_asked(p
 
 
 @needs_openssl
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX file modes")
+def test_the_tls_key_is_private_even_when_openssl_writes_it_world_readable(tmp_path):
+    lenient = tmp_path / "openssl"
+    lenient.write_text(
+        f'#!/bin/sh\n"{OPENSSL}" "$@" || exit $?\n'
+        'while [ $# -gt 0 ]; do [ "$1" = -keyout ] && /bin/chmod 644 "$2"; shift; done\n'
+    )
+    lenient.chmod(0o755)
+    folder = str(tmp_path / "hydradb")
+    os.makedirs(folder)
+    _local._make_cert(folder, str(lenient))
+    assert stat.S_IMODE(os.stat(os.path.join(folder, "tls", "node.key")).st_mode) == 0o600
+
+
+@needs_openssl
 def test_a_node_that_rejects_the_projects_token_reports_store_not_started(project, monkeypatch):
     async def rejected(self):
         raise StoreError("authentication failed", code="store_auth_failed")

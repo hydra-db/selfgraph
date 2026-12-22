@@ -13,10 +13,12 @@ from helpers import mcp_session, run
 from selfgraph import _install
 from selfgraph.cli import check_server_store, main
 from selfgraph.errors import (
+    ExtractionError,
     StoreError,
     ValidationError,
     install_command,
     pip_command,
+    setting_hint,
 )
 from selfgraph.runtime import SETTING_KEYS
 from selfgraph.runtime import _default_store_path as default_store_path
@@ -279,6 +281,37 @@ def test_llm_key_reference_resolves_at_runtime(monkeypatch):
     assert config.api_key.get_secret_value() == "private-key"
     with pytest.raises(ValidationError, match="environment variable name"):
         _build_llm(GraphSettings(llm_api_key_env="bad name"))
+
+
+def test_an_unset_or_empty_key_reference_names_the_variable(capsys, monkeypatch, tmp_path):
+    from selfgraph.runtime import GraphSettings, build_graph
+
+    for var in ("OPENAI_API_KEY", "SELFGRAPH_LLM_API_KEY", "SELFGRAPH_URI", "SELFGRAPH_STORE"):
+        monkeypatch.delenv(var, raising=False)
+    message = "no API key for LLM provider openai: MY_KEY, named by {}, is unset, empty or blank; set MY_KEY to the key"
+    llm = ["--llm-provider", "openai", "--llm-model", "gpt-4o-mini", "--llm-api-key-env", "MY_KEY"]
+    for value in (None, "", "  "):
+        if value is None:
+            monkeypatch.delenv("MY_KEY", raising=False)
+        else:
+            monkeypatch.setenv("MY_KEY", value)
+        with pytest.raises(ExtractionError, match=re.escape(message.format(setting_hint("llm_api_key_env")))) as exc:
+            build_graph(
+                GraphSettings(
+                    store="sqlite",
+                    uri=str(tmp_path / "g.db"),
+                    llm_provider="openai",
+                    llm_model="gpt-4o-mini",
+                    llm_api_key_env="MY_KEY",
+                )
+            )
+        assert (exc.value.code, exc.value.field) == ("llm_auth_failed", "llm_api_key_env")
+        assert main(["--store", "sqlite", "--uri", str(tmp_path / "g.db"), *llm, "entity", "list"]) == 1
+        err = capsys.readouterr().err
+        assert err.startswith(
+            f"error[llm_auth_failed]: {message.format('--llm-api-key-env (or SELFGRAPH_LLM_API_KEY_ENV)')}\n"
+        )
+        assert "field: llm_api_key_env" in err
 
 
 def test_llm_extra_targets_the_running_interpreter(monkeypatch):

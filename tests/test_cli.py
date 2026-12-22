@@ -24,6 +24,7 @@ from helpers import (
 )
 
 import selfgraph
+import selfgraph.cli as cli_module
 from selfgraph.cli import _USAGE_CODES, _metadata, build_parser, main
 from selfgraph.errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command
 from selfgraph.runtime import read_json
@@ -132,6 +133,35 @@ def test_bad_settings_exit_2_before_any_command(capsys, monkeypatch, argv, env, 
     for command in ("version", "mcp"):
         assert main([*argv, command]) == 2
         assert message in capsys.readouterr().err
+
+
+def test_unexpected_cli_errors_are_coded_and_mask_credentials(capsys, monkeypatch):
+    uri = "bolt://user:store-secret@db.example:7687"
+    base_url = "https://proxy:llm-secret@llm.example/v1"
+    for var in ("SELFGRAPH_URI", "SELFGRAPH_STORE", "SELFGRAPH_LLM_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+    async def boom(args, settings):
+        raise RuntimeError(f"driver crashed talking to {uri} with {base_url}")
+
+    monkeypatch.setattr(cli_module, "_run_with_diagnostics", boom)
+    argv = [
+        "--store",
+        "neo4j",
+        "--uri",
+        uri,
+        "--llm-provider",
+        "openai",
+        "--llm-model",
+        "m",
+        "--llm-base-url",
+        base_url,
+    ]
+    assert main([*argv, "version"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error[internal_error]:")
+    assert "store-secret" not in err and "llm-secret" not in err
+    assert "bolt://***@db.example:7687" in err and "https://***@llm.example/v1" in err
 
 
 def test_init_without_a_local_node_names_the_command_that_starts_it(capsys, monkeypatch, tmp_path):
