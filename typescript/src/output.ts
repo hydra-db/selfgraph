@@ -35,7 +35,6 @@ export function dumps(obj: unknown): string {
 export const OUTPUTS = ["auto", "json", "text"] as const;
 export const COLORS = ["auto", "always", "never"] as const;
 const STYLES: Record<string, string> = {
-  bold: "1",
   dim: "2",
   red: "31",
   green: "32",
