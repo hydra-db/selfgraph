@@ -1088,7 +1088,7 @@ def _table_scores(
     An entry holding no query stem has a BM25 part of exactly 0.0, so only the posting lists need BM25; grep and
     exact-name hits come from their own lookups.
     """
-    flags, n, total = tab.kept(keep, entries)
+    flags, n, total = tab.kept(keep)
     df = dict.fromkeys(terms, 0)
     stem_docs: set[int] = set()
     for t in terms:
@@ -3002,7 +3002,7 @@ async def search(
         valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
         key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=graph.schema))
         wanted = None if types is None else {key(t) for t in types}
-        keep = None if wanted is None else _seedscan.TypeKeep(key, wanted)
+        keep = None if wanted is None else lambda e: key(e.type) in wanted
         scored, tier, tokens = await _seed(graph, ns, query, k, seeds, asked, valid, keep, code=True)
         for e, score in scored:
             folded, doc = _entity_doc(e)
