@@ -44,8 +44,7 @@ export function encodeEvidenceProps(args: { ns: string; id: string; target_id: s
 export function decodeEvidence(props: Props): Evidence {
   try {
     return EvidenceSchema.parse(evidenceOf(props as unknown as Evidence));
-  } catch (exc) {
-    if (exc instanceof StoreError) throw exc;
+  } catch {
     throw storedDataError(props);
   }
 }
@@ -400,8 +399,7 @@ export function decodeTombstone(props: Props): Tombstone {
       from_entity: optStr(props.from_entity),
       to_entity: optStr(props.to_entity),
     };
-  } catch (exc) {
-    if (exc instanceof StoreError) throw exc;
+  } catch {
     throw storedDataError(props);
   }
 }
