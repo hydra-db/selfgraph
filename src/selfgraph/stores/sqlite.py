@@ -596,7 +596,7 @@ class SQLiteStore(AutoCommitStore):
         @param ids (list[str]): candidate node ids.
         @return (set[str]): the ids that exist.
         """
-        return await self._off(self._existing_nodes, ns, label, ids)
+        return await self._off(self._existing_nodes, ns, label, ids) if ids else set()
 
     async def upsert_node(self, ns: str, label: str, id: str, props: dict, *, extra_label: str | None = None) -> None:
         await self.upsert_nodes(ns, label, [(id, props)], extra_label=extra_label)
