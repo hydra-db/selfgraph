@@ -4602,33 +4602,6 @@ function says(form: string, phrases: ReadonlyMap<string, string[]>, said: readon
 }
 
 /**
- * Collect the entities at most hops away from a set of entities.
- *
- * @param start (Set<string>): the entities to walk from.
- * @param adjacency (Map<string, Set<string>>): the undirected neighbours of each entity.
- * @param hops (number): the most hops.
- * @return (Set<string>): the start entities and every entity reached.
- */
-function near(start: Set<string>, adjacency: Map<string, Set<string>>, hops: number): Set<string> {
-  const seen = new Set(start);
-  let level = [...start];
-  for (let hop = 0; hop < hops; hop++) {
-    if (!level.length) break;
-    const following: string[] = [];
-    for (const node of level) {
-      for (const other of adjacency.get(node) ?? []) {
-        if (!seen.has(other)) {
-          seen.add(other);
-          following.push(other);
-        }
-      }
-    }
-    level = following;
-  }
-  return seen;
-}
-
-/**
  * Collect the entities at most depth hops from a set of entities, without passing through a hub.
  *
  * @param start (Set<string>): the entities to walk from.
@@ -4782,7 +4755,7 @@ export function answerability(
   const hubs = new Set([...degree].filter(([, n]) => n >= HUB_DEGREE).map(([eid]) => eid));
   const stored = held.relation;
   if (linked.size) {
-    const around = near(new Set([...linked.values()].flatMap((ids) => [...ids])), adjacency, depth - 1);
+    const around = reachSet(new Set([...linked.values()].flatMap((ids) => [...ids])), adjacency, depth - 1, new Set());
     const close = relations.filter((r) => around.has(r.from_entity) || around.has(r.to_entity)).map((r) => r.type);
     held.relation = groundedTerms(schema, [], close).relation;
   }

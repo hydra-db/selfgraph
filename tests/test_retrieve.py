@@ -7,7 +7,7 @@ from helpers import KUZU, create_entities, fresh_graph, instant, new_graph, run,
 
 from selfgraph import Entity, EntityInput, Extraction, Relation, ValidationError, _ops
 from selfgraph.extraction.chunking import count_tokens
-from selfgraph.retrieval import HUB_DEGREE, _assemble, _near
+from selfgraph.retrieval import HUB_DEGREE, _assemble, _reach_set
 
 
 def _graph():
@@ -825,11 +825,11 @@ def test_near_reaches_through_a_layered_graph_without_requeueing():
         level = following
         names += following
     started = time.perf_counter()
-    assert _near({"root"}, adjacency, 20) == set(names[:41])
+    assert _reach_set({"root"}, adjacency, 20, ()) == set(names[:41])
     assert time.perf_counter() - started < 0.05
-    assert _near({"root"}, adjacency, 25) == set(names)
-    assert _near({"root"}, adjacency, 3) == {"root", "n0_0", "n0_1", "n1_0", "n1_1", "n2_0", "n2_1"}
-    assert _near({"root"}, adjacency, 10**9) == set(names)
+    assert _reach_set({"root"}, adjacency, 25, ()) == set(names)
+    assert _reach_set({"root"}, adjacency, 3, ()) == {"root", "n0_0", "n0_1", "n1_0", "n1_1", "n2_0", "n2_1"}
+    assert _reach_set({"root"}, adjacency, 10**9, ()) == set(names)
 
 
 def test_check_answerable_many_terms_on_a_chain():

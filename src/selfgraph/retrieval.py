@@ -3847,29 +3847,6 @@ def _says(form: str, phrases: Mapping[str, list[str]], said: Iterable[list[str]]
     )
 
 
-def _near(start: set[str], adjacency: dict[str, set[str]], hops: int) -> set[str]:
-    """Collect the entities at most hops away from a set of entities.
-
-    @param start (set[str]): the entities to walk from.
-    @param adjacency (dict[str, set[str]]): the undirected neighbours of each entity.
-    @param hops (int): the most hops.
-    @return (set[str]): the start entities and every entity reached.
-    """
-    seen = set(start)
-    level = list(start)
-    for _ in range(hops):
-        if not level:
-            break
-        following = []
-        for node in level:
-            for other in adjacency.get(node, ()):
-                if other not in seen:
-                    seen.add(other)
-                    following.append(other)
-        level = following
-    return seen
-
-
 def _reach_set(start: set[str], adjacency: dict[str, set[str]], depth: int, hubs: Collection[str]) -> set[str]:
     """Collect the entities at most depth hops from a set of entities, without passing through a hub.
 
@@ -4008,7 +3985,7 @@ def answerability(
     hubs = {eid for eid, n in degree.items() if n >= HUB_DEGREE}
     stored = held["relation"]
     if linked:
-        around = _near(set().union(*linked.values()), adjacency, depth - 1)
+        around = _reach_set(set().union(*linked.values()), adjacency, depth - 1, ())
         near = (r.type for r in relations if r.from_entity in around or r.to_entity in around)
         held["relation"] = grounded_terms(schema, (), near)["relation"]
     coverage: list[TermCoverage] = []
