@@ -1026,7 +1026,7 @@ mark {
 .start {
   margin: 8px 0 28px;
 }
-.start .step {
+.start p {
   margin: 0 0 10px;
   color: var(--ink);
 }
@@ -1035,6 +1035,9 @@ mark {
   letter-spacing: -0.05px;
   color: var(--ink);
   white-space: pre-wrap;
+}
+.code.prompt pre code {
+  font: inherit;
 }
 .code:has(.copy) pre {
   padding-right: 52px;

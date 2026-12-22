@@ -4,6 +4,24 @@ SelfGraph builds a knowledge graph from text. You read it back through typed
 methods, graph traversal, or raw Cypher. It runs on any supported graph backend
 and needs no vector store. The Python and TypeScript SDKs share one graph format.
 
+Give your agent this prompt.
+
+```text
+Set up SelfGraph as your memory in this project.
+Read https://raw.githubusercontent.com/hydra-db/selfgraph/main/docs/agents.md and follow it.
+```
+
+Or set it up yourself, then restart the agent.
+
+```bash
+uv tool install "selfgraph[mcp]"
+selfgraph install claude
+selfgraph studio
+```
+
+For another agent, swap `claude` for `cursor`, `codex`, `vscode`, `gemini` or `windsurf`.
+[Studio](studio.md) shows what it saves.
+
 - Agents: start with the [agent guide](agents.md).
 - Python or TypeScript: start with the [quickstart](quickstart.md).
 - Looking something up: see the [reference](reference/index.md).

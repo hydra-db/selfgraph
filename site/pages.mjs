@@ -6,8 +6,6 @@ const BACK = "M20 12H4m6-6-6 6 6 6";
 const SEARCH = "M16 16l5 5 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0";
 const MENU = "M4 7h16M4 12h16M4 17h16";
 const CLOSE = "M6 6l12 12M6 18 18 6";
-const COPY_D = "M9 9h10v10H9z M5 15V5h10";
-const COPY = icon(COPY_D, 15);
 
 const shell = ({ title, description, root, body, kind, scripts, markdown = "llms.txt" }) => `<!doctype html>
 <html lang="en">
@@ -98,18 +96,15 @@ export function lostPage({ groups, escape }) {
   });
 }
 
-/** The first thing on the front page: the prompt that sets an agent up, then the same by hand. */
-export function startBlock({ code }) {
-  const prompt = `Set up SelfGraph as your memory in this project.
-Read <span data-url="agents.md">agents.md</span> and follow it.`;
-  const terminal = `uv tool install "selfgraph[mcp]"
-selfgraph install claude
-selfgraph studio`;
-  return `<div class="start">
-<p class="step">Give your agent this prompt.</p>
-<div class="code prompt"><pre>${prompt}</pre><button class="copy" type="button" aria-label="Copy" title="Copy">${COPY}</button></div>
-<p class="step">Or set it up yourself, then restart the agent.</p>
-${code(terminal, "bash")}
-<p class="swap">For another agent, swap <code>claude</code> for <code>cursor</code>, <code>codex</code>, <code>vscode</code>, <code>gemini</code> or <code>windsurf</code>. <a href="studio.html">Studio</a> shows what it saves.</p>
-</div>`;
+const AGENTS_URL = "https://raw.githubusercontent.com/hydra-db/selfgraph/main/docs/agents.md";
+
+/** Mark the Overview setup steps so the first block reads as plain prompt text. */
+export function startBlock(html) {
+  const end = html.indexOf("</div>") + 6;
+  const prompt = html
+    .slice(0, end)
+    .replace('<div class="code">', '<div class="code prompt">')
+    .replace(/ style="color:#[0-9A-F]+"/g, "")
+    .replace(AGENTS_URL, '<span data-url="agents.md">agents.md</span>');
+  return `<div class="start">${prompt}${html.slice(end)}</div>`;
 }

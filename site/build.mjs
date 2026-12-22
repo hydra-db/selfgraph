@@ -235,7 +235,8 @@ rmSync(OUT, { recursive: true, force: true });
 const version = readFileSync(join(REPO, "src/selfgraph/__init__.py"), "utf8").match(/__version__ = "(.+?)"/)[1];
 const groups = NAV.map((g) => ({ title: g.title, pages: g.pages.map((f) => pages.find((p) => p.file === f)) }));
 const front = pages.find((p) => p.file === "index.md");
-front.html = front.html.replace("</p>", `</p>${startBlock({ code: codeBlock })}`) + directory(groups, escape);
+const [intro, list] = [front.html.indexOf("</p>") + 4, front.html.indexOf("<ul>")];
+front.html = front.html.slice(0, intro) + startBlock(front.html.slice(intro, list)) + front.html.slice(list) + directory(groups, escape);
 pages.forEach((page, i) => {
   const listed = !UNLISTED.includes(page.file);
   const beside = (p) => (listed && p && !UNLISTED.includes(p.file) ? p : undefined);
