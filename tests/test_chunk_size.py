@@ -4,7 +4,6 @@ import pytest
 from helpers import extracting_llm, fresh_graph, run
 
 from selfgraph import ValidationError
-from selfgraph._ops import current_versions
 from selfgraph.extraction.chunking import chunk_sizes
 from selfgraph.ids import content_hash, source_version_id, text_version_id
 from selfgraph.insert import _fingerprint
@@ -20,16 +19,6 @@ def stored_chunks(g, sv):
     @return (list[dict]): the chunk nodes.
     """
     return run(g.store.child_nodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"))
-
-
-def current(g, source_id):
-    """Read a source's current version ids.
-
-    @param g (SelfGraph): the graph.
-    @param source_id (str): the source id.
-    @return (list[str]): the current version ids.
-    """
-    return run(current_versions(g.store, g.namespace, source_id))
 
 
 def test_default_sizes_keep_the_version_id_and_fingerprint_of_before():
