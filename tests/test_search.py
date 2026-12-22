@@ -29,10 +29,6 @@ def code_graph(**kwargs):
     return g
 
 
-def hits(result):
-    return [(h.kind, h.id, h.matched) for h in result.hits]
-
-
 def test_search_folds_accents_and_finds_cjk_words():
     g = fresh_graph("search")
     none = {"entities": [], "relations": []}
