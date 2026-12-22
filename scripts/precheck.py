@@ -265,8 +265,7 @@ def _ts_comments(path, adds):
         rest = text[col:]
         if rest.startswith("/**"):
             continue
-        marker = rest.lstrip("/*").strip()
-        if any(marker.startswith(d) or d in rest for d in TS_DIRECTIVES):
+        if any(d in rest for d in TS_DIRECTIVES):
             continue
         out.append(f"{path}:{lineno}: comment not allowed; delete it, only doxygen /** */ and tool directives stay")
     return out
