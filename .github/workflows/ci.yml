@@ -295,10 +295,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        store: [neo4j, memgraph, falkordb, hydradb]
-        shard: [1, 2, 3, 4, 5]
-        shards: [5]
         include:
+          - { store: neo4j, shard: 1, shards: 4 }
+          - { store: neo4j, shard: 2, shards: 4 }
+          - { store: neo4j, shard: 3, shards: 4 }
+          - { store: neo4j, shard: 4, shards: 4 }
+          - { store: memgraph, shard: 1, shards: 2 }
+          - { store: memgraph, shard: 2, shards: 2 }
+          - { store: falkordb, shard: 1, shards: 3 }
+          - { store: falkordb, shard: 2, shards: 3 }
+          - { store: falkordb, shard: 3, shards: 3 }
+          - { store: hydradb, shard: 1, shards: 8 }
+          - { store: hydradb, shard: 2, shards: 8 }
+          - { store: hydradb, shard: 3, shards: 8 }
+          - { store: hydradb, shard: 4, shards: 8 }
+          - { store: hydradb, shard: 5, shards: 8 }
+          - { store: hydradb, shard: 6, shards: 8 }
+          - { store: hydradb, shard: 7, shards: 8 }
+          - { store: hydradb, shard: 8, shards: 8 }
           - { store: sqlite, shard: 1, shards: 2, workers: "-n auto --dist worksteal" }
           - { store: sqlite, shard: 2, shards: 2, workers: "-n auto --dist worksteal" }
           - { store: ladybug, shard: 1, shards: 2, workers: "-n auto --dist worksteal" }
@@ -350,8 +364,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        store: [neo4j, memgraph, falkordb, sqlite, ladybug, hydradb]
+        store: [neo4j, memgraph, falkordb, sqlite, ladybug]
         shard: [1, 2]
+        shards: [2]
+        include:
+          - { store: hydradb, shard: 1, shards: 6 }
+          - { store: hydradb, shard: 2, shards: 6 }
+          - { store: hydradb, shard: 3, shards: 6 }
+          - { store: hydradb, shard: 4, shards: 6 }
+          - { store: hydradb, shard: 5, shards: 6 }
+          - { store: hydradb, shard: 6, shards: 6 }
     env:
       SELFGRAPH_TEST_STORES: ${{ matrix.store }}
       SG_NEO4J_PASSWORD: testpassword123
@@ -388,12 +410,13 @@ jobs:
         uses: ./.github/actions/hydradb
         with:
           port: "17688"
-      - run: npm test -- $(node scripts/testShard.mjs --store-only --shard "$SHARD/2")
+      - run: npm test -- $(node scripts/testShard.mjs --store-only --shard "$SHARD/$SHARDS")
         working-directory: typescript
         env:
           SELFGRAPH_TEST_PREBUILT: "1"
           SELFGRAPH_PY: python
           SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
       - if: failure() && matrix.store == 'hydradb'
         run: |
           docker inspect --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' hydradb-17688

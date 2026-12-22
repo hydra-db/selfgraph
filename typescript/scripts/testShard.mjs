@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -21,14 +21,16 @@ function testFiles(dir = "test") {
 }
 
 /**
- * Spread files over shards by recorded duration, longest first, onto the lightest shard.
+ * Spread files over shards by recorded duration on the store under test, longest first, onto the lightest shard.
  *
  * @param files (string[]): the files to spread.
  * @param total (number): the number of shards.
  * @return (string[][]): the files of each shard.
  */
 function shards(files, total) {
-  const durations = JSON.parse(readFileSync(join(ROOT, "test/durations.json"), "utf8"));
+  const read = (name) => JSON.parse(readFileSync(join(ROOT, `test/${name}`), "utf8"));
+  const own = `durations.${process.env.SELFGRAPH_TEST_STORES}.json`;
+  const durations = { ...read("durations.json"), ...(existsSync(join(ROOT, `test/${own}`)) ? read(own) : {}) };
   const seconds = (file) => durations[file] ?? UNTIMED;
   const loads = Array(total).fill(0);
   const out = Array.from({ length: total }, () => []);
