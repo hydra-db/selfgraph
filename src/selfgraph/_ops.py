@@ -141,6 +141,7 @@ _TYPE_PREFIXES = 64
 _RELATION_ID_BATCH = 256
 _EXISTS_BATCH = 256
 _WRITE_GENERATION_SLOTS = 16
+_MAX_RIVALS = 20
 
 SchemaCheck = Callable[..., Awaitable[None]]
 
@@ -3999,11 +4000,7 @@ async def _contradiction_check(
 
 
 async def rival_relations(
-    runner: Any,
-    ns: str,
-    written: Iterable[Relation],
-    caps: Mapping[str, RelationCap] | None,
-    limit: int,
+    runner: Any, ns: str, written: Iterable[Relation], caps: Mapping[str, RelationCap] | None
 ) -> dict[str, list[dict]]:
     """Find the older current relations each written relation may make untrue, for a judge to rule on.
 
@@ -4016,8 +4013,8 @@ async def rival_relations(
     @param ns (str): namespace.
     @param written (Iterable[Relation]): the relations a write just stored.
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits by relation type.
-    @param limit (int): the most rivals to list per relation, lowest id first.
-    @return (dict[str, list[dict]]): each written relation id with a rival, mapped to the rivals' edge rows.
+    @return (dict[str, list[dict]]): each written relation id with a rival, mapped to its first _MAX_RIVALS rivals'
+        edge rows, lowest id first.
     """
     fresh = [r for r in written if r.is_current and r.type not in (caps or {})]
     batch = {r.id for r in written}
@@ -4038,7 +4035,7 @@ async def rival_relations(
             and effective_time(_relation_of(e)) <= effective_time(rel)
         ]
         if rivals:
-            out[rel.id] = rivals[:limit]
+            out[rel.id] = rivals[:_MAX_RIVALS]
     return out
 
 

@@ -537,6 +537,7 @@ const LIVE_PAGE = 256;
 const RELATION_ID_BATCH = 256;
 const EXISTS_BATCH = 256;
 const WRITE_GENERATION_SLOTS = 16;
+const MAX_RIVALS = 20;
 
 /**
  * Call a skip/limit list function page by page until it runs dry.
@@ -4200,15 +4201,13 @@ async function contradictionCheck(
  * @param ns (string): the namespace.
  * @param written (readonly Relation[]): the relations a write just stored.
  * @param caps (ReadonlyMap<string, RelationCap> | null): the schema's max_count limits by relation type.
- * @param limit (number): the most rivals to list per relation, lowest id first.
- * @return (Map<string, EdgeRow[]>): each written relation id with a rival, mapped to the rivals' edge rows.
+ * @return (Map<string, EdgeRow[]>): each written relation id with a rival, mapped to its first MAX_RIVALS rivals' edge rows, lowest id first.
  */
 export async function rivalRelations(
   runner: Runner,
   ns: string,
   written: readonly Relation[],
   caps: ReadonlyMap<string, RelationCap> | null,
-  limit: number,
 ): Promise<Map<string, EdgeRow[]>> {
   const fresh = written.filter((r) => r.is_current && !caps?.has(r.type));
   const batch = new Set(written.map((r) => r.id));
@@ -4233,7 +4232,7 @@ export async function rivalRelations(
           (e.type === rel.type) !== (e.to_id === rel.to_entity) &&
           epochMicros(effectiveTime(relationOf(e))) <= epochMicros(effectiveTime(rel)),
       );
-    if (rivals.length) out.set(rel.id, rivals.slice(0, limit));
+    if (rivals.length) out.set(rel.id, rivals.slice(0, MAX_RIVALS));
   }
   return out;
 }

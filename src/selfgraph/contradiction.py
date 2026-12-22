@@ -18,7 +18,6 @@ from .protocols import LLMClient
 
 __all__ = ["Verdict", "judge_contradictions"]
 
-_MAX_RIVALS = 20
 _SYSTEM = (
     "You decide whether a new fact makes older facts about the same subject no longer true. List an older fact "
     "only when it and the new fact cannot both hold at once, such as a previous employer after a job change or "
@@ -72,7 +71,7 @@ async def judge_contradictions(
     @return (Callable): apply the validated retirements at the write timestamp and return their warnings.
     """
     by_id = {r.id: r for r in written if r.created_at == known}
-    rivals = await _ops.rival_relations(runner, ns, written, caps, _MAX_RIVALS)
+    rivals = await _ops.rival_relations(runner, ns, written, caps)
     rivals = {rid: edges for rid, edges in rivals.items() if rid in by_id}
     refs = {x for rid in rivals for x in (by_id[rid].from_entity, by_id[rid].to_entity)}
     refs |= {e["to_id"] for edges in rivals.values() for e in edges}
