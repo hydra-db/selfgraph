@@ -242,6 +242,30 @@ def test_known_at_leaves_out_what_was_written_later():
     assert run(g.check_answerable("Zed", known_at=instant())).verdict == "answerable"
 
 
+def test_known_at_on_every_surface(capsys):
+    g = employment_graph("asof", contradiction="supersede")
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2024)))
+    learned = instant()
+    run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2025)))
+    with pytest.raises(ValidationError, match="invalid known_at: 'soon' is not an ISO 8601"):
+        run(g.retrieve("Ann", known_at="soon"))
+    stamp = learned.isoformat()
+    out = cli(g, ["retrieve", "Ann", "--known-at", stamp], capsys)
+    assert [r["to_entity"] for r in out["subgraph"]["relations"]] == ["company:acme"]
+    out = cli(g, ["check-answerable", "Ann", "Globex", "--known-at", stamp, "--as-of", "2025-06-01"], capsys)
+    assert (out["verdict"], out["missing"]) == ("partial", ["globex"])
+
+    with mcp_session("asof-mcp") as srv:
+        run(srv.insert_facts({"entities": [{"type": "Person", "name": "Ann"}]}))
+        learned = instant().isoformat()
+        run(srv.insert_facts({"entities": [{"type": "Person", "name": "Zed"}]}))
+        assert run(srv.retrieve("Zed", known_at=learned, include_subgraph=True))["subgraph"]["entities"] == []
+        assert run(srv.retrieve("Zed", include_subgraph=True))["subgraph"]["entities"] != []
+        assert run(srv.check_answerable("Zed", known_at=learned))["verdict"] == "not_answerable"
+        with pytest.raises(ValidationError, match="invalid known_at"):
+            run(srv.retrieve("Ann", known_at="yesterday"))
+
+
 def test_known_at_keeps_passages_through_reinserts_and_replacement_history():
     g = graph()
     run(g.insert.text("Ann works at Acme in Berlin.", source_id="note"))

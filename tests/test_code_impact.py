@@ -1,7 +1,7 @@
 import pytest
-from helpers import fresh_graph, run
+from helpers import cli, fresh_graph, kuzu_main, make_store, mcp_session, run, unique_ns
 
-from selfgraph import NotFoundError, ValidationError
+from selfgraph import NotFoundError, SyncSelfGraph, ValidationError
 from selfgraph.code._languages import LANGUAGES
 
 CALLS = [
@@ -93,6 +93,25 @@ def test_impact_rejects_bad_arguments():
     ):
         with pytest.raises(ValidationError, match=message):
             run(call)
+
+
+def test_impact_from_the_sync_client_cli_and_mcp(capsys, tmp_path):
+    with SyncSelfGraph(make_store(), namespace=unique_ns("impact-sync")) as s:
+        s.insert.facts(facts())
+        assert [r.entity.id for r in s.code.impact("function:b", direction="out").reached][:1] == ["function:c"]
+    g = graph()
+    out = cli(g, ["code", "impact", "function:a", "--out", "--depth", "1"], capsys)
+    assert [(r["entity"]["id"], r["via"]["id"]) for r in out["reached"]] == [
+        ("function:b", "relation:ab"),
+        ("function:c", "relation:ac"),
+    ]
+    assert kuzu_main(tmp_path, "code", "impact", "function:a", "--depth", "0") == 2
+    assert "max_depth must be >= 1, got 0" in capsys.readouterr().err
+    with mcp_session("impact-mcp") as srv:
+        run(srv.insert_facts(facts()))
+        result = run(srv.code_impact("function:c", max_depth=1))
+        assert [r["entity"]["id"] for r in result["reached"]] == ["function:a", "function:b"]
+        assert srv._annotations("code_impact") == {"readOnlyHint": True, "openWorldHint": False}
 
 
 CONSTRUCTED = {

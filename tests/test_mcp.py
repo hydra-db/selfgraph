@@ -1,6 +1,7 @@
 import asyncio
 import importlib.util
 import json
+import logging
 import os
 import re
 import select
@@ -317,6 +318,51 @@ def test_source_tools_list_get_retire_and_erase():
 
 
 @needs_mcp
+def test_server_metadata_tools_and_annotations(server):
+    version = getattr(server, "version", None) or server._mcp_server.version
+    assert version == selfgraph.__version__
+    assert logging.getLogger("mcp").getEffectiveLevel() == logging.WARNING
+    listed = run(server.list_tools())
+    names = [t.name for t in listed]
+    assert len(names) == len(TOOL_NAMES) == 63
+    assert sorted(names) == sorted(TOOL_NAMES)
+    tools = {t.name: t.annotations.model_dump(by_alias=True) for t in listed}
+    for name in (
+        "graph_diff",
+        "get_entity",
+        "list_relations",
+        "relation_versions",
+        "entity_evidence",
+        "run_cypher",
+        "retrieve",
+        "check_citations",
+        "find_entities",
+        "neighbors",
+        "search",
+        "find_path",
+    ):
+        assert tools[name]["readOnlyHint"] is True
+    for name in (
+        "delete_entity",
+        "maintenance_prune",
+        "maintenance_dedupe_relations",
+        "maintenance_rename_type",
+        "maintenance_migrate_attributes",
+    ):
+        assert tools[name]["destructiveHint"] is True and tools[name]["idempotentHint"] is True
+    assert tools["forget_source"]["destructiveHint"] is True and tools["forget_source"]["idempotentHint"] is False
+    assert tools["get_source"]["readOnlyHint"] is True and tools["list_sources"]["readOnlyHint"] is True
+    assert tools["create_entity"]["destructiveHint"] is False and tools["create_entity"]["idempotentHint"] is False
+    assert tools["insert_facts"]["idempotentHint"] is True
+    assert tools["sync_folder"]["destructiveHint"] is False and tools["sync_folder"]["idempotentHint"] is True
+    assert tools["list_namespaces"]["readOnlyHint"] is True
+    assert tools["use_namespace"]["destructiveHint"] is False and tools["use_namespace"]["idempotentHint"] is True
+    assert tools["insert_text"]["openWorldHint"] is False
+    assert all(hints["openWorldHint"] is False for hints in tools.values())
+    assert "case or spacing" in srv.update_entity.__doc__
+
+
+@needs_mcp
 def test_search_skips_a_decision_and_its_description_points_to_retrieve(server):
     run(srv.insert_facts({"decisions": [{"title": "Use Postgres for billing"}]}))
     assert run(srv.search("billing"))["hits"] == []
@@ -563,6 +609,17 @@ SCHEMA_BOUND_CASES = [
 def test_937_arguments_outside_the_schema_fail_with_the_typescript_text(server, tool, args, message):
     failure = tool_failure(server, tool, args)
     assert (failure["error"], failure["field"]) == (f"invalid arguments: {message}", message.split(":")[0])
+
+
+@needs_mcp
+def test_937_tool_schemas_carry_the_runtime_bounds_and_enums(server):
+    tools = {t.name: t.input_schema["properties"] for t in run(server.list_tools())}
+    assert (tools["list_entities"]["limit"]["minimum"], tools["list_entities"]["limit"]["maximum"]) == (1, 1000)
+    assert (tools["neighbors"]["depth"]["minimum"], tools["neighbors"]["depth"]["maximum"]) == (1, 4)
+    assert tools["find_path"]["max_depth"]["maximum"] == 4
+    assert tools["neighbors"]["direction"]["enum"] == ["out", "in", "both"]
+    assert tools["retrieve"]["strategy"]["anyOf"][0]["enum"] == ["bfs", "dfs", "ppr"]
+    assert tools["retrieve"]["context_format"]["enum"] == ["prompt", "compact", "markdown", "json"]
 
 
 @needs_mcp

@@ -99,6 +99,23 @@ def test_parse_auth():
             HydraDBStore("bolt://127.0.0.1:1", auth=bad)
 
 
+def test_unknown_llm_provider_fails_every_command_and_mcp_startup(monkeypatch, capsys):
+    import selfgraph.mcp.server as srv
+    from selfgraph.cli import main
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(provider_list=["anthropic", "openai"]))
+    check_settings(GraphSettings(llm_model="openai/m"))
+    bad = GraphSettings(store="kuzu", llm_provider="nonesuch", llm_model="m")
+    with pytest.raises(ValidationError, match="^unknown LLM provider 'nonesuch'"):
+        check_settings(bad)
+    with pytest.raises(ValidationError, match="^unknown LLM provider 'nonesuch'"):
+        srv.run_stdio(bad)
+    assert main(["--llm-provider", "nonesuch", "--llm-model", "m", "version"]) == 2
+    assert "unknown LLM provider 'nonesuch'" in capsys.readouterr().err
+    assert main(["--llm-provider", "nonesuch", "version"]) == 2
+    assert "an LLM needs a model" in capsys.readouterr().err
+
+
 def test_llm_tiers_fail_before_version_and_mcp(monkeypatch, capsys):
     from selfgraph.cli import main
 

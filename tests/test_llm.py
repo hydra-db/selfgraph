@@ -5,12 +5,13 @@ import logging
 import re
 import threading
 import time
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from helpers import empty_reply, fresh_graph, run
 
-from selfgraph import ExtractionError, LLMConfig, ValidationError
+from selfgraph import ExtractionError, LLMConfig, SelfGraph, ValidationError
 from selfgraph._ops import _require_text
 from selfgraph.errors import error_reason, mask_uri, redact_urls, surface_hint
 from selfgraph.extraction import chunking
@@ -26,7 +27,7 @@ from selfgraph.llm.base import (
     summarize_error,
 )
 from selfgraph.models import ParsedDocument
-from selfgraph.runtime import GraphSettings, _build_llm, check_settings
+from selfgraph.runtime import GraphSettings, _build_llm, check_settings, settings_from_env
 from selfgraph.stores.falkordb import FalkorDBStore
 
 
@@ -435,6 +436,59 @@ def test_every_llm_call_sends_max_tokens_and_a_cut_off_reply_names_it(monkeypatc
             "in the LLM config or llm_tasks, or pass the llm_max_tokens option (or SELFGRAPH_LLM_MAX_TOKENS)"
         )
     assert sent == [8192, 50]
+
+
+BAD_LLM_TIMEOUTS = [
+    "1_0",
+    "\u0665",
+    "\uff15",
+    "0x10",
+    "0b1",
+    "0o7",
+    "inf",
+    "nan",
+    "-5",
+    "--5",
+    "0",
+    "1 0",
+    "soon",
+    "1e400",
+    "1e-400",
+]
+
+
+BAD_LLM_CONCURRENCIES = [
+    "++5",
+    "+",
+    "-1",
+    "0",
+    "\u0665",
+    "\uff15",
+    "99999999999999999999",
+    "9007199254740992",
+    "1_0",
+    "5.0",
+    "1e3",
+    "0x10",
+    "x",
+]
+
+
+def test_bad_llm_settings_raise_invalid_setting_from_every_entry_point(monkeypatch):
+    cases = [("llm_timeout", v) for v in BAD_LLM_TIMEOUTS] + [("llm_concurrency", v) for v in BAD_LLM_CONCURRENCIES]
+    for setting, value in cases:
+        kind = "a positive number of seconds" if setting == "llm_timeout" else "a positive integer"
+        message = f"{setting} must be {kind}, got {value!r}"
+        monkeypatch.setenv(f"SELFGRAPH_{setting.upper()}", value)
+        for call in (
+            partial(check_settings, GraphSettings(**{setting: value})),
+            partial(check_settings, settings_from_env()),
+            partial(SelfGraph.connect, store="kuzu", **{setting: value}),
+        ):
+            with pytest.raises(ValidationError) as caught:
+                call()
+            assert (caught.value.code, caught.value.field, str(caught.value)) == ("invalid_setting", setting, message)
+        monkeypatch.delenv(f"SELFGRAPH_{setting.upper()}")
 
 
 def test_non_text_llm_timeouts_that_are_not_finite_positive_numbers_raise_invalid_setting():

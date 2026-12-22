@@ -207,6 +207,20 @@ def test_get_of_a_missing_id_fails_like_delete(capsys, tmp_path):
             assert f"{resource} id must start with '{resource}:', got 'my-id'" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("code", sorted(_USAGE_CODES))
+def test_every_input_code_exits_two_whatever_class_raised_it(capsys, monkeypatch, code):
+    from selfgraph import StoreError
+
+    def fail(*_args, **_kwargs):
+        raise StoreError("a setting is wrong", code=code, field="uri")
+
+    monkeypatch.setattr(cli_module, "check_settings", fail)
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "entity", "list"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(f"error[{code}]: a setting is wrong")
+    assert "field: uri" in err
+
+
 def test_a_cypher_query_limit_exits_two(capsys, tmp_path):
     assert kuzu_main(tmp_path, "query", "RETURN 1 // " + " " * 65_536) == 2
     err = capsys.readouterr().err
