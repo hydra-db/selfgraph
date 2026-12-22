@@ -39,6 +39,7 @@ export const WRITE_COUNTER_NAMES: ReadonlyArray<readonly [CounterName, string]> 
 
 export const CONNECT_TIMEOUT = 10;
 export const READ_TIMEOUT = 30;
+const NO_REPLY = "sent no reply within";
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
@@ -60,6 +61,7 @@ export function checkReadTimeout(value: unknown): number | null {
  * @param seconds (number | null): how long to wait, or null to wait for ever, as a wait past the longest timer does.
  * @param server (string): the server for the message, with any credentials masked.
  * @param onStall (() => void): called when the wait runs out, before the error is thrown.
+ * @param where (string): text for the message on where to look, such as the server's log, or "".
  * @return (Promise<T>): the exchange's result.
  */
 export async function within<T>(
@@ -67,6 +69,7 @@ export async function within<T>(
   seconds: number | null,
   server: string,
   onStall: () => void = () => undefined,
+  where = "",
 ): Promise<T> {
   if (seconds === null || seconds * 1000 > MAX_TIMER_MS) return work;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -75,7 +78,7 @@ export async function within<T>(
       onStall();
       reject(
         new StoreError(
-          `the server at ${server} sent no reply within ${pyFloatRepr(seconds)} seconds; check that it is running and not stalled, or raise read_timeout for slow queries`,
+          `the server at ${server} ${NO_REPLY} ${pyFloatRepr(seconds)} seconds; check that it is running and not stalled${where}, or raise read_timeout for slow queries`,
           { code: "store_unreachable" },
         ),
       );
@@ -88,6 +91,17 @@ export async function within<T>(
     clearTimeout(timer);
   }
 }
+
+/**
+ * Whether an error is the one within throws when the wait for a server runs out.
+ *
+ * @param exc (unknown): the thrown value.
+ * @return (boolean): true for a read timeout.
+ */
+export function noReply(exc: unknown): boolean {
+  return exc instanceof StoreError && exc.message.includes(NO_REPLY);
+}
+
 const WRITE_BATCH = 500;
 const INTERNAL_PROPERTIES: ReadonlySet<string> = new Set(["_lock", "_keys"]);
 export const LOOKUP_INDEXES: ReadonlyArray<readonly [string, string]> = [

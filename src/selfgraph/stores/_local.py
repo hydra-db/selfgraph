@@ -20,6 +20,7 @@ from collections.abc import Callable
 from functools import partial
 
 from ..errors import STORE_SQLITE_HINT, StoreError, TransientError, ValidationError, on_path, setting_hint
+from ._cypher import NO_REPLY, READ_TIMEOUT
 from .hydradb import HydraDBStore
 
 __all__ = ["LocalHydraDBStore", "node_cert", "node_port", "node_token", "node_volume", "on_path"]
@@ -821,6 +822,7 @@ class LocalHydraDBStore(HydraDBStore):
         tenant: str | None = None,
         sub_tenant: str | None = None,
         start: bool | str = False,
+        read_timeout: float | None = READ_TIMEOUT,
     ) -> None:
         """A HydraDB store on this project's local node, which initialize finds, or starts when allowed.
 
@@ -830,9 +832,15 @@ class LocalHydraDBStore(HydraDBStore):
         @param sub_tenant (str | None): the sub-tenant within the tenant, or None for none.
         @param start (bool | str): start a missing node with graph-node or Docker, or "volume" to start it with
             Docker and keep a new store in a Docker volume.
+        @param read_timeout (float | None): seconds a call waits for a reply, as HydraDBStore takes it.
         """
         self.folder, self.start = folder, bool(start)
-        self._scope = {"database": database, "tenant": tenant, "sub_tenant": sub_tenant}
+        self._options = {
+            "database": database,
+            "tenant": tenant,
+            "sub_tenant": sub_tenant,
+            "read_timeout": read_timeout,
+        }
         node_token(folder)
         if start == "volume":
             _choose_volume(folder)
@@ -850,9 +858,19 @@ class LocalHydraDBStore(HydraDBStore):
         super().__init__(
             f"bolt://127.0.0.1:{port}",
             auth=node_token(self.folder),
-            **self._scope,
+            **self._options,
             encrypted=True,
             trusted_certificates=TrustCustomCAs(node_cert(self.folder)),
+        )
+
+    def _log_help(self) -> str:
+        """Name the node's log and the docker command that shows a container's log, for the read timeout message.
+
+        @return (str): the text.
+        """
+        return (
+            f" (this project's node logs to {os.path.join(self.folder, 'node.log')!r}, and a node SelfGraph started "
+            f"with docker shows its log with: docker logs {_container_name(self.port)})"
         )
 
     def _rejected(self, exc: BaseException) -> StoreError:
@@ -914,6 +932,8 @@ class LocalHydraDBStore(HydraDBStore):
                 if not wait_for_writes or not _starting_up(exc):
                     raise
                 if time.monotonic() >= deadline:
+                    if NO_REPLY in str(exc):
+                        raise
                     raise StoreError(
                         f"the HydraDB node for this project at {uri} did not accept writes within "
                         f"{_START_SECONDS} seconds; see {log!r}",
@@ -927,10 +947,10 @@ class LocalHydraDBStore(HydraDBStore):
 
         @param exc (StoreError): the lease failure.
         @param since (float): the event loop time of this write's first lease failure.
-        @return (None): nothing; raises exc when the node is not starting, or a retryable TransientError once the
-            node has not taken the lease for _START_SECONDS.
+        @return (None): nothing; raises exc when the node is not starting or sent no reply, or a retryable
+            TransientError once the node has not taken the lease for _START_SECONDS.
         """
-        if not _starting_up(exc):
+        if NO_REPLY in str(exc) or not _starting_up(exc):
             raise exc
         if asyncio.get_running_loop().time() - since >= _START_SECONDS:
             raise TransientError(

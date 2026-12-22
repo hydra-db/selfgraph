@@ -6,32 +6,45 @@ import hashlib
 import json
 import re
 import secrets
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Iterable, Mapping
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, TypeVar
 
 from .._ops import _batches
 from .._serde import L_ENTITY, L_EVIDENCE, L_MERGE, LABELS, decode_entity
-from ..errors import OTHER_ENGINE_HINT, TOKEN_HINT, SelfGraphError, StoreError, TransientError, ValidationError
+from ..errors import (
+    OTHER_ENGINE_HINT,
+    TOKEN_HINT,
+    SelfGraphError,
+    StoreError,
+    TransientError,
+    ValidationError,
+    mask_uri,
+)
 from ..ids import quote_label, require_identifier
-from ..models import CypherResult
+from ..models import CypherResult, JsonValue
 from ..resolution import lookup_keys
 from ._cypher import (
+    NO_REPLY,
+    READ_TIMEOUT,
     AutoCommitStore,
     bolt_auth,
     bolt_driver,
     bolt_failure,
+    check_read_timeout,
     count_of,
     query_error,
     records_to_result,
     require_keys,
     where_after,
+    within,
 )
 from ._docrows import docs, edge_row, first_doc, merged_current_edge, parse_doc
 
 __all__ = ["HydraDBStore"]
 
+_T = TypeVar("_T")
 _EDGE = "RELATES"
 _KEY = "_SgEntityKey"
 _SEEK_BATCH = 256
@@ -516,8 +529,21 @@ class HydraDBStore(AutoCommitStore):
         database: str | None = None,
         tenant: str | None = None,
         sub_tenant: str | None = None,
+        read_timeout: float | None = READ_TIMEOUT,
         **driver_kwargs: Any,
     ) -> None:
+        """Open a Bolt driver for a HydraDB server.
+
+        @param uri (str): the Bolt URI.
+        @param auth (str | tuple[str, str] | None): the token, as bolt_auth takes it.
+        @param database (str | None): the database name, or None for "default".
+        @param tenant (str | None): the tenant that scopes the database, or None for none.
+        @param sub_tenant (str | None): the sub-tenant within the tenant, or None for none.
+        @param read_timeout (float | None): seconds a call waits for a reply past its own query timeout, 30 by
+            default; None waits for ever.
+        @param driver_kwargs (Any): extra keyword arguments for the neo4j driver.
+        """
+        self._read_timeout = check_read_timeout(read_timeout)
         database = tenant_database(database, tenant, sub_tenant)
         auth = bolt_auth(auth)
         self._driver = bolt_driver(uri, auth, store=type(self).__name__, **driver_kwargs)
@@ -540,6 +566,27 @@ class HydraDBStore(AutoCommitStore):
         self._require_open()
         return self._driver.session(database=self._database)
 
+    def _log_help(self) -> str:
+        """Where to find the server's log, for the read timeout message.
+
+        @return (str): text that follows "not stalled", or "" when this store does not know.
+        """
+        return ""
+
+    async def _answer(self, work: Awaitable[_T], timeout: float | None = None) -> _T:
+        """Await one exchange with the server within the read timeout, mapping a driver error to a library error.
+
+        @param work (Awaitable[_T]): the exchange.
+        @param timeout (float | None): the query's own timeout in seconds, which adds to the read timeout, or None.
+        @return (_T): the exchange's result.
+        """
+        try:
+            return await within(work, self._deadline(timeout), mask_uri(self._uri), self._log_help())
+        except SelfGraphError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise self._error(exc) from exc
+
     async def _run(
         self, query: str, params: Mapping[str, Any] | None = None, *, reads: Iterable[int] | None = None
     ) -> CypherResult:
@@ -553,17 +600,49 @@ class HydraDBStore(AutoCommitStore):
             to them, or None to wait for every queued write.
         @return (CypherResult): the rows.
         """
+        await self._drain_for(reads)
+        return await self._exec(query, params)
+
+    async def _drain_for(self, reads: Iterable[int] | None) -> None:
+        """Run the queued writes a statement can see, when this task's write transaction queued them.
+
+        @param reads (Iterable[int] | None): the only ids the statement reads, or None for every id.
+        @return (None): nothing.
+        """
         if _QUEUING.get() is self and (
             self._draining.locked() or (self._queued and (reads is None or not self._dirty.isdisjoint(reads)))
         ):
             await self._drain()
-        return await self._exec(query, params)
 
-    async def _exec(self, query: str, params: Mapping[str, Any] | None = None) -> CypherResult:
+    async def run_cypher(
+        self,
+        query: str,
+        params: Mapping[str, JsonValue] | None = None,
+        *,
+        timeout: float | None = None,
+        max_rows: int | None = None,
+    ) -> CypherResult:
+        """Run one raw statement; HydraDB is sent no timeout, so timeout only extends the wait for its reply.
+
+        @param query (str): the statement.
+        @param params (Mapping[str, JsonValue] | None): its parameters.
+        @param timeout (float | None): seconds to wait past the read timeout, or None for the read timeout alone.
+        @param max_rows (int | None): most rows it may return, which the graph checks on the result.
+        @return (CypherResult): the rows.
+        """
+        if timeout is None:
+            return await self._run(query, params)
+        await self._drain_for(None)
+        return await self._exec(query, params, timeout)
+
+    async def _exec(
+        self, query: str, params: Mapping[str, Any] | None = None, timeout: float | None = None
+    ) -> CypherResult:
         """Run one statement now, bypassing the write queue.
 
         @param query (str): the Cypher statement.
         @param params (Mapping[str, Any] | None): its parameters.
+        @param timeout (float | None): the query's own timeout in seconds, or None.
         @return (CypherResult): the rows.
         """
         expired = self._lease_until is not None and asyncio.get_running_loop().time() >= self._lease_until
@@ -572,14 +651,11 @@ class HydraDBStore(AutoCommitStore):
                 f"HydraDB database {self._database} write lease was taken over by another writer",
                 code="write_conflict",
             )
+        return await self._answer(self._fetch(query, params), timeout)
+
+    async def _fetch(self, query: str, params: Mapping[str, Any] | None) -> CypherResult:
         async with self._session() as session:
-            try:
-                result = await session.run(query, dict(params or {}))
-                return await records_to_result(result)
-            except SelfGraphError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                raise self._error(exc) from exc
+            return await records_to_result(await session.run(query, dict(params or {})))
 
     def _error(self, exc: BaseException) -> StoreError:
         """Map a driver error to a library error, saying when a token is missing or the server is another engine.
@@ -637,6 +713,17 @@ class HydraDBStore(AutoCommitStore):
             self._retiring.update(writes)
         self._dirty.update(writes, marks)
 
+    def _take_queued(self) -> list[tuple[str, dict, frozenset[int], frozenset[int]]]:
+        """Empty the write queue and what reads track about it.
+
+        @return (list[tuple[str, dict, frozenset[int], frozenset[int]]]): the queued writes.
+        """
+        queued, self._queued = self._queued, []
+        self._dirty.clear()
+        self._retiring.clear()
+        self._pending_nodes.clear()
+        return queued
+
     async def _drain(self) -> None:
         """Run the queued writes in waves, up to _PARALLEL writes at a time, one wave after another.
 
@@ -645,10 +732,7 @@ class HydraDBStore(AutoCommitStore):
         @return (None): nothing; raises the first error of the first wave that fails, skipping later waves.
         """
         async with self._draining:
-            queued, self._queued = self._queued, []
-            self._dirty.clear()
-            self._retiring.clear()
-            self._pending_nodes.clear()
+            queued = self._take_queued()
             waves: list[tuple[list[tuple[str, dict]], set[int], set[int]]] = []
             for query, params, writes, needs in queued:
                 after = max(
@@ -778,11 +862,19 @@ class HydraDBStore(AutoCommitStore):
         finally:
             done.set()
             with suppress(Exception):
-                await renew
-            with suppress(Exception):
-                await self._free_lease()
+                await asyncio.wait_for(self._release_writers(renew), _WRITE_LEASE_MS / 1000)
             self._lease_lost = False
             self._lease_until = None
+
+    async def _release_writers(self, renew: asyncio.Task[None]) -> None:
+        """Wait for the last renewal and free the lease; the caller gives up after a lease term, when it is dead anyway.
+
+        @param renew (asyncio.Task[None]): the renewal task, told to stop.
+        @return (None): nothing.
+        """
+        with suppress(Exception):
+            await renew
+        await self._free_lease()
 
     async def _renew_lease(self, token: str, done: asyncio.Event) -> None:
         """Bump the write lease's fence while this write runs, so waiters see its holder is alive.
@@ -806,6 +898,9 @@ class HydraDBStore(AutoCommitStore):
     async def transaction(self) -> AsyncIterator[HydraDBStore]:
         """Run one write at a time on this store, running its queued writes before it ends, even when it fails.
 
+        A write that ran out of time waiting for the server drops them instead, so no later refusal of one hides the
+        timeout behind an error that is retried.
+
         @return (AsyncIterator[HydraDBStore]): this store, held until the write and its queued writes finish.
         """
         if _QUEUING.get() is self:
@@ -815,6 +910,10 @@ class HydraDBStore(AutoCommitStore):
             token = _QUEUING.set(self)
             try:
                 yield tx
+            except StoreError as exc:
+                if NO_REPLY in str(exc):
+                    self._take_queued()
+                raise
             finally:
                 try:
                     await self._drain()
@@ -824,18 +923,21 @@ class HydraDBStore(AutoCommitStore):
             if failure is not None:
                 raise failure
 
+    async def _server_agent(self) -> Any:
+        """Read once and return the name and version the server reports.
+
+        @return (Any): the server agent.
+        """
+        async with self._session() as session:
+            result = await session.run("MATCH (n:_SgInit) RETURN count(*) AS n", {})
+            return (await result.consume()).server.agent
+
     async def initialize(self) -> None:
         """Check connectivity, credentials, and the HydraDB version with one read.
 
         @return (None): nothing; raises StoreError on a failed read or an unsupported version.
         """
-        async with self._session() as session:
-            try:
-                result = await session.run("MATCH (n:_SgInit) RETURN count(*) AS n", {})
-                summary = await result.consume()
-            except Exception as exc:  # noqa: BLE001
-                raise self._error(exc) from exc
-        agent = summary.server.agent
+        agent = await self._answer(self._server_agent())
         version = _SERVER_VERSION.search(agent) if isinstance(agent, str) else None
         if version is None:
             return

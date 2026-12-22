@@ -6,6 +6,7 @@ import type { Driver, Session } from "neo4j-driver";
 
 import {
   errorMessage,
+  maskUri,
   OTHER_ENGINE_HINT,
   SelfGraphError,
   StoreError,
@@ -13,10 +14,11 @@ import {
   TransientError,
   ValidationError,
 } from "../errors.js";
+import type { CypherLimits } from "../internal/cypherGuard.js";
 import { comparePy, pyJsonDumps, pyRepr, pyStr, utf8 } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
 import { L_ENTITY, L_EVIDENCE, L_MERGE, LABELS } from "../labels.js";
-import { type CypherResult, type CypherRow, SecretStr } from "../models.js";
+import { type CypherResult, type CypherRow, type JsonValue, SecretStr } from "../models.js";
 import { batches } from "../ops.js";
 import {
   type CountEdgesOptions,
@@ -46,12 +48,16 @@ import {
 } from "./bolt.js";
 import {
   AutoCommitStore,
+  checkReadTimeout,
+  noReply,
   quoteLabel,
+  READ_TIMEOUT,
   requireIdentifier,
   requireKeys,
   sortedEntries,
   toCount,
   whereAfter,
+  within,
 } from "./cypherPrimitives.js";
 import { docs, edgeRow, firstDoc, mergedCurrentEdge } from "./docRows.js";
 
@@ -587,7 +593,11 @@ interface Lease {
   holder: string;
 }
 
-export type HydraDBStoreOptions = BoltStoreOptions & { tenant?: string | null; sub_tenant?: string | null };
+export type HydraDBStoreOptions = BoltStoreOptions & {
+  tenant?: string | null;
+  sub_tenant?: string | null;
+  read_timeout?: number | null;
+};
 
 const MAX_DATABASE_BYTES = 255;
 
@@ -740,12 +750,13 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
    * A store for HydraDB over Bolt, using integer surrogate keys and auto-commit writes.
    *
    * @param uri (string): the Bolt URI of the server.
-   * @param options (HydraDBStoreOptions): auth as [user, token] or a driver token, the database (default "default"), a tenant and sub_tenant that scope it, and driver config.
+   * @param options (HydraDBStoreOptions): auth as [user, token] or a driver token, the database (default "default"), a tenant and sub_tenant that scope it, read_timeout in seconds a call waits for a reply past its own query timeout (30 by default, null waits for ever), and driver config.
    */
   constructor(uri: string, options: HydraDBStoreOptions = {}) {
     super();
     requireArgStr(new.target.name, "uri", uri);
-    const { auth, database, tenant, sub_tenant, ...config } = options;
+    const { auth, database, tenant, sub_tenant, read_timeout = READ_TIMEOUT, ...config } = options;
+    this.readTimeout = checkReadTimeout(read_timeout);
     this.database = tenantDatabase(database, tenant, sub_tenant) || "default";
     this.driver = hiddenDriver(this, uri, auth, config);
     this.uri = new SecretStr(uri);
@@ -754,6 +765,62 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
 
   private session(): Session {
     return this.driver.session({ database: this.database });
+  }
+
+  /**
+   * Use one session on a fresh or pooled connection, and close it.
+   *
+   * @param use ((session: Session) => Promise<T>): the exchange.
+   * @return (Promise<T>): the exchange's result.
+   */
+  private async inSession<T>(use: (session: Session) => Promise<T>): Promise<T> {
+    const session = this.session();
+    try {
+      return await use(session);
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Where to find the server's log, for the read timeout message.
+   *
+   * @return (string): text that follows "not stalled", or "" when this store does not know.
+   */
+  protected logHelp(): string {
+    return "";
+  }
+
+  /**
+   * Await one exchange with the server within the read timeout, mapping a driver error to a library error.
+   *
+   * @param op (() => Promise<T>): the exchange, as withHandshakeRetry takes it.
+   * @param timeout (number | null): the query's own timeout in seconds, which adds to the read timeout, or null.
+   * @return (Promise<T>): the exchange's result.
+   */
+  private async answer<T>(op: () => Promise<T>, timeout: number | null = null): Promise<T> {
+    const uri = this.uri.getSecretValue();
+    let stalled = false;
+    const wait = <R>(work: Promise<R>, seconds: number | null): Promise<R> =>
+      within(
+        work,
+        seconds,
+        maskUri(uri),
+        () => {
+          stalled = true;
+        },
+        this.logHelp(),
+      );
+    try {
+      const work = withHandshakeRetry(async () => {
+        if (stalled) throw new Error("the read timeout ran out before a retry");
+        return op();
+      });
+      return await wait(work, this.deadline(timeout));
+    } catch (exc) {
+      if (exc instanceof SelfGraphError) throw exc;
+      throw await wait(confirmLost(this.error(exc), this.driver, uri, this.database), this.deadline());
+    }
   }
 
   /**
@@ -776,9 +843,35 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     params?: Record<string, unknown> | null,
     reads: Iterable<bigint> | null = null,
   ): Promise<CypherResult> {
+    await this.drainFor(reads);
+    return this.exec(query, params);
+  }
+
+  /**
+   * Run the queued writes a statement can see, when this task's write transaction queued them.
+   *
+   * @param reads (Iterable<bigint> | null): the only ids the statement reads, or null for every id.
+   */
+  private async drainFor(reads: Iterable<bigint> | null): Promise<void> {
     const visible = reads === null || [...reads].some((id) => this.dirty.has(id));
     if (queuing.getStore() === this && (this.draining || (this.queued.length && visible))) await this.drain();
-    return this.exec(query, params);
+  }
+
+  /**
+   * Run one raw statement; HydraDB is sent no timeout, so timeout only extends the wait for its reply.
+   *
+   * @param query (string): the statement.
+   * @param params (Record<string, JsonValue> | null): its parameters.
+   * @param limits (CypherLimits): timeout, in seconds to wait past the read timeout, and max_rows, which the graph checks on the result.
+   * @return (CypherResult): the rows.
+   */
+  override async runCypher(
+    query: string,
+    params?: Record<string, JsonValue> | null,
+    limits: CypherLimits = {},
+  ): Promise<CypherResult> {
+    await this.drainFor(null);
+    return this.exec(query, params, limits.timeout ?? null);
   }
 
   /**
@@ -816,6 +909,20 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Empty the write queue and what reads track about it.
+   *
+   * @return (QueuedWrite[]): the queued writes.
+   */
+  private takeQueued(): QueuedWrite[] {
+    const queued = this.queued;
+    this.queued = [];
+    this.dirty.clear();
+    this.retiring.clear();
+    this.pendingNodes.clear();
+    return queued;
+  }
+
+  /**
    * Run the queued writes in waves, up to PARALLEL writes at a time, one wave after another.
    *
    * A failure is also kept for the transaction to throw, so it is never lost to a caller that drops it.
@@ -825,12 +932,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   private async drain(): Promise<void> {
     while (this.draining) await this.draining;
     if (!this.queued.length) return;
-    const queued = this.queued;
-    this.queued = [];
-    this.dirty.clear();
-    this.retiring.clear();
-    this.pendingNodes.clear();
-    const run = this.runWaves(queued);
+    const run = this.runWaves(this.takeQueued());
     this.draining = run
       .catch(() => undefined)
       .finally(() => {
@@ -956,7 +1058,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Hold the database's write lease for one write, so writers in other processes or store objects wait their turn.
+   * Hold the database's write lease for one write, so writers in other processes or store objects wait their turn. The release gives up after a lease term, when the lease is dead anyway.
    *
    * @param fn (() => Promise<T>): the write.
    * @return (Promise<T>): its result, once the lease is released.
@@ -987,13 +1089,16 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       await sleep(20);
     }
     this.leaseSeen = null;
+    let held = true;
     let renewing: Promise<unknown> = Promise.resolve();
     const renew = setInterval(() => {
       renewing = renewing
         .then(async () => {
-          if (this.leaseLost) return;
+          if (this.leaseLost || !held) return;
           const started = performance.now();
-          if (await this.passLease(token, token)) this.leaseUntil = started + this.leaseMs;
+          const kept = await this.passLease(token, token);
+          if (!held) return;
+          if (kept) this.leaseUntil = started + this.leaseMs;
           else this.leaseLost = true;
         })
         .catch(() => undefined);
@@ -1003,15 +1108,16 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       return await fn();
     } finally {
       clearInterval(renew);
-      await renewing;
-      await this.freeLease().catch(() => undefined);
+      const release = renewing.then(() => this.freeLease());
+      await within(release, this.leaseMs / 1000, maskUri(this.uri.getSecretValue())).catch(() => undefined);
+      held = false;
       this.leaseLost = false;
       this.leaseUntil = null;
     }
   }
 
   /**
-   * Run one write at a time on this store, running its queued writes before it ends, even when it fails.
+   * Run one write at a time on this store, running its queued writes before it ends, even when it fails. A write that ran out of time waiting for the server drops them instead, so no later refusal of one hides the timeout behind an error that is retried.
    *
    * @param fn ((tx: GraphPrimitives) => Promise<T>): the writes to run.
    * @return (T): the result of fn.
@@ -1024,6 +1130,9 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
         let result: T;
         try {
           result = await fn(tx);
+        } catch (exc) {
+          if (noReply(exc)) this.takeQueued();
+          throw exc;
         } finally {
           try {
             await this.drain();
@@ -1043,9 +1152,14 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
    *
    * @param query (string): the Cypher statement.
    * @param params (Record<string, unknown> | null): its parameters.
+   * @param timeout (number | null): the query's own timeout in seconds, or null.
    * @return (CypherResult): the rows.
    */
-  private async exec(query: string, params?: Record<string, unknown> | null): Promise<CypherResult> {
+  private async exec(
+    query: string,
+    params?: Record<string, unknown> | null,
+    timeout: number | null = null,
+  ): Promise<CypherResult> {
     this.requireOpen();
     const expired = this.leaseUntil !== null && performance.now() >= this.leaseUntil;
     if ((this.leaseLost || expired) && query !== LEASE_WRITE && WRITES.test(query)) {
@@ -1054,19 +1168,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       });
     }
     const boltParams = toBoltParams(params);
-    try {
-      return await withHandshakeRetry(async () => {
-        const session = this.session();
-        try {
-          return await recordsToResult(session.run(query, boltParams));
-        } finally {
-          await session.close().catch(() => undefined);
-        }
-      });
-    } catch (exc) {
-      if (exc instanceof SelfGraphError) throw exc;
-      throw await confirmLost(this.error(exc), this.driver, this.uri.getSecretValue(), this.database);
-    }
+    return this.answer(() => this.inSession((session) => recordsToResult(session.run(query, boltParams))), timeout);
   }
 
   /**
@@ -1099,22 +1201,13 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
    */
   async initialize(): Promise<void> {
     this.requireOpen();
-    let agent: string | undefined;
-    try {
-      await withHandshakeRetry(() => this.driver.verifyConnectivity({ database: this.database }));
-      agent = await withHandshakeRetry(async () => {
-        const session = this.session();
-        try {
-          const { summary } = await session.run("MATCH (n:_SgInit) RETURN count(*) AS n");
-          return summary.server.agent;
-        } finally {
-          await session.close().catch(() => undefined);
-        }
-      });
-    } catch (exc) {
-      if (exc instanceof SelfGraphError) throw exc;
-      throw await confirmLost(this.error(exc), this.driver, this.uri.getSecretValue(), this.database);
-    }
+    await this.answer(() => this.driver.verifyConnectivity({ database: this.database }));
+    const agent = await this.answer(() =>
+      this.inSession(async (session) => {
+        const { summary } = await session.run("MATCH (n:_SgInit) RETURN count(*) AS n");
+        return summary.server.agent;
+      }),
+    );
     const version = typeof agent === "string" ? SERVER_VERSION.exec(agent) : null;
     if (version === null) return;
     const numbers = version.slice(2, 5).map(Number);

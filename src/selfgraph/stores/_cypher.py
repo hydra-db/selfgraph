@@ -33,6 +33,7 @@ from ..resolution import lookup_keys
 
 CONNECT_TIMEOUT = 10.0
 READ_TIMEOUT = 30.0
+NO_REPLY = "sent no reply within"
 _WRITE_BATCH = 500
 _BOLT_DRIVER_OPTIONS = (
     "auth",
@@ -181,12 +182,13 @@ def check_read_timeout(value: object) -> float | None:
     return float(value)  # type: ignore[arg-type]
 
 
-async def within(work: Awaitable[_T], seconds: float | None, server: str) -> _T:
+async def within(work: Awaitable[_T], seconds: float | None, server: str, where: str = "") -> _T:
     """Await one exchange with a server, failing with store_unreachable when no reply comes in time.
 
     @param work (Awaitable[_T]): the exchange.
     @param seconds (float | None): how long to wait, or None to wait for ever.
     @param server (str): the server for the message, with any credentials masked.
+    @param where (str): text for the message on where to look, such as the server's log, or "".
     @return (_T): the exchange's result.
     """
     if seconds is None:
@@ -195,8 +197,8 @@ async def within(work: Awaitable[_T], seconds: float | None, server: str) -> _T:
         return await asyncio.wait_for(work, seconds)
     except asyncio.TimeoutError:
         raise StoreError(
-            f"the server at {server} sent no reply within {seconds!r} seconds; check that it is running and not "
-            "stalled, or raise read_timeout for slow queries",
+            f"the server at {server} {NO_REPLY} {seconds!r} seconds; check that it is running and not "
+            f"stalled{where}, or raise read_timeout for slow queries",
             code="store_unreachable",
         ) from None
 
