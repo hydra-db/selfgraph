@@ -140,6 +140,10 @@ Install writes nothing when one of these fails:
 | An embedded SQLite or Kuzu file opens and reads. An existing file is opened read-only; a missing one is created, as the server would create it. | The store's own code, such as `store_migration_required` |
 | A server store's settings are valid. It is not contacted, so run `selfgraph readiness` for that. | `invalid_setting` |
 
+A store setting the entry leaves unset comes from your shell, as the server inherits it
+from the agent: `SELFGRAPH_STORE`, `SELFGRAPH_URI`, `SELFGRAPH_DATABASE`,
+`SELFGRAPH_TENANT`, `SELFGRAPH_SUB_TENANT`, or `SELFGRAPH_READ_ONLY`.
+
 An entry that depends on the agent's environment (`${VAR}`, `envFile`, or a URI with
 no store) is not checked. Nor is a disabled entry.
 
