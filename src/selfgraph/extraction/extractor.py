@@ -273,8 +273,6 @@ def _is_noise_name(name: str) -> bool:
     @return (bool): True when the name should not become an entity.
     """
     text = name.strip()
-    if not text:
-        return True
     if _is_long_name(text):
         return True
     return _LETTER.search(text) is None

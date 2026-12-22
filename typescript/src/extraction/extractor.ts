@@ -219,7 +219,6 @@ function endpointTypes(schema: ParsedSchema | null, rtype: string, side: "from" 
  */
 export function isNoiseName(name: string): boolean {
   const text = pyStrip(name);
-  if (!text) return true;
   if (isLongName(text)) return true;
   return !HAS_LETTER.test(text);
 }
