@@ -5,6 +5,7 @@ import os
 import posixpath
 import re
 from bisect import bisect_right
+from collections.abc import Iterator
 from typing import Any
 
 from ..models import CodeNotice
@@ -1702,12 +1703,11 @@ class _Resolver:
             pending.extend([*(base[0] for base in bases), *self._reopened(current)])
         return nearest[0] if len(nearest) == 1 else None
 
-    def _clashed(self, cls: _Sym, name: str) -> bool:
-        """Whether a type or one of its bases defines a member name in more than one file, so a call is ambiguous.
+    def _lineage(self, cls: _Sym) -> Iterator[_Sym]:
+        """A type, then its bases breadth first, each once and 64 at most.
 
         @param cls (_Sym): the type.
-        @param name (str): the member name.
-        @return (bool): True when the name is ambiguous on the type.
+        @return (Iterator[_Sym]): the types, nearest first, each type's bases resolved only when the walk goes on.
         """
         seen: list[_Sym] = []
         pending = [cls]
@@ -1716,10 +1716,17 @@ class _Resolver:
             if current in seen:
                 continue
             seen.append(current)
-            if name in current.clashes:
-                return True
+            yield current
             pending.extend(base[0] for base in self._bases(current))
-        return False
+
+    def _clashed(self, cls: _Sym, name: str) -> bool:
+        """Whether a type or one of its bases defines a member name in more than one file, so a call is ambiguous.
+
+        @param cls (_Sym): the type.
+        @param name (str): the member name.
+        @return (bool): True when the name is ambiguous on the type.
+        """
+        return any(name in current.clashes for current in self._lineage(cls))
 
     def _assigned(self, cls: _Sym, name: str) -> bool:
         """Whether a type or one of its bases assigns the attribute, overriding a declared table access.
@@ -1728,17 +1735,7 @@ class _Resolver:
         @param name (str): the attribute name.
         @return (bool): whether the attribute is assigned on the type or a base.
         """
-        seen: list[_Sym] = []
-        pending = [cls]
-        while pending and len(seen) < 64:
-            current = pending.pop(0)
-            if current in seen:
-                continue
-            seen.append(current)
-            if name in current.fields:
-                return True
-            pending.extend(base[0] for base in self._bases(current))
-        return False
+        return any(name in current.fields for current in self._lineage(cls))
 
     def _field(self, cls: _Sym, name: str, depth: int) -> tuple[str, Any] | None:
         """The type an attribute of a class holds, through its bases.
@@ -1748,13 +1745,7 @@ class _Resolver:
         @param depth (int): the type-flow depth so far.
         @return (tuple[str, Any] | None): ("obj", class) or ("elems", class), or None.
         """
-        seen: list[_Sym] = []
-        pending = [cls]
-        while pending and len(seen) < 64:
-            current = pending.pop(0)
-            if current in seen:
-                continue
-            seen.append(current)
+        for current in self._lineage(cls):
             held = current.fields.get(name, [])
             getter = current.members.get(name)
             outcomes = [
@@ -1766,7 +1757,6 @@ class _Resolver:
             found = self._declared([b for _, b in held], outcomes) or self._agree(outcomes)
             if held:
                 return found if found is not None and found[0] in ("obj", "elems") else None
-            pending.extend(base[0] for base in self._bases(current))
         return None
 
     def _declared(self, held: list[Binding], outcomes: list[tuple[str, Any] | None]) -> tuple[str, Any] | None:
@@ -1929,19 +1919,14 @@ class _Resolver:
         """
         segs = self._segments(f, callee)
         receiver = self._receiver(f, offset, segs[:-1], depth) if len(segs) > 1 else None
-        seen: list[_Sym] = []
-        pending = [receiver[1]] if receiver is not None and receiver[0] in ("obj", "type") else []
-        while pending and len(seen) < 64:
-            current = pending.pop(0)
-            if current in seen:
-                continue
-            seen.append(current)
+        if receiver is None or receiver[0] not in ("obj", "type"):
+            return None
+        for current in self._lineage(receiver[1]):
             if segs[-1] in current.clashes:
                 outcomes = [self._returns(sym, depth) for sym in current.clashes[segs[-1]]]
                 return self._agree(outcomes) if None not in outcomes else None
             if segs[-1] in current.members:
                 return None
-            pending.extend(base[0] for base in self._bases(current))
         return None
 
     def _part(self, source: tuple[str, Any] | None, key: str, depth: int) -> tuple[str, Any] | None:
@@ -2214,13 +2199,7 @@ class _Resolver:
         found = [sym for space in dict.fromkeys(spaces) for sym in self.extensions.get((lang, space), {}).get(name, [])]
         held = self._lookup(f, offset, name)
         found += [held[1]] if held is not None and held[0] == "sym" and held[1].decl.owner_type else []
-        chain: list[_Sym] = []
-        pending = [receiver[1]] if receiver is not None else []
-        while pending and len(chain) < 64:
-            current = pending.pop(0)
-            if current not in chain:
-                chain.append(current)
-                pending.extend(base[0] for base in self._bases(current))
+        chain = list(self._lineage(receiver[1])) if receiver is not None else []
         out: list[_Sym] = []
         for sym in dict.fromkeys(found):
             low, high = _counts(sym.sigs[0].value) if sym.sigs else (0, 1 << 30)
