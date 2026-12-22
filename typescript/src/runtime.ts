@@ -1300,11 +1300,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
     return new SQLiteStore(path, { read_only: readOnly, busyTimeout: sqliteBusyTimeout(settings.sqlite_busy_timeout) });
   }
   if (kind === "hydradb" && !settings.uri) return localStore(settings, readOnly);
-  const server = SERVER_STORES[kind];
-  if (server === undefined) throw unknownStore(settings);
-  requireStoreUri(kind, settings.uri);
-  if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
-  return server.build(settings.uri!, settings);
+  return SERVER_STORES[kind]!.build(settings.uri!, settings);
 }
 
 /**
