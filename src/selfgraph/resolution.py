@@ -2905,10 +2905,7 @@ async def _keep_stated(runner: Any, ns: str, parts: Sequence[_Parted], since: da
             if part.rw.kind == kind and not part.taken
             for n, e in enumerate(part.stay, 1)
         ]
-        await _ops._precheck_edges(runner, ns, label, L_ENTITY, rows)
-        if rows:
-            await _ops.schedule(runner, ns, [props for *_, props in rows])
-            await runner.create_edges(ns, label, L_ENTITY, rows)
+        await _ops._write_versions(runner, ns, label, rows)
     for part in parts:
         relation, original = part.rw.kind == "relation", str(part.rw.original["id"])
         if part.taken and (edge := await runner.get_current_edge(ns, part.stay_id)) is not None:

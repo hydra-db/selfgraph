@@ -4053,10 +4053,7 @@ async def retire_relations(
     for edge, by, at in retirements:
         gone.setdefault(edge["props"]["id"], _retired(edge, by, at, known))
     rows = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in gone.values()]
-    await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
-    if rows:
-        await schedule(runner, ns, [props for *_, props in rows])
-        await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
+    await _write_versions(runner, ns, L_ENTITY, rows)
     return [_relation_of(e) for e in gone.values()]
 
 
@@ -4205,10 +4202,7 @@ async def resettle_endpoints(
         if (by, to_iso(when)) != (edge["props"].get("invalidated_by"), edge["props"].get("invalidated_at")):
             gone = _retired(edge, by, when, at, in_place=in_place)
             rows.append((gone["type"], gone["from_id"], gone["to_id"], gone["props"]))
-    await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
-    if rows:
-        await schedule(runner, ns, [props for *_, props in rows])
-        await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
+    await _write_versions(runner, ns, L_ENTITY, rows)
     return restored
 
 
@@ -5361,6 +5355,21 @@ async def schedule(runner: Any, ns: str, versions: Iterable[Mapping[str, Any]]) 
         )
 
 
+async def _write_versions(runner: Any, ns: str, label: str, rows: list[tuple[str, str, str, dict]]) -> None:
+    """Check, schedule, and write relation or preference versions, or write nothing without any.
+
+    @param runner (Any): graph runner, inside the write's transaction.
+    @param ns (str): namespace.
+    @param label (str): the source node label, L_ENTITY or L_PROFILE.
+    @param rows (list[tuple[str, str, str, dict]]): the versions, as create_edges takes them.
+    @return (None): nothing; raises when the store would reject a write.
+    """
+    await _precheck_edges(runner, ns, label, L_ENTITY, rows)
+    if rows:
+        await schedule(runner, ns, [props for *_, props in rows])
+        await runner.create_edges(ns, label, L_ENTITY, rows)
+
+
 async def scheduled_versions(runner: Any, ns: str, at: datetime) -> dict[str, list[Any]] | None:
     """Read every version of each relation and preference recorded on the namespace's schedule for a day not over.
 
@@ -6193,9 +6202,7 @@ async def correct_preference(
         rows = [{**rival_edge, "props": back}, _retired(newest, rival_id, effective_time(rival), at)]
         changed = sorted([pid, rival_id])
     written = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in rows]
-    await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, written)
-    await schedule(runner, ns, [props for *_, props in written])
-    await runner.create_edges(ns, L_PROFILE, L_ENTITY, written)
+    await _write_versions(runner, ns, L_PROFILE, written)
     shown = next((e for e in rows if e["props"]["id"] == pid and _revision(e) == was.revision), edge)
     return CorrectedPreference(preference=_preference_of(shown), changed=changed)
 
@@ -6999,10 +7006,7 @@ async def _restore_stances(
         for edge in stale
         if edge["props"]["id"] in hand or any(map(active, rows.get(edge["props"]["id"], [])))
     ]
-    await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, restored)
-    if restored:
-        await schedule(runner, ns, [props for *_, props in restored])
-        await runner.create_edges(ns, L_PROFILE, L_ENTITY, restored)
+    await _write_versions(runner, ns, L_PROFILE, restored)
 
 
 def _source_version_start(row: dict, history: list[dict[str, Any]]) -> datetime:

@@ -3255,14 +3255,7 @@ async function keepStated(runner: Runner, ns: string, parted: readonly Parted[],
           (e, i): EdgeWrite => [e.type, e.from_id, e.to_id, { ...e.props, id: part.stayId, revision: i + 1 }],
         ),
       );
-    ops.precheckEdges(runner, ns, label, L_ENTITY, rows);
-    if (!rows.length) continue;
-    await ops.schedule(
-      runner,
-      ns,
-      rows.map(([, , , props]) => props),
-    );
-    await runner.createEdges(ns, label, L_ENTITY, rows);
+    await ops.writeVersions(runner, ns, label, rows);
   }
   for (const part of parts) {
     const relation = part.rw.kind === "relation";

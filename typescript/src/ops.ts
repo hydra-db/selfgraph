@@ -4258,15 +4258,7 @@ export async function retireRelations(
     if (!gone.has(idOf(edge.props))) gone.set(idOf(edge.props), retiredEdge(edge, by, at, known));
   }
   const rows: EdgeWrite[] = [...gone.values()].map((e) => [e.type, e.from_id, e.to_id, e.props]);
-  precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
-  if (rows.length) {
-    await schedule(
-      runner,
-      ns,
-      rows.map(([, , , props]) => props),
-    );
-    await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
-  }
+  await writeVersions(runner, ns, L_ENTITY, rows);
   return [...gone.values()].map(relationOf);
 }
 
@@ -4410,15 +4402,7 @@ export async function resettleEndpoints(
     const gone = retiredEdge(edge, by, when, at, inPlace);
     rows.push([gone.type, gone.from_id, gone.to_id, gone.props]);
   }
-  precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
-  if (rows.length) {
-    await schedule(
-      runner,
-      ns,
-      rows.map(([, , , props]) => props),
-    );
-    await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
-  }
+  await writeVersions(runner, ns, L_ENTITY, rows);
   return restored;
 }
 
@@ -5901,6 +5885,26 @@ export async function schedule(runner: Runner, ns: string, versions: Iterable<Pr
 }
 
 /**
+ * Check, schedule, and write relation or preference versions, or write nothing without any.
+ *
+ * @param runner (Runner): the graph runner, inside the write's transaction.
+ * @param ns (string): the namespace.
+ * @param label (string): the source node label, L_ENTITY or L_PROFILE.
+ * @param rows (EdgeWrite[]): the versions, as createEdges takes them.
+ * @return (Promise<void>): nothing; throws when the store would reject a write.
+ */
+export async function writeVersions(runner: Runner, ns: string, label: string, rows: EdgeWrite[]): Promise<void> {
+  precheckEdges(runner, ns, label, L_ENTITY, rows);
+  if (!rows.length) return;
+  await schedule(
+    runner,
+    ns,
+    rows.map(([, , , props]) => props),
+  );
+  await runner.createEdges(ns, label, L_ENTITY, rows);
+}
+
+/**
  * Read every version of each relation and preference recorded on the namespace's schedule for a day not over.
  *
  * @param runner (Runner): the graph runner.
@@ -6676,13 +6680,7 @@ export async function correctPreference(
     changed = [pid, rivalId].sort(comparePy);
   }
   const written = rows.map((e): EdgeWrite => [e.type, e.from_id, e.to_id, e.props]);
-  precheckEdges(runner, ns, L_PROFILE, L_ENTITY, written);
-  await schedule(
-    runner,
-    ns,
-    written.map(([, , , props]) => props),
-  );
-  await runner.createEdges(ns, L_PROFILE, L_ENTITY, written);
+  await writeVersions(runner, ns, L_PROFILE, written);
   const shown = rows.find((e) => e.props.id === pid && revisionOf(e) === was.revision) ?? edge;
   return { preference: preferenceOf(shown), changed };
 }
@@ -7683,15 +7681,7 @@ async function restoreStances(
     };
     restored.push([edge.type, edge.from_id, edge.to_id, props]);
   }
-  precheckEdges(runner, ns, L_PROFILE, L_ENTITY, restored);
-  if (restored.length) {
-    await schedule(
-      runner,
-      ns,
-      restored.map(([, , , props]) => props),
-    );
-    await runner.createEdges(ns, L_PROFILE, L_ENTITY, restored);
-  }
+  await writeVersions(runner, ns, L_PROFILE, restored);
 }
 
 /**
