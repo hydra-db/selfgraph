@@ -35,7 +35,7 @@ def client(store, **settings):
     """Open a Studio test client. @param store (str): path. @param settings (Any): settings. @return (TestClient)."""
     asyncio.run(srv.configure(GraphSettings(store="sqlite", uri=store, tools="all", **settings)))
     headers = {"origin": BASE, "content-type": "application/json", "authorization": "Bearer secret"}
-    return TestClient(studio.build_app("secret", 4747), base_url=BASE, headers=headers)
+    return TestClient(studio.build_app("secret"), base_url=BASE, headers=headers)
 
 
 @pytest.mark.parametrize("bearer", [None, "", "Bearer wrong", "secret", "Basic secret"])

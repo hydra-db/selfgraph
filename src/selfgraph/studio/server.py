@@ -198,11 +198,10 @@ def _foreign_call(headers: Any) -> tuple[int, str] | None:
     return None
 
 
-def build_app(token: str, port: int) -> Any:
+def build_app(token: str) -> Any:
     """Create the Studio web app over the configured MCP tools. Requires selfgraph[mcp].
 
     @param token (str): the secret every API call carries as a bearer token, which the page reads from its link.
-    @param port (int): the port served.
     @return (Starlette): the app.
     """
     from starlette.applications import Starlette
@@ -321,7 +320,7 @@ async def _serve(settings: GraphSettings, port: int, open_browser: bool) -> None
     """
     await mcp_server.configure(settings)
     token = secrets.token_urlsafe(24)
-    app = build_app(token, port)
+    app = build_app(token)
     import uvicorn
 
     bound = _listen(port)

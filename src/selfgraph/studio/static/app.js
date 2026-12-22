@@ -943,6 +943,7 @@ async function render() {
 }
 let keepNotice = false;
 window.addEventListener("hashchange", () => {
+  if (location.hash.startsWith("#token=")) return location.reload();
   if (!keepNotice) notify("");
   keepNotice = false;
   render();
