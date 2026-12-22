@@ -1,9 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 import neo4j, { type Driver } from "neo4j-driver";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { buildGraph } from "../src/client.js";
 import {
@@ -37,7 +36,7 @@ import { decodeEntity } from "../src/serde.js";
 import { queryError } from "../src/stores/bolt.js";
 import { cypherTransient } from "../src/stores/cypher.js";
 import { kuzuError } from "../src/stores/kuzu.js";
-import { errorLinks, freshGraphs, holdKuzuLock, KUZU_SPEC, uniqueNs, withKuzuVersion } from "./helpers.js";
+import { errorLinks, freshGraphs, holdKuzuLock, KUZU_SPEC, tempDir, uniqueNs, withKuzuVersion } from "./helpers.js";
 import { callProviderMessage } from "./llmServer.js";
 
 const DOCS = readFileSync(new URL("../../docs/errors.md", import.meta.url), "utf8");
@@ -51,8 +50,7 @@ const PEOPLE = {
 };
 const WORKS_AT = { from_entity: "person:ada", type: "WORKS_AT" };
 
-const lockDir = mkdtempSync(join(tmpdir(), "selfgraph-ts-lock-"));
-afterAll(() => rmSync(lockDir, { recursive: true, force: true }));
+const lockDir = tempDir("selfgraph-ts-lock-");
 
 /**
  * The code of the SelfGraphError a call throws.
