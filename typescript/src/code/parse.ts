@@ -16,13 +16,12 @@ import {
 } from "./languages.js";
 import type { Binding, FileModel, Request, Route, SourceFile, Span } from "./model.js";
 import { QUERIES } from "./queries.js";
-import { cleanType, dirname, norm, shapeType } from "./resolve.js";
+import { cleanType, dirname, norm, shapeType, TRAILING, WS } from "./resolve.js";
 
 type TreeSitter = typeof import("web-tree-sitter");
 
 const EXITS = ["return_statement", "raise_statement", "throw_statement", "continue_statement", "break_statement"];
 const BLOCKS = ["block", "statement_block"];
-const WS = "[ \\t\\n\\r\\f\\v]";
 const SPREADS = ["spread_element", "list_splat", "dictionary_splat", "keyword_argument"];
 const EXTENDS = new RegExp(
   `^class(?:${WS}+[A-Za-z_$][A-Za-z0-9_$]*)?${WS}+extends${WS}+([A-Za-z_$][A-Za-z0-9_$]*)${WS}*\\{`,
@@ -32,7 +31,6 @@ const METHOD_OWNERS = new Set(DATA.method_owners);
 const NAME_TYPES = ["identifier", "simple_identifier", "type_identifier", "word", "object_reference"];
 const DECLARATOR_NAMES = ["identifier", "field_identifier", "operator_name"];
 const GENERICS = /<[^<>]*>/g;
-const TRAILING_WS = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
 const QUOTES: Record<string, string> = { '"': '"', "'": "'", "`": "`", "<": ">" };
 const FILE_NOTICES = 20;
 const RUNTIME = DATA.runtime.npm;
@@ -1683,7 +1681,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
             parent,
             owner_type: owned,
             span: text.span(node, last),
-            signature: head(body.split("\n", 1)[0]!.replace(TRAILING_WS, ""), LIMITS.signature),
+            signature: head(body.split("\n", 1)[0]!.replace(TRAILING, ""), LIMITS.signature),
             excerpt: head(body, LIMITS.declaration),
             stub: isStub(t, node, text),
             id: "",

@@ -9,7 +9,7 @@ const TYPE_KINDS = new Set(["class", "struct", "interface", "enum", "type"]);
 const FUNC_KINDS = new Set(["function", "method"]);
 const DEPTH = 6;
 export const PLACES: Record<string, string> = { root: "", lib: "lib", src: "src" };
-const WS = "[ \\t\\n\\r\\f\\v]";
+export const WS = "[ \\t\\n\\r\\f\\v]";
 const IDENT = /^[$@#]?[A-Za-z_][A-Za-z0-9_$]*$/;
 const TYPE = /^\\?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$/;
 const WRAPPERS = new RegExp(
@@ -20,7 +20,7 @@ const ELEMS = new RegExp(
     `ArrayList|IEnumerable|IList|MutableList|Collection)${WS}*[[<]([\\s\\S]*)[\\]>]$`,
 );
 const SPACES = new RegExp(`${WS}+`, "g");
-const TRAILING = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
+export const TRAILING = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
 const NULLS = new Set(["None", "null", "undefined", "nil"]);
 const SLOT = /^\{\w+\}$/;
 const NEW = new RegExp(`^new${WS}`);
