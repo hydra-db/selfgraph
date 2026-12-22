@@ -3630,12 +3630,7 @@ export class Contradictions {
    */
   private factWindows(rid: string, retired?: ReadonlyMap<string, [string, Date]>): Array<[Date, Date | null]> {
     const versions = this.versions.get(rid);
-    if (!versions || versions.length === 0) {
-      const start = this.starts.get(rid);
-      if (start === undefined) return [];
-      const item = retired?.get(rid) ?? this.ended.get(rid);
-      return [[start, item !== undefined ? item[1] : null]];
-    }
+    if (!versions || versions.length === 0) return [];
     const item = retired?.get(rid) ?? this.ended.get(rid);
     let checkVersions = versions;
     if (item !== undefined) {

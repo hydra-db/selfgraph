@@ -3577,11 +3577,7 @@ class Contradictions:
         """
         versions = self._versions.get(rid)
         if not versions:
-            start = self._starts.get(rid)
-            if start is None:
-                return []
-            item = (retired.get(rid) if retired else None) or self._ended.get(rid)
-            return [(start, aware(item[1]) if item is not None else None)]
+            return []
         item = (retired.get(rid) if retired else None) or self._ended.get(rid)
         check_versions = versions
         if item is not None:
