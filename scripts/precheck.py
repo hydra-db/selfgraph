@@ -77,16 +77,15 @@ class Report:
         return any(status == "fail" for _, status, _ in self.sections)
 
 
-def run_git(args, cwd=REPO, check=True):
+def run_git(args, check=True):
     """Run a git command and return its stdout.
 
     @param args (list[str]): git arguments after the executable.
-    @param cwd (str): the working directory.
     @param check (bool): raise on a non-zero exit when True.
     @return (subprocess.CompletedProcess): the finished process.
     """
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=check, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        ["git", *args], cwd=REPO, check=check, capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
 
 
