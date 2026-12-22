@@ -1073,7 +1073,6 @@ export function requireResolver(value: unknown): void {
  * @return (EntityResolver | null): the resolver, or null for "exact".
  */
 function asResolver(value: EntityResolver | ResolverMode, llm: LLMClient | null): EntityResolver | null {
-  requireResolver(value);
   if (value === "exact") return null;
   if (value === "default") return new DefaultResolver();
   if (value === "fuzzy") return new DefaultResolver({ fuzzy: true });
@@ -1099,8 +1098,8 @@ export function resolverFor(
   llm: LLMClient | null,
   maxTier: Level,
 ): [string, EntityResolver | null] {
-  if (typeof value !== "string") return ["custom", asResolver(value, llm)];
   requireResolver(value);
+  if (typeof value !== "string") return ["custom", asResolver(value, llm)];
   const tier = clamp("resolution", value, maxTier) as ResolverMode;
   return [tier, asResolver(tier, llm)];
 }
