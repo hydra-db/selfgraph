@@ -1,10 +1,9 @@
 import os
 import shutil
-import subprocess
 from contextlib import suppress
 
 import pytest
-from helpers import cli, fresh_graph, mcp_session, run
+from helpers import cli, fresh_graph, git, mcp_session, run
 from test_code_change_impact import facts
 
 from selfgraph import NotFoundError, ValidationError
@@ -18,22 +17,6 @@ CALLED = "stats.py\ntotal 1 2\navg 5 6 total\n"
 INLINED = "stats.py\ntotal 1 2\navg 5 6\n"
 DIRTY = "stats.py\ntotal 1 2\navg 5 6\nmean 8 9 total\n"
 TOTAL = "function:stats.py:total"
-
-
-def git(repo, *args):
-    """Run git in a repository as a fixed author.
-
-    @param repo (Path): the work tree.
-    @param args (str): the git arguments.
-    @return (str): what git printed, stripped.
-    """
-    done = subprocess.run(
-        ["git", "-c", "user.email=dev@example.com", "-c", "user.name=dev", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return done.stdout.strip()
 
 
 def commit(repo, files, message):

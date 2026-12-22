@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
@@ -551,6 +552,22 @@ class CountingExtractor:
                 entities[name] = EntityInput(type="Thing", name=name)
             relations.append(RelationInput(from_entity=f"thing:{a}", type=rtype, to_entity=f"thing:{b}"))
         return Extraction(entities=list(entities.values()), relations=relations)
+
+
+def git(repo, *args):
+    """Run git in a repository as a fixed author.
+
+    @param repo (Path): the work tree.
+    @param args (str): the git arguments.
+    @return (str): what git printed, stripped.
+    """
+    done = subprocess.run(
+        ["git", "-c", "user.email=dev@example.com", "-c", "user.name=dev", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
 
 
 def instant():
