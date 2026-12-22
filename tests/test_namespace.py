@@ -108,26 +108,6 @@ def _gated(g: SelfGraph) -> tuple[asyncio.Event, asyncio.Event]:
     return entered, gate
 
 
-def _held(owner, name: str) -> tuple[asyncio.Event, asyncio.Event]:
-    """Make owner's async method wait at a gate before it runs.
-
-    @param owner (Any): the object whose method is wrapped.
-    @param name (str): the method's name.
-    @return (tuple[asyncio.Event, asyncio.Event]): the event set once the method is called, and the gate.
-    """
-    entered, gate = asyncio.Event(), asyncio.Event()
-    inner = getattr(owner, name)
-
-    async def held(*args, **kwargs):
-        """Wait at the gate, then run the method. @return (Any): its result."""
-        entered.set()
-        await gate.wait()
-        return await inner(*args, **kwargs)
-
-    setattr(owner, name, held)
-    return entered, gate
-
-
 def test_cancelled_close_still_closes_the_store(monkeypatch):
     g = new_graph(namespace=unique_ns("close-cancel"))
     closed = []
