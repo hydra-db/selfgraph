@@ -12,9 +12,7 @@ function crossCalls() {
     const [ff, ft] = [fileOf(from), fileOf(to)];
     if (!ff || !ft || ff === ft || !S.ents[from] || !S.ents[to] || !S.ents[ff] || !S.ents[ft]) continue;
     const key = from + "\n" + to;
-    if (!found.has(key)) found.set(key, { from, to, ff, ft, n: 0, facts: [], kind: r.type });
-    found.get(key).n++;
-    found.get(key).facts.push(r);
+    if (!found.has(key)) found.set(key, { ff, ft });
   }
   return [...found.values()];
 }
