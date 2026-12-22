@@ -274,6 +274,22 @@ def test_dedupe_relations_merges_duplicates_into_the_lowest_id(caplog):
     assert (again.groups, again.note) == ([], None)
 
 
+def test_maintenance_skips_relations_a_contradiction_invalidated():
+    g = employment_graph("mt", contradiction="supersede")
+    acme, globex = (
+        run(g.insert.facts({"relations": [works_at(c, year)]})).relations[0].id
+        for c, year in (("acme", 2020), ("globex", 2021))
+    )
+    decay = run(g.maintenance.decay(now=_later(0), dry_run=False))
+    assert list(decay.relations) == [globex]
+    assert decay.updated_relations == 1
+    assert run(g.maintenance.dedupe_relations()).groups == []
+    plan = run(g.maintenance.prune(older_than=_later(0.0005), relation_types=["WORKS_AT"]))
+    assert plan.relation_ids == [globex]
+    run(g.maintenance.prune(older_than=_later(0.0005), relation_types=["WORKS_AT"], dry_run=False))
+    assert [r.id for r in run(g.relations.list(include_invalidated=True)).items] == [acme]
+
+
 def _history_graph():
     g = employment_graph("mt", contradiction="supersede")
     rels = [
@@ -355,6 +371,27 @@ def test_prune_lists_retired_relations_an_orphaned_endpoint_takes():
     assert done.deleted.deleted_relation_versions == 1
 
 
+def test_history_prune_keeps_a_retired_relation_a_decision_uses_as_a_step():
+    g = employment_graph("mt", contradiction="supersede")
+    acme, globex = (
+        run(g.insert.facts({"relations": [works_at(c, year)]})).relations[0].id
+        for c, year in (("acme", 2020), ("globex", 2021))
+    )
+    dec = run(g.decisions.create("Move to Globex", steps=[acme, globex], actor_entity="person:ann"))
+    cutoff = _later(0.0005)
+    plan = run(g.maintenance.prune(retired_before=cutoff, orphaned=True))
+    done = run(g.maintenance.prune(retired_before=cutoff, orphaned=True, max_delete=0, dry_run=False))
+    for result in (plan, done):
+        assert (result.entity_ids, result.relation_ids, result.retired_versions) == ([], [], {})
+        assert result.decision_steps == [acme]
+    assert done.deleted.deleted_decisions == 0
+    assert [s.relation_id for s in run(g.decisions.get(dec.id)).steps] == [acme, globex]
+    assert [v.is_current for v in run(g.relations.versions(acme))] == [False]
+    run(g.decisions.delete(dec.id))
+    done = run(g.maintenance.prune(retired_before=cutoff, orphaned=True, dry_run=False))
+    assert (done.entity_ids, done.relation_ids, done.decision_steps) == (["company:acme"], [acme], [])
+
+
 def test_relation_prune_keeps_relations_a_decision_uses_as_steps():
     g = employment_graph("mt")
     create_entities(g, "Person:Bo")
@@ -373,6 +410,40 @@ def test_relation_prune_keeps_relations_a_decision_uses_as_steps():
         assert (result.entity_ids, result.relation_ids, result.decision_steps) == ([], [lone], sorted([job, knows]))
     assert done.deleted.deleted_decisions == 0
     assert sorted(r.id for r in run(g.relations.list()).items) == sorted([job, knows])
+
+
+def _steps_unseen_by_the_plan(monkeypatch, lookups):
+    real, calls = _m.stepped_relations, []
+
+    async def unseen(runner, ns, rids):
+        calls.append(rids)
+        return set() if len(calls) <= lookups else await real(runner, ns, rids)
+
+    monkeypatch.setattr(_m, "stepped_relations", unseen)
+
+
+def test_applied_prune_keeps_a_relation_a_decision_took_as_a_step_since_the_scan(monkeypatch):
+    g = employment_graph("mt")
+    job = run(g.relations.create("person:ann", "WORKS_AT", "company:acme")).id
+    run(g.decisions.create("Hire Ann", steps=[job], actor_entity="person:ann"))
+    _steps_unseen_by_the_plan(monkeypatch, 1)
+    done = run(g.maintenance.prune(older_than=_later(0.0005), relation_types=["WORKS_AT"], dry_run=False))
+    assert (done.relation_ids, done.decision_steps, done.deleted.deleted_decisions) == ([], [job], 0)
+    assert run(g.relations.get(job)) is not None
+
+
+def test_applied_history_prune_keeps_a_retired_relation_a_decision_took_as_a_step_since_the_scan(monkeypatch):
+    g = employment_graph("mt", contradiction="supersede")
+    acme, globex = (
+        run(g.insert.facts({"relations": [works_at(c, year)]})).relations[0].id
+        for c, year in (("acme", 2020), ("globex", 2021))
+    )
+    run(g.decisions.create("Move to Globex", steps=[acme, globex], actor_entity="person:ann"))
+    _steps_unseen_by_the_plan(monkeypatch, 2)
+    done = run(g.maintenance.prune(retired_before=_later(0.0005), orphaned=True, dry_run=False))
+    assert (done.entity_ids, done.relation_ids, done.decision_steps) == ([], [], [acme])
+    assert done.deleted.deleted_decisions == 0
+    assert [v.is_current for v in run(g.relations.versions(acme))] == [False]
 
 
 def test_orphan_prune_keeps_history_retired_after_retired_before():
@@ -441,12 +512,35 @@ def test_dedupe_relations_repoints_every_step_and_never_deletes_a_decision():
     }
 
 
+def test_dedupe_relations_keeps_a_step_on_a_retired_relation():
+    g = employment_graph("mt", contradiction="supersede")
+    old = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:globex", id="relation:g1"))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:globex", id="relation:g2", contradiction="off"))
+    run(g.decisions.create("Move", steps=[old.id, "relation:g2"], id="decision:move"))
+    done = run(g.maintenance.dedupe_relations(dry_run=False))
+    assert [(p.survivor, p.duplicates) for p in done.groups] == [("relation:g1", ["relation:g2"])]
+    assert done.deleted.deleted_decisions == 0
+    assert [s.relation_id for s in run(g.decisions.get("decision:move")).steps] == [old.id, "relation:g1"]
+
+
 def _fresh_link(g):
     t_entities(g, "a", "b", "c")
     time.sleep(0.01)
     cutoff = _later(0)
     time.sleep(0.01)
     return cutoff, run(g.relations.create("t:a", "KNOWS", "t:b"))
+
+
+def test_prune_older_than_keeps_the_endpoints_of_a_newer_relation():
+    g = fresh_graph("mt")
+    cutoff, fresh = _fresh_link(g)
+    plan = run(g.maintenance.prune(older_than=cutoff))
+    assert (plan.entity_ids, plan.relation_ids) == (["t:c"], [])
+    done = run(g.maintenance.prune(older_than=cutoff, dry_run=False))
+    assert (done.entity_ids, done.relation_ids) == (["t:c"], [])
+    assert run(g.relations.get(fresh.id)) is not None
+    assert sorted(e.id for e in run(g.entities.list()).items) == ["t:a", "t:b"]
 
 
 def test_prune_min_relevance_keeps_what_was_written_since_decay():
@@ -487,6 +581,24 @@ def test_applied_prune_keeps_the_endpoints_of_a_relation_made_since_the_scan(mon
     done = run(g.maintenance.prune(older_than=cutoff, dry_run=False))
     assert (done.entity_ids, done.relation_ids) == (["t:c"], [])
     assert run(g.relations.get(fresh.id)) is not None
+
+
+@pytest.mark.parametrize("since_scan", [False, True])
+def test_prune_older_than_keeps_the_endpoints_of_a_newer_retired_relation(monkeypatch, since_scan):
+    g = employment_graph("mt", contradiction="supersede")
+    time.sleep(0.01)
+    cutoff = _later(0)
+    time.sleep(0.01)
+    acme, globex = (run(g.insert.facts({"relations": [works_at(c)]})).relations[0].id for c in ("acme", "globex"))
+    assert [r.id for r in run(g.relations.list()).items] == [globex]
+    plan = run(g.maintenance.prune(older_than=cutoff))
+    assert (plan.entity_ids, plan.relation_ids) == ([], [])
+    if since_scan:
+        _unseen_by_the_scan(monkeypatch)
+    done = run(g.maintenance.prune(older_than=cutoff, dry_run=False))
+    assert (done.entity_ids, done.relation_ids) == ([], [])
+    assert run(g.entities.get("company:acme")) is not None
+    assert sorted(r.id for r in run(g.relations.list(include_invalidated=True)).items) == sorted([acme, globex])
 
 
 def test_prune_max_delete_fails_an_apply_past_the_limit_and_deletes_nothing(tmp_path, capsys):

@@ -45,6 +45,77 @@ def test_a_leading_dot_slash_and_backslashes_name_the_same_files_as_plain_slashe
         assert [s["source_id"] for s in out["sources"]] == ["vault/docs/a.md"], pattern
 
 
+def test_cli_sync_reads_text_files_and_skips_what_is_not_utf8(capsys, caplog, tmp_path):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    (tmp_path / "notes" / "b.txt").write_text("Bob knows Carol.", encoding="utf-8")
+    (tmp_path / ".hidden" / "c.md").write_text("Dan met Erin.", encoding="utf-8")
+    (tmp_path / "d.json").write_text("Dan met Erin.", encoding="utf-8")
+    (tmp_path / "bad.md").write_bytes(b"Caf\xe9 au lait")
+    (tmp_path / "empty.md").write_text(" \n", encoding="utf-8")
+    g = fresh_graph("sync-cli", extraction="regex")
+    run(dispatch(g, build_parser().parse_args(["sync", str(tmp_path)])))
+    printed = capsys.readouterr()
+    out = json.loads(printed.out)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
+        ("vault/a.md", "added"),
+        ("vault/notes/b.txt", "added"),
+    ]
+    assert [(w["code"], w["source_id"], w["message"]) for w in out["warnings"][:1]] == [
+        ("source_skipped", "vault/bad.md", "vault/bad.md was skipped: it is not valid UTF-8 text"),
+    ]
+    assert "vault/empty.md" not in [w["source_id"] for w in out["warnings"]]
+    assert "source_skipped: vault/bad.md was skipped: it is not valid UTF-8 text" in caplog.messages
+    (tmp_path / "a.md").unlink()
+    out = cli(g, ["sync", str(tmp_path), "--glob", "*.md", "--remove-missing"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/a.md", "removed")]
+    out = cli(g, ["sync", str(tmp_path), "--glob", "**/*.zz", "--remove-missing"], capsys)
+    assert out["sources"] == []
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions as a non-root user")
+def test_cli_sync_skips_an_unreadable_directory_and_retires_nothing(capsys, tmp_path):
+    (tmp_path / "locked").mkdir()
+    (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    (tmp_path / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
+    (tmp_path / "locked" / "c.md").write_text("Dan met Erin.", encoding="utf-8")
+    g = fresh_graph("sync-cli-locked", extraction="regex")
+    cli(g, ["sync", str(tmp_path)], capsys)
+    (tmp_path / "b.md").unlink()
+    (tmp_path / "locked").chmod(0)
+    try:
+        out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
+    finally:
+        (tmp_path / "locked").chmod(0o755)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/a.md", "unchanged")]
+    assert [(w["code"], w["source_id"], w["message"]) for w in out["warnings"]] == [
+        ("source_skipped", None, "vault/locked/ was skipped: it cannot be read"),
+    ]
+    out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
+        ("vault/a.md", "unchanged"),
+        ("vault/b.md", "removed"),
+        ("vault/locked/c.md", "unchanged"),
+    ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a newline in a file name")
+def test_cli_sync_remove_missing_passes_over_an_odd_name_it_does_not_match(capsys, tmp_path):
+    (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    (tmp_path / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
+    (tmp_path / "c.txt").write_text("Dan met Erin.", encoding="utf-8")
+    (tmp_path / "pic\nx.png").write_bytes(b"png")
+    g = fresh_graph("sync-cli-odd", extraction="regex")
+    cli(g, ["sync", str(tmp_path)], capsys)
+    (tmp_path / "b.md").unlink()
+    out = cli(g, ["sync", str(tmp_path), "--glob", "*.md", "--remove-missing"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
+        ("vault/a.md", "unchanged"),
+        ("vault/b.md", "removed"),
+    ]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="needs file names that are not valid UTF-8")
 def test_cli_sync_skips_a_file_or_folder_whose_name_is_not_utf8_or_holds_a_newline(capsys, caplog, tmp_path):
     raw = os.fsencode(tmp_path)
@@ -95,6 +166,50 @@ def test_cli_sync_warns_on_a_matched_file_it_cannot_stat_and_keeps_it(capsys, tm
     assert [(w["source_id"], w["message"]) for w in out["warnings"] if w["code"] == "source_skipped"] == [
         ("vault/shut/c.md", "vault/shut/c.md was skipped: it cannot be read"),
     ]
+
+
+def test_cli_sync_retires_an_emptied_file_and_leaves_other_sources(capsys, tmp_path):
+    notes, other = tmp_path / "notes", tmp_path / "other"
+    notes.mkdir()
+    other.mkdir()
+    (notes / "a.md").write_text("Ann Lee works at Acme Corp.", encoding="utf-8")
+    (other / "b.md").write_text("Cy Fox works at Initech.", encoding="utf-8")
+    g = fresh_graph("sync-cli-scope", extraction="regex")
+    cli(g, ["insert", "text", "Bob Ray works at Globex Inc.", "--source-id", "elsewhere/manual.txt"], capsys)
+    cli(g, ["sync", str(notes)], capsys)
+    cli(g, ["sync", str(other)], capsys)
+    (notes / "a.md").write_text("", encoding="utf-8")
+    out = cli(g, ["sync", str(notes), "--remove-missing"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("notes/a.md", "removed")]
+    current = {r.from_entity for r in run(g.relations.list()).items if r.is_current}
+    assert current == {"thing:bob-ray", "thing:cy-fox"}
+
+
+def test_cli_sync_exits_1_after_printing_when_a_source_failed(capsys, tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    (vault / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
+    (vault / "bad.md").write_bytes(b"Caf\xe9")
+    g = fresh_graph("sync-cli-exit", extraction="regex")
+    text, down = g.insert._text, []
+
+    async def flaky(body, **options):
+        if "BOOM" in body or down:
+            raise RuntimeError("provider 500")
+        return await text(body, **options)
+
+    def sync() -> tuple[int, list[tuple[str, str]]]:
+        code = run(dispatch(g, build_parser().parse_args(["sync", str(vault)])))
+        return code, [(s["source_id"], s["status"]) for s in json.loads(capsys.readouterr().out)["sources"]]
+
+    monkeypatch.setattr(g.insert, "_text", flaky)
+    assert sync() == (0, [("vault/a.md", "added"), ("vault/b.md", "added")])
+    (vault / "a.md").write_text("BOOM", encoding="utf-8")
+    assert sync() == (1, [("vault/a.md", "failed"), ("vault/b.md", "unchanged")])
+    (vault / "b.md").write_text("Bob knows Dan.", encoding="utf-8")
+    down.append(True)
+    assert sync() == (1, [("vault/a.md", "failed"), ("vault/b.md", "failed")])
 
 
 def test_cli_sync_rejects_a_missing_directory_and_a_bad_interval(tmp_path):
@@ -204,6 +319,36 @@ def test_watch_retires_a_file_deleted_while_its_directory_was_locked(tmp_path, m
     finally:
         locked.chmod(0o755)
         run(lines.aclose())
+
+
+def test_cli_sync_keeps_same_named_files_of_two_folders_apart(capsys, tmp_path):
+    for folder, text in (("team-a", "Ann Lee works at Acme Corp."), ("team-b", "Bob Ray works at Globex Inc.")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "README.md").write_text(text, encoding="utf-8")
+    g = fresh_graph("sync-cli-two", extraction="regex")
+    cli(g, ["sync", str(tmp_path / "team-a")], capsys)
+    out = cli(g, ["sync", str(tmp_path / "team-b"), "--remove-missing"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("team-b/README.md", "added")]
+    out = cli(g, ["sync", str(tmp_path / "team-a")], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("team-a/README.md", "unchanged")]
+    current = {r.from_entity for r in run(g.relations.list()).items if r.is_current}
+    assert current == {"thing:ann-lee", "thing:bob-ray"}
+
+
+def test_cli_sync_retires_a_file_deleted_after_its_folder_moved(capsys, tmp_path):
+    (tmp_path / "old" / "notes").mkdir(parents=True)
+    (tmp_path / "old" / "notes" / "a.md").write_text("Ann Lee works at Acme Corp.", encoding="utf-8")
+    (tmp_path / "old" / "notes" / "b.md").write_text("Bob Ray works at Globex Inc.", encoding="utf-8")
+    g = fresh_graph("sync-cli-moved", extraction="regex")
+    cli(g, ["sync", str(tmp_path / "old" / "notes")], capsys)
+    (tmp_path / "old").rename(tmp_path / "new")
+    (tmp_path / "new" / "notes" / "b.md").unlink()
+    out = cli(g, ["sync", str(tmp_path / "new" / "notes"), "--remove-missing"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
+        ("notes/a.md", "unchanged"),
+        ("notes/b.md", "removed"),
+    ]
+    assert {r.from_entity for r in run(g.relations.list()).items if r.is_current} == {"thing:ann-lee"}
 
 
 def test_cli_sync_remove_missing_keeps_the_notes_of_another_folder_with_the_same_name(capsys, tmp_path):

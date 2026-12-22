@@ -525,6 +525,19 @@ def test_null_facts_file_fails_cleanly(capsys, tmp_path):
     assert capsys.readouterr().err == expected
 
 
+def test_relation_update_aliases_and_dry_run_plans_omit_deleted(capsys):
+    g = new_graph()
+    t_entities(g, "a", "b")
+    cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1", "--prop", "x=1"], capsys)
+    out = cli(g, ["relation", "update", "relation:r1", "--prop", "w=2", "--remove-prop", "x"], capsys)
+    assert out["properties"] == {"w": 2}
+    assert "deleted" not in cli(g, ["maintenance", "dedupe-relations"], capsys)
+    assert cli(g, ["maintenance", "dedupe-relations"], capsys)["dry_run"] is True
+    plan = cli(g, ["maintenance", "prune", "--min-relevance", "0.5"], capsys)
+    assert "deleted" not in plan and plan["dry_run"] is True
+    assert "deleted" in cli(g, ["maintenance", "dedupe-relations", "--apply"], capsys)
+
+
 def test_surface_hints_flag_errors_and_iso_times(capsys, tmp_path, monkeypatch):
     for key in ("SELFGRAPH_LLM_PROVIDER", "SELFGRAPH_LLM_MODEL", "SELFGRAPH_RESOLVER"):
         monkeypatch.delenv(key, raising=False)
@@ -622,6 +635,17 @@ def test_export_obsidian_refuses_a_non_empty_directory_and_force_removes_only_it
     assert cli(g, ["export", "obsidian", str(vault), "--force"], capsys)["removed"] == 1
     assert sorted(p.name for p in vault.iterdir()) == [".selfgraph-export.json", "Ann.md", "Mine.md"]
     assert (tmp_path / "outside.md").read_text() == "outside"
+
+
+def test_export_obsidian_creates_a_missing_directory_for_an_empty_namespace(capsys, tmp_path):
+    vault = tmp_path / "new" / "vault"
+
+    assert cli(fresh_graph("export-empty"), ["export", "obsidian", str(vault)], capsys) == {
+        "directory": str(vault),
+        "notes": 0,
+        "removed": 0,
+    }
+    assert json.loads((vault / ".selfgraph-export.json").read_text()) == {"notes": []}
 
 
 def test_export_obsidian_force_skips_recorded_notes_behind_a_symlinked_folder(capsys, tmp_path):

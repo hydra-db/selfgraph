@@ -6,10 +6,16 @@ from pathlib import Path
 
 import pytest
 from helpers import WORKS_AT_SPEC, cli, fresh_graph, instant, run, utc, works_at
+from pydantic import TypeAdapter
 
 from selfgraph import (
     SelfGraph,
+    SnapshotEdge,
+    SnapshotEnd,
+    SnapshotHeader,
     SnapshotImport,
+    SnapshotNode,
+    SnapshotRow,
     SQLiteStore,
     ValidationError,
     relation_id,
@@ -26,10 +32,13 @@ from selfgraph._serde import (
     L_TRACE,
     LABELS,
 )
-from selfgraph.cli import main
+from selfgraph.cli import build_parser, dispatch, main
 from selfgraph.runtime import to_jsonable
 
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
+
+
+ANN_GLOBEX = relation_id("person:ann", "WORKS_AT", "company:globex")
 ENTITIES = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
 END = {"kind": "end", "nodes": 0, "edges": 0}
 
@@ -63,6 +72,34 @@ def _view(g, held):
         "versions": to_jsonable(run(g.relations.versions(ANN_ACME))),
         "merges": to_jsonable(run(g.entities.merges("person:ann")).items),
     }
+
+
+def test_snapshot_restores_sources_passages_versions_merges_and_timestamps():
+    g, held = _filled()
+    rows = run(g.export_snapshot())
+    back = _graph()
+    assert run(back.import_snapshot(rows)) == SnapshotImport(nodes=len(rows) - 1 - 4 - 1 - 1, edges=4)
+    again = run(back.export_snapshot())
+    assert again[0] == SnapshotHeader(version=1, namespace=back.namespace)
+    assert again[1:] == rows[1:]
+    view = _view(back, held)
+    assert view == _view(g, held)
+    assert ("passage", f"{run(g.relations.evidence(ANN_ACME)).items[0].source_version}:chunk:0") in view["hits"]
+    assert view["as_of"] == [ANN_ACME]
+    assert view["known_at"] == [ANN_GLOBEX]
+    assert [v.invalidated_at for v in run(back.relations.versions(ANN_ACME))] == [utc(2021)]
+    assert view["merges"][0]["absorbed_id"] == "person:annie"
+
+
+def test_snapshot_rows_and_import_counts_are_typed_and_dump_to_the_jsonl_rows():
+    g, _ = _filled()
+    rows = run(g.export_snapshot())
+    kinds = [SnapshotHeader, SnapshotNode, SnapshotEdge, SnapshotEnd]
+    assert [type(rows[i]) for i in (0, 1, -2, -1)] == kinds
+    assert TypeAdapter(list[SnapshotRow]).validate_python(_rows(g)) == rows
+    end = rows[-1]
+    assert isinstance(end, SnapshotEnd)
+    assert run(_graph().import_snapshot(_rows(g))) == SnapshotImport(nodes=end.nodes - 1, edges=end.edges)
 
 
 def test_import_snapshot_needs_an_empty_namespace_and_valid_rows():
@@ -105,6 +142,30 @@ def test_import_snapshot_rejects_an_edge_whose_endpoint_is_not_a_node_row():
         "invalid_argument",
         "snapshot",
     )
+
+
+def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_path):
+    g, _ = _filled()
+    rows = _rows(g)
+    from selfgraph.cli import build_parser, dispatch
+
+    run(dispatch(g, build_parser().parse_args(["export", "snapshot"])))
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows
+    path = str(tmp_path / "graph.jsonl")
+    counts = {"nodes": len(rows) - 6, "edges": 4}
+    assert cli(g, ["export", "snapshot", path], capsys) == {"file": path, **counts}
+    back = _graph()
+    assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 7}
+    assert _rows(back)[1:] == rows[1:]
+
+
+def test_cli_exports_snapshot_and_facts_to_stdout_for_a_dash(capsys, monkeypatch, tmp_path):
+    g, _ = _filled()
+    monkeypatch.chdir(tmp_path)
+    run(dispatch(g, build_parser().parse_args(["export", "snapshot", "-"])))
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == _rows(g)
+    assert cli(g, ["export", "facts", "-"], capsys) == to_jsonable(run(g.export_facts()))
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_import_snapshot_refuses_a_cut_off_snapshot_before_writing():
@@ -312,6 +373,24 @@ def test_a_graph_stores_its_schema_again_after_another_graph_drops_the_namespace
     later = SelfGraph(store=g.store, namespace=g.namespace)
     run(later.initialize())
     assert later.schema == g.schema
+
+
+def test_migrate_sends_a_sqlite_source_to_the_local_hydradb_node(capsys, monkeypatch, tmp_path):
+    from selfgraph import runtime
+
+    (tmp_path / "app" / ".git").mkdir(parents=True)
+    for key in ("HOME", "USERPROFILE", "PATH"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.chdir(tmp_path / "app")
+    sqlite = runtime._default_store_path("sqlite")
+    assert main(["--store", "sqlite", "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    capsys.readouterr()
+    assert main(["migrate"]) == 1
+    assert capsys.readouterr().err.startswith(
+        "error[store_not_started]: no HydraDB node is running for this project at bolt://127.0.0.1:"
+    )
+    folder = runtime._default_store_path("hydradb")
+    assert os.path.exists(sqlite) and not os.path.exists(os.path.join(folder, "migrated"))
 
 
 def _sqlite_node(monkeypatch, tmp_path):

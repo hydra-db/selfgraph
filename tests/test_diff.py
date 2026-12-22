@@ -98,6 +98,21 @@ def test_diff_source_replacement_reports_retirement():
     assert first.relations_retired == []
 
 
+def test_diff_boundaries_all_revisions_and_read_only():
+    g = fresh_graph("diff-boundaries")
+    create_entities(g, "Person:Ann", "Person:Bob")
+    r1 = run(g.relations.create("person:ann", "KNOWS", "person:bob"))
+    r2 = run(g.relations.update(r1.id, set_properties={"n": 2}))
+    r3 = run(g.relations.update(r1.id, set_properties={"n": 3}))
+    before = run(g.relations.versions(r1.id))
+    d = run(g.diff(r1.created_at, r3.created_at))
+    assert d.relations_added == d.relations_retired == d.entities_created == []
+    assert [(r.id, r.revision) for r in d.relations_revised] == [(r1.id, 2), (r1.id, 3)]
+    assert [r.revision for r in run(g.diff(r1.created_at, r2.created_at)).relations_revised] == [2]
+    assert run(g.diff(r3.created_at, r3.created_at)).relations_revised == []
+    assert run(g.relations.versions(r1.id)) == before
+
+
 def test_diff_cli_and_mcp(capsys):
     from helpers import cli, mcp_session
 

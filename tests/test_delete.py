@@ -26,6 +26,22 @@ def test_relation_delete_removes_decision_steps():
     assert run(g.decisions.get(dec.id)) is None
 
 
+def test_entity_delete_cascades():
+    g = new_graph()
+    r1, r2, pref, dec = build(g)
+    dr = run(g.entities.delete("person:soham"))
+    assert dr.deleted_entities == 1
+    assert dr.deleted_relation_versions >= 2
+    assert dr.deleted_preference_versions >= 1
+    assert dr.deleted_decisions == 1
+
+    assert run(g.entities.get("person:soham")) is None
+    assert run(g.relations.get(r1.id)) is None
+    assert run(g.preferences.get(pref.id)) is None
+    assert run(g.relations.get(r2.id)) is not None
+    assert run(g.decisions.get(dec.id)) is None
+
+
 @skip_on_generic
 def test_entity_delete_removes_profile():
     g = new_graph()
@@ -33,6 +49,20 @@ def test_entity_delete_removes_profile():
     run(g.entities.delete("person:soham"))
     rows = run(g.run_cypher("MATCH (p:Profile {id:'profile:person:soham'}) RETURN p.id AS id"))
     assert rows.rows == []
+
+
+def test_entity_delete_clears_preference_about_entity():
+    g = fresh_graph("about")
+    create_entities(g, "Person:Soham", "Company:HydraDB", "Topic:Graphs")
+    pref = run(
+        g.preferences.create("person:soham", "database", "company:hydradb", about_entity="topic:graphs", strength=0.4)
+    )
+    dr = run(g.entities.delete("topic:graphs"))
+    assert dr.deleted_preference_versions == 0
+    current = run(g.preferences.get(pref.id))
+    assert current.about_entity is None
+    assert current.revision == 2 and current.strength == 0.4
+    assert run(g.preferences.update(pref.id, strength=0.6)).about_entity is None
 
 
 POOL = ("kind0:a", "kind1:b", "kind2:c")
@@ -103,6 +133,26 @@ def test_deleted_preference_versions_is_the_same_in_every_delete_order_and_in_pr
             assert done.entity_ids == sorted(POOL[i] for i in gone), (name, gone)
             assert done.deleted.deleted_preference_versions == count, (name, gone)
             _check_state(g, pid, bystander, shape, gone, removed)
+
+
+def test_user_updates_are_counted_but_the_about_cleanup_is_not():
+    g, pid, _ = _pool_graph(SHAPES["distinct"])
+    assert run(g.entities.delete("kind2:c")).deleted_preference_versions == 0
+    run(g.preferences.update(pid, strength=0.9))
+    assert run(g.entities.delete("kind1:b")).deleted_preference_versions == AUTHORED + 1
+    assert run(g.preferences.get(pid)) is None
+    g, pid, _ = _pool_graph(SHAPES["distinct"])
+    run(g.preferences.update(pid, clear=["about_entity"]))
+    assert run(g.entities.delete("kind1:b")).deleted_preference_versions == AUTHORED + 1
+    assert run(g.preferences.get(pid)) is None
+
+
+def test_deleting_a_preference_does_not_count_the_about_cleanup_version():
+    g, pid, _ = _pool_graph(SHAPES["distinct"])
+    run(g.entities.delete("kind2:c"))
+    assert len(run(g.preferences.versions(pid))) == AUTHORED + 1
+    assert run(g.preferences.delete(pid)).deleted_preference_versions == AUTHORED
+    assert run(g.preferences.get(pid)) is None
 
 
 def decision_graph():

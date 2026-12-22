@@ -113,3 +113,18 @@ def test_cli_schema_prints_and_exports_the_stored_schema(capsys, tmp_path):
     assert Schema.model_validate(json.loads(capsys.readouterr().out)) == Schema.model_validate(SCHEMA)
     assert kuzu_main(tmp_path, "schema", "export") == 0
     assert [t["label"] for t in json.loads(capsys.readouterr().out)["node_types"]] == ["Person", "Company"]
+
+
+def test_import_snapshot_restores_the_stored_schema_only_into_a_graph_without_one():
+    source = new_graph(namespace=unique_ns("stored-schema"), schema=SCHEMA)
+    run(source.entities.create("Ann", "Person"))
+    rows = run(source.export_snapshot())
+    nodes = sum(row.kind == "node" for row in rows)
+    assert [row.label for row in rows if getattr(row, "label", None) == "GraphSchema"] == ["GraphSchema"]
+    bare = new_graph(namespace=unique_ns("stored-schema"))
+    assert run(bare.import_snapshot(rows)).model_dump() == {"nodes": nodes, "edges": 0}
+    assert bare.schema == source.schema
+    assert new_graph(namespace=bare.namespace).schema == source.schema
+    other = new_graph(namespace=unique_ns("stored-schema"), schema=OTHER)
+    assert run(other.import_snapshot(rows)).model_dump() == {"nodes": nodes - 1, "edges": 0}
+    assert new_graph(namespace=other.namespace).schema == other.schema

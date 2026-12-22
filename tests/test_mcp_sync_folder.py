@@ -119,6 +119,23 @@ def test_mcp_sync_folder_skips_what_gitignore_and_selfgraphignore_exclude(tmp_pa
     )
 
 
+def test_mcp_sync_folder_retires_a_file_deleted_after_the_project_moved(tmp_path, monkeypatch):
+    (tmp_path / "proj-a" / "notes").mkdir(parents=True)
+    (tmp_path / "proj-a" / "notes" / "a.md").write_text("Ann Lee works at Acme Corp.", encoding="utf-8")
+    (tmp_path / "proj-a" / "notes" / "b.md").write_text("Bob Ray works at Globex Inc.", encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "proj-a")
+    with mcp_session(prefix="mcp-sync-moved") as srv:
+        run(srv.sync_folder("notes"))
+        (tmp_path / "proj-a").rename(tmp_path / "proj-b")
+        (tmp_path / "proj-b" / "notes" / "b.md").unlink()
+        monkeypatch.chdir(tmp_path / "proj-b")
+        out = run(srv.sync_folder("notes", remove_missing=True))
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
+        ("notes/a.md", "unchanged"),
+        ("notes/b.md", "removed"),
+    ]
+
+
 def _repo(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / "xdg" / "git").mkdir(parents=True)

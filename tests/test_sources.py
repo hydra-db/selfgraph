@@ -203,6 +203,53 @@ def test_a_retire_that_fails_partway_finishes_on_retry(monkeypatch):
     assert run(g.sources.get("crm")).source_version is None
 
 
+def _replace_without_repeating_retirement(g, globex):
+    initech = {"type": "Company", "name": "Initech"}
+    initech_rel = {"from_entity": "person:ann", "type": "ADVISES", "to_entity": "company:initech"}
+    initech_id = relation_id(**initech_rel)
+
+    first = run(
+        g.insert.text(
+            "Ann works at Globex and advises Initech.",
+            source_id="doc2",
+            replace_source=True,
+            event_time="2024-01-01",
+            facts={"entities": [PEOPLE[0], PEOPLE[2], initech], "relations": [globex, initech_rel]},
+        )
+    )
+    second = run(
+        g.insert.text(
+            "Ann works at Globex and advises Initech.",
+            source_id="doc2",
+            replace_source=True,
+            event_time="2024-06-01",
+            facts={"entities": [PEOPLE[0], PEOPLE[2]], "relations": [globex]},
+        )
+    )
+    assert second.source_diff.retired == [initech_id]
+    versions_after_second = run(g.relations.versions(initech_id))
+    assert len(versions_after_second) == 1
+    retired_at = versions_after_second[0].invalidated_at
+    assert retired_at is not None
+    assert versions_after_second[0].invalidated_by == first.source_version
+
+    third = run(
+        g.insert.text(
+            "Ann works at Globex.",
+            source_id="doc2",
+            replace_source=True,
+            event_time="2024-09-01",
+            facts={"entities": [PEOPLE[0], PEOPLE[2]], "relations": [globex]},
+        )
+    )
+    assert third.source_diff.retired == []
+    assert [w for w in third.warnings if w.code == "fact_retired_by_source"] == []
+    versions_after_third = run(g.relations.versions(initech_id))
+    assert len(versions_after_third) == 1
+    assert versions_after_third[0].invalidated_at == retired_at
+    assert versions_after_third[0].invalidated_by == first.source_version
+
+
 def test_same_text_replace_does_not_re_report_retirement_with_no_supported_rival():
     schema = {
         **WORKS_AT_SPEC,
@@ -252,6 +299,63 @@ def test_same_text_replace_does_not_re_report_retirement_with_no_supported_rival
     assert not any(w.code == "fact_retired_by_source" for w in retried.warnings)
     assert run(g.relations.get(old_id)) is None
     assert run(g.relations.get(new_id)) is None
+
+
+@pytest.mark.parametrize("mode", ["retire", "replace", "restated"])
+def test_a_retire_or_replace_cut_off_before_restore_finishes_on_retry(monkeypatch, mode):
+    schema = {**WORKS_AT_SPEC, "relations": [*WORKS_AT_SPEC["relations"], {"type": "ADVISES"}]}
+    g = fresh_graph(f"sources-restore-{mode}", schema=schema, contradiction="supersede")
+    acme = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
+    globex = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:globex"}
+    run(
+        g.insert.text(
+            "Ann works at Acme.",
+            source_id="doc1",
+            event_time="2020-01-01",
+            facts={"entities": PEOPLE[:2], "relations": [acme]},
+        )
+    )
+    if mode == "restated":
+        _replace_without_repeating_retirement(g, globex)
+    else:
+        run(
+            g.insert.text(
+                "Ann works at Globex.",
+                source_id="doc2",
+                event_time="2024-01-01",
+                facts={"entities": [PEOPLE[0], PEOPLE[2]], "relations": [globex]},
+            )
+        )
+    text = "Ann works at Globex." if mode == "restated" else "Ann moved on."
+
+    def replace():
+        return run(
+            g.insert.text(text, source_id="doc2", replace_source=True, facts={"entities": PEOPLE[:1], "relations": []})
+        )
+
+    acme_id = relation_id(**acme)
+    original = g.store.create_edges
+
+    async def flaky(ns, from_label, to_label, rows):
+        if any(row[3].get("id") == acme_id for row in rows):
+            raise ConnectionError("store disconnected")
+        return await original(ns, from_label, to_label, rows)
+
+    if AUTO_COMMIT:
+        with monkeypatch.context() as patch:
+            patch.setattr(g.store, "create_edges", flaky)
+            with pytest.raises(ConnectionError, match="store disconnected"):
+                if mode == "retire":
+                    run(g.sources.retire("doc2"))
+                else:
+                    replace()
+    result = run(g.sources.retire("doc2")) if mode == "retire" else replace()
+    assert result.source_diff.retired == [relation_id(**globex)]
+    if mode == "restated":
+        assert replace().source_diff.retired == []
+    assert [r.to_entity for r in run(g.relations.list()).items] == ["company:acme"]
+    assert run(g.relations.get(relation_id(**globex))) is None
+    assert (run(g.sources.get("doc2")).source_version is not None) is (mode != "retire")
 
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason="auto-commit stores keep earlier writes when restore fails")

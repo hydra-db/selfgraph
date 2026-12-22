@@ -897,6 +897,15 @@ def test_install_rejects_a_kept_entry_whose_settings_the_server_rejects(capsys, 
     assert snapshot(project) == before
 
 
+def test_install_creates_the_store_in_an_empty_placeholder_file(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
+    (project / "graph.sqlite").write_bytes(b"")
+    code, out, err = install(capsys, "claude", "--store", "sqlite", "--uri", "graph.sqlite")
+    assert (code, out[-1], err) == (0, "Restart or reload the agent to pick up the change.", [])
+    assert (project / "graph.sqlite").stat().st_size > 0
+
+
 def test_install_opens_an_existing_store_file_read_only(capsys, dirs, monkeypatch):
     project, _ = dirs
     monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)

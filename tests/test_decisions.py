@@ -248,6 +248,31 @@ def test_insert_restating_a_decision_keeps_what_it_leaves_out():
 
 
 @pytest.mark.parametrize("step_first", [False, True])
+def test_decision_ids_cannot_overwrite_steps_in_either_creation_order(step_first):
+    g = new_graph()
+    rel, _ = seed(g)
+
+    def with_step():
+        return run(g.decisions.create("With a step", id="decision:first", steps=[rel.id]))
+
+    def with_old_step_id():
+        return run(g.decisions.create("Independent decision", id="decision:first:step:0"))
+
+    if step_first:
+        with_step()
+        with_old_step_id()
+    else:
+        with_old_step_id()
+        with_step()
+    assert run(g.decisions.get("decision:first:step:0")).title == "Independent decision"
+    assert [s.relation_id for s in run(g.decisions.get("decision:first")).steps] == [rel.id]
+    run(g.decisions.delete("decision:first:step:0"))
+    assert [s.relation_id for s in run(g.decisions.get("decision:first")).steps] == [rel.id]
+    assert run(g.relations.delete(rel.id)).deleted_decisions == 1
+    assert run(g.decisions.get("decision:first")) is None
+
+
+@pytest.mark.parametrize("step_first", [False, True])
 def test_internal_step_prefix_is_reserved_in_either_creation_order(step_first):
     g = new_graph()
     rel, _ = seed(g)

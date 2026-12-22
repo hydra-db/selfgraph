@@ -349,6 +349,16 @@ def test_every_list_rejects_a_cursor_it_did_not_write():
                 run(list_fn(bad))
 
 
+def test_entity_and_relation_documents_over_32_kb_round_trip():
+    g = fresh_graph("big")
+    blob = "x" * 40_000
+    run(g.entities.create("Huge", "Thing", properties={"blob": blob}))
+    run(g.entities.create("Other", "Thing"))
+    rel = run(g.relations.create("thing:huge", "LINKS", "thing:other", properties={"blob": blob}))
+    assert run(g.entities.get("thing:huge")).properties["blob"] == blob
+    assert run(g.relations.get(rel.id)).properties["blob"] == blob
+
+
 @pytest.mark.skipif(not HYDRADB, reason="the Bolt message limit is HydraDB's")
 def test_an_insert_larger_than_one_hydradb_message_writes_every_entity():
     g = fresh_graph("split")

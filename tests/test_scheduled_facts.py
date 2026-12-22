@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from helpers import HYDRADB, SQLITE, employment_graph, fresh_graph, run, works_at
+from helpers import HYDRADB, SQLITE, WORKS_AT_SPEC, employment_graph, fresh_graph, run, works_at
 
 from selfgraph import SelfGraph, _ops
 from selfgraph._cypher_guard import cypher_writes
@@ -153,6 +153,17 @@ def test_merge_keeps_the_relation_and_preference_a_scheduled_fact_displaces_unti
     assert shown() == (["company:acme"], ["preference"])
     monkeypatch.setattr(_ops, "now", lambda: AHEAD + timedelta(hours=2))
     assert shown() == (["company:globex"], ["disinterest"])
+
+
+def test_export_keeps_the_stored_timeline_so_an_insert_schedules_it_again():
+    g = scheduled()
+    doc = run(g.export_facts())
+    assert [r.to_entity for r in doc.relations] == ["company:globex"]
+    h = fresh_graph("schedfact", schema=WORKS_AT_SPEC, contradiction="supersede")
+    run(h.insert.facts(doc))
+    assert run(h.relations.get(g.globex.id)) is None
+    near = run(h.neighbors("person:ann", as_of=AHEAD + timedelta(hours=2))).relations
+    assert [r.to_entity for r in near] == ["company:globex"]
 
 
 def test_default_list_pages_by_id_over_current_versions_with_the_scheduled_ones_swapped_in():

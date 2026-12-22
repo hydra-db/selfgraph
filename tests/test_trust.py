@@ -488,6 +488,20 @@ def test_ossie_export_maps_types_properties_and_relations():
         Schema.model_validate({"relations": [{"type": "KNOWS"}]}).to_ossie()
 
 
+def test_obsidian_vault_cuts_long_names_without_splitting_a_character():
+    names = ["B" * 300, "\u00e9" * 150, "B" * 199 + "\u00e9" + "B" * 50, "x" * 150 + " " + "y" * 150]
+    g = fresh_graph("vault_long")
+    run(g.insert.facts({"entities": [{"type": "Thing", "name": name} for name in names]}))
+    vault = run(g.export_obsidian())
+    notes = sorted(path for path in vault if "/" not in path)
+    assert len(notes) == 4
+    for path in notes:
+        assert len(path.encode("utf-8")) <= 255
+        assert "\ufffd" not in path
+    assert "B" * 199 + ".md" in notes
+    assert "\u00e9" * 100 + ".md" in notes
+
+
 def test_obsidian_vault_strips_leading_and_trailing_dots():
     names = [". .NET", "Acme. .", "v1. ."]
     g = fresh_graph("vault_dots")
@@ -920,6 +934,24 @@ def test_prune_lists_a_merge_made_after_its_plan(monkeypatch):
     done = run(g.maintenance.prune(older_than=datetime.now(timezone.utc) + timedelta(seconds=30), dry_run=False))
     assert len(made) == 1 and (done.entity_ids, done.merge_ids) == (["thing:acme"], [made[0].id])
     assert run(g.store.match_nodes(g.namespace, "EntityMerge")) == []
+
+
+@pytest.mark.parametrize("change", ["revision", "conflict"])
+def test_dedupe_reports_what_it_merged_after_a_duplicate_changes_since_its_plan(monkeypatch, change):
+    g = fresh_graph("dedupe-race-applied")
+    run(g.insert.facts({"entities": ANN_ACME_GLOBEX}))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", id="relation:a", properties={"role": "cto"}))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", id="relation:b"))
+    props = {"since": 2020} if change == "revision" else {"role": "cfo"}
+    _before_apply(monkeypatch, g, lambda: g.relations.update("relation:b", set_properties=props))
+    done = run(g.maintenance.dedupe_relations(dry_run=False))
+    [group] = done.groups
+    assert group.versions_lost == {"relation:b": 2} and done.deleted.deleted_relation_versions == 2
+    assert group.conflicts == ({} if change == "revision" else {"relation:b": ["role"]})
+    assert run(g.relations.get("relation:a")).properties == {
+        "role": "cto",
+        **({"since": 2020} if change == "revision" else {}),
+    }
 
 
 def test_dedupe_reports_only_the_duplicates_it_folded(monkeypatch):
