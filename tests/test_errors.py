@@ -17,6 +17,7 @@ from helpers import DriverError, FakeLLM, error_links, new_graph, rows_cypher, r
 
 from selfgraph import (
     Extraction,
+    HydraDBCloudStore,
     HydraDBStore,
     KuzuStore,
     LLMConfig,
@@ -399,6 +400,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     versioned = unique_ns("versioned")
     run(SelfGraph(store=g.store, namespace=versioned, schema={"version": "2"}).entities.create("Ann", "Person"))
     outdated = SelfGraph(store=g.store, namespace=versioned, schema={"version": "1"})
+    monkeypatch.setattr(HydraDBCloudStore, "_post", lambda self, body: (402, b"{}"))
     triggers = {
         "credential_in_project": lambda: plan_install(
             ["cursor"],
@@ -472,6 +474,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "store_not_started": lambda: _no_local_node(monkeypatch, tmp_path / "nonode"),
         "store_auth_failed": lambda: _raise(no_token._error(DriverError("Neo.ClientError.Security.Unauthorized", ""))),
         "database_not_found": lambda: _raise(hydradb._error(DriverError("", "database does not exist"))),
+        "plan_limit": lambda: HydraDBCloudStore("acme", api_key="key").run_cypher("RETURN 1"),
         "wrong_engine": lambda: _raise(hydradb._error(DriverError("", "unsupported protocol version"))),
         "read_only_store": lambda: postgres.upsert_node("n", "Entity", "x", {}),
         "unsupported_read": lambda: postgres.count_nodes_by_ns("Entity"),

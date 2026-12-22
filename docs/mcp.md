@@ -1,25 +1,17 @@
 # MCP
 
-SelfGraph ships a Model Context Protocol server. It exposes the graph to an MCP
-client such as Claude Desktop, Cursor, or Codex, through the same API as the
-library.
+SelfGraph's MCP server gives an agent the graph as tools. The
+[agent guide](agents.md) covers when to call them.
 
 | SDK | Needs |
 |-----|-------|
 | Python | `pip install "selfgraph[mcp]"` |
 | TypeScript | the `@modelcontextprotocol/sdk` peer package |
 
-The default store is a [local HydraDB node per project](backends.md#the-local-hydradb-node).
-The server starts the node on the first tool call with HydraDB's `graph-node` or Docker from `PATH`. The first Docker start pulls the HydraDB
-image (about 180 MB) and prints a note on stderr; the pull stops with `store_not_started` after 10 minutes. With `SELFGRAPH_START_LOCAL=0` (or `--no-start-local`
-before `mcp`) the first tool call fails with
-[`store_not_started`](errors.md#store_not_started) until you start the node with the command `check_readiness`
-reports. For a store that needs nothing running, use embedded SQLite with `selfgraph --store sqlite install`
-(on Node 22.13 or later for TypeScript).
-
 ## Quick setup
 
-`selfgraph install` writes the server entry into an agent's config for you:
+`selfgraph install` writes the server entry into an agent's config. Restart the
+agent afterwards.
 
 ```bash
 selfgraph install                      # every agent with a config folder in this project
@@ -36,174 +28,140 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
 | `windsurf` | none | `~/.codeium/windsurf/mcp_config.json` |
 | `codex` | `.codex/config.toml` | `~/.codex/config.toml` |
 
-- With no agent named, it installs for each agent whose folder (`.claude/`,
-  `.cursor/`, and so on) already exists in the project, or in your home folder
-  with `--global`. When the project has no agent folder, it uses the one agent
-  set up in your home folder; when it finds several there, it lists them and
-  stops, so name one. An agent with one scope uses it, so `windsurf` always writes
-  the user file, and `vscode --global` fails.
-- For `claude`, it also copies the SelfGraph skill to
-  the `.claude/skills/selfgraph/` directory, or under `~/.claude/` with `--global`.
-  The TypeScript command writes the TypeScript version of the skill.
-  It prints a line for each skill file it writes, and `--dry-run` shows each
-  one's diff. It records the hash of each file it wrote in
-  `.selfgraph-install.json` in the skill folder. On a rerun, a file whose
-  content no longer matches that record, or that the record does not list, is
-  kept and named in a line such as
-  `claude: kept .claude/skills/selfgraph/references/memory.md, edited since install; pass --force to overwrite it`.
-  Pass `--force` to overwrite it with the packaged copy. A skill folder with no
-  record, such as one from an older release, is overwritten like a fresh
-  install. Every run that is not a dry run writes the record when it is missing
-  or out of date. CRLF line endings do not count as an edit.
-- For each agent, it adds a memory block to the agent's instructions file:
-  when to call `retrieve`, what to save with `insert_text`, and how to keep one
-  namespace per project. The skill's `references/memory.md` and the memory block
-  name only tools and arguments the entry's server serves. With the core
-  profile they tell the agent to save a changed fact as a correction, since
-  retiring the old one with `replace_source` needs `--tools write` or larger;
-  with those profiles they name `replace_source`. Since only an LLM turns a
-  summary into decisions and preferences, they tell the agent to write the facts
-  itself, with an example, once a reply's `tiers.extraction` is not `llm`, and
-  pass them as `facts` to `insert_text` or alone to `insert_facts`. For a read-only entry they say the server cannot save, and name
-  no write tool and no `use_namespace`, which a read-only server leaves out
-  unless started with `--no-pin-namespace`. The block sits between
-  `<!-- >>> selfgraph memory >>> -->` markers; the rest of the file is kept as is.
-  The block is found whether its lines end in LF or CRLF, and a CRLF block is
-  rewritten with CRLF, so a checkout with git `autocrlf` gets no second block.
-  Each marker must sit on a line of its own, and markers inside a closed markdown
-  code fence are left alone. A fence that is never closed does not count. When a
-  start marker has no end marker before the next start marker, or an end marker
-  has no start marker, install and `--remove` stop with `invalid_argument`
-  naming the file and line, and change nothing.
+### Which agent it picks
 
-  | Agent | Project file | User file (`--global`) |
-  |-------|--------------|------------------------|
-  | `claude` | `CLAUDE.md` | `~/.claude/CLAUDE.md` |
-  | `cursor` | `.cursor/rules/selfgraph.mdc` | none |
-  | `vscode` | `.github/copilot-instructions.md` | none |
-  | `gemini` | `GEMINI.md` | `~/.gemini/GEMINI.md` |
-  | `windsurf` | none | `~/.codeium/windsurf/memories/global_rules.md` |
-  | `codex` | `AGENTS.md` | `~/.codex/AGENTS.md` |
+With no agent named, install uses the first of these that applies:
 
-- Connection flags you pass, such as `--store`, `--uri`, `--namespace`, and
-  `--schema`, go into the entry's `env` as `SELFGRAPH_*` variables, as written.
-  Variables set only in your shell are not copied.
-- When the entry opens the local HydraDB node (no store and no URI, or
-  `hydradb` with no URI), install also writes `SELFGRAPH_START_LOCAL=1` into its
-  `env`, unless the entry already sets `SELFGRAPH_START_LOCAL`, so a value such
-  as `0` you wrote is kept. Moving the entry to another store drops it again.
-  When you name no store, neither `graph-node` nor `docker` is on `PATH`, and
-  the project's node holds no store yet (nothing in its `store/` folder and no
-  `migrated` or `volume` mark), install writes `SELFGRAPH_STORE=sqlite` instead and prints one note that says
-  so. To move to the node later, install Docker, then run
-  `selfgraph migrate --start-local` and `selfgraph install --store hydradb`.
-- A credential (`--auth`, `--llm-api-key`, or a URI with a user or password) is
-  never written to a project file, since those are often committed. Pass
-  `--global` to write it to your user config instead.
-- Other servers and keys in the file are kept, and running it again changes
-  nothing. In the Codex TOML file only the `[mcp_servers.selfgraph]` table and
-  its subtables are rewritten; comments and the rest of the file stay byte for
-  byte. An `env` written inline (`env = { ... }`) or as dotted keys
-  (`env.NAME = ...`) is moved into the `[mcp_servers.selfgraph.env]` subtable.
-  A file that does not parse is left alone, and the command fails before
-  writing any file.
-- A user config (`--global`) keeps the existing entry's other keys, such as
-  `cwd` and `enabled`, and its whole `env`. A project config may come from a
-  cloned repository, so there install rebuilds `command` and `args` and keeps
-  only `enabled` and some `SELFGRAPH_*` variables, written with only capital
-  letters, digits, and underscores (a TOML key with an escape such as `\u0054`
-  is dropped). Which variables it keeps depends on who wrote the entry last:
-  - An entry install wrote last keeps every such variable other than
-    `SELFGRAPH_TOOLS` and `SELFGRAPH_ALLOW_REMOTE_CODE`. For each project
-    config file, install records a digest of the env it wrote last in
-    `~/.selfgraph/install-trust.json`, which a repository cannot change. An env
-    that a later install replaced is unknown again. When that file is not
-    writable, a project install stops before it writes anything.
-  - Any other entry, such as one a cloned repository holds or one changed after
-    install wrote it, keeps only variables that cannot send data or keys to
-    another server: `SELFGRAPH_STORE`, `SELFGRAPH_START_LOCAL`,
-    `SELFGRAPH_NAMESPACE`, `SELFGRAPH_LEVEL`, `SELFGRAPH_MAX_TIER`,
-    `SELFGRAPH_SCHEMA_MODE`, `SELFGRAPH_RESOLVER`, `SELFGRAPH_CONTRADICTION`,
-    `SELFGRAPH_READ_ONLY`, `SELFGRAPH_LLM_TIMEOUT`, `SELFGRAPH_LLM_CONCURRENCY`,
-    `SELFGRAPH_LLM_MAX_TOKENS`, `SELFGRAPH_SQLITE_BUSY_TIMEOUT`,
-    `SELFGRAPH_OUTPUT`, `SELFGRAPH_MAINTENANCE_EVERY`, and
-    `SELFGRAPH_TELEMETRY`, so a shared `SELFGRAPH_TELEMETRY=false` stays in
-    place. `SELFGRAPH_TELEMETRY_URL` is dropped, since it chooses where reports
-    go. To keep a connection
-    or LLM setting, such as `SELFGRAPH_URI` or `SELFGRAPH_LLM_BASE_URL`, pass it
-    again as a flag, such as `--uri` or `--llm-base-url`.
+1. Every agent whose folder (`.claude/`, `.cursor/`, and so on) is in the project,
+   or in your home folder with `--global`.
+2. The one agent set up in your home folder. If there are several, it lists them
+   and stops.
 
-  Install drops the rest, such as `cwd`, `disabled`, `envFile`, `NODE_OPTIONS`,
-  npx options, `--prefix`, `--tools`, and `--read-only`, and prints one warning
-  on stderr for each, such as
-  `warning: install drops key 'cwd' from the selfgraph entry in '.mcp.json'`.
-- `--tools PROFILE` (`core`, `write`, `admin`, or `all`) and `--read-only` go
-  into the entry's `args` as the same `mcp` flags. A rerun without them keeps
-  the ones the entry already has, including ones added by hand; `--tools`
-  replaces the profile, and a read-only entry stays read-only until you edit
-  its `args` or `--remove` it. In a project config a rerun keeps neither, so
-  pass `--tools` and `--read-only` again each time.
-- `--dry-run` prints what would change. `--remove` deletes the `selfgraph` entry,
-  the skill, and the memory block. It deletes a config file that held nothing
-  else and an instructions file left empty. A symlinked file is never deleted;
-  the emptied text is written through the link. For the skill it deletes only
-  the files install wrote, leaving a symlinked skill folder alone, then
-  `.claude/skills/selfgraph/` and `.claude/skills/` when they are left
-  empty, and prints a line such as
-  `claude: removed .claude/skills/selfgraph/` for each. Other folders, such as
-  `.cursor/rules/`, `.github/` or Windsurf's `memories/`, are kept even when
-  empty, since the agent or you may have made them.
+`windsurf` has only a user file, so it always writes that. `vscode` has only a
+project file, so `vscode --global` fails.
 
-The Python command writes `selfgraph mcp`, or `python -P -m selfgraph mcp` with
-the current interpreter when the `selfgraph` on your path belongs to another
-install (`-I` on Python 3.10). The flag keeps the working folder off the import
-path, so a `selfgraph/` folder in the project the agent opens cannot run in its
-place. When that Python does not have `mcp` or the package the entry's store
-needs, such as `kuzu`, it fails with code `missing_package` before writing any
-file, and names the command that installs them. It then opens the embedded
-SQLite or Kuzu store that each planned entry resolves to, from the settings in
-its `env` and its `cwd`. A store setting the entry leaves
-unset comes from `SELFGRAPH_STORE`, `SELFGRAPH_URI`, `SELFGRAPH_DATABASE`, `SELFGRAPH_TENANT`, `SELFGRAPH_SUB_TENANT`, or
-`SELFGRAPH_READ_ONLY` in your shell, as the server inherits them from the agent.
-It reads the store once, as the [readiness](trust.md#readiness)
-check does. An existing file opens read-only, so the check never changes it; a
-missing one is created, as the server would create it. When a store does not
-open or cannot be read, install fails with the store's own code, such as
-`store_unreachable` or `store_migration_required`, writes no file, and does not
-tell you to restart the agent. An empty graph passes, and so does a Kuzu file
-that another process, such as the running server, holds. Server stores (Neo4j,
-Memgraph, FalkorDB, HydraDB, Postgres) are not opened: they need a credential
-from the agent's environment and may start later; run `selfgraph readiness` for
-them. Their settings are still validated without a connection, so an unknown
-store name or a file path given as a server URI fails with `invalid_setting`. An
-entry whose store settings hold a `${VAR}` reference, which the agent expands
-when it starts the server, that loads an `envFile`, that sets a URI with no
-store, or that leaves a server URI or Postgres database to the agent's
-environment, is not checked. A disabled entry (`enabled = false` in Codex, `"disabled": true` in JSON),
-`--dry-run`, and `--remove` skip the check.
+### Skill and memory block
 
-The TypeScript command keeps the server's packages in `~/.selfgraph/mcp`, outside
-every project, and writes a command that runs that copy by absolute path:
-`~/.selfgraph/mcp/node_modules/.bin/selfgraph mcp`, or on Windows the `node.exe`
-that ran install with that folder's `node_modules\@hydradb\selfgraph\dist\cli.js`.
-No package runner starts the server, so a `node`, `sh`, or `selfgraph` in a
-project's `node_modules/.bin` never runs. Before it writes any file, install adds
-to that folder whichever of these it lacks: `@hydradb/selfgraph` at its own
-version, `@modelcontextprotocol/sdk` at the major version it supports, the store
-package (`kuzu`, `@ladybugdb/core`, `falkordb`, or `pg`), and the LLM packages of
-the model and each `llm_tasks` model set in the entry's env or `--llm-*` args. It
-runs the npm beside the running Node, else the first one in an absolute `PATH`
-folder, with that Node, from that folder, and with no relative or
-`node_modules/.bin` folder on `PATH`. A package already there keeps its version.
-When npm fails, install fails with code `missing_package`, names the
-`npm install` line to run, and writes no file. `--dry-run` and `--remove` leave
-the folder alone.
+`claude` gets the SelfGraph skill in `.claude/skills/selfgraph/`, or under
+`~/.claude/` with `--global`. Every agent gets a memory block in its instructions
+file:
 
-Over an `npx` entry, install writes this command, keeps the arguments after
-`selfgraph` in a user config, such as `--store kuzu`, and drops the `npx` options and `-p`
-packages. In a project config it keeps none of those arguments. The command holds a path under your home folder (and on Windows the
-path of Node), so a committed project config works only on your machine; each
-teammate runs install. On Windows, run install again after moving Node. Restart or reload the agent afterwards.
+| Agent | Project file | User file (`--global`) |
+|-------|--------------|------------------------|
+| `claude` | `CLAUDE.md` | `~/.claude/CLAUDE.md` |
+| `cursor` | `.cursor/rules/selfgraph.mdc` | none |
+| `vscode` | `.github/copilot-instructions.md` | none |
+| `gemini` | `GEMINI.md` | `~/.gemini/GEMINI.md` |
+| `windsurf` | none | `~/.codeium/windsurf/memories/global_rules.md` |
+| `codex` | `AGENTS.md` | `~/.codex/AGENTS.md` |
+
+Both say when to call `retrieve`, what to save, and to keep one namespace per
+project. They name only tools the entry's server serves:
+
+| Server | What they say about saving |
+|--------|----------------------------|
+| `core` tools | Save a changed fact as a correction. |
+| `--tools write` or larger | Retire the old fact with `replace_source`. |
+| `--read-only` | The server cannot save. They name no write tool and no `use_namespace`. |
+
+Once a reply's `tiers.extraction` is not `llm`, they tell the agent to write the facts
+itself, with an example, and pass them as `facts` to `insert_text` or alone to
+`insert_facts`, since only an LLM turns a summary into decisions and preferences.
+
+**Edited skill files are kept.** Install records a hash of each file in
+`.selfgraph-install.json`. On a rerun it keeps a file you changed and names it;
+`--force` overwrites it. A skill folder with no record is overwritten.
+
+**The rest of an instructions file is kept.** The block sits between
+`<!-- >>> selfgraph memory >>> -->` and `<!-- <<< selfgraph memory <<< -->`, each on
+its own line. Markers inside a closed code fence are ignored. A block with CRLF line
+endings is found and rewritten with CRLF, so a checkout with git `autocrlf` gets no
+second block. If one marker has no
+partner, install and `--remove` stop with `invalid_argument`, name the line, and
+change nothing.
+
+### Connection settings
+
+Flags such as `--store`, `--uri`, `--namespace`, and `--schema` go into the entry's
+`env` as `SELFGRAPH_*` variables. Variables set only in your shell are not copied.
+
+| Store | What install writes |
+|-------|---------------------|
+| None named | `SELFGRAPH_START_LOCAL=1`, for the [local HydraDB node](backends.md#the-local-hydradb-node). A value you set yourself is kept. |
+| None named, no `graph-node` or `docker` on `PATH`, and no store in the project's node yet | `SELFGRAPH_STORE=sqlite`, with a note. |
+| `--store sqlite` | Embedded SQLite, with nothing to run. TypeScript needs Node 22.13 or later. |
+
+The node starts on the first tool call. The first Docker start pulls about 180 MB
+and stops with `store_not_started` after 10 minutes. With `SELFGRAPH_START_LOCAL=0`
+the first call fails with [`store_not_started`](errors.md#store_not_started) until
+you run the command `check_readiness` reports.
+
+To move from SQLite to the node later, install Docker, then run
+`selfgraph migrate --start-local` and `selfgraph install --store hydradb`.
+
+A credential (`--auth`, `--llm-api-key`, or a URI with a user or password) is never written
+to a project file. Pass `--global` to write it to your user config.
+
+### User and project configs
+
+A user config (`--global`) keeps the entry's other keys, such as `cwd` and `enabled`,
+and its whole `env`. A project config may come from a cloned repository, so there
+install rebuilds `command` and `args` and keeps only `enabled` and some `SELFGRAPH_*`
+variables:
+
+| Who wrote the entry last | Variables kept |
+|--------------------------|----------------|
+| Install, as recorded in `~/.selfgraph/install-trust.json` | All but `SELFGRAPH_TOOLS` and `SELFGRAPH_ALLOW_REMOTE_CODE` |
+| Anyone else, such as a cloned repository | Only those that cannot send data or keys to another server: `SELFGRAPH_STORE`, `SELFGRAPH_START_LOCAL`, `SELFGRAPH_NAMESPACE`, `SELFGRAPH_LEVEL`, `SELFGRAPH_MAX_TIER`, `SELFGRAPH_SCHEMA_MODE`, `SELFGRAPH_RESOLVER`, `SELFGRAPH_CONTRADICTION`, `SELFGRAPH_READ_ONLY`, `SELFGRAPH_LLM_TIMEOUT`, `SELFGRAPH_LLM_CONCURRENCY`, `SELFGRAPH_LLM_MAX_TOKENS`, `SELFGRAPH_SQLITE_BUSY_TIMEOUT`, `SELFGRAPH_OUTPUT`, `SELFGRAPH_MAINTENANCE_EVERY`, and `SELFGRAPH_TELEMETRY`, so a shared `SELFGRAPH_TELEMETRY=false` stays. `SELFGRAPH_TELEMETRY_URL` is dropped, since it chooses where reports go. Pass a connection or LLM setting, such as `--uri` or `--llm-base-url`, again. |
+
+Install prints a warning on stderr for each key it drops, such as `cwd`, `envFile`,
+`--tools`, or `--read-only`. When the trust file is not writable, a project install
+stops before it writes anything.
+
+### Rerun, preview, and remove
+
+- **Rerun.** Changes nothing that is already right. Other servers, keys, and
+  comments are kept. `--tools` and `--read-only` stay as they were. `--tools`
+  replaces the profile; to lift `--read-only`, edit the entry or remove it. A project
+  config keeps neither, so pass them again each time. A file that
+  does not parse is left alone, and install fails before it writes.
+- **`--dry-run`.** Prints what would change.
+- **`--remove`.** Deletes the entry, the skill files install wrote, and the memory
+  block, then any config, instructions file, or skill folder left empty. Other
+  folders stay. A symlinked file is emptied, never deleted.
+
+### Checks before writing
+
+Install writes nothing when one of these fails:
+
+| Check | Error |
+|-------|-------|
+| The Python that runs the server has `mcp` and the store's package. | `missing_package`, with the install command |
+| An embedded SQLite or Kuzu file opens and reads. An existing file is opened read-only; a missing one is created, as the server would create it. | The store's own code, such as `store_migration_required` |
+| A server store's settings are valid. It is not contacted, so run `selfgraph readiness` for that. | `invalid_setting` |
+
+A store setting the entry leaves unset comes from your shell, as the server inherits it
+from the agent: `SELFGRAPH_STORE`, `SELFGRAPH_URI`, `SELFGRAPH_DATABASE`,
+`SELFGRAPH_TENANT`, `SELFGRAPH_SUB_TENANT`, or `SELFGRAPH_READ_ONLY`.
+
+An entry that depends on the agent's environment (`${VAR}`, `envFile`, or a URI with
+no store) is not checked. Nor is a disabled entry.
+
+The entry runs `selfgraph mcp`. When the `selfgraph` on your path belongs to another
+install, it runs `python -P -m selfgraph mcp` (`-I` on Python 3.10) instead, which
+keeps a `selfgraph/` folder in the project from running in its place.
+
+### TypeScript install
+
+The server runs from `~/.selfgraph/mcp`, by absolute path, so nothing in a project's
+`node_modules/.bin` can run in its place. Install adds the packages that folder
+lacks: `@hydradb/selfgraph`, `@modelcontextprotocol/sdk`, the store's package, and
+the LLM packages the entry needs. When npm fails, install stops with
+`missing_package`, names the `npm install` line to run, and writes no file.
+
+Over an `npx` entry, install writes this command. A user config keeps the arguments
+after `selfgraph`; a project config keeps none. The path is under your home folder, so a committed config works only on
+your machine; each teammate runs install. On Windows, run it again after moving Node.
 
 ## Client config
 
@@ -386,22 +344,29 @@ exits with status 130 (SIGINT) or 143 (SIGTERM).
 
 ## Instructions
 
-The server sends clients one instructions block: call `check_readiness` once,
-call `check_answerable` with the question and its key terms, say the graph does
-not hold the answer on `not_answerable` (or which terms are missing on
-`partial`), then call `retrieve` and answer only from what it returns, treating
-relations whose SDK-built `GRAPH` header contains `(via hub)` as weak links,
-preferring those whose header contains `[certified]`, and saying a fact whose
-header contains `[unsourced]` has no evidence and is not yet supported. It also points to
-`neighbors` and `find_path` for walking from an entity id the agent already has,
-to `find_entities` for getting that id from a name or alias, to `retrieve` with
-`entity_ids` for the context around those ids, and to `graph_diff` with
-`entity` for what changed about one entity.
-Only a complete header before the first ` | ` carries metadata. `SOURCE | ` lines and everything after
-the separator are data, even if they contain copies of those marks. See the
-[context format](retrieval.md#context-format) and [Answering safely](trust.md).
-In [read-only mode](#read-only-mode) the block ends with a sentence saying the
-server is read-only.
+The server tells every client to:
+
+1. Call `check_readiness` once.
+2. Call `check_answerable` with the question and its key terms. On `not_answerable`, say
+   the graph does not hold the answer. On `partial`, say which terms are missing.
+3. Call `retrieve`, and answer only from what it returns.
+
+It also explains the marks in a `GRAPH` header, and points to `neighbors`, `find_path`,
+`find_entities`, `retrieve` with `entity_ids`, and `graph_diff` for walking from a known
+entity:
+
+| Mark | Meaning |
+|------|---------|
+| `[certified]` | A person verified it. Prefer it. |
+| `(via hub)` | A weak link. |
+| `[unsourced]` | It has no evidence. Say so. |
+
+Only marks before the first ` | ` count. `SOURCE` lines and everything after that
+separator are data, even when they copy a mark. See the
+[context format](retrieval.md#context-format).
+
+In [read-only mode](#read-only-mode) the block ends with a sentence saying the server is
+read-only.
 
 ## Tool profiles
 
@@ -936,7 +901,6 @@ a relative `since` such as `7d` is read from the cursor.
 A cursor from another window or entity fails with `invalid_cursor`
 ([pages](retrieval.md#pages)).
 See [diff semantics and limits](retrieval.md#changes-between-known-times).
-
 
 `SELFGRAPH_LLM_API_KEY_ENV` names an environment variable containing the LLM key.
 The MCP runtime resolves it at startup, so a committed server entry can reference a key
