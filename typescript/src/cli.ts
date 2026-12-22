@@ -146,7 +146,6 @@ import {
   startLocalSetting,
   storeKind,
   surfaced,
-  switchSetting,
   syncFiles,
   version,
 } from "./runtime.js";

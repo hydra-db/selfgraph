@@ -22,7 +22,7 @@ import {
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { peerDependencies } from "../package.json";
-import { maskUri, redactUris, ValidationError } from "./errors.js";
+import { maskUri, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
 import { moduleUrl } from "./internal/optional.js";
 import { isPlainObject, pyRepr, shellQuote } from "./internal/py.js";
