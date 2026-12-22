@@ -855,10 +855,9 @@ class LocalHydraDBStore(HydraDBStore):
             trusted_certificates=TrustCustomCAs(node_cert(self.folder)),
         )
 
-    def _rejected(self, exc: BaseException) -> StoreError:
+    def _rejected(self) -> StoreError:
         """The error for a node on this project's port that rejects its token, naming the node SelfGraph started.
 
-        @param exc (BaseException): the store_auth_failed error the node raised.
         @return (StoreError): the store_not_started error to raise in its place.
         """
         pid = _recorded_int(self.folder, "pid") if _recorded_int(self.folder, "port") == self.port else None
@@ -900,7 +899,7 @@ class LocalHydraDBStore(HydraDBStore):
                 return
             except StoreError as exc:
                 if exc.code == "store_auth_failed":
-                    raise self._rejected(exc) from exc
+                    raise self._rejected() from exc
                 if initialized and _LEFTOVER_LEASE in str(exc).lower():
                     raise StoreError(
                         f"the HydraDB node for this project at {uri} answers but fails every write with an internal "
