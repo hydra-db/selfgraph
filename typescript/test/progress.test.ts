@@ -3,7 +3,7 @@ import type { z } from "zod";
 
 import { main } from "../src/cli.js";
 import type { LLMClient } from "../src/protocols.js";
-import { tempKuzu } from "./helpers.js";
+import { captureOutput, tempKuzu } from "./helpers.js";
 
 const { fakeLlm, stalls } = vi.hoisted(() => ({
   stalls: { relations: false },
@@ -31,19 +31,8 @@ const uri = tempKuzu("sg-progress-");
  * @return (Promise<[number, string]>): the exit code and everything written to stderr.
  */
 async function run(argv: string[]): Promise<[number, string]> {
-  const err: string[] = [];
-  const errSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => err.push(String(chunk)) > 0);
-  const outSpy = vi.spyOn(process.stdout, "write").mockImplementation((...args: unknown[]) => {
-    const done = args.find((a) => typeof a === "function") as (() => void) | undefined;
-    done?.();
-    return true;
-  });
-  try {
-    return [await main(argv), err.join("")];
-  } finally {
-    errSpy.mockRestore();
-    outSpy.mockRestore();
-  }
+  const { result, err } = await captureOutput(() => main(argv));
+  return [result, err];
 }
 
 describe("insert progress", () => {

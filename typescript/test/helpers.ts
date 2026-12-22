@@ -621,6 +621,31 @@ export async function captureLog<T>(fn: () => T | Promise<T>): Promise<{ result:
 }
 
 /**
+ * Run a function with stdout and stderr captured and return what it wrote.
+ *
+ * @param fn (() => T | Promise<T>): the function to run.
+ * @return (Promise<{ result: T; out: string; err: string }>): its result, stdout, and stderr.
+ */
+export async function captureOutput<T>(fn: () => T | Promise<T>): Promise<{ result: T; out: string; err: string }> {
+  const chunks = { out: "", err: "" };
+  const capture =
+    (key: "out" | "err") =>
+    (chunk: unknown, ...rest: unknown[]) => {
+      chunks[key] += String(chunk);
+      (rest.find((arg) => typeof arg === "function") as (() => void) | undefined)?.();
+      return true;
+    };
+  const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
+  const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+  try {
+    return { result: await fn(), ...chunks };
+  } finally {
+    out.mockRestore();
+    err.mockRestore();
+  }
+}
+
+/**
  * Give a partial fake store every GraphStore method it lacks, each throwing when called.
  *
  * @param store (T): the fake, with the methods a test needs.

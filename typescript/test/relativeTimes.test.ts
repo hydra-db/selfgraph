@@ -4,7 +4,7 @@ import { buildParser, main } from "../src/cli.js";
 import { ValidationError } from "../src/errors.js";
 import { close } from "../src/mcp.js";
 import { parseTime } from "../src/validate.js";
-import { forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
+import { captureOutput, forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
 
 const clock = vi.hoisted(() => ({ now: null as (() => Date) | null }));
 vi.mock("../src/internal/time.js", async (original) => {
@@ -30,25 +30,8 @@ const PEOPLE = {
  * @return (Promise<{ code: number; out: string; err: string }>): the exit code, stdout, and stderr.
  */
 async function cli(args: string[]): Promise<{ code: number; out: string; err: string }> {
-  const out: string[] = [];
-  const err: string[] = [];
-  const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, ...rest: unknown[]) => {
-    out.push(String(chunk));
-    const done = rest.find((r) => typeof r === "function") as (() => void) | undefined;
-    done?.();
-    return true;
-  });
-  const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
-    err.push(String(chunk));
-    return true;
-  });
-  try {
-    const code = await main(args);
-    return { code, out: out.join(""), err: err.join("") };
-  } finally {
-    stdout.mockRestore();
-    stderr.mockRestore();
-  }
+  const { result: code, out, err } = await captureOutput(() => main(args));
+  return { code, out, err };
 }
 
 afterEach(() => {
