@@ -1170,19 +1170,6 @@ class CypherPrimitives(CypherRunner):
             pattern, params = found
             await self._run(f"MATCH {pattern} WHERE r.is_current = true SET r += $props", {**params, "props": props})
 
-    async def count_edges(self, ns: str, id: str) -> int:
-        """Count the versions of an edge by id.
-
-        @param ns (str): namespace.
-        @param id (str): edge id.
-        @return (int): the number of versions.
-        """
-        found = await self._by_id(ns, id)
-        if found is None:
-            return 0
-        pattern, params = found
-        return count_of((await self._run(f"MATCH {pattern} RETURN count(r) AS n", params)).rows)
-
     async def delete_edges(self, ns: str, id: str, revisions: list[int] | None = None) -> int:
         """Delete every version of an edge by id, or only some revisions, which keeps its key.
 

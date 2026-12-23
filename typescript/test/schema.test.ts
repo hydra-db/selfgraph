@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { toOssie } from "../src/export.js";
 import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, ValidationError } from "../src/index.js";
@@ -371,9 +370,6 @@ describe("renderSchemaCatalog", () => {
 });
 
 describe("schema through the client", () => {
-  const schema = {
-    entities: [{ name: "Person", properties: [{ name: "age", type: "integer" as const, required: true }] }],
-  };
   const open = freshGraphs(KUZU_SPEC, "schema");
 
   it("injects the schema catalog into the extraction prompt", async () => {

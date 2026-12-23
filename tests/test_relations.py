@@ -72,7 +72,6 @@ def test_relation_by_id_reads_seek_the_source_node(monkeypatch):
     assert run(store.get_current_edge(ns, rel.id))["from_id"] == "person:soham"
     run(store.update_current_edge(ns, rel.id, {"rank": "founder"}))
     assert [e["props"]["rank"] for e in run(store.list_edge_versions(ns, rel.id))] == ["founder"]
-    assert run(store.count_edges(ns, rel.id)) == 1
     assert run(store.delete_edges(ns, rel.id)) == 1
     assert run(store.get_current_edge(ns, rel.id)) is None
     monkeypatch.setattr(store, "_run", original)

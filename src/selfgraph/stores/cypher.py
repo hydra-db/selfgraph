@@ -120,20 +120,6 @@ class _CypherWriter(CypherPrimitives):
         self._read_timeout = read_timeout
         self._keys: dict[str, set[str]] = {}
 
-    async def lock_and_get_node(self, ns: str, label: str, id: str) -> dict | None:
-        """Acquire a write lock and return the refreshed node properties.
-
-        @param ns (str): namespace.
-        @param label (str): node label.
-        @param id (str): node id.
-        @return (dict | None): refreshed properties, or None.
-        """
-        res = await self._run(
-            f"MATCH (n:{label} {{id:$id, ns:$ns}}) SET n._lock = coalesce(n._lock, 0) + 1 RETURN n",
-            {"id": id, "ns": ns},
-        )
-        return res.rows[0]["n"] if res.rows else None
-
     async def lock_nodes(self, ns: str, label: str, ids: list[str]) -> None:
         """Drain ordered parameter batches before returning to the caller.
 
