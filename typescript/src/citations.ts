@@ -157,6 +157,16 @@ function isCommon(word: string, first: boolean): boolean {
 }
 
 /**
+ * Fold an evidence text, with a space before a superscript, subscript, or fraction that follows a digit.
+ *
+ * @param text (string): the evidence text.
+ * @return (string): the folded text, where 10² reads as 10 2 and not as 102.
+ */
+function foldEvidence(text: string): string {
+  return fold(text.replace(RAISED, " "));
+}
+
+/**
  * Fold a sentence like the evidence, and keep where each folded character was written.
  *
  * @param text (string): the sentence.
@@ -165,8 +175,9 @@ function isCommon(word: string, first: boolean): boolean {
 function foldedSpans(text: string): [string, Array<[number, number]>] {
   let folded = "";
   const spans: Array<[number, number]> = [];
+  const raised = new Set([...text.matchAll(RAISED)].map((m) => m.index));
   for (const m of text.matchAll(CLUSTER)) {
-    const piece = fold(m[0]);
+    const piece = (raised.has(m.index) ? " " : "") + fold(m[0]);
     folded += piece;
     for (let i = 0; i < piece.length; i++) spans.push([m.index, m.index + m[0].length]);
   }
@@ -221,6 +232,10 @@ function wholeWord(stretch: string): RegExp {
   return new RegExp(`(?<![0-9A-Za-z])${escaped}(?![0-9A-Za-z])`, "u");
 }
 
+const RAISED = new RegExp(
+  `(?<=[${DECIMAL_CLASS}])(?=[\\xb2\\xb3\\xb9\\xbc-\\xbe\\u2070-\\u2089\\u2150-\\u215f\\u2189])`,
+  "gu",
+);
 const CLUSTER = new RegExp(`[\\s\\S][${MARK_CLASS}\\uff9e\\uff9f]*`, "gu");
 const ATOM = new RegExp(`${UNSPACED.source}[${MARK_CLASS}]*|[^${UNSPACED.source.slice(1, -1)}]+`, "gu");
 
@@ -325,9 +340,9 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
         ? [
             {
               entity: record[0],
-              words: new Set(figureRuns(fold(record[1]).replace(ELISION, "").replace(CLITIC, "")).map(stem)),
-              text: fold(record[1]).replace(DASHES, "-"),
-              numbers: textNumbers(fold(record[1])),
+              words: new Set(figureRuns(foldEvidence(record[1]).replace(ELISION, "").replace(CLITIC, "")).map(stem)),
+              text: foldEvidence(record[1]).replace(DASHES, "-"),
+              numbers: textNumbers(foldEvidence(record[1])),
             },
           ]
         : [];

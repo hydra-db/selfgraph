@@ -8,7 +8,7 @@ from typing import TypedDict
 from typing_extensions import NotRequired
 
 from ._marks import MARK_CLASS
-from ._unicode import LETTER_CLASS, WORD_CLASS, LazyPattern
+from ._unicode import DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern
 from .errors import ValidationError
 from .ids import _FORMAT, _word_runs, normalize_text, type_name
 from .models import CitationReport, ContextEvidence, RetrievalResult, UnsupportedSentence
@@ -327,6 +327,15 @@ def _is_common(word: str, first: bool) -> bool:
     return word == word.lower() or (first and word[1:] == word[1:].lower() and folded not in _NAMES)
 
 
+def _fold_evidence(text: str) -> str:
+    """Fold an evidence text, with a space before a superscript, subscript, or fraction that follows a digit.
+
+    @param text (str): the evidence text.
+    @return (str): the folded text, where 10² reads as 10 2 and not as 102.
+    """
+    return _fold(_RAISED.sub(" ", text))
+
+
 def _folded(text: str) -> tuple[str, list[tuple[int, int]]]:
     """Fold a sentence like the evidence, and keep where each folded character was written.
 
@@ -337,7 +346,7 @@ def _folded(text: str) -> tuple[str, list[tuple[int, int]]]:
     pieces: list[str] = []
     spans: list[tuple[int, int]] = []
     for m in _CLUSTER.finditer(text):
-        piece = _fold(m[0])
+        piece = " " * bool(_RAISED.match(text, m.start())) + _fold(m[0])
         pieces.append(piece)
         spans += [m.span()] * len(piece)
     return "".join(pieces), spans
@@ -390,6 +399,7 @@ def _whole(stretch: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![0-9A-Za-z]){re.escape(stretch)}(?![0-9A-Za-z])")
 
 
+_RAISED = LazyPattern(rf"(?<=[{DECIMAL_CLASS}])(?=[\xb2\xb3\xb9\xbc-\xbe\u2070-\u2089\u2150-\u215f\u2189])")
 _CLUSTER = LazyPattern(rf"[\s\S][{MARK_CLASS}\uff9e\uff9f]*")
 _ATOM = LazyPattern(f"{_UNSPACED._source}[{MARK_CLASS}]*|[^{_UNSPACED._source[1:-1]}]+")
 
@@ -500,9 +510,9 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
         records = [
             (
                 texts[n][0],
-                {stem(word) for word in _figure_runs(_CLITIC.sub("", _ELISION.sub("", _fold(texts[n][1]))))},
-                _fold(texts[n][1]).translate(_DASHES),
-                _numbers(_fold(texts[n][1])),
+                {stem(word) for word in _figure_runs(_CLITIC.sub("", _ELISION.sub("", _fold_evidence(texts[n][1]))))},
+                _fold_evidence(texts[n][1]).translate(_DASHES),
+                _numbers(_fold_evidence(texts[n][1])),
             )
             for n in cited
             if n in texts

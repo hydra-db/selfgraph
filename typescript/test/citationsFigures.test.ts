@@ -44,6 +44,28 @@ it("checks the sign, currency and percent mark of a number", () => {
   }
 });
 
+it("keeps a superscript or a fraction apart from the digits before it", () => {
+  const cases: Array<[string, string, string[]]> = [
+    ["10²", "10²", []],
+    ["10²", "102", ["10", "²"]],
+    ["102", "10²", ["102"]],
+    ["1½", "1½", []],
+    ["1½", "1 1/2", []],
+    ["1½", "11/2", ["1", "½"]],
+    ["11/2", "1½", ["11", "11/2"]],
+    ["2024", "2024¹", []],
+    ["１０²", "10²", []],
+  ];
+  for (const [claim, source, missing] of cases) {
+    const evidence = [{ n: 1, kind: "passage", id: "p1", text: `Growth was ${source}.` }];
+    const report = checkCitations(`Growth was ${claim} [1].`, evidence);
+    expect(
+      report.unsupported.flatMap((u) => u.missing),
+      `${claim} | ${source}`,
+    ).toEqual(missing);
+  }
+});
+
 it("compares full-width numbers in their plain form and reports them as written", () => {
   const cases: Array<[string, string, string[]]> = [
     ["２５％", "２５％", []],
