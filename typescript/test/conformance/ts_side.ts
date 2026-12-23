@@ -147,7 +147,7 @@ import {
   parseOrThrow,
   RelationInput,
 } from "../../src/models.js";
-import { storedSchema, storeSchema } from "../../src/ops.js";
+import { storedSchema, storeSchema, writeGeneration } from "../../src/ops.js";
 import { dumps, summary } from "../../src/output.js";
 import type { EdgeRow, EdgeWrite, GraphPrimitives, NodeRow, Props } from "../../src/protocols.js";
 import { answerKeys, tokenList, tokens } from "../../src/retrieval.js";
@@ -3688,6 +3688,24 @@ export async function cutSourceRestore(
 }
 
 /**
+ * Read a Kuzu file's write tokens before and after a write, and count those left in the node table.
+ *
+ * @param path (string): the database file.
+ * @param ns (string): namespace.
+ * @return (Promise<[string | null, string | null, unknown]>): the tokens before, the tokens after, and the count.
+ */
+export async function kuzuTokens(path: string, ns: string): Promise<[string | null, string | null, unknown]> {
+  const store = new KuzuStore(path);
+  await using graph = new SelfGraph(store, { namespace: ns });
+  await graph.initialize();
+  const before = await writeGeneration(store, ns);
+  await graph.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+  const after = await writeGeneration(store, ns);
+  const held = await store.runCypher("MATCH (n:N) WHERE n.label = 'WriteGeneration' RETURN count(*) AS n");
+  return [before, after, held.rows[0].n];
+}
+
+/**
  * Whether two anonymous Kuzu graphs stay apart, then the error a second open of a file with other options raises.
  *
  * @param path (string): the Kuzu file to reopen.
@@ -6980,6 +6998,9 @@ async function citations(graph: SelfGraph): Promise<unknown> {
     "Sales rose 3.5 to 1.2 billion USD [1].",
     "Sales rose 3.5% to $ 1.2 billion [1].",
     "Sales rose 3.5% to € 1.2 billion [1].",
+    "Sales rose ３．５％ to ＄１．２ billion with １，２５０ staff [1].",
+    "Sales rose －3.5％ to ￥1.2 billion on ２０２４－０１－０２ [1].",
+    "Soft\u00adly, Sales™ rose １０² ㎏ and ½ ｶﾞ５％ [1].",
   ];
   return toJsonable({
     numbered: [first, later].map((r) => [r.context, r.evidence]),

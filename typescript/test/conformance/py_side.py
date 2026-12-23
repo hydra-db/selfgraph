@@ -6992,6 +6992,9 @@ async def citations(graph):
         "Sales rose 3.5 to 1.2 billion USD [1].",
         "Sales rose 3.5% to $ 1.2 billion [1].",
         "Sales rose 3.5% to € 1.2 billion [1].",
+        "Sales rose ３．５％ to ＄１．２ billion with １，２５０ staff [1].",
+        "Sales rose －3.5％ to ￥1.2 billion on ２０２４－０１－０２ [1].",
+        "Soft\u00adly, Sales™ rose １０² ㎏ and ½ ｶﾞ５％ [1].",
     ]
     return to_jsonable(
         {
@@ -8404,6 +8407,23 @@ async def determinism():
         }
 
 
+async def kuzu_tokens(path, ns):
+    """Read a Kuzu file's write tokens before and after a write, and count those left in the node table.
+
+    @param path (str): the database file.
+    @param ns (str): namespace.
+    @return (list): the tokens before, the tokens after, and the count.
+    """
+    from selfgraph import KuzuStore, _ops
+
+    async with SelfGraph(KuzuStore(path), namespace=ns) as graph:
+        before = await _ops.write_generation(graph.store, ns)
+        await graph.insert.facts({"entities": [{"type": "Person", "name": "Ann"}]})
+        after = await _ops.write_generation(graph.store, ns)
+        held = await graph.store.run_cypher("MATCH (n:N) WHERE n.label = 'WriteGeneration' RETURN count(*) AS n")
+        return [before, after, held.rows[0]["n"]]
+
+
 async def main():
     cmd = sys.argv[1]
     if cmd == "determinism":
@@ -8497,6 +8517,9 @@ async def main():
                 result.append("no error")
         await first.close()
         json.dump(result, sys.stdout)
+        return
+    if cmd == "kuzu_tokens":
+        json.dump(await kuzu_tokens(sys.argv[4], sys.argv[3]), sys.stdout)
         return
     if cmd == "kuzu_statements":
         import tempfile

@@ -82,6 +82,7 @@ None.
 - `close()` waits for running writes (#1233).
 - Code index fixes for stdlib imports, decorators, Express receivers, C# file-scoped namespaces, and Windows file URLs (#952, #1031, #1060).
 - `retrieve` keeps context within `budget_tokens` in every format (#953).
+- `check_citations` compares full-width digits, separators, signs, and percent marks in their plain form on both sides: `２５％` is held by `２５％` and `25%`, and `25％` or `－25` is no longer held by `25` (#1820).
 - The `search` tool, API, and docs say that decisions, preferences, and relations are not search hits, and point to `retrieve` for them, so an agent does not read an empty search as "nothing on this topic" (#1723).
 
 ### Security

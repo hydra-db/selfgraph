@@ -21,6 +21,7 @@ import {
   kuzuReadOnly,
   kuzuSchemeErrors,
   kuzuStatements,
+  kuzuTokens,
   kuzuValues,
   kuzuVersions,
   localNode,
@@ -168,6 +169,16 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       });
     },
   );
+
+  it.skipIf(!live.get("kuzu"))("reads the write tokens the other language stored in a Kuzu file", async () => {
+    const ns = uniqueNs("conf_tokens");
+    const first = await kuzuTokens(KUZU, ns);
+    const second = py("kuzu_tokens", "kuzu", ns) as typeof first;
+    const third = await kuzuTokens(KUZU, ns);
+    expect([second[0], third[0]]).toEqual([first[1], second[1]]);
+    expect(new Set([null, first[1], second[1], third[1]]).size).toBe(4);
+    expect([first[2], second[2], third[2]]).toEqual([0, 0, 0]);
+  });
 
   it.skipIf(!live.get("kuzu"))("isolates anonymous Kuzu databases in both languages", async () => {
     const result = await kuzuIsolation(KUZU);
@@ -444,7 +455,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       one({ a: "9007199254740993" }),
       one({ 1: "9007199254740993" }),
       one("9007199254740993"),
-      { rows: [{ w: { pk: 1, big: "9007199254740993", u: 1.5, _label: "W", _id: { offset: 0, table: 8 } } }] },
+      { rows: [{ w: { pk: 1, big: "9007199254740993", u: 1.5, _label: "W", _id: { offset: 0, table: 9 } } }] },
       one(1.5),
     ]);
     expect(fromTs.wide.map((outcome) => (outcome as { code: string }).code)).toEqual(
